@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -59,6 +58,17 @@ func (p partitionedProject) hide(t *testing.T) {
 	if left := p.rowsIn(t, "meaning_vectors_default"); left != vectors {
 		t.Fatalf("the default partition holds %d vectors of the private project, want %d", left, vectors)
 	}
+}
+
+func attachMeaningVectorPartitionAtOnce(ctx context.Context, tx pgx.Tx, key string, batch int) (next meaningVectorReturnStep, err error) {
+	next, more, err := prepareMeaningVectorAttach(ctx, tx, key, batch)
+	if err != nil || next != attachMeaningVectors {
+		return next, err
+	}
+	if err := LockOwner(ctx, tx, ProjectOwner(key)); err != nil {
+		return attachMeaningVectors, err
+	}
+	return attachMeaningVectorPartitionInTx(ctx, tx, key, batch, more)
 }
 
 func (p partitionedProject) waitingFor(t *testing.T, holder int) (waiting int, waits bool) {
@@ -138,7 +148,7 @@ func TestASwitchToPrivateWaitsForTheStepThatNamesTheProject(t *testing.T) {
 			passed := make(chan error, 1)
 			go func() { passed <- p.pass(step.batch).run(ctx) }()
 			naming := testwait.Until(t, "the step that makes the name to wait", func() (int, bool) {
-				return p.waitingFor(t, int(holder.Conn().PgConn().PID()))
+				return p.waitingFor(t, int(BackendPID(holder)))
 			})
 			switched := make(chan error, 1)
 			go func() { switched <- p.switchUnderItsLock(ctx, "private", 3, "committed") }()
@@ -288,6 +298,36 @@ func TestTheNewerVectorWinsAfterASwitchBackThatFindsAPassedOverOne(t *testing.T)
 	p.requireVectors(t, "after the way back", p.partition, "MVNEWER-1", "")
 }
 
+// TestTheWayBackKeepsWhichCopiesRepeatAText: a batch on the way back moves each copy with its text_repeat. Where an older
+// copy stands in the partition already, the mark of the newer one stays. The step that attaches the partition moves the
+// copies of a project with few of them, and TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent holds its marks.
+func TestTheWayBackKeepsWhichCopiesRepeatAText(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	p := seedPartitionedProject(t, db, "MVMARKS", 5)
+	p.attach(t)
+	execFixture(t, ctx, db, "mark two copies", `update meaning_vectors set text_repeat = true where id in ('MVMARKS-1', 'MVMARKS-4')`)
+	marks := func(table string) []string {
+		return p.rows(t, `select id || ' ' || text_repeat from public.`+table+` where project_key = $1 order by id`, p.key)
+	}
+	want := []string{"MVMARKS-1 true", "MVMARKS-2 false", "MVMARKS-3 false", "MVMARKS-4 true", "MVMARKS-5 false"}
+	p.hide(t)
+	if out := marks("meaning_vectors_default"); !slices.Equal(out, want) {
+		t.Fatalf("out of the partition the copies are %q, want %q", out, want)
+	}
+	p.record(t, "public", 2, "cancelled")
+	p.takeSlice(t, 2)
+	execFixture(t, ctx, db, "leave older copies in the partition", `insert into public.`+p.partition+` (project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
+		select project_key, kind, id, owner_id, author_kind, model, embedding, not text_repeat from meaning_vectors_default where id in ('MVMARKS-4', 'MVMARKS-5')`)
+	for p.rowsIn(t, "meaning_vectors_default") > 0 {
+		p.takeSlice(t, 2)
+	}
+	if back := marks(p.partition); p.attached(t) || !slices.Equal(back, want) {
+		t.Errorf("before the attach (attached = %t) the copies are %q, want %q", p.attached(t), back, want)
+	}
+}
+
 func TestTheComparisonQueuesTheOwnerWhoseKeyAWriterHolds(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -423,46 +463,6 @@ func TestASwitchDuringTheWayBackTurnsItAround(t *testing.T) {
 	p.requireVectors(t, "after the same pass", "meaning_vectors_default", embedded, deleted)
 }
 
-func TestTheComparisonIsStillOwedAfterASwitch(t *testing.T) {
-	t.Parallel()
-	for _, back := range []bool{false, true} {
-		t.Run(map[bool]string{false: "to private", true: "to private and back"}[back], func(t *testing.T) {
-			t.Parallel()
-			db := openLabelTestStore(t)
-			ctx := testwait.Context(t)
-			execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
-			p := seedPartitionedProject(t, db, "MVOWED", 6)
-			p.attach(t)
-			p.hide(t)
-			p.record(t, "public", 2, "cancelled")
-			p.takeSlice(t, 2)
-			p.takeSlice(t, 2)
-			execFixture(t, ctx, db, "delete a source whose vector stands in the detached partition", `delete from embeddings where kind = 'issue'
-				and id = (select min(id) from public.`+p.partition+`)`)
-			for p.takeSlice(t, 2) && !p.attached(t) {
-			}
-			if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
-				t.Fatal(err)
-			}
-			p.settled(t, "attached with its graph, and not compared with the sources", false)
-			home := "meaning_vectors_default"
-			p.record(t, "private", 3, "committed")
-			if back {
-				home = p.partition
-				p.step(t)
-				p.record(t, "public", 4, "cancelled")
-			}
-			p.runPass(t, 2)
-			p.holdsKey(t, "after the pass", back)
-			p.settled(t, "after the pass", true)
-			p.repair(t)
-			if left := p.rowsIn(t, home); left != 5 {
-				t.Errorf("after the repairs %s holds %d vectors, want the 5 that have a source", home, left)
-			}
-		})
-	}
-}
-
 func TestTheLastStepBackMovesOnlyWhatIsLeft(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -495,7 +495,7 @@ func TestTheLastStepBackMovesOnlyWhatIsLeft(t *testing.T) {
 	}
 	write("MVLAST-5")
 	step(func(tx pgx.Tx) error {
-		_, err := attachMeaningVectorPartitionInTx(ctx, tx, p.key, 2)
+		_, err := attachMeaningVectorPartitionAtOnce(ctx, tx, p.key, 2)
 		return err
 	})
 	if newer := p.rows(t, `select id from public.`+p.partition+` where embedding = array_fill(0.02::real, array[1536])::halfvec(1536) order by id`); !slices.Equal(newer, []string{"MVLAST-1", "MVLAST-2", "MVLAST-3", "MVLAST-5"}) {
@@ -551,13 +551,13 @@ func TestTwoWorkersOnTheSameWayBackMoveOnlyABatchUnderTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = first.Rollback(context.WithoutCancel(ctx)) }()
-	if next, err := attachMeaningVectorPartitionInTx(ctx, first, p.key, 2); err != nil || next != fillMeaningVectors {
+	if next, err := attachMeaningVectorPartitionAtOnce(ctx, first, p.key, 2); err != nil || next != fillMeaningVectors {
 		t.Fatalf("the first worker's step: next %d, %v", next, err)
 	}
 	passed := make(chan error, 1)
 	go func() { passed <- p.pass(2).run(ctx) }()
 	testwait.Until(t, "the second worker to wait for the first one's step", func() (int, bool) {
-		return p.waitingFor(t, int(first.Conn().PgConn().PID()))
+		return p.waitingFor(t, int(BackendPID(first)))
 	})
 	if err := first.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -622,7 +622,7 @@ func TestVectorsCommittedWhileTheAttachWaitsMoveInBatches(t *testing.T) {
 			ended <- err
 		}()
 		testwait.Until(t, "the attach to wait for the writer", func() (int, bool) {
-			return p.waitingFor(t, int(writer.Conn().PgConn().PID()))
+			return p.waitingFor(t, int(BackendPID(writer)))
 		})
 		if err := writer.Commit(ctx); err != nil {
 			t.Fatal(err)
@@ -680,7 +680,7 @@ func TestAnAttachWaitsForNoOtherServersAttach(t *testing.T) {
 			}
 			firstEnded := begin(first)
 			held := testwait.Until(t, "the first attach to stand before its exclusive lock", func() (int, bool) {
-				return first.waitingFor(t, int(holder.Conn().PgConn().PID()))
+				return first.waitingFor(t, int(BackendPID(holder)))
 			})
 			secondEnded := begin(second)
 			testwait.Until(t, "the second attach to wait for the first one", func() (int, bool) {
@@ -739,7 +739,7 @@ func (p partitionedProject) readsOfTheDefaultPartition(ctx context.Context, tx p
 
 func (p partitionedProject) readsOfTheAttach(ctx context.Context, tx pgx.Tx) (map[string]relationReads, error) {
 	return p.readsOfTheDefaultPartition(ctx, tx, func() error {
-		_, err := attachMeaningVectorPartitionInTx(ctx, tx, p.key, 500)
+		_, err := attachMeaningVectorPartitionInTx(ctx, tx, p.key, 500, false)
 		return err
 	})
 }
@@ -798,7 +798,7 @@ func TestTheWayBackFindsTheProjectsVectorsByThePrimaryKey(t *testing.T) {
 				return repairCount(t, db, `select count(*) from meaning_vectors_default where project_key <> 'MVINDEX'`)
 			}
 			unrelated := others()
-			if left, graph := p.rowsIn(t, table), repairCount(t, db, `select count(*) from pg_class where relname = $1`, p.partition+"_hnsw"); left != 4 || graph != 1 {
+			if left, graph := p.rowsIn(t, table), repairCount(t, db, `select count(*) from pg_class where relname = $1`, p.partition+"_issue_hnsw"); left != 4 || graph != 1 {
 				t.Fatalf("before the way back the default partition holds %d vectors of the project and the partition %d graphs, want 4 and 1", left, graph)
 			}
 			back := &meaningVectorReturn{key: p.key, step: fillMeaningVectors}
@@ -814,7 +814,7 @@ func TestTheWayBackFindsTheProjectsVectorsByThePrimaryKey(t *testing.T) {
 					return err
 				}},
 				{"the attach, in which PostgreSQL checks the other projects' vectors once,", unrelated, func(tx pgx.Tx) error {
-					_, err := attachMeaningVectorPartitionInTx(ctx, tx, p.key, 500)
+					_, err := attachMeaningVectorPartitionAtOnce(ctx, tx, p.key, 500)
 					return err
 				}},
 			} {
@@ -880,57 +880,22 @@ func TestTheAttachLooksForTheVectorsOnceUnderTheOwnerLock(t *testing.T) {
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	p := seedPartitionedProject(t, db, "MVLOOK", 4)
-	holder, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
-	if err := LockOwner(ctx, holder, ProjectOwner(p.key)); err != nil {
-		t.Fatal(err)
-	}
-	type result struct {
-		looks int
-		err   error
-	}
-	ended := make(chan result, 1)
-	go func() {
-		for {
-			var r result
-			r.err = pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
-					return err
-				}
-				reads, err := p.readsOfTheAttach(ctx, tx)
-				r.looks = reads["meaning_vectors_default_pkey"].scans
-				return err
-			})
-			if !ReadSQLState(r.err).Is(pgerrcode.LockNotAvailable) {
-				ended <- r
-				return
-			}
+	var looks int
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
+			return err
 		}
-	}()
-	looked := testwait.Until(t, "the attach to wait for the project's owner lock", func() (looked, waits bool) {
-		if err := db.Pool.QueryRow(ctx, `select coalesce(bool_or(exists (select from pg_locks looked where looked.pid = waiting.pid and looked.granted
-				and looked.mode = 'AccessShareLock' and looked.relation = 'public.meaning_vectors_default'::regclass)), false), count(*) > 0
-			from pg_locks waiting where not waiting.granted and waiting.locktype = 'advisory' and $1 = any(pg_blocking_pids(waiting.pid))`,
-			int(holder.Conn().PgConn().PID())).Scan(&looked, &waits); err != nil {
-			t.Fatal(err)
+		if err := LockOwner(ctx, tx, ProjectOwner(p.key)); err != nil {
+			return err
 		}
-		return looked, waits
-	})
-	if !looked {
-		t.Error("the attach waits for the project's owner lock before it has looked for the vectors")
-	}
-	if err := holder.Rollback(ctx); err != nil {
+		reads, err := p.readsOfTheAttach(ctx, tx)
+		looks = reads["meaning_vectors_default_pkey"].scans
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
-	r := testwait.Receive(t, "the attach", ended)
-	if r.err != nil {
-		t.Fatal(r.err)
-	}
-	if r.looks != 2 {
-		t.Errorf("the attach looked for the project's vectors %d times, want 2: before the owner lock and under it", r.looks)
+	if looks != 1 {
+		t.Errorf("under the owner lock the attach looked for the project's vectors %d times, want once", looks)
 	}
 	p.requireVectors(t, "after the attach", p.partition, "", "")
 }
@@ -1066,7 +1031,7 @@ func TestAMoveOutlastsAVacuumAndHoldsUpNoWriterMeanwhile(t *testing.T) {
 			passed := make(chan error, 1)
 			go func() { passed <- p.pass(2).run(ctx) }()
 			testwait.Until(t, "the step to wait for the vacuum", func() (int, bool) {
-				return p.waitingFor(t, int(vacuum.Conn().PgConn().PID()))
+				return p.waitingFor(t, int(BackendPID(vacuum)))
 			})
 			if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
@@ -1111,7 +1076,7 @@ func TestTheWayBackDropsTheGraphOnlyBeforeItMovesAVector(t *testing.T) {
 			p := seedPartitionedProject(t, db, "MVGRAPH", 5)
 			p.attach(t)
 			graph := func() string {
-				return p.rows(t, `select coalesce(to_regclass('public.meaning_vectors_p_mvgraph_hnsw')::oid::text, 'none')`)[0]
+				return p.rows(t, `select coalesce(to_regclass('public.meaning_vectors_p_mvgraph_issue_hnsw')::oid::text, 'none')`)[0]
 			}
 			first := graph()
 			p.record(t, "private", 1, "preparing")

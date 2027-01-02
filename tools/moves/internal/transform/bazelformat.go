@@ -83,7 +83,7 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	if err != nil {
 		return "", err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
+	defer func() { err = errors.Join(err, removeNested(scratch)) }()
 	checkout := filepath.Join(scratch, "checkout")
 	if err := os.Mkdir(checkout, 0o755); err != nil {
 		return "", err
@@ -99,8 +99,12 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 		return err
 	}
 	defer func() {
-		if started {
-			err = errors.Join(err, bazel(context.WithoutCancel(ctx), "clean", "--expunge"))
+		if !started {
+			return
+		}
+		ctx := context.WithoutCancel(ctx)
+		if cleanErr := bazel(ctx, "clean", "--expunge"); cleanErr != nil {
+			err = errors.Join(err, cleanErr, bazel(ctx, "shutdown"))
 		}
 	}()
 	gazelle := func(dirs []string) error {
@@ -429,4 +433,20 @@ func (t bazelTools) run(ctx context.Context, dir, name string, stdin []byte, arg
 		return nil, fmt.Errorf("bazel_format: %s %s, in a checkout of the transformed tree: %w\n%s", name, strings.Join(shown, " "), err, diagnostic)
 	}
 	return stdout.Bytes(), nil
+}
+
+func removeNested(dir string) error {
+	if os.RemoveAll(dir) == nil {
+		return nil
+	}
+	walked := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			err = os.Chmod(p, 0o755)
+		}
+		return err
+	})
+	if errors.Is(walked, fs.ErrNotExist) {
+		walked = nil
+	}
+	return errors.Join(walked, os.RemoveAll(dir))
 }

@@ -1,0 +1,173 @@
+[
+  {
+    "caller": "judge",
+    "request": "GET /api/v2/issues/BRK-1?exclude=artifacts",
+    "status": 200,
+    "body": {
+      "assignee": "alice",
+      "key": "BRK-1",
+      "status": "triage",
+      "title": "A spec that permits"
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v2/issues/BRK-1/artifacts?slug=spec&include=text",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "kind": "doc",
+          "markdown": "# Release\n\n## Requirements\n\nThe release job may read SHARED_KEY.\n",
+          "slug": "spec"
+        }
+      ]
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v2/issues/BRK-2?exclude=artifacts",
+    "status": 200,
+    "body": {
+      "assignee": "alice",
+      "key": "BRK-2",
+      "status": "triage",
+      "title": "A spec that permits nothing"
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v2/issues/BRK-2/artifacts?slug=spec&include=text",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "kind": "doc",
+          "markdown": "# Release\n\n## Requirements\n\nShip it.\n",
+          "slug": "spec"
+        }
+      ]
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v2/issues/BRK-3?exclude=artifacts",
+    "status": 200,
+    "body": {
+      "assignee": "alice",
+      "key": "BRK-3",
+      "status": "triage",
+      "title": "An empty spec"
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v2/issues/BRK-3/artifacts?slug=spec&include=text",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "kind": "doc",
+          "markdown": "",
+          "slug": "spec"
+        }
+      ]
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v2/issues/BRK-4?exclude=artifacts",
+    "status": 200,
+    "body": {
+      "assignee": "alice",
+      "key": "BRK-4",
+      "status": "triage",
+      "title": "No documents"
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v2/issues/BRK-4/artifacts?slug=spec&include=text",
+    "status": 200,
+    "body": {
+      "items": []
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v2/issues/BRK-5?exclude=artifacts",
+    "status": 200,
+    "body": {
+      "assignee": "alice",
+      "key": "BRK-5",
+      "status": "triage",
+      "title": "Another document named spec"
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v2/issues/BRK-5/artifacts?slug=spec&include=text",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "kind": "doc",
+          "markdown": "",
+          "slug": "spec"
+        }
+      ]
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v2/asks/00000000-0000-4000-8000-000000000001",
+    "status": 200,
+    "body": {
+      "answer": {
+        "selected": [
+          "Yes"
+        ],
+        "text": null,
+        "user": "alice"
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "issue_key": "BRK-3",
+      "options": [
+        {
+          "label": "Yes"
+        },
+        {
+          "label": "No"
+        }
+      ],
+      "question": "May the release job read SHARED_KEY?",
+      "state": "answered"
+    }
+  },
+  {
+    "caller": "judge",
+    "request": "GET /api/v2/asks/00000000-0000-4000-8000-000000000002",
+    "status": 200,
+    "body": {
+      "answer": {
+        "selected": [
+          "Yes"
+        ],
+        "text": null,
+        "user": "alice"
+      },
+      "id": "00000000-0000-4000-8000-000000000002",
+      "issue_key": "BRK-3",
+      "options": [
+        {
+          "label": "Yes"
+        },
+        {
+          "label": "No"
+        }
+      ],
+      "question": "May the release job ship?",
+      "state": "answered"
+    }
+  }
+]

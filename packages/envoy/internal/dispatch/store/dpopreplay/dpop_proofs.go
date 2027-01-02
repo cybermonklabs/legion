@@ -15,24 +15,43 @@ const jtiRetentionMargin = time.Minute
 
 const proofSpendTimeout = 2 * time.Second
 
+type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
+
 type DPoPProofs struct {
 	pool         *store.Pool
 	spendTimeout time.Duration
 	judgeAt      *time.Time
+	arm          WaitArm
 }
 
 func NewDPoPProofs(pool *store.Pool) *DPoPProofs {
-	return &DPoPProofs{pool: pool, spendTimeout: proofSpendTimeout}
+	return NewArmedDPoPProofs(pool, nil)
 }
 
-func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, exp time.Time) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, d.spendTimeout)
-	defer cancel()
-	var recorded bool
-	err := d.pool.QueryRow(ctx, `insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
+// NewArmedDPoPProofs ends each spend at its arm in place of proofSpendTimeout. The arm is for a
+// test that spends proofs on its own database and does not measure that bound (testwait.BoundArm,
+// or the moment DISPATCH_TEST_BROKER_TOKEN_GIVE_UP names to a Dispatch process a test starts), so a
+// slow machine is not answered PROOF_STORE_UNAVAILABLE as a store that does not answer would be. A
+// nil arm keeps the bound, as NewDPoPProofs does.
+func NewArmedDPoPProofs(pool *store.Pool, arm WaitArm) *DPoPProofs {
+	if arm == nil {
+		arm = context.WithTimeout
+	}
+	return &DPoPProofs{pool: pool, spendTimeout: proofSpendTimeout, arm: arm}
+}
+
+// SpendStatement is the statement each spend runs, as pg_stat_activity shows it, so a test that
+// holds the proof table can find the session that waits for it (storetest.WaitForStatementBehind).
+const SpendStatement = `insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
 		on conflict (jti, htu) do update set expires_at = excluded.expires_at
 		where dpop_proofs.expires_at <= coalesce($4::timestamptz, now())
-		returning true`, jti, htu, exp.Add(jtiRetentionMargin), d.judgeAt).Scan(&recorded)
+		returning true`
+
+func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, exp time.Time) (bool, error) {
+	ctx, cancel := d.arm(ctx, d.spendTimeout)
+	defer cancel()
+	var recorded bool
+	err := d.pool.QueryRow(ctx, SpendStatement, jti, htu, exp.Add(jtiRetentionMargin), d.judgeAt).Scan(&recorded)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, nil
 	}

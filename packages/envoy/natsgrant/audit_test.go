@@ -8,11 +8,11 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestTheAuditReaderSubscribesTheAuditSubjectAloneAndPublishesOnlyToItsOwnInbox(t *testing.T) {
+func TestTheAuditReaderSubscribesTheAuditSubjectsAloneAndMayAskForItsAccountsUsageAlone(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"_INBOX_envoy._audit_read.>"},
-		Subscribe: []string{"$JS.EVENT.ADVISORY.API"},
+		Publish:   []string{"$JS.API.INFO", "_INBOX_envoy._audit_read.>"},
+		Subscribe: []string{"$JS.EVENT.ADVISORY.API", "envoy.audit.*"},
 	}, natsgrant.AuditRead())
 	_, open := natsgrant.OpenDirection(natsgrant.AuditRead())
 	require.False(t, open, "the server reads an empty allow list as every subject")
@@ -52,11 +52,24 @@ func TestTheAuthServicesAnswerKeepsEachAuditDrillsOneDeleteAndNoOtherStreamCall(
 
 func TestNoOtherGrantMaySubscribeTheAuditSubject(t *testing.T) {
 	t.Parallel()
-	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, storeWords, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
-	require.True(t, admits(grants["AuditRead()"].Subscribe, natsgrant.AuditSubject), "Grants lists no AuditRead()")
-	delete(grants, "AuditRead()")
-	for name, grant := range grants {
-		require.False(t, admits(grant.Subscribe, natsgrant.AuditSubject), "%s may subscribe the audit events, which carry other clients' requests", name)
+	for _, subject := range []string{natsgrant.AuditSubject, natsgrant.AuditAccountSubject("store")} {
+		require.True(t, admits(grants["AuditRead()"].Subscribe, subject), "Grants lists no AuditRead()")
+		for name, grant := range grants {
+			require.Equal(t, name == "AuditRead()", admits(grant.Subscribe, subject), "%s and %s: the audit events carry other clients' requests", name, subject)
+		}
+	}
+}
+
+func TestNoGrantMaySendAnAuditEvent(t *testing.T) {
+	t.Parallel()
+	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, storeWords, tableDaemonAccount)
+	require.NoError(t, err)
+	for _, subject := range []string{natsgrant.AuditSubject, natsgrant.AuditAccountSubject("store")} {
+		for name, grant := range grants {
+			require.False(t, admits(grant.Publish, subject) && !admits(grant.PublishDeny, subject), "%s may send %s, which a reader takes for the server's own event", name, subject)
+		}
+		require.True(t, admits(wildcardAllow().Publish, subject), "control: a right on every subject")
 	}
 }

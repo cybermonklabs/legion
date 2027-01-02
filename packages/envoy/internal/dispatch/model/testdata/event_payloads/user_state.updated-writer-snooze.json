@@ -2,8 +2,6 @@
   "type": "user_state.updated",
   "payload": {
     "login": "alice@example.com",
-    "changed": [
-      "snoozed"
-    ]
+    "changed": ["snoozed"]
   }
 }

@@ -2,6 +2,7 @@ import {
   isPendingPictureAddress,
   pendingPictureAddress,
 } from "@legion/contracts/dispatch-text-rules";
+import { uuidV4 } from "@legion/contracts/ids";
 import { Fragment, type Node, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import { Plugin, type Transaction } from "@milkdown/kit/prose/state";
 import { dropPoint } from "@milkdown/kit/prose/transform";
@@ -14,7 +15,6 @@ import {
   ySyncPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
-import { uuidV4 } from "./editor/schema/uuid";
 import { dispatchAsOwnUndoStep, separateUndoStep } from "./shared-undo";
 
 export interface PendingPicture {
@@ -98,23 +98,23 @@ function prefersClipboardHtml(html: string): boolean {
   );
 }
 
+export function takePastedFiles(view: EditorView, event: ClipboardEvent): boolean {
+  const files = event.clipboardData?.files;
+  if (!files?.length || view.isDestroyed || !view.editable || !insertHostOf(view)) return false;
+  if (prefersClipboardHtml(event.clipboardData?.getData("text/html") ?? "")) return false;
+  const { $to } = view.state.selection;
+  if (!acceptsImage($to)) return false;
+  event.preventDefault();
+  insertPendingPictures(view, $to.pos, Array.from(files));
+  return true;
+}
+
 export const fileIntakePlugin = $prose(
   () =>
     new Plugin({
       props: {
         handleDOMEvents: {
-          paste(view, event) {
-            const files = event.clipboardData?.files;
-            if (!files?.length || view.isDestroyed || !view.editable || !insertHostOf(view)) {
-              return false;
-            }
-            if (prefersClipboardHtml(event.clipboardData?.getData("text/html") ?? "")) return false;
-            const { $to } = view.state.selection;
-            if (!acceptsImage($to)) return false;
-            event.preventDefault();
-            insertPendingPictures(view, $to.pos, Array.from(files));
-            return true;
-          },
+          paste: takePastedFiles,
           drop(view, event) {
             const files = event.dataTransfer?.files;
             if (

@@ -4,6 +4,7 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TRUNCATION_SUFFIX,
+  type AgentStreamFailure,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamPart,
@@ -271,6 +272,7 @@ export class HistoryFrames {
     readonly frame: AgentStreamFrame;
     readonly bytes: number;
   }[] = [];
+  readonly #failed: { readonly at: number; readonly failure: AgentStreamFailure }[] = [];
   readonly #tail: readonly AgentStreamFrame[] | undefined;
   first: OrderedHistoryEntry | undefined;
   cut = false;
@@ -290,7 +292,8 @@ export class HistoryFrames {
     entry: OrderedHistoryEntry,
     frame: AgentStreamFrame,
     bytes = jsonBytes(frame),
-    described?: { readonly frame: AgentStreamFrame; readonly bytes: number }
+    described?: { readonly frame: AgentStreamFrame; readonly bytes: number },
+    failure?: AgentStreamFailure
   ): boolean {
     if (!this.#budget.tryAdd(bytes)) {
       this.cut = true;
@@ -299,6 +302,7 @@ export class HistoryFrames {
     if (described !== undefined) {
       this.#described.push({ ...described, at: this.#frames.length });
     }
+    if (failure !== undefined) this.#failed.push({ at: this.#frames.length, failure });
     this.#frames.push(frame);
     this.first = entry;
     return true;
@@ -310,6 +314,12 @@ export class HistoryFrames {
       if (plain !== undefined && this.#budget.tryGrow(bytes - jsonBytes(plain))) {
         this.#frames[at] = frame;
       }
+    }
+    for (const { at, failure } of this.#failed) {
+      const shown = this.#frames[at];
+      if (shown === undefined) continue;
+      const failed = agentStreamFrameWithFailure(shown, failure);
+      if (this.#budget.tryGrow(jsonBytes(failed) - jsonBytes(shown))) this.#frames[at] = failed;
     }
     this.#frames.reverse();
     if (this.#tail !== undefined) this.#frames.push(...this.#tail);
@@ -348,6 +358,22 @@ export function agentStreamFrameWithoutTools(frame: AgentStreamFrame): AgentStre
   if (frame.kind !== "message" || !frame.message.parts.some(describedPart)) return frame;
   const parts = frame.message.parts.map(withoutToolDescription);
   return { ...frame, message: { ...frame.message, parts } };
+}
+
+export function splitAgentStreamFailure(frame: AgentStreamFrame): {
+  readonly frame: AgentStreamFrame;
+  readonly failure?: AgentStreamFailure;
+} {
+  if (frame.kind !== "message" || frame.message.failure === undefined) return { frame };
+  const { failure, ...message } = frame.message;
+  return { failure, frame: { ...frame, message } };
+}
+
+export function agentStreamFrameWithFailure(
+  frame: AgentStreamFrame,
+  failure: AgentStreamFailure
+): AgentStreamFrame {
+  return frame.kind === "message" ? { ...frame, message: { ...frame.message, failure } } : frame;
 }
 
 function fitHistoryFrame(frame: AgentStreamFrame): { frame: AgentStreamFrame; bytes: number } {
@@ -441,6 +467,10 @@ export class TranscriptRows {
     this.#added.push(row);
   }
 
+  has(key: string): boolean {
+    return this.#bySlot.has(key);
+  }
+
   move(key: string, at: number): void {
     const row = this.#bySlot.get(key);
     if (row === undefined || row.at === at) return;
@@ -502,18 +532,19 @@ export async function buildHistoryPage<T extends OrderedHistoryEntry>(
       kept.cut = true;
       break;
     }
-    const fit = fitHistoryFrame(body);
+    const { failure, frame: bare } = splitAgentStreamFailure(body);
+    const fit = fitHistoryFrame(bare);
     if (fit.bytes > MAX_HISTORY_FRAME_BYTES) {
       kept.first = entry;
       continue;
     }
     const plain = agentStreamFrameWithoutTools(fit.frame);
     if (plain === fit.frame) {
-      if (!kept.tryAdd(entry, fit.frame, fit.bytes)) break;
+      if (!kept.tryAdd(entry, fit.frame, fit.bytes, undefined, failure)) break;
       continue;
     }
     const described = { bytes: fit.bytes, frame: fit.frame };
-    if (!kept.tryAdd(entry, plain, jsonBytes(plain), described)) break;
+    if (!kept.tryAdd(entry, plain, jsonBytes(plain), described, failure)) break;
   }
   return {
     kind: "history",

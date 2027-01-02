@@ -37,6 +37,7 @@ func TestAnAnswerIsTheLeadersExactlyWhenItNamesALeaderAndNoPeerOfThatName(t *tes
 		{name: "no cluster in the answer", cluster: nil},
 		{name: "a member answering while the stream has no leader, listing itself", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Replicas: peers("n1", "n2", "n3")}, copies: 3},
 		{name: "the preferred member of a scale-up, naming the real leader among the peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", Replicas: peers("n1", "n3")}, copies: 3},
+		{name: "a member that follows, naming the real leader and its term among the peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", LeaderSince: &elected, Replicas: peers("n1", "n3")}, copies: 3},
 		{name: "a member with no Raft node yet, naming itself alone", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n2"}, copies: 3},
 		{name: "the leader, naming itself and every other peer", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", LeaderSince: &elected, Replicas: peers("n2", "n3")}, copies: 3, leader: true},
 		{name: "the member that holds a stream's only copy, naming itself", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n2"}, copies: 1, leader: true},
@@ -58,7 +59,11 @@ func TestTwoReadsNameOneLeaderOnlyWhereTheySayItIsOneTerm(t *testing.T) {
 	elsewhere := elected.In(time.FixedZone("elsewhere", 3600))
 	peers := []*jetstream.PeerInfo{{Name: "n2"}, {Name: "n3"}}
 	led := func(name string, since *time.Time, peers []*jetstream.PeerInfo) StreamLeader {
-		return leaderStreamInfo{Cluster: &jetstream.ClusterInfo{Leader: name, LeaderSince: since, Replicas: peers}}.leader()
+		return leaderStreamInfo{Config: &leaderStreamConfig{}, Cluster: &jetstream.ClusterInfo{Leader: name, LeaderSince: since, Replicas: peers}}.leader()
+	}
+	of := func(identity string) StreamLeader {
+		config := &leaderStreamConfig{Metadata: map[string]string{StreamIDMetadataKey: identity}}
+		return leaderStreamInfo{Config: config, Cluster: &jetstream.ClusterInfo{Leader: "n1"}}.leader()
 	}
 	for _, tc := range []struct {
 		name        string
@@ -70,6 +75,7 @@ func TestTwoReadsNameOneLeaderOnlyWhereTheySayItIsOneTerm(t *testing.T) {
 		{name: "two servers", first: led("n1", &elected, peers), next: led("n2", &elected, peers)},
 		{name: "a replicated stream whose leader gives no time", first: led("n1", nil, peers), next: led("n1", nil, peers)},
 		{name: "the stream's only copy", first: led("n1", nil, nil), next: led("n1", nil, nil), one: true},
+		{name: "the only copy of a stream, before and after its recovery", first: of("before"), next: of("after")},
 		{name: "no leader read", first: StreamLeader{}, next: StreamLeader{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,7 +96,7 @@ func TestAStreamsEpochIsReadOnlyFromItsLeadersAnswer(t *testing.T) {
 	// epoch is written out, not computed with the StreamEpoch the code under test calls.
 	const created = 1798493808123456
 	info := func(copies int, cluster string) []byte {
-		return fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"2026-12-28T21:36:48.123456Z","config":{"num_replicas":%d},"cluster":%s}`, copies, cluster)
+		return fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"2026-12-28T21:36:48.123456Z","config":{"name":"ENVOY_CI_COPIES","num_replicas":%d},"cluster":%s}`, copies, cluster)
 	}
 	for _, tc := range []struct {
 		name      string
@@ -106,7 +112,7 @@ func TestAStreamsEpochIsReadOnlyFromItsLeadersAnswer(t *testing.T) {
 		{name: "a member naming another peer as the leader", answer: info(3, `{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`), fails: true, notLeader: true},
 		{name: "no stream", answer: []byte(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`), fails: true},
 		{name: "another error", answer: []byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`), fails: true},
-		{name: "no creation time", answer: []byte(`{"cluster":{"leader":"n1"}}`), fails: true},
+		{name: "no creation time", answer: []byte(`{"config":{"name":"ENVOY_CI_COPIES"},"cluster":{"leader":"n1"}}`), fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -149,7 +155,7 @@ func TestAStreamEpochLeaderRequestRefusedByTheGrantEndsBeforeItsDeadline(t *test
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		epoch, err := StreamEpochFromLeader(ctx, client.Connection(), stream)
+		epoch, _, err := StreamEpochFromLeader(ctx, client.Connection(), stream)
 		answered <- answer{epoch, err}
 	}()
 	got, returned := testwait.Within(answered, 5*time.Second)
@@ -174,11 +180,11 @@ func TestAQuestionThatEndsWithItsSecondIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	var later atomic.Int64
 	now := func() time.Time { return time.Now().Add(time.Duration(later.Load())) }
-	kv := KeyValue{owner: &Client{clock: clocktest.WithNow(clock.Real(), now)}}
+	owner := &Client{clock: clocktest.WithNow(clock.Real(), now)}
 	unavailable := &jetstream.APIError{Code: 503, ErrorCode: clusterNotAvailable, Description: "JetStream system temporarily unavailable"}
 	asks := new(LeaderAsks)
 	asked := 0
-	got, err := askLeader(asks.Share(testwait.Context(t)), kv, func(_ string, err error) bool { return !notTheLeaders(err) },
+	got, err := askLeader(asks.Share(testwait.Context(t)), owner, func(_ string, err error) bool { return !notTheLeaders(err) },
 		func(ctx context.Context) (string, error) {
 			if asked++; asked == 1 {
 				return "first", unavailable

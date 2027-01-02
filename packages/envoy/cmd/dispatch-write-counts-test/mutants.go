@@ -2,19 +2,25 @@ package main
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The sources the wrong builds change, under packages/envoy.
+// The sources the wrong builds change, under packages/envoy. baselineSource stands for the newest
+// baseline, which makes the counts' table and function.
 const (
-	migrationSource = "internal/dispatch/store/migrations/20261224022140_embeddings_write_counts.up.sql"
-	sweepSource     = "internal/dispatch/store/embeddings_write_counts.go"
-	triggersSource  = "internal/dispatch/store/embeddings_write_counts_triggers.go"
+	migrationsDirectory = "internal/dispatch/store/migrations"
+	baselineSource      = "the newest baseline"
+	sweepSource         = "internal/dispatch/store/embeddings_write_counts.go"
+	triggersSource      = "internal/dispatch/store/embeddings_write_counts_triggers.go"
 )
 
 // change replaces one text of a source, which must hold it exactly once. A change whose old is
@@ -33,14 +39,14 @@ type wrongBuild struct {
 	changes        []change
 }
 
-// keptByToastValue is the trigger function's test of a kept TOAST value, as the migration writes it.
+// keptByToastValue is the trigger function's test of a kept TOAST value, as the baseline writes it.
 const keptByToastValue = "pg_catalog.pg_column_toast_chunk_id(o.embedding) = pg_catalog.pg_column_toast_chunk_id(n.embedding)"
 
 // elsewhere makes every row the trigger function appends go through dblink, a connection and a
 // transaction of their own back to the server, through its own socket and port, which commit
 // whatever the writing transaction does.
 const elsewhere = `
-create extension if not exists dblink;
+create extension if not exists dblink schema public;
 create function public.embeddings_write_counts_elsewhere() returns trigger
 language plpgsql as $$
 begin
@@ -60,7 +66,8 @@ create trigger embeddings_write_counts_elsewhere before insert on public.embeddi
 `
 
 // hotFlag counts the statement's HOT updates, which this transaction's statistics hold, as the
-// updates that keep the vector and every other update as one that changes it.
+// updates that keep the vector and every other update as one that changes it. An update of model is
+// never HOT, because the index embeddings_vector_model reads that column.
 const hotFlag = `  else
     declare
       v_hot bigint := pg_catalog.pg_stat_get_xact_tuples_hot_updated(tg_relid)
@@ -80,18 +87,6 @@ const readTimeStamp = `if _, err := pool.Exec(ctx, "update embeddings_write_coun
 		return 0, 0, err
 	}
 	tag, err := pool.Exec(ctx, sweepExpiredWriteCounts,`
-
-// inMigration is the three triggers created by the migration itself, as the counts first shipped.
-const inMigration = `
-end;
-$$;
-set local lock_timeout = '500ms';
-create trigger embeddings_write_counts_insert after insert on public.embeddings
-  referencing new table as n for each statement execute function public.embeddings_write_counts_append();
-create trigger embeddings_write_counts_update after update on public.embeddings
-  referencing old table as o new table as n for each statement execute function public.embeddings_write_counts_append();
-create trigger embeddings_write_counts_delete after delete on public.embeddings
-  referencing old table as o for each statement execute function public.embeddings_write_counts_append();`
 
 // createLoop is the install's creation of the missing triggers, in its one transaction.
 const createLoop = `		if _, err := tx.Exec(ctx, trigger.create); err != nil {
@@ -138,11 +133,11 @@ func installOnce(ctx context.Context, pool *Pool) (coverageStart time.Time, crea
 const insertTrigger = "\t{\"embeddings_write_counts_insert\", `create trigger embeddings_write_counts_insert after insert on public.embeddings\n" +
 	"  referencing new table as n\n  for each statement execute function public.embeddings_write_counts_append()`},\n"
 
+// writeCountsIndex is the baseline's creation of the counts' index, after its table and function.
+const writeCountsIndex = "CREATE INDEX embeddings_write_counts_at ON public.embeddings_write_counts USING btree (at);\n"
+
 // wrongBuilds are the wrong builds of the check.
 var wrongBuilds = []wrongBuild{
-	{"in-migration", "i", []string{"i/serves_behind_holder"}, nil, []change{{
-		source: migrationSource, old: "\nend;\n$$;", new: inMigration,
-	}}},
 	{"own-transactions", "i", []string{"i/atomic"}, []string{"i/race", "i/race_duplicate_object", "i/coverage_start", "i/previous_build", "i/pg_trigger"}, []change{{
 		source: triggersSource, old: createLoop, new: ownTransactions,
 	}}},
@@ -154,32 +149,32 @@ var wrongBuilds = []wrongBuild{
 		{source: triggersSource, old: installSignature, new: retriedInstall},
 	}},
 	{"separate-transaction", "b", []string{"b/rollback"}, nil, []change{{
-		source: migrationSource,
-		old:    "create index embeddings_write_counts_at on public.embeddings_write_counts (at);\n",
-		new:    "create index embeddings_write_counts_at on public.embeddings_write_counts (at);\n" + elsewhere,
+		source: baselineSource,
+		old:    writeCountsIndex,
+		new:    writeCountsIndex + elsewhere,
 	}}},
-	{"embedded-at", "a", []string{"a/settle"}, []string{"a/update_vector_null"}, []change{
-		{source: migrationSource, old: "                   when " + keptByToastValue + " then 'update_keep'\n", new: ""},
-		{source: migrationSource, old: "when o.embedding is distinct from n.embedding then 'update_vector'", new: "when o.embedded_at is distinct from n.embedded_at then 'update_vector'"},
+	{"embedded-at", "a", []string{"a/upsert_update"}, []string{"a/update_vector_null"}, []change{
+		{source: baselineSource, old: "                   when " + keptByToastValue + " then 'update_keep'\n", new: ""},
+		{source: baselineSource, old: "when o.embedding is distinct from n.embedding then 'update_vector'", new: "when o.embedded_at is distinct from n.embedded_at then 'update_vector'"},
 	}},
 	{"first-vector-as-vector", "a", []string{"a/update_embed"}, nil, []change{{
-		source: migrationSource, old: "                   when o.embedding is null and n.embedding is not null then 'update_embed'\n", new: "",
+		source: baselineSource, old: "                   when o.embedding is null and n.embedding is not null then 'update_embed'\n", new: "",
 	}}},
-	{"hot-flag", "a", []string{"a/update_keep", "a/settle", "a/upsert_update", "a/enqueue_update"}, []string{"a/update_embed"}, []change{{
-		source:  migrationSource,
+	{"hot-flag", "a", []string{"a/update_keep", "a/upsert_update"}, []string{"a/update_embed"}, []change{{
+		source:  baselineSource,
 		new:     hotFlag,
 		between: [2]string{"  else\n    insert into public.embeddings_write_counts (class, n)\n", "    group by w.class;\n  end if;"},
 	}}},
-	{"no-insert-trigger", "a", []string{"a/insert", "a/upsert_insert", "a/enqueue_insert"}, nil, []change{{
+	{"no-insert-trigger", "a", []string{"a/insert", "a/upsert_insert"}, nil, []change{{
 		source: triggersSource, old: insertTrigger, new: "",
 	}}},
 	{"write-time", "c", []string{"c/first_transaction", "c/second_transaction", "c/hourly", "d/delete"}, nil, []change{{
-		source: migrationSource,
-		old:    "at timestamptz not null default now()",
-		new:    "at timestamptz not null default pg_catalog.clock_timestamp()",
+		source: baselineSource,
+		old:    "at timestamp with time zone DEFAULT now() NOT NULL,\n    CONSTRAINT embeddings_write_counts_class_check",
+		new:    "at timestamp with time zone DEFAULT pg_catalog.clock_timestamp() NOT NULL,\n    CONSTRAINT embeddings_write_counts_class_check",
 	}}},
 	{"read-time", "c", []string{"c/first_transaction", "c/second_transaction", "c/hourly", "d/delete"}, nil, []change{
-		{source: migrationSource, old: "at timestamptz not null default now()", new: "at timestamptz not null default 'infinity'"},
+		{source: baselineSource, old: "at timestamp with time zone DEFAULT now() NOT NULL,\n    CONSTRAINT embeddings_write_counts_class_check", new: "at timestamp with time zone DEFAULT 'infinity' NOT NULL,\n    CONSTRAINT embeddings_write_counts_class_check"},
 		{source: sweepSource, old: "tag, err := pool.Exec(ctx, sweepExpiredWriteCounts,", new: readTimeStamp},
 	}},
 	{"rollup-drops-class", "f", []string{"f/totals"}, nil, []change{{
@@ -188,7 +183,7 @@ var wrongBuilds = []wrongBuild{
 		new:    "select class, sum(n), hour from rolled where class <> 'update_keep' group by class, hour",
 	}}},
 	{"null-chunk-kept", "a", []string{"a/update_vector"}, []string{"a/update_embed", "a/update_vector_null"}, []change{{
-		source: migrationSource,
+		source: baselineSource,
 		old:    keptByToastValue,
 		new:    "coalesce(" + keptByToastValue + ", true)",
 	}}},
@@ -217,6 +212,14 @@ func writeMutants(root, output string) error {
 		sources[path] = string(data)
 		return string(data), nil
 	}
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil {
+		return err
+	}
+	baseline, ok := pgmigrate.NewestBaseline(migrations)
+	if !ok {
+		return errors.New("the store's migrations hold no baseline")
+	}
 	type written struct {
 		build   wrongBuild
 		changed map[string]string // absolute source path to its changed text
@@ -225,10 +228,14 @@ func writeMutants(root, output string) error {
 	for _, build := range wrongBuilds {
 		changed := map[string]string{}
 		for _, c := range build.changes {
-			path := filepath.Join(root, "packages/envoy", c.source)
+			source := c.source
+			if source == baselineSource {
+				source = filepath.Join(migrationsDirectory, baseline.Name)
+			}
+			path := filepath.Join(root, "packages/envoy", source)
 			text, ok := changed[path]
 			if !ok {
-				if text, err = read(c.source); err != nil {
+				if text, err = read(source); err != nil {
 					return err
 				}
 			}

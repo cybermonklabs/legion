@@ -13,6 +13,7 @@ import (
 
 type growth struct {
 	before, after string
+	measured      func() pmdoc.DocumentSize
 	unchanged     bool
 	margin        *marginWatch
 	anchors       anchorWatch
@@ -31,8 +32,12 @@ func refuseGrowth(g growth) error {
 		}
 	}
 	if !g.unchanged && !g.serverState() {
-		if err := weighRendering(g.before, g.after); err != nil {
-			return err
+		after := renderingOf(g.after)
+		if g.measured != nil {
+			after.measured = g.measured
+		}
+		if err := weigh(renderingOf(g.before), after); err != nil {
+			return &renderingRefusal{err}
 		}
 	}
 	return nil
@@ -240,7 +245,7 @@ const itemCountAttempts = 3
 
 var errEditsOutranItemCount = errors.New("an edit landed after the last count of the document's items, before the server's own write")
 
-func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, rewrite liveRewrite, origin any) error {
+func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, rewrite liveRewrite, origin any, changes func() error) error {
 	log := doc.OpenUpdateLogWithoutBase()
 	defer log.Close()
 	for outrun := 0; outrun < itemCountAttempts; {
@@ -258,9 +263,7 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, re
 			return fmt.Errorf("%w: the server's own write would leave its live state at %d items, past the %d ygo decodes in one update",
 				ErrDocumentTooLarge, items, s.roomItemLimit)
 		}
-		if s.afterSettleItemsCounted != nil {
-			s.afterSettleItemsCounted()
-		}
+		s.serviceSeams.runAfterSettleItemsCounted()
 		err = doc.TransactE(func(transaction *crdt.Transaction) error {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("make the server's own write once its items were counted: %w", err)
@@ -268,7 +271,12 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, re
 			if log.Pending() > 0 {
 				return errEditsOutranItemCount
 			}
-			return rewrite(transaction, func() error { return schemaMovedFrom(schema) })
+			return rewrite(transaction, func() error {
+				if err := schemaMovedFrom(schema); err != nil {
+					return err
+				}
+				return changes()
+			})
 		}, origin)
 		switch {
 		case errors.Is(err, errEditsOutranItemCount):

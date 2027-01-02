@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A relay socket that the listener closes with `nats_unavailable` now logs the cause its error shows: "the relay socket found the listener''s NATS client draining or closed" or "the relay socket could not publish a payload larger than NATS allows", and "the relay socket could not reach NATS" only for the connection. A relay socket that its broker check closes with `broker_unavailable` logs "could not read the listener''s account token" for a failed read of that token and "the relay socket''s wait for the broker''s answer about its token ran out" for an expired wait, in place of "could not ask the broker about its token", which it keeps for every other failure. The close codes are unchanged.'
+time: 2026-12-28T08:24:48Z
+custom:
+    Issue: INFRA-8446

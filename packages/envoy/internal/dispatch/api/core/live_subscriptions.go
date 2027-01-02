@@ -21,9 +21,8 @@ type LiveStreamer interface {
 }
 
 type NatsExitWait struct {
-	Ctx                    context.Context    `json:"-" dispatch:"private"`
-	Expire                 context.CancelFunc `json:"-" dispatch:"private"`
-	AbandonedSubscriptions atomic.Int64       `json:"-" dispatch:"private"`
+	Ctx    context.Context    `json:"-" dispatch:"private"`
+	Expire context.CancelFunc `json:"-" dispatch:"private"`
 }
 
 func (exit *NatsExitWait) Arm(deadline time.Time) {
@@ -52,9 +51,10 @@ type StreamedLiveSub struct {
 }
 
 type LiveSubscriptionStream struct {
-	Socket   *LiveSocket `json:"-" dispatch:"private"`
-	Stopped  atomic.Bool `json:"-" dispatch:"private"`
-	progress EventWriteProgress
+	Socket    *LiveSocket `json:"-" dispatch:"private"`
+	Stopped   atomic.Bool `json:"-" dispatch:"private"`
+	Withdrawn atomic.Bool `json:"-" dispatch:"private"`
+	progress  EventWriteProgress
 }
 
 type LiveStreamFrame struct {

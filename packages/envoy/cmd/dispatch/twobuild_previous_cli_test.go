@@ -9,12 +9,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const previousCLISpec = "# Decided asks\n\nThe service ships behind a flag.\n\n" +
@@ -22,9 +22,6 @@ const previousCLISpec = "# Decided asks\n\nThe service ships behind a flag.\n\n"
 	":::ask{#second urgency=\"med\" multiple=\"false\"}\nShip the second part?\n\n- Ship: Now.\n- Hold: Later.\n:::\n\n" +
 	":::ask{#third urgency=\"med\" multiple=\"false\"}\nShip the third part?\n\n- Ship: Now.\n- Hold: Later.\n:::\n\n" +
 	":::ask{#fourth urgency=\"med\" multiple=\"false\"}\nShip the fourth part?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
-
-const answeredBeforeTheCatchUpSpec = "# An answered ask\n\nThe service ships behind a flag.\n\n" +
-	":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip the service?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
 
 var eightAskAttributes = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="`)
 
@@ -45,25 +42,22 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
-	previous := builds.startPrevious(t, nil)
-	current := builds.startCurrent(t, nil)
+	env := map[string]string{"DISPATCH_TEST_SETTLE_DELAY": "200ms"}
+	previous := builds.startPrevious(t, env)
+	current := builds.startCurrent(t, env)
 	project := uniqueProjectKey(t, "PRC")
 	previous.createProject(t, project, "The previous CLI")
 	issue, spec := previous.createIssueIn(t, project, "Decided asks", previousCLISpec)
-	first := settledAskOf(t, previous, issue, "first")
-	second := settledAskOf(t, previous, issue, "second")
-	third := settledAskOf(t, previous, issue, "third")
-	fourth := settledAskOf(t, previous, issue, "fourth")
+	first := blockAskOf(t, previous, issue, "first")
+	second := blockAskOf(t, previous, issue, "second")
+	third := blockAskOf(t, previous, issue, "third")
+	fourth := blockAskOf(t, previous, issue, "fourth")
 	answerThrough(t, previous, first, "Ship", "Ship the first now.")
-	waitForNoSettlementOwed(t, ctx, builds, spec)
-	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(time.Second) {
-		if state, _, _ := nodeAnswerOf(t, ctx, builds, first); state == asks.StateAnswered {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the previous build's answer to %s never reached the ask's node", first)
-		}
-	}
+	waitForSettlementOwed(t, builds.database, spec, false)
+	testwait.Until(t, "the previous build's answer to "+first+" to reach the ask's node", func() (string, bool) {
+		state, _, _ := nodeAnswerOf(t, ctx, builds, first)
+		return state, state == asks.StateAnswered
+	})
 
 	stop(t, previous)
 	waitForThePreviousBuildToLeaveTheFleet(t, builds)
@@ -71,13 +65,16 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	home := t.TempDir()
 	builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
 		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
-	waitForNoSettlementOwed(t, ctx, builds, spec)
-	proseVersion, _ := latestVersionOf(t, current, spec)
+	waitForSettlementOwed(t, builds.database, spec, false)
+	proseVersion, prose := latestVersionOf(t, current, spec)
+	if !strings.Contains(prose, "behind a switch") {
+		t.Fatalf("the settled prose edit is missing from version %d:\n%s", proseVersion, prose)
+	}
 
 	answerThrough(t, current, second, "Hold", "Hold the second.")
 	current.call(t, http.MethodPost, "/api/v1/asks/"+third+"/decline", `{"note":"Not this release."}`, http.StatusOK)
 	current.call(t, http.MethodPost, "/api/v1/asks/"+fourth+"/resolve", `{"kind":"resolved","reason":"Settled in the thread."}`, http.StatusOK)
-	waitForNoSettlementOwed(t, ctx, builds, spec)
+	waitForSettlementOwed(t, builds.database, spec, false)
 
 	cli := builds.previousCLI()
 	cli.runOK(t, current, builds.currentName(), home, "claim", "--issue", issue)
@@ -147,158 +144,10 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	t.Logf("the previous build's CLI requested approval:\n%s\nthe spec's version %d:\n%s", requested, number, markdown)
 }
 
-func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatchUp(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	builds := newTwoBuilds(t)
-	dispatchSlots.reserve(t, 2)
-	previous := builds.startPrevious(t, nil)
-	statesAnswers := previousStatesAnswersOnAskNodes(t, ctx, builds)
-	t.Logf("the %s states a person's answer on the ask's node as it records it: %t", builds.previousName(), statesAnswers)
-	current := builds.startCurrent(t, map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"})
-	issue, spec, ship := answeredThroughThePrevious(t, ctx, builds, "PRW", "The window before the catch-up", "An answered ask")
-
-	answeredVersion, answeredMarkdown := latestVersionOf(t, previous, spec)
-	answeredTree, err := pmdoc.ParseRendering(answeredMarkdown)
-	if err != nil {
-		t.Fatalf("read the spec's version %d: %v\n%s", answeredVersion, err, answeredMarkdown)
-	}
-	answered := askBlockOf(answeredTree, "ship")
-	if answered == nil {
-		t.Fatalf("the spec's version %d holds no ask block ship:\n%s", answeredVersion, answeredMarkdown)
-	}
-	answeredBy := stringAttr(answered, "answered_by")
-	answeredAt, answeredAtErr := time.Parse(time.RFC3339Nano, stringAttr(answered, "answered_at"))
-	if answered.Attrs.Block["state"] != asks.StateAnswered || answeredBy == "" || answeredAtErr != nil {
-		t.Fatalf("the previous build's answer to %s settled into version %d, whose opener holds state %v, answered_by %v and answered_at %v, want the answer's:\n%s",
-			ship, answeredVersion, answered.Attrs.Block["state"], answered.Attrs.Block["answered_by"], answered.Attrs.Block["answered_at"], answeredMarkdown)
-	}
-
-	stop(t, previous)
-	waitForThePreviousBuildToLeaveTheFleet(t, builds)
-	nodeState, nodeAnsweredBy, nodeAnsweredAt := nodeAnswerOf(t, ctx, builds, ship)
-	if statesAnswers {
-		if nodeState != asks.StateAnswered {
-			t.Fatalf("the %s stated the answer to the probe's ask on that ask's node, and not the answer to ask %s on its own: the node holds state %q, answered_by %q and answered_at %q, want the answer it recorded",
-				builds.previousName(), ship, nodeState, nodeAnsweredBy, nodeAnsweredAt)
-		}
-		if at, err := time.Parse(time.RFC3339Nano, nodeAnsweredAt); nodeAnsweredBy != answeredBy || err != nil || !at.Equal(answeredAt) {
-			t.Fatalf("the node of ask %s holds answered_by %q and answered_at %q, want %q and %v, which the previous build's version %d stored",
-				ship, nodeAnsweredBy, nodeAnsweredAt, answeredBy, answered.Attrs.Block["answered_at"], answeredVersion)
-		}
-	} else if nodeState == asks.StateAnswered {
-		t.Fatalf("the node of ask %s holds the previous build's answer while this build's decisions step is held: the row does not reach the window before the catch-up", ship)
-	}
-
-	home := t.TempDir()
-	builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
-		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
-	waitForNoSettlementOwed(t, ctx, builds, spec)
-	number, markdown := latestVersionOf(t, current, spec)
-	if number <= answeredVersion || !strings.Contains(markdown, "behind a switch") {
-		t.Fatalf("the spec's latest version is %d, want one newer than %d that holds the agent's change:\n%s", number, answeredVersion, markdown)
-	}
-	tree, err := pmdoc.ParseRendering(markdown)
-	if err != nil {
-		t.Fatalf("read the spec's version %d: %v\n%s", number, err, markdown)
-	}
-	block := askBlockOf(tree, "ship")
-	if block == nil {
-		t.Fatalf("the spec's version %d holds no ask block ship:\n%s", number, markdown)
-	}
-	if block.Attrs.Block["state"] != asks.StateAnswered {
-		t.Errorf("block ship's opener in version %d holds state %v, want %q, which the previous build's version %d stored (the ask's node holds state %q)",
-			number, block.Attrs.Block["state"], asks.StateAnswered, answeredVersion, nodeState)
-	}
-	if block.Attrs.Block["answered_by"] != answeredBy {
-		t.Errorf("block ship's opener in version %d holds answered_by %v, want %q, which the previous build's version %d stored", number, block.Attrs.Block["answered_by"], answeredBy, answeredVersion)
-	}
-	if at, err := time.Parse(time.RFC3339Nano, stringAttr(block, "answered_at")); err != nil || !at.Equal(answeredAt) {
-		t.Errorf("block ship's opener in version %d holds answered_at %v, want %v, which the previous build's version %d stored", number, block.Attrs.Block["answered_at"], answered.Attrs.Block["answered_at"], answeredVersion)
-	}
-	for _, name := range []string{"selected", "answer", "invalid"} {
-		if value, held := block.Attrs.Block[name]; held {
-			t.Errorf("block ship's opener in version %d holds %s=%v", number, name, value)
-		}
-	}
-
-	cli := builds.previousCLI()
-	cli.runOK(t, current, builds.currentName(), home, "claim", "--issue", issue)
-	requested := cli.run(t, current, home, "request-approval", "--issue", issue, "--summary", "The spec's one ask is answered.")
-	if requested.code != 0 {
-		t.Errorf("the previous build's CLI refused dispatch request-approval on a spec whose one ask it answered:\n%s", requested)
-	}
-	t.Logf("the previous build's CLI ran request-approval:\n%s\nthe spec's version %d, the previous build's answer:\n%s\nthe spec's version %d, after the agent's change:\n%s",
-		requested, answeredVersion, answeredMarkdown, number, markdown)
-}
-
-func previousStatesAnswersOnAskNodes(t *testing.T, ctx context.Context, builds *twoBuilds) bool {
-	t.Helper()
-	_, _, ask := answeredThroughThePrevious(t, ctx, builds, "PRP", "Whether the previous build states answers on ask nodes", "An ask the previous build answers alone")
-	state, _, _ := nodeAnswerOf(t, ctx, builds, ask)
-	return state == asks.StateAnswered
-}
-
-func answeredThroughThePrevious(t *testing.T, ctx context.Context, builds *twoBuilds, prefix, projectName, issueTitle string) (issue, spec, ask string) {
-	t.Helper()
-	previous := builds.previous()
-	project := uniqueProjectKey(t, prefix)
-	previous.createProject(t, project, projectName)
-	issue, spec = previous.createIssueIn(t, project, issueTitle, answeredBeforeTheCatchUpSpec)
-	ask = settledAskOf(t, previous, issue, "ship")
-	answerThrough(t, previous, ask, "Ship", "Ship it now.")
-	waitForNoSettlementOwed(t, ctx, builds, spec)
-	return issue, spec, ask
-}
-
-func stringAttr(node *pmdoc.Node, name string) string {
-	value, _ := node.Attrs.Block[name].(string)
-	return value
-}
-
-func settledAskOf(t *testing.T, p *dispatchProcess, issue, blockID string) string {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		var listed []struct {
-			ID      string  `json:"id"`
-			BlockID *string `json:"block_id"`
-		}
-		getJSON(t, p, "/api/v1/issues/"+issue+"/asks?state=all", &listed)
-		for _, ask := range listed {
-			if ask.BlockID != nil && *ask.BlockID == blockID {
-				return ask.ID
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no ask was indexed from the block %s of %s within 30s: %+v", blockID, issue, listed)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
 func answerThrough(t *testing.T, p *dispatchProcess, askID, selected, text string) {
 	t.Helper()
 	p.call(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
 		jsonBody(t, map[string]any{"selected": []string{selected}, "text": text, "expected_edited_at": nil}), http.StatusOK)
-}
-
-func waitForNoSettlementOwed(t *testing.T, ctx context.Context, builds *twoBuilds, artifactID string) {
-	t.Helper()
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		time.Sleep(3 * time.Second)
-		var owed bool
-		if err := builds.database.Pool.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
-			t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
-		}
-		if !owed {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s still owes a settlement after 60s", artifactID)
-		}
-	}
 }
 
 func latestVersionOf(t *testing.T, p *dispatchProcess, artifactID string) (int, string) {

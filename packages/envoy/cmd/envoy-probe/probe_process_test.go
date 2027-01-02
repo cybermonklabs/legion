@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -469,24 +470,20 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 }
 
 // A probe with a session on the native path serves on /metrics exactly the series of its list: each
-// # TYPE line of its /metrics is a line of testdata/served-series.txt, and each line of the file is
-// one it serves, from its start, before any send. A probe without that session, with either kind of
-// credential, serves the same list less that session's series. With -update the test writes the file from what the first one served.
+// # TYPE line of its /metrics, and the series of each sample there that carries labels, its name and
+// labels without its value, is a line of testdata/served-series.txt, and each line of the file is one
+// it serves, from its start, before any send. A probe without that session, with either kind of
+// credential, serves the same list less that session's series. With -update the test writes the file
+// from what the first one served.
 func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 	t.Parallel()
 	servedBy := func(options probeOptions) []string {
 		t.Helper()
 		options.binary, options.listenerURL, options.natsURL = probeBinary(t, false), "http://"+testport.Refused(t), testnats.URL(t)
 		body := startProbe(t, options).scrape(t)
-		var served []string
-		for line := range strings.Lines(body) {
-			if line = strings.TrimSpace(line); strings.HasPrefix(line, "# TYPE ") {
-				served = append(served, line)
-			}
-		}
-		slices.Sort(served)
-		if len(served) == 0 {
-			t.Fatalf("/metrics answered no # TYPE line:\n%s", body)
+		served, err := metricstest.ServedSeries(body)
+		if err != nil {
+			t.Fatalf("read /metrics: %v\n%s", err, body)
 		}
 		return served
 	}
@@ -514,7 +511,9 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 		t.Errorf("the /metrics of the probe with a session on the native path differs from %s (go test -run '^TestTheProbeServesEverySeriesOfItsList$' ./cmd/envoy-probe/ -update writes it again):\nlisted:\n%s\nserved:\n%s",
 			servedSeriesFile, strings.Join(listed, "\n"), strings.Join(served, "\n"))
 	}
-	less := slices.DeleteFunc(slices.Clone(listed), func(line string) bool { return strings.HasPrefix(line, "# TYPE envoy_probe_native_") })
+	less := slices.DeleteFunc(slices.Clone(listed), func(line string) bool {
+		return strings.HasPrefix(strings.TrimPrefix(line, "# TYPE "), "envoy_probe_native_")
+	})
 	if len(less) == len(listed) {
 		t.Errorf("%s lists no series of the session on the native path", servedSeriesFile)
 	}

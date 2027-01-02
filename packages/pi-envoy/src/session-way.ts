@@ -1,0 +1,107 @@
+import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
+import type { RecordView } from "@legion/envoy-client/host/records";
+import type { OpenRecord } from "@legion/envoy-client/host/session-mail-host";
+import {
+  openSessionTransport,
+  type RelayStart,
+  type SessionTransport,
+  type SessionTransportSetup,
+} from "@legion/envoy-client/host/session-transport";
+
+export interface SessionWaySetup
+  extends Omit<SessionTransportSetup, "mail" | "save" | "startRelay" | "view"> {
+  readonly records: RecordRuntime;
+  readonly openedView: RecordView;
+  readonly startsFirst: boolean;
+  readonly recordOf: (session: string) => Promise<OpenRecord | undefined>;
+  readonly relayBegins: () => void;
+  readonly relayEnds: () => Promise<void>;
+}
+
+export interface SessionWay {
+  readonly sessionID: string;
+  readonly records: RecordRuntime;
+  readonly transport: SessionTransport;
+  readonly started: Promise<void>;
+  readonly relay: RelayStart | undefined;
+  readonly hasLeft: boolean;
+  isReplaced: boolean;
+  keepView(): void;
+  leave(): Promise<void>;
+}
+
+export function openSessionWay({
+  records,
+  openedView,
+  startsFirst,
+  recordOf,
+  relayBegins,
+  relayEnds,
+  ...setup
+}: SessionWaySetup): SessionWay {
+  let relay: RelayStart | undefined;
+  let lastView: Promise<RecordView> | undefined;
+  const transport = openSessionTransport({
+    ...setup,
+    view: () => lastView ?? records.view(),
+    save: (payload) => records.save("native-session", payload),
+    mail: async () => ({
+      binding: records.binding,
+      records: records.records,
+      hold: records.hold,
+      startsFirst,
+      record: "kept",
+      recordOf,
+    }),
+    async startRelay(given) {
+      relay = given;
+      relayBegins();
+      return {
+        async close() {
+          relay = undefined;
+          await relayEnds();
+        },
+        sendFrame: () => false,
+        onOrder: () => undefined,
+      };
+    },
+  });
+  return {
+    sessionID: setup.sessionId,
+    records,
+    transport,
+    started: transport.start(),
+    get relay() {
+      return relay;
+    },
+    get hasLeft() {
+      return lastView !== undefined;
+    },
+    isReplaced: false,
+    keepView() {
+      lastView ??= Promise.resolve(openedView);
+    },
+    async leave() {
+      lastView = records.view();
+      await transport.leave();
+      lastView = records.view();
+      await lastView;
+    },
+  };
+}
+
+export function relayLease(records: RecordRuntime): RecordRuntime {
+  const lease = new AbortController();
+  return {
+    ...records,
+    deliver: (request) =>
+      records.deliver({
+        ...request,
+        signal:
+          request.signal === undefined
+            ? lease.signal
+            : AbortSignal.any([lease.signal, request.signal]),
+      }),
+    close: () => lease.abort(new Error("the relay closed")),
+  };
+}

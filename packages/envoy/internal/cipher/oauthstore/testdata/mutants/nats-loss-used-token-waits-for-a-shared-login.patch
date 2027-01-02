@@ -1,0 +1,14 @@
+# nats-loss-used-token-waits-for-a-shared-login: a used refresh token that comes again waits for each trade that stores a token of its login.
+# package: ./internal/cipher/api/
+# must fail: TestALoginThatATradeSharesHoldsUpNoRefreshToken
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -892,7 +892,7 @@
+ // RevokeRefreshToken, the library's next step, ends the login.
+ func (s *Store) DeleteRefreshTokenSession(ctx context.Context, signature string) error {
+ 	if _, err := s.db(ctx).Exec(ctx, `select 1 from launcher_credentials
+-		where id = (select credential_id from oauth_refresh_tokens where signature = $1) for no key update`, signature); err != nil {
++		where id = (select credential_id from oauth_refresh_tokens where signature = $1) for update`, signature); err != nil {
+ 		return fmt.Errorf("lock the refresh token's login: %w", err)
+ 	}
+ 	if _, err := s.db(ctx).Exec(ctx, `delete from oauth_refresh_tokens where signature = $1`, signature); err != nil {

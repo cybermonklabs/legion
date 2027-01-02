@@ -42,7 +42,7 @@ export function subscribedDocument(id: string, label: string): Subscribed {
 
 export function useUnsubscribe(
   list: Subscribed | undefined,
-  subscribers: readonly Subscriber[] | undefined,
+  subscribers: readonly Subscriber[],
   holdThrough?: ListedWriteOptions<Subscribed, null, null>["holdThrough"]
 ): ListedWrite {
   const agentText = useCachedAgentText();
@@ -53,7 +53,7 @@ export function useUnsubscribe(
       unsubscribeWriteName(
         agentText.sessionText(
           sessionId,
-          subscribers?.find((row) => row.session_id === sessionId)?.title
+          subscribers.find((row) => row.session_id === sessionId)?.title
         ),
         label
       ),

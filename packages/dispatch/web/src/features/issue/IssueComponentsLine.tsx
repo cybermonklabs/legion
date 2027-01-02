@@ -108,8 +108,7 @@ export function IssueComponentsLine({
   const value = "max-w-full [overflow-wrap:anywhere]";
   const quiet = page === null ? textMutedOnSurface : pageQuietText;
   const write = useIssueComponents(issue);
-  const refusal = write.stopped ? null : write.error;
-  useDetailsRefusal(refusal);
+  useDetailsRefusal(write.error, write.stopped);
   const inheritedFrom =
     components.inherited_from === null ? null : (
       <span className={`${part} text-xs ${quiet}`} {...page?.pageChrome}>
@@ -136,7 +135,7 @@ export function IssueComponentsLine({
   const chips = [
     ...(components.ids ?? []).map((id) => (
       <span
-        className={`inline-flex ${part} items-center rounded-full px-2 py-0.5 text-xs font-medium ${page === null ? `${badgePrimary.bg} ${badgePrimary.text}` : pageLabelChip}`}
+        className={`inline-flex min-h-5 ${part} items-center rounded-full px-2 text-xs font-medium ${page === null ? `${badgePrimary.bg} ${badgePrimary.text}` : pageLabelChip}`}
         data-component-chip={limit === undefined ? undefined : ""}
         hidden={drawnChips?.has(id) === false}
         key={id}
@@ -147,7 +146,7 @@ export function IssueComponentsLine({
     )),
     ...(components.unknown ?? []).map((id) => (
       <span
-        className={`inline-flex ${part} items-center rounded-full px-2 py-0.5 text-xs font-medium ${page === null ? `${badgeHigh.bg} ${badgeHigh.text}` : pageWaitingChip}`}
+        className={`inline-flex min-h-5 ${part} items-center rounded-full px-2 text-xs font-medium ${page === null ? `${badgeHigh.bg} ${badgeHigh.text}` : pageWaitingChip}`}
         data-component-chip={limit === undefined ? undefined : ""}
         hidden={drawnChips?.has(id) === false}
         key={`retired-${id}`}
@@ -209,7 +208,7 @@ export function IssueComponentsLine({
         <QueryError
           error={sources.error}
           message="Components unavailable: this project's architecture sources could not be read."
-          onRetry={() => void sources.refetch()}
+          onRetry={() => sources.refetch()}
           retrying={sources.isFetching}
         />
       ) : sources.data.length === 0 ? (

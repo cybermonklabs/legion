@@ -3,265 +3,67 @@
 package api
 
 import (
+	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-type AgentConversationMessageForTest = agentConversationMessage
+var CommentPostAttemptsReadForTest = conversations.CommentPostAttempts.Read
 
-var AgentConversationRootsCTEForTest = agentConversationRootsCTE
+var MessagePostAttemptsReadForTest = conversations.MessagePostAttempts.Read
 
-const AgentEventFrameForTest = agentEventFrame
-
-const AgentEventReplayForTest = agentEventReplay
-
-type AgentFrameWireForTest = agentFrameWire
-
-var AgentFrameWirePrepareForTest = (*agentFrameWire).prepare
-
-type AgentInterruptNoAnswerResponseForTest = agentInterruptNoAnswerResponse
-
-type AgentInterruptResponseForTest = agentInterruptResponse
-
-const AgentLastActivityQueryForTest = agentLastActivityQuery
-
-func AgentMessageV2AgentConversationMessageForTest(v *agentMessageV2) agentConversationMessage {
-	return v.agentConversationMessage
+var ServerCommentListAnswerForTest = func(s *server, ctx context.Context, who model.Actor, owner core.Owner, filter string, name string, trees bool, basis conversationkit.CommentListBasis) (*core.CommentList, error) {
+	return conversationkit.Of(s.Server).CommentListAnswer(ctx, who, owner, filter, name, trees, basis)
 }
 
-func AgentPublishRecorderStoredForTest(v *AgentPublishRecorder) []RecordedCopyForTest {
-	stored := v.stored()
-	copies := make([]RecordedCopyForTest, len(stored))
-	for index, held := range stored {
-		copies[index] = RecordedCopyForTest{Subject: held.subject, MsgID: held.msgID, Envelope: held.envelope}
-	}
-	return copies
+var ServerCreateStoredMessageForTest = func(s *server, ctx context.Context, chosenID string, issueKey *string, input core.CreateMessageInput, delivery string, connectedOnly bool, actor model.Actor, recovery *core.RecoveryHandle[core.MessageRecovery]) (model.Message, *displaymodel.WriteAdvice, error) {
+	return conversationkit.Of(s.Server).CreateStoredMessage(ctx, chosenID, issueKey, input, delivery, connectedOnly, actor, recovery)
 }
-
-const AgentStreamBufferBytesForTest = agentStreamBufferBytes
-
-func AgentStreamReplayStateForTest(v *agentStreamReplay) replayAnswer { return v.state }
-
-const AgentStreamRetryForTest = agentStreamRetry
-
-var AnswerReplyForTest = answerReply
-
-func AttemptClaimClaimedAtForTest(v *attemptClaim) *time.Time { return &v.claimedAt }
-
-var CommentPostAttemptsReadForTest = commentPostAttempts.read
-
-type CommentBodyBlockV2ForTest = commentBodyBlockV2
-
-type CommentListWarmPlanFieldsForTest struct {
-	Active      time.Duration
-	Lists       int
-	MinComments int
-}
-
-const DeletedPostDeliveryErrorForTest = deletedPostDeliveryError
-
-func DeliveryTargetTitleForTest(v *deliveryTarget) string { return v.title }
-
-func EventStreamRelayServerForTest(v *core.EventStreamRelay) *server {
-	return func(state *core.Server) *server {
-		if state == nil {
-			return nil
-		}
-		return &server{Server: state}
-	}(v.Server)
-}
-
-type HandoffRedirectFieldsForTest struct {
-	KeepForRole    string
-	ListenerAnswer ResolvedMention
-}
-
-func HandoffRedirectListenerAnswerForTest(v *handoffRedirect[ResolvedMention]) *ResolvedMention {
-	return &v.listenerAnswer
-}
-
-var InboxReadReplyThreadsForTest = inboxReadReplyThreads
-
-var InboxRestoreAgentThreadsForTest = inboxRestoreAgentThreads
-
-var InboxRestoreReplyThreadsForTest = inboxRestoreReplyThreads
-
-var IntentMayRetryForTest = intentMayRetry
-
-var IssueSubjectsForTest = issueSubjects
-
-const LateStopAnswerWindowForTest = lateStopAnswerWindow
-
-const ListenerUnreachablePrefixForTest = listenerUnreachablePrefix
-
-const LiveEndedDroppedForTest = liveEndedDropped
-
-type LiveUpgradeResolvedKeyForTest = liveUpgradeResolvedKey
-
-const MaxLiveReplayBytesForTest = maxLiveReplayBytes
-
-var MessagePostAttemptsReadForTest = messagePostAttempts.read
-
-var MyAgentCountedInboxRowsQueryForTest = myAgentCountedInboxRowsQuery
-
-var MyAgentDismissedForwardQueryForTest = myAgentDismissedForwardQuery
-
-var MyAgentDismissedFromQueryForTest = myAgentDismissedFromQuery
-
-var MyAgentInboxRowsQueryForTest = myAgentInboxRowsQuery
-
-type MyRepliesCursorFieldsForTest struct {
-	At     string
-	Thread string
-}
-
-var MyRepliesDismissedForwardQueryForTest = myRepliesDismissedForwardQuery
-
-var MyRepliesDismissedFromQueryForTest = myRepliesDismissedFromQuery
-
-var MyRepliesInboxCountQueryForTest = myRepliesInboxCountQuery
-
-var MyRepliesInboxPageQueryForTest = myRepliesInboxPageQuery
-
-type MyThreadsV2ForTest = myThreadsV2
-
-func NewCommentListWarmPlanForTest(f CommentListWarmPlanFieldsForTest) *commentListWarmPlan {
-	return &commentListWarmPlan{active: f.Active, lists: f.Lists, minComments: f.MinComments}
-}
-
-func NewHandoffRedirectForTest(f HandoffRedirectFieldsForTest) *handoffRedirect[ResolvedMention] {
-	return &handoffRedirect[ResolvedMention]{keepForRole: f.KeepForRole, listenerAnswer: f.ListenerAnswer}
-}
-
-var NewLiveSocketForTest = newLiveSocket
-
-func NewMyRepliesCursorForTest(f MyRepliesCursorFieldsForTest) *myRepliesCursor {
-	return &myRepliesCursor{at: f.At, thread: f.Thread}
-}
-
-func NewPressTimeForTest(f PressTimeFieldsForTest) *pressTime {
-	return &pressTime{at: f.At, done: f.Done}
-}
-
-func NewResolvedDeliveryForTest(f ResolvedDeliveryFieldsForTest) *resolvedDelivery {
-	return &resolvedDelivery{body: f.Body, frame: f.Frame, idempotencyKey: f.IdempotencyKey, post: f.Post, route: f.Route, target: f.Target, wanted: f.Wanted}
-}
-
-func NewSystemFrameForTest(f SystemFrameFieldsForTest) systemFrame {
-	return systemFrame{id: f.ID, body: f.Body, writer: f.Writer, key: f.Key, mode: f.Mode}
-}
-
-var OpenCommentDeliveryAttemptForTest = openCommentDeliveryAttempt
-
-type PendingAttemptsReadForTest = pendingAttemptsRead
-
-var PostHistoryOwnerForTest = postHistoryOwner
-
-func PressTimeDoneForTest(v *pressTime) chan struct{} { return v.done }
-
-type PressTimeFieldsForTest struct {
-	At   time.Time
-	Done chan struct{}
-}
-
-type PressTimeForTest = pressTime
-
-var QueueDeletedPostSettlementForTest = queueDeletedPostSettlement
-
-const ReceiptTimeoutTextForTest = receiptTimeoutText
-
-type RecordedCopyForTest struct {
-	Subject, MsgID string
-	Envelope       contracts.Envelope
-}
-
-type ReplayAnswerForTest = replayAnswer
-
-const ReplayUnansweredForTest = replayUnanswered
-
-func ResolvedDeliveryConnectedOnlyForTest(v *resolvedDelivery) *bool { return &v.connectedOnly }
-
-type ResolvedDeliveryFieldsForTest struct {
-	Body           string
-	Frame          []byte
-	IdempotencyKey string
-	Post           listenerwire.DispatchPost
-	Route          string
-	Target         ResolvedMention
-	Wanted         contracts.ExpectsReply
-}
-
-func ResolvedDeliveryFrameForTest(v *resolvedDelivery) *[]byte { return &v.frame }
-
-type ResolvedDeliveryForTest = resolvedDelivery
-
-func ResolvedMentionRedirectForTest(v *ResolvedMention) *handoffRedirect[ResolvedMention] {
-	return v.redirect
-}
-
-func RunningSubscriptionDoneForTest(v *runningSubscription) chan struct{} { return v.done }
-
-type RunningSubscriptionForTest = runningSubscription
-
-var ScanMyReplyAnswerForTest = scanMyReplyAnswer
-
-var ScanMyReplyRowForTest = scanMyReplyRow
-
-func SendOutcomeKeptForTest(v *sendOutcome) bool { return v.kept }
-
-var SendOutcomeObserveDeliveredForTest = sendOutcome.observeDelivered
-
-func SendOutcomeReachedForTest(v *sendOutcome) string { return v.reached }
-
-func SendOutcomeRefusedForTest(v *sendOutcome) *ResolvedMention { return v.refused }
-
-var ServerCommentListAnswerForTest = (*server).CommentListAnswer
-
-var ServerCreateBroadcastForTest = (*server).createBroadcast
-
-var ServerCreateStoredMessageForTest = (*server).CreateStoredMessage
 
 func ServerEscapeNoticePartiesForTest(v *server) *func(string) string { return &v.EscapeNoticeParties }
 
-var ServerKeyedRunLimitForTest = (*server).keyedRunLimit
-
-var ServerLiveSocketAgeForTest = (*server).liveSocketAge
-
-var ServerLoadOwnerCommentsForTest = (*server).LoadOwnerComments
-
-var ServerRecordCommentIntentResolutionForTest = (*server).recordCommentIntentResolution
-
-var ServerReplayAgentStreamForTest = (*server).replayAgentStream
-
-var ServerSendResolvedDeliveryForTest = (*server).sendResolvedDelivery
-
-var ServerSendSystemFrameForTest = (*server).sendSystemFrame
-
-var ServerStartAgentSubscriptionForTest = (*server).startAgentSubscription
-
-var ServerWaitForAgentStopForTest = (*server).waitForAgentStop
-
-var ServerWarmCommentListsForTest = (*server).warmCommentLists
-
-var SideQuestionFrameForTest = sideQuestionFrame
-
-const StopAnswerWaitForTest = stopAnswerWait
-
-const StopPressTimeQueryForTest = stopPressTimeQuery
-
-const StoreUnconfirmedTextForTest = storeUnconfirmedText
-
-const SubscriptionSessionColumnForTest = subscriptionSessionColumn
-
-type SystemFrameFieldsForTest struct {
-	ID, Body, Writer, Key, Mode string
+var ServerKeyedRunLimitForTest = func(s *server) time.Duration {
+	return (&apiaccess.Server{Server: s.Server}).KeyedRunLimit()
 }
 
-var WithAfterForTest = withAfter
+var ServerLiveSocketAgeForTest = func(s *server) time.Duration {
+	return (&apiaccess.Server{Server: s.Server}).LiveSocketAge()
+}
+
+var ServerLoadOwnerCommentsForTest = func(s *server, ctx context.Context, q core.Queryer, who model.Actor, scopeFor model.Actor, owner core.Owner, artifactFilter string) ([]model.Comment, error) {
+	return conversationkit.Of(s.Server).LoadOwnerComments(ctx, q, who, scopeFor, owner, artifactFilter)
+}
+
+var ServerRecordCommentIntentResolutionForTest = func(s *server, arg0 context.Context, arg1 model.DeliveryIntent, arg2 model.Comment, arg3 conversations.ResolvedMention, arg4 conversations.AttemptClaim, arg5 *string) (model.CommentDelivery, conversations.AttemptClaim, bool, error) {
+	return (&conversations.Server{Server: s.Server}).RecordCommentIntentResolution(arg0, arg1, arg2, arg3, arg4, arg5)
+}
+
+var ServerReplayAgentStreamForTest = func(s *server, arg0 context.Context, arg1 agentstream.Source, arg2 string) apiaccess.AgentStreamReplay {
+	return (&apiaccess.Server{Server: s.Server}).ReplayAgentStream(arg0, nil, arg1, arg2)
+}
+
+var ServerSendResolvedDeliveryForTest = func(s *server, arg0 context.Context, arg1 conversations.PreparedDelivery) conversations.SendOutcome {
+	return (&conversations.Server{Server: s.Server}).SendResolvedDelivery(arg0, arg1)
+}
+
+func ServerStartAgentSubscriptionForTest(v *server, ctx context.Context, stream core.LiveStreamer, sub, sessionID string) core.LiveSubscription {
+	return (&apiaccess.Server{Server: v.Server}).StartAgentSubscription(model.WithSocketReader(ctx, model.ServerReader), stream, sub, sessionID)
+}
+
+var ServerWaitForAgentStopForTest = func(s *server, arg0 context.Context, arg1 model.Actor, arg2 string, arg3 string, arg4 time.Time, arg5 time.Time, arg6 *conversations.PressTime) (agentstream.Frame, error) {
+	return (&conversations.Server{Server: s.Server}).WaitForAgentStop(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
+}
+
+var ServerWarmCommentListsForTest = func(s *server, arg0 context.Context, arg1 conversations.CommentListWarmPlan) {
+	(&conversations.Server{Server: s.Server}).WarmCommentLists(arg0, arg1)
+}

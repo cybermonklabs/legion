@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/hold.go b/packages/envoy/internal/fanout/fanouttest/hold.go
+--- a/packages/envoy/internal/fanout/fanouttest/hold.go
++++ b/packages/envoy/internal/fanout/fanouttest/hold.go
+@@ -66,7 +66,7 @@
+ 			return
+ 		}
+ 		if came {
+-			waiting = append(waiting, waitingWrite{call: call, due: time.Now().Add(time.Duration(h.wait.Load()))})
++			waiting = append(waiting, waitingWrite{call: call, due: time.Now().Add(0 * time.Duration(h.wait.Load()))})
+ 			slices.SortStableFunc(waiting, func(a, b waitingWrite) int { return a.due.Compare(b.due) })
+ 		}
+ 		for len(waiting) > 0 && !time.Now().Before(waiting[0].due) {

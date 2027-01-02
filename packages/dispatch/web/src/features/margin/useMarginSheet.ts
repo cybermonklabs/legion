@@ -8,8 +8,7 @@ import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, IssueDetails } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { composerNameOf } from "../conversation/composer-names";
-import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
-import type { SaveCommentEdit } from "../conversation/send-request";
+import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { type AwayDraft, useUnsentDrafts } from "../conversation/unsent-drafts";
 import { keptForOtherWords, stoppedOfferOf } from "../conversation/useKeptDrafts";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
@@ -19,16 +18,18 @@ import { eventItemId } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
+import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { focusOnDocument } from "../shell/roving";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import type { MarginSheetModel } from "./MarginSheet";
 import {
-  MARGIN_REPLY_SEND_KEY,
+  heldMarginReply,
   marginComposeKeptKey,
   marginComposeSendKey,
   marginReplySendKey,
   useMargin,
+  useMarginHeldReplyIds,
   useMarginHover,
 } from "./margin-context";
 import {
@@ -40,10 +41,14 @@ import {
   marginItemId,
   marginItemMarkId,
   threadMarkId,
+  useMarginCommentEdit,
   useMarginItems,
   useMarginOwner,
 } from "./useMarginItems";
 import { useMarginListeners } from "./useMarginListeners";
+import { useMarginReply } from "./useMarginReply";
+
+const NO_PHONE_REPLY = marginReplySendKey("");
 
 export function isFoldedAsk(ask: Pick<Ask, "state" | "resolution">): boolean {
   const kind = ask.resolution?.kind;
@@ -140,38 +145,14 @@ export function useMarginSheet(
   const [expandedOwnerId, setExpandedOwnerId] = useState<string>();
   const [expandedThreadKey, setExpandedThreadKey] = useState<string>();
   const [editingCommentId, setEditingCommentId] = useState<string>();
-  const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
-  const [sheetThreadKey, setSheetThreadKey] = useState<string>();
+  const [sheetThread, setSheetThread] = useState<{ key: string; visit?: string }>();
   const [showResolved, setShowResolved] = useState(false);
   const readerClosed = useRef({ review: false, thread: false });
   const openReview = useCallback((ownerId: string) => {
     readerClosed.current.review = false;
     setExpandedOwnerId(ownerId);
   }, []);
-  const openThread = useCallback((key: string) => {
-    readerClosed.current.thread = false;
-    setSheetThreadKey(key);
-  }, []);
-  const heldReplies = useHeldSendsUnder(MARGIN_REPLY_SEND_KEY);
-  const heldReplyKeys = useMemo(
-    () =>
-      new Set(
-        heldReplies.flatMap((held) =>
-          held.request.replyTo === null ? [] : [held.request.replyTo.id]
-        )
-      ),
-    [heldReplies]
-  );
-  const sheetReplyKey = useMemo(() => marginReplySendKey(sheetThreadKey ?? ""), [sheetThreadKey]);
-  const { sending: sheetReplySending, sendingNow: sheetReplySendingNow } = useSending(
-    sheetReplyKey,
-    { untilDeadline: true }
-  );
-  const closeThread = useCallback(() => {
-    if (sheetReplySendingNow()) return;
-    readerClosed.current.thread = true;
-    setSheetThreadKey(undefined);
-  }, [sheetReplySendingNow]);
+  const heldReplyKeys = useMarginHeldReplyIds();
   const marginRef = useRef<HTMLElement>(null);
   const issue = useQuery({
     ...issueQuery(issueKey, newPage),
@@ -193,20 +174,32 @@ export function useMarginSheet(
     [issue.isPending, newPage]
   );
   const visibleArtifactId = visibleArtifact?.id;
+  const shownArtifact =
+    drawer !== undefined &&
+    issue.data?.artifacts?.some((artifact) => artifact.id === shownCompose?.artifact) === true
+      ? shownCompose?.artifact
+      : undefined;
+  const shownArtifactSend = useHeldSend(
+    shownArtifact === undefined ? undefined : marginComposeSendKey(shownArtifact)
+  );
+  const composeArtifactId =
+    shownArtifact !== undefined &&
+    (composes.get(shownArtifact)?.open !== undefined || shownArtifactSend !== undefined)
+      ? shownArtifact
+      : visibleArtifactId;
+  const composeElsewhere = composeArtifactId !== visibleArtifactId;
+  const arrivalCompose =
+    visibleArtifactId === undefined ? undefined : composes.get(visibleArtifactId)?.open;
   const documentCompose =
-    visibleArtifactId === undefined ? undefined : composes.get(visibleArtifactId);
+    composeArtifactId === undefined ? undefined : composes.get(composeArtifactId);
   const pendingCompose = documentCompose?.open;
   const keptAside = useHeldSend(
-    visibleArtifactId === undefined ? undefined : marginComposeKeptKey(visibleArtifactId)
+    composeArtifactId === undefined ? undefined : marginComposeKeptKey(composeArtifactId)
   );
   const unsent = useUnsentDrafts();
   const composeName =
-    visibleArtifactId === undefined ? "" : composerNameOf(marginComposeSendKey(visibleArtifactId));
-  const keptForWords = unsent.useAway(composeName);
-  const keptDrafts = useMemo(
-    () => keptForWords.filter((away) => away.anchor !== undefined),
-    [keptForWords]
-  );
+    composeArtifactId === undefined ? "" : composerNameOf(marginComposeSendKey(composeArtifactId));
+  const keptDrafts = unsent.useAway(composeName);
   const discardKeptDraft = useCallback(
     (away: AwayDraft) =>
       unsent.forgetAway(composeName, { anchor: away.anchor, replyTo: away.replyTo }),
@@ -215,7 +208,7 @@ export function useMarginSheet(
   const asideOffered = useMemo(() => stoppedOfferOf(keptAside) !== undefined, [keptAside]);
   const composeOffers =
     pendingCompose !== undefined &&
-    (asideOffered || keptForOtherWords(keptForWords, pendingCompose.anchor, null) !== undefined);
+    (asideOffered || keptForOtherWords(keptDrafts, pendingCompose.anchor, null) !== undefined);
   const removePin = useCallback(
     (id: string) => {
       if (owner?.kind === "issue") writePin(queryClient, owner.key, { id, op: "unpin" });
@@ -230,6 +223,37 @@ export function useMarginSheet(
     placementsReported &&
     visibleArtifact !== undefined &&
     documentBridge?.artifactId === visibleArtifact.id;
+  const showsDocumentReply =
+    !newPage ||
+    ((issueRoute?.kind === "artifact" || placementsPublished) &&
+      drawerItem?.besideDocument !== false);
+  const shownDocument = showsDocumentReply ? visibleArtifactId : undefined;
+  const [documentVisit, setDocumentVisit] = useState<{
+    artifact: string | undefined;
+    seq: number;
+  }>({ artifact: undefined, seq: 0 });
+  if (documentVisit.artifact !== shownDocument) {
+    setDocumentVisit({ artifact: shownDocument, seq: documentVisit.seq + 1 });
+  }
+  const visitSeq =
+    documentVisit.artifact === shownDocument ? documentVisit.seq : documentVisit.seq + 1;
+  const documentReplyVisit =
+    shownDocument === undefined ? undefined : `${visitSeq}:${shownDocument}`;
+  const sheetThreadKey =
+    sheetThread?.visit === undefined || sheetThread.visit === documentReplyVisit
+      ? sheetThread?.key
+      : undefined;
+  const openThread = useCallback(
+    (key: string, visit = newPage ? documentReplyVisit : undefined) => {
+      readerClosed.current.thread = false;
+      setSheetThread((open) =>
+        open?.key === key && (open.visit === visit || open.visit === documentReplyVisit)
+          ? open
+          : { key, visit }
+      );
+    },
+    [documentReplyVisit, newPage]
+  );
   // kept for one release: compat-objects
   const readIssueKey = issue.data?.key;
   const primaryArtifactId = issue.data?.primary_artifact_id;
@@ -243,6 +267,7 @@ export function useMarginSheet(
   );
   const {
     actionFailures,
+    answeredAsksFailure,
     answeredAsksPending,
     commentsError,
     commentsFetching,
@@ -256,11 +281,11 @@ export function useMarginSheet(
     pendingActionIds,
     openAskCount,
     pinned,
+    pinnedLoading,
     pinnedAsksStatus,
     pinnedConversations,
     pinnedIds,
     resolvedThreads,
-    retryAnsweredAsk,
     retryComments,
     retryItem,
     threads,
@@ -274,17 +299,7 @@ export function useMarginSheet(
     newPage,
     pathname,
   });
-  const onEdit = useCallback<SaveCommentEdit>(
-    async (id, save) => {
-      setSavingCommentEditId(id);
-      try {
-        return await editComment(id, save);
-      } finally {
-        setSavingCommentEditId(undefined);
-      }
-    },
-    [editComment]
-  );
+  const { onEdit, savingCommentEditId } = useMarginCommentEdit(editComment);
 
   const askItems = useMemo(
     () =>
@@ -327,6 +342,20 @@ export function useMarginSheet(
     () => new Map([...threads, ...resolvedThreads].map((thread) => [thread.key, thread])),
     [resolvedThreads, threads]
   );
+  const phoneThread = sheetThreadKey === undefined ? undefined : threadsByKey.get(sheetThreadKey);
+  const phoneReply = useMarginReply(phoneThread, {
+    expanded: phoneThread !== undefined,
+    held: heldReplyKeys,
+  });
+  const { sending: sheetReplySending, sendingNow: sheetReplySendingNow } = useSending(
+    phoneReply.mutationKey ?? NO_PHONE_REPLY,
+    { untilDeadline: true }
+  );
+  const closeThread = useCallback(() => {
+    if (sheetReplySendingNow()) return;
+    readerClosed.current.thread = true;
+    setSheetThread(undefined);
+  }, [sheetReplySendingNow]);
   const openCompactSheet = useCallback(() => {
     if (ownerId !== undefined && window.matchMedia(COMPACT_VIEWPORT_QUERY).matches) {
       openReview(ownerId);
@@ -344,7 +373,10 @@ export function useMarginSheet(
     [selectItem, threadsByKey]
   );
   const selectMarginItem = useCallback(
-    (id: string, openPhoneThread = true) => {
+    (
+      id: string,
+      { openPhoneThread = true, visit }: { openPhoneThread?: boolean; visit?: string } = {}
+    ) => {
       if (openPhoneThread) pickedRoute.current = routeItemKey;
       const thread = showMarginItem(id);
       if (thread === undefined) {
@@ -353,9 +385,8 @@ export function useMarginSheet(
       }
       if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
         if (openPhoneThread) {
-          setExpandedThreadKey(thread.key);
           openReview(ownerId);
-          openThread(thread.key);
+          openThread(thread.key, visit);
         } else if (owner?.kind === "document") {
           openReview(ownerId);
         }
@@ -383,40 +414,54 @@ export function useMarginSheet(
       if (!thread.anchor?.orphaned) {
         const markId = threadMarkId(thread);
         if (markId !== undefined) {
-          documentBridge?.focusMark(markId);
+          requestAnimationFrame(() => documentBridge?.focusMark(markId));
         }
       }
       if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
+        if (expandedThreadKey === key) {
+          setExpandedThreadKey(undefined);
+          return;
+        }
         openReview(ownerId);
         openThread(key);
         return;
       }
       setExpandedThreadKey((current) => (current === key ? undefined : key));
     },
-    [documentBridge, focusBlock, openReview, openThread, ownerId, selectItem, threadsByKey]
+    [
+      documentBridge,
+      expandedThreadKey,
+      focusBlock,
+      openReview,
+      openThread,
+      ownerId,
+      selectItem,
+      threadsByKey,
+    ]
   );
   const sheetExpanded = ownerId !== undefined && expandedOwnerId === ownerId;
   const toggleSheet = useCallback(
     (expanded?: boolean) => {
       const nextExpanded = expanded ?? !sheetExpanded;
       readerClosed.current.review = !nextExpanded;
-      if (nextExpanded && !sheetExpanded && visibleArtifactId !== undefined) {
-        grantComposeFocus(visibleArtifactId);
+      if (nextExpanded && !sheetExpanded && composeArtifactId !== undefined) {
+        grantComposeFocus(composeArtifactId);
       }
       setExpandedOwnerId(nextExpanded ? ownerId : undefined);
       if (!nextExpanded) {
         closeThread();
       }
     },
-    [closeThread, grantComposeFocus, ownerId, sheetExpanded, visibleArtifactId]
+    [closeThread, composeArtifactId, grantComposeFocus, ownerId, sheetExpanded]
   );
   const closeComposer = useCallback(
     (composer: MarginComposer, returnToDocument = false) => {
-      const { artifact } = composer.anchor;
+      const { anchor, artifact } = composer;
       const atComposer =
         focusOnDocument() || document.activeElement?.closest("[data-margin-composer]") != null;
       if (
         returnToDocument &&
+        anchor !== undefined &&
         composer.kind === "comment" &&
         documentBridge?.artifactId === artifact &&
         documentBridge.focusComment !== undefined &&
@@ -424,7 +469,7 @@ export function useMarginSheet(
         sheetThreadKey === undefined
       ) {
         // Move the caret before the box disappears so its focus handoff has nothing to restore.
-        documentBridge.focusComment(composer.anchor);
+        documentBridge.focusComment(anchor);
         if (window.matchMedia(COMPACT_VIEWPORT_QUERY).matches) {
           readerClosed.current.review = false;
           setExpandedOwnerId(undefined);
@@ -450,7 +495,7 @@ export function useMarginSheet(
       documentCompose.open.kind !== "comment" &&
       !composeOffers
     ) {
-      cancelCompose(documentCompose.open.anchor.artifact, documentCompose.seq);
+      cancelCompose(documentCompose.open.artifact, documentCompose.seq);
     }
   }, [cancelCompose, composeOffers, documentCompose, isClosed]);
   const arrivedAt = useRef<string | undefined>(undefined);
@@ -466,38 +511,66 @@ export function useMarginSheet(
     const sendKey = marginComposeSendKey(visibleArtifactId);
     const keptKey = marginComposeKeptKey(visibleArtifactId);
     const kept = store.get(keptKey);
-    if (pendingCompose === undefined && kept !== undefined && store.get(sendKey) === undefined) {
+    if (arrivalCompose === undefined && kept !== undefined && store.get(sendKey) === undefined) {
       store.setAside(keptKey, sendKey);
     }
-    const answersArrival = addressActs.current?.signal.aborted !== true;
-    if (answersArrival && (store.get(sendKey) !== undefined || pendingCompose !== undefined)) {
+    const answersArrival = addressActs.current?.signal.aborted !== true && !composeElsewhere;
+    if (answersArrival && (store.get(sendKey) !== undefined || arrivalCompose !== undefined)) {
       revealCompose(visibleArtifactId);
     }
-    const heldThread = [...heldReplyKeys].find((key) => threadsByKey.has(key));
-    if (answersArrival && heldThread !== undefined) selectMarginItem(heldThread);
     setArrivedOn(visibleArtifactId);
   }, [
     addressActs,
+    arrivalCompose,
     commentsPending,
-    heldReplyKeys,
-    pendingCompose,
+    composeElsewhere,
     revealCompose,
-    selectMarginItem,
     store,
-    threadsByKey,
     visibleArtifactId,
   ]);
+  const heldReplyArrival = useRef<string | undefined>(undefined);
+  const heldThread = useMemo(() => {
+    if (documentReplyVisit === undefined || commentsPending) return undefined;
+    for (const thread of threadsByKey.values()) {
+      if (heldMarginReply(thread, heldReplyKeys) !== undefined) return thread.key;
+    }
+    return undefined;
+  }, [commentsPending, documentReplyVisit, heldReplyKeys, threadsByKey]);
+  const [recovery, setRecovery] = useState<{ thread: string; visit: string }>();
+  const recoveredThread = recovery?.visit === documentReplyVisit ? recovery?.thread : undefined;
+  const detailsClosedIn = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (drawer === undefined) return;
+    if (drawer.open) detailsClosedIn.current = undefined;
+    else if (drawer.closedByReader()) detailsClosedIn.current = documentReplyVisit;
+  }, [documentReplyVisit, drawer]);
+  useEffect(() => {
+    if (documentReplyVisit === undefined) {
+      heldReplyArrival.current = undefined;
+      return;
+    }
+    if (heldReplyArrival.current === documentReplyVisit || heldThread === undefined) return;
+    heldReplyArrival.current = documentReplyVisit;
+    if (heldThread === sheetThreadKey || addressActs.current?.signal.aborted === true) return;
+    setTab("comments");
+    setRecovery({ thread: heldThread, visit: documentReplyVisit });
+    selectMarginItem(heldThread, { visit: documentReplyVisit });
+    if (drawer?.open === false && detailsClosedIn.current !== documentReplyVisit) {
+      drawer.setOpen(true, "automatic");
+    }
+  }, [addressActs, documentReplyVisit, drawer, heldThread, selectMarginItem, sheetThreadKey]);
   const arriving = visibleArtifactId !== undefined && arrivedOn !== visibleArtifactId;
   const heldCompose = useHeldSend(
-    visibleArtifactId === undefined ? undefined : marginComposeSendKey(visibleArtifactId)
+    composeArtifactId === undefined ? undefined : marginComposeSendKey(composeArtifactId)
   );
   const heldRequest = heldCompose?.request;
   const turnedAway =
-    shownCompose?.turnedAway === true && shownCompose.artifact === visibleArtifactId;
+    shownCompose?.turnedAway === true && shownCompose.artifact === composeArtifactId;
   const shownComposer = useMemo<MarginComposer | undefined>(() => {
-    if (heldRequest?.anchor !== undefined) {
+    if (heldRequest !== undefined && composeArtifactId !== undefined) {
       return {
         anchor: heldRequest.anchor,
+        artifact: composeArtifactId,
         kind: heldRequest.kind,
         owner: heldRequest.owner,
         seq: documentCompose?.seq,
@@ -505,15 +578,16 @@ export function useMarginSheet(
       };
     }
     if (documentCompose?.open === undefined || owner === undefined) return undefined;
-    const { anchor, kind } = documentCompose.open;
+    const { anchor, artifact, kind } = documentCompose.open;
     return {
       anchor,
+      artifact,
       kind,
       owner: composerOwner(owner),
       seq: documentCompose.seq,
       turnedAway: false,
     };
-  }, [documentCompose, heldRequest, owner, turnedAway]);
+  }, [composeArtifactId, documentCompose, heldRequest, owner, turnedAway]);
   const documentItemId = documentRoute?.item?.id;
   useEffect(() => {
     if (documentItemId !== undefined && addressActs.current?.signal.aborted !== true) {
@@ -528,7 +602,7 @@ export function useMarginSheet(
     openCompactSheet();
   }, [blockFilterId, openCompactSheet]);
 
-  const handledFocusSequence = useRef<number | undefined>(undefined);
+  const handledFocusSequence = useRef<number | undefined>(focusRequest?.seq);
   useEffect(() => {
     if (focusRequest === undefined) {
       handledFocusSequence.current = undefined;
@@ -547,7 +621,8 @@ export function useMarginSheet(
     selectMarginItem(marginItemId(item));
     setTab("comments");
     openCompactSheet();
-  }, [focusRequest, marginItems, openCompactSheet, selectMarginItem]);
+    if (drawer !== undefined && !drawer.open) drawer.setOpen(true, "reader");
+  }, [drawer, focusRequest, marginItems, openCompactSheet, selectMarginItem]);
   useEffect(() => {
     const selectedItems = [selectedItemId, hoveredItemId]
       .map((itemId) => marginItems.find((candidate) => marginItemId(candidate) === itemId))
@@ -580,8 +655,8 @@ export function useMarginSheet(
       return;
     }
     selectedBlockFocus.current = blockId;
-    focusBlock(blockId);
-  }, [focusBlock, marginItems, selectedItemId]);
+    if (selectedItemId !== routeItemId || !theReaderCameBack()) focusBlock(blockId);
+  }, [focusBlock, marginItems, routeItemId, selectedItemId]);
   const onSelectCard = useCallback(
     (id: string) => {
       selectMarginItem(id);
@@ -611,7 +686,7 @@ export function useMarginSheet(
       appliedRouteItem.current = routeItemKey;
       if (!routeItemBesideDocument) selectItem(routeItemId);
       else if (addressActs.current?.signal.aborted === true) showMarginItem(routeItemId);
-      else selectMarginItem(routeItemId, false);
+      else selectMarginItem(routeItemId, { openPhoneThread: false });
     }
     const markId = marginItemMarkId(item);
     if (
@@ -624,7 +699,7 @@ export function useMarginSheet(
       return;
     }
     focusedRouteMark.current = `${routeItemKey}:${markId}`;
-    documentBridge.focusMark(markId);
+    if (!theReaderCameBack()) documentBridge.focusMark(markId);
   }, [
     addressActs,
     documentBridge,
@@ -672,15 +747,15 @@ export function useMarginSheet(
       onUnpin: unpin,
       onUnpinConversation: removePin,
       onRetryAction: retryItem,
-      onRetryAnsweredAsk: retryAnsweredAsk,
       onRetryComments: retryComments,
-      onRetryIssue: () => void issue.refetch(),
+      onRetryIssue: () => issue.refetch(),
       onToggleResolved: () => setShowResolved((current) => !current),
       onToggleThread,
     },
     composer: shownComposer,
     items: {
       actionFailures,
+      answeredAsksFailure,
       answeredAsksPending,
       arriving,
       commentsError,
@@ -691,7 +766,7 @@ export function useMarginSheet(
       keptDrafts,
       marginRef,
       isClosed,
-      issueError: issue.isError,
+      issueError: issue.error,
       issueFetching: issue.isFetching,
       owner,
       issuePending: issue.isPending,
@@ -700,6 +775,7 @@ export function useMarginSheet(
       openAskCount,
       pendingActionIds,
       pinned,
+      pinnedLoading,
       pinnedAsksStatus,
       pinnedConversations,
       pinnedIds,
@@ -717,6 +793,7 @@ export function useMarginSheet(
       blockPlacements,
       markPlacements,
     },
+    recoveredReply: recoveredThread !== undefined,
     selection: {
       expandedThreadKey,
       editingCommentId,
@@ -724,7 +801,8 @@ export function useMarginSheet(
       hoveredItemId,
       hoveredMarkId,
       landedCard,
-      routeMarkedItemId: pickedRoute.current === routeItemKey ? undefined : routeItemId,
+      routeMarkedItemId:
+        (pickedRoute.current === routeItemKey ? undefined : routeItemId) ?? recoveredThread,
       selectedItemId: displayedSelectedItemId,
       showResolved,
     },
@@ -732,14 +810,15 @@ export function useMarginSheet(
       closedByReader: (dialog) => readerClosed.current[dialog],
       closeThread,
       expanded: sheetExpanded,
+      reply: phoneThread === undefined ? undefined : phoneReply,
       replySending: sheetReplySending,
-      thread: sheetThreadKey === undefined ? undefined : threadsByKey.get(sheetThreadKey),
+      thread: phoneThread,
       toggle: toggleSheet,
     },
     tab: {
       set: (next) => {
-        if (next === "comments" && tab !== next && visibleArtifactId !== undefined) {
-          grantComposeFocus(visibleArtifactId);
+        if (next === "comments" && tab !== next && composeArtifactId !== undefined) {
+          grantComposeFocus(composeArtifactId);
         }
         setTab(next);
       },

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -37,6 +38,38 @@ func TestWriteRecipientCaptureIsolatedDeduplicatedAndSealed(t *testing.T) {
 	late.Wait()
 	if !slices.Equal(sealed, []int64{1}) || !slices.Equal(core.WriteEventCaptureFinishForTest(first), []int64{1}) || !slices.Equal(core.WriteEventCaptureFinishForTest(second), []int64{2}) {
 		t.Fatalf("capture crossed requests, repeated an event or changed after sealing: %v %v %v", sealed, core.WriteEventCaptureIdsForTest(first), core.WriteEventCaptureIdsForTest(second))
+	}
+}
+
+func TestAKeptAnswerLinksTheDocumentOfTheRequestInHand(t *testing.T) {
+	t.Parallel()
+	const next, public, internal = `</api/v2/next>; rel="next"`, "</api/v2/openapi>" + core.ServiceDescRel, "</api/internal/openapi>" + core.ServiceDescRel
+	for _, answer := range []struct {
+		name                 string
+		current, kept, links []string
+	}{
+		{"its own document and the kept links", []string{internal}, []string{public, next}, []string{internal, next}},
+		{"no document of its own", nil, []string{public, next}, []string{next}},
+		{"no kept link", []string{internal}, nil, []string{internal}},
+	} {
+		t.Run(answer.name, func(t *testing.T) {
+			t.Parallel()
+			response := httptest.NewRecorder()
+			if answer.current != nil {
+				response.Header()["Link"] = answer.current
+			}
+			kept := http.Header{"Content-Type": {"application/json"}}
+			if answer.kept != nil {
+				kept["Link"] = answer.kept
+			}
+			request := httptest.NewRequest(http.MethodPost, "/api/internal/made-up", nil)
+			if err := core.DeliverWriteAnswerForTest(response, request, http.StatusOK, kept, []byte("{}\n"), nil); err != nil {
+				t.Fatal(err)
+			}
+			if links := response.Header().Values("Link"); !slices.Equal(links, answer.links) {
+				t.Errorf("the answer carries Link %q, want %q", links, answer.links)
+			}
+		})
 	}
 }
 
@@ -237,8 +270,8 @@ func TestKeyedRecipientAnswersKeepRollbackWireShape(t *testing.T) {
 					if status != row.status || string(body) != row.want {
 						t.Fatalf("rollback SQL reader: %d %q; want %d %q", status, body, row.status, row.want)
 					}
-					api.TakeSuccessorValuesForTest(headers)
-					api.TakeFilePickerUploadForTest(headers)
+					requestkit.TakeSuccessorValuesForTest(headers)
+					requestkit.TakeFilePickerUploadForTest(headers)
 					for name := range headers {
 						if strings.Contains(name, " ") || strings.EqualFold(name, core.CanonicalWriteValueHeaderForTest) {
 							t.Fatalf("rollback reader exposes private metadata: %q", name)

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,21 +28,21 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	probe := newRelationProbe()
-	handler, db, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: probe})
+	handler, db, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: probe, RecipientsAtCommit: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "APIX", "One ask to read", "")
 	noise := apitest.AsOfIssue(t, handler, map[string]any{"project": "APIX", "title": "Other asks"})
-	list := "/api/v1/issues/" + issue.Key + "/asks"
+	list := "/api/v2/issues/" + issue.Key + "/asks"
 	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, list,
 		map[string]any{"question": "Which plan reads the history?"}))
-	one := "/api/v1/asks/" + ask.ID
+	one := "/api/v2/asks/" + ask.ID
 	edited := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPatch, one,
 		map[string]any{"question": "Which index reads the history?"}))
-	apitest.AsOfWrite(t, handler, http.MethodPost, one+"/answer", map[string]any{
-		"text": "An index keyed by ask ID.", "expected_edited_at": edited.EditedAt,
+	apitest.AsOfWrite(t, handler, http.MethodPut, one+"/state", map[string]any{
+		"state": "answered", "text": "An index keyed by ask ID.", "expected_edited_at": edited.EditedAt,
 	}, "alice")
 
-	tag, err := db.Pool.Exec(ctx, `update events set published_destinations = array[$2::text]
-		where type = 'ask.answered' and payload->>'id' = $1`, ask.ID, contracts.LegacyAgentSubject(apitest.AsOfAgentSession))
+	tag, err := db.Pool.Exec(ctx, `update event_delivery_state set published_destinations = array[$2::text]
+		where id in (select id from events where type = 'ask.answered' and payload->>'id' = $1)`, ask.ID, contracts.LegacyAgentSubject(apitest.AsOfAgentSession))
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("mark the answer delivered: %s, %v", tag, err)
 	}
@@ -69,12 +70,12 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		t.Fatalf("analyze events: %v", err)
 	}
 
-	answers := "/api/v1/agents/" + apitest.AsOfAgentSession + "/answers"
-	const singleAskRoute = "GET /api/v1/asks/{id}"
+	answers := "/api/v2/agents/" + apitest.AsOfAgentSession + "/answers"
+	const singleAskRoute = "GET /api/v2/asks/{id}"
 	routes := []asOfProbeRead{
-		{route: "GET /api/v1/issues/{key}/asks", target: list + "?state=all&thread=1", caller: "alice"},
-		{route: singleAskRoute, target: one, caller: "alice"},
-		{route: "GET /api/v1/agents/{session_id}/answers", target: answers, caller: "alice"},
+		{route: "GET /api/v2/issues/{key}/asks", target: list + "?state=all&include=thread", caller: "alice"},
+		{route: singleAskRoute, target: one + "?include=thread", caller: "alice"},
+		{route: "GET /api/v2/agents/{session_id}/answers", target: answers, caller: "alice"},
 	}
 	for _, read := range routes {
 		r := httptest.NewRequestWithContext(context.WithValue(ctx, probedRead{}, read), http.MethodGet, read.target, nil)
@@ -85,7 +86,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 			t.Fatalf("%s: status %d: %s", read.route, response.Code, response.Body)
 		}
 		if read.target == answers {
-			feed := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, response)
+			feed := apitest.DecodeBody[core.PageForTest[displaymodel.SessionAnswerWithTrees]](t, response)
 			if len(feed.Items) != 1 || feed.Items[0].ID != ask.ID || feed.Items[0].Kind != model.SessionAnswerKindAnswer {
 				t.Fatalf("%s: want the seeded answer, got %+v", read.route, feed.Items)
 			}

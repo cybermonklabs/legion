@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -221,6 +222,66 @@ func TestAQuestionBlockThatCannotBeAnAskKeepsItsReasonAndOpensOnceRepaired(t *te
 	}
 }
 
+func TestAQuestionBlockAsksNobodyWhoDoesNotReadItsProject(t *testing.T) {
+	t.Parallel()
+	const outsider = "outsider@example.com"
+	rig := newOutsideRig(t)
+	f := testserver.AccessFixture{Handler: rig.handler, Database: rig.database, Deps: rig.deps}
+	for _, login := range []string{apitest.AccessOwner, outsider} {
+		testserver.SeedMember(t, f.Database, f.Deps, login, "full", "")
+	}
+	key := f.Project(t, "VEILED")
+	f.MakePrivate(t, "VEILED")
+	send := func(what, method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		answer := f.Send(t, method, path, body, apitest.AccessOwner)
+		apitest.NamedPersonStatus(t, what, answer, http.StatusOK)
+		return answer
+	}
+	spec := apitest.DecodeBody[apitest.OutsideIssue](t, send("read the issue", http.MethodGet, "/api/v2/issues/"+key, nil)).Spec
+	assign := func(login string) {
+		t.Helper()
+		send("assign the issue to "+login, http.MethodPatch, "/api/v2/issues/"+key, map[string]string{"assignee": login})
+	}
+	insert := func(markdown string) {
+		t.Helper()
+		send("edit the spec", http.MethodPost, "/api/v2/artifacts/"+spec+"/edits", apitest.OutsideInsert(markdown))
+		rig.Settle(t, spec)
+	}
+	requireBlocks := func(when string, asked []string, reasons int) {
+		t.Helper()
+		page := apitest.DecodeBody[apitest.OutsideAskPage](t, send("list the asks", http.MethodGet, "/api/v2/issues/"+key+"/asks?limit=20&include=thread&state=open", nil))
+		var blocks []string
+		for _, ask := range page.Items {
+			blocks = append(blocks, ask.BlockID)
+		}
+		slices.Sort(blocks)
+		if !slices.Equal(blocks, asked) {
+			t.Errorf("%s the blocks %q have an open ask, want %q", when, blocks, asked)
+		}
+		const reason = `ask block "late" asks nobody yet, because the person it would wait on can't read this project: assign the issue to somebody who can, then edit this document again`
+		var marked int
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select count(*) from events where type = 'block.invalid' and issue_key = $1 and payload->>'block_id' = 'late' and payload->>'reason' = $2
+		`, key, reason).Scan(&marked); err != nil {
+			t.Fatalf("read the marks of the block: %v", err)
+		}
+		if marked != reasons {
+			t.Errorf("%s the block says %d times why it asks nobody, want %d", when, marked, reasons)
+		}
+	}
+	assign(apitest.AccessOwner)
+	insert(apitest.OutsideAskBlock("early", "Which path?"))
+	assign(outsider)
+	insert(apitest.OutsideAskBlock("late", "Which transport?"))
+	requireBlocks("with an assignee off the project's list", []string{"early"}, 1)
+	insert("Typed elsewhere.\n")
+	requireBlocks("after a save elsewhere", []string{"early"}, 1)
+	assign(apitest.AccessOwner)
+	insert("Typed once more.\n")
+	requireBlocks("with an assignee on the list", []string{"early", "late"}, 1)
+}
+
 func TestAnAskWhoseBlockCannotBeReadStatesEachReasonOnceInTheGraph(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
@@ -408,10 +469,12 @@ func TestAnAskAnchoredInARetiredDocumentIsRefusedAndMarksNothing(t *testing.T) {
 			{"/issues/" + issue.Key + "/asks", "notes-md"},
 			{"/artifacts/" + design.ID + "/asks", design.Slug},
 		} {
-			requireAgreementRefusal(t, version+" ask anchored in the retired "+row.artifact,
-				apitest.OutsideSession("session-asks-the-retired").Send(t, rig.handler, http.MethodPost, "/api/"+version+row.target, map[string]any{
-					"question": "Why brown?", "anchor": map[string]any{"artifact": row.artifact, "quote": "brown"},
-				}), http.StatusConflict, "DOCUMENT_RETIRED")
+			response := apitest.OutsideSession("session-asks-the-retired").Send(t, rig.handler, http.MethodPost, "/api/"+version+row.target, map[string]any{
+				"question": "Why brown?", "anchor": map[string]any{"artifact": row.artifact, "quote": "brown"},
+			})
+			t.Run(version+" ask anchored in the retired "+row.artifact, func(t *testing.T) {
+				apitest.RequireRefused(t, response, http.StatusConflict, "DOCUMENT_RETIRED")
+			})
 		}
 	}
 
@@ -436,30 +499,47 @@ func TestAnAskAnchoredInARetiredDocumentIsRefusedAndMarksNothing(t *testing.T) {
 
 func TestAReopenedIssueShowsACopyOfAnEarlierWordingAsBeforeItsClose(t *testing.T) {
 	t.Parallel()
-	rig := newOutsideRig(t)
-	alice := apitest.OutsidePerson("alice")
-	issue := apitest.CreateOutsideIssue(t, rig.handler, "EARLIER", "A copy of a reworded question", "A spec.\n\n"+apitest.OutsideAskBlock("way", "Which way?"))
-	rig.Settle(t, issue.Spec)
-	copied := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", "A copy.\n\n"+apitest.OutsideAskBlock("way", "Which way?")).Artifact.ID
-	rig.Settle(t, copied)
-	alice.Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",
-		map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Which way?", "with": "Which way now?"}}}, http.StatusOK)
-	rig.Settle(t, issue.Spec)
-	shown := func() string {
-		t.Helper()
-		return apitest.AskDirective(t, apitest.LiveTree(t, rig.documents, copied), "way")
-	}
-	before := shown()
-	if !strings.Contains(before, "copied_from=") {
-		t.Fatalf("the copy reads %s before the close, want copied_from= in it", before)
-	}
+	for _, route := range []struct {
+		method, member string
+		path           func(key string) string
+	}{
+		{http.MethodPatch, "status", func(key string) string { return "/api/v2/issues/" + key }},
+		{http.MethodPut, "state", apitest.IssueStatePath},
+	} {
+		t.Run(route.method, func(t *testing.T) {
+			t.Parallel()
+			rig := newOutsideRig(t)
+			alice := apitest.OutsidePerson("alice")
+			issue := apitest.CreateOutsideIssue(t, rig.handler, "EARLIER", "A copy of a reworded question", "A spec.\n\n"+apitest.OutsideAskBlock("way", "Which way?"))
+			rig.Settle(t, issue.Spec)
+			copied := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", "A copy.\n\n"+apitest.OutsideAskBlock("way", "Which way?")).Artifact.ID
+			rig.Settle(t, copied)
+			alice.Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",
+				map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Which way?", "with": "Which way now?"}}}, http.StatusOK)
+			rig.Settle(t, issue.Spec)
+			shown := func() string {
+				t.Helper()
+				return apitest.AskDirective(t, apitest.LiveTree(t, rig.documents, copied), "way")
+			}
+			before := shown()
+			if !strings.Contains(before, "copied_from=") {
+				t.Fatalf("the copy reads %s before the close, want copied_from= in it", before)
+			}
 
-	for _, status := range []string{"done", "todo"} {
-		alice.Must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": status}, http.StatusOK)
-	}
-
-	if after := shown(); after != before {
-		t.Errorf("the copy reads %s once its issue opened again, want %s as before the close", after, before)
+			move := func(status string) {
+				t.Helper()
+				alice.Must(t, rig.handler, route.method, route.path(issue.Key), map[string]any{route.member: status}, http.StatusOK)
+			}
+			move("done")
+			rig.Settle(t, copied)
+			if closed := shown(); strings.Contains(closed, "copied_from=") {
+				t.Errorf("the copy reads %s while its issue is closed, want no closed question named as its source", closed)
+			}
+			move("todo")
+			if after := shown(); after != before {
+				t.Errorf("the copy reads %s once its issue opened again, want %s as before the close", after, before)
+			}
+		})
 	}
 }
 

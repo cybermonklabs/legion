@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A daemon that mints with its own App key keeps each App's installation list for five minutes,
+  so the sandbox credential refresh reads `GET /app/installations` about once in five minutes for
+  each App, where it read it for every bundle on every one-minute tick. It reads the list again at
+  once when a mint needs an owner the list lacks, when an installation answers 404, when a token
+  GitHub refused is forgotten, and when the controller's default owner is not in the list. Each
+  mint still reads its installation before its exchange, as before. A mint that finds its
+  installation suspended takes that owner out of the list. A new installation of an owner no pod
+  names, an uninstall or a reinstall now reaches the gh bundles within about six minutes, not one.
+time: 2026-12-31T02:03:21Z
+custom:
+  Issue: INFRA-3663

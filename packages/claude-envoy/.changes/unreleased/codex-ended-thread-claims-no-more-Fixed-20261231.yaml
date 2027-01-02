@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A Codex Legion thread that ends while its role claim waits for Envoy no
+  longer registers and claims in the background. A thread that is resumed
+  claims its role then.
+time: 2026-12-31T12:10:00Z
+custom:
+    Issue: INFRA-8612

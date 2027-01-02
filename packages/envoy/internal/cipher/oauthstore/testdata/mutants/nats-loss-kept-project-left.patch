@@ -1,0 +1,16 @@
+# nats-loss-kept-project-left: a loss leaves the kept answers that show the project, so the person reads its requests for up to an hour while Dispatch is away.
+# package: ./internal/cipher/requests/
+# must fail: TestALossHidesTheProjectThatAKeptAnswerShows/a_person_loses_a_project
+# must fail: TestALossHidesTheProjectThatAKeptAnswerShows/a_person_becomes_limited
+# must fail: TestALossHidesTheProjectThatAKeptAnswerShows/a_project_becomes_private
+# must fail: TestARevokeWithNoTimeToAskAgainGoesByNoAnswerFromBeforeTheLoss
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -143,7 +143,6 @@
+ 	for _, statement := range endLost {
+ 		batch.Queue(statement, ids, persons, projects)
+ 	}
+-	batch.Queue(hideLostProjects, persons, projects)
+ 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+ 		return fmt.Errorf("end what a loss names: %w", err)
+ 	}

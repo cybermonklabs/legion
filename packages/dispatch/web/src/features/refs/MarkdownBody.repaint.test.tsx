@@ -1,14 +1,16 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { IssueReferenceSummary } from "@legion/contracts";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
+import { useQueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent site below needs a pointer event user-event cannot send (a pointerType and a relatedTarget).
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter } from "react-router-dom";
+import { pictureDocument } from "../../__tests__/document-rows";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
-import type { IssueReferenceSummary } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import * as readersPlace from "../doc/readers-place";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
@@ -19,9 +21,11 @@ import { TextAskCard } from "./markdown-cards";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";
+import { documentSummaryQuery } from "./reference-queries";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import {
+  MarkdownPortals,
   type PaintMarkdown,
   type PaintMarkdownInSlices,
   useRenderedMarkdown,
@@ -351,7 +355,7 @@ for (const [name, [initial, final]] of mutatingCases) {
 }
 
 const CORE_ONE: IssueReferenceSummary = {
-  documents: [],
+  documents: ["shot-png", "a-png", "b-png", "c-png", "north-png", "south-png"].map(pictureDocument),
   key: "CORE-1",
   project: "CORE",
   status: "in_progress",
@@ -391,12 +395,27 @@ const resolvingCases = [
   },
   {
     drawn: "a[data-dispatch-picture] img",
-    expected: { inBody: true, picture: "dispatch://CORE-1/artifact/shot-png@v1", tag: "A" },
-    markdown: "![shot.png](dispatch://CORE-1/artifact/shot-png@v1) beside CORE-1.",
+    expected: { inBody: true, picture: "dispatch://CORE/artifact/shot-png@v1", tag: "A" },
+    markdown: "![shot.png](dispatch://CORE/artifact/shot-png@v1) beside CORE-1.",
     name: "a picture",
     target: "a[data-dispatch-picture]",
   },
 ] as const;
+
+function PictureRead({ children }: { readonly children: ReactNode }): ReactNode {
+  const client = useQueryClient();
+  useState(() =>
+    client.setQueryData(documentSummaryQuery("CORE", "shot-png").queryKey, {
+      id: "artifact-shot-png",
+      kind: "image",
+      latest_version: 1,
+      name: "shot.png",
+      project: "CORE",
+      slug: "shot-png",
+    })
+  );
+  return children;
+}
 
 for (const [variant, preservePaintedNodes] of [
   ["block", false],
@@ -413,7 +432,8 @@ for (const [variant, preservePaintedNodes] of [
           preservePaintedNodes={preservePaintedNodes}
           taskComments={WHOLE_TEXT}
           variant={variant}
-        />
+        />,
+        { wrapper: PictureRead }
       );
       try {
         await waitFor(() => {
@@ -1436,7 +1456,7 @@ function GatedBody({
       <div data-gated-root ref={root} />
       <span data-paint={isPending ? "pending" : "settled"} hidden />
       <span data-shows={isSource ? "source" : "drawing"} hidden />
-      {portals}
+      <MarkdownPortals {...portals} />
     </>
   );
 }
@@ -2005,3 +2025,26 @@ test("a body that paints anew gives the focus back to a link its ask card draws 
     summary.mockRestore();
   }
 });
+
+for (const preservePaintedNodes of [false, true]) {
+  test(`a ${preservePaintedNodes ? "preserving" : "replacing"} paint of a framed picture whose address failed draws the new address its text gives the same place`, async () => {
+    const Body: PaintBody = (props) => <MarkdownBody {...props} pictures="framed" />;
+    const view = mountPaint("![Chart](https://pictures.test/a.png)\n\nWords.", Body, {
+      preservePaintedNodes,
+    });
+    try {
+      await view.waitForPaint(0);
+      const first = await within(view.body).findByRole("img", { name: "Chart" });
+      expect(first).toHaveAttribute("src", "https://pictures.test/a.png");
+      fireEvent.error(first);
+      await waitFor(() => expect(view.body.querySelector("img")).toBeNull());
+      const before = view.rerender("![Chart](https://pictures.test/b.png)\n\nWords.");
+      await view.waitForPaint(before);
+      await waitFor(() =>
+        expect(view.body.querySelector("img")).toHaveAttribute("src", "https://pictures.test/b.png")
+      );
+    } finally {
+      view.unmount();
+    }
+  });
+}

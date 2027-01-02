@@ -1,0 +1,15 @@
+# nats-mailrules-unreadable-base-is-present: a failed base read answers as if the list were intact.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALowerBaseIsJudgedByTheLeadersAnswer/unreadable
+# must fail: TestReconciliationDoesNotHideALowerUnreadableBase
+--- a/packages/envoy/internal/catchup/mailrules/list_base_read.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base_read.go
+@@ -23,6 +23,8 @@
+ 		return "lost"
+ 	case "other", "nothing":
+ 		return "lost"
++	case "unavailable":
++		return "present"
+ 	}
+ 	return found
+ }

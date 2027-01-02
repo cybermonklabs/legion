@@ -2,11 +2,13 @@ package docs
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -22,6 +24,12 @@ type AskBlockText struct {
 	Multiple           bool
 	Urgency            string
 	SeveralOptionLists bool
+	Rewrite            *SavedBlockRewrite
+}
+
+type SavedBlockRewrite struct {
+	Original string
+	Receipt  model.BlockRewriteReceipt
 }
 
 type AskBlockEdit struct {
@@ -30,6 +38,7 @@ type AskBlockEdit struct {
 	Multiple         *bool
 	Urgency          *string
 	QuestionMarkdown bool
+	RewriteStarted   time.Time
 	rowText          bool
 }
 
@@ -61,7 +70,25 @@ func (s *Service) SetAskBlockText(
 ) (AskBlockText, error) {
 	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	var stored *AskBlockText
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	var options liveWriteOptions
+	if !edit.RewriteStarted.IsZero() {
+		options.readSaved = func(snapshot *crdt.Snapshot, saved pmdoc.ValidDocument, changed bool) error {
+			block, err := askBlockOf(saved.Node(), blockID)
+			if err != nil {
+				return err
+			}
+			markdown, err := questionMarkdownOf(block.node)
+			if err != nil {
+				return err
+			}
+			stored.Rewrite.Receipt = model.BlockRewriteReceipt{
+				BlockID: blockID, RunAt: edit.RewriteStarted.UTC(), Saved: markdown, Unchanged: !changed,
+				Snapshot: base64.StdEncoding.EncodeToString(crdt.EncodeSnapshot(snapshot)),
+			}
+			return nil
+		}
+	}
+	err := s.applyLiveOperation(ctx, artifactID, actor, options, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		valid, err := startTree(current, doc)
 		if err != nil {
 			return err
@@ -84,6 +111,13 @@ func (s *Service) SetAskBlockText(
 			Multiple:           block.multiple,
 			Urgency:            block.urgency,
 			SeveralOptionLists: len(askBlockLists(block.node)) > 1,
+		}
+		if options.readSaved != nil {
+			original, err := questionMarkdownOf(block.node)
+			if err != nil {
+				return err
+			}
+			want.Rewrite = &SavedBlockRewrite{Original: original}
 		}
 		var attributes pmdoc.BlockValues
 		patch := pmdoc.AskOfValues(&attributes)
@@ -148,7 +182,7 @@ func (s *Service) SetAskBlockText(
 			updateErr = pmdoc.Update(transaction, fragment, next)
 		})
 		return updateErr
-	})
+	}))
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		var unrepresentable *ErrAskBlockUnrepresentable
 		if errors.As(err, &unrepresentable) {
@@ -165,8 +199,8 @@ func (s *Service) SetAskBlockText(
 		if write == nil {
 			return AskBlockText{}, fmt.Errorf("unchanged ask block %q has no live document write", blockID)
 		}
-		if err := ledger.flushThrough(ctx, ledger.tx, artifactID, write.point); err != nil {
-			return AskBlockText{}, fmt.Errorf("store pending edits to the unchanged decision: %w", err)
+		if err := s.storeRoomAhead(ctx, ledger.tx, write.artifactID, write.state, write.point, "an ask that its document already shows"); err != nil {
+			return AskBlockText{}, err
 		}
 	}
 	return *stored, nil
@@ -303,7 +337,7 @@ func refuseNonParagraphs(rebuilt []*pmdoc.Node) error {
 }
 
 func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
-	doc, err := pmdoc.ParseFragment(question, false, budget)
+	doc, err := pmdoc.ParseFragmentHolding(question, false, budget, nil)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, err
 	}
@@ -344,11 +378,16 @@ func questionMarkdownOf(block *pmdoc.Node) (string, error) {
 }
 
 func refuseDroppedInlines(before, after *pmdoc.Node) error {
-	pictures, links := inlineTargets(before)
-	keptPictures, keptLinks := inlineTargets(after)
+	pictures, linked, links := inlineTargets(before)
+	keptPictures, keptLinked, keptLinks := inlineTargets(after)
 	for _, picture := range pictures {
 		if !slices.Contains(keptPictures, picture) {
 			return &ErrAskBlockUnrepresentable{Field: "question", Reason: fmt.Sprintf("it drops the picture %q", picture)}
+		}
+	}
+	for _, held := range linked {
+		if !slices.Contains(keptLinked, held) {
+			return &ErrAskBlockUnrepresentable{Field: "question", Reason: fmt.Sprintf("it drops or changes the link %q or its title on the picture %q", held.link, held.picture)}
 		}
 	}
 	for _, link := range links {
@@ -359,12 +398,17 @@ func refuseDroppedInlines(before, after *pmdoc.Node) error {
 	return nil
 }
 
-func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
+type linkedPicture struct{ picture, link, title string }
+
+func inlineTargets(block *pmdoc.Node) (pictures []string, linked []linkedPicture, links []string) {
 	var walk func(node *pmdoc.Node)
 	walk = func(node *pmdoc.Node) {
 		if node.Type == "image" {
 			attrs, _ := node.Attrs.Core.(pmdoc.ImageAttrs)
 			pictures = append(pictures, attrs.Src.Value())
+			if link := attrs.Link.Or(""); link != "" {
+				linked = append(linked, linkedPicture{picture: attrs.Src.Value(), link: link, title: attrs.LinkTitle.Or("")})
+			}
 		}
 		for _, mark := range node.Marks {
 			if mark.Type == "link" {
@@ -382,18 +426,19 @@ func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
 			walk(child)
 		}
 	}
-	return pictures, links
+	return pictures, linked, links
 }
 
 func parsedBlockBody(nodes []*pmdoc.Node, budget *pmdoc.WriteBudget) (parsed []*pmdoc.Node, refusal string, err error) {
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: nodes})
+	body := &pmdoc.Node{Type: "doc", Children: nodes}
+	markdown, err := renderTree(body)
 	if err != nil && !errors.Is(err, ErrDocSchema) {
 		return nil, "", err
 	}
 	if err != nil {
 		return nil, "the text cannot be written as document markdown: " + err.Error(), nil
 	}
-	doc, err := pmdoc.ParseFragment(markdown, false, budget)
+	doc, err := pmdoc.ParseFragmentHolding(markdown, false, budget, body)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, "", err
 	}
@@ -438,13 +483,6 @@ func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText
 	return compareAskBlockText(reparsed, want)
 }
 
-func decidedWording(ask asks.Ask) func(*pmdoc.Node) bool {
-	return func(node *pmdoc.Node) bool {
-		changed, err := writeDecidedWording(node, ask)
-		return err == nil && changed
-	}
-}
-
 func writeDecidedWording(node *pmdoc.Node, ask asks.Ask) (bool, error) {
 	current, err := parseAskBlock(node)
 	if err != nil {
@@ -458,6 +496,10 @@ func writeDecidedWording(node *pmdoc.Node, ask asks.Ask) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return writeDecidedChildren(node, children, decided)
+}
+
+func writeDecidedChildren(node *pmdoc.Node, children []*pmdoc.Node, decided model.AskEditPrevious) (bool, error) {
 	written := attributesOf(node)
 	written.Children = children
 	view := pmdoc.AskOf(written)

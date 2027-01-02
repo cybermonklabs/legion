@@ -28,7 +28,7 @@ export function DeletedDocument({
     <section aria-label={artifact.name} className="space-y-4" data-testid="deleted-document">
       <header className={`space-y-1 rounded-lg p-3 ${card}`}>
         <h2
-          className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
+          className={`min-w-0 break-words text-xl font-semibold ${textPrimaryOnSurface}`}
           {...{ elementtiming: "issue-panel-content" }}
         >
           {artifact.name}
@@ -54,11 +54,11 @@ export function DeletedDocument({
 }
 
 export function DeletedDocumentRoute({
-  missing,
+  children,
   owner,
   slug,
 }: {
-  readonly missing: ReactNode;
+  readonly children: ReactNode;
   readonly owner: DeletedDocumentOwner;
   readonly slug: string;
 }): ReactNode {
@@ -80,14 +80,14 @@ export function DeletedDocumentRoute({
       <QueryError
         error={documents.error}
         message="Could not load this document."
-        onRetry={() => void documents.refetch()}
+        onRetry={() => documents.refetch()}
         retrying={documents.isFetching}
       />
     );
   }
   const artifact = artifactAtAddress(documents.data, slug);
   if (artifact === undefined) {
-    return missing;
+    return children;
   }
   if (artifact.deleted_at === undefined) {
     return <p className={textMutedOnCanvas}>Loading document…</p>;

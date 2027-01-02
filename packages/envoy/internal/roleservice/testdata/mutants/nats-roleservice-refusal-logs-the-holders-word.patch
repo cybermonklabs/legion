@@ -1,0 +1,14 @@
+# nats-roleservice-refusal-logs-the-holders-word: the log of a refusal has the case as the role's holder wrote it.
+# package: ./internal/roleservice/
+# must fail: TestALogOfARefusalHoldsNoTextOfTheHolder
+--- a/packages/envoy/internal/roleservice/receipt.go
++++ b/packages/envoy/internal/roleservice/receipt.go
+@@ -23,7 +23,7 @@
+ func (e *Engine) Refuse(ctx context.Context, by rolelease.Caller, ask native.RoleRefuseRequest) native.RoleEndAnswer {
+ 	return e.settle(ctx, by, ask.RoleReceiptRequest, native.RoleCallVerbRefuse,
+ 		func(ctx context.Context, role rolelease.Role, r *reader, ref rolemailbox.Ref) error {
+-			_, err := e.mail.Refuse(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role), ref, loggedCase(ask.Reason))
++			_, err := e.mail.Refuse(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role), ref, ask.Reason.Case)
+ 			return err
+ 		})
+ }

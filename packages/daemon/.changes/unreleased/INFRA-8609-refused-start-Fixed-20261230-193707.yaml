@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    A task that runs in the pod of another team starts again after the launcher refused its start.
+    Before, the task was held for as long as the pod ran, and for ever when the pod was deleted: the
+    daemon did not ask the launcher, and a pod that is gone did not count as ended. A pod whose launcher
+    is older than this release still cannot say that nothing is left. Its task is free when the pod is
+    replaced. The architect hears of a start whose end stays unproved for ten minutes.
+time: 2026-12-30T19:37:07Z
+custom:
+    Issue: INFRA-8609

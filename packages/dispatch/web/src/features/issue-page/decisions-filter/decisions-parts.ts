@@ -4,7 +4,7 @@ import type {
   DisplayTree,
   IssueDecisions,
   DecisionEntry as ReadEntry,
-} from "../../../api/types";
+} from "@legion/contracts";
 import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
 import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
 import { blockFragment } from "../../refs/block-reference";

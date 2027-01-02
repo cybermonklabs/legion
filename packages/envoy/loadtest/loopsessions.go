@@ -16,8 +16,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/relaywire"
 )
 
@@ -258,7 +258,7 @@ type natsSub struct{ sub *nats.Subscription }
 func (s natsSub) unsubscribe() error { return s.sub.Unsubscribe() }
 
 func newLoopListener(url, token string) *listenerclient.Client {
-	return &listenerclient.Client{URL: url, Token: token, HTTP: &http.Client{Timeout: loopCallTimeout}}
+	return newListenerClient(url, token, &http.Client{Timeout: loopCallTimeout})
 }
 
 type loopRelay struct {
@@ -283,8 +283,8 @@ func (r *loopRelay) delivery() *listenerwire.SubscribeDelivery {
 	return d
 }
 
-func (r *loopRelay) answered(ans *listenerwire.SubscribeResponse) {
-	if ans == nil || ans.Delivery == nil {
+func (r *loopRelay) answered(ans listenerwire.SubscribeResponse) {
+	if ans.Delivery == nil {
 		return
 	}
 	if ans.Delivery.Mode != sessionDeliveryConsumer || ans.Delivery.StreamID == "" {
@@ -487,11 +487,10 @@ func (lp *loopSessions) run(ctx context.Context, s *loopSession, end time.Time) 
 	removed, err := lp.unsubscribe(ctx, s)
 	w.UnsubAck = time.Now().UnixNano()
 	lp.unsubscribeMs.add(msBetween(w.UnsubSent, w.UnsubAck))
-	lp.unsubscribedTopics.Add(int64(len(removed)))
-	if err != nil {
-		if n := lp.unsubscribeErrors.Add(1); n <= loopLogLimit && ctx.Err() == nil {
-			lp.lg.Printf("loop sessions: %s unsubscribe: %v", s.id, err)
-		}
+	if err == nil {
+		lp.unsubscribedTopics.Add(int64(len(removed)))
+	} else if n := lp.unsubscribeErrors.Add(1); n <= loopLogLimit && ctx.Err() == nil {
+		lp.lg.Printf("loop sessions: %s unsubscribe: %v", s.id, err)
 	}
 	lp.stopped.Add(1)
 }

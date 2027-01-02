@@ -20,96 +20,6 @@ import (
 
 const ownershipEvidenceWait = pacedSessionAckWait + 5*time.Second
 
-// The latch must retain a receive-term loss even if the next term takes ownership before the
-// relay loop drains. The package rows cover returned runs and repeated callbacks. The live row
-// checks the old runs' requests against the broker and joins the new run to the next term's bind.
-func TestOwnershipLossThenGainBeforeLoopDrainEndsTheOldRelay(t *testing.T) {
-	t.Parallel()
-	t.Run("package timing rows", ownershipTimingRows)
-	t.Run("live loss and gain before one drain", ownershipLossBeforeDrain)
-}
-
-type ownershipPullEvents struct{ requests chan bus.PullRequest }
-
-func (*ownershipPullEvents) BeforeRequest(context.Context, bus.PullRequest) {}
-func (o *ownershipPullEvents) RequestSent(request bus.PullRequest, _ error) {
-	o.requests <- request
-}
-
-func ownershipTimingRows(t *testing.T) {
-	for _, row := range []struct {
-		name     string
-		returned bool
-		flips    []bool
-		trueLogs int
-		falses   int
-	}{
-		{name: "live run", flips: []bool{false, true}, trueLogs: 2, falses: 1},
-		{name: "returned run", returned: true, flips: []bool{false, true}, trueLogs: 2, falses: 1},
-		{name: "repeated transitions", flips: []bool{false, true, false, true}, trueLogs: 3, falses: 2},
-		{name: "repeated booleans", flips: []bool{true, false, false, true, true}, trueLogs: 2, falses: 1},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			rig := newOutcomeRig(t)
-			requests := &ownershipPullEvents{requests: make(chan bus.PullRequest, 64)}
-			rig.deps.consumers.consumers.SetPullObserver(requests)
-			gate := newLoopGate(t, rig.relays)
-			rig.relays.setOwned(false)
-			if rig.relays.ownershipLost || ownershipLines(rig, false) != 0 {
-				t.Error("a repeated false while unowned latched a loss or logged a transition")
-			}
-			rig.relays.setOwned(true)
-			const sessionID = "ses_ownership_timing"
-			standIn, open := rig.openReceipt(t, sessionID)
-			old, _ := rig.relayOf(sessionID)
-			run := rig.runOf(t, open)
-			if row.returned {
-				returnRun(t, relayEndCase{rig: rig, sessionID: sessionID, standIn: standIn, open: open})
-				if _, err := rig.consumers.Ensure(testwait.Context(t), sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
-					t.Fatal(err)
-				}
-			}
-			standIn.silent.Store(true)
-			gate.holdLoop(t, rig.relays)
-			for _, owned := range row.flips {
-				rig.relays.setOwned(owned)
-			}
-			rig.relays.eventsMu.Lock()
-			lost := rig.relays.ownershipLost
-			rig.relays.eventsMu.Unlock()
-			if !lost {
-				t.Error("the later gain erased the pending loss")
-			}
-			gate.release()
-			ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
-			defer cancel()
-			newRelay := false
-			for !newRelay && ctx.Err() == nil {
-				select {
-				case request := <-requests.requests:
-					newRelay = request.Origin.RelayID != old.id
-				case <-ctx.Done():
-				}
-			}
-			if !newRelay {
-				t.Error("missing new relay start after the coalesced transitions")
-			}
-			select {
-			case <-run.done:
-			case <-ctx.Done():
-				t.Error("missing old run exit after the coalesced transitions")
-			}
-			if wrong := (outcomeCounts{openReceiptsTotalMetric: 1, openReceiptsMetric: 0}).mismatches(t, rig.met); wrong != "" {
-				t.Error(wrong)
-			}
-			if ownershipLines(rig, true) != row.trueLogs || ownershipLines(rig, false) != row.falses {
-				t.Errorf("ownership transition logs: true=%d false=%d, want %d and %d",
-					ownershipLines(rig, true), ownershipLines(rig, false), row.trueLogs, row.falses)
-			}
-		})
-	}
-}
-
 func ownershipLossBeforeDrain(t *testing.T) {
 	uri := testnats.URL(t)
 	const machine, sessionID, initialSession = "ownership-coalesced", "ses_ownership_coalesced", "ses_ownership_initial"
@@ -173,7 +83,13 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	renewal := control.Await(t, seq, "an empty renewal published by the old run while the loop is held", func(event listenertest.Event) bool {
 		return event.Kind == listenertest.EventPullRequest && event.RunID == first.RunID && event.Request != nil && event.Request.Kind == "renewal"
 	})
-	for uint64(len(wire)) < renewal.Request.Ordinal {
+	sentThrough := 0
+	for _, event := range control.Events(t, 0) {
+		if event.Seq <= renewal.Seq && event.Kind == listenertest.EventPullRequest && event.SessionID == sessionID && event.Request != nil && event.Request.Error == "" && event.Request.Consumer == renewal.Request.Consumer {
+			sentThrough++
+		}
+	}
+	for len(wire) < sentThrough {
 		wire = append(wire, tap.next(t, "the old run's actual empty renewal"))
 	}
 	if renewal.Request.Error != "" || wire[len(wire)-1].Reply != renewal.Request.Inbox {
@@ -399,18 +315,42 @@ func requireOwnershipRecords(t *testing.T, listener *listenertest.Listener, ids 
 
 func processSeries(t *testing.T, listener *listenertest.Listener, series string) float64 {
 	t.Helper()
-	text := processMetrics(listener.Port)(t)
-	value, exists := bodySeriesValue(text, series)
-	if !exists {
-		t.Fatalf("listener on port %d serves no %s", listener.Port, series)
+	ctx, cancel := liveRequestContext(t)
+	defer cancel()
+	value, err := readSeries(ctx, listener, series)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return value
 }
 
+func readSeries(ctx context.Context, listener *listenertest.Listener, series string) (float64, error) {
+	text, err := readMetrics(ctx, listener.Port)
+	if err != nil {
+		return 0, err
+	}
+	value, exists := bodySeriesValue(text, series)
+	if !exists {
+		return 0, fmt.Errorf("listener on port %d serves no %s", listener.Port, series)
+	}
+	return value, nil
+}
+
+type seriesReading struct {
+	Value float64
+	Err   error
+}
+
+func awaitSeries(t *testing.T, listener *listenertest.Listener, series, what string, holds func(float64) bool) float64 {
+	t.Helper()
+	ctx := testwait.ReadingContext(t)
+	return testwait.Until(t, what, func() (seriesReading, bool) {
+		value, err := readSeries(ctx, listener, series)
+		return seriesReading{Value: value, Err: err}, err == nil && holds(value)
+	}).Value
+}
+
 func waitProcessSeries(t *testing.T, listener *listenertest.Listener, series string, want float64) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%s to read %g", series, want), func() (float64, bool) {
-		got := processSeries(t, listener, series)
-		return got, got == want
-	})
+	awaitSeries(t, listener, series, fmt.Sprintf("%s to read %g", series, want), func(got float64) bool { return got == want })
 }

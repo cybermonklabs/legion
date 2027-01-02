@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -265,16 +266,13 @@ func TestAKeptLaneCursorTheLeaderCannotServeIsAnErrorNotTheZeroCursor(t *testing
 
 func TestADirectSendRecordWaitReadsTheEndOnceNearItsDeadline(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Now())
-	s := newUnreadableStream(t, bus.WithClock(fake))
 	const session, wait = "ses_direct_unreadable", time.Second
+	ctx, fake, end := directSendWait(t, wait)
+	s := newUnreadableStream(t, bus.WithClock(fake))
 	message, requestKey, replyToken := uuid.NewString(), uuid.NewString(), rand.Text()
 	subject := bus.DirectSendReceiptPrefix + "origin." + session + "." + message + ".1"
 	s.store(t, subject, 1)
 	s.reads.Fail(bustest.LastRead, subject, -1)
-	ctx, cancel := fake.WithTimeout(testwait.Context(t), wait)
-	defer cancel()
-	end := fake.Now().Add(wait)
 	var pollLeft atomic.Int64
 	s.reads.Before(func(r bustest.StoredRead) {
 		if r.Kind != bustest.LastRead || r.Subject != subject {
@@ -290,7 +288,7 @@ func TestADirectSendRecordWaitReadsTheEndOnceNearItsDeadline(t *testing.T) {
 		fake.Advance(25 * time.Millisecond)
 	})
 	started := time.Now()
-	at, eventID, err := s.client.DirectSendReceivedAt(storedWaitDeadline{Context: ctx, clock: fake, end: end}, session, message, 1, requestKey, replyToken)
+	at, eventID, err := s.client.DirectSendReceivedAt(ctx, session, message, 1, requestKey, replyToken)
 	took := time.Since(started).Round(time.Millisecond)
 	if !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the wait for an origin record the leader lists but cannot read answered %v after %s wall time; want bus.ErrUnreadableSubject from its end read near the %s logical deadline", err, took, wait)
@@ -339,7 +337,7 @@ func TestADirectSendRecordThatLandsAfterTheWaitsEndReadIsSeen(t *testing.T) {
 		return data, nil
 	})
 	reads := bustest.StartUnreadableReads(t, infos.URL())
-	fake := clocktest.New(time.Now())
+	waitCtx, fake, end := directSendWait(t, wait)
 	client, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithClock(fake))
 	if err != nil {
 		t.Fatalf("connect through the relays: %v", err)
@@ -372,9 +370,6 @@ func TestADirectSendRecordThatLandsAfterTheWaitsEndReadIsSeen(t *testing.T) {
 			landed <- writer.RecordDirectSendHandling(ctx, attempt, pub, requestKey, replyToken, handledAt)
 		})
 	}
-	waitCtx, cancel := fake.WithTimeout(ctx, wait)
-	defer cancel()
-	end := fake.Now().Add(wait)
 	reads.Before(func(r bustest.StoredRead) {
 		if r.Kind != bustest.LastRead || r.Subject != origin || r.NoHeader {
 			return
@@ -386,7 +381,7 @@ func TestADirectSendRecordThatLandsAfterTheWaitsEndReadIsSeen(t *testing.T) {
 			landRecords(false)
 		}
 	})
-	at, eventID, err := client.DirectSendReceivedAt(storedWaitDeadline{Context: waitCtx, clock: fake, end: end}, session, message, 1, requestKey, replyToken)
+	at, eventID, err := client.DirectSendReceivedAt(waitCtx, session, message, 1, requestKey, replyToken)
 	if !landing.Load() {
 		t.Fatalf("the wait answered %v, %q, %v and sent no read of the origin record after its end read, so its records never landed; want it to go on polling to its deadline", at, eventID, err)
 	}
@@ -401,14 +396,15 @@ func TestADirectSendRecordThatLandsAfterTheWaitsEndReadIsSeen(t *testing.T) {
 	}
 }
 
-type storedWaitDeadline struct {
-	context.Context
-	clock *clocktest.Fake
-	end   time.Time
-}
-
-func (d storedWaitDeadline) Deadline() (time.Time, bool) {
-	return time.Now().Add(d.end.Sub(d.clock.Now())), true
+func directSendWait(t *testing.T, wait time.Duration) (context.Context, *clocktest.Fake, time.Time) {
+	t.Helper()
+	realEnd, cancelReal := context.WithTimeout(testwait.Context(t), time.Hour)
+	t.Cleanup(cancelReal)
+	end, _ := realEnd.Deadline()
+	fake := clocktest.New(end.Add(-wait))
+	ctx, cancel := fake.WithTimeout(realEnd, wait)
+	t.Cleanup(cancel)
+	return ctx, fake, end
 }
 
 const unansweredReadDeadline = 20 * time.Second
@@ -503,11 +499,18 @@ func (a answeredByTest) start(t *testing.T, read func(ctx context.Context, subje
 	return answers
 }
 
-func answerStoredRead(t *testing.T, request *natsgo.Msg, subject string, seq uint64) {
+func answerStoredRead(t *testing.T, request *natsgo.Msg, seq uint64) {
 	t.Helper()
+	var asked struct {
+		Last string `json:"last_by_subj"`
+		Next string `json:"next_by_subj"`
+	}
+	if err := json.Unmarshal(request.Data, &asked); err != nil {
+		t.Fatalf("decode the read %s: %v", request.Data, err)
+	}
 	answer, err := json.Marshal(map[string]any{
 		"type":    "io.nats.jetstream.api.v1.stream_msg_get_response",
-		"message": map[string]any{"subject": subject, "seq": seq, "time": time.Unix(int64(seq), 0).UTC()},
+		"message": map[string]any{"subject": cmp.Or(asked.Last, asked.Next), "seq": seq, "time": time.Unix(int64(seq), 0).UTC()},
 	})
 	if err != nil {
 		t.Fatalf("encode the answer: %v", err)
@@ -526,7 +529,7 @@ func TestAStoredReadTakesTheFirstAnswerToAnyOfItsRequests(t *testing.T) {
 	a.clock.AwaitArmedAt(t, "the read's wait before it asks again", asked.Add(time.Second))
 	a.clock.Advance(time.Second)
 	testwait.Receive(t, "the read's second request, which is never answered", a.asked)
-	answerStoredRead(t, first, "test.answered", 7)
+	answerStoredRead(t, first, 7)
 	if got := testwait.Receive(t, "the read to take the late answer to its first request", answers); got.err != nil || got.stored.Sequence != 7 {
 		t.Fatalf("the read whose first request was answered after its second went out answered sequence %d (%v), want the answer to the first, 7", got.stored.Sequence, got.err)
 	}
@@ -547,7 +550,7 @@ func TestAStoredReadMadeDuringAnOutageIsSentOnceAfterTheReconnect(t *testing.T) 
 		a.clock.AwaitArmedAt(t, "the read's wait for the reconnect a second later", a.clock.Now().Add(bus.ReconnectRecheck))
 	}
 	a.relay.Restore()
-	answerStoredRead(t, testwait.Receive(t, "the read's request after the reconnect", a.asked), "test.answered", 7)
+	answerStoredRead(t, testwait.Receive(t, "the read's request after the reconnect", a.asked), 7)
 	if got := testwait.Receive(t, "the read to take its answer", answers); got.err != nil || got.stored.Sequence != 7 {
 		t.Fatalf("the read answered sequence %d (%v), want 7", got.stored.Sequence, got.err)
 	}
@@ -570,7 +573,7 @@ func TestASearchIsNotSentAgainInTheSecondsItCanTake(t *testing.T) {
 	first := testwait.Receive(t, "the search's first request", a.asked)
 	a.clock.AwaitArmedAt(t, "the search's wait before it asks again", asked.Add(slow))
 	a.clock.Advance(slow - time.Millisecond)
-	answerStoredRead(t, first, "test.answered", 7)
+	answerStoredRead(t, first, 7)
 	if got := testwait.Receive(t, "the search to take its answer", answers); got.err != nil || got.stored.Sequence != 7 {
 		t.Fatalf("the slow search answered sequence %d (%v), want 7", got.stored.Sequence, got.err)
 	}
@@ -613,19 +616,25 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 			if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the authority fixture: %v", err)
 			}
+			const leading = `{"name":"cluster","leader":"n1","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`
 			for _, authority := range []struct {
-				name    string
-				cluster string
-				copies  int
-				leader  bool
+				name     string
+				cluster  string
+				copies   int
+				replaced map[string]any
+				leader   bool
 			}{
 				{name: "missing cluster", cluster: `null`},
 				{name: "missing leader", cluster: `{"name":"cluster","replicas":[{"name":"n1","current":true},{"name":"n2","current":true}]}`},
 				{name: "preferred nonleader", cluster: `{"name":"cluster","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`},
 				{name: "member with no Raft node", cluster: `{"name":"cluster","leader":"n1"}`, copies: 3},
 				{name: "malformed authority", cluster: `{"leader":17}`},
-				{name: "cluster leader", cluster: `{"name":"cluster","leader":"n1","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`, copies: 3, leader: true},
+				{name: "cluster leader", cluster: leading, copies: 3, leader: true},
 				{name: "standalone leader", cluster: `{"name":"cluster","leader":"n1"}`, copies: 1, leader: true},
+				{name: "another stream's leader", cluster: leading, copies: 3, replaced: map[string]any{"config": map[string]any{"name": "KV_envoy_sessions"}}},
+				{name: "a leader naming no stream", cluster: leading, copies: 3, replaced: map[string]any{"config": nil}},
+				{name: "a leader's answer of another API", cluster: leading, copies: 3, replaced: map[string]any{"type": "io.nats.jetstream.api.v1.consumer_info_response"}},
+				{name: "a leader's untyped answer", cluster: leading, copies: 3, replaced: map[string]any{"type": nil}},
 			} {
 				for _, ending := range []struct {
 					name   string
@@ -636,13 +645,15 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 						if ending.listed {
 							count, subjects[subject] = 1, 1
 						}
-						answer, err := json.Marshal(map[string]any{
+						fields := map[string]any{
 							"type":    "io.nats.jetstream.api.v1.stream_info_response",
 							"config":  map[string]any{"name": bus.Stream, "num_replicas": authority.copies},
 							"state":   map[string]any{"messages": count, "first_seq": stored, "last_seq": stored, "subjects": subjects},
 							"total":   count,
 							"cluster": json.RawMessage(authority.cluster),
-						})
+						}
+						maps.Copy(fields, authority.replaced)
+						answer, err := json.Marshal(fields)
 						if err != nil {
 							t.Fatalf("encode the authority fixture: %v", err)
 						}
@@ -732,6 +743,99 @@ func TestATimeReadDoesNotTakeAMissingNewestTimestampForTheEnd(t *testing.T) {
 	requireUnreadable(t, "the same read with the real newest timestamp", 0, err, subject)
 }
 
+func TestAStoredReadTakesNoOtherSubjectsNewestMessageForItsEnd(t *testing.T) {
+	t.Parallel()
+	for _, row := range storedReads {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			gets := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
+			reads := bustest.StartUnreadableReads(t, gets.URL())
+			client, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithKeepInterval(time.Hour))
+			if err != nil {
+				t.Fatalf("connect through the newest-message relay: %v", err)
+			}
+			t.Cleanup(client.Close)
+			direct := testnats.Connect(t, url)
+			t.Cleanup(direct.Close)
+			js, err := direct.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open JetStream beside the relay: %v", err)
+			}
+			s := unreadableStream{client: client, reads: reads, js: js}
+			lanes, lane, other := bus.KeptTopicPrefix+">", bus.KeptRoleSubject("end-subject"), unreadableSubject()
+			stored := s.store(t, lane, 1)[0]
+			s.store(t, other, 1)
+			newestOf := func(asked string) []byte {
+				t.Helper()
+				request, err := json.Marshal(map[string]any{"last_by_subj": asked, "no_hdr": true})
+				if err != nil {
+					t.Fatalf("encode the newest-message read of %s: %v", asked, err)
+				}
+				answer, err := direct.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.MSG.GET."+bus.Stream, request)
+				if err != nil {
+					t.Fatalf("read the server's newest message of %s: %v", asked, err)
+				}
+				return answer.Data
+			}
+			var reply atomic.Pointer[[]byte]
+			var answered atomic.Int64
+			replySubject := "test.stored-end-subject." + id.New()
+			if _, err := direct.Subscribe(replySubject, func(request *natsgo.Msg) {
+				answered.Add(1)
+				if err := request.Respond(*reply.Load()); err != nil {
+					t.Errorf("answer the newest-message read: %v", err)
+				}
+			}); err != nil {
+				t.Fatalf("subscribe the newest-message fixture: %v", err)
+			}
+			if err := direct.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the newest-message fixture: %v", err)
+			}
+			for _, newest := range []struct {
+				name   string
+				answer []byte
+				own    bool
+			}{
+				{name: "another subject's newest message", answer: newestOf(other)},
+				{name: "the newest message under the asked pattern", answer: newestOf(lanes), own: true},
+			} {
+				t.Run(newest.name, func(t *testing.T) {
+					reply.Store(&newest.answer)
+					reads.Heal()
+					before := 1
+					switch {
+					case row.end:
+						before = 0
+					case row.kind == bustest.LastRead:
+						reads.Fail(bustest.LastRead, lanes, 1)
+					}
+					gets.Misdirect(before, 1, replySubject)
+					asked := answered.Load()
+					seq, err := row.read(testwait.Context(t), client, lanes, stored+1, time.Now().Add(time.Hour))
+					if answered.Load() == asked {
+						t.Fatal("the read never asked for the newest message under its pattern, so the test shows nothing")
+					}
+					switch {
+					case !newest.own:
+						if err == nil || errors.Is(err, natsgo.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject) || seq != 0 {
+							t.Errorf("a read whose end read answered the newest message of %s answered %d, %v; want an error: that message neither ends %s nor lists a message under it", other, seq, err, lanes)
+						}
+					case row.kind == bustest.LastRead:
+						if err != nil || seq != stored {
+							t.Errorf("the read given the newest message under %s answered %d, %v; want %d", lanes, seq, err, stored)
+						}
+					default:
+						if !errors.Is(err, natsgo.ErrMsgNotFound) || seq != 0 {
+							t.Errorf("the read past the newest message under %s answered %d, %v; want nats.ErrMsgNotFound", lanes, seq, err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestEachStoredReadTheLeaderCannotServeCountsOnceOnItsWritersSeries(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
@@ -811,6 +915,10 @@ func TestAReadByItsSequenceTellsARemovedMessageFromADamagedOne(t *testing.T) {
 		if !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, natsgo.ErrMsgNotFound) {
 			t.Fatalf("%s the read of the damaged message = %+v, %v; want bus.ErrUnreadableSubject, never nats.ErrMsgNotFound", when, stored, err)
 		}
+		copied, err := client.StoredCopyAt(ctx, damaged, subject)
+		if !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, natsgo.ErrMsgNotFound) {
+			t.Fatalf("%s the read of the damaged copy, which a later message on its subject hides from a search = %+v, %v; want bus.ErrUnreadableSubject, never nats.ErrMsgNotFound", when, copied, err)
+		}
 	}
 	requireAbsent := func(what string, seq uint64) {
 		t.Helper()
@@ -829,6 +937,9 @@ func TestAReadByItsSequenceTellsARemovedMessageFromADamagedOne(t *testing.T) {
 	}
 	requireDamaged("with a message removed beside it")
 	requireAbsent("the removed message", removed)
+	if copied, err := client.StoredCopyAt(ctx, removed, subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Fatalf("the read of the removed copy, with later messages on its subject = %+v, %v; want nats.ErrMsgNotFound", copied, err)
+	}
 	requireStored("beside the damage", sound, soundBody)
 }
 
@@ -975,8 +1086,8 @@ func TestAReadByItsSequenceRefusesAnotherSequencesMessage(t *testing.T) {
 		seqs = append(seqs, ack.Sequence)
 	}
 	stored, err := client.StoredMessageAt(ctx, subject, seqs[0])
-	if err == nil || errors.Is(err, natsgo.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject) || stored.Sequence != 0 {
-		t.Fatalf("the read at %d answered with the message at %d = %+v, %v; want an error that says neither absent nor unreadable", seqs[0], seqs[1], stored, err)
+	if !errors.Is(err, bus.ErrOtherAnswer) || errors.Is(err, natsgo.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject) || stored.Sequence != 0 {
+		t.Fatalf("the read at %d answered with the message at %d = %+v, %v; want ErrOtherAnswer, which says neither absent nor unreadable", seqs[0], seqs[1], stored, err)
 	}
 }
 
@@ -995,12 +1106,13 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	infos := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
+	reads := bustest.StartUnreadableReads(t, infos.URL())
 	logs, registry := &loggedLines{}, metrics.New()
-	client, err := bus.ConnectOwningStream([]string{infos.URL()}, bus.WithKeepInterval(time.Hour),
+	client, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithKeepInterval(time.Hour),
 		bus.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))),
 		bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), unreadableReadsWriter))
 	if err != nil {
-		t.Fatalf("connect through the state's relay: %v", err)
+		t.Fatalf("connect through the relays: %v", err)
 	}
 	t.Cleanup(client.Close)
 	responder := testnats.Connect(t, url)
@@ -1010,7 +1122,13 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 		NumDeleted int      `json:"num_deleted,omitempty"`
 		Deleted    []uint64 `json:"deleted,omitempty"`
 	}
+	type streamConfig struct {
+		Name   string `json:"name"`
+		Copies int    `json:"num_replicas"`
+	}
 	type streamInfo struct {
+		Type    string          `json:"type"`
+		Config  streamConfig    `json:"config"`
 		State   *streamState    `json:"state"`
 		Cluster json.RawMessage `json:"cluster"`
 		listed  *streamState
@@ -1061,12 +1179,23 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 			t.Fatalf("store the first message the server can read: %+v, %v; want it at %d", stored, err, want)
 		}
 	}
+	startAt := func(t *testing.T, first uint64) {
+		t.Helper()
+		js, err := responder.JetStream()
+		if err != nil {
+			t.Fatalf("open JetStream in the leader's place: %v", err)
+		}
+		if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: first}, natsgo.Context(testwait.Context(t))); err != nil {
+			t.Fatalf("drop every message below %d: %v", first, err)
+		}
+		store(first)
+	}
 	store(1)
 	infos.Misdirect(0, 1<<10, replySubject)
 
 	const asked, role = 50, "stored-at-role"
 	const lanes = bus.KeptTopicPrefix + ">"
-	const leader = `{"name":"cluster","leader":"n1","replicas":[{"name":"n2","current":true}]}`
+	const leader = `{"name":"cluster","leader":"n1","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`
 	unfinished := errors.New("neither an absent message nor an unreadable one")
 	for _, row := range []struct {
 		name    string
@@ -1077,8 +1206,9 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 		setup   func(t *testing.T)
 		answer  func(info *streamInfo)
 	}{
-		{"no leader is named", `{"name":"cluster","replicas":[{"name":"n1","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
-		{"another copy than the leader answers", `{"name":"cluster","leader":"n1","replicas":[{"name":"n1","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
+		{"no leader is named", `{"name":"cluster","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n1","current":true},{"name":"n2","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
+		{"another copy than the leader answers", `{"name":"cluster","leader":"n1","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n1","current":true},{"name":"n2","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
+		{"a member that names itself answers, with no term as the leader", `{"name":"cluster","leader":"n1"}`, streamState{}, unfinished, false, nil, nil},
 		{"the stream starts after it", leader, streamState{First: asked + 1, Last: 100, NumDeleted: 1, Deleted: []uint64{70}}, natsgo.ErrMsgNotFound, false, nil, nil},
 		{"the stream ends before it", leader, streamState{First: 1, Last: asked - 1, NumDeleted: 1, Deleted: []uint64{40}}, natsgo.ErrMsgNotFound, false, nil, nil},
 		{"the stream's start passes it between the two answers", leader, streamState{First: 1, Last: 100, NumDeleted: 1, Deleted: []uint64{70}}, natsgo.ErrMsgNotFound, true, nil, func(info *streamInfo) {
@@ -1090,23 +1220,19 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 		{"others are removed", leader, streamState{First: 1, Last: 100, NumDeleted: 2, Deleted: []uint64{asked - 1, asked + 1}}, bus.ErrUnreadableSubject, true, nil, nil},
 		{"as many are removed as one list takes", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax, Deleted: []uint64{asked}}, natsgo.ErrMsgNotFound, true, nil, nil},
 		{"more are removed than one list takes", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1, Deleted: []uint64{asked}}, bus.ErrUnreadableSubject, false, nil, nil},
-		{"more are removed, and the first message the server can read lies past it", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1}, natsgo.ErrMsgNotFound, false, func(t *testing.T) {
-			js, err := responder.JetStream()
-			if err != nil {
-				t.Fatalf("open JetStream in the leader's place: %v", err)
-			}
-			if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: asked + 1}, natsgo.Context(testwait.Context(t))); err != nil {
-				t.Fatalf("drop every message below %d: %v", asked+1, err)
-			}
-			store(asked + 1)
+		{"more are removed, and it is the first message the server can read", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1}, bus.ErrUnreadableSubject, false, func(t *testing.T) {
+			startAt(t, asked)
+			reads.FailAt(asked, -1)
 		}, nil},
+		{"more are removed, and the first message the server can read lies past it", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1}, natsgo.ErrMsgNotFound, false, func(t *testing.T) { startAt(t, asked+1) }, nil},
 		{"more are removed, and it is the stream's first", leader, streamState{First: asked, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1}, bus.ErrUnreadableSubject, false, nil, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.setup != nil {
 				row.setup(t)
 			}
-			info := &streamInfo{State: &row.state, Cluster: json.RawMessage(row.cluster)}
+			info := &streamInfo{Type: "io.nats.jetstream.api.v1.stream_info_response", Config: streamConfig{Name: bus.Stream, Copies: 3},
+				State: &row.state, Cluster: json.RawMessage(row.cluster)}
 			if row.answer != nil {
 				row.answer(info)
 			}

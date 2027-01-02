@@ -1,4 +1,5 @@
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
+import { Sign } from "@legion/design/forms";
 import { Button } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
@@ -21,6 +22,7 @@ import type {
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
+import { useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { QueryError } from "../../components/QueryError";
@@ -37,6 +39,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
@@ -55,6 +58,7 @@ import { type TextSource, textSourceOf } from "../refs/text-references";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
 import {
   CLOSED_ISSUE_DOCUMENT_REFUSAL,
+  DocumentForm,
   NEW_DOCUMENT_LABEL,
   useNewDocument,
 } from "./CreateDocument";
@@ -67,48 +71,17 @@ import {
 import { formatArtifactBytes } from "./file-words";
 import { artifactVersionUrl } from "./version-address";
 
-function kindIcon(kind: Artifact["kind"]): ReactNode {
-  const common = {
-    "aria-hidden": true,
-    className: "size-5 shrink-0",
-    fill: "none",
-    viewBox: "0 0 24 24",
-  };
-  if (kind === "doc") {
-    return (
-      <svg {...common} stroke="currentColor">
-        <title>Document artifact</title>
-        <path
-          d="M7 3h7l3 3v15H7z"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="1.75"
-        />
-        <path d="M14 3v4h4M10 12h4M10 16h4" strokeLinecap="round" strokeWidth="1.75" />
-      </svg>
-    );
-  }
-  if (kind === "image") {
-    return (
-      <svg {...common} stroke="currentColor">
-        <title>Image artifact</title>
-        <rect height="16" rx="2" width="18" x="3" y="4" strokeWidth="1.75" />
-        <circle cx="9" cy="10" r="1.25" strokeWidth="1.75" />
-        <path
-          d="m5 18 5-5 3 3 2-2 4 4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="1.75"
-        />
-      </svg>
-    );
-  }
+function ArtifactKindIcon({ kind }: { kind: Artifact["kind"] }): ReactNode {
+  const [sign, words] =
+    kind === "doc"
+      ? (["document", "Document artifact"] as const)
+      : kind === "image"
+        ? (["image", "Image artifact"] as const)
+        : (["file", "File artifact"] as const);
   return (
-    <svg {...common} stroke="currentColor">
-      <title>File artifact</title>
-      <path d="M7 3h7l3 3v15H7z" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" />
-      <path d="M14 3v4h4" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" />
-    </svg>
+    <span aria-hidden="true" className={`shrink-0 ${textSecondaryOnSurface}`} title={words}>
+      <Sign className="size-5" sign={sign} />
+    </span>
   );
 }
 
@@ -173,25 +146,31 @@ function ReferencesDisclosure({
 
 function nameSource(node: ReferenceLink["node"]): TextSource | undefined {
   return node.kind === "comment" || node.kind === "ask" || node.kind === "message"
-    ? textSourceOf(node.kind, node.id, node.issue_key, node.question_document)
+    ? textSourceOf(
+        node.kind,
+        node.id,
+        node.issue_key,
+        node.question_document,
+        node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
+      )
     : undefined;
 }
 
 function NodeName({
+  children,
   deleted,
   edited,
   href,
-  name,
 }: {
+  children: ReactNode;
   deleted: PostDeletion | null;
   edited: string | null | undefined;
   href: string | undefined;
-  name: string;
 }): ReactNode {
   const drawn =
     deleted === null ? (
       <>
-        {name}
+        {children}
         <EditedMark at={edited} className={`font-normal ${textMutedOnSurface}`} />
       </>
     ) : (
@@ -223,7 +202,9 @@ function ReferenceLinkRow({
   return (
     <li className={`rounded-lg border p-3 text-sm ${borderDefault}`}>
       {source === undefined || deleted !== null ? (
-        <NodeName deleted={deleted} edited={node.edited_at} href={href} name={row.name} />
+        <NodeName deleted={deleted} edited={node.edited_at} href={href}>
+          {row.name}
+        </NodeName>
       ) : (
         <PlainText
           taskComments={EMPTY_CUT}
@@ -233,7 +214,9 @@ function ReferenceLinkRow({
           tree={row.name_tree}
         >
           {(name) => (
-            <NodeName deleted={null} edited={node.edited_at} href={href} name={name ?? ""} />
+            <NodeName deleted={null} edited={node.edited_at} href={href}>
+              {name ?? ""}
+            </NodeName>
           )}
         </PlainText>
       )}
@@ -381,6 +364,7 @@ function PagedReferenceDisclosure({
     ...issueReferencesPageQuery(issueKey, direction),
     enabled: open,
   });
+  const morePress = useReadPress(page.isFetching, () => page.fetchNextPage());
   const label = direction === "out" ? "References" : "Referenced by";
   const rows = useMemo(() => {
     const byKey = new Map<string, ReferenceDisclosureItem>();
@@ -413,14 +397,12 @@ function PagedReferenceDisclosure({
             <QueryError
               error={page.error}
               message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
-              onRetry={() =>
-                void (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())
-              }
+              onRetry={() => (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())}
               retrying={page.isFetching}
             />
           ) : page.hasNextPage ? (
             <Button
-              onClick={() => void page.fetchNextPage()}
+              onClick={morePress.onClick}
               pending={page.isFetching}
               type="button"
               variant="ghost"
@@ -454,11 +436,11 @@ function ArtifactRow({
       data-testid={`artifact-${artifact.slug}`}
     >
       <div className="flex min-w-32 flex-1 items-center gap-3">
-        <span className={`shrink-0 ${textSecondaryOnSurface}`}>{kindIcon(artifact.kind)}</span>
+        <ArtifactKindIcon kind={artifact.kind} />
         {artifact.kind === "image" && latestVersion !== undefined ? (
           <img
             alt={`${artifact.name} version ${latestVersion.number}`}
-            className={`h-10 w-10 shrink-0 rounded border object-cover ${borderDefault}`}
+            className={`h-10 w-10 shrink-0 rounded-md border object-cover ${borderDefault}`}
             loading="lazy"
             src={artifactVersionUrl(artifact.id, latestVersion.number)}
           />
@@ -549,6 +531,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     enabled: issueKey !== undefined,
   });
   const references = useQuery(issueReferenceCountsQuery(issueKey));
+  const focus = useReadAgainFocus({ holder: tab, readingAgain: references.isPending });
   const orderedArtifacts = useMemo(
     () =>
       [...(artifacts.data ?? [])].sort((left, right) => {
@@ -564,7 +547,6 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   const opener = useCallback(() => barActionOrMoreIn(tab.current, NEW_DOCUMENT_LABEL), []);
   const newDocument = useNewDocument({
     documents: orderedArtifacts,
-    opener,
     owner: { issue: issueKey ?? "" },
     refusal,
   });
@@ -599,7 +581,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   ];
 
   return (
-    <div className="space-y-3 pt-3" ref={tab}>
+    <div {...focus} className="space-y-3 pt-3 outline-none" ref={tab} tabIndex={-1}>
       <ControlRow
         actions={actions}
         search={{
@@ -610,7 +592,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         }}
       />
       {}
-      {newDocument.form}
+      <DocumentForm {...newDocument.form} opener={opener} />
       <ArtifactUploadStaging handBack={uploadAction} upload={upload} />
       {refusal === undefined ? null : (
         <p className={`text-xs ${textMutedOnSurface}`} id={refusal.id}>
@@ -622,7 +604,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         <QueryError
           error={references.error}
           message={`References unavailable: ${apiErrorMessage(references.error, "the read failed")}`}
-          onRetry={() => void references.refetch()}
+          onRetry={() => references.refetch()}
           retrying={references.isFetching}
         />
       ) : references.data === undefined ? null : (
@@ -630,8 +612,9 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       )}
       {artifacts.isError ? (
         <QueryError
+          error={artifacts.error}
           message={ARTIFACTS_NOT_LOADED}
-          onRetry={() => void artifacts.refetch()}
+          onRetry={() => artifacts.refetch()}
           retrying={artifacts.isFetching}
         />
       ) : null}

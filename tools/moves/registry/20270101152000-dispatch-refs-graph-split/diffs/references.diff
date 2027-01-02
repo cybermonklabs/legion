@@ -1,0 +1,50 @@
+diff --git a/packages/envoy/internal/dispatch/access/access.go b/packages/envoy/internal/dispatch/access/access.go
+index 368a708ea079a8a209430448efa73531968656f7..d382acb6681249c99d2fb65f4446ed9494a1c371 100644
+--- a/packages/envoy/internal/dispatch/access/access.go
++++ b/packages/envoy/internal/dispatch/access/access.go
+@@ -372,7 +372,7 @@ func SessionClause(sessionExpr, viewerParam string) string {
+ //
+ // rosterIDs holds the ids as one value that PostgreSQL reads once, before the tables. The plan for
+ // the ids at hand is then the plan for any others, so PostgreSQL keeps it (blockNodesAddressed in
+-// refs/graph.go).
++// refs/node_loaders.go).
+ var RosterSessionsSQL = Marker + "SessionClause */ " + `
+ 	with listed as materialized (
+ 		select id collate "C" as id from unnest($1::text[]) as roster(id)
+diff --git a/packages/envoy/internal/dispatch/model/posts.go b/packages/envoy/internal/dispatch/model/posts.go
+index e796879805db778084564d3e65835d98169e41ef..a6dd5f51941693087d5ab323b2157cfeb8bcb461 100644
+--- a/packages/envoy/internal/dispatch/model/posts.go
++++ b/packages/envoy/internal/dispatch/model/posts.go
+@@ -13,7 +13,7 @@ import (
+ // DeletedPostMark reads a post's deleted_at and deleted_by columns into the mark every read of
+ // a deleted comment or message carries - the comment and message rows themselves, the event
+ // log's payloads, the Inbox's reply rows, a session's answers, the body history, the reference
+-// graph's comment and message nodes and their blocks' nodes (refs/graph.go,
++// graph's comment and message nodes and their blocks' nodes (refs/node_loaders.go,
+ // refs/item_block_nodes.go), the block a reply quotes (refs.ReplyBlocks), an id prefix's
+ // candidates (refs/prefix.go) and a search hit (api.stampSearchPostMarks) - so that one decode
+ // stands behind all of them and no read of a deleted post can answer a mark of another shape. A
+@@ -21,7 +21,7 @@ import (
+ // row itself (docs.ScanArtifact), the document an ask's write would write
+ // (conversationkit's askServer.RefuseDeleted), a reference's document (issues.loadArtifactsByRefKey), an issue
+ // summary's document (api/documents/issue_summary.go), a question map's document (refs.QuestionMap) and
+-// the reference graph's document nodes (refs/graph.go). Both are nil for a post that stands, the
++// the reference graph's document nodes (refs/node_loaders.go). Both are nil for a post that stands, the
+ // time is answered in UTC as every other time a read answers is, and an author that deleted the
+ // post is read as the actor it was stored as. A mark with no actor stored (deleted_by null, which
+ // no delete of this build writes) is the time alone.
+diff --git a/packages/envoy/internal/dispatch/refs/backlink_counts.go b/packages/envoy/internal/dispatch/refs/backlink_counts.go
+index 8cd5e340bd7352141e1558fe645530f24e8148cc..8d127217b8c5d445fa5d979f4d58e01c919e89e6 100644
+--- a/packages/envoy/internal/dispatch/refs/backlink_counts.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_counts.go
+@@ -297,8 +297,8 @@ func blockRefCarries(fromKind, alias string) string {
+ // would reach writes that arm's kinds as tuples too. A child that moves another relation into the
+ // store adds its kinds here, so the arm and the announcement read one list; a relation the view
+ // answers from the tuples alone goes into graphstore's pointerRules instead: a pointer there
+-// alone, which storeArmPointers (graph.go) reads from graphstore.PointerKinds, and a placement
+-// there and then in storeArmPlacements (graph.go). A kind with no pointer
++// alone, which storeArmPointers (edge_statement.go) reads from graphstore.PointerKinds, and a placement
++// there and then in storeArmPlacements (edge_statement.go). A kind with no pointer
+ // rule, such as changed_by_run, goes into storeArmPointers itself.
+ //
+ // The announcement names a kind alone, and part_of in it is no claim about every part_of the store

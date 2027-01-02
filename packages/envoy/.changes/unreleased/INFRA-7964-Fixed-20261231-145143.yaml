@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  `GET /api/v2/merge-bot/target-reports` names no target, test case, failure or selected target of
+  a batch that holds a pull request of a project the viewer cannot see, as the staging page does. Its
+  run, commit, results and members stay.
+time: 2026-12-31T14:51:43Z
+custom:
+  Issue: INFRA-7964

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -138,6 +140,13 @@ func (s *sentTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.T
 func (s *sentTrips) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
 func (s *sentTrips) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (s *sentTrips) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	s.record("copy " + data.TableName.Sanitize())
+	return ctx
+}
+
+func (s *sentTrips) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
 
 const (
 	snapshotBegin  = "begin isolation level repeatable read read only"
@@ -369,7 +378,7 @@ func TestAReadSnapshotOfTheRequestPoolReadsByTheGrantsOfItsOwnSnapshot(t *testin
 		return context.WithValue(ctx, transactionViewerTestKey{}, resolved.Add(1)), prepared, err
 	})
 	step := func(context.Context, pgx.Tx) error { committed.Add(1); return nil }
-	ctx := poolguard.WithTransactionTracking(WithBeforeRequestWriteCommit(WithBeforeCommit(revoked, step), step))
+	ctx := poolguard.WithTransactionTracking(WithBeforeRequestWriteCommit(WithBeforeCommit(WithFenceStep(revoked, step), step), step))
 
 	var first, last []int
 	snapshot, err := request.ReadSnapshot(ctx, queueProbe(&first))

@@ -19,10 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -38,6 +38,8 @@ func newHandoversPending(met *metrics.Registry) *metrics.Counter {
 }
 
 const handoverPendingLine = "listener held a handover: the replaced session has no known-session record"
+
+const handoverNoticeRefusedLine = "listener could not send the pending handover notice"
 
 const (
 	handoverMailFound      = "found mail"
@@ -90,6 +92,16 @@ func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if _, ok := bus.SessionConsumerName(successor); !ok {
 		return nil
 	}
+	path, err := chooseSessionNoticePath(ctx, cfg, successor)
+	if err != nil {
+		return err
+	}
+	if path.refusal != nil {
+		cfg.logger.Error(handoverNoticeRefusedLine,
+			slog.String("role", role), slog.String("previous_session_id", previous),
+			slog.String("session_id", successor), slog.String("error", path.refusal.Error()))
+		return nil
+	}
 	identity, err := cfg.client.HandoverNoticeIdentity(ctx, role, previous, successor, newNoticeIdentity())
 	if err != nil {
 		return err
@@ -99,7 +111,7 @@ func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		return err
 	}
 	notice.SourceEventID = notice.EventID
-	if err := publishSessionNotice(ctx, cfg, successor, notice, msgID); err != nil {
+	if err := path.publish(ctx, cfg, notice, msgID); err != nil {
 		return fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, previous, err)
 	}
 	return nil
@@ -168,7 +180,7 @@ const handoverReadBound = roleHolderReadTimeout
 // what replaced's record says would tell that replaced exists. It is passToldPending with why instead: the
 // claim is refused as above and writes no handover record, and the claimant is told what a claim that
 // names a session with no record is told (claimHandover), or is refused as that claim is where the role
-// is too long for a record's subject (checkHandover).
+// and the two session ids are too long together for a record's subject (checkHandover).
 func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string, unseen bool) (string, passVerdict, error) {
 	const unrecorded = "the record of %s names no principal that a registration through a listener of this build recorded"
 	previous, state, err := recordedPrincipal(ctx, clk, known, replaced)
@@ -397,8 +409,9 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 		case err != nil:
 			return false, fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err)
 		}
-		if bus.LaneMessageRefusal(message) == "" {
-			if _, kind := takenMessage(message, record, true, base); kind != takenNone {
+		judged := judgeSource(cfg, message.Subject, message.Keep.Origin, message.Data)
+		if copyrules.LaneMessageRefusal(message.Subject, message.HeaderBlock) == "" && judged.reason == "" {
+			if _, kind := takenMessage(message, record, true, base); kind == takenRoleCopy || kind == takenDirectCopy {
 				return true, nil
 			}
 		}
@@ -464,15 +477,21 @@ func sessionLiveNow(ctx context.Context, cfg listenerDeliveryHandlerConfig, sess
 	return true, nil
 }
 
-func messageToSession(frame roleframe.Frame, subject, session string) bool {
-	if named, underForm := formSession(subject); underForm {
+func messageToSession(frame copyrules.StoredFrame, session string) bool {
+	if frame.Refusal() != "" {
+		return false
+	}
+	if named, underForm := formSession(frame.Subject()); underForm {
 		return named == session
 	}
-	topic, err := roleframe.FieldText("topic", frame.Topic)
-	return err == nil && topic != "" && slices.Contains(contracts.TopicForms(topic), contracts.LegacyAgentSubject(session))
+	raw, err := frame.RoleFrame()
+	return err == nil && raw.TopicText != "" && slices.Contains(contracts.TopicForms(raw.TopicText), contracts.LegacyAgentSubject(session))
 }
 
-func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleframe.Frame, message bus.StoredMessage) error {
+func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame copyrules.StoredFrame, message bus.StoredMessage) error {
+	if refusal := frame.Refusal(); refusal != "" {
+		return fmt.Errorf("handover frame: %s", refusal)
+	}
 	item := frame.Envelope()
 	handed := item
 	if item.Sender != nil {
@@ -509,19 +528,23 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	return nil
 }
 
-const handedOverMark = ":handover:"
-
 func handedOverMsgID(successor, eventID string) string {
-	return contracts.LegacyAgentSubject(successor) + handedOverMark + eventID
+	return contracts.LegacyAgentSubject(successor) + bus.HandedOverMark + eventID
 }
 
-func addressedSubject(message bus.StoredMessage) string {
+func addressedSubject(message bus.StoredMessage, item contracts.Envelope) string {
 	origin := message.Keep.Origin
-	handedOn := strings.HasPrefix(message.MsgID, message.Subject+handedOverMark)
-	if handedOn && origin == contracts.LegacyAgentSubject(sessionNamedBy(origin)) {
+	if mayBeHandedOver(message, item) && origin == contracts.LegacyAgentSubject(contracts.SubjectSession(origin)) {
 		return ""
 	}
 	return origin
+}
+
+func mayBeHandedOver(message bus.StoredMessage, item contracts.Envelope) bool {
+	if bus.KeyedMessageID(message.MsgID) {
+		return strings.HasPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix) || strings.HasPrefix(item.DedupeKey, bus.PublishDedupePrefix)
+	}
+	return strings.HasPrefix(message.MsgID, message.Subject+bus.HandedOverMark)
 }
 
 func handedOverEventID(previous string, seq uint64) string {
