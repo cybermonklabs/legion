@@ -231,9 +231,12 @@ var finalContract = regexp.MustCompile(` daemon-api-version=[0-9]+$`)
 
 var ansiEscape = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
 
+var ompVersionField = regexp.MustCompile(` ` + ompVersionMark + `([^ ]+) ` + sessionIDFlagMark)
+
 // StripANSI removes each complete CSI sequence (ESC [ ... final byte), such as a colour, from s.
-// ParseResult removes them from the record before it checks it, so a record with a coloured
-// omp-version passes, and it refuses a record that holds any other control character.
+// ParseResult removes them from the record's omp-version value alone before it checks the record,
+// so a record with a coloured omp-version passes, and it refuses a record that holds any other
+// control character, or an escape in any other field.
 func StripANSI(s string) string { return ansiEscape.ReplaceAllString(s, "") }
 
 const natsUserLabel = "probe-image: nats-nkey-user"
@@ -294,9 +297,16 @@ func ParseResult(output string) (Result, error) {
 }
 
 func parseResultLine(record string) (Result, error) {
-	record = StripANSI(record)
 	body, starts := strings.CutPrefix(record, OKPrefix+" (")
 	end := strings.LastIndex(body, resultPathEnd)
+	if starts && end > 0 {
+		marks := body[end+len(resultPathEnd):]
+		if at := ompVersionField.FindStringSubmatchIndex(marks); at != nil {
+			marks = marks[:at[2]] + StripANSI(marks[at[2]:at[3]]) + marks[at[3]:]
+		}
+		body = body[:end+len(resultPathEnd)] + marks
+		record = OKPrefix + " (" + body
+	}
 	if !finalContract.MatchString(record) {
 		return Result{}, ErrUnconfirmedContract
 	}
