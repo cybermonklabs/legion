@@ -103,7 +103,11 @@ func (h priorityHandlers) create(ctx context.Context, in *priorities.CreateInput
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	order, err := prioritystore.RankAt(ctx, tx, id, "", "")
+	ranks, err := prioritystore.LockRanks(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	order, err := ranks.At(ctx, id, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +165,7 @@ func (h priorityHandlers) delete(ctx context.Context, in *priorities.DeleteInput
 	if err != nil {
 		return nil, err
 	}
-	tx, err := s.beginPriorityWrite(ctx, in.ID, false)
+	tx, _, err := s.beginPriorityWrite(ctx, in.ID, false)
 	if err != nil {
 		return nil, err
 	}
