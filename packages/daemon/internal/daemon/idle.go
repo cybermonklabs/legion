@@ -93,7 +93,7 @@ func (w *workflowRuntime) closeLeftPods(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if _, present := w.idleRuntime.IssueSandbox(issue); !present {
+		if _, present := w.idleRuntime.IssueSandbox(issue); !present || runtime.KeepsPod(w.idleRuntime, issue) {
 			continue
 		}
 		w.closeLeftPod(ctx, issue)

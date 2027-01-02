@@ -714,6 +714,7 @@ type Machine struct {
 	launchWritten         chan struct{}
 	answering             *answering
 	leftTreeWaitLogged    string
+	keptPodWaitLogged     bool
 }
 
 type answering struct {
@@ -1481,7 +1482,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 		return nil
 	}
 	preparationRefused := errors.Is(err, errTaskPreparation) ||
-		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrLaunchOfLeftTree)
+		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrLaunchOfLeftTree) || errors.Is(err, runtime.ErrPodKept)
 	noProcessStarted := errors.Is(err, runtime.ErrNoProcessStarted)
 	checkoutNeedsScopeProof := binding != "" && errors.Is(err, runtime.ErrPreparedCheckoutNeedsScopeProof)
 	refusal := taskStartRefusal{binding: binding, generation: m.claim.Generation, checkoutNeedsScopeProof: checkoutNeedsScopeProof}
@@ -3054,6 +3055,17 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		}
 		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the Sandbox that another tree holds", err,
+				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
+			m.relaunchAtProbe(l)
+			return m.persist(starting)
+		}
+		if errors.Is(err, runtime.ErrPodKept) {
+			level := slog.LevelWarn
+			if m.keptPodWaitLogged {
+				level = slog.LevelDebug
+			}
+			m.keptPodWaitLogged = true
+			m.logFarSideError(ctx, level, "supervise: launch waits while the setting kept_pods names its issue", err,
 				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
 			m.relaunchAtProbe(l)
 			return m.persist(starting)

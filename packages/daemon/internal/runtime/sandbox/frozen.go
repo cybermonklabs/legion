@@ -211,7 +211,7 @@ func (r *Runtime) endPodThatIs(ctx context.Context, lost func(*corev1.Pod) bool,
 		return nil
 	}
 	s, err := r.readSandbox(ctx, loc.Sandbox.Name)
-	if err != nil || s == nil || s.mode() == modeSuspended {
+	if err != nil || s == nil || s.mode() == modeSuspended || r.keepsSandbox(s.Name, s.Labels) {
 		return err
 	}
 	pod, err := r.apiPod(ctx, s.Name)

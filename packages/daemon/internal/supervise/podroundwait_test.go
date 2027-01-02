@@ -87,6 +87,7 @@ func TestATaskStartThatWaitsIsNotChargedToTheClaim(t *testing.T) {
 	for name, refusal := range map[string]error{
 		"another tree holds the issue's Sandbox":     runtime.ErrPreviousTreeInUse,
 		"the launch names a tree its issue has left": runtime.ErrLaunchOfLeftTree,
+		"the operator keeps the issue's pod":         runtime.ErrPodKept,
 		"the pod waits for its update round":         &runtime.AwaitingPodRound{Reason: "pod legion-legion-legion-208 carries no exchange identity"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -425,3 +425,28 @@ func TestWorkerBackendsRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestKeptPodsNamesIssuesOfTheProjectOnKubernetes(t *testing.T) {
+	t.Parallel()
+	base := brokeredCodexKubernetes + scopedCodexMicroVM + scopedCodexPod
+	cfg, err := LoadForValidation(writeConfigFile(t, base+"kept_pods: [LEGSMOKE-12, LEGSMOKE-130]\n"), noEnv)
+	if err != nil || !slices.Equal(cfg.KeptPods, []string{"LEGSMOKE-12", "LEGSMOKE-130"}) {
+		t.Fatalf("LoadForValidation = %v, %v, want both issues kept", cfg.KeptPods, err)
+	}
+	for _, body := range []string{base, base + "kept_pods: []\n", minimalFile + "kept_pods: []\n"} {
+		if cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv); err != nil || len(cfg.KeptPods) != 0 {
+			t.Errorf("LoadForValidation = %v, %v, want no issue kept", cfg.KeptPods, err)
+		}
+	}
+	for name, tc := range map[string]struct{ body, want string }{
+		"an issue of another project": {base + "kept_pods: [LEGSMOKE-12, ACME-12]\n", "entry 2 must belong to project LEGSMOKE"},
+		"no issue key":                {base + "kept_pods: [legsmoke-12]\n", "entry 1 must be an exact issue key"},
+		"an issue named twice":        {base + "kept_pods: [LEGSMOKE-12, LEGSMOKE-12]\n", "names LEGSMOKE-12 twice"},
+		"no list":                     {base + "kept_pods: LEGSMOKE-12\n", "must be a list"},
+		"a daemon that runs no pod":   {minimalFile + "kept_pods: [DEMO-12]\n", "needs the Kubernetes runtime"},
+	} {
+		if _, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv); err == nil || !strings.Contains(err.Error(), "kept_pods") || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: LoadForValidation error = %v, want kept_pods and %q", name, err, tc.want)
+		}
+	}
+}

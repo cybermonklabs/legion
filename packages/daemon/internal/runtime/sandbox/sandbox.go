@@ -113,6 +113,7 @@ type Runtime struct {
 	launchers                                *launchers
 	launcherAuth                             launcherCredentials
 	projectReleaseHolds                      func() bool
+	keptPods                                 []string
 	now                                      func() time.Time
 	log                                      *slog.Logger
 	launchedMu                               sync.Mutex
@@ -417,7 +418,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
-		store:      opts.Store, conns: opts.Conns, launchersClosed: opts.LaunchersClosed, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
+		store:      opts.Store, conns: opts.Conns, launchersClosed: opts.LaunchersClosed, projectReleaseHolds: opts.ProjectReleaseHolds, keptPods: slices.Clone(opts.KeptPods), now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), launcherChanged: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
@@ -437,6 +438,9 @@ func configureProber(opts Options) (*Runtime, error) {
 	}
 	if r.log == nil {
 		r.log = slog.Default()
+	}
+	if len(r.keptPods) > 0 {
+		r.log.Info("sandbox runtime: kept_pods names these issues: no agent of them starts, and their pods stay as they are", "issues", r.keptPods)
 	}
 	r.launchers = newLaunchers(opts.LeakCheckSetting, opts.LeakCheck, opts.KeptPodStart, opts.MemoryGuardKilled,
 		opts.ControllerMemoryGuardKilled, opts.VolumeReported, opts.AgentRuns, r.log)
@@ -1403,6 +1407,9 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		if u.GetLabels()[labelProbe] != "" || u.GetLabels()[labelCache] != "" || u.GetDeletionTimestamp() != nil {
 			continue
 		}
+		if r.keepsSandbox(u.GetName(), u.GetLabels()) {
+			continue
+		}
 		// A warm pod no issue has adopted is the pool's to keep or delete (keepWarmPool), and one
 		// an issue adopted is swept as that issue's Sandbox once its launch has labelled it with the
 		// issue's tree (ensureSandbox), which it carries from then on. One an issue adopted whose
@@ -1571,6 +1578,9 @@ func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attr
 var errWrittenSinceRead = errors.New("it was written since its delete was decided, so it was kept")
 
 func (r *Runtime) deleteFencedOrRefuse(ctx context.Context, s *sandbox, msg string, attrs ...any) error {
+	if err := r.refuseKept("delete", s); err != nil {
+		return err
+	}
 	if err := r.guardSessionVolumeReap(ctx, s); err != nil {
 		return err
 	}

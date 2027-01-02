@@ -74,6 +74,12 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 		}
 		group := sweep.asEnded(issue, byIssue[issue])
 		round := openPodRound(group)
+		if runtime.KeepsPod(s.runtime, issue) {
+			if round != "" {
+				s.settleBlockedPodRound(ctx, issue, group, round, podDeparture{kept: true})
+			}
+			continue
+		}
 		if _, err := s.plan.codexIssues.admitted(ctx, issue); err != nil {
 			var mismatch *codexAdmissionMismatch
 			if round != "" && errors.As(err, &mismatch) {
@@ -1374,6 +1380,7 @@ func (s *supervision) podlessBootReading(ctx context.Context, issue string, grou
 type podDeparture struct {
 	mismatch           *codexAdmissionMismatch
 	diskBlocked        string
+	kept               bool
 	presentUnavailable bool
 }
 
@@ -1396,12 +1403,12 @@ func (s *supervision) settleBlockedPodRound(ctx context.Context, issue string, g
 		s.endRoundWhosePodWent(ctx, issue, s.noticeGroup(group), round, pod, podNotThereOverLine, departure)
 	case runtime.IssuePodProcessAvailable:
 		s.log.Info("supervise: ended the blocked update round and kept the pod",
-			"issue", issue, "round", round, "pod", pod, "admission", departure.mismatch, "disk", departure.diskBlocked)
+			"issue", issue, "round", round, "pod", pod, "admission", departure.mismatch, "disk", departure.diskBlocked, "keptPods", departure.kept)
 		s.endPodUpdates(issue, round)
 		s.forgetPodUpdateOpening(issue, round)
 	case runtime.IssuePodProcessUnread:
 		s.log.Warn("supervise: the blocked update round stays open until its pod can be read",
-			"issue", issue, "round", round, "pod", pod, "admission", departure.mismatch, "disk", departure.diskBlocked)
+			"issue", issue, "round", round, "pod", pod, "admission", departure.mismatch, "disk", departure.diskBlocked, "keptPods", departure.kept)
 	}
 }
 

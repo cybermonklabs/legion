@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The setting `kept_pods` lists exact issue keys of the project, for example `kept_pods: [ACME-12]`, whose pods a daemon on Kubernetes leaves as they are.
+  The daemon starts no agent of a listed issue, opens no update round for its pod, and does not suspend or delete the pod, its Sandbox or its disk, also at its first start after an upgrade.
+  It also asks Dispatch for no close of a listed issue. A person can still close it.
+  A message or a task for an agent of the issue waits until you remove the key and restart the daemon.
+  The list is empty by default, and a daemon without it does what it did before.
+time: 2027-01-02T14:11:00Z
+custom:
+  Issue: INFRA-8609
