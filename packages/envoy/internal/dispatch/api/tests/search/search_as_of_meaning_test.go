@@ -86,6 +86,7 @@ func onMainsGraphs(statement string) string {
 var onTheCopiesSwaps = [][2]string{
 	{"x.embedding <=> $9::vector as distance\n                from embeddings x\n",
 		"mv.embedding <=> $9::vector::halfvec(1536) as distance\n                from embeddings x\n                join meaning_vectors mv on mv.project_key = x.project_key and mv.kind = x.kind and mv.id = x.id and mv.model = x.model\n"},
+	{"x.embedding is not null and ", ""},
 	{"order by x.embedding <=> $9::vector\n", "order by mv.embedding <=> $9::vector::halfvec(1536)\n"},
 }
 
@@ -94,8 +95,8 @@ func onTheCopies(t *testing.T, name, statement string) string {
 	for _, swap := range onTheCopiesSwaps {
 		statement = strings.ReplaceAll(statement, swap[0], swap[1])
 	}
-	if strings.Contains(statement, "x.embedding <=>") {
-		t.Fatalf("main's statement %q still ranks a text by its vector in embeddings after the swaps to its copy", name)
+	if strings.Contains(statement, "x.embedding ") {
+		t.Fatalf("main's statement %q still reads a vector in embeddings after the swaps to its copy", name)
 	}
 	return statement
 }
