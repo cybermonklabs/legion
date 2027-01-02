@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The daemon sends a task launch's recorded end or model to Dispatch as soon as it records it, instead of at the next outbox sweep up to 30 seconds later, so a released outside task reopens without that wait.
+time: 2027-01-02T11:31:20Z
+custom:
+  Issue: INFRA-3570

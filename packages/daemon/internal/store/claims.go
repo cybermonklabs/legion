@@ -243,7 +243,7 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 			return false, false, err
 		}
 		if taskClaim {
-			save = saveTaskClaimProcess
+			save = s.saveTaskClaimProcess
 		}
 	}
 	holders, left := s.queuesRoleHolders(c), s.queuesLeftSessionRelease(c)
