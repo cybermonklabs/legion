@@ -104,7 +104,7 @@ pass
 
 begin nats
 start_event_bus "$work/bin/natsd" "$work/nats-store"
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
+provision_fixture_buckets dispatch "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
 note "JetStream on $nats_url"
 pass
 

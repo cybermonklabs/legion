@@ -12,7 +12,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -23,9 +22,7 @@ func TestABuiltListenerAnswersTheRoleServicesQuestionsForADaemonAndDispatch(t *t
 	t.Parallel()
 	const machine, role = "question-process", "legion-infra-infra-31-reviewer"
 	hub := startPassHub(t, "listener/"+machine+"/*", passRoleService)
-	if err := bustest.Provision(hub.Admin(t), 1); err != nil {
-		t.Fatal(err)
-	}
+	provisionPassHubSynced(t, hub.Admin(t))
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), hub.URL(), machine,
 		bus.ServiceTokenFileEnvVar+"="+hub.credential(t, "listener/"+machine+"/*"), bus.AllowRemoteEnvVar+"=1")
 	listener.waitHealthy(t)

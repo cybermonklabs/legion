@@ -297,17 +297,21 @@ start_dispatch_github() {
 }
 
 proof_fixture_buckets() {
-  local help
+  local help private_projects=dispatch
   local -a flags=()
-  help=$("$work/fixturebuckets" -h 2>&1) || :
-  if [[ $help == *-ci-evidence* ]]; then
+  help=$'\n'$("$work/fixturebuckets" -h 2>&1)$'\n' || :
+  if [[ $help != *$'\n  -private-projects\n'* ]]; then
+    private_projects=before-private-projects
+    note "the release's fixturebuckets makes no private-projects bucket (-private-projects), so the rig provisions none"
+  fi
+  if [[ $help == *$'\n  -ci-evidence\n'* ]]; then
     flags=(-ci-evidence)
     ci_copies=on
   else
     ci_copies=
     note "the release's fixturebuckets makes no CI copy or receipt stream (-ci-evidence), so its listener copies no CI delivery to Dispatch"
   fi
-  provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats" "$evidence/logs/fixturebuckets.log" "${flags[@]}"
+  provision_fixture_buckets "$private_projects" "$work/fixturebuckets" "nats://$nats_host:$port_nats" "$evidence/logs/fixturebuckets.log" "${flags[@]}"
 }
 
 start_proof_listener() {

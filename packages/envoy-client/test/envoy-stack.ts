@@ -41,7 +41,6 @@ export interface EnvoyStackOptions {
   readonly listenerEnv?: Readonly<Record<string, string>>;
   readonly natsConfig?: string;
   readonly portChosen?: PortChosen;
-  readonly privateProjectsSynced?: boolean;
   readonly signal?: AbortSignal;
 }
 
@@ -457,8 +456,7 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     const seedFile = options.listenerEnv?.["NATS_NKEY_SEED_FILE"];
     const ciEvidence =
       options.listenerEnv?.["ENVOY_GITHUB_CI_COPIES"] === "on" ? ["-ci-evidence"] : [];
-    const privateProjects =
-      options.privateProjectsSynced === true ? ["-private-projects-synced"] : [];
+    const privateProjects = seedFile === undefined ? ["-private-projects-synced"] : [];
     const provision = Bun.spawn(
       [path.join(bin, "fixturebuckets"), "-url", natsUrl, ...ciEvidence, ...privateProjects],
       {

@@ -289,7 +289,7 @@ nats_address=$(report_address "$work/logs/natsd.log" 'Listening for client conne
   fail "natsd logged no client address; see its log"
 nats_url=nats://$nats_address
 note "NATS on $nats_url"
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
+provision_fixture_buckets no-dispatch "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
 
 (
   umask 077

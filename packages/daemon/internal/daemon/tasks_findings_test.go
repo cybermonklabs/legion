@@ -54,7 +54,7 @@ func proveNativeFinding(t *testing.T, name string) {
 	}
 	var listener *idleRigListener
 	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
-		listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "finding-proof", "ENVOY_WEBHOOKS=github",
+		listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "finding-proof", "-private-projects-synced", "ENVOY_WEBHOOKS=github",
 			"ENVOY_GITHUB_WEBHOOK_SECRET="+findingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1")
 		r.cfg.EnvoyURL = listener.url
 	})

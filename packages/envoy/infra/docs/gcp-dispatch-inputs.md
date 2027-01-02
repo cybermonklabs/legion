@@ -949,20 +949,16 @@ Raise `listenerReplicas` above 1 only on an envoy image whose listener does all 
 5. A take-over that loses one answer of NATS still delivers within 15 seconds (cybermonklabs/legion#17757).
 
 6. Every pod agrees on which projects are private after the private-projects bucket is lost:
-   a listener holds back private frames over a missing bucket from its first read (cybermonklabs/legion#17741).
-   Until then, of this component's inputs, only `streamsOperatorMade` (below), an input for a hub behind the NATS auth service, has the listener do so
-   (`privateProjectsFor`, `packages/envoy/cmd/listener/private_projects.go`).
-   Without it, a pod that starts after the loss reads no project as private, and a take-over by that pod relays the frames that the old pod held back.
+   a listener holds back private frames over a missing or unsynced bucket from its first read (cybermonklabs/legion#17741;
+   `privateProjects.refresh`, `packages/envoy/cmd/listener/private_projects.go`).
 
 7. The guard that keeps a role with its live holder sees every pod's failed renewals (cybermonklabs/legion#17896):
    `roleOwnSessionVerdict` (`packages/envoy/cmd/listener/role_holder.go`) reads the pod's own record and then the key `renewal.<durable>.<digest>` in `envoy_listener` that every pod of the machine writes
    (`RenewalFailedFor`, `packages/envoy/internal/store/role_renewal_shared.go`; `packages/envoy/cmd/listener/README.md`, "State the pods share").
 
-This repository's listener meets 1, 5, 7 and the first two parts of 3 (#2404, #14818, #16509, #17757 and #17896).
-The rest waits for open pull requests: item 2 for #17818, the last part of 3 for #17887, 4 for #17842 and 6 for #17741.
+This repository's listener meets 1, 2, 5, 6, 7 and the first two parts of 3 (#2404, #14818, #16509, #17741, #17757, #17818 and #17896).
+The rest waits for open pull requests: the last part of 3 for #17887 and 4 for #17842.
 Until a released envoy image meets all seven, keep one replica per machine id in production.
-For item 6 alone, a deployment behind the NATS auth service may set `streamsOperatorMade` in the meantime, once the hub holds every store that the listener and Dispatch need;
-the input also has Dispatch's own container open its webhook redelivery bucket without creating or raising it ([NATS routing, replicas and consumers](#nats-routing-replicas-and-consumers)).
 A pod that stops while it restarts a relay can leave that session without messages until its next registration
 (`packages/envoy/cmd/listener/README.md`, "Two builds of the listener").
 

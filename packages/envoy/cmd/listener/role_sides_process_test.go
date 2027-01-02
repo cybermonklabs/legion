@@ -172,9 +172,7 @@ func TestAListenerProcessOnAHubWithoutTheStoresFollowsThemOnceTheyAreThere(t *te
 	const entry, machine = "listener/sides-later/*", "sides-later"
 	hub := &sidesHub{passHub: startPassHub(t, entry, passRoleService, passRoleStorage), logs: &logtest.Buffer{}}
 	hub.admin = hub.Admin(t)
-	if err := bustest.Provision(hub.admin, 1); err != nil {
-		t.Fatalf("provision the hub's buckets: %v", err)
-	}
+	provisionPassHubSynced(t, hub.admin)
 	listener := hub.listener(t, entry, machine)
 	listener.waitHealthy(t)
 	claimRoleThrough(t, listener, sidesSmall)

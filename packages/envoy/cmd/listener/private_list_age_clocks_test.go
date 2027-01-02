@@ -33,44 +33,29 @@ func holdPrivateListRead(t *testing.T, rig *privateRig) (*testnats.Withheld, <-c
 
 func TestAPrivateListReadTakingTwentyFiveSecondsLeavesFiveSecondsOfFreshness(t *testing.T) {
 	t.Parallel()
-	for _, noBucket := range []bool{false, true} {
-		name := "synced list"
-		if noBucket {
-			name = "absent bucket"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			fake := clocktest.New(time.Now())
-			rig := newPrivateRigWith(t, privateRigOptions{now: fake.Now, unread: true, noBucket: noBucket})
-			want := []string{"PRIV"}
-			var absent int64
-			if noBucket {
-				want, absent = nil, 1
-			} else if _, err := rig.bucket.Put("PRIV", []byte("private")); err != nil {
-				t.Fatal(err)
-			}
-			held, done := holdPrivateListRead(t, rig)
-			fake.Advance(25 * time.Second)
-			held.Release()
-			testwait.Receive(t, "the delayed private-list read to finish", done)
-			if got, known := rig.private.current(); !known || !slices.Equal(got, want) {
-				t.Fatalf("after the 25-second read: list = %v, known %t; want %v, known", got, known, want)
-			}
-			if got := rig.private.absent(); got != absent {
-				t.Errorf("after the read: absent = %d, want %d", got, absent)
-			}
-			fake.Advance(5*time.Second - time.Nanosecond)
-			if _, known := rig.private.current(); !known {
-				t.Fatal("the list became unknown before thirty seconds from read start")
-			}
-			fake.Advance(time.Nanosecond)
-			if got, known := rig.private.current(); known {
-				t.Errorf("at thirty seconds from read start the listener still acts on %v; want the read's five seconds of remaining freshness to have ended", got)
-			}
-			if unknown, absent := rig.private.unknown(), rig.private.absent(); unknown != 1 || absent != 0 {
-				t.Errorf("at thirty seconds from read start: unknown = %d, absent = %d; want 1, 0", unknown, absent)
-			}
-		})
+	fake := clocktest.New(time.Now())
+	rig := newPrivateRigWith(t, privateRigOptions{now: fake.Now, unread: true})
+	want := []string{"PRIV"}
+	if _, err := rig.bucket.Put("PRIV", []byte("private")); err != nil {
+		t.Fatal(err)
+	}
+	held, done := holdPrivateListRead(t, rig)
+	fake.Advance(25 * time.Second)
+	held.Release()
+	testwait.Receive(t, "the delayed private-list read to finish", done)
+	if got, known := rig.private.current(); !known || !slices.Equal(got, want) {
+		t.Fatalf("after the 25-second read: list = %v, known %t; want %v, known", got, known, want)
+	}
+	fake.Advance(5*time.Second - time.Nanosecond)
+	if _, known := rig.private.current(); !known {
+		t.Fatal("the list became unknown before thirty seconds from read start")
+	}
+	fake.Advance(time.Nanosecond)
+	if got, known := rig.private.current(); known {
+		t.Errorf("at thirty seconds from read start the listener still acts on %v; want the read's five seconds of remaining freshness to have ended", got)
+	}
+	if unknown := rig.private.unknown(); unknown != 1 {
+		t.Errorf("at thirty seconds from read start: unknown = %d, want 1", unknown)
 	}
 }
 
@@ -193,12 +178,12 @@ func TestAPrivateListWithoutReadTimesIsUnknown(t *testing.T) {
 	for _, now := range []time.Time{{}, time.Now()} {
 		private := newPrivateProjects(nil, nil)
 		private.now = func() time.Time { return now }
-		private.view.Store(&privateProjectsView{known: true, absent: true})
+		private.view.Store(&privateProjectsView{known: true})
 		if got, known := private.current(); known {
 			t.Errorf("with no read timestamps and now %v: list = %v, known; want unknown", now, got)
 		}
-		if unknown, absent := private.unknown(), private.absent(); unknown != 1 || absent != 0 {
-			t.Errorf("with no read timestamps and now %v: unknown = %d, absent = %d; want 1, 0", now, unknown, absent)
+		if unknown := private.unknown(); unknown != 1 {
+			t.Errorf("with no read timestamps and now %v: unknown = %d, want 1", now, unknown)
 		}
 	}
 }

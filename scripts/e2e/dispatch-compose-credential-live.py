@@ -731,7 +731,7 @@ class CredentialProof:
         self.address(address)
         self.run(
             "provisioning the hub's buckets",
-            [self.binary_directory / "fixturebuckets", "-url", "nats://" + address, "-replicas", "1"],
+            [self.binary_directory / "fixturebuckets", "-url", "nats://" + address, "-replicas", "1", "-private-projects"],
         )
         self.stop_program(bootstrap)
         self.nats = self.helper(

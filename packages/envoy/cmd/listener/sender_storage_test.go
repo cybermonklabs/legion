@@ -387,7 +387,7 @@ func TestAnEdgeWithoutAPrivateListStoresAndDeliversOnlyTheSendersID(t *testing.T
 	const reader, infraRole = "ses_mail_edge_reader", "legion-infra-infra-7-architect"
 	projects := []string{"INFRA", "PRIV"}
 	rig := newEdgeRigServing(t, projects)
-	rig.deps.privateProjects = privateProjectsFor(config.Service{EdgeProjects: projects}, false, rig.harness.client, rig.harness.config.logger, nil)
+	rig.deps.privateProjects = privateProjectsFor(config.Service{EdgeProjects: projects}, rig.harness.client, rig.harness.config.logger, nil)
 	if rig.deps.privateProjects != nil {
 		t.Fatal("an edge listener constructed a private-project list")
 	}

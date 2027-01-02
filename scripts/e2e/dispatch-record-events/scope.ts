@@ -705,7 +705,7 @@ async function main(): Promise<number> {
       scratch,
     });
 
-    const provisioned = Bun.spawnSync([options.fixturebuckets], {
+    const provisioned = Bun.spawnSync([options.fixturebuckets, "-private-projects"], {
       env: { PATH: "/usr/bin:/bin", FIXTUREBUCKETS_URL: options.nats },
     });
     const provisionedText =

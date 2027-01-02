@@ -159,10 +159,10 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 // database explains and deletes each key a cancelled one ends, and answers the projects neither
 // explains, also where a write failed. It never deletes the key of one of those. The completion
 // marker waits for each private project to have its key and not for an explanation: a listener that
-// has read no marker since it started takes every project for public. Sync writes the marker only over the
-// number that it read, and writes it again where it does not count (PrivateProjectsMarker) or was stored
-// without that condition. Where another writer moved the marker after the list, Compared is false with no
-// error, and the next Sync compares again.
+// has read no marker holds no list, and answers 503 private_projects_unknown where it needs one. Sync writes
+// the marker only over the number that it read, and writes it again where it does not count
+// (PrivateProjectsMarker) or was stored without that condition. Where another writer moved the marker after
+// the list, Compared is false with no error, and the next Sync compares again.
 //
 // Three forms of an entry do not count as written by Dispatch or by a person: one with the headers of a
 // message that the NATS server wrote, or with a header block in any other form than JetStream's own, one with

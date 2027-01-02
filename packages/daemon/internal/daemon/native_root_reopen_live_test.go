@@ -71,7 +71,7 @@ func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
 		return strings.Contains(prompt.Message, "is open again. Record the next change")
 	}
 	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
-		listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "root-reopen", "ENVOY_WEBHOOKS=github",
+		listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "root-reopen", "-private-projects-synced", "ENVOY_WEBHOOKS=github",
 			"ENVOY_GITHUB_WEBHOOK_SECRET="+reopenMergeSecret, "ENVOY_REVIEWER_APP_ID=1")
 		r.cfg.EnvoyURL = listener.url
 		r.holdArchitectPrompt = nextChange

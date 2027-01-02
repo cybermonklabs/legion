@@ -20,12 +20,16 @@ func TestTheControllerOnlyHearsFeedChangesFromDispatch(t *testing.T) {
 	_, natsURL := testnats.StartInProcess(t)
 	var board *scratchDispatch
 	r := newIdleRigWith(t, idleRigOptions{
-		natsURL: natsURL,
-		Clock:   supervise.RealClock{},
+		natsURL:        natsURL,
+		Clock:          supervise.RealClock{},
+		dispatchBeside: true,
 		BeforeBoot: func(r *idleWakeRig) {
 			board = startScratchDispatchOn(t, scratchDispatchOptions{
 				natsURL: r.natsURL,
 				env:     []string{"ENVOY_URL=" + r.listener.url},
+			})
+			idleRigEventually(t, "the rig's listener to hold the list of private projects that Dispatch's writer put (envoy_private_projects_unknown 0)", func() bool {
+				return r.listener.privateProjectsUnknown() == "0"
 			})
 			r.cfg.DispatchURL = board.base
 			if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {

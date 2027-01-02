@@ -23,7 +23,7 @@ build_fixturebuckets() {
 }
 
 provision_natsd() {
-  env -i PATH="$PATH" "$1" -url "$2" >"$3" 2>&1
+  env -i PATH="$PATH" "$1" -url "$2" -private-projects-synced >"$3" 2>&1
 }
 
 set_natsd_argv() {

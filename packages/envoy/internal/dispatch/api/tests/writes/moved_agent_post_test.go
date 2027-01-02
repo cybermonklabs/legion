@@ -41,6 +41,7 @@ func newMovedAgentRig(t *testing.T) *movedAgentRig {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
 	_, natsURL := testnats.Start(t)
+	envoybustest.ProvisionURL(t, natsURL, 1)
 	stream, err := testnats.Connect(t, natsURL).JetStream()
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)

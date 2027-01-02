@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -102,8 +101,8 @@ func TestAListenerTakesNoEntryThatTheServerWrote(t *testing.T) {
 				cold := newReader()
 				for whose, read := range map[string]*privateProjects{"a listener with a list": reader, "a listener that starts": cold} {
 					read.refresh(t.Context())
-					if projects, ok := read.current(); ok || read.unknown() != 1 || read.absent() != 0 {
-						t.Errorf("%s: %s acts on %v (envoy_private_projects_absent %d), want no list and no absent bucket", what, whose, projects, read.absent())
+					if projects, ok := read.current(); ok || read.unknown() != 1 {
+						t.Errorf("%s: %s acts on %v (envoy_private_projects_unknown %d), want no list", what, whose, projects, read.unknown())
 					}
 				}
 			}
@@ -132,9 +131,9 @@ func TestAListenerTakesNoEntryThatTheServerWrote(t *testing.T) {
 	}
 }
 
-// TestAListenerSaysOnceThatItFoundTheBucket: a completion marker that the server wrote stands between the
-// bucket that no listing could count and Dispatch's first pass.
-func TestAListenerSaysOnceThatItFoundTheBucket(t *testing.T) {
+// TestAListenerHoldsNoListBeforeDispatchsFirstPass: a missing bucket, an empty one and a completion marker that
+// the server wrote each leave a listener no list until Dispatch's first pass.
+func TestAListenerHoldsNoListBeforeDispatchsFirstPass(t *testing.T) {
 	t.Parallel()
 	for _, provisioned := range []bool{false, true} {
 		t.Run(fmt.Sprintf("bucket provisioned %t", provisioned), func(t *testing.T) {
@@ -145,37 +144,33 @@ func TestAListenerSaysOnceThatItFoundTheBucket(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			logs := &logtest.Buffer{}
-			reader := newPrivateProjects(func() *natsgo.Conn { return granted }, logging.NewWithWriter("test", logs))
+			reader := newPrivateProjects(func() *natsgo.Conn { return granted }, logging.New("test"))
 			provision := func() {
 				t.Helper()
 				if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
 					t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
 				}
 			}
-			requireRead := func(what string, absent, unknown int64, found int) {
+			requireRead := func(what string, unknown int64) {
 				t.Helper()
 				reader.refresh(t.Context())
-				if reader.absent() != absent || reader.unknown() != unknown {
-					t.Errorf("%s: envoy_private_projects_absent %d and envoy_private_projects_unknown %d, want %d and %d", what, reader.absent(), reader.unknown(), absent, unknown)
-				}
-				if got := strings.Count(logs.String(), privateProjectsFoundLine); got != found {
-					t.Errorf("%s: the log says %d times that the listener found the bucket, want %d:\n%s", what, got, found, logs.String())
+				if reader.unknown() != unknown {
+					t.Errorf("%s: envoy_private_projects_unknown %d, want %d", what, reader.unknown(), unknown)
 				}
 			}
 			if provisioned {
 				provision()
 			}
-			requireRead("before Dispatch's first pass", 1, 0, 0)
+			requireRead("before Dispatch's first pass", 1)
 			if !provisioned {
 				provision()
 			}
 			testnats.ServerWrites()[0].Write(t, conn, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, "")
-			requireRead("beside the server's completion marker", 0, 1, 0)
+			requireRead("beside the server's completion marker", 1)
 			pass := dispatchsPass(t, hub.AdminURL, map[string]bus.ProjectPrivacy{"PRIV": {Explained: true, Newest: 5, NewestState: "committed"}})
 			pass()
-			requireRead("after Dispatch's first pass", 0, 0, 1)
-			requireRead("at the read after that", 0, 0, 1)
+			requireRead("after Dispatch's first pass", 0)
+			requireRead("at the read after that", 0)
 		})
 	}
 }

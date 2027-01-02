@@ -37,7 +37,7 @@ func TestTheFixtureMarkerFollowsEveryBucket(t *testing.T) {
 				return ctx.Err()
 			}
 			return createCopied(ctx, conn, js, bucket, replicas)
-		})
+		}, false)
 	}()
 	seen := make(map[string]bool, len(buckets))
 	for range buckets {
@@ -108,7 +108,7 @@ func TestARefusedFixtureJoinsItsOtherBucketOpensWithoutAMarker(t *testing.T) {
 			default:
 				return nil
 			}
-		})
+		}, false)
 	}()
 	for range len(buckets) - 1 {
 		testwait.Receive(t, "every unblocked bucket open to finish", finished)

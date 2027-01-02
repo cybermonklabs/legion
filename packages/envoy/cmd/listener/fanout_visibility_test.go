@@ -75,16 +75,16 @@ func TestSlackWaitsForASyncedListWhileThePrivateProjectsBucketIsMissingOrUnsynce
 	relays := &sessionRelays{sessions: rig.deps.sessions, private: rig.private}
 	slack := bus.SessionMessage{Subject: channel, Data: []byte(`{"source":"slack","topic":"` + channel + `","payload":"private channel text"}`)}
 	event := bus.SessionMessage{Subject: own, Data: dispatchComment(t, "PRIV", "PRIV's comment", own, "")}
-	judge := func(over string, slackWant frameAction) {
+	judge := func(over string, want frameAction) {
 		t.Helper()
-		if absent := rig.private.absent(); absent != map[frameAction]int64{frameGiveBack: 1}[slackWant] {
-			t.Fatalf("UNKNOWN: envoy_private_projects_absent reads %d over %s, so the row is not the state it names", absent, over)
+		if unknown := rig.private.unknown(); unknown != map[frameAction]int64{frameGiveBack: 1}[want] {
+			t.Fatalf("UNKNOWN: envoy_private_projects_unknown reads %d over %s, so the row is not the state it names", unknown, over)
 		}
-		if got := relays.privateWithholds(sessionID, slack); got.action != slackWant {
-			t.Fatalf("Slack over %s: action %d, want %d", over, got.action, slackWant)
+		if got := relays.privateWithholds(sessionID, slack); got.action != want {
+			t.Fatalf("Slack over %s: action %d, want %d", over, got.action, want)
 		}
-		if got := relays.privateWithholds(sessionID, event); got.action != framePass {
-			t.Errorf("a comment of PRIV, which no list names private, over %s: action %d, want it passed", over, got.action)
+		if got := relays.privateWithholds(sessionID, event); got.action != want {
+			t.Errorf("a comment of PRIV, which the session's token does not name, over %s: action %d, want %d", over, got.action, want)
 		}
 	}
 	rig.private.refresh(t.Context())
@@ -141,7 +141,7 @@ func TestAFollowedWakeForSlackNeedsNoPrivateList(t *testing.T) {
 		state func(*privateProjects)
 	}{
 		{"unread_list", func(*privateProjects) {}},
-		{"absent_bucket", func(list *privateProjects) { list.recordAbsent(errPrivateProjectsUnsynced, list.now()) }},
+		{"lost_list", func(list *privateProjects) { list.recordRead(nil, "", list.now().Add(-time.Minute)) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

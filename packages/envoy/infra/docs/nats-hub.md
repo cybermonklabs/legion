@@ -4665,7 +4665,7 @@ pod. The Deployment has one replica, which runs as its `machineId`, and no input
 count. A rolling update runs a second pod beside it for a short time.
 The count stays at one until the listener's image meets every condition for more than one pod
 ([Replicas and graceful shutdown](gcp-dispatch-inputs.md#replicas-and-graceful-shutdown)), and no
-released build meets them yet: cybermonklabs/legion#17741, #17818, #17842 and #17887 are open.
+released build meets them yet: cybermonklabs/legion#17842 and #17887 are open.
 Without #17842, with a second pod, the next message of an idle session can come about 60
 seconds late, and behind later ones, after the active pod loses its node or its network.
 Two copies share the one durable `listener-<machine id>`: the second stands by and

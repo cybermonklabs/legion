@@ -394,7 +394,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		t.Fatalf("named checker %s, generic checker %s: %v", named, generic, err)
 	}
 	bus := workflowNATS(t)
-	sessions := &idleWakeRig{t: t, natsURL: bus, listener: startIdleRigListener(t, bus, "checker-comparison-"+randomSuffix(t))}
+	sessions := &idleWakeRig{t: t, natsURL: bus, listener: startIdleRigListener(t, bus, "checker-comparison-"+randomSuffix(t), "-private-projects-synced")}
 	genericSession := sessions.startController("generic-checker-"+randomSuffix(t), true)
 	namedSession := sessions.startController("named-checker-"+randomSuffix(t), true)
 	register := func(receiver *idleRigController, token claim.Token) {

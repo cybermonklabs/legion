@@ -157,9 +157,12 @@ type Server struct {
 }
 
 // Start provisions the operator-managed buckets on a NATS server of its own (or WithNATSURL's),
-// then starts the listener with its shared token (SharedToken) and a projected-token verifier over
-// an issuer that lists Dispatch's account (DispatchPrincipal) alone. It returns once the listener
-// answers /healthz healthy. The listener stops when the test ends.
+// with envoy_private_projects holding only its synced marker, as Dispatch's writer leaves it with
+// no private project, then starts the listener with its shared token (SharedToken) and a
+// projected-token verifier over an issuer that lists Dispatch's account (DispatchPrincipal) alone.
+// It returns once the listener answers /healthz healthy. The listener stops when the test ends.
+// It provisions a server once: a test whose Dispatch writes the list provisions the server itself
+// before Start, with the bucket empty.
 func Start(t *testing.T, options ...Option) *Server {
 	t.Helper()
 	var set settings
@@ -175,7 +178,11 @@ func Start(t *testing.T, options ...Option) *Server {
 	if natsURL == "" {
 		_, natsURL = testnats.Start(t)
 	}
-	bustest.ProvisionURL(t, natsURL, 1)
+	if set.dispatchEndpoints {
+		bustest.ProvisionURL(t, natsURL, 1)
+	} else {
+		bustest.ProvisionSyncedURL(t, natsURL, 1)
+	}
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: command, Dir: listenerDir(t), Flags: set.flags})
 	held := cmdtest.HoldPort(t)
 	origin := "http://127.0.0.1:" + strconv.Itoa(held.Port)

@@ -36,12 +36,12 @@ func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 }
 
 func Provision(conn *natsgo.Conn, replicas int) error {
-	return provision(context.Background(), conn, replicas, createCopied)
+	return provision(context.Background(), conn, replicas, createCopied, false)
 }
 
 func ProvisionOn(t testing.TB, conn *natsgo.Conn, replicas int) error {
 	t.Helper()
-	return provision(testwait.Context(t), conn, replicas, createCopied, testnats.MaxWait(t))
+	return provision(testwait.Context(t), conn, replicas, createCopied, false, testnats.MaxWait(t))
 }
 
 func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
@@ -66,12 +66,15 @@ func provisionBucket(js natsgo.JetStreamContext, replicas int, bucket string) er
 	return fmt.Errorf("topology does not declare %s", bucket)
 }
 
-func MarkPrivateProjectsSynced(js natsgo.JetStreamContext) error {
-	kv, err := js.KeyValue(topology.PrivateProjectsBucket)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", topology.PrivateProjectsBucket, err)
+func ProvisionSyncedPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
+	if err := ProvisionPrivateProjects(js, replicas); err != nil {
+		return fmt.Errorf("create %s with its %s marker: %w", topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, err)
 	}
-	if _, err := kv.Put(bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
+	return MarkPrivateProjectsSynced(js)
+}
+
+func MarkPrivateProjectsSynced(js natsgo.JetStreamContext) error {
+	if _, err := js.Publish(testnats.KVSubject(topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey), []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
 		return fmt.Errorf("put %s in %s: %w", bus.PrivateProjectsSyncedKey, topology.PrivateProjectsBucket, err)
 	}
 	return nil
@@ -109,7 +112,7 @@ func createCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamCon
 	return err
 }
 
-func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, jsOpts ...natsgo.JSOpt) error {
+func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, synced bool, jsOpts ...natsgo.JSOpt) error {
 	var requests []natsgo.JSOpt
 	if end, bounded := ctx.Deadline(); bounded {
 		left := time.Until(end)
@@ -142,6 +145,11 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 			return fmt.Errorf("create %s: %w", buckets[i], err)
 		}
 	}
+	if synced {
+		if err := ProvisionSyncedPrivateProjects(js, replicas); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
+			return err
+		}
+	}
 	if _, err := js.AddStream(&natsgo.StreamConfig{Name: MarkerStream, Subjects: []string{markerSubject}, Storage: natsgo.MemoryStorage}, requests...); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
 		return fmt.Errorf("mark the server as a fixture's (%s): %w", MarkerStream, err)
 	}
@@ -149,6 +157,16 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 }
 
 func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.ConnectOption) {
+	t.Helper()
+	provisionURL(t, uri, replicas, false, options...)
+}
+
+func ProvisionSyncedURL(t testing.TB, uri string, replicas int, options ...bus.ConnectOption) {
+	t.Helper()
+	provisionURL(t, uri, replicas, true, options...)
+}
+
+func provisionURL(t testing.TB, uri string, replicas int, synced bool, options ...bus.ConnectOption) {
 	t.Helper()
 	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))
 	defer Close(t, client)
@@ -166,7 +184,7 @@ func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.Connect
 	} else {
 		testnats.AwaitJetStream(t, conn)
 	}
-	if err := provision(ctx, conn, replicas, createCopied, testnats.MaxWait(t)); err != nil {
+	if err := provision(ctx, conn, replicas, createCopied, synced, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the operator-managed buckets: %v", uri, err)
 	}
 }

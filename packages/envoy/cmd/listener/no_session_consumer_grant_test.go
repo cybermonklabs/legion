@@ -122,7 +122,7 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	logger := harness.config.logger
 	client, delivery := startGrantedListener(t, cfg, logger)
 	delivery.now = now
-	private := privateProjectsFor(cfg, false, client, logger, func(name string) (string, bool) {
+	private := privateProjectsFor(cfg, client, logger, func(name string) (string, bool) {
 		return "a seed", cfg.NoSessionConsumerGrant && name == natscred.NkeySeedEnvVar
 	})
 	if private != nil {

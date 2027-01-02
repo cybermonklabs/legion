@@ -18,6 +18,9 @@ import (
 
 // Provision creates the operator-managed buckets and fixture marker on the test's server at uri,
 // at the copies env asks for (ENVOY_NATS_REPLICAS, else one).
+// Where env names no nkey seed (NATS_NKEY_SEED), it also creates envoy_private_projects with the
+// synced marker and no project, as Dispatch's writer leaves it, since no Dispatch runs beside these
+// listeners; a listener with a seed reads no such bucket.
 // It acts once per server, so a test that deletes a bucket and starts a listener again on the
 // same server still finds the bucket missing.
 // It connects as the listener does, with the nkey seed env names (NATS_NKEY_SEED) when it names
@@ -41,7 +44,7 @@ func Provision(t testing.TB, uri string, env []string) {
 		}
 	}
 	if seed == "" {
-		bustest.ProvisionURL(t, uri, replicas)
+		bustest.ProvisionSyncedURL(t, uri, replicas)
 		return
 	}
 	conn, err := testnats.AwaitConnectSeed(t, uri, seed)

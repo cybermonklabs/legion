@@ -42,8 +42,8 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	flags := flag.NewFlagSet("fixturebuckets", flag.ContinueOnError)
 	url := flags.String("url", "", "the fixture's own NATS server, on loopback (FIXTUREBUCKETS_URL when not given)")
 	replicas := flags.Int("replicas", 1, "the copies each bucket is created with")
-	privateProjects := flags.Bool("private-projects", false, "also provision the private-projects topology row")
-	privateProjectsSynced := flags.Bool("private-projects-synced", false, "also provision the private-projects topology row and mark its list as finished, for a rig that runs no Dispatch")
+	privateProjects := flags.Bool("private-projects", false, "also provision the private-projects bucket, empty, for a Dispatch beside the hub to fill with the list and its synced marker")
+	privateProjectsSynced := flags.Bool("private-projects-synced", false, "also provision the private-projects bucket holding only its synced marker, as Dispatch leaves it with no private project, for a hub no Dispatch writes; without this or -private-projects a listener there answers 503 private_projects_unknown to what needs the list")
 	dispatchEndpoints := flags.Bool("dispatch-endpoints", false, "also provision the private-projects and presence topology rows, for a listener that serves its endpoints for Dispatch")
 	ciEvidence := flags.Bool("ci-evidence", false, "also provision the dedicated CI copy and receipt streams")
 	ciEvidenceMaxBytes := flags.Int64("ci-evidence-max-bytes", 64<<20, "maximum bytes per dedicated CI stream")
@@ -53,6 +53,9 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	}
 	if *ciEvidence && *ciEvidenceMaxBytes <= 0 {
 		return fmt.Errorf("-ci-evidence-max-bytes must be positive")
+	}
+	if *privateProjects && *privateProjectsSynced {
+		return fmt.Errorf("-private-projects and -private-projects-synced ask for two states of one bucket: give -private-projects where a Dispatch fills it, and -private-projects-synced where none runs")
 	}
 	if *url == "" {
 		*url = getenv("FIXTUREBUCKETS_URL")
@@ -84,6 +87,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	if err := bustest.Provision(conn, *replicas); err != nil {
 		return err
 	}
+	made := fmt.Sprint(bus.CopiedBuckets())
 	if *privateProjects || *privateProjectsSynced || *dispatchEndpoints || *ciEvidence || *roleStores {
 		js, err := conn.JetStream()
 		if err != nil {
@@ -98,6 +102,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 			if err := bustest.MarkPrivateProjectsSynced(js); err != nil {
 				return err
 			}
+			made = fmt.Sprintf("%v, %s holding only %s", bus.CopiedBuckets(), bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
 		}
 		if *dispatchEndpoints {
 			if err := bustest.ProvisionDispatchEndpoints(js, *replicas); err != nil {
@@ -115,6 +120,6 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 			}
 		}
 	}
-	_, err = fmt.Fprintf(stdout, "provisioned the server at %s: %v and %s\n", server, bus.CopiedBuckets(), bustest.MarkerStream)
+	_, err = fmt.Fprintf(stdout, "provisioned the server at %s: %s and %s\n", server, made, bustest.MarkerStream)
 	return err
 }

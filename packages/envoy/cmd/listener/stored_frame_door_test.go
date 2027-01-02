@@ -474,16 +474,16 @@ func TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList(t *testing.T) {
 	t.Parallel()
 	rules := newRulesBothWays(t, "ses_pre_upgrade")
 	list := newPrivateProjects(nil, logging.New("test"))
-	list.recordAbsent(errPrivateProjectsUnsynced, list.now())
-	if state := list.visibilityList().State; state != visible.ListAbsent {
-		t.Fatalf("UNKNOWN: the list has state %d, not that none was ever written", state)
+	if state := list.visibilityList().State; state != visible.ListUnread {
+		t.Fatalf("UNKNOWN: the list has state %d, not that the listener holds no list", state)
 	}
+	facts := session.ExpiryAccessFacts{Asks: &session.ExpiryAsks{}}
 	unsynced := &sessionRelays{sessions: rules.sessions, private: list}
-	if verdict := unsynced.expiryVerdict(rules.sessionID, session.ExpiryAccessFacts{}); verdict.action != frameGiveBack {
+	if verdict := unsynced.expiryVerdict(rules.sessionID, facts); verdict.action != frameGiveBack {
 		t.Fatalf("pre-upgrade record with no synced list: action %d, reason %q; want held", verdict.action, verdict.reason)
 	}
 	synced := &sessionRelays{sessions: rules.sessions, private: listedCopy()}
-	if verdict := synced.expiryVerdict(rules.sessionID, session.ExpiryAccessFacts{}); verdict != framePasses() {
+	if verdict := synced.expiryVerdict(rules.sessionID, facts); verdict != framePasses() {
 		t.Fatalf("pre-upgrade record with a synced list: action %d, reason %q; want it judged as today", verdict.action, verdict.reason)
 	}
 }

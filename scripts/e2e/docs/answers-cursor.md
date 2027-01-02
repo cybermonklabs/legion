@@ -43,7 +43,7 @@ NATS (`-p -1`) on a loopback address natsd claims for itself, read back with [`l
 the fake listener on port 0 of 127.0.0.1, read back with `report_port`;
 and the server on a socket the script holds until the server serves on it, handed over as `DISPATCH_LISTEN_FD` (`start_held`).
 The rig runs `natsd -envoy-stream` to create `ENVOY_NOTIFICATIONS`, which holds the session topic `notifications.agent.<session>` that the Dispatch outbox publishes to.
-`internal/testnats/cmd/fixturebuckets` provisions the operator-managed buckets on that server.
+`internal/testnats/cmd/fixturebuckets` provisions the operator-managed buckets on that server, and the empty `envoy_private_projects` bucket, which Dispatch fills (`-private-projects`).
 The server writes one access-log line for each request to its log, which the driver reads.
 
 The driver, `answers-cursor.ts`, acts as the session `answers-cursor-e2e` with the agent token (each write naming the session as `actor`) and as the person `alice` through `GET /auth/_dev/signin`, and reads the session's answers with the agent token, as an agent host reads them.

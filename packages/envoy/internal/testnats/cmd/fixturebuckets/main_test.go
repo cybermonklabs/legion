@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,29 +22,103 @@ func noFixtureEnv(string) string { return "" }
 
 func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct {
+		flags  []string
+		bucket bool
+		keys   []string
+	}{
+		{nil, false, nil},
+		{[]string{"-private-projects"}, true, nil},
+		{[]string{"-private-projects-synced"}, true, []string{"synced"}},
+	} {
+		t.Run(fmt.Sprint(row.flags), func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.Start(t)
+			conn := testnats.Connect(t, uri)
+			t.Cleanup(conn.Close)
+			js, err := conn.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := run(append([]string{"-url", uri}, row.flags...), &out, noFixtureEnv); err != nil {
+				t.Fatal(err)
+			}
+			info, err := js.StreamInfo("KV_envoy_private_projects")
+			if !row.bucket {
+				if !errors.Is(err, natsgo.ErrStreamNotFound) {
+					t.Fatalf("unrequested bucket: %v, want stream not found", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Config.Replicas != 1 || info.Config.Storage != natsgo.FileStorage || info.Config.MaxMsgsPerSubject != 1 || info.Config.MaxAge != 0 {
+				t.Fatalf("private-projects stream configuration: %+v", info.Config)
+			}
+			bucket, err := js.KeyValue("envoy_private_projects")
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys, err := bucket.Keys()
+			if errors.Is(err, natsgo.ErrNoKeysFound) {
+				keys, err = nil, nil
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Sort(keys); !slices.Equal(keys, row.keys) {
+				t.Fatalf("the private-projects bucket holds the keys %v, want %v", keys, row.keys)
+			}
+		})
+	}
+	t.Run("both", func(t *testing.T) {
+		t.Parallel()
+		_, uri := testnats.Start(t)
+		err := run([]string{"-url", uri, "-private-projects", "-private-projects-synced"}, io.Discard, noFixtureEnv)
+		if err == nil || !strings.Contains(err.Error(), "two states of one bucket") {
+			t.Fatalf("fixturebuckets answered %v for both private-projects flags, want a refusal", err)
+		}
+		conn := testnats.Connect(t, uri)
+		t.Cleanup(conn.Close)
+		js, err := conn.JetStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := js.StreamInfo(bustest.MarkerStream); !errors.Is(err, natsgo.ErrStreamNotFound) {
+			t.Fatalf("the refused fixture provisioned the server (%s read: %v)", bustest.MarkerStream, err)
+		}
+	})
+}
+
+func TestFixturebucketsGivesAnAlreadyMarkedServerTheSyncedBucketItAsksFor(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
+	if err := run([]string{"-url", uri}, io.Discard, noFixtureEnv); err != nil {
+		t.Fatal(err)
+	}
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out bytes.Buffer
-	if err := run([]string{"-url", uri}, &out, noFixtureEnv); err != nil {
-		t.Fatal(err)
+	if _, err := js.StreamInfo(bustest.MarkerStream); err != nil {
+		t.Fatalf("UNKNOWN: the first run left no %s, so the second run tests nothing: %v", bustest.MarkerStream, err)
 	}
 	if _, err := js.StreamInfo("KV_envoy_private_projects"); !errors.Is(err, natsgo.ErrStreamNotFound) {
-		t.Fatalf("unrequested bucket: %v, want stream not found", err)
+		t.Fatalf("UNKNOWN: the first run made the private-projects bucket (%v), so the second run tests nothing", err)
 	}
-	if err := run([]string{"-url", uri, "-private-projects"}, &out, noFixtureEnv); err != nil {
+	if err := run([]string{"-url", uri, "-private-projects-synced"}, io.Discard, noFixtureEnv); err != nil {
 		t.Fatal(err)
 	}
-	info, err := js.StreamInfo("KV_envoy_private_projects")
+	bucket, err := js.KeyValue("envoy_private_projects")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("a -private-projects-synced run on a marked server left no private-projects bucket: %v", err)
 	}
-	if info.Config.Replicas != 1 || info.Config.Storage != natsgo.FileStorage || info.Config.MaxMsgsPerSubject != 1 || info.Config.MaxAge != 0 {
-		t.Fatalf("private-projects stream configuration: %+v", info.Config)
+	if _, err := bucket.Get("synced"); err != nil {
+		t.Fatalf("a -private-projects-synced run on a marked server left no synced marker: %v", err)
 	}
 }
 

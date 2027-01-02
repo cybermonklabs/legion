@@ -342,7 +342,7 @@ nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connec
 nats_url=nats://$nats_address
 # Provision the operator-managed buckets so the listener can start serving, and the role service's stores.
 FIXTUREBUCKETS_NKEY_SEED_FILE=$nats_static_seed \
-  provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log" \
+  provision_fixture_buckets dispatch "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log" \
   -role-stores -dispatch-endpoints
 note "JetStream on $nats_url, holding the operator-managed buckets, the role service's stores and what the listener's endpoints for Dispatch read"
 pass

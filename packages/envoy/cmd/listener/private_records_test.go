@@ -247,8 +247,6 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 		}
 		return true
 	})
-	absent := listedCopy()
-	absent.view.Store(&privateProjectsView{known: true, absent: true, readAt: absent.now()})
 	static := listedCopy()
 	static.static = true
 	static.refresh(t.Context())
@@ -263,7 +261,6 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 		{"listed_private", listedCopy("PRIV")},
 		{"lagging_other_project", listedCopy("ELSE")},
 		{"readable_empty", listedCopy()},
-		{"initially_absent", absent},
 		{"static_empty", static},
 		{"unknown", newPrivateProjects(nil, nil)},
 		{"stale", stale},

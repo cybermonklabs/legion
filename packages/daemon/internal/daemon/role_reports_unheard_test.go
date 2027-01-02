@@ -82,7 +82,7 @@ func TestNoDaemonHearsAReportOfAFailedRoleMessage(t *testing.T) {
 	}
 	own, another := askForRoleReports(t, hub, reportedAccount), askForRoleReports(t, hub, tokenAccount)
 
-	listener := startIdleRigListener(t, hub.URL(), "example-host", "NATS_NKEY_SEED_FILE="+hub.AdminSeedFile())
+	listener := startIdleRigListener(t, hub.URL(), "example-host", "-private-projects-synced", "NATS_NKEY_SEED_FILE="+hub.AdminSeedFile())
 	const text = "a text of project OTHER alone"
 	status, answer := listener.publish(map[string]any{
 		"topic": "notifications.role.legion-other-other-1-architect", "source": "agent", "message": "a role message of project OTHER", "payload": text,

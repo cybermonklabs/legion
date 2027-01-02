@@ -376,10 +376,18 @@ start_event_bus() {
 }
 
 provision_fixture_buckets() {
+  local -a private_projects
+  case "$1" in
+  dispatch) private_projects=(-private-projects) ;;
+  no-dispatch) private_projects=(-private-projects-synced) ;;
+  before-private-projects) private_projects=() ;;
+  *) fail "provision_fixture_buckets takes dispatch, no-dispatch or before-private-projects first, not '$1'" ;;
+  esac
+  shift
   if [ -n "${3:-}" ]; then
-    "$1" -url "$2" "${@:4}" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the operator-managed buckets; see $3"
+    "$1" -url "$2" "${private_projects[@]}" "${@:4}" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the operator-managed buckets; see $3"
   else
-    "$1" -url "$2" "${@:4}" >/dev/null || fail "fixturebuckets could not provision $2 with the operator-managed buckets"
+    "$1" -url "$2" "${private_projects[@]}" "${@:4}" >/dev/null || fail "fixturebuckets could not provision $2 with the operator-managed buckets"
   fi
 }
 

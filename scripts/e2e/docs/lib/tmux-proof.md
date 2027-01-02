@@ -32,8 +32,8 @@ Each item below names a function, then what it does.
 
 - `proof_fixture_buckets`, `start_proof_listener`
 
-  provision the operator-managed buckets with the release's `fixturebuckets`, and with `-ci-evidence`, the CI copy and receipt streams Dispatch's CI intake reads, where that `fixturebuckets` has the flag; the listener then starts with `ENVOY_GITHUB_CI_COPIES=on`, so each CI delivery of the relay reaches Dispatch's CI record.
-  A release whose `fixturebuckets` has no such flag runs without the streams and the setting, with a note
+  provision the operator-managed buckets with the release's `fixturebuckets`, with `-private-projects`, the empty private-projects bucket that Dispatch fills, where that `fixturebuckets` has the flag, and with `-ci-evidence`, the CI copy and receipt streams Dispatch's CI intake reads, where it has that flag; the listener then starts with `ENVOY_GITHUB_CI_COPIES=on`, so each CI delivery of the relay reaches Dispatch's CI record.
+  A release whose `fixturebuckets` lacks one of those flags runs without what the flag makes, with a note, and without `-ci-evidence` the listener starts without the setting
 
 - `start_dispatch_github`
 

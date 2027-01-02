@@ -516,7 +516,7 @@ func TestACIFailureReachesItsReturningCheckerOnce(t *testing.T) {
 			issue := r.key(3)
 			seedReloadRoot(r, issue)
 			sessions := &idleWakeRig{t: t, natsURL: r.cfg.NatsURLs[0],
-				listener: startIdleRigListener(t, r.cfg.NatsURLs[0], "ci-notice-"+r.project)}
+				listener: startIdleRigListener(t, r.cfg.NatsURLs[0], "ci-notice-"+r.project, "-private-projects-synced")}
 			r.cfg.EnvoyURL = sessions.listener.url
 			checker := checkFailureSession(t, sessions, "ci-checker-"+r.project, issue, "tester")
 			implementer := checkFailureSession(t, sessions, "ci-producer-"+r.project, issue, "implementer")
@@ -2768,7 +2768,7 @@ func newCIFailureReceiptRig(t *testing.T) (*busRig, string, *idleWakeRig) {
 	issue := r.key(3)
 	seedReloadRoot(r, issue)
 	sessions := &idleWakeRig{t: t, natsURL: r.cfg.NatsURLs[0],
-		listener: startIdleRigListener(t, r.cfg.NatsURLs[0], "ci-receipt-"+r.project)}
+		listener: startIdleRigListener(t, r.cfg.NatsURLs[0], "ci-receipt-"+r.project, "-private-projects-synced")}
 	r.cfg.EnvoyURL = sessions.listener.url
 	return r, issue, sessions
 }

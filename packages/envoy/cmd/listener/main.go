@@ -1309,7 +1309,7 @@ func main() {
 	if edge == nil {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
 	}
-	private := privateProjectsFor(cfg, endpointsOn, client, logger, os.LookupEnv)
+	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
 	copiesRead := &firstReadiness{}
 	var leaseNow func() *lease
 	if edge == nil {
@@ -1470,11 +1470,8 @@ func main() {
 		}()
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
 		met.NewGaugeFunc("envoy_private_projects_unknown",
-			"1 while the listener holds no list of private projects it may act on - no read has answered since its start or for longer than 30 s, its NATS grant refuses the reads, the bucket is missing or unfinished after this listener read a finished list or, with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on, at any read, or a read failed after one that found the bucket missing or unfinished before the first finished list - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one, as while envoy_private_projects_absent reads 1",
+			"1 while the listener holds no list of private projects it may act on - no read has answered since its start or for longer than 30 s, its NATS grant refuses the reads, or the bucket is missing or not finished by Dispatch's writer - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
 			private.unknown)
-		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the listener's last read, no more than 30 s ago, found the private projects' bucket missing or not finished by Dispatch's writer and this listener has never read a finished list, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on: a failed read after such a reading leaves no list, and envoy_private_projects_unknown reads 1",
-			private.absent)
 	}
 	checkWaitShutdown, stopCIWaits := context.WithCancel(context.Background())
 	defer stopCIWaits()

@@ -6,7 +6,7 @@
   Without `--legacy-case`, use `legion-v23.21.0` as `--base-commit`.
   The base daemon delivers both prompts with the base listener but loses them at this checkout's default 404 refusal.
   This checkout no longer has the daemon test of idle release, so the comparison does not run it against this checkout's daemon.
-  The mixed run's archived rig provisions its NATS buckets before this checkout's listener starts.
+  The mixed run's archived rig provisions its NATS buckets, the private-projects bucket with its `synced` marker among them, before this checkout's listener starts.
   The base-only control runs unmodified.
 
   For `--legacy-case`, use `--base-commit 2326c5d65772d3fbd040d91e70b8c8c314f32a88`.

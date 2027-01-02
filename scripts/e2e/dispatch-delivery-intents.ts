@@ -560,7 +560,9 @@ function spawnDispatch(extra: Record<string, string>): Bun.Subprocess {
   return started;
 }
 
-/** Starts Dispatch and waits until /healthz reports that NATS is up. */
+/** Starts Dispatch, waits until /healthz reports that NATS is up, then until the session listener
+ *  holds the list of private projects that Dispatch's writer puts (`envoy_private_projects_unknown 0`):
+ *  until then the listener answers a session's request for a project 503 private_projects_unknown. */
 async function startDispatch(extra: Record<string, string> = {}): Promise<void> {
   const started = spawnDispatch(extra);
   const deadline = Date.now() + healthyWaitMs;
@@ -576,10 +578,28 @@ async function startDispatch(extra: Record<string, string> = {}): Promise<void> 
         return response.ok && body.ok === true && body.nats === true;
       })
       .catch(() => false);
-    if (healthy) return;
+    if (healthy) break;
     if (Date.now() > deadline) {
       throw new Error(
         `envoy-dispatch did not answer /healthz within ${healthyWaitMs / 1000}s; see ${dispatchLogFile}`
+      );
+    }
+    await Bun.sleep(200);
+  }
+  const listedBy = Date.now() + healthyWaitMs;
+  for (;;) {
+    const listed = await fetch(new URL("/metrics", listenerUrl), {
+      signal: AbortSignal.timeout(2_000),
+    })
+      .then(
+        async (response) =>
+          response.ok && /^envoy_private_projects_unknown 0$/m.test(await response.text())
+      )
+      .catch(() => false);
+    if (listed) return;
+    if (Date.now() > listedBy) {
+      throw new Error(
+        `the listener held no list of private projects within ${healthyWaitMs / 1000}s of Dispatch's start; see ${dispatchLogFile}`
       );
     }
     await Bun.sleep(200);

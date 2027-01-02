@@ -237,7 +237,7 @@ func newMsgidRig(t *testing.T) *msgidRig {
 	t.Helper()
 	r := &msgidRig{t: t, broker: newBrokerRig(t), binary: testbuild.EnvoyBinary(t, "./cmd/listener")}
 	_, r.natsURL = testnats.StartInProcess(t)
-	testbuild.ProvisionFixtureBuckets(t, r.natsURL)
+	testbuild.ProvisionFixtureBuckets(t, r.natsURL, "-private-projects-synced")
 	conn := testnats.Connect(t, r.natsURL)
 	t.Cleanup(conn.Close)
 	var err error
