@@ -731,7 +731,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"asks":                        {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "block_artifact_id": "null", "block_id": "null"},
 		"comments":                    {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "reply_to": "null", "answers": "null", "ask_id": "null", "turn": "null", "direct_session_id": "null", "broadcast_id": "null", "broadcast_position": "null"},
 		"agreements":                  {"ask_id": ask, "answer_event_id": "1", "answer_at": "now()", "artifact_id": "null", "block_id": "null", "text_sha256": "null", "changed_version": "null"},
-		"comment_deliveries":          {"command_outcome": "null", "command_outcome_at": "null"},
+		"comment_deliveries":          {"command_outcome": "null", "command_outcome_at": "null", "write_receipt": "null", "write_receipt_at": "null", "write_receipt_promised_at": "null"},
 		"comment_fallback_copies":     {"comment_id": comment},
 		"comment_list_marks":          {"comment_id": comment, "issue_key": issue, "artifact_id": "null"},
 		"comment_thread_follows":      {"comment_id": comment, "session_id": "'catalog-session'", "follows": "true", "since": "now()"},
