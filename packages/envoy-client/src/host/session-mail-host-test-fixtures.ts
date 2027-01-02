@@ -412,6 +412,7 @@ export class World {
   readonly slow = new Map<string, Promise<void>>();
   noAnswer: string | undefined;
   holdWrite: (batch: readonly HostRecord[]) => Promise<void> | undefined = () => undefined;
+  findsRows: Promise<void> | undefined;
   writes = 0;
   kill: { readonly at: number; readonly when: "before" | "after" } | undefined;
   losesAnswerAt: number | undefined;
@@ -724,6 +725,10 @@ export class Process {
     };
     return {
       ...records,
+      findRepeat: async (...asked: Parameters<ConfirmedHostRecords["findRepeat"]>) => {
+        if (world.findsRows !== undefined) await world.findsRows;
+        return records.findRepeat(...asked);
+      },
       append: (binding, batch) =>
         write(batch, async () => receipted(binding, await records.append(binding, batch))),
       appendIf: (binding, batch, may) =>

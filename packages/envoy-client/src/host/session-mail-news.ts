@@ -7,7 +7,7 @@ import {
 } from "@legion/contracts";
 import type { SessionTopicGap } from "@legion/contracts/envoy-native";
 import type { LedgerState } from "../delivery-ledger";
-import type { ListAt, TakenOff, TopicChange } from "../native/session-news";
+import type { ListAt, SessionGap, TakenOff, TopicChange } from "../native/session-news";
 import { taskSubagentOwner } from "../task-subagent-address";
 import { isOwnSubject } from "./follows";
 import type { FollowPayload, HostRecordPayloads, RecordView } from "./records";
@@ -50,6 +50,7 @@ export type NativeStep =
 interface NewsWriter {
   readonly newId: () => string;
   readonly gapText: string | undefined;
+  readonly isRecordNew: boolean;
 }
 
 const listGapNotice = (gapId: string, at?: ListAt): string =>
@@ -63,6 +64,24 @@ export const recordLost = (recordLostAt: number) => ({
   recordLostAt,
   notices: [{ id: lossNotice(recordLostAt), text: RECORD_LOST }],
 });
+
+export const hasHandledMail = ({ completions }: RecordView): boolean =>
+  completions.some(({ logStoredAt }) => logStoredAt !== undefined);
+
+export const showsLostRecord = (
+  view: RecordView,
+  gap: Pick<SessionGap, "kind" | "session">,
+  knewList: boolean | undefined = view.native.knewList
+): boolean =>
+  knewList === true &&
+  gap.kind === "lost" &&
+  gap.session === view.binding.sessionId &&
+  view.native.recordLostAt === undefined &&
+  !hasHandledMail(view);
+
+const LIST_LOST_NOTICE = "list-lost";
+const owesListLost = ({ native }: RecordView): boolean =>
+  native.knewList === true && native.list === undefined && !native.noticeIds.has(LIST_LOST_NOTICE);
 
 const missingMailNotice = (recordLostAt: number): string => `mail-may-be-missing:${recordLostAt}`;
 
@@ -213,7 +232,8 @@ function noticesOf(
     const { gap_id: gapId } = news.gap;
     notices.push({ id: listGapNotice(gapId, news.list?.at), text: gapText, gapId });
   }
-  if (news.followsGone === true) add(FOLLOWS_GONE);
+  if (news.followsGone === true)
+    add(FOLLOWS_GONE, owesListLost(view) ? LIST_LOST_NOTICE : undefined);
   const move = JSON.stringify(news.pathChangeSaved ?? native.pathChangeSaved ?? "");
   const aboutTopic = (topic: string): string => `not-followed:${JSON.stringify(topic)}:${move}:`;
   const answered = new Map(
@@ -481,6 +501,7 @@ export function stepOfNews(
     ...(news.replaced === undefined ? {} : { replaced: news.replaced }),
     ...(news.projectRecord === undefined ? {} : { projectRecord: news.projectRecord }),
     ...(news.gap === undefined || writer.gapText !== undefined ? {} : { gaps: [news.gap.gap_id] }),
+    ...(news.knewList === true && writer.isRecordNew ? { knewList: true as const } : {}),
     ...(notices.length === 0 ? {} : { notices }),
   };
   const follows = next === undefined ? undefined : followStep(sessionId, savedBefore, next);
@@ -690,8 +711,9 @@ export function wholeListStep(
 } {
   const { sessionId } = view.binding;
   const saved = savedFollows(view).state;
+  if (saved === undefined || owesListLost(view)) return { step: undefined, answer: "not-known" };
   const newest = newestChanges(view);
-  const answer = topicOrder(sessionId, saved?.topics ?? []).map((topic): TopicChange => {
+  const answer = topicOrder(sessionId, saved.topics).map((topic): TopicChange => {
     const waiting = newest.get(topic);
     if (waiting?.kind === "follow") return waiting;
     return {
@@ -704,6 +726,6 @@ export function wholeListStep(
   const changes = answer.filter(({ id }) => !view.native.changes.has(id));
   return {
     step: changes.length === 0 ? undefined : { kind: "native-session", payload: { changes } },
-    answer: saved === undefined ? "not-known" : answer,
+    answer,
   };
 }
