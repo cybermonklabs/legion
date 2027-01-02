@@ -145,11 +145,18 @@ func (s *roleSides) widestCondition() *bus.LastOn {
 
 type conditionedStore func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, error)
 
+type earlierStoreSettled struct{ error }
+
+func (e earlierStoreSettled) Unwrap() error { return e.error }
+
 type namedStore func(ctx context.Context, on *bus.LastOn, msgID string) (bus.StoredAck, error)
 
 func (s *roleSides) storeAnew(ctx context.Context, role, msgID string, send namedStore) (bus.StoredAck, error) {
 	for as, next := msgID, ""; ; as = next {
 		ack, settled, err := s.storeOnce(ctx, role, as, func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, error) { return send(ctx, on, as) })
+		if err != nil && settled {
+			err = earlierStoreSettled{err}
+		}
 		if s == nil || role == "" || err != nil || !ack.Duplicate || settled {
 			return ack, err
 		}
@@ -192,6 +199,7 @@ func (s *roleSides) storeOnce(ctx context.Context, role, msgID string, send cond
 		ack, err = send(ctx, nil)
 		return ack, false, err
 	}
+	earlierSettled := false
 	for tries := 0; ; tries++ {
 		changed := s.waiting()
 		terms, err := s.storeCondition(ctx, role)
@@ -199,11 +207,13 @@ func (s *roleSides) storeOnce(ctx context.Context, role, msgID string, send cond
 			if !movedMeanwhile(err) {
 				return bus.StoredAck{}, false, err
 			}
+			_, earlier := s.stores.unansweredOf(msgID)
 			if ack, stored, unsure := s.settleStore(ctx, msgID); stored || unsure != nil {
 				return ack, stored, unsure
 			}
+			earlierSettled = earlierSettled || earlier
 			if !inAStop(err) {
-				return bus.StoredAck{}, false, err
+				return bus.StoredAck{}, earlierSettled, err
 			}
 			ends := s.keeps()
 			select {
@@ -212,7 +222,7 @@ func (s *roleSides) storeOnce(ctx context.Context, role, msgID string, send cond
 				continue
 			case <-ctx.Done():
 				ends()
-				return bus.StoredAck{}, false, err
+				return bus.StoredAck{}, earlierSettled, err
 			}
 		}
 		place := s.place(role)
@@ -241,7 +251,7 @@ func (s *roleSides) storeOnce(ctx context.Context, role, msgID string, send cond
 			if err == nil {
 				err = s.away(role, roleCutOff)
 			}
-			return bus.StoredAck{}, false, err
+			return bus.StoredAck{}, earlierSettled, err
 		}
 	}
 }
