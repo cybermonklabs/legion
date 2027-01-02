@@ -249,7 +249,7 @@ func TestASuggestionIsStoredWithoutTheMarkersThatItsQuoteNames(t *testing.T) {
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	const document = "- 23. Before [x](https://example.com) end.\n"
+	const document = "- 23. Before [x](https://example.com) end.\n\nBetween.\n\n- - Ruled [x](https://example.com) end.\n"
 	for _, version := range []string{"v1", "v2"} {
 		for _, owner := range []string{"issues", "artifacts"} {
 			t.Run(version+" "+owner, func(t *testing.T) {
@@ -279,12 +279,21 @@ func TestASuggestionIsStoredWithoutTheMarkersThatItsQuoteNames(t *testing.T) {
 				if comment.Suggestion == nil || comment.Suggestion.ReplaceWith != "After [x](https://example.com) end." {
 					t.Errorf("the suggestion stores %#v, want the new text without its markers", comment.Suggestion)
 				}
-				accepted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice")
-				if accepted.Code != http.StatusOK {
-					t.Fatalf("accept suggestion: status=%d body=%s", accepted.Code, accepted.Body.String())
+				ruled := suggest("- - Ruled [x](https://example.com) end.", "- - -")
+				if ruled.Code != http.StatusCreated {
+					t.Fatalf("suggest a horizontal rule: status=%d body=%s", ruled.Code, ruled.Body.String())
 				}
-				if text, _ := testserver.DocumentTexts(t, handler, artifactID); text != "- 23. After [x](https://example.com) end.\n" {
-					t.Errorf("the accepted document is %q, want its markers once", text)
+				rule := apitest.DecodeBody[model.Comment](t, ruled)
+				if rule.Suggestion == nil || rule.Suggestion.ReplaceWith != "- - -" {
+					t.Errorf("the suggestion stores %#v, want the horizontal rule whole", rule.Suggestion)
+				}
+				for _, id := range []string{comment.ID, rule.ID} {
+					if accepted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+id+"/accept", map[string]any{}, "alice"); accepted.Code != http.StatusOK {
+						t.Fatalf("accept suggestion: status=%d body=%s", accepted.Code, accepted.Body.String())
+					}
+				}
+				if text, _ := testserver.DocumentTexts(t, handler, artifactID); text != "- 23. After [x](https://example.com) end.\n\nBetween.\n\n- - ***\n" {
+					t.Errorf("the accepted document is %q, want its markers once and the rule in its item", text)
 				}
 			})
 		}

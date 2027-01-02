@@ -363,21 +363,39 @@ func TestFindHeadingMatchesTitleAcrossLevels(t *testing.T) {
 	}
 }
 
-func TestTheMarkersThatAQuoteNamesComeOffEachLineOfTheText(t *testing.T) {
+func TestTheMarkersThatAQuoteNamesComeOffATextOfOneLine(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, quote, text, want string }{
-		{name: "a code fence in the item", markdown: "- 1. a\n", quote: "- 1. a", text: "- 1. b\n\n     ```\n     c\n       d\n     ```", want: "b\n\n```\nc\n  d\n```"},
-		{name: "a tab after a quote's marker", markdown: "> a\n", quote: "> a", text: ">\tb", want: "  b"},
-		{name: "a tab before the second line", markdown: "- - a\n", quote: "- - a", text: "- - b\n\n\tc", want: "b\n\nc"},
-		{name: "a carriage return", markdown: "> a\n", quote: "> a", text: "> b\r\n> c", want: "b\nc"},
-		{name: "a line that goes on without its markers", markdown: "- > a\n", quote: "- > a", text: "- > b\nc\n  > d", want: "b\nc\nd"},
-		{name: "a second quote", markdown: "> a\n", quote: "> a", text: "> b\n\n> c", want: "b\n\n> c"},
-		{name: "the next number and the text under it", markdown: "- 1. a\n", quote: "- 1. a", text: "- 1. b\n  2. c\n\n     d", want: "b\n\n2. c\n\n   d"},
-		{name: "the outer list's next item and the text under it", markdown: "- - a\n", quote: "- - a", text: "- - b\n- c\n\n  d", want: "b\n\n- c\n\n  d"},
-		{name: "a rule after a quote", markdown: "> a\n", quote: "> a", text: "> b\n---", want: "b\n\n---"},
-		{name: "one item", markdown: "- a\n", quote: "- a", text: "- b\n\n  c", want: "- b\n\n  c"},
-		{name: "an item's second paragraph", markdown: "- 1. x\n\n     a\n", quote: "- 1. a", text: "- 1. b", want: "- 1. b"},
+		{name: "two markers", markdown: "- 1. a\n", quote: "- 1. a", text: "- 1. b", want: "b"},
+		{name: "the item's own marker alone", markdown: "- a\n", quote: "- a", text: "- b", want: "b"},
 		{name: "a quote's second paragraph", markdown: "- > x\n  >\n  > a\n", quote: "> a", text: "> b", want: "b"},
+		{name: "two lines of a quote", markdown: "> a\n> c\n", quote: "> a\n> c", text: "> b", want: "b"},
+		{name: "a line feed at the end", markdown: "> a\n", quote: "> a", text: "> b\n\n", want: "b"},
+		{name: "a carriage return at the end", markdown: "> a\n", quote: "> a", text: "> b\r", want: "b"},
+		{name: "a space at the end", markdown: "> a\n", quote: "> a", text: "> b ", want: "b "},
+		{name: "three spaces behind a quote's marker", markdown: "> a\n", quote: "> a", text: ">    b", want: "b"},
+		{name: "a tab for an item's space", markdown: "- 1. a\n", quote: "- 1. a", text: "-\t1.\tb", want: "b"},
+		{name: "as many markers as a document may nest", markdown: "- - a\n", quote: "- - a", text: strings.Repeat("- ", 50) + "b", want: strings.Repeat("- ", 48) + "b"},
+
+		{name: "a second line", markdown: "> a\n", quote: "> a", text: "> b\n> c", want: "> b\n> c"},
+		{name: "a carriage return", markdown: "> a\n", quote: "> a", text: "> b\r> c", want: "> b\r> c"},
+		{name: "a second line of spaces", markdown: "> a\n", quote: "> a", text: "> b\n  ", want: "> b\n  "},
+		{name: "a byte order mark", markdown: "> a\n", quote: "> a", text: "\ufeff> b", want: "\ufeff> b"},
+		{name: "a byte order mark in the quote", markdown: "> a\n", quote: "\ufeff> a", text: "> b", want: "> b"},
+		{name: "a tab behind a quote's marker", markdown: "> a\n", quote: "> a", text: "> \tb", want: "> \tb"},
+		{name: "code behind a quote's marker", markdown: "> a\n", quote: "> a", text: ">     b", want: ">     b"},
+		{name: "code in the quote", markdown: "> a\n", quote: ">     a", text: "> b", want: "> b"},
+		{name: "a rule of hyphens", markdown: "- - a\n", quote: "- - a", text: "- - -", want: "- - -"},
+		{name: "a rule of stars", markdown: "- - a\n", quote: "- - a", text: "* * *  ", want: "* * *  "},
+		{name: "a rule of four hyphens", markdown: "- a\n", quote: "- a", text: "- ---", want: "- ---"},
+		{name: "a rule in a quote", markdown: "> - a\n", quote: "> - a", text: "> - - -", want: "> - - -"},
+		{name: "a rule behind a marker", markdown: "- a\n", quote: "- a", text: "- ***", want: "***"},
+		{name: "a rule of hyphens as the quote", markdown: "- - a\n", quote: "- - -", text: "- - b", want: "- - b"},
+		{name: "a rule of stars as the quote", markdown: "- - a\n", quote: "* * *  ", text: "- - b", want: "- - b"},
+		{name: "a rule of four hyphens as the quote", markdown: "- a\n", quote: "- ---", text: "- b", want: "- b"},
+		{name: "one marker more than a document may nest", markdown: "- - a\n", quote: "- - a", text: strings.Repeat("- ", 50) + "> b", want: strings.Repeat("- ", 50) + "> b"},
+		{name: "one marker more in the quote", markdown: "- - a\n", quote: strings.Repeat("- ", 50) + "> a", text: "- - b", want: "- - b"},
+		{name: "an item's second paragraph", markdown: "- 1. x\n\n     a\n", quote: "- 1. a", text: "- 1. b", want: "- 1. b"},
 		{name: "the text of a callout in an item", markdown: "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  :::\n", quote: "- a", text: "- b", want: "- b"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -385,19 +403,24 @@ func TestTheMarkersThatAQuoteNamesComeOffEachLineOfTheText(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			found, err := FindQuote(doc, "a", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			at, ok := ContainingTextblock(doc, found.From)
-			if !ok {
-				t.Fatalf("no textblock holds the text of %q", test.markdown)
-			}
-			if _, rest, _ := at.WithoutNamedMarkers(test.quote, test.text); rest != test.want {
-				t.Fatalf("%q without the markers of %q = %q, want %q", test.text, test.quote, rest, test.want)
+			if taken := textblockOf(t, doc, "a").WithoutNamedMarkers(test.quote, test.text); taken.Text != test.want || (taken.Count > 0) != (test.want != test.text) {
+				t.Fatalf("%q without the markers of %q = %+v, want %q", test.text, test.quote, taken, test.want)
 			}
 		})
 	}
+}
+
+func textblockOf(t *testing.T, doc *Node, quote string) TextblockAt {
+	t.Helper()
+	found, err := FindQuote(doc, quote, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, ok := ContainingTextblock(doc, found.From)
+	if !ok {
+		t.Fatalf("no textblock holds %q", quote)
+	}
+	return at
 }
 
 func TestListMarksAndFindMarkAttrs(t *testing.T) {

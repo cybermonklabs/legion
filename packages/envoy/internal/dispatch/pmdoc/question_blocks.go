@@ -66,8 +66,14 @@ func scanBlocks(markdown string, answers bool) *blockScan {
 		lines[index] = strings.TrimSuffix(line, "\r")
 	}
 	start, unclosed := frontMatterEnd(lines)
-	scan := newBlockScan(lines[start:])
-	scan.unclosedFrontMatter, scan.readAnswers = unclosed, answers
+	scan := &blockScan{
+		lines:               lines[start:],
+		unclosedFrontMatter: unclosed,
+		blocks:              []QuestionBlock{},
+		seen:                map[string]struct{}{},
+		waitingTypes:        active.Load().waitingTypes,
+		readAnswers:         answers,
+	}
 	if answers {
 		scan.starts = starts[start:]
 	}
@@ -79,15 +85,6 @@ func scanBlocks(markdown string, answers bool) *blockScan {
 		scan.readLine(document, &line)
 	}
 	return scan
-}
-
-func newBlockScan(lines []string) *blockScan {
-	return &blockScan{
-		lines:        lines,
-		blocks:       []QuestionBlock{},
-		seen:         map[string]struct{}{},
-		waitingTypes: active.Load().waitingTypes,
-	}
 }
 
 func frontMatterEnd(lines []string) (end int, unclosed bool) {
@@ -232,13 +229,6 @@ func (line *scanLine) skip(columns int) {
 func (line *scanLine) advanceTo(index int) {
 	line.start = line.columnAt(index)
 	line.pos, line.column = index, line.start
-}
-
-func (line *scanLine) rest() string {
-	if line.column <= line.start || line.pos == len(line.text) {
-		return line.text[line.pos:]
-	}
-	return strings.Repeat(" ", nextColumn(line.start, line.text[line.pos])-line.column) + line.text[line.pos+1:]
 }
 
 func (line *scanLine) takeAll() {
@@ -787,19 +777,28 @@ func footnoteLabelEnd(text string, at int) (end int, ok bool) {
 }
 
 func thematicBreak(text string) bool {
+	first, last := thematicBreaks(text)
+	return first == 0 && last >= 0
+}
+
+func thematicBreaks(text string) (first, last int) {
 	var mark byte
-	count := 0
-	for index := range len(text) {
-		switch char := text[index]; {
+	marks := 0
+	first, last = len(text), -1
+	for ; first > 0; first-- {
+		countFindWork(1)
+		switch char := text[first-1]; {
 		case char == ' ' || char == '\t':
 		case char != '*' && char != '-' && char != '_', mark != 0 && char != mark:
-			return false
+			return first, last
 		default:
 			mark = char
-			count++
+			if marks++; marks == 3 {
+				last = first - 1
+			}
 		}
 	}
-	return count >= 3
+	return first, last
 }
 
 func isSetextUnderline(text string) bool {
