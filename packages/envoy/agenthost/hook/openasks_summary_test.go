@@ -229,6 +229,13 @@ func TestOpenAskAgeReadsNumbersAsJavaScriptDoes(t *testing.T) {
 		{25 * 3600.0, "1d 1h"}, {nil, "0s"}, {math.NaN(), "NaNd NaNh"}, {math.Inf(1), "Infinityd NaNh"},
 		{hookkit.Undefined, "NaNd NaNh"}, {math.Copysign(0, -1), "0s"}, {"1e400", "Infinityd NaNh"},
 		{hookkit.Object{{Key: "toString", Value: 1.0}}, ""},
+		{"90000", "1d 1h"}, {" 90000\n", "1d 1h"}, {"", "0s"}, {"   ", "0s"}, {"0x10", "16s"}, {"0X1F", "31s"},
+		{"0b11", "3s"}, {"-5", "0s"}, {"+90", "1m 30s"}, {"1_000", "NaNd NaNh"}, {"1,5", "NaNd NaNh"},
+		{true, "1s"}, {false, "0s"}, {[]any{}, "0s"}, {[]any{"90000"}, "1d 1h"}, {[]any{1.0, 2.0}, "NaNd NaNh"},
+		{hookkit.Object{}, "NaNd NaNh"}, {hookkit.Object{{Key: "valueOf", Value: 1.0}}, "NaNd NaNh"},
+		{"Infinity", "Infinityd NaNh"}, {"infinity", "NaNd NaNh"}, {"  12.9e1 ", "2m 9s"}, {"\u2028 7 \u3000", "7s"},
+		{"0x", "NaNd NaNh"}, {"00", "0s"}, {"1e", "NaNd NaNh"}, {"0x1G", "NaNd NaNh"}, {".", "NaNd NaNh"},
+		{"+", "NaNd NaNh"}, {"-0", "0s"},
 	} {
 		if got := OpenAskAge(test.seconds); got != test.want {
 			t.Errorf("OpenAskAge(%#v) = %q, want %q", test.seconds, got, test.want)
