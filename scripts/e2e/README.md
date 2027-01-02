@@ -60,6 +60,8 @@ it calls the daemon's routes with grants minted for its registered session: `han
 | `r6-only-the-root-is-told-of-its-checks` | a root in `retro` with a child in `implementing` and a child in `testing`, gating both documents (a root in `implementing` with an open child would wait in `awaiting_children`): version 2 of the root's Verification document, approved | the root's implementer sent a task naming the changed check and versions 1 and 2, and the root's architect a summary naming the same, each at the entry the start path gave it; neither child's worker sent any task in that window |
 | `off-the-daemon-sends-nothing` | the second daemon, under `gates.design: off`, with a project of its own and `acme/gadgets` on each tree's root: the driver records each of two trees' spec steps, the first tree's root in `retro` with a child in `reviewing`; version 2 of the first tree's spec, approved; the second tree's tester writes its `test` handoff and passes | each gate approved at version 1 when the driver records it, with no person asked; the approval's `artifact.approved` event in the daemon's `processed_events`; the reviewer the pass launches sent its task; the first tree's architect, implementer and child reviewer sent nothing in that window |
 
+The base is `e3152081a4c3`, the commit before the change this proof measures: the first parent of `news_change`, #3995's squash commit `b537812fb53d`, which the script names by its full hash (`news_base`).
+The base is a fixed commit rather than the merge base with `origin/main`: the merge base of a branch merged forward past `news_change` holds that change, and part one's control passes there, so the merge base is no control.
 The driver compiles there, and A2 needs only the `spec` step, which a daemon from before the change records too.
 
 ## `automatic-upgrade-kind.sh`
@@ -85,7 +87,7 @@ The project and its issues are made through Dispatch's routes, and the daemon's 
 A case may also file issues while it runs, without the label `legion`; the driver is then the team of their tasks.
 The project's default repository is the first selected case's.
 The driver first names every selected case's repository as the default once, because Dispatch reads a repository's GitHub id then, and otherwise only in a later pass.
-A case reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<project>.<key>.…` and Dispatch's `check_states`; its case document names what else it reads.
+A case reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<project>.<key>.…` and Dispatch's `check_states`.
 
 ### The `applicability` group
 
@@ -491,6 +493,7 @@ Any other value fails the case on `lock_timeout`.
 The lines logged before the outcome a case waits for are judged as well, since a wrong wait can keep that outcome from being logged within the case's time: with a 1 second wait in a deployment's wiring, case c's freeze logged no `done` line within its target's 120 seconds.
 So every case whose servers run with no `DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT` refuses a server whose wiring would give a deployment's freeze any wait but 30 seconds, through `cmd/dispatch`'s startup, its boot settings and `hnswfreeze.LockTimeout` alike, without waiting that wait out.
 
+The process tests reuse these cases with isolated `storetest` databases, `startDispatchProcessWith`, `testwait` and an absolute age threshold of 10000.
 There case d's server waits 5 seconds for its lock (`freezetest.Harness.LockWait`, which sets `DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT`); the process test refuses a wait of zero or less for it, which would leave its server production's 30 seconds to wait out.
 Every other process case, case c in case d's own target among them, starts its server with no such setting and so refuses, through the run line's `lock_timeout`, a server that would give a deployment any wait but 30 seconds; `hnswfreeze.TestTheFreezesLockTimeoutIsThirtySecondsUnlessATestShortensIt` holds the same 30 seconds for the worker on its own.
 
@@ -753,6 +756,9 @@ Sourcing it sources [`lib/airlock.sh`](docs/lib/airlock.md#libairlocksh), the da
 
 - `start_daemon [VAR=VALUE…]`
 
+  the Go daemon built at `$work/legion`, under the proof's `legion.yaml`, on a port held until it serves, each `VAR=VALUE` a setting of the proof's own added to its environment, as the Claude Code proof adds its Claude Code launch;
+  on the proxy route it runs inside the daemon's airlock run ([`airlock_daemon_run`](docs/lib/airlock.md#libairlocksh)), whose proxy every GitHub call of the daemon's and its panes' goes through, and the multi-task proof reads that run's grant end (`airlock_grant_end`) and guards it (`airlock_guard`)
+
 ## `lib/tmux-proof.sh`
 
 - `guard_airlock_grant` and `retire_airlock_guard`, of [`lib/airlock.sh`](docs/lib/airlock.md#libairlocksh)
@@ -843,6 +849,14 @@ Its airlock guard then ends the daemon and its tmux server five minutes before t
 
 ## `overview`
 
+Every `docker run` or `docker create` in these scripts or their Go drivers sets a CPU and a memory limit inline, and its container is removed when the run ends (an `EXIT` trap's `docker rm -f -v`, `--rm`, or a surviving reaper):
+the proofs run on a shared devbox, where an unbounded container takes cores and memory from every other run there.
+What an earlier run left stays for `lib/leftovers.sh` to name to the operator.
+Every scratch Postgres keeps its data directory on `tmpfs`, so no run leaves a volume behind, and tmpfs is charged to the container's memory.
+Every scratch Postgres gets `--cpus 2 --memory 2g`.
+A scratch PostgreSQL container using the default `dynamic_shared_memory_type=posix` also gets `--shm-size 1g`.
+Only `host-records-pod-kind.sh`'s PostgreSQL publishes a host port that Docker chooses, on loopback, because its stack takes only a loopback DSN.
+NATS gets `--cpus 1` `--memory 512m`, except the sealed credential proof's NATS helpers, which get `--cpus 2` `--memory 512m`.
 `single-node-acceptance.sh` runs `packages/envoy/deploy/compose/single-node.compose.yml` under a compose project of its own, with an override file the script writes that gives its NATS `cpus: 1` and `mem_limit: 512m` and its listener `cpus: 2` and `mem_limit: 1g`, and `docker compose down -v` removes the project's NATS volume when the run ends.
 
 A kind proof's test driver containers on the kind network get `--cpus 2 --memory 2g`:
@@ -854,7 +868,7 @@ The exceptions to the 2g rule are the driver containers of `first-message-pod-ki
 The first three driver containers get `--cpus 4 --memory 12g`: each runs `lib/live-rig.sh`, which builds the listener and the daemon's driver inside it, and the driver runs the daemon, scratch Dispatch, NATS and the listener beside it.
 A cold build of that driver, `go -C packages/daemon test -c -tags e2e ./internal/daemon` with the default compiler flags, peaks at about 8.2 GiB of anonymous memory, so the limit is 12g.
 The other driver containers build nothing: they run binaries their scripts build on the host before the containers start.
-
+`claude-plugin-layout-kind.sh`'s driver container gets `--cpus 4 --memory 6g`: its driver boots the daemon twice and runs NATS and the listener beside it.
 The driver containers of `automatic-upgrade-kind.sh` and `role-profile-kind.sh` get `--cpus 4 --memory 6g` too.
 
 `burstable-kind.sh`'s two issue pods each request 8 Gi of memory, with limits of 32 Gi and 8 Gi.
@@ -987,7 +1001,7 @@ The listener image is built only when docker answers that it has no such image; 
 ## `staging-run.ts`
 
 - `watch` accepts exactly one of `--until STATUS`, `--until-role ROLE`, `--until-event TYPE`, or `--until-plan`.
-
+  Event watches accept `--after-seq N`.
   Dispatch refuses an `N` above the number of the issue's last event.
 
 `issue.json`, `events.json`, `steps.json`, `role-holders.json`, `issues.json`, `daemon.json`, `results.json`, `results.txt`, `handoffs.json`, and `handoff-bodies/` retain the actual Dispatch responses.

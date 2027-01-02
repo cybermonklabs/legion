@@ -1488,11 +1488,12 @@ What each part is for:
   A rate below 0, a burst below 1 and a value that is not a whole number are
   each refused by name. What the pacing is holding right now is in the state's `wakesWaiting`
   ([Observe](#observe)).
-- **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:
+- **`worker_backends`** (optional) runs a role on Claude Code or Codex instead of Oh My Pi:
   `worker_backends: {implementer: claude}`. Each key is an issue role or `controller`, each value `omp` (the
-  default) or `claude`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
+  default), `claude` or `codex`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
   `reviewer` and `merger`) under either runtime, and the architect and the `controller` where
-  `acp_roles` names them. Else the loader refuses `claude` for these two, naming why. It refuses any
+  `acp_roles` names them. Codex runs the implementer, and each other role that `acp_roles` names.
+  The loader refuses a role on a backend that cannot run it, naming why. It refuses any
   other value. A controller that a person starts runs on Oh My Pi. A tmux daemon running a
   Claude Code role resolves `claude` from `LEGION_CLAUDE_PATH` (else `PATH`), the `bun` its MCP
   server runs on from `LEGION_BUN_PATH` (else `PATH`), and a built `packages/claude-envoy` from
