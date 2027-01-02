@@ -86,11 +86,6 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingP
 			leaves(fact, named)
 		}
 	}
-	if wait && len(notReady) == 0 && afterEnd {
-		if same, err := b.ofRecordedInput(ctx, s.Repo, seen.evaluation); err != nil || !same {
-			return nil, false, err != nil, false
-		}
-	}
 	return notReady, !wait && len(notReady) == 0, !wait || len(notReady) > 0, wait && len(notReady) == 0
 }
 
