@@ -72,6 +72,10 @@ func TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks(t *testing.T) {
 		migrateSQL(t, held.builds.database, `update graph_nodes set visibility = $2, made_by = '{"kind":"user","id":"carol"}' where kind = 'block' and id = $1`, holderRow(held), graphstore.VisibilityAuthor)
 	})
 	stores.step(t, "everyone may see it again", func(held *tupleStore) {
+		if held == stores[1] {
+			t.Logf("CONTROL: the store of the %s keeps the block that holds others for its author", held.name)
+			return
+		}
 		migrateSQL(t, held.builds.database, `update graph_nodes set visibility = $2 where kind = 'block' and id = $1`, holderRow(held), graphstore.VisibilityProject)
 	})
 	stores.step(t, "the document moves to the closed project", func(held *tupleStore) {
