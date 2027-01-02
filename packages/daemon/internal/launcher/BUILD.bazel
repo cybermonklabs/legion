@@ -33,6 +33,7 @@ go_library(
     name = "launcher",
     srcs = [
         "actor.go",
+        "actorprobe.go",
         "agentbeside.go",
         "agentdispatch.go",
         "agentlogin.go",
@@ -178,6 +179,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "actor_test.go",
+        "actorprobe_test.go",
         "actorstart_frame_test.go",
         "agent_last_try_test.go",
         "agentanswer_test.go",

@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -30,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/imageprobe"
 )
 
 const (
@@ -838,10 +838,7 @@ func (r *Runtime) unstarted(ctx context.Context, name string, uid types.UID, bud
 	return detail
 }
 
-type probeTranscript struct {
-	evidence, tail string
-	incomplete     string
-}
+type probeTranscript = imageprobe.Transcript
 
 func (r *Runtime) readProbeTranscript(ctx context.Context, name string) (probeTranscript, error) {
 	reading, cancel := call(ctx)
@@ -852,16 +849,7 @@ func (r *Runtime) readProbeTranscript(ctx context.Context, name string) (probeTr
 	}
 	defer stream.Close()
 	raw, cut, readErr := redact.ReadBounded(stream, probeLogReadBytes)
-	tail, _ := lastBytes(bytes.NewReader(raw), probeLogBytes)
-	tail, _ = redact.Bytes(strings.TrimSpace(redact.Read(tail, cut)), probeLogBytes)
-	switch {
-	case readErr != nil:
-		detail, _ := redact.Bytes(readErr.Error(), 512)
-		return probeTranscript{tail: tail, incomplete: "probe log read interrupted: " + detail}, nil
-	case cut:
-		return probeTranscript{tail: tail, incomplete: fmt.Sprintf("probe log exceeds %d bytes", probeLogReadBytes)}, nil
-	}
-	return probeTranscript{evidence: string(raw), tail: tail}, nil
+	return imageprobe.Transcribe(raw, cut, readErr, probeLogReadBytes, "probe log"), nil
 }
 
 func (r *Runtime) probeLog(ctx context.Context, name string) (string, error) {
@@ -882,183 +870,43 @@ func (r *Runtime) probeLog(ctx context.Context, name string) (string, error) {
 	return strings.TrimSpace(redact.Read(text, err != io.EOF)), nil
 }
 
-func lastBytes(r io.Reader, keep int) (string, error) {
-	buf, dropped, err := tailBytes(r, keep)
-	if err != nil || !dropped {
-		return string(buf), err
-	}
-	rest, _ := dropCutHead(buf)
-	return "…\n" + string(rest), nil
-}
-
-func dropCutHead(kept []byte) (rest []byte, atLine bool) {
-	if newline := bytes.IndexByte(kept, '\n'); newline >= 0 {
-		return kept[newline+1:], true
-	}
-	if end := slices.IndexFunc(kept, redact.EndsURLByte); end >= 0 {
-		return kept[end+1:], false
-	}
-	return nil, false
-}
-
-func tailBytes(r io.Reader, keep int) ([]byte, bool, error) {
-	buf := make([]byte, 0, 2*keep)
-	chunk := make([]byte, keep)
-	dropped := false
-	for {
-		n, err := io.ReadFull(r, chunk)
-		buf = append(buf, chunk[:n]...)
-		if len(buf) > keep {
-			dropped = true
-			buf = append(buf[:0], buf[len(buf)-keep:]...)
-		}
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			return buf, dropped, nil
-		}
-		if err != nil {
-			return nil, false, err
-		}
-	}
-}
-
-var undefinedFlag = regexp.MustCompile(`(?:unknown flag|flag provided but not defined): (-\S+)`)
+var (
+	lastBytes   = imageprobe.LastBytes
+	dropCutHead = imageprobe.DropCutHead
+	tailBytes   = imageprobe.TailBytes
+)
 
 func (r *Runtime) judge(name, digest string, pod *corev1.Pod, transcript probeTranscript, logErr error, p ImageProbe) bootprobe.Outcome {
-	logTail := transcript.tail
 	if why := kubeletFailure(pod); why != "" {
-		return bootprobe.Outcome{Detail: fmt.Sprintf("pod %s Failed: %s; the kubelet ended it, not the image — log tail: %s", name, why, logTail)}
+		return bootprobe.Outcome{Detail: fmt.Sprintf("pod %s Failed: %s; the kubelet ended it, not the image — log tail: %s", name, why, transcript.Tail)}
 	}
 	if logErr != nil {
 		return apiOutcome(digest, fault.Kubernetes(fault.KubeProbePodLog, logErr), fmt.Sprintf("read probe pod %s's log", name))
 	}
-	if transcript.incomplete != "" {
-		return bootprobe.Outcome{Detail: fmt.Sprintf("pod %s has no verdict: %s — log tail: %s", name, transcript.incomplete, logTail)}
-	}
-	if pod.Status.Phase == corev1.PodFailed {
-		ended, exit := "", int32(0)
-		for _, status := range pod.Status.ContainerStatuses {
-			if t := status.State.Terminated; status.Name == probeContainer && t != nil {
-				ended = fmt.Sprintf(" (container %s terminated: %s, exit code %d)", probeContainer, t.Reason, t.ExitCode)
-				exit = t.ExitCode
-			}
-		}
-		if exit == bootprobe.NoVerdictExit {
-			noVerdict, _ := bootprobe.NoVerdict(logTail)
-			return bootprobe.Outcome{Detail: fmt.Sprintf("pod %s exited %d with no verdict: %s — log tail: %s", name, exit, noVerdict, logTail)}
-		}
-		if flag := undefinedFlag.FindStringSubmatch(logTail); flag != nil {
-			return imageRefusal(digest, "pod %s Failed%s: its legion CLI has no %s, a flag this daemon's probe passes: build the image from this daemon's commit — log tail: %s",
-				name, ended, flag[1], logTail)
-		}
-		if role, why, ok := bootprobe.RoleOverlaysRefused(logTail); ok {
-			return bootprobe.Outcome{Refusal: fmt.Errorf("the probe pod %s refused role %s's Oh My Pi overlays: %s; the probe pod mounts runtime.kubernetes.pod's volumes as every pod does, so the %s's Oh My Pi would not start: add the file to the ConfigMap its mount serves, or correct role_config_files.%s — log tail: %s",
-				name, role, why, role, role, logTail)}
-		}
-		if refused := r.unreadableShares(name, pod); refused != nil {
-			return *refused
-		}
-		return imageRefusal(digest, "pod %s Failed%s — log tail: %s", name, ended, logTail)
-	}
-	result, err := bootprobe.ParseResult(transcript.evidence)
-	switch {
-	case errors.Is(err, bootprobe.ErrMissingResult):
-		return imageRefusal(digest, "pod %s Succeeded without printing %s — log tail: %s", name, bootprobe.OKPrefix, logTail)
-	case errors.Is(err, bootprobe.ErrUnconfirmedContract):
-		return imageRefusal(digest, "pod %s Succeeded without confirming daemon API contract %d (its legion CLI predates the check) — log tail: %s", name, p.Contract, logTail)
-	case err != nil:
-		return imageRefusal(digest, "pod %s Succeeded with invalid probe evidence: %v — log tail: %s", name, err, logTail)
-	}
-	if result.Contract != p.Contract {
-		return imageRefusal(digest, "pod %s Succeeded but confirmed daemon API contract %d, this daemon requires %d — log tail: %s", name, result.Contract, p.Contract, logTail)
-	}
-	if mark := result.AgentModels; mark != bootprobe.AgentModelsResolved {
-		if mark == "" {
-			mark = "none"
-		}
-		return imageRefusal(digest, "pod %s Succeeded without resolving the prompt-named agents' models (its OK line's agent-models mark: %s, where the daemon's probe requires %s) — log tail: %s",
-			name, mark, bootprobe.AgentModelsResolved, logTail)
-	}
-	if !result.ExtensionsDiscovered {
-		return imageRefusal(digest, "pod %s Succeeded without the extensions=discovered mark: its legion CLI predates the discovery-on pod lane and its profile links the plugins a pod names explicitly, which a pod of this daemon would load twice — build the image from this daemon's commit — log tail: %s",
-			name, logTail)
-	}
-	if r.probeChecksVirtualWorkspace(p) && !result.VwsdRunnable {
-		return imageRefusal(digest, "pod %s Succeeded without the %s mark: its legion CLI did not confirm it can run %s, which a virtual workspace pod needs — build the image from this daemon's commit — log tail: %s",
-			name, bootprobe.VwsdRunnableMark, VWSDBinary, logTail)
-	}
-	switch mark := result.Capabilities; mark {
-	case bootprobe.CapabilitiesAll:
-	case "":
-		return imageRefusal(digest, "pod %s Succeeded without checking the capability list (its legion CLI predates the check): build the image from this daemon's commit — log tail: %s", name, logTail)
-	default:
-		return imageRefusal(digest, "pod %s Succeeded without checking the whole capability list (its OK line's capabilities mark: %s, where the daemon's probe requires %s) — log tail: %s",
-			name, mark, bootprobe.CapabilitiesAll, logTail)
-	}
-	if result.ModelFallback == "" {
-		return imageRefusal(digest, "pod %s Succeeded without reporting model-fallback — log tail: %s", name, logTail)
-	}
-	if r.natsUser != "" {
-		switch got := result.NATSUser; got {
-		case r.natsUser:
-		case "":
-			return imageRefusal(digest, "pod %s named no nkey user, where the pane seed the daemon hands every pod is user %s: its legion CLI predates the probe's nats-nkey-user line: build the image from this daemon's commit — log tail: %s",
-				name, r.natsUser, logTail)
-		default:
-			got, _ = redact.Bytes(got, 512)
-			return bootprobe.Outcome{Refusal: fmt.Errorf("the probe pod %s read nkey user %s through its NATS_NKEY_SEED_FILE, the providers Secret %s's NATS_NKEY_SEED, where the pane seed the daemon hands every pod is user %s: put that seed in that key — log tail: %s",
-				name, got, ProvidersSecretName(r.project), r.natsUser, logTail)}
+	exit := imageprobe.Exit{Failed: pod.Status.Phase == corev1.PodFailed}
+	for _, status := range pod.Status.ContainerStatuses {
+		if t := status.State.Terminated; status.Name == probeContainer && t != nil {
+			exit.Ended = fmt.Sprintf(" (container %s terminated: %s, exit code %d)", probeContainer, t.Reason, t.ExitCode)
+			exit.Code = t.ExitCode
 		}
 	}
-	version, _ := redact.Bytes(result.OmpVersion, 512)
-	sessionID, resumeInCWD := result.SessionID, result.ResumeInCWD
-	if r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "" && sessionID != bootprobe.OmpFlagTaken {
-		return imageRefusal(digest, "%s — log tail: %s", sessionIDRefusal(name, version, sessionID), logTail)
+	terms := imageprobe.Probe{
+		Subject: "pod " + name, Named: "the probe pod " + name, Image: digest, Contract: p.Contract,
+		VirtualWorkspace: r.probeChecksVirtualWorkspace(p), VWSD: VWSDBinary,
+		NATSUser: r.natsUser, NATSSeed: fmt.Sprintf("its NATS_NKEY_SEED_FILE, the providers Secret %s's NATS_NKEY_SEED", ProvidersSecretName(r.project)),
+		RequireResumeInCWD: p.RequireResumeInCWD,
+		OverlaysSeen:       "the probe pod mounts runtime.kubernetes.pod's volumes as every pod does",
+		OverlaysFix:        "add the file to the ConfigMap its mount serves",
 	}
-	if p.RequireResumeInCWD && resumeInCWD != bootprobe.OmpFlagTaken {
-		return imageRefusal(digest, "%s — log tail: %s", resumeInCWDRefusal(name, version, resumeInCWD), logTail)
+	if r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "" {
+		terms.SessionIDWhy = "runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role of a pod that carries the exchange identity"
+		terms.SessionIDFix = ", or unset runtime.kubernetes.agent_secrets.exchange_audience"
 	}
-	report := bootprobe.ImageReport{ModelFallback: result.ModelFallback}
-	r.log.Info("sandbox runtime: the worker image passed its probe", "image", p.image, "sandbox", name,
-		"daemon-api-version", result.Contract, "session-storage", result.SessionStorage, "extensions-discovered", result.ExtensionsDiscovered,
-		"agent-models", result.AgentModels, "capabilities", result.Capabilities, "vwsd-runnable", result.VwsdRunnable, "model-fallback", report.ModelFallback,
-		"omp-version", version, "omp-session-id", sessionID, "omp-resume-in-cwd", resumeInCWD, "log", logTail)
-	return bootprobe.Outcome{Passed: true, Report: report}
-}
-
-func ompFlagEvidence(version, mark, state, flag string) string {
-	knownVersion := version != "" && version != bootprobe.OmpVersionUnread
-	omp := "its Oh My Pi, whose version the probe could not read,"
-	if knownVersion {
-		omp = "its Oh My Pi, " + version + ","
+	outcome, result := imageprobe.Judge(terms, exit, transcript, func() *bootprobe.Outcome { return r.unreadableShares(name, pod) })
+	if outcome.Passed {
+		r.log.Info("sandbox runtime: the worker image passed its probe", append([]any{"image", p.image, "sandbox", name}, imageprobe.Passed(result, transcript.Tail)...)...)
 	}
-	switch state {
-	case bootprobe.OmpFlagAbsent:
-		return omp + " does not take " + flag + " (" + mark + "=absent: its help lists no such flag)"
-	case bootprobe.OmpFlagUnread:
-		return "the probe could not read whether " + omp + " takes " + flag + " (" + mark + "=unread: the log tail says why)"
-	case "":
-		if knownVersion {
-			return fmt.Sprintf("its legion CLI predates the %s mark: its OK line reports Oh My Pi %s and nothing that shows it takes %s", mark, version, flag)
-		}
-		return fmt.Sprintf("its legion CLI predates the %s mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes %s", mark, flag)
-	default:
-		return fmt.Sprintf("its OK line for %s says %s=%s, where the daemon's probe requires %s", omp, mark, state, bootprobe.OmpFlagTaken)
-	}
-}
-
-func sessionIDRefusal(name, version, flag string) string {
-	return fmt.Sprintf("pod %s Succeeded, but %s; runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role of a pod that carries the exchange identity "+
-		"with --session-id <id> and resumes one by its recorded file with --resume <id>, "+
-		"and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no such role would start: "+
-		"use a worker image built with an Oh My Pi that takes --session-id (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351) and a legion that reports it, "+
-		"or unset runtime.kubernetes.agent_secrets.exchange_audience", name, ompFlagEvidence(version, "omp-session-id", flag, "--session-id"))
-}
-
-func resumeInCWDRefusal(name, version, flag string) string {
-	return fmt.Sprintf("pod %s Succeeded, but %s; this deployment runs Oh My Pi roles, and the daemon resumes each with --resume-in-cwd, "+
-		"so that the session runs in its launch directory rather than in the directory it was saved in, and an Oh My Pi without the flag stops at it (unknown flag: --resume-in-cwd), so no resumed role would start: "+
-		"use a worker image built with an Oh My Pi that takes --resume-in-cwd (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261203-024609) and a legion that reports it",
-		name, ompFlagEvidence(version, "omp-resume-in-cwd", flag, "--resume-in-cwd"))
+	return outcome
 }
 
 const unreadableMounts = "reading mounts file: "

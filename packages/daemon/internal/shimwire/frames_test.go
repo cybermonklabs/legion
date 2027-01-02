@@ -1297,6 +1297,17 @@ func TestTheActorFramesRoundTripTheirWireLines(t *testing.T) {
 		{"drain with no active turn", `{"type":"launcher_drain","id":"d2","reason":"sigterm","activeTurns":0}`, LauncherDrain{ID: "d2", Reason: LauncherDrainSIGTERM}},
 		{"drain of an activation", `{"type":"launcher_drain","id":"d3","reason":"sigterm","activeTurns":1,"activationUid":"act-2"}`, LauncherDrain{ID: "d3", Reason: LauncherDrainSIGTERM, ActiveTurns: 1, ActivationUID: "act-2"}},
 		{"drain taken", `{"type":"launcher_drain_taken","id":"d1"}`, LauncherDrainTaken{ID: "d1"}},
+		{
+			"probe image",
+			`{"type":"launcher_probe_image","id":"p1","args":["--daemon-api-version","7"],"env":["LEGION_IMAGE_PROBE_RUN=boot"],"budgetMs":240000}`,
+			LauncherProbeImage{ID: "p1", Args: []string{"--daemon-api-version", "7"}, Env: []string{"LEGION_IMAGE_PROBE_RUN=boot"}, BudgetMs: 240000},
+		},
+		{
+			"probe image result",
+			`{"type":"launcher_probe_image_result","id":"p1","exitCode":1,"ended":"exit status 1","output":"b2sK","cut":true}`,
+			LauncherProbeImageResult{ID: "p1", ExitCode: 1, Ended: "exit status 1", Output: []byte("ok\n"), Cut: true},
+		},
+		{"probe image refusal", `{"type":"launcher_probe_image_result","id":"p2","exitCode":0,"error":"no executable"}`, LauncherProbeImageResult{ID: "p2", Error: "no executable"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decoded, err := Decode([]byte(tc.line))

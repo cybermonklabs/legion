@@ -172,6 +172,7 @@ type LauncherHello struct {
 	ActivationUID     string   `json:"activationUid,omitempty"`
 	AdoptedIssue      string   `json:"adoptedIssue,omitempty"`
 	AdoptedRoles      []string `json:"adoptedRoles,omitempty"`
+	ProbesImage       bool     `json:"probesImage,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -1726,6 +1727,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherDrain](trimmed)
 	case TypeLauncherDrainTaken:
 		return decodeInto[LauncherDrainTaken](trimmed)
+	case TypeLauncherProbeImage:
+		return decodeInto[LauncherProbeImage](trimmed)
+	case TypeLauncherProbeImageResult:
+		return decodeInto[LauncherProbeImageResult](trimmed)
 	case TypeModelTotals:
 		return decodeInto[ModelTotals](trimmed)
 	case TypeModelTotalsResult:

@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "imageprobe",
+    srcs = ["imageprobe.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/imageprobe",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/bootprobe",
+        "//packages/daemon/internal/redact",
+    ],
+)
+
+go_test(
+    name = "imageprobe_test",
+    size = "small",
+    srcs = ["imageprobe_test.go"],
+    embed = [":imageprobe"],
+    tags = ["x86_64"],
+    deps = ["//packages/daemon/internal/bootprobe"],
+)

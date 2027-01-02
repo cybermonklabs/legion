@@ -49,6 +49,7 @@ type Link struct {
 	ActivationUID string
 	AdoptedIssue  string
 	actorFrames   bool
+	probesImage   bool
 	adopted       chan struct{}
 	done          chan struct{}
 
@@ -71,7 +72,7 @@ type Link struct {
 // does the link take launcher_saved_list_result and launcher_drain.
 func (l *Links) Accept(key string, hello shimwire.LauncherHello, actorFrames bool) *Link {
 	link := &Link{links: l, Key: key, PodUID: hello.PodUID, LauncherID: hello.LauncherID, ActivationUID: hello.ActivationUID,
-		AdoptedIssue: hello.AdoptedIssue, actorFrames: actorFrames, roles: slices.Clone(hello.AdoptedRoles),
+		AdoptedIssue: hello.AdoptedIssue, actorFrames: actorFrames, probesImage: actorFrames && hello.ProbesImage, roles: slices.Clone(hello.AdoptedRoles),
 		waiters: map[string]chan shimwire.Frame{}, served: make(chan struct{}), adopted: make(chan struct{}), done: make(chan struct{})}
 	l.mu.Lock()
 	old := l.links[key]
@@ -168,6 +169,11 @@ func (k *Link) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shimwi
 			k.deliver(value.ID, value)
 		case shimwire.LauncherSavedListResult:
 			if !k.actorFrames {
+				return
+			}
+			k.deliver(value.ID, value)
+		case shimwire.LauncherProbeImageResult:
+			if !k.probesImage {
 				return
 			}
 			k.deliver(value.ID, value)
@@ -333,6 +339,35 @@ func (k *Link) SavedList(ctx context.Context) (shimwire.LauncherSavedListResult,
 	result, ok := answer.(shimwire.LauncherSavedListResult)
 	if !ok {
 		return shimwire.LauncherSavedListResult{}, fmt.Errorf("launcher_saved_list: answered by a %s frame", answer.FrameType())
+	}
+	return result, nil
+}
+
+// ErrNoImageProbe is ProbeImage's refusal on a link whose launcher did not say in its hello that it
+// takes launcher_probe_image, or whose acknowledgement carried no actor frames: its launcher would
+// end the connection at the request.
+var ErrNoImageProbe = errors.New("the actor's launcher did not say in its hello that it runs the image probe (probesImage), so it is sent no launcher_probe_image")
+
+// ProbesImage says whether the link's launcher takes launcher_probe_image.
+func (k *Link) ProbesImage() bool { return k.probesImage }
+
+// ProbeImage asks the actor's launcher to run the image's own probe and waits for its answer,
+// until ctx ends or the connection does.
+func (k *Link) ProbeImage(ctx context.Context, request shimwire.LauncherProbeImage) (shimwire.LauncherProbeImageResult, error) {
+	if !k.probesImage {
+		return shimwire.LauncherProbeImageResult{}, ErrNoImageProbe
+	}
+	request.ID = rand.Text()
+	answer, err := k.request(ctx, request, request.ID)
+	if err != nil {
+		return shimwire.LauncherProbeImageResult{}, fmt.Errorf("launcher_probe_image: %w", err)
+	}
+	result, ok := answer.(shimwire.LauncherProbeImageResult)
+	if !ok {
+		return shimwire.LauncherProbeImageResult{}, fmt.Errorf("launcher_probe_image: answered by a %s frame", answer.FrameType())
+	}
+	if err := result.Validate(); err != nil {
+		return shimwire.LauncherProbeImageResult{}, fmt.Errorf("launcher_probe_image: %w", err)
 	}
 	return result, nil
 }

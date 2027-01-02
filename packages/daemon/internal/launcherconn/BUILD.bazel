@@ -24,6 +24,7 @@ go_test(
     timeout = "short",
     srcs = [
         "actorlink_test.go",
+        "actorprobe_test.go",
         "agentorders_test.go",
         "agentrecord_test.go",
         "agentruns_test.go",

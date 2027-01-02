@@ -249,6 +249,7 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 	hello := shimwire.LauncherHello{Token: p.token, Sandbox: p.cfg.Sandbox, PodUID: p.cfg.PodUID, LauncherID: p.launcherID, Pool: !p.actor, Actor: p.actor}
 	if p.actor {
 		hello.ActivationUID, hello.AdoptedIssue, hello.AdoptedRoles = p.helloActivation(), p.provisionedIssue(), p.adoptedRoles()
+		hello.ProbesImage = true
 	}
 	if err := writer.WriteFrame(hello); err != nil {
 		return false, fmt.Errorf("hello: %w", err)
@@ -267,6 +268,8 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 		p.attach(writer, conn, ack.ActorFrames)
 		defer p.detach(writer)
 	}
+	probing, stopProbes := context.WithCancel(ctx)
+	defer stopProbes()
 	for {
 		frame, err := readFrame(reader)
 		if err != nil {
@@ -284,6 +287,17 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 			if p.drainTaken(taken.ID) {
 				p.logf("launcher: the daemon has launcher_drain %s; it is no longer kept", taken.ID)
 			}
+			continue
+		}
+		if probe, ok := frame.(shimwire.LauncherProbeImage); ok && p.actor {
+			p.logf("launcher: launcher_probe_image %s: running the image's probe within %s", probe.ID, time.Duration(probe.BudgetMs)*time.Millisecond)
+			go func() {
+				result := p.probeImage(probing, probe)
+				p.logf("launcher: launcher_probe_image %s: exit code %d (%s), %d bytes of output (cut: %t), error %q", probe.ID, result.ExitCode, result.Ended, len(result.Output), result.Cut, result.Error)
+				if err := writeBounded(conn, writer, result); err != nil {
+					p.logf("launcher: answer launcher_probe_image %s: %v", probe.ID, err)
+				}
+			}()
 			continue
 		}
 		adopt, ok := frame.(shimwire.LauncherAdopt)

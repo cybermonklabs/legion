@@ -27,6 +27,12 @@ type launcherEnd struct {
 // one end of a loopback connection, and returns the link and the launcher's end.
 func serveLink(t *testing.T, links *Links, key, podUID string, actorFrames bool) (*Link, *launcherEnd) {
 	t.Helper()
+	return serveLinkOf(t, links, shimwire.LauncherHello{Actor: true, Token: "actor-token", Sandbox: key, PodUID: podUID, LauncherID: "launcher-1"}, actorFrames)
+}
+
+func serveLinkOf(t *testing.T, links *Links, hello shimwire.LauncherHello, actorFrames bool) (*Link, *launcherEnd) {
+	t.Helper()
+	key, podUID := hello.Sandbox, hello.PodUID
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +56,7 @@ func serveLink(t *testing.T, links *Links, key, podUID string, actorFrames bool)
 		t.Fatal("the loopback listener accepted no connection")
 	}
 	t.Cleanup(func() { _ = launcher.Close(); _ = daemon.Close() })
-	link := links.Accept(key, shimwire.LauncherHello{Actor: true, Token: "actor-token", Sandbox: key, PodUID: podUID, LauncherID: "launcher-1"}, actorFrames)
+	link := links.Accept(key, hello, actorFrames)
 	end := &launcherEnd{t: t, conn: launcher, reader: shimwire.NewReader(launcher), writer: shimwire.NewWriter(launcher), served: make(chan struct{})}
 	go func() {
 		defer close(end.served)
