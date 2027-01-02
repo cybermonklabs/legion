@@ -106,8 +106,6 @@ package advisorystore
 // of them take turns before either commits, or takes no priority members' lock, as the embed
 // worker, the passes over the vectors and the block index's window arm (docs' windowItem and
 // windowDocument) do.
-// This package's README.md states it between its order markers
-// (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
 	DutyLease.Name,
 	Migration.Name,
