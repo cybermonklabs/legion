@@ -141,8 +141,7 @@ func TakeBack(ctx context.Context, tx pgx.Tx, login string, thing Thing, maker M
 	var gone []byte
 	err = tx.QueryRow(ctx, `
 		with removed as (
-			delete from agreements held where login = $1 and `+r.thing+`
-				and (held.token_id is not null or held.session is not null or $2::text is null and $3::text is null)
+			delete from agreements held where `+r.thing+`
 			returning `+asJSON+` as agreement, agreed_at, id
 		)
 		select (select coalesce(jsonb_agg(agreement order by agreed_at desc, id desc), '[]') from removed),
