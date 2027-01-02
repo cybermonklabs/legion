@@ -37,10 +37,10 @@ export type NamingRecords = Pick<
 /**
  * The projects (in capitals) and repositories (`owner/name`, in lower case) that a read named and
  * the reader may not see. A text names these in the forms `textCheck` lists; other projects only
- * as capital issue keys. `projects` are those the records name as issues; `wordProjects` are
- * those only the records' words name, as a capital key in any text `freeTexts` reads (titles,
- * hosts, slugs, reasons, plan task ids, milestone ids and names, a missing record's what), which
- * a text names only by a key of its own word.
+ * as capital issue keys. `projects` are those the records name as issues, or whose own file a
+ * comment cites; `wordProjects` are those only the records' words name, as a capital key in any
+ * text `freeTexts` reads (titles, hosts, slugs, reasons, plan task ids, milestone ids and names, a
+ * missing record's what), which a text names only by a key of its own word.
  */
 export type HiddenNames = {
   projects: ReadonlySet<string>;
@@ -131,9 +131,9 @@ export const slugOf = (name: string) =>
 /**
  * `textCheck` for a document's slug, which Dispatch keeps when the document is renamed: it also
  * finds `hidden` in the slug's form, where `secret/repo` is `secret-repo`, `repo#2` is `repo-2`
- * and the key `PRIV` of a project the records name as an issue is the word `priv`. A slug is in
- * lower case, so such a project's key is found in it after a letter too (`xpriv-2a`), where
- * `textCheck` finds it only in capitals.
+ * and the key `PRIV` of a project the records name as an issue, or whose own file a comment
+ * cites, is the word `priv`. A slug is in lower case, so such a project's key is found in it after
+ * a letter too (`xpriv-2a`), where `textCheck` finds it only in capitals.
  */
 export function slugCheck(visibility: Visibility, hidden = noHiddenNames) {
   const says = textCheck(visibility, hidden);
@@ -151,7 +151,10 @@ export function slugCheck(visibility: Visibility, hidden = noHiddenNames) {
   return (slug: string) => says(slug) && !forms.some((pattern) => pattern.test(slug));
 }
 
-/** The words of the records a reader reads: titles, names, session titles and hosts, reasons. */
+/**
+ * The words of the records a reader reads: titles, document names and slugs, session titles and
+ * hosts, plan task ids, milestone ids and names, a missing record's what and reason.
+ */
 function freeTexts(input: NamingRecords): string[] {
   const texts: string[] = [];
   for (const record of input.issues.values()) {
@@ -168,9 +171,10 @@ function freeTexts(input: NamingRecords): string[] {
 
 /**
  * The projects and repositories the records name that the reader may not see: the issues read and
- * those they name, every repository of a pull request, a milestone's change or an issue, and the
- * repositories of the `owner/name#n` and GitHub addresses in the records' words. The projects of
- * the capital issue keys in the records' words that no record names as an issue are word projects.
+ * those they name, the projects whose own files a comment cites, every repository of a pull
+ * request, a milestone's change or an issue, and the repositories of the `owner/name#n` and GitHub
+ * addresses in the records' words. The projects of the capital issue keys in the records' words
+ * that no record names as an issue or by a cite are word projects.
  */
 export function hiddenNames(input: NamingRecords, visibility: Visibility): HiddenNames {
   const keys = new Set<string>();

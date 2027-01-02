@@ -1033,9 +1033,11 @@ describe("visibleInputs: names in any form", () => {
   });
 
   // Fails if the stretch of a span before its first record goes with that record when a record
-  // before the span started it, if records at one instant count by the order of the issues, or if
+  // before the span started it, if records at one instant count by the order of the issues, if
   // a shown record at one instant with a hidden one takes the stretch before them when no record
-  // comes before the span.
+  // comes before the span, if a span whose only record comes after it is not counted with that
+  // record, or if a shown record that has the same time as a hidden one before the span takes the
+  // span.
   test("the stretch before a span's first record goes with the last record before the span", () => {
     const spanCase = (
       pubAt: number[],
