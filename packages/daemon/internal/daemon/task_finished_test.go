@@ -1838,10 +1838,13 @@ func TestACancellationByVersionZeroIsToldAndOneNamingNoPlanWriteIsWarnedOf(t *te
 // A Dispatch from before its cancellation migration (20261229185330) names no plan write for any
 // cancelled slot, so the daemon reads each cancellation as unidentified and tells it to no one.
 // That migration later gives a slot the plan write that cancelled it, and changes neither the slot's
-// cancelled state nor its readiness revision. The cancellation is then the one the daemon already
-// read, not a new one: it is not told, and its mark is spent so no later read tells it. A slot that
-// Dispatch restores and cancels again, at a readiness revision of its own, is a new cancellation and
-// is told, and so is a slot the daemon reads cancelled for the first time after the migration.
+// cancelled state nor its readiness revision. A cancellation that the first read of the issue after
+// the deploy found so is then the one that read already passed over, as it passes over every
+// cancellation it finds: it is not told, and its mark is spent so no later read tells it. A
+// cancellation that a later read first found without its plan write, as a Dispatch pod from before
+// the migration can serve it, is new since the deploy, and it is told once Dispatch names its write.
+// So is a slot the daemon reads cancelled for the first time after the migration, and a slot that
+// Dispatch restores and cancels again, at a readiness revision of its own.
 func TestACancellationReadBeforeDispatchNamedItsWriteIsNotToldOnceDispatchNamesIt(t *testing.T) {
 	t.Parallel()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
@@ -1849,6 +1852,11 @@ func TestACancellationReadBeforeDispatchNamedItsWriteIsNotToldOnceDispatchNamesI
 	issue.HandedOver = true
 	putOutboxIssue(t, pool, records, issue)
 	recordOutboxWrites(t, pool)
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return recordTaskEndsToldFrom(ctx, tx, issue.Project, time.Now())
+	}); err != nil {
+		t.Fatalf("record that this release tells the task ends of %s: %v", issue.Project, err)
+	}
 	logs := &syncBuffer{}
 	const plan = "5b2e7c1a-9d43-4f6e-8a10-2c7d9e3f4b61"
 	reason := "The plan no longer needs a second check."
@@ -1884,19 +1892,32 @@ func TestACancellationReadBeforeDispatchNamedItsWriteIsNotToldOnceDispatchNamesI
 
 	reconcile()
 	if ends, warned := told(), linesOf(t, logs, taskCancellationUnidentifiedLine); len(ends) != 0 || len(warned) != 1 {
-		t.Fatalf("a read of a cancellation that names no plan write told %q and warned %d times, want nothing told and one warning: the case's premise", ends, len(warned))
+		t.Fatalf("the first read of a cancellation that names no plan write told %q and warned %d times, want nothing told and one warning: the case's premise", ends, len(warned))
 	}
 
-	// Dispatch's migration names the plan write that cancelled check, at the same readiness
-	// revision; fresh is a slot the daemon reads cancelled for the first time after it.
+	// After the first read, late is cancelled and read as Dispatch's pod from before the migration
+	// serves it: without its plan write.
+	snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: "late", Key: "late-block", Role: "tester", Authored: true,
+		Cancelled: true, ReadinessRevision: 5, CancelReason: &reason})
+	reconcile()
+	if ends, warned := told(), linesOf(t, logs, taskCancellationUnidentifiedLine); len(ends) != 0 || len(warned) != 2 {
+		t.Fatalf("a later read of a new cancellation that names no plan write told %q and warned %d times, want nothing told and two warnings", ends, len(warned))
+	}
+
+	// Dispatch's migration names the plan writes that cancelled check and late, at the readiness
+	// revisions the daemon read; fresh is a slot the daemon reads cancelled for the first time after it.
 	snapshot.Tasks[1].Cancellation = &dispatch.WorkflowTaskCancellation{PlanID: plan, Version: new(int64(2))}
+	snapshot.Tasks[2].Cancellation = &dispatch.WorkflowTaskCancellation{PlanID: plan, Version: new(int64(3))}
 	snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: "fresh", Key: "fresh-block", Role: "tester", Authored: true,
 		Cancelled: true, ReadinessRevision: 4, CancelReason: &reason, Cancellation: &dispatch.WorkflowTaskCancellation{PlanID: plan, Version: new(int64(4))}})
 	reconcile()
 	reconcile()
-	if ends := told(); !slices.Equal(ends, []string{"fresh " + plan + "/4"}) {
-		t.Fatalf("once Dispatch named the plan write of a cancellation the daemon had read without one, the reads told %q, want only the cancellation of fresh, %s/4: "+
-			"the cancellation of check at the readiness revision the daemon read is not new", ends, plan)
+	if ends := told(); !slices.Equal(ends, []string{"late " + plan + "/3", "fresh " + plan + "/4"}) {
+		t.Fatalf("once Dispatch named the plan writes of the cancellations the daemon had read without one, the reads told %q, want late, %s/3, and fresh, %s/4: "+
+			"the cancellation of check that the first read passed over is not new, and the one of late came after that read", ends, plan, plan)
+	}
+	if passed := linesOf(t, logs, taskCancellationNamedLateLine); len(passed) != 1 || fmt.Sprint(passed[0]["ends"]) != "1" {
+		t.Fatalf("the reads logged %v, want one line that passes over one cancellation, the one of check", passed)
 	}
 	if !restoredSlotNoticeSpent(t, pool, records, issue.Key, "cancelled") {
 		t.Fatal("the mark of the cancellation of check is unspent, so a later read could still tell it")
@@ -1906,8 +1927,8 @@ func TestACancellationReadBeforeDispatchNamedItsWriteIsNotToldOnceDispatchNamesI
 	snapshot.Tasks[1].ReadinessRevision = 6
 	snapshot.Tasks[1].Cancellation = &dispatch.WorkflowTaskCancellation{PlanID: plan, Version: new(int64(5))}
 	reconcile()
-	if ends := told(); !slices.Equal(ends, []string{"fresh " + plan + "/4", "check " + plan + "/5"}) {
-		t.Fatalf("after Dispatch restored check and cancelled it again the reads told %q, want that new cancellation told beside fresh", ends)
+	if ends := told(); !slices.Equal(ends, []string{"late " + plan + "/3", "fresh " + plan + "/4", "check " + plan + "/5"}) {
+		t.Fatalf("after Dispatch restored check and cancelled it again the reads told %q, want that new cancellation told after late and fresh", ends)
 	}
 }
 

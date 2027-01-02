@@ -30,7 +30,7 @@ const (
 	taskEndsToldFromSource             = "dispatch-task-finished-told-from"
 	taskEndsFirstReadSource            = "dispatch-task-finished-first-read"
 	taskCancellationUnidentifiedSource = "dispatch-task-cancellation-unidentified"
-	taskCancellationNamedLateLine      = "legion daemon did not tell the architect a cancellation that it read before Dispatch named the plan write that cancelled it"
+	taskCancellationNamedLateLine      = "legion daemon did not tell the architect a cancellation that its first read of the issue after the deploy found before Dispatch named the plan write that cancelled it"
 )
 
 const taskEndsBeforeTakeOverLine = "legion daemon told the architect none of the task ends that its first read of the issue found " +
@@ -39,11 +39,28 @@ const taskEndsBeforeTakeOverLine = "legion daemon told the architect none of the
 // unidentifiedCancellationMark keys the one warning for a cancelled slot that names no plan write.
 // It is no identity of the cancellation and keys no notice. Dispatch raises the slot's readiness
 // revision when it cancels the slot, so a slot restored and cancelled again without a plan write
-// is warned of again. Where Dispatch later names the plan write of a cancellation at the same
-// readiness revision, the daemon already read that cancellation, and the mark keeps it from being
-// told as a new end (noticeTaskFinishes).
+// is warned of again. The mark also says when the daemon first read that cancellation
+// (unnamedAtTheFirstRead).
 func unidentifiedCancellationMark(issue string, slot dispatch.WorkflowTaskSlot) string {
 	return issue + "/" + slot.Key + "/" + strconv.FormatInt(slot.ReadinessRevision, 10)
+}
+
+// unnamedAtTheFirstRead says whether the daemon read the cancellation of slot, at its readiness
+// revision, without its plan write in the first read of issue after the deploy
+// (firstReadOfTaskEnds), the read that tells no cancellation. That read writes its mark and the
+// warning's mark of each such slot in one transaction, so both carry its one processed_at. A
+// cancellation whose warning a later read wrote is not matched, and is told once Dispatch names its
+// write.
+func unnamedAtTheFirstRead(ctx context.Context, tx pgx.Tx, issue string, slot dispatch.WorkflowTaskSlot) (bool, error) {
+	var early bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from processed_events unnamed
+		join processed_events first on first.source = $3 and first.event_id = $4 and first.processed_at = unnamed.processed_at
+		where unnamed.source = $1 and unnamed.event_id = $2)`,
+		taskCancellationUnidentifiedSource, unidentifiedCancellationMark(issue, slot), taskEndsFirstReadSource, issue).Scan(&early)
+	if err != nil {
+		return false, fmt.Errorf("read whether the first read of %s found the cancellation of %s without its plan write: %w", issue, slot.Key, err)
+	}
+	return early, nil
 }
 
 // cancellationOf reads the committed plan write that cancelled slot (dispatch.WorkflowTaskCancellation)
@@ -65,8 +82,11 @@ func cancellationOf(slot dispatch.WorkflowTaskSlot) (record.NoticeCancellation, 
 // cancellationMark is the key of the processed mark of the cancellation of the slot with slotKey by
 // the plan write by (cancellationOf), which its notice also carries. Each committed cancellation has
 // a key of its own, so a slot that is restored and cancelled again ends twice, also for the same
-// reason, while every read of one cancellation shares its one key. A plan edit, an attempt or a
-// launch changes neither part. The plan ID is a UUID and the version a number, so neither holds a
+// reason, while every read of one cancellation shares its one key. The one exception is in Dispatch:
+// the write that puts the default plan back over an authored one on the same plan node names
+// version zero again (workflowstore's SyncTaskPlan), so a second cancellation of a slot by it
+// shares the first one's key and is not told again. A plan edit, an attempt or a launch changes
+// neither part. The plan ID is a UUID and the version a number, so neither holds a
 // slash and the slot key, which can, stays separable from the right.
 func cancellationMark(issue, slotKey string, by record.NoticeCancellation) string {
 	return issue + "/" + slotKey + "/cancellation/" + by.PlanID + "/" + strconv.FormatInt(by.Version, 10)
@@ -327,15 +347,17 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 			}
 			delete(fresh, end.mark)
 			if end.ended == "cancelled" {
-				// A cancellation that this daemon read and warned of before Dispatch named its plan
-				// write is the same end now that Dispatch names it: Dispatch names the write of an
-				// old cancellation only by backfilling it, which leaves the slot's readiness revision
-				// as it was, while a new cancellation of the slot raises it.
-				read, err := w.records.Processed(ctx, tx, taskCancellationUnidentifiedSource, unidentifiedCancellationMark(snapshot.Issue, end.slot))
+				// The first read of the issue after the deploy tells no cancellation (end.at is
+				// nil), and a cancellation it found without its plan write is the same end once
+				// Dispatch names that write, as Dispatch's migration 20261229185330 does for an old
+				// one at the readiness revision the daemon read. A cancellation first read without
+				// its write at a later read is new since the deploy, and is told once Dispatch
+				// names it.
+				early, err := unnamedAtTheFirstRead(ctx, tx, snapshot.Issue, end.slot)
 				if err != nil {
 					return err
 				}
-				if read {
+				if early {
 					namedLate++
 					continue
 				}
@@ -395,9 +417,10 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 
 // doneEndAt dates a done end, which the first read of an issue after a deploy compares with the
 // time this release took over (firstReadOfTaskEnds): when the task's slot last moved or closed, and,
-// where tasks of the plan attest it, no earlier than the last move of their slots. Dispatch reads an
-// attested task done only once those tasks pass (dispatchReadsDone), and no move of the task's own
-// slot records that.
+// where tasks of the plan attest it, no earlier than the last move of their slots that are not
+// cancelled. Dispatch reads an attested task done only once those tasks pass (dispatchReadsDone),
+// and no move of the task's own slot records that. A task made done by anything else, such as the
+// close of its issue or a plan edit that drops its attesters, is dated by its own slot.
 func doneEndAt(snapshot dispatch.WorkflowSnapshot, selected selectedTaskSettlement) *time.Time {
 	at := selected.slot.LastMovedAt
 	if selected.slot.ClosedAt != nil {
