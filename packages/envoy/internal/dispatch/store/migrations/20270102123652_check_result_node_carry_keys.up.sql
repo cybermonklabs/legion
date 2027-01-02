@@ -1,4 +1,4 @@
--- 20270102064643_check_result_node_carry_keys.up.sql: a carry of a check node's pass takes the keys of the pass that it copies, as a carry
+-- 20270102123652_check_result_node_carry_keys.up.sql: a carry of a check node's pass takes the keys of the pass that it copies, as a carry
 -- of a check block's pass does, because it holds that pass's run, surface and negative control. A node's result names no
 -- document, so the equality of documents that finds the copied pass matches none for it.
 -- Replacing a function locks no table. The release before writes no node's result, so no stored row needs the key fill.

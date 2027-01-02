@@ -1,6 +1,6 @@
--- 20270102064642_check_results_check_node_validated.up.sql
+-- 20270102123651_check_results_check_node_validated.up.sql
 --
--- Every stored check result keeps to check_results_check_node (20270102064641): each row stored
+-- Every stored check result keeps to check_results_check_node (20270102123650): each row stored
 -- before it names a document and no revision. So the check becomes valid.
 --
 -- It reads the heap once. Locks: SHARE UPDATE EXCLUSIVE on check_results for the scan; reads and

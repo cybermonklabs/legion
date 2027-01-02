@@ -1,4 +1,4 @@
--- 20270102064641_check_results_check_node.up.sql — a result recorded against a check node.
+-- 20270102123650_check_results_check_node.up.sql — a result recorded against a check node.
 --
 -- A check of an issue's conversation tree is a graph node (graph_nodes kind 'check', addressed
 -- dispatch://check/<uuid>), not a block of a document. Its result is a row of this table, as a
@@ -11,7 +11,7 @@
 -- digest of the accepted version's words.
 --
 -- check_results_check_node holds a row to one of the two: not valid, so it scans no stored row
--- and refuses every row written after it; 20270102064642 validates it.
+-- and refuses every row written after it; 20270102123651 validates it.
 --
 -- Rolling deploy: the release before writes only block results, which keep to the check. A row
 -- for a node is written only by this release. Each list read of the release before filters on
