@@ -1,0 +1,2 @@
+v2 problem v2 APPROVAL_REQUEST_MOVED 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#approval_request_moved","title":"Conflict","status":409,"detail":"m","code":"APPROVAL_REQUEST_MOVED","error":"m"}
+v2 v2 APPROVAL_REQUEST_MOVED 409, v1 none	409	application/json	{}	{"code":"APPROVAL_REQUEST_MOVED","error":"m"}

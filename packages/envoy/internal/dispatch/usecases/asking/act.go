@@ -1,0 +1,334 @@
+package asking
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// What a person can decide.
+const (
+	Answered         = "answered"
+	Declined         = "declined"
+	Approved         = "approved"
+	ChangesRequested = "changes_requested"
+)
+
+// Act is a decision of a person on an ask, or their review of one document that nobody asked them to review.
+type Act struct {
+	Outcome string
+	// AskID is the ask that the act decides, or "" for a review without a request.
+	AskID string
+	// Selected are the chosen options of an answer, and Text its words. Text is the reason of every other act.
+	Selected []string
+	Text     *string
+	// EditedAt is when the ask that the person read was edited, or nil for one never edited.
+	EditedAt *string
+	// WaitingOn is the person whom the ask has to wait on still, or nil where the act does not say.
+	WaitingOn *string
+	// Versions are the documents that the person read, each with the version read. The correction of an approval takes those
+	// of the request that it answered.
+	Versions map[string]int
+	// Replaces is the id of the act of the same person that this one corrects, or "".
+	Replaces string
+	// ApproveOnly says that the person's credential answers approval requests alone.
+	ApproveOnly bool
+}
+
+// Acted is the act that stands now, by its id. Repeated says that the person had given the same one before, so that nothing was
+// written. People are those whom its words name and its writer may see.
+type Acted struct {
+	ID          string
+	Repeated    bool
+	Events      []model.Event
+	CommittedAt time.Time
+	People      []string
+}
+
+// ReadAct reads the act with the id in the transaction that wrote it or found it, before the commit.
+type ReadAct func(ctx context.Context, tx store.Tx, id string) error
+
+type standing string
+
+func (id standing) Error() string { return "the act " + string(id) + " stands already" }
+
+// Act records a decision of who, whom the caller lets make it and who sees what it names. It settles the documents first: a
+// refusal then names the version that an edit made, and an edit that was put back refuses nothing.
+func (a *Asks) Act(ctx context.Context, act Act, who model.Actor, read ReadAct) (Acted, error) {
+	documents := act.Versions
+	decide := a.decideDocument
+	if act.AskID != "" {
+		ask, err := a.Reads.AskUnchecked(ctx, act.AskID)
+		if err != nil {
+			return Acted{}, err
+		}
+		documents, decide = versionsOf(ask), a.decideAsk
+	}
+	for _, id := range slices.Sorted(maps.Keys(documents)) {
+		if err := a.Docs.SettleDocument(store.AsideFromRequest(ctx), id); err != nil {
+			slog.Warn("dispatch: decide on a document that did not settle first", "artifact", id, "error", docs.LoggedError(err))
+		}
+	}
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Acted, error) { return decide(ctx, act, who, read) })
+}
+
+type deciding func(ctx context.Context, tx store.Tx, ledger *docs.Ledger, acted *Acted, dismissed *Dismissal) (id func() string, appended []*model.Event, err error)
+
+func (a *Asks) record(ctx context.Context, hold func(context.Context, store.Tx) error, read ReadAct, decide deciding) (Acted, error) {
+	var acted Acted
+	var id func() string
+	var appended []*model.Event
+	var dismissed Dismissal
+	var stands standing
+	committed, err := a.withDocuments(ctx, hold, func(ctx context.Context, tx store.Tx) error {
+		acted.ID = id()
+		return read(ctx, tx, acted.ID)
+	}, func(joined context.Context, tx store.Tx, ledger *docs.Ledger) (err error) {
+		id, appended, err = decide(joined, tx, ledger, &acted, &dismissed)
+		if errors.As(err, &stands) {
+			if failed := read(joined, tx, string(stands)); failed != nil {
+				return failed
+			}
+		}
+		return err
+	})
+	switch {
+	case errors.As(err, &stands):
+		return Acted{ID: string(stands), Repeated: true}, nil
+	case err != nil:
+		return Acted{}, err
+	}
+	dismissed.Note(ctx)
+	acted.Events, acted.CommittedAt = stored(appended), committed
+	return acted, nil
+}
+
+func (a *Asks) decideAsk(ctx context.Context, act Act, who model.Actor, read ReadAct) (Acted, error) {
+	var lock store.OwnerLock
+	return a.record(ctx, a.holding(act.AskID, ToChange, &lock), read, func(
+		ctx context.Context, tx store.Tx, ledger *docs.Ledger, acted *Acted, dismissed *Dismissal,
+	) (func() string, []*model.Event, error) {
+		current, err := a.heldAsk(ctx, ledger, lock, act.AskID)
+		if err != nil {
+			return nil, nil, err
+		}
+		ask, act := current.Ask, act
+		if act.Replaces != "" {
+			act.Versions = versionsOf(ask)
+		}
+		if err := act.refuseKind(ask, who); err != nil {
+			return nil, nil, err
+		}
+		decisions, err := asks.DecisionsUnchecked(ctx, tx, ask.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if id := act.standsIn(ask, decisions, who); id != "" {
+			return nil, nil, id
+		}
+		replaced, err := act.replacedIn(ctx, tx, ask, decisions, who)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := a.refuseAct(ctx, tx, ledger, lock, act, ask, replaced); err != nil {
+			return nil, nil, err
+		}
+		if act.Outcome == Declined {
+			now, err := ledger.Now(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			_, event, err := a.end(ctx, ledger, lock, ask, asks.Resolution(model.AskResolutionDeclined, act.words(), who, now), who, dismissed)
+			return idOf(event), []*model.Event{event}, err
+		}
+		answer := act.answer()
+		if replaced != nil {
+			answer.Replaces = new(replaced.At())
+		}
+		_, appended, err := a.give(ctx, tx, ledger, lock, ask, answer, who, dismissed, &acted.People)
+		if err != nil {
+			return nil, nil, err
+		}
+		return idOf(appended[0]), appended, nil
+	})
+}
+
+func idOf(event *model.Event) func() string {
+	return func() string { return asks.Decision{Event: event.ID}.ID() }
+}
+
+func versionsOf(ask asks.Ask) map[string]int {
+	if ask.Approval == nil {
+		return nil
+	}
+	versions := make(map[string]int, len(ask.Approval.Documents))
+	for _, document := range ask.Approval.Documents {
+		versions[document.ArtifactID] = document.Version
+	}
+	return versions
+}
+
+func (act Act) reviews() bool { return act.Outcome == Approved || act.Outcome == ChangesRequested }
+
+func (act Act) words() string {
+	if act.Text == nil {
+		return ""
+	}
+	return *act.Text
+}
+
+func (act Act) answer() Answer {
+	answer := Answer{Selected: act.Selected, Text: act.Text, EditedAt: act.EditedAt, ApproveOnly: act.ApproveOnly}
+	switch act.Outcome {
+	case Approved:
+		answer.Selected = []string{docs.ApprovalOptionApprove}
+	case ChangesRequested:
+		answer.Selected = []string{docs.ApprovalOptionRequestChanges}
+	}
+	return answer
+}
+
+func (act Act) refuseKind(ask asks.Ask, who model.Actor) error {
+	approval := ask.Kind == "approval"
+	switch {
+	case approval && act.Outcome == Declined:
+		return errNotDeclinable()
+	case approval && act.Outcome == Answered:
+		return apicode.RefuseInput("outcome", apicode.InvalidInput, "outcome must be %s or %s: the ask is an approval request", Approved, ChangesRequested)
+	case !approval && act.reviews():
+		return apicode.RefuseInput("outcome", apicode.InvalidInput, "outcome must be %s or %s: the ask is no approval request", Answered, Declined)
+	}
+	return RefuseAnswerer(ask.Kind, who, act.ApproveOnly)
+}
+
+func (act Act) standsIn(ask asks.Ask, decisions []asks.Decision, who model.Actor) standing {
+	var at time.Time
+	switch {
+	case !sameText(act.EditedAt, ask.EditedAt) || !maps.Equal(act.Versions, versionsOf(ask)):
+		return ""
+	case act.Outcome == Declined:
+		if ask.Resolution == nil || ask.Resolution.Kind != model.AskResolutionDeclined || ask.Resolution.Reason != act.words() {
+			return ""
+		}
+		at = ask.Resolution.At
+	case ask.State == asks.StateAnswered && ask.Answer != nil:
+		if answer := act.answer(); !sameOptions(answer.Selected, ask.Answer.Selected) || !sameText(answer.Text, ask.Answer.Text) {
+			return ""
+		}
+		at = ask.Answer.At
+	default:
+		return ""
+	}
+	for _, decision := range decisions {
+		if decision.At().Equal(at) && isLogin(decision.By(), who) {
+			return standing(decision.ID())
+		}
+	}
+	return ""
+}
+
+func sameOptions(one, other []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(one)), slices.Sorted(slices.Values(other)))
+}
+
+func isLogin(login string, who model.Actor) bool {
+	return model.CanonicalLogin(login) == model.CanonicalLogin(who.ID)
+}
+
+func errNoAct(id string) error {
+	return apicode.Refuse(apicode.AnswerNotFound, "replaces names no act on this ask or document: %s", id)
+}
+
+func errAnotherPersonsAct() error {
+	return apicode.Refuse(apicode.NotAnswerer, "only the person who gave the act that replaces names may correct it")
+}
+
+func (act Act) replacedIn(ctx context.Context, tx store.Tx, ask asks.Ask, decisions []asks.Decision, who model.Actor) (*asks.Decision, error) {
+	if act.Replaces == "" {
+		return nil, nil
+	}
+	at := slices.IndexFunc(decisions, func(decision asks.Decision) bool { return decision.ID() == act.Replaces })
+	if at < 0 {
+		review, err := docs.ReviewUnchecked(ctx, tx, act.Replaces)
+		switch {
+		case err != nil:
+			return nil, err
+		case review == nil || review.CarriesVersion == nil || !sameText(review.AskID, &ask.ID):
+			return nil, errNoAct(act.Replaces)
+		case !isLogin(review.Actor.ID, who):
+			return nil, errAnotherPersonsAct()
+		}
+		return nil, refuseCarried(ctx, tx, *review)
+	}
+	if !isLogin(decisions[at].By(), who) {
+		return nil, errAnotherPersonsAct()
+	}
+	return &decisions[at], nil
+}
+
+func (a *Asks) refuseAct(
+	ctx context.Context, tx store.Tx, ledger *docs.Ledger, lock store.OwnerLock, act Act, ask asks.Ask, replaced *asks.Decision,
+) error {
+	var replaces *time.Time
+	if replaced != nil {
+		replaces = new(replaced.At())
+	}
+	if err := refuseAnswered(ask, replaces); err != nil {
+		return err
+	}
+	if replaced != nil && !ask.Answer.At.Equal(*replaces) {
+		return errAnswerChanged()
+	}
+	// A new version of a document also turns its request away from the person and edits it, so the version comes first.
+	if ask.Approval != nil {
+		if err := refuseMovedRequest(ctx, tx, ledger, lock, act, ask, replaced); err != nil {
+			return err
+		}
+	}
+	if err := refuseMovedWaitingPerson(ctx, tx, ask, act.WaitingOn); err != nil {
+		return err
+	}
+	if !sameText(act.EditedAt, ask.EditedAt) {
+		return errAskEdited("decision")
+	}
+	if act.Outcome != Answered {
+		return nil
+	}
+	switch {
+	case !ask.Multiple && len(act.Selected) > 1:
+		return apicode.RefuseInput("selected", apicode.InvalidInput, "selected holds %d options, and the ask takes one", len(act.Selected))
+	case !areOptions(ask.Options, act.Selected):
+		return apicode.RefuseInput("selected", apicode.InvalidInput, "selected must hold labels of the ask's options, each once")
+	case len(act.Selected) == 0 && strings.TrimSpace(act.words()) == "":
+		return apicode.RefuseInput("text", apicode.InvalidInput, "an answer needs a selected option or a text")
+	}
+	return nil
+}
+
+func refuseMovedWaitingPerson(ctx context.Context, tx store.Tx, ask asks.Ask, expected *string) error {
+	if expected == nil {
+		return nil
+	}
+	facts, err := asks.FactsUnchecked(ctx, tx, ask.ID)
+	if err != nil {
+		return err
+	}
+	person, err := asks.WaitsOn(ctx, tx, ask)
+	if err != nil {
+		return err
+	}
+	if facts.Turn != "human" || person == "" || model.CanonicalLogin(person) != model.CanonicalLogin(*expected) {
+		return apicode.Refuse(apicode.AskWaitingPersonChanged, "the ask no longer waits for the expected person")
+	}
+	return nil
+}

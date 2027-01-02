@@ -75,6 +75,11 @@ type Server interface {
 	// that the request names.
 	ReviewRequested(ctx context.Context, tx store.Tx, ledger *docs.Ledger, request asks.Ask, answer model.AskAnswer, who model.Actor) ([]*model.Event, error)
 
+	// ReviewUnasked records a review of a version of a document that nobody asked for. The review that it returns is
+	// complete once the ledger has written it.
+	ReviewUnasked(ctx context.Context, tx store.Tx, ledger *docs.Ledger, document model.Artifact, version int, state string, reason *string, who model.Actor) (
+		*model.ArtifactReview, []*model.Event, error)
+
 	// RestoreRefusal returns why a request to approve the documents may not open again with its
 	// issue, or "".
 	RestoreRefusal(ctx context.Context, tx store.Tx, askID string, documents []model.AskApprovalDocument) (string, error)

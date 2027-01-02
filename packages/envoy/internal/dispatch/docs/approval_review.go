@@ -245,10 +245,33 @@ const newestReviewQuery = `
 	limit 1
 `
 
+const newestPersonReviewQuery = `
+	select ` + ReviewColumns + `
+	from artifact_reviews
+	where artifact_id = $1 and kind = '` + ReviewKindPerson + `'
+	order by ` + ReviewOrder + `
+	limit 1
+`
+
+const reviewByIDQuery = `select ` + ReviewColumns + ` from artifact_reviews where id = $1`
+
+// NewestPersonReview returns the newest review by a person, or nil if there is none.
+func NewestPersonReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
+	return reviewOf(ctx, q, "newest review by a person", newestPersonReviewQuery, artifactID)
+}
+
+// ReviewUnchecked returns the review with the id, or nil if there is none.
+func ReviewUnchecked(ctx context.Context, q store.Queryer, id string) (*model.ArtifactReview, error) {
+	if uuid.Validate(id) != nil {
+		return nil, nil
+	}
+	return reviewOf(ctx, q, "a review by its id", reviewByIDQuery, id)
+}
+
 // LatestApprovedReview returns the newest approval by a person, or nil if there is none.
 // A parent approval does not set the baseline for a person's approval request.
 func LatestApprovedReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
-	return newestReview(ctx, q, "latest approved review", latestApprovedReviewQuery, artifactID)
+	return reviewOf(ctx, q, "latest approved review", latestApprovedReviewQuery, artifactID)
 }
 
 // NewestReview is the newest review of artifactID in any state, whoever gave it, or nil when
@@ -258,7 +281,7 @@ func LatestApprovedReview(ctx context.Context, q store.Queryer, artifactID strin
 // a version write carries forward (carryApproval) against an approval committed while that write
 // was open, among others.
 func NewestReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
-	return newestReview(ctx, q, "newest review", newestReviewQuery, artifactID)
+	return reviewOf(ctx, q, "newest review", newestReviewQuery, artifactID)
 }
 
 // NamedDocumentsApproved reports whether every document an approval request names stands
@@ -308,7 +331,7 @@ func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (
 	return artifact, nil
 }
 
-func newestReview(ctx context.Context, q store.Queryer, what, query string, args ...any) (*model.ArtifactReview, error) {
+func reviewOf(ctx context.Context, q store.Queryer, what, query string, args ...any) (*model.ArtifactReview, error) {
 	review, err := ScanReview(q.QueryRow(ctx, query, args...))
 	if err == nil {
 		return &review, nil

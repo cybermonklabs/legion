@@ -80,27 +80,36 @@ func appendAskEvent(ctx context.Context, tx pgx.Tx, broker *events.Broker, event
 	return write(ctx, tx, func(b *store.WriteBatch) error { return event.Append(b, broker, eventSink(ctx)) })
 }
 
-// LockApprovalVersion holds the document's room lock through transaction end and
-// checks that the named version is still the latest with no later stored content edits.
-func LockApprovalVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int) (bool, error) {
+// DecidedText is what a decision on the text of a document compares with the version that its person read. Newest is the
+// document's newest version, or 0 where it has none. Edited says that an edit of the content is stored after that version and
+// that no settlement has judged it: one that was judged and made no version left the text as the version holds it.
+type DecidedText struct {
+	Newest int
+	Edited bool
+}
+
+// LockDecidedText reads the DecidedText of a document and holds the document's room lock through the end of the transaction,
+// so that no edit is stored before the decision is.
+func LockDecidedText(ctx context.Context, tx pgx.Tx, artifactID string) (DecidedText, error) {
 	if err := LockDocumentRoom(ctx, tx, artifactID); err != nil {
-		return false, err
+		return DecidedText{}, err
 	}
-	var current int
+	var text DecidedText
 	var cursor int64
 	err := tx.QueryRow(ctx, `
 		select number, doc_update_version from artifact_versions
 		where artifact_id = $1 order by number desc limit 1
-	`, artifactID).Scan(&current, &cursor)
+	`, artifactID).Scan(&text.Newest, &cursor)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return DecidedText{}, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read the current approval version: %w", err)
+		return DecidedText{}, fmt.Errorf("read the newest version of document %s: %w", artifactID, err)
 	}
-	if current != version {
-		return false, nil
+	owed, err := settlementPending(ctx, tx, artifactID)
+	if err != nil || !owed {
+		return text, err
 	}
-	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)
-	return !changed, err
+	text.Edited, err = contentChangedSinceVersion(ctx, tx, artifactID, cursor)
+	return text, err
 }

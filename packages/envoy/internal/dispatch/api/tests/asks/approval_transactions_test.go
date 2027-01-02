@@ -3,12 +3,13 @@
 package asks_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -17,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -65,8 +65,7 @@ func TestGuardedApprovalRequestTransaction(t *testing.T) {
 	for _, name := range []string{"success", "waiting on nobody", "waiting on agent", "changed sibling", "unsettled sibling", "missing sibling"} {
 		t.Run(name, func(t *testing.T) {
 			f := newApprovalTransactionFixture(t, name)
-			versions := map[string]int{f.spec: 1, f.sibling: 1}
-			answer := asking.Answer{Selected: []string{docs.ApprovalOptionApprove}}
+			act := f.approve(nil)
 			var want string
 			switch name {
 			case "waiting on nobody":
@@ -75,39 +74,36 @@ func TestGuardedApprovalRequestTransaction(t *testing.T) {
 				}
 				f.requireWaiting(t, "human", "")
 				want = "ASK_WAITING_PERSON_CHANGED"
-			case "waiting on agent", "changed sibling":
+			case "waiting on agent":
 				apitest.ReviseDocument(t, f.handler, f.sibling, "One.", "Two.", 2)
-				if name == "waiting on agent" {
-					f.requireWaiting(t, "agent", "alice")
-					versions[f.sibling] = 2
-					answer.EditedAt = testserver.ReadBlockAsk(t, f.handler, f.askID).EditedAt
-					want = "ASK_WAITING_PERSON_CHANGED"
-				} else {
-					want = "REVIEW_VERSION_MOVED"
-				}
+				f.requireWaiting(t, "agent", "alice")
+				act.Versions[f.sibling] = 2
+				act.EditedAt = testserver.ReadBlockAsk(t, f.handler, f.askID).EditedAt
+				want = "ASK_WAITING_PERSON_CHANGED"
+			case "changed sibling":
+				apitest.ReviseDocument(t, f.handler, f.sibling, "One.", "Two.", 2)
+				want = "REVIEW_VERSION_MOVED"
 			case "unsettled sibling":
 				f.plantUnsettledSibling(t)
 				want = "REVIEW_VERSION_MOVED"
 			case "missing sibling":
-				delete(versions, f.sibling)
-				want = "REVIEW_VERSION_MOVED"
-			}
-			snapshot := asking.ApprovalReviewSnapshot{AskID: f.askID, ArtifactID: f.spec, Versions: versions, ExpectedWaitingOnPerson: new("alice")}
-			if name == "changed sibling" {
-				snapshot.ExpectedWaitingOnPerson = nil
+				delete(act.Versions, f.sibling)
+				want = "APPROVAL_REQUEST_MOVED"
 			}
 			before := f.state(t)
-			written, err := f.uses.RecordApprovalReview(t.Context(), snapshot, answer, approvalReviewer)
+			acted, err := f.act(t.Context(), act)
 			if want != "" {
 				requireApprovalRefusal(t, err, want)
 				f.requireUnchanged(t, before)
 				return
 			}
-			f.requireWritten(t, written, err, "Approve", "approved", 1)
-			beforeReplay := f.state(t)
-			_, err = f.uses.RecordApprovalReview(t.Context(), snapshot, answer, approvalReviewer)
-			requireApprovalRefusal(t, err, "REVIEW_VERSION_MOVED")
-			f.requireUnchanged(t, beforeReplay)
+			f.requireWritten(t, acted, err, "Approve", "approved", 1)
+			standing := f.state(t)
+			again, err := f.act(t.Context(), act)
+			if err != nil || !again.Repeated || again.ID != acted.ID || len(again.Events) != 0 {
+				t.Fatalf("the same act again = %+v, %v, want act %s and nothing written", again, err, acted.ID)
+			}
+			f.requireUnchanged(t, standing)
 		})
 	}
 	t.Run("stale edited at", func(t *testing.T) {
@@ -130,25 +126,21 @@ func TestGuardedApprovalRequestTransaction(t *testing.T) {
 		}
 		f.requireWaiting(t, "human", "alice")
 
-		snapshot := asking.ApprovalReviewSnapshot{
-			AskID: f.askID, ArtifactID: f.spec, Versions: map[string]int{f.spec: 1, f.sibling: 1},
-			ExpectedWaitingOnPerson: new("alice"),
-		}
-		answer := asking.Answer{Selected: []string{docs.ApprovalOptionApprove}, EditedAt: original.EditedAt}
+		act := f.approve(original.EditedAt)
 		before := f.state(t)
-		_, err := f.uses.RecordApprovalReview(t.Context(), snapshot, answer, approvalReviewer)
+		_, err := f.act(t.Context(), act)
 		requireApprovalRefusal(t, err, "ASK_EDITED")
 		f.requireUnchanged(t, before)
 
-		answer.EditedAt = current.EditedAt
-		written, err := f.uses.RecordApprovalReview(t.Context(), snapshot, answer, approvalReviewer)
-		f.requireWritten(t, written, err, "Approve", "approved", 1)
+		act.EditedAt = current.EditedAt
+		acted, err := f.act(t.Context(), act)
+		f.requireWritten(t, acted, err, "Approve", "approved", 1)
 	})
 }
 
 func TestApprovalCorrectionTransaction(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"success", "superseded sibling review", "changed sibling", "unsettled sibling", "moved answer"} {
+	for _, name := range []string{"success", "superseded sibling review", "changed sibling", "unsettled sibling", "another act stands", "unknown act", "another person"} {
 		t.Run(name, func(t *testing.T) {
 			f := newApprovalTransactionFixture(t, name)
 			apitest.ReviewDocument(t, f.handler, f.spec, "alice", "changes_requested", "Clarify the condition.")
@@ -156,34 +148,40 @@ func TestApprovalCorrectionTransaction(t *testing.T) {
 			if answered.Answer == nil || !reflect.DeepEqual(answered.Answer.Selected, []string{"Request changes"}) {
 				t.Fatalf("original answer = %+v, want a request for changes", answered.Answer)
 			}
-			correction := f.correctionReceipts(t)
-			answer := asking.Answer{Selected: []string{docs.ApprovalOptionApprove}, EditedAt: answered.EditedAt, Replaces: &answered.Answer.At}
+			act := f.correct(t, answered.EditedAt)
 			var want string
 			switch name {
 			case "superseded sibling review":
 				apitest.ReviewDocument(t, f.handler, f.sibling, "alice", "approved", "Another review of the same version.")
-				want = "REVIEW_VERSION_MOVED"
+				want = "ASK_ANSWER_CHANGED"
 			case "changed sibling":
 				apitest.ReviseDocument(t, f.handler, f.sibling, "One.", "Two.", 2)
 				want = "REVIEW_VERSION_MOVED"
 			case "unsettled sibling":
 				f.plantUnsettledSibling(t)
 				want = "REVIEW_VERSION_MOVED"
-			case "moved answer":
-				answer.Replaces = new(answered.Answer.At.Add(-time.Second))
+			case "another act stands":
+				between := act
+				between.Outcome, between.Text = asking.ChangesRequested, new("Clarify the second condition.")
+				if _, err := f.act(t.Context(), between); err != nil {
+					t.Fatal(err)
+				}
 				want = "ASK_ANSWER_CHANGED"
+			case "unknown act":
+				act.Replaces = "9000000000000000000"
+				want = "ANSWER_NOT_FOUND"
+			case "another person":
+				act.by = model.Actor{Kind: "user", ID: "bob", Proven: true}
+				want = "NOT_ANSWERER"
 			}
 			before := f.state(t)
-			written, err := f.uses.CorrectApproval(t.Context(), f.askID, answer, approvalReviewer, correction)
+			acted, err := f.act(t.Context(), act)
 			if want != "" {
 				requireApprovalRefusal(t, err, want)
 				f.requireUnchanged(t, before)
 				return
 			}
-			f.requireWritten(t, written, err, "Approve", "approved", 2)
-			if !written.Ask.Answer.At.After(answered.Answer.At) {
-				t.Fatalf("replacement answer at %v, want a fresh answer after %v", written.Ask.Answer.At, answered.Answer.At)
-			}
+			f.requireWritten(t, acted, err, "Approve", "approved", 2)
 		})
 	}
 }
@@ -202,27 +200,39 @@ func TestApprovalCorrectionRerunsSpecForm(t *testing.T) {
 	if answered.Answer == nil {
 		t.Fatal("the changes request did not answer the ask")
 	}
-	answer := asking.Answer{Selected: []string{docs.ApprovalOptionApprove}, EditedAt: answered.EditedAt, Replaces: &answered.Answer.At}
 	before := f.state(t)
 	ctx := core.WithHeldViewer(t.Context(), model.Viewer{Person: approvalReviewer.ID, Restricted: true, Sees: []string{"ACME"}})
-	_, err := uses.CorrectApproval(ctx, f.askID, answer, approvalReviewer, f.correctionReceipts(t))
+	_, err := f.act(ctx, f.correct(t, answered.EditedAt))
 	if err == nil || !strings.Contains(err.Error(), fault.Detail) {
 		t.Fatalf("approval correction = %v, want the form refusal %q", err, fault.Detail)
 	}
 	f.requireUnchanged(t, before)
 }
 
-func (f approvalTransactionFixture) correctionReceipts(t *testing.T) asking.ApprovalCorrection {
+type personsAct struct {
+	asking.Act
+	by model.Actor
+}
+
+func (f approvalTransactionFixture) approve(editedAt *string) personsAct {
+	return personsAct{by: approvalReviewer, Act: asking.Act{
+		Outcome: asking.Approved, AskID: f.askID, EditedAt: editedAt, WaitingOn: new("alice"), Versions: map[string]int{f.spec: 1, f.sibling: 1},
+	}}
+}
+
+func (f approvalTransactionFixture) correct(t *testing.T, editedAt *string) personsAct {
 	t.Helper()
-	correction := asking.ApprovalCorrection{Documents: map[string]asking.ApprovalCorrectionDocument{}}
-	for _, artifactID := range []string{f.spec, f.sibling} {
-		reviews := apitest.ListReviews(t, f.handler, artifactID)
-		if len(reviews) != 1 || reviews[0].AskID == nil || *reviews[0].AskID != f.askID {
-			t.Fatalf("initial reviews of %s = %+v, want one linked review", artifactID, reviews)
-		}
-		correction.Documents[artifactID] = asking.ApprovalCorrectionDocument{Version: 1, ExpectedReviewID: reviews[0].ID}
+	decisions, err := asks.DecisionsUnchecked(t.Context(), f.db.Pool, f.askID)
+	if err != nil || len(decisions) != 1 {
+		t.Fatalf("decisions of %s = %+v, %v, want the one to correct", f.askID, decisions, err)
 	}
-	return correction
+	return personsAct{by: approvalReviewer, Act: asking.Act{
+		Outcome: asking.Approved, AskID: f.askID, EditedAt: editedAt, Replaces: decisions[0].ID(),
+	}}
+}
+
+func (f approvalTransactionFixture) act(ctx context.Context, act personsAct) (asking.Acted, error) {
+	return f.uses.Act(ctx, act.Act, act.by, func(context.Context, store.Tx, string) error { return nil })
 }
 
 func (f approvalTransactionFixture) plantUnsettledSibling(t *testing.T) {
@@ -294,13 +304,13 @@ func (f approvalTransactionFixture) requireUnchanged(t *testing.T, before approv
 	}
 }
 
-func (f approvalTransactionFixture) requireWritten(t *testing.T, written asking.Written, err error, selected, state string, count int) {
+func (f approvalTransactionFixture) requireWritten(t *testing.T, acted asking.Acted, err error, selected, state string, count int) {
 	t.Helper()
-	if err != nil || written.Ask.ID != f.askID || written.Ask.State != "answered" || len(written.Events) != 3 {
-		t.Fatalf("transaction = %+v, %v; want the answered ask and three committed events", written, err)
+	if err != nil || acted.Repeated || len(acted.Events) != 3 || acted.ID != strconv.FormatInt(acted.Events[0].ID, 10) {
+		t.Fatalf("act = %+v, %v; want three events, the first of them the act", acted, err)
 	}
 	stored := testserver.ReadBlockAsk(t, f.handler, f.askID)
-	if stored.Answer == nil || !reflect.DeepEqual(stored.Answer.Selected, []string{selected}) {
+	if stored.State != "answered" || stored.Answer == nil || !reflect.DeepEqual(stored.Answer.Selected, []string{selected}) {
 		t.Fatalf("stored answer = %+v, want %q", stored.Answer, selected)
 	}
 	for _, id := range []string{f.spec, f.sibling} {

@@ -9,6 +9,7 @@ var (
 )
 
 var (
+	ApprovalRequestMoved    = v2Only("APPROVAL_REQUEST_MOVED", http.StatusConflict, "The approval request is not the one that the decision is about, or it names other documents than the decision. Read the request again and decide on all of its documents.")
 	AskAnswerChanged        = both("ASK_ANSWER_CHANGED", http.StatusConflict, "The ask's answer changed after the caller read it. Review the current answer and confirm the change.")
 	AskAnswered             = both("ASK_ANSWERED", http.StatusConflict, "The ask is already answered, so it does not move to the state the request names.")
 	AskApprovalReview       = both("ASK_APPROVAL_REVIEW", http.StatusConflict, "An approval request's answer is not changed: an approval is a review of a document version, so record a new review on the document.")
