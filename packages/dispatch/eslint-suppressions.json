@@ -1488,11 +1488,6 @@
       "count": 1
     }
   },
-  "packages/dispatch/web/src/features/machines/MachinePage.tsx": {
-    "react-hooks/purity": {
-      "count": 1
-    }
-  },
   "packages/dispatch/web/src/features/margin/DecisionCard.test.tsx": {
     "react-hooks/immutability": {
       "count": 2
