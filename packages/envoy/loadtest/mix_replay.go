@@ -70,6 +70,7 @@ type mixReplayOptions struct {
 	searchReplaceMissing bool
 	searchPoolPath       string
 	editDocumentsPath    string
+	editDocumentsAnyHour bool
 	editDocuments        *editDocumentsInput
 }
 
@@ -94,6 +95,7 @@ type mixFlags struct {
 	searchReplaceMissing   *bool
 	searchPoolPath         *string
 	editDocuments          *string
+	editDocumentsAnyHour   *bool
 }
 
 func registerMixFlags(fs *flag.FlagSet) *mixFlags {
@@ -119,6 +121,7 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 		searchPoolPath:       fs.String("search-pools", "", "private pool file prepared for this copy and profile before neighbour load"),
 		editDocuments: fs.String(editDocumentsFlag, "", "file of loadgen "+editDocumentsFlag+" for the mix's hour: edits, and uploads to a document that exists, then take documents for which the server reads "+
 			"as many texts after a new version as in production; a copy without such documents is refused. Recorded by SHA-256"),
+		editDocumentsAnyHour: fs.Bool(editDocumentsFlag+"-any-hour", false, "-"+editDocumentsFlag+"'s hour may be another one of the mix's day: for a step after the measured hour that sends another hour's load"),
 	}
 	fs.Var(f.changes, "mix-change", "a change of the mix, repeatable: "+mixChangeForms+". "+
 		"one-project adds a line of its own, beside the mix's, that creates issues in one project of the copy or moves its open issues on the board: the project KEY, or without KEY the one with the most creates. "+
@@ -145,6 +148,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 	o.searchReplaceMissing = *f.searchReplaceMissing
 	o.searchPoolPath = *f.searchPoolPath
 	o.editDocumentsPath = *f.editDocuments
+	o.editDocumentsAnyHour = *f.editDocumentsAnyHour
 	o.rosterSessionsPath = *f.rosterSessionsPath
 	for kind, path := range f.credentialFiles {
 		o.credentialFiles[kind] = *path
@@ -182,7 +186,7 @@ func mixFlagNames() []string {
 	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "share", "session-multiple", "registered-session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
 	names = append(names, "roster-sessions")
 	names = append(names, "mix-top-up", mixMeanRateFlag)
-	names = append(names, "search-profile", "search-replace-missing", "search-pools", editDocumentsFlag)
+	names = append(names, "search-profile", "search-replace-missing", "search-pools", editDocumentsFlag, editDocumentsFlag+"-any-hour")
 	for _, c := range mixCredentialFiles {
 		names = append(names, c.flag)
 	}
@@ -504,7 +508,7 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		}
 	}
 	if in := o.editDocuments; in != nil {
-		if err := in.checkMix(doc, s.hour); err != nil {
+		if err := in.checkMix(doc, s.hour, o.editDocumentsAnyHour); err != nil {
 			return nil, err
 		}
 	}
