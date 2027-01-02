@@ -69,16 +69,10 @@ writeSync(1, JSON.stringify({ start, counted }));
 const RUN_FROM_STDIN = `
 import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
 import { readFileText } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-file-text.ts"))};
+import { settledFetchAttempts, trackFetch } from ${JSON.stringify(join(import.meta.dir, "tracked-fetch.ts"))};
 const cases = JSON.parse(readFileSync(process.argv[1], "utf8"));
 const requests = [];
-const pendingFetches = [];
-globalThis.fetch = new Proxy(globalThis.fetch, {
-  apply(send, receiver, args) {
-    const response = Reflect.apply(send, receiver, args);
-    pendingFetches.push(response);
-    return response;
-  },
-});
+trackFetch();
 // Dispatch modules must see the tracked fetch even if they retain it during import.
 const { runDispatchCli } = await import(${JSON.stringify(join(import.meta.dir, "..", "dispatch-cli.ts"))});
 const server = Bun.serve({
@@ -105,12 +99,7 @@ try {
         stdout: (text) => { stdout += text; },
         stderr: (text) => { stderr += text; },
       });
-      let attempts = 0;
-      while (pendingFetches.length > 0) {
-        const started = pendingFetches.splice(0);
-        attempts += started.length;
-        await Promise.allSettled(started);
-      }
+      const attempts = await settledFetchAttempts();
       writeSync(1, JSON.stringify({ argv, code, stdout, stderr, attempts, requests: requests.slice(before) }) + "\\n");
     } finally {
       closeSync(stdin);

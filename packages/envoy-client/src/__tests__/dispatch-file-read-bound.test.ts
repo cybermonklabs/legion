@@ -11,7 +11,10 @@ import { runDispatchCli } from "../dispatch-cli";
 import { commandFlags, commandName, parseCommand } from "../dispatch-command";
 import { FileTooLongError, readFileText } from "../dispatch-file-text";
 import { schemaFileFlags, schemaFlagsWithoutAFile } from "./file-flags";
+import { settledFetchAttempts, trackFetch } from "./tracked-fetch";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
+
+trackFetch();
 
 const BOUND = 1_048_576;
 const BOUND_TEXT = "1,048,576";
@@ -182,7 +185,10 @@ describe("the -file flags that the tool schemas name", () => {
         expect(refused.stdout, label).toContain(text);
         expect(refused.stderr, label).toBe("");
         expect(counted, label).toBe(bytes + 1);
-        expect(requests.length, label).toBe(requestCount);
+        expect({ attempts: refused.attempts, requests: requests.length }, label).toEqual({
+          attempts: 0,
+          requests: requestCount,
+        });
 
         counted = 0;
         const accepted = await runEntry([...words, flag, whole], directory);
@@ -354,6 +360,7 @@ async function runEntry(
 ) {
   let stdout = "";
   let stderr = "";
+  await settledFetchAttempts();
   const code = await runDispatchCli(argv, environment(home), {
     stdout: (text) => {
       stdout += text;
@@ -364,7 +371,7 @@ async function runEntry(
     readText,
     cwd: home,
   });
-  return { code, stdout, stderr };
+  return { code, stdout, stderr, attempts: await settledFetchAttempts() };
 }
 
 async function run(argv: readonly string[], stdinPath: string) {
@@ -566,14 +573,19 @@ describe("boundary and payload checks against the same request recorder", () => 
       [26_214_400, "x".repeat(26_214_400)],
     ] as const) {
       writeFileSync(file, input);
-      const forms = [
+      const forms: (() => Promise<{
+        code: number;
+        stdout: string;
+        stderr: string;
+        attempts?: number;
+      }>)[] = [
         () => runEntry([...markdown, "--content-file", file], home),
         () => run([...markdown, "--content-file", "-"], file),
       ];
       if (length < 26_214_400) forms.push(() => runEntry([...markdown, "--content", input], home));
       for (const call of forms) {
         requests.length = 0;
-        const result = await call();
+        const { attempts, ...result } = await call();
         if (length === 1_048_576) {
           expect(requests).toContain("POST /api/v2/markdown-round-trips");
           expect(result.stdout).not.toContain("CAP_EXCEEDED");
@@ -584,7 +596,7 @@ describe("boundary and payload checks against the same request recorder", () => 
               "CAP_EXCEEDED: a markdown document is at most 1 MiB; a larger file is stored as a binary artifact under another content type\n",
             stderr: "",
           });
-          expect(requests).toEqual([]);
+          expect({ attempts: attempts ?? 0, requests }).toEqual({ attempts: 0, requests: [] });
         }
       }
     }
@@ -603,7 +615,7 @@ describe("boundary and payload checks against the same request recorder", () => 
     expect(refused.code).toBe(2);
     expect(refused.stdout).toContain("1,048,576");
     expect(refused.stderr).toBe("");
-    expect(requests).toEqual([]);
+    expect({ attempts: refused.attempts, requests }).toEqual({ attempts: 0, requests: [] });
   });
 
   test("the upload flags send the same file bytes before and above 1 MiB", async () => {
@@ -646,7 +658,7 @@ describe("boundary and payload checks against the same request recorder", () => 
       home
     );
     expect(result.code).toBe(2);
-    expect(requests).toEqual([]);
+    expect({ attempts: result.attempts, requests }).toEqual({ attempts: 0, requests: [] });
   });
 
   test("accepted text and JSON produce equal payloads as named files and through each stdin spelling", async () => {
@@ -733,7 +745,7 @@ test("the raw size refusal precedes bad-byte decoding, and help still takes prec
       expect(call.stdout, label).toContain(`- ${flag} could not read `);
       expect(call.stdout, label).toContain(text);
       expect(call.stderr, label).toBe("");
-      expect(requests, label).toEqual([]);
+      expect({ attempts: call.attempts, requests }, label).toEqual({ attempts: 0, requests: [] });
     }
   }
   const argv = ["comment", "--issue", "DSP-1", "--body-file"];
@@ -747,7 +759,10 @@ test("the raw size refusal precedes bad-byte decoding, and help still takes prec
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("--body-file");
     expect(help.stderr).toBe("");
-    expect(requests).toEqual([]);
+    expect({ attempts: [bad.attempts, help.attempts], requests }).toEqual({
+      attempts: [0, 0],
+      requests: [],
+    });
   }
 }, 45_000);
 
@@ -794,6 +809,7 @@ test("the same valid invocation sends short input and refuses its padded input b
       requests.filter((route) => !route.endsWith("/whoami")).length,
       JSON.stringify({ label, sent })
     ).toBeGreaterThan(0);
+    expect(sent.attempts, label).toBeGreaterThan(0);
     writeFileSync(file, input.padEnd(1_048_577, " "));
     requests.length = 0;
     const refused = await runEntry([...argv, file], home);
@@ -801,6 +817,6 @@ test("the same valid invocation sends short input and refuses its padded input b
     expect(refused.stdout, label).toContain(`- ${argv.at(-1)} could not read `);
     expect(refused.stdout, label).toContain("1,048,576");
     expect(refused.stderr, label).toBe("");
-    expect(requests, label).toEqual([]);
+    expect({ attempts: refused.attempts, requests }, label).toEqual({ attempts: 0, requests: [] });
   }
 }, 45_000);
