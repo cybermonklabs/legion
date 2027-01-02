@@ -18,7 +18,7 @@
 #                       Default: ~/.cache/incremental-python/glibc-2.28-<machine>.
 #   CARGO_TARGET_DIR    as for cargo. Default: target beside this file.
 #
-# The version is the crate's with the commit as a local part, 0.1.0+g<first 12 of the commit>: no index takes a local version,
+# The version is the crate's with the commit as a local part, 0.2.0+g<first 12 of the commit>: no index takes a local version,
 # so a requirement of exactly that version is met by this wheel alone. At the end the script checks what the wheel holds: the
 # module and the package give one revision (`revision()`, `incremental_watch/_revision.py`), the package is every file of the
 # source package and nothing else, the C library is there on x86-64, and neither the module nor the library needs a glibc newer than 2.28.

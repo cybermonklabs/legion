@@ -25,6 +25,17 @@ fn text(path: &str) -> CString {
     CString::new(path).expect("a path without a zero byte")
 }
 
+/// This name at a place in memory that the kernel may not read.
+fn hides(path: &str) -> *const libc::c_char {
+    let (path, with) = (text(path), libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
+    unsafe {
+        let page = libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ | libc::PROT_WRITE, with, -1, 0);
+        std::ptr::copy_nonoverlapping(path.as_ptr(), page.cast(), path.as_bytes_with_nul().len());
+        assert_eq!(libc::mprotect(page, 4096, libc::PROT_NONE), 0);
+        page.cast()
+    }
+}
+
 /// The clock that the kernel moves once in each tick.
 fn tick() -> (i64, i64) {
     let mut now: libc::timespec = unsafe { std::mem::zeroed() };
@@ -203,6 +214,8 @@ fn does(order: &str, held: &mut Open) -> String {
         },
         "pid" => std::process::id().to_string(),
         "remove" => word(unsafe { libc::unlink(text(path).as_ptr()) }),
+        // The kernel may not read the name, so it takes nothing away.
+        "refused" => word(unsafe { libc::unlink(hides(path)) }),
         "rmdir" => word(unsafe { libc::rmdir(text(path).as_ptr()) }),
         "mkdir" => word(unsafe { libc::mkdir(text(path).as_ptr(), 0o755) }),
         "rename" => word(unsafe { libc::rename(text(path).as_ptr(), text(other).as_ptr()) }),

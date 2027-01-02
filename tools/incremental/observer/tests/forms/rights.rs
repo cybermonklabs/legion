@@ -71,7 +71,13 @@ pub fn forms() -> Vec<Form> {
         WRITE,
         "whether it may write empty",
     ));
-    all.extend(way("a file opened to read", &["opens", "0", "{d}/a"], "a", READ, "file a"));
+    let [lost, given] = way("a file opened to read", &["opens", "0", "{d}/a"], "a", READ, "file a");
+    let again = |d: &Path| {
+        fresh(d);
+        mode(d, "a", READ.1);
+    };
+    let anew = odd("a file that it may not read, made anew", &["opens", "0", "{d}/a"], Must::Run("file a".to_owned()));
+    all.extend([lost, given.unread(), anew.ready(again).change(again).unread()]);
     let a = |name, words: &[&str]| way(name, words, "a", WRITE, "whether it may write a");
     all.extend(a("a file cut by its path", &["tries", "truncate", "{d}/a", "unread"]));
     for call in ["setxattr", "lsetxattr", "removexattr", "lremovexattr"] {
@@ -153,7 +159,7 @@ fn others() -> Vec<Form> {
         fresh(d);
         symlink("s/new", d.join("l")).unwrap();
     };
-    // A file that may not be read, in a directory that nobody gets through. What a look says of both is that it was refused.
+    // A file that may not be read, in a directory that nobody gets through: each of the two is refused.
     let shut = |to: u32| {
         move |d: &Path| {
             fresh(d);

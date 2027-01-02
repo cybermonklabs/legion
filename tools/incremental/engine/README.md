@@ -104,7 +104,8 @@ Four questions exist for every language:
   Name them by what they ask, not by who asks or how you came to them.
 
 The engine itself answers these questions.
-Any of them can also be `null`, and every one about a path is `false` where nothing is there, `not readable` where this user may not look, and `no directory` where the path leads through a file.
+Any of them can also be `null`, and every one about a path is `false` where nothing is there, `not readable` where nobody lets this user get there, and `no directory` where the path leads through a file.
+What is there and may not be read is `not readable: ` with what it is, its number, its size and the time of its last change, since nobody can say what it holds.
 
 - `{"file": "data.txt"}`: the SHA-256 of the content in hex, with ` x` after it if its owner may execute the file; for anything but a regular file, what it is, such as `directory`.
 - `{"link": "data.txt"}`: `link` and where the link at this path leads, or what else is there, such as `file`.

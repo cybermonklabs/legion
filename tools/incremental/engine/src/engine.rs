@@ -1448,8 +1448,8 @@ impl<'a> Engine<'a> {
     /// nobody can tell then whether something else is there now.
     fn is_so_still(&self, note: &Note, question: &Question) -> bool {
         let now = self.world.answer(question);
-        note.answer == Answer::Absent && now == Some(Answer::Found(REFUSED.to_owned()))
-            || now.is_some_and(|now| holds(&note.answer, &now))
+        let is_refused = matches!(&now, Some(Answer::Found(now)) if now.starts_with(REFUSED));
+        note.answer == Answer::Absent && is_refused || now.is_some_and(|now| holds(&note.answer, &now))
     }
 
     /// When this became another thing than the note of a unit says that ran, where it did and the engine answers the question itself.

@@ -13,6 +13,24 @@ fn c(s: &str) -> CString {
     CString::new(s).unwrap()
 }
 
+/// This name at a place in memory that the kernel may not read.
+unsafe fn hides(name: &str) -> *const c_char {
+    unsafe {
+        let page = mmap(std::ptr::null_mut(), 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        std::ptr::copy_nonoverlapping(name.as_ptr(), page.cast(), name.len());
+        must(mprotect(page, 4096, PROT_NONE) as _, "mprotect");
+        page.cast_const().cast()
+    }
+}
+
+/// Says that it is ready, and waits until somebody has made a file.
+fn waits_for_somebody() {
+    std::fs::write("ready", "").unwrap();
+    while std::fs::symlink_metadata("go-on").is_err() {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 fn must(r: c_long, what: &str) -> i32 {
     if r < 0 {
         println!("{what}: {}", std::io::Error::last_os_error());
@@ -1086,6 +1104,224 @@ fn waits_after() {
     }
 }
 
+/// Marks where a unit begins or ends, where the recorder gave a place for that.
+fn mark(which: &str, unit: &str) {
+    if let Some(at) = std::env::var_os("INCREMENTAL_MARK") {
+        let _ = std::fs::metadata(std::path::Path::new(&at).join(which).join(unit));
+    }
+}
+
+/// 127.0.0.1 at this port.
+fn loopback(port: u16) -> sockaddr_in {
+    let sin_addr = in_addr { s_addr: u32::from_ne_bytes([127, 0, 0, 1]) };
+    sockaddr_in { sin_family: AF_INET as _, sin_port: port.to_be(), sin_addr, sin_zero: [0; 8] }
+}
+
+/// Calls there with a socket of its own, and gives what the other end sends first, or the error.
+unsafe fn calls(fd: c_int, port: u16) -> Result<[u8; 8], c_int> {
+    unsafe {
+        let to = loopback(port);
+        if connect(fd, (&raw const to).cast(), size_of::<sockaddr_in>() as _) != 0 {
+            return Err(*__errno_location());
+        }
+        let mut got = [0u8; 8];
+        read(fd, got.as_mut_ptr().cast(), got.len());
+        Ok(got)
+    }
+}
+
+fn said(got: Result<[u8; 8], c_int>) {
+    match got {
+        Ok(got) => println!("got {}", String::from_utf8_lossy(&got).trim_end_matches('\0')),
+        Err(error) => println!("connect: {}", std::io::Error::from_raw_os_error(error)),
+    }
+}
+
+/// Its own server at the port, with a socket made before, closes, and it says so. A stranger takes the port meanwhile.
+unsafe fn own_server_closes(fd: c_int, port: u16) {
+    unsafe {
+        let (on, at) = (1 as c_int, loopback(port));
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (&raw const on).cast(), size_of::<c_int>() as _);
+        must(bind(fd, (&raw const at).cast(), size_of::<sockaddr_in>() as _) as _, "bind");
+        must(listen(fd, 1) as _, "listen");
+        close(fd);
+    }
+    std::fs::write("ready", "").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(900));
+}
+
+/// What the thread in a network of its own got: the error, or 0 and the first bytes. -1 until it is done.
+static THREAD_ERROR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static THREAD_GOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static THREAD_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+/// A thread that the C library did not make: it shares its memory with its process, and uses nothing of Rust's own.
+extern "C" fn calls_from_a_thread(fd: *mut c_void) -> c_int {
+    use std::sync::atomic::Ordering::SeqCst;
+    match unsafe { calls(fd as usize as c_int, THREAD_PORT.load(SeqCst)) } {
+        Ok(got) => {
+            THREAD_GOT.store(u64::from_ne_bytes(got), SeqCst);
+            THREAD_ERROR.store(0, SeqCst);
+        }
+        Err(error) => THREAD_ERROR.store(error, SeqCst),
+    }
+    0
+}
+
+/// Sends a descriptor over a Unix socket.
+unsafe fn send_fd(over: c_int, fd: c_int) {
+    unsafe {
+        let mut room = [0u64; 4];
+        let mut byte = *b"x";
+        let mut part = iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+        let mut m: msghdr = std::mem::zeroed();
+        (m.msg_iov, m.msg_iovlen) = (&raw mut part, 1);
+        (m.msg_control, m.msg_controllen) = (room.as_mut_ptr().cast(), CMSG_SPACE(size_of::<c_int>() as _) as _);
+        let head = CMSG_FIRSTHDR(&raw const m);
+        ((*head).cmsg_level, (*head).cmsg_type) = (SOL_SOCKET, SCM_RIGHTS);
+        (*head).cmsg_len = CMSG_LEN(size_of::<c_int>() as _) as _;
+        CMSG_DATA(head).cast::<c_int>().write_unaligned(fd);
+        must(sendmsg(over, &raw const m, 0) as _, "sendmsg");
+    }
+}
+
+/// Takes a descriptor that came over a Unix socket.
+unsafe fn received_fd(over: c_int) -> c_int {
+    unsafe {
+        let mut room = [0u64; 4];
+        let mut byte = [0u8];
+        let mut part = iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+        let mut m: msghdr = std::mem::zeroed();
+        (m.msg_iov, m.msg_iovlen) = (&raw mut part, 1);
+        (m.msg_control, m.msg_controllen) = (room.as_mut_ptr().cast(), size_of_val(&room) as _);
+        must(recvmsg(over, &raw mut m, 0) as _, "recvmsg");
+        let head = CMSG_FIRSTHDR(&raw const m);
+        assert!(!head.is_null(), "no descriptor came");
+        CMSG_DATA(head).cast::<c_int>().read_unaligned()
+    }
+}
+
+/// Something made before a change of its world, used after that: a socket of the network before, a handle or a path of the mounts
+/// and the root before. Where it marks units, the change is in the first and the use in the second.
+unsafe fn world(how: &str, port: u16) {
+    unsafe {
+        // The socket that calls, and one for a server of its own, both made before any change.
+        let (calling, serving) = (socket(AF_INET, SOCK_STREAM, 0), socket(AF_INET, SOCK_STREAM, 0));
+        let user_and_net = CLONE_NEWUSER | CLONE_NEWNET;
+        let in_a_child = |start: &dyn Fn() -> c_long| {
+            let child = must(start(), "clone");
+            if child == 0 {
+                said(calls(calling, port));
+                _exit(0);
+            }
+            let mut how = 0;
+            waitpid(child, &raw mut how, 0);
+        };
+        match how {
+            "stays" => {
+                own_server_closes(serving, port);
+                said(calls(calling, port));
+            }
+            "unshare" | "unshare-net" => {
+                own_server_closes(serving, port);
+                must(unshare(if how == "unshare" { user_and_net } else { CLONE_NEWNET }) as _, "unshare");
+                said(calls(calling, port));
+            }
+            "clone" => {
+                own_server_closes(serving, port);
+                in_a_child(&|| syscall(SYS_clone, user_and_net | SIGCHLD, 0, 0, 0, 0));
+            }
+            "clone3" => {
+                own_server_closes(serving, port);
+                let args = [user_and_net as u64, 0, 0, 0, SIGCHLD as u64, 0, 0, 0, 0, 0, 0];
+                in_a_child(&|| syscall(SYS_clone3, args.as_ptr(), size_of_val(&args)));
+            }
+            "thread" => {
+                use std::sync::atomic::Ordering::SeqCst;
+                own_server_closes(serving, port);
+                THREAD_PORT.store(port, SeqCst);
+                let size = 1 << 20;
+                let stack =
+                    mmap(std::ptr::null_mut(), size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                let shares = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM;
+                let top = stack.cast::<u8>().add(size).cast();
+                must(
+                    clone(calls_from_a_thread, top, shares | CLONE_NEWNET, calling as usize as *mut c_void) as _,
+                    "clone",
+                );
+                while THREAD_ERROR.load(SeqCst) == -1 {
+                    usleep(1000);
+                }
+                let error = THREAD_ERROR.load(SeqCst);
+                said(if error == 0 { Ok(THREAD_GOT.load(SeqCst).to_ne_bytes()) } else { Err(error) });
+            }
+            "units" | "units-setns" => {
+                mark("begin", "one");
+                if how == "units" {
+                    must(unshare(user_and_net) as _, "unshare");
+                } else {
+                    let holder = std::fs::read_to_string("holder").unwrap();
+                    let net = must(open(c(&format!("/proc/{}/ns/net", holder.trim())).as_ptr(), O_RDONLY) as _, "open");
+                    must(setns(net, CLONE_NEWNET) as _, "setns");
+                }
+                mark("end", "one");
+                mark("begin", "two");
+                own_server_closes(serving, port);
+                said(calls(calling, port));
+                mark("end", "two");
+            }
+            "units-mount" | "units-root" | "units-plain" => {
+                mark("begin", "one");
+                if how == "units-mount" {
+                    must(unshare(CLONE_NEWUSER | CLONE_NEWNS) as _, "unshare");
+                    must(
+                        mount(c"d2".as_ptr(), c"d1".as_ptr(), std::ptr::null(), MS_BIND, std::ptr::null()) as _,
+                        "mount",
+                    );
+                } else if how == "units-root" {
+                    must(unshare(CLONE_NEWUSER) as _, "unshare");
+                    must(chroot(c"d2".as_ptr()) as _, "chroot");
+                }
+                mark("end", "one");
+                mark("begin", "two");
+                show(match how {
+                    "units-mount" => "d1/x",
+                    "units-root" => "/x",
+                    _ => "d2/x",
+                });
+                mark("end", "two");
+            }
+            // A child in mounts of its own hands over a directory there.
+            "units-handle" => {
+                let mut pair = [0; 2];
+                must(socketpair(AF_UNIX, SOCK_STREAM, 0, pair.as_mut_ptr()) as _, "socketpair");
+                mark("begin", "one");
+                let child = fork();
+                if child == 0 {
+                    must(unshare(CLONE_NEWUSER | CLONE_NEWNS) as _, "unshare");
+                    must(
+                        mount(c"d2".as_ptr(), c"d1".as_ptr(), std::ptr::null(), MS_BIND, std::ptr::null()) as _,
+                        "mount",
+                    );
+                    send_fd(pair[1], must(open(c"d1".as_ptr(), O_RDONLY | O_DIRECTORY) as _, "open"));
+                    _exit(0);
+                }
+                let mut ended = 0;
+                waitpid(child, &raw mut ended, 0);
+                if WEXITSTATUS(ended) != 0 {
+                    std::process::exit(WEXITSTATUS(ended));
+                }
+                let there = received_fd(pair[0]);
+                mark("end", "one");
+                mark("begin", "two");
+                show_fd(must(openat(there, c"x".as_ptr(), O_RDONLY) as _, "openat"));
+                mark("end", "two");
+            }
+            other => panic!("odd: no world {other}"),
+        }
+    }
+}
+
 /// Does what its words say.
 pub fn main() {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
@@ -1227,44 +1463,6 @@ pub fn main() {
         "read-then-unlink" => {
             show(s(1));
             std::fs::remove_file(s(1)).unwrap();
-        }
-        // Starts a process for each of these files, which does this to it, and kills that so many microseconds later each time. Then
-        // somebody else has a turn, and after that it looks at what is there itself.
-        "killed" => {
-            let (what, many, later) = (s(1), s(2).parse::<u64>().unwrap(), s(3).parse::<u64>().unwrap());
-            for number in 0..many {
-                let (path, other) = (format!("d{number}/f"), format!("d{number}/g"));
-                let (at, to) = (c(&path), c(&other));
-                let made = unsafe { fork() };
-                if made == 0 {
-                    unsafe {
-                        match what {
-                            "chmod" => chmod(at.as_ptr(), 0o755),
-                            "unlink" => unlink(at.as_ptr()),
-                            "rename" => rename(at.as_ptr(), to.as_ptr()),
-                            "truncate" => truncate(at.as_ptr(), 0),
-                            "write" => open(at.as_ptr(), O_WRONLY | O_TRUNC),
-                            "creat" => open(to.as_ptr(), O_WRONLY | O_CREAT, 0o644),
-                            "mkdir" => mkdir(to.as_ptr(), 0o755),
-                            "symlink" => symlink(c"f".as_ptr(), to.as_ptr()),
-                            _ => panic!("nobody does {what}"),
-                        };
-                        _exit(0)
-                    }
-                }
-                let until = std::time::Instant::now() + std::time::Duration::from_micros(number % 120 * later);
-                while std::time::Instant::now() < until {
-                    std::hint::spin_loop();
-                }
-                unsafe { kill(made, SIGKILL) };
-                unsafe { waitpid(made, std::ptr::null_mut(), 0) };
-                println!("{number}");
-                std::io::stdin().read_line(&mut String::new()).unwrap();
-                match what {
-                    "creat" | "mkdir" | "symlink" => drop(std::fs::symlink_metadata(&other)),
-                    _ => drop(std::fs::read(&path)),
-                }
-            }
         }
         // A network of its own, and a server of its own in it.
         "netns-own" => unsafe {
@@ -1750,10 +1948,7 @@ pub fn main() {
         "unix-calls-itself" => {
             let at = s(1).to_owned();
             let server = std::os::unix::net::UnixListener::bind(&at).unwrap();
-            std::fs::write("ready", "").unwrap();
-            while std::fs::symlink_metadata("go-on").is_err() {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
+            waits_for_somebody();
             std::thread::spawn(move || server.accept().map(|(mut to, _)| to.write_all(b"A")));
             let mut said = [0];
             std::os::unix::net::UnixStream::connect(&at).unwrap().read_exact(&mut said).unwrap();
@@ -1811,11 +2006,128 @@ pub fn main() {
             waitpid(child as i32, &raw mut how, 0);
             println!("{}", WEXITSTATUS(how));
         },
-        // Takes one byte from a descriptor that it was born with.
+        // Takes one byte from a descriptor that it was born with, by this call.
         "from-output" => unsafe {
             let (fd, mut said) = (s(1).parse().unwrap(), [0u8]);
-            must(read(fd, said.as_mut_ptr().cast(), 1) as _, "read");
+            let (mut pipes, none) = ([0; 2], std::ptr::null_mut::<i64>());
+            must(pipe(pipes.as_mut_ptr()) as _, "pipe");
+            let is_direct = ["read", "vmsplice", "io_submit"].contains(&s(2));
+            let done = match s(2) {
+                "read" => read(fd, said.as_mut_ptr().cast(), 1),
+                "tee" => tee(fd, pipes[1], 1, 0),
+                "splice" => splice(fd, none, pipes[1], none, 1, 0),
+                "vmsplice" => vmsplice(fd, &iovec { iov_base: said.as_mut_ptr().cast(), iov_len: 1 }, 1, 0),
+                "io_submit" => {
+                    let (mut of, mut done) = (0_u64, [0_u64; 4]);
+                    must(syscall(SYS_io_setup, 1, &raw mut of), "io_setup");
+                    // `struct iocb` as eight words: in the third what to do (0 reads) and with which descriptor, then where to, how much
+                    // and from where.
+                    let asks = [0, 0, (fd as u64) << 32, said.as_mut_ptr() as u64, 1, 0, 0, 0_u64];
+                    let all = [&raw const asks];
+                    must(syscall(SYS_io_submit, of, 1_i64, all.as_ptr()), "io_submit");
+                    must(syscall(SYS_io_getevents, of, 1_i64, 1_i64, done.as_mut_ptr(), none), "io_getevents");
+                    done[2] as isize
+                }
+                "sendfile" => sendfile(pipes[1], fd, none, 1),
+                other => panic!("no such call: {other}"),
+            };
+            must(done as _, s(2));
+            if !is_direct {
+                must(read(pipes[0], said.as_mut_ptr().cast(), 1) as _, "read");
+            }
             std::fs::write("said", said).unwrap();
+        },
+        // The kernel refuses to make what it asks for. Then somebody else makes that, or not, and it reads what is there.
+        "is-refused" => unsafe {
+            let (name, hidden) = (c(s(2)), hides(s(2)));
+            let (done, error) = match s(1) {
+                "open" => (open(hidden, O_RDWR | O_CREAT, 0o600), EFAULT),
+                "open-new" => (open(hidden, O_RDWR | O_CREAT | O_EXCL, 0o600), EFAULT),
+                "open-empty" => (creat(hidden, 0o600), EFAULT),
+                "mkdir" => (mkdir(hidden, 0o700), EFAULT),
+                "takes-away" => {
+                    must(unlink(name.as_ptr()) as _, "unlink");
+                    (open(hidden, O_RDWR | O_CREAT, 0o600), EFAULT)
+                }
+                "no-descriptor" => {
+                    let next = must(dup(0) as _, "dup");
+                    close(next);
+                    let mut had: rlimit = std::mem::zeroed();
+                    getrlimit(RLIMIT_NOFILE, &raw mut had);
+                    setrlimit(RLIMIT_NOFILE, &rlimit { rlim_cur: next as _, ..had });
+                    let done = open(name.as_ptr(), O_RDWR | O_CREAT, 0o600);
+                    let error = *__errno_location();
+                    setrlimit(RLIMIT_NOFILE, &raw const had);
+                    *__errno_location() = error;
+                    (done, EMFILE)
+                }
+                other => panic!("no such way: {other}"),
+            };
+            assert_eq!((done, *__errno_location()), (-1, error), "{}", s(1));
+            waits_for_somebody();
+            println!("{}", std::fs::read_to_string(s(3)).unwrap_or_else(|_| "nothing".to_owned()));
+        },
+        // The same for forty files, and four threads ask for each of them at once.
+        "are-refused" => unsafe {
+            let names: Vec<_> = (0..40).map(|at| format!("n{at}")).collect();
+            for name in &names {
+                let (hidden, all_are_there) = (hides(name) as usize, std::sync::Barrier::new(4));
+                let asks = || {
+                    all_are_there.wait();
+                    let done = open(hidden as *const c_char, O_RDWR | O_CREAT, 0o600);
+                    assert_eq!((done, *__errno_location()), (-1, EFAULT));
+                };
+                std::thread::scope(|scope| (0..4).for_each(|_| _ = scope.spawn(asks)));
+            }
+            waits_for_somebody();
+            let said = names.iter().map(|name| std::fs::read_to_string(name).unwrap_or_else(|_| "-".to_owned()));
+            println!("{}", said.collect::<String>());
+        },
+        // Moves a directory of its own to where the kernel does not put it, and reads what is there.
+        "does-not-move" => {
+            std::fs::create_dir("own").unwrap();
+            std::fs::write(format!("own/{}", s(2)), "own").unwrap();
+            println!("{:?}", std::fs::rename("own", s(1)).map_err(|error| error.raw_os_error()));
+            println!("{}", std::fs::read_to_string(format!("{}/{}", s(1), s(2))).unwrap());
+        }
+        // The kernel refuses a call that was to change a file, and later the program reads that. With `before` it has read it once already and kept
+        // it open.
+        "holds" => unsafe {
+            let hidden = hides("full/x");
+            let opens = || must(open(c"full/x".as_ptr(), O_RDONLY) as _, "open");
+            let reads = |held| {
+                let mut text = [0u8; 9];
+                let got = must(pread(held, text.as_mut_ptr().cast(), text.len(), 0) as _, "pread");
+                print!("{}", String::from_utf8_lossy(&text[..got as usize]));
+            };
+            let held = (s(2) == "before").then(opens);
+            held.into_iter().for_each(reads);
+            std::fs::write("own", "own").unwrap();
+            std::fs::create_dir("owndir").unwrap();
+            let (done, error) = match s(1) {
+                "nothing" => (-1, 0),
+                "unlink" => (unlink(hidden), EFAULT),
+                "away" => (rename(hidden, c"other".as_ptr()), EFAULT),
+                "over" => (rename(c"own".as_ptr(), hidden), EFAULT),
+                "directory" => (rename(c"owndir".as_ptr(), c"full".as_ptr()), ENOTEMPTY),
+                "write" => (open(hidden, O_RDWR), EFAULT),
+                "empty" => (open(hidden, O_WRONLY | O_CREAT | O_TRUNC, 0o644), EFAULT),
+                "cut" => (truncate(hidden, 0), EFAULT),
+                "mode" => (chmod(hidden, 0o755), EFAULT),
+                "times" => (utimes(hidden, std::ptr::null()), EFAULT),
+                other => panic!("no such call: {other}"),
+            };
+            assert!(done == -1 && (error == 0 || *__errno_location() == error), "{}", s(1));
+            waits_for_somebody();
+            reads(held.unwrap_or_else(opens));
+            print!("{}", std::fs::read_to_string("full/x").unwrap());
+        },
+        // Opens what it is told to open, as somebody's terminal, and reads a line there.
+        "reads-a-line" => unsafe {
+            let fd = must(open(c(s(1)).as_ptr(), O_RDONLY | O_NOCTTY) as _, "open");
+            let mut line = [0u8; 80];
+            let got = must(read(fd, line.as_mut_ptr().cast(), line.len()) as _, "read");
+            println!("{}", String::from_utf8_lossy(&line[..got as usize]).trim());
         },
         "unix-by-fd" => unsafe {
             let dir = must(open(c(s(1)).as_ptr(), O_PATH) as _, "open");
@@ -2127,6 +2439,10 @@ pub fn main() {
                 "pivot_root" => SYS_pivot_root,
                 "move_mount" => SYS_move_mount,
                 "fsmount" => SYS_fsmount,
+                "open_tree" => SYS_open_tree,
+                "mount_setattr" => SYS_mount_setattr,
+                "fspick" => SYS_fspick,
+                "setns" => SYS_setns,
                 "seccomp" => SYS_seccomp,
                 other => panic!("odd: no call named {other}"),
             };
@@ -2254,6 +2570,7 @@ pub fn main() {
             println!("{}", ioctl(socket(AF_INET, SOCK_DGRAM, 0), SIOCGIFCONF as _, c.as_mut_ptr()));
         },
         "attach" => unsafe { println!("{}", ptrace(PTRACE_SEIZE, s(1).parse::<i32>().unwrap(), 0, 0)) },
+        "world" => unsafe { world(s(1), s(2).parse().unwrap_or(0)) },
         // Its own server closes, and a stranger takes the port before it connects again.
         "port-again" => {
             let l = std::net::TcpListener::bind(s(1)).unwrap();

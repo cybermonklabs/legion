@@ -324,6 +324,10 @@ mod watched {
         Answer::Unknown
     }
 
+    pub fn refused(_: &Question, _: &std::path::Path) -> Answer {
+        Answer::Unknown
+    }
+
     pub fn is_open_for_writing(_: &std::fs::File) -> std::result::Result<bool, i32> {
         Err(libc::ENOSYS)
     }
@@ -401,6 +405,22 @@ mod watched {
 
     pub fn host(name: &str) -> Answer {
         answer(observer::answer::host(name))
+    }
+
+    /// The answer to a question about this path where the kernel refused a look or a read. The recorder has the rule for what that comes
+    /// to, so the two give one answer.
+    pub fn refused(question: &Question, at: &Path) -> Answer {
+        use observer::answer::{dir, file, link, stat};
+        let at = at.as_os_str().as_encoded_bytes();
+        answer(match question {
+            Question::File(_) => file(at, &stat(at, true)),
+            Question::Link(_) => link(at, &stat(at, false)),
+            Question::Dir(_) => dir(at, &[]),
+            Question::DirWithout(_, names) | Question::OthersIn(_, names) => {
+                dir(at, &names.iter().map(|name| name.as_bytes().to_vec()).collect::<Vec<_>>())
+            }
+            _ => Got::Unknown,
+        })
     }
 
     struct Recorder(Watch);
@@ -614,6 +634,11 @@ pub fn may(path: &Path, what: &str) -> Answer {
 /// Today's answer to [`Question::Host`].
 pub fn host(name: &str) -> Answer {
     watched::host(name)
+}
+
+/// The answer to a question about a path where the kernel refused the look or the read, as the recorder gives it.
+pub(crate) fn refused(question: &Question, at: &Path) -> Answer {
+    watched::refused(question, at)
 }
 
 /// What the recorder of now hears and an earlier one could miss, each with a name.

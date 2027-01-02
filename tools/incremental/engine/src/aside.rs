@@ -3,6 +3,7 @@
 //! that way ([`tell_by`]), so that a note passes what the host does to each line before a person reads it: a note can hold
 //! a path, and a path can hold any byte.
 
+use crate::out;
 use std::sync::OnceLock;
 
 /// The way that the host gave.
@@ -12,7 +13,7 @@ static BY: OnceLock<fn(&str)> = OnceLock::new();
 pub fn tell(text: &str) {
     match BY.get() {
         Some(by) => by(text),
-        None => eprintln!("{text}"),
+        None => out::warn(text),
     }
 }
 

@@ -152,9 +152,11 @@ impl From<forms::Form> for Case {
         };
         let (ready, change) = (std::sync::Arc::new(form.ready), form.change);
         let again = ready.clone();
-        // What the work left is no input of it, and the files are as they were before it ran.
-        let mut case =
-            case(form.name, &words, want).setup(move |d| ready(d)).put_back(move |d| again(d)).change(change);
+        let mut case = case(form.name, &words, want).setup(move |d| ready(d)).change(change);
+        if !form.is_unread {
+            // What the work left is no input of it, and the files are as they were before it ran.
+            case = case.put_back(move |d| again(d));
+        }
         case.is_root = form.is_root;
         case.during = form.meanwhile.map(|step| -> Step {
             Box::new(move |d| {
@@ -668,7 +670,9 @@ fn cases() -> Vec<Case> {
         }));
     }
     // A container can refuse a real mount, also in a user namespace of the work's own.
-    for call in ["mount", "umount2", "pivot_root", "move_mount", "fsmount"] {
+    for call in
+        ["mount", "umount2", "pivot_root", "move_mount", "fsmount", "open_tree", "mount_setattr", "fspick", "setns"]
+    {
         all.push(odd("a try to change where a path leads", &["try", call], gap("namespace: ")));
     }
     all.push(odd("a try to record under the recorder", &["try", "seccomp"], gap("call: seccomp: ")));
@@ -924,13 +928,17 @@ fn watched() -> Vec<(String, i64)> {
 /// Calls that no case can rest on, each with the reason.
 const NOT_TRIED: &[(&str, &str)] = &[
     ("SYS_rt_sigaction", "it brings nothing in, and tests/signals.rs has what comes of it"),
-    ("SYS_exit", "it brings nothing in, and tests/killed.rs has what comes of it"),
+    ("SYS_exit", "it brings nothing in, and src/killed.rs has what comes of it"),
     ("SYS_exit_group", "as exit"),
     ("SYS_faccessat", "the recorder's own test look, so every record is incomplete without it"),
     ("SYS_fork", "only units have use for it, and tests/marks.rs has them"),
     ("SYS_vfork", "as fork"),
     ("SYS_clone", "as fork"),
     ("SYS_clone3", "as fork"),
+    (
+        "SYS_io_submit",
+        "only who reads from an output of its own shows it, and `what_comes_in_by_standard_error_is_a_gap` has that",
+    ),
     ("SYS_prctl", "only units have use for it, and it says only who takes in an orphan"),
     ("SYS_setfsgid", "a namespace that anybody may make has one user and one group, so there is nobody else to become"),
     ("SYS_setfsuid", "as setfsgid"),
@@ -990,7 +998,7 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_creat SYS_execve SYS_execveat SYS_exit SYS_exit_group SYS_faccessat SYS_faccessat2 SYS_fanotify_mark
     SYS_fchmod SYS_fchmodat SYS_fchmodat2 SYS_fchown SYS_fchownat SYS_fcntl
     SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fremovexattr SYS_fsetxattr SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
-    SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
+    SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_io_submit SYS_ioctl SYS_ioprio_get SYS_kill
     SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr SYS_lsetxattr
     SYS_lstat SYS_mkdir SYS_mkdirat SYS_mknod SYS_mknodat SYS_mount SYS_move_mount SYS_newfstatat SYS_open SYS_openat
     SYS_openat2 SYS_pidfd_open SYS_pidfd_send_signal SYS_pivot_root SYS_prctl SYS_prlimit64 SYS_process_vm_readv
@@ -1001,7 +1009,7 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat SYS_sysinfo SYS_tgkill SYS_timer_settime
     SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat SYS_utime SYS_utimensat SYS_utimes SYS_vfork
     SYS_fchdir SYS_unshare SYS_setfsgid SYS_setfsuid SYS_setgid SYS_setgroups SYS_setregid SYS_setresgid SYS_setresuid
-    SYS_setreuid SYS_setuid
+    SYS_setreuid SYS_setuid SYS_setns SYS_open_tree SYS_mount_setattr SYS_fspick
 };
 
 /// Without that, no case about a right shows anything, and the tests here would pass all the same.
@@ -1024,9 +1032,17 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
                 return None;
             }
             left.retain(|place| bad.iter().all(|(other, _)| other != place));
+            // So it is asked again where it just went wrong with nothing hidden, as where others changed the network at each look.
             let is_proof = |(place, _): &(usize, String)| {
                 let case = &all[*place];
-                matches!(run(case, way, None), End::Good) && matches!(run(case, way, Some(call)), End::Bad(_))
+                let goes_wrong = (0..5).find_map(|_| match run(case, way, None) {
+                    End::Good => Some(matches!(run(case, way, Some(call)), End::Bad(_))),
+                    End::Bad(why) | End::Refused(why) => {
+                        println!("{way}: call {call}: {} is no evidence, with nothing hidden: {why}", case.name);
+                        None
+                    }
+                });
+                goes_wrong == Some(true)
             };
             if let Some((_, first)) = bad.into_iter().find(is_proof) {
                 return Some(first);
@@ -1138,6 +1154,15 @@ fn record_of(way: &str, d: &Path, words: &[&str], error: Stdio, during: impl FnO
     serde_json::from_slice(&fs::read(d.join("record.json")).unwrap()).unwrap()
 }
 
+/// Waits until the unit has made this file.
+fn waits_until(way: &str, ready: &Path) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !ready.exists() {
+        assert!(Instant::now() < until, "{way}: the unit does not come so far");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// The gaps of a record, and whether it says that it is whole.
 fn gaps_of(record: &serde_json::Value) -> (bool, Vec<String>) {
     let gaps = record["gaps"].as_array().unwrap().iter().map(|gap| gap.as_str().unwrap().to_owned()).collect();
@@ -1171,11 +1196,7 @@ fn who_took_the_place_of_the_units_own_server_is_a_stranger() {
             let at = scratch.at.join("sock");
             let mut stranger = None;
             let record = record_of(way, &scratch.at, &["unix-calls-itself", "sock"], Stdio::null(), || {
-                let until = Instant::now() + Duration::from_secs(20);
-                while !scratch.at.join("ready").exists() {
-                    assert!(Instant::now() < until, "{way}: the unit does not serve");
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                waits_until(way, &scratch.at.join("ready"));
                 if is_taken {
                     fs::remove_file(&at).unwrap();
                     let server = UnixListener::bind(&at).unwrap();
@@ -1196,24 +1217,331 @@ fn who_took_the_place_of_the_units_own_server_is_a_stranger() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Standard error can be a socket, and then something can come in there as well. Who does not read there has no gap for it.
+/// Something that the work made or opened before it changed its world, used after the change: a socket of the network before, or a
+/// handle or a path of the mounts and the root before. The recorder asks about sockets and paths from outside. So the call that
+/// changes the network is a gap, and from then on each question about the network or a path is one, also in a later unit. Where the
+/// kernel here refuses the change, the test says NOT CHECKED.
+#[test]
+fn what_was_made_before_a_change_of_world_is_no_answer_after_it() {
+    const MOVED: &str = "it went into a network of its own, with the sockets that it had";
+    const NETWORK: &str = "host: a question about the network, after the work went into another network";
+    const PATHS: &str = "namespace: a question about a path, after the work changed where paths lead";
+    const STRANGER: &str = "got stranger";
+    // How, whether it is root of a user namespace, the unit whose record counts, what that has to say (nothing: it is whole),
+    // and what the work prints where it did it.
+    type Change = (&'static str, bool, Option<&'static str>, Option<&'static str>, &'static str);
+    #[rustfmt::skip]
+    let all: &[Change] = &[
+        ("stays", false, None, Some("what it answers is not in the record"), STRANGER),
+        ("unshare", false, None, Some(MOVED), STRANGER),
+        ("unshare-net", true, None, Some(MOVED), STRANGER),
+        ("thread", true, None, Some(MOVED), STRANGER),
+        ("clone", false, None, Some(MOVED), STRANGER),
+        ("clone3", false, None, Some(MOVED), STRANGER),
+        ("units", false, Some("two"), Some(NETWORK), STRANGER),
+        ("units-setns", true, Some("two"), Some(NETWORK), STRANGER),
+        ("units-mount", false, Some("two"), Some(PATHS), "two"),
+        ("units-root", false, Some("two"), Some(PATHS), "two"),
+        ("units-handle", false, Some("two"), Some(PATHS), "two"),
+        ("units-plain", false, Some("two"), None, "two"),
+    ];
+    let runs: Vec<_> = ways().into_iter().flat_map(|way| all.iter().map(move |one| (way, one))).collect();
+    let (wrong, not_checked) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+    common::side_by_side(8, &runs, |(way, (how, is_root, unit, wants, does))| {
+        let name = format!("{how} by {way}");
+        match world_of(how, *is_root, *unit, way) {
+            Err(why) => not_checked.lock().unwrap().push(format!("{name}: {why}")),
+            Ok((printed, _)) if !printed.contains(does) => {
+                wrong.lock().unwrap().push(format!("{name}: the work did not do it: {printed:?}"));
+            }
+            Ok((_, (is_whole, gaps))) => {
+                let is_right = match wants {
+                    Some(what) => !is_whole && gaps.iter().any(|gap| gap.contains(what)),
+                    None => is_whole,
+                };
+                if !is_right {
+                    wrong.lock().unwrap().push(format!("{name}: whole {is_whole}, gaps {gaps:?}"));
+                }
+            }
+        }
+    });
+    let not_checked = not_checked.into_inner().unwrap();
+    not_checked.iter().for_each(|one| println!("NOT CHECKED: {one}"));
+    println!("{} of {} runs checked", runs.len() - not_checked.len(), runs.len());
+    let wrong = wrong.into_inner().unwrap();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Runs `odd world HOW` below the recorder, as root of a user namespace where that is asked, with a stranger who takes the port of
+/// the work's server once it has closed. Gives what the work printed and the record of the unit, or why the kernel refused.
+fn world_of(how: &str, is_root: bool, unit: Option<&str>, way: &str) -> Result<(String, (bool, Vec<String>)), String> {
+    let scratch = common::Scratch::new(&format!("world-{how}-{way}"));
+    let d = &scratch.at;
+    for (dir, text) in [("d1", "one"), ("d2", "two")] {
+        write(d.join(dir).join("x"), text);
+    }
+    fs::create_dir(d.join("marks")).unwrap();
+    let port = common::free().port().to_string();
+    let at = d.to_str().unwrap();
+    let mut words: Vec<String> = vec![];
+    if is_root {
+        let root = forms::root().ok_or("no user namespace")?;
+        // Beside the work, in the same user namespace, a stranger with a network of its own. The work starts once it has one.
+        let around = "unshare --net sh -c 'echo $$ > holder; exec sleep 60' & n=0
+            until [ -s holder ] || [ $n = 2000 ]; do sleep 0.01; n=$((n + 1)); done
+            \"$@\"; ended=$?; kill $!; exit $ended";
+        words.extend(root.iter().chain(&["/bin/sh", "-c", around, "sh"]).map(|word| (*word).to_owned()));
+    }
+    words.extend(
+        [*OBSERVE, "run", "--by", way, "--root", at, "-o", "record.json", "--variable", "PATH"].map(str::to_owned),
+    );
+    if let Some(unit) = unit {
+        words.extend(["--mark".to_owned(), format!("{at}/marks"), "--unit".to_owned(), unit.to_owned()]);
+    }
+    words.extend(["--", *ODD, "world", how, &port].map(str::to_owned));
+    let mut work = Command::new(&words[0])
+        .args(&words[1..])
+        .current_dir(d)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(d.join("out")).unwrap())
+        .stderr(fs::File::create(d.join("error")).unwrap())
+        .spawn()
+        .unwrap();
+    let (mut stranger, until) = (None, Instant::now() + Duration::from_secs(60));
+    let ended = loop {
+        if let Some(ended) = work.try_wait().unwrap() {
+            break Some(ended);
+        }
+        if Instant::now() > until {
+            let _ = work.kill();
+            let _ = work.wait();
+            break None;
+        }
+        // Once its own server has closed, the stranger takes the port and answers each caller.
+        if stranger.is_none() && d.join("ready").exists() {
+            stranger = std::net::TcpListener::bind(format!("127.0.0.1:{port}")).ok();
+            stranger.iter().for_each(|server| server.set_nonblocking(true).unwrap());
+        }
+        if let Some(Ok((mut one, _))) = stranger.as_ref().map(std::net::TcpListener::accept) {
+            let _ = one.write_all(b"stranger");
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let Some(ended) = ended else { return Ok(("it hung".to_owned(), (true, Vec::new()))) };
+    let printed = fs::read_to_string(d.join("out")).unwrap_or_default();
+    if ended.code() == Some(3) {
+        return Err(printed.trim().to_owned());
+    }
+    let Ok(record) = fs::read(d.join("record.json")) else {
+        let error = fs::read_to_string(d.join("error")).unwrap_or_default();
+        return Ok((format!("{printed} (no record, {ended}: {error})"), (true, Vec::new())));
+    };
+    Ok((printed, gaps_of(&serde_json::from_slice(&record).unwrap())))
+}
+
+/// Standard error can be a socket, a pipe or a file, and then something can come in there as well. What is in a file is a question. Who does
+/// not read there has no gap for it.
 #[test]
 fn what_comes_in_by_standard_error_is_a_gap() {
     let mut wrong = Vec::new();
     for way in ways() {
-        for words in [["from-output", "2"], ["by-write-only", "input"]] {
+        for (what, call) in [
+            ("a socket", "read"),
+            ("a socket", "sendfile"),
+            ("a pipe", "tee"),
+            ("a pipe", "splice"),
+            ("a pipe", "vmsplice"),
+            ("a socket", "io_submit"),
+            ("a file", "io_submit"),
+            ("a file", "read"),
+            ("a file", "sendfile"),
+            ("a socket", ""),
+        ] {
             let scratch = common::Scratch::new("from-output");
-            scratch.write("input", "A");
+            let input = scratch.write("input", "A");
             let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (end, mut other) = std::io::pipe().unwrap();
             ours.write_all(b"A").unwrap();
-            let record = record_of(way, &scratch.at, &words, Stdio::from(std::os::fd::OwnedFd::from(theirs)), || {});
+            other.write_all(b"A").unwrap();
+            let error = match what {
+                "a socket" => Stdio::from(std::os::fd::OwnedFd::from(theirs)),
+                "a pipe" => Stdio::from(end),
+                _ => Stdio::from(fs::OpenOptions::new().read(true).write(true).open(input).unwrap()),
+            };
+            let words = if call.is_empty() { vec!["by-write-only", "input"] } else { vec!["from-output", "2", call] };
+            let record = record_of(way, &scratch.at, &words, error, || {});
             let (_, gaps) = gaps_of(&record);
             let is_named = gaps.iter().any(|gap| gap.starts_with("descriptor: descriptor 2 "));
-            if is_named != scratch.at.join("said").exists() {
-                wrong.push(format!("{way}, {words:?}: {gaps:?}"));
+            let is_asked = record["asked"].as_array().unwrap().iter().any(|one| one["ask"]["file"] == "input");
+            let said = fs::read_to_string(scratch.at.join("said")).ok();
+            let reads = !call.is_empty();
+            if said.as_deref() != reads.then_some("A")
+                || is_named != (reads && what != "a file")
+                || is_asked != (what == "a file" || !reads)
+            {
+                wrong.push(format!("{way}, {what}, {call}: it read {said:?}, {gaps:?}"));
             }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The kernel refuses to make what the unit asks for. What somebody else makes there afterwards is not the unit's own, and its
+/// record has a question for it or is not whole. Where nobody comes, the record is whole.
+#[test]
+fn what_the_kernel_did_not_make_is_not_the_units_own() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        for (how, name, reads) in [
+            ("open", "n", "n"),
+            ("open-new", "n", "n"),
+            ("open-empty", "n", "n"),
+            ("no-descriptor", "n", "n"),
+            ("mkdir", "n", "n/x"),
+            ("takes-away", "had", "had"),
+        ] {
+            for comes in [false, true] {
+                let scratch = common::Scratch::new("is-refused");
+                scratch.write("had", "A");
+                let record = record_of(way, &scratch.at, &["is-refused", how, name, reads], Stdio::null(), || {
+                    waits_until(way, &scratch.at.join("ready"));
+                    if comes {
+                        scratch.write(reads, "B");
+                    }
+                    fs::write(scratch.at.join("go-on"), "").unwrap();
+                });
+                let said = fs::read_to_string(scratch.at.join("out")).unwrap();
+                assert_eq!(said, if comes { "B\n" } else { "nothing\n" }, "{way}, {how}");
+                // Each of these waits for somebody by a file that this one makes.
+                let (_, mut gaps) = gaps_of(&record);
+                gaps.retain(|gap| !gap.starts_with("moved: go-on: "));
+                let is_whole = gaps.is_empty();
+                let here = |one: &&serde_json::Value| one["ask"]["file"] == reads;
+                let asked: Vec<_> = record["asked"].as_array().unwrap().iter().filter(here).collect();
+                // The digest of a file is in its answer. Of what was there or not at the first look nothing says what the unit read.
+                let has_it = asked.iter().any(|one| !one["got"]["found"].is_null()) && how != "takes-away";
+                if comes && is_whole && !has_it || !comes && !is_whole {
+                    wrong.push(format!("{way}, {how}, somebody comes: {comes}: {gaps:?}, {asked:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same where several threads ask for it at once. The kernel refuses each of them, and the recorder hears of one only after it took the
+/// call of another one. Where nobody comes, such a record can have a gap, since nobody can say then what the other one found.
+#[test]
+fn what_the_kernel_made_for_none_of_several_threads_is_not_the_units_own() {
+    let mut wrong = Vec::new();
+    for (way, comes) in ways().into_iter().flat_map(|way| [(way, false), (way, true)]) {
+        let scratch = common::Scratch::new("are-refused");
+        let names: Vec<_> = (0..40).map(|at| format!("n{at}")).collect();
+        let record = record_of(way, &scratch.at, &["are-refused"], Stdio::null(), || {
+            waits_until(way, &scratch.at.join("ready"));
+            if comes {
+                names.iter().for_each(|name| _ = scratch.write(name, "B"));
+            }
+            fs::write(scratch.at.join("go-on"), "").unwrap();
+        });
+        let said = fs::read_to_string(scratch.at.join("out")).unwrap();
+        assert_eq!(said, format!("{}\n", if comes { "B" } else { "-" }.repeat(40)), "{way}");
+        let (_, gaps) = gaps_of(&record);
+        let has_gap = |name: &str| gaps.iter().any(|gap| gap.starts_with(&format!("moved: {name}: ")));
+        let asked = record["asked"].as_array().unwrap();
+        let is_asked =
+            |name: &str| asked.iter().any(|one| one["ask"]["file"] == name && !one["got"]["found"].is_null());
+        let with_gap = names.iter().filter(|name| has_gap(name)).count();
+        println!("{way}, somebody comes: {comes}: {with_gap} of 40 with a gap");
+        if comes {
+            let held = names.iter().filter(|name| !has_gap(name) && !is_asked(name));
+            wrong.extend(held.map(|name| format!("{way}: {name} is no question and no gap")));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The kernel does not move a directory to where a full one is, nor to another disk. What is there is as it was, and the unit's own is
+/// where it was.
+#[test]
+fn what_is_where_a_directory_did_not_go_is_a_question() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        for (to, error) in [("full", libc::ENOTEMPTY), ("/dev/shm", libc::EXDEV)] {
+            let scratch = common::Scratch::new("does-not-move");
+            let elsewhere = format!("{to}/{}", scratch.at.file_name().unwrap().display());
+            let to = if to == "full" { to } else { &elsewhere };
+            let there = scratch.at.join(to);
+            fs::create_dir(&there).unwrap();
+            fs::write(there.join("x"), "B").unwrap();
+            let record = record_of(way, &scratch.at, &["does-not-move", to, "x"], Stdio::null(), || {});
+            let said = fs::read_to_string(scratch.at.join("out")).unwrap();
+            fs::remove_dir_all(&there).unwrap();
+            assert_eq!(said, format!("Err(Some({error}))\nB\n"), "{way}, {to}");
+            let (_, gaps) = gaps_of(&record);
+            let asked = record["asked"].as_array().unwrap();
+            let is_asked = asked.iter().any(|one| one["ask"]["file"] == format!("{to}/x"));
+            // The name is no name of the unit's own in the list either.
+            let is_listed =
+                asked.iter().any(|one| one["ask"]["dir"][0] == *to && one["ask"]["dir"][1] == serde_json::json!([]));
+            if !gaps.is_empty() || !is_asked || !is_listed {
+                wrong.push(format!("{way}, {to}: {gaps:?}, {asked:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Before a call that changes a file or takes its place, the recorder takes a last look at it. If the kernel refuses the call, that was not the
+/// last one: somebody else can still write there, and the unit reads that, by a descriptor that it has from before or as its first look at the
+/// file. Nor is what he writes the unit's own then.
+#[test]
+fn what_a_unit_reads_after_a_refused_call_is_looked_at_where_the_kernel_changed_nothing() {
+    let goes = |way: &'static str, reads: &str, comes: bool| {
+        // What the record asks of the file where there was no such call.
+        let (mut wrong, mut alone) = (Vec::new(), None);
+        for how in ["nothing", "unlink", "away", "over", "directory", "write", "empty", "cut", "mode", "times"] {
+            let scratch = common::Scratch::new(&format!("holds-{way}-{reads}-{comes}"));
+            let file = scratch.write("full/x", "A");
+            if reads == "locked" {
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            let record = record_of(way, &scratch.at, &["holds", how, reads], Stdio::null(), || {
+                waits_until(way, &scratch.at.join("ready"));
+                if comes {
+                    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+                    scratch.write("full/x", "B");
+                }
+                fs::write(scratch.at.join("go-on"), "").unwrap();
+            });
+            let said = fs::read_to_string(scratch.at.join("out")).unwrap();
+            let first = if reads == "before" { "A" } else { "" };
+            assert_eq!(said, format!("{first}{}", if comes { "BB" } else { "AA" }), "{way}, {how}, {reads}");
+            let (_, mut gaps) = gaps_of(&record);
+            gaps.retain(|gap| !gap.starts_with("moved: go-on: "));
+            let asked = record["asked"].as_array().unwrap().iter().find(|one| one["ask"]["file"] == "full/x").cloned();
+            let alone = alone.get_or_insert_with(|| asked.clone());
+            let is_moved = gaps.iter().any(|gap| gap.starts_with("moved: full/x: "));
+            let is_other = gaps.iter().any(|gap| !gap.starts_with("moved: full/x: "));
+            // Who read it before has read two things where somebody wrote there. Else the question about what it read is as good as a gap.
+            let is_told = is_moved || reads != "before" && asked.is_some() && asked == *alone;
+            if is_other || if comes { !is_told } else { is_moved || asked.is_none() } {
+                wrong.push(format!("{way}, {how}, reads {reads}, somebody writes: {comes}: {gaps:?}, {asked:?}"));
+            }
+        }
+        wrong
+    };
+    // Each waits most of the time.
+    let wrong: Vec<String> = std::thread::scope(|scope| {
+        let all = ways().into_iter().flat_map(|way| {
+            [("before", false), ("before", true), ("later", false), ("later", true), ("locked", true)]
+                .map(|one| (way, one))
+        });
+        let all: Vec<_> = all.map(|(way, (reads, comes))| scope.spawn(move || goes(way, reads, comes))).collect();
+        all.into_iter().flat_map(|one| one.join().unwrap()).collect()
+    });
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 

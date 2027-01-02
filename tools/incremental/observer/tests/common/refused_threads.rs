@@ -8,11 +8,23 @@ thread_local! {
     /// How many threads this one still makes, and how many it is refused after those.
     static LEFT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     static REFUSED: Cell<usize> = const { Cell::new(0) };
+    /// Whether this one still makes its threads where the others are refused theirs.
+    static MAKES: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether each thread of this process is refused one, and how many were.
 pub static NONE: AtomicBool = AtomicBool::new(false);
 pub static WERE: AtomicUsize = AtomicUsize::new(0);
+
+/// Refuses each thread of this process one from now on, but for what this does in this thread.
+#[allow(dead_code)] // not each program that has this module uses it
+pub fn refused_but_for<T>(does: impl FnOnce() -> T) -> T {
+    MAKES.set(true);
+    NONE.store(true, SeqCst);
+    let done = does();
+    MAKES.set(false);
+    done
+}
 
 /// Does this while this thread is refused so many threads, after so many that it gets. Gives how many it was refused.
 pub fn refused<T>(after: usize, many: usize, does: impl FnOnce() -> T) -> (T, usize) {
@@ -37,7 +49,7 @@ unsafe extern "C" fn pthread_create(
         extern "C" fn(*mut c_void) -> *mut c_void,
         *mut c_void,
     ) -> c_int;
-    if NONE.load(SeqCst) {
+    if NONE.load(SeqCst) && !MAKES.get() {
         WERE.fetch_add(1, SeqCst);
         return libc::EAGAIN;
     }

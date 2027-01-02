@@ -86,19 +86,26 @@ impl<'a> Table<'a> {
     }
 
     fn all(&self, step: impl Fn(&Form) -> &forms::Step) {
-        self.forms.iter().enumerate().for_each(|(number, form)| step(form)(&self.place(number)));
+        self.each(|form| Some(step(form)));
+    }
+
+    fn each(&self, step: impl Fn(&Form) -> Option<&forms::Step>) {
+        let steps = self.forms.iter().enumerate().filter_map(|(number, form)| Some((number, step(form)?)));
+        steps.for_each(|(number, step)| step(&self.place(number)));
     }
 }
 
 /// Runs a table: once from nothing, once with the files as they were, once with each change, and once more with them as
-/// they were. The first run is of the table too: all that is wrong is named, and not only the first.
+/// they were. The first run is of the table too: all that is wrong is named, and not only the first. A form that may not read a file finds the
+/// one of the run before in the second run, and is kept. In the last run it finds one that was made anew, and runs.
 fn holds(all: &[Form], is_root: bool, starter: &'static [&'static str]) {
     let table = Table::new(all.iter().filter(|form| form.is_root == is_root).collect(), starter);
     assert!(!table.forms.is_empty());
     let mut wrong = Vec::new();
     for (round, is_changed) in [("from nothing", false), ("put back", false), ("changed", true), ("as at first", false)]
     {
-        table.all(|form| &form.ready);
+        let is_left = |form: &Form| form.is_unread && round == "put back";
+        table.each(|form| (!is_left(form)).then_some(&form.ready));
         if is_changed {
             table.all(|form| &form.change);
         }
@@ -106,7 +113,7 @@ fn holds(all: &[Form], is_root: bool, starter: &'static [&'static str]) {
             let (must_run, says) = match &form.must {
                 _ if round == "from nothing" => (true, ""),
                 Must::RunAlways(says) => (true, says.as_str()),
-                Must::Run(says) => (is_changed, says.as_str()),
+                Must::Run(says) => (is_changed || form.is_unread && round == "as at first", says.as_str()),
                 Must::Keep => (false, ""),
             };
             if how.starts_with("ran") != must_run {

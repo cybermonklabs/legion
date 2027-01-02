@@ -6,7 +6,7 @@ mod refused_threads;
 
 use common::{Scratch, free, settings};
 use observer::{Settings, Watched, Way};
-use refused_threads::{NONE, WERE, refused};
+use refused_threads::{NONE, WERE, refused, refused_but_for};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -36,21 +36,41 @@ fn hear(from: &mut BufReader<File>) -> String {
 }
 
 /// The recorder traces only a process that sets such a handler, and one that asks for an address. The thread for that comes with the
-/// first of these calls, which the kernel holds until it is answered.
+/// first of these calls, which the kernel holds until it is answered. On a busy machine the recorder also asks for a thread that only
+/// serves beside the others, and where it is refused that one the record has nothing to say. So no record names more than were refused,
+/// and among some records is one that names them all.
 #[test]
 fn a_call_that_needs_one_more_thread_goes_on_without_it_and_the_record_says_so() {
     if !observer::can_notify() {
         return println!("not tried: the work is traced from its start, by a thread that is there");
     }
     let _alone = alone();
+    let mut all = Vec::new();
+    while all.len() < 20 {
+        let (named, refused) = goes_on_without_a_thread();
+        assert!(
+            (1..=refused).contains(&named),
+            "{named} handlers are in the record, and {refused} threads were refused"
+        );
+        all.push((named, refused));
+        if named == refused {
+            return;
+        }
+    }
+    panic!("no record names each thread that was refused: {all:?}");
+}
+
+/// Gives for how many handlers the record says that nobody traces their process, and how many threads the recorder was refused for
+/// them.
+fn goes_on_without_a_thread() -> (usize, usize) {
     let (scratch, one, two) = (Scratch::new("no-tracer"), free(), free());
     let odd = common::program(env!("CARGO_BIN_EXE_odd"));
     let line = format!("read x; trap : USR1; {odd} bind {one}; read x; trap : USR2; {odd} bind {two}; read x");
-    let mut watched = start(&scratch, Way::Notify, &line);
+    let before = WERE.load(SeqCst);
+    // From before the start on: the shell sets the first handlers before it reads a line.
+    let mut watched = refused_but_for(|| start(&scratch, Way::Notify, &line));
     let (mut to, from) = watched.pipes().unwrap();
     let mut from = BufReader::new(from);
-    let before = WERE.load(SeqCst);
-    NONE.store(true, SeqCst);
     to.write_all(b"\n").unwrap();
     let said = hear(&mut from);
     NONE.store(false, SeqCst);
@@ -68,13 +88,17 @@ fn a_call_that_needs_one_more_thread_goes_on_without_it_and_the_record_says_so()
     gaps.sort();
     let nobody =
         |of: &str| format!("network: {of}: nobody could see whether the work got the address that it asks for");
-    let times = if handlers > 1 { format!(" ({handlers} times)") } else { String::new() };
-    let wants = [
-        nobody(&one.to_string()),
-        nobody("a socket without an address"),
-        format!("signal: one can end a call of a process that the recorder may not trace{times}"),
-    ];
-    assert_eq!(gaps, wants);
+    let signal = gaps.pop().unwrap_or_default();
+    assert_eq!(gaps, [nobody(&one.to_string()), nobody("a socket without an address")], "and {signal}");
+    let times = signal.strip_prefix("signal: one can end a call of a process that the recorder may not trace");
+    let times = times.unwrap_or_else(|| panic!("{signal}"));
+    let named = if times.is_empty() { Some(1) } else { count(times) };
+    (named.unwrap_or_else(|| panic!("{signal}")), handlers)
+}
+
+/// The number in " (3 times)".
+fn count(times: &str) -> Option<usize> {
+    times.strip_prefix(" (")?.strip_suffix(" times)")?.parse().ok()
 }
 
 /// At the end the recorder looks at each path again, on several threads where there are many.

@@ -11,13 +11,18 @@ use std::process::{Command, Stdio};
 /// What the work says of its terminal: whether it can open it, and whether its standard error is one.
 const WORK: &str = "( : > /dev/tty ) 2> /dev/null && echo opens > said; [ -t 2 ] && echo is >> said; :";
 
-/// The two ends of a terminal that nobody has yet.
+/// The two ends of a terminal that nobody has yet. No program that another test starts meanwhile gets them.
 fn terminal(rows: u16) -> (OwnedFd, OwnedFd) {
-    let (mut ours, mut its) = (0, 0);
-    let none = std::ptr::null_mut();
-    let mut size = libc::winsize { ws_row: rows, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
-    assert_eq!(unsafe { libc::openpty(&raw mut ours, &raw mut its, none, none.cast(), &raw mut size) }, 0);
-    unsafe { (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(its)) }
+    let how = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let size = libc::winsize { ws_row: rows, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
+    unsafe {
+        let ours = libc::posix_openpt(how);
+        let mut name = [0; 64];
+        assert_eq!((libc::unlockpt(ours), libc::ptsname_r(ours, name.as_mut_ptr(), name.len())), (0, 0));
+        let its = libc::open(name.as_ptr(), how);
+        assert!(its >= 0 && libc::ioctl(its, libc::TIOCSWINSZ, &raw const size) == 0);
+        (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(its))
+    }
 }
 
 /// Runs the work under a recorder that is in a session of its own, which has a terminal or not, and whose standard error is one or a
@@ -106,6 +111,40 @@ fn an_open_of_the_terminal_of_the_session_has_a_fact_of_its_own() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A terminal has a name of its own too. What somebody types there is in no record.
+#[test]
+fn what_somebody_types_at_a_terminal_that_is_opened_by_its_name_is_a_gap() {
+    let program = common::program(env!("CARGO_BIN_EXE_odd"));
+    let mut wrong = Vec::new();
+    for way in if observer::can_notify() { &["notify", "trace"][..] } else { &["trace"] } {
+        for (work, says, is_gap) in [
+            (format!("{program} reads-a-line NAME"), "typed\n", true),
+            (": > NAME".to_owned(), "", false),
+            ("[ -c NAME ] && echo there".to_owned(), "there\n", false),
+        ] {
+            let scratch = Scratch::new("terminal-by-name");
+            let (ours, its) = terminal(24);
+            let name = std::fs::read_link(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&its))).unwrap();
+            // It is there as long as this end is open.
+            let mut ours = std::fs::File::from(ours);
+            std::io::Write::write_all(&mut ours, b"typed\n").unwrap();
+            let work = work.replace("NAME", name.to_str().unwrap());
+            let mut recorder = Command::new(common::program(env!("CARGO_BIN_EXE_incremental-observe")));
+            recorder.args(["run", "--by", way, "-o", "record", "--variable", "PATH", "--", "/bin/sh", "-c", &work]);
+            let done = recorder.current_dir(&scratch.at).stdin(Stdio::null()).stderr(Stdio::null()).output().unwrap();
+            let record = std::fs::read_to_string(scratch.at.join("record")).unwrap();
+            let got = (
+                String::from_utf8(done.stdout).unwrap(),
+                record.contains("what somebody types there is not in the record"),
+            );
+            if got != (says.to_owned(), is_gap) || record.contains("\"whole\":true") == is_gap {
+                wrong.push(format!("{way}, {work}: {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Who only writes to the terminal can still ask how large it is.

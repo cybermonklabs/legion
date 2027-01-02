@@ -114,6 +114,10 @@ recorder looks (`src/order.rs`). So the record has what the unit saw in either o
 one is made. To open a pipe with a name is such a call, and there nobody waits. Any other wait ends after five seconds: the record names
 it, and no call of that unit waits again.
 
+The recorder also notes what a call makes, writes to, moves or takes away before the kernel does that, and the kernel can refuse it. Once the
+recorder knows that, it takes back what it noted, and what the unit read there before is looked at again at the end. If another call of the
+unit used the place in between, nobody can say what that one found, and the unit has the gap `moved`.
+
 So these units are not kept, or not each time:
 
 - **A unit that waits in a loop for a file that another one makes**, such as a socket or a "ready" file of a server. It saw
@@ -161,6 +165,14 @@ A file that a unit looked for, did not find and then made stays a question (`not
 a result. So a unit that keeps a cache runs a second time before it is kept: the first run made the cache, and the second
 one read it.
 
+A path that nobody lets the work get to is `not readable`. A file or a directory that is there and may not be read is another thing: a look
+at it says that it is there, and how large it is, and a program can rest on what it holds without reading it. Nobody here can say what that
+is, so the answer has its number, its size and the time at which the kernel last noted a change of it, of its rights or of its owner
+(`ctime`, which no program can set back). In a copy of the tree and on another machine these are others, so the unit runs again there, also
+one that only meets such a file, as a search through `PATH` does at a `sudo` with the rights 4111. That it may not be read is what the read
+came to, and not what its rights say, since a rule of the kernel beside them can refuse it too. A program that may be run and not read is a
+gap (`program`): nobody knows which interpreter or loader the kernel starts for it.
+
 What the work may do with a path is a question of its own where the work rested on it, since the content of a file is the same
 without the right to write there: `{"may":["data.txt","write"]}`.
 
@@ -169,7 +181,8 @@ without the right to write there: `{"may":["data.txt","write"]}`.
 - `run`: a program that was started, and a directory that a process went into, or that refused a look at what is in it.
 - `read`: a directory that was opened and not listed, or watched. What is read or listed is a question already.
 - `access` and its like, for the right that was asked for. They have the same answer where the right was missing and is given. They
-  tell nothing of what a file holds, so what it holds is no question for them.
+  tell nothing of what a file holds, so what it holds is no question for them. Whether anything is there is a question of its own (`link`),
+  for each link on the way and for where the last one leads.
 
 The kernel says it for this user (`faccessat2`), so a list of rights, a disk that nobody may write to and the capabilities of
 root all count, and the mode bits alone never do. Three things are no question. The right to write to a unit's own result:
@@ -207,6 +220,10 @@ what the kernel says of the call itself, as `EINVAL` for a socket that has an ad
 A call to a server of the unit's own is no gap, but the kernel has to pick a port for the unit's end of it. Where the network
 has more than half as many sockets as there are ports to pick from, nobody can say that one was left, and that is a gap too.
 
+Each socket stays in the network in which it was made, and the recorder asks about the network that it has itself. So a call that
+takes a process into another network is a gap: `host` for `unshare` or `clone` with `CLONE_NEWNET`, also for a thread, and `namespace`
+for `setns`. From then on each question about the network is the gap `host` too, in every unit of the recording.
+
 A fact of the machine that changed after the work asked for it and before the record was made is the gap `host`.
 
 "Nothing is there" and "nobody may" are answers, and the work gets the same ones. Every other error of a look says only that the
@@ -218,19 +235,47 @@ lacked something, it can have missed more than that one look. So then it is the 
 
 | Way | Where | What it costs |
 | --- | --- | --- |
-| seccomp user notification | Linux 5.19 and later, unless a container refuses `close_range`: this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
+| seccomp user notification | Linux 5.19 and later, unless a container refuses `close_range` | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
 | `ptrace` with the same filter | also an older Linux, and gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
 
-That is the stop alone. With what the recorder does in it, work that only asks for files takes many times as long as without a
-recorder, and the more so the more of it runs at once, since two threads serve all units of one plug-in. The worst case known are
-C files of one line and six headers each, compiled by `gcc -O1 -c` as units of one plug-in (medians of 8 runs of each, by turns):
+That is the stop alone. What the recorder does in it comes on top: 20 to 30 µs of its processor time for a call on average, and about as
+much by the clock where two threads serve many processes at once. So **the price follows how many calls stop in each second of the
+work, and not how long the work is**. The aim is at most 10 % by the clock for each test target. Medians, by turns with and without:
 
-| Files | `make` | Watched | |
-| --- | --- | --- | --- |
-| 240, 8 at once | 1.7 s | 9.4 s | 5.6 times as long |
-| 600, 30 at once | 1.5 s | 25 s | 17 times as long |
+| Work | Calls that stop in a second of work | Without | Watched | |
+| --- | --- | --- | --- | --- |
+| The 95 test files of a project under Bun, as one target | about 500 | 133.6 s | 135.8 s | 1.7 % longer, and 9.7 % more processor time |
+| 30 of these files, without the one that takes longest | not counted | 17.8 s | 20.3 s | 15 % longer |
+| A Lean module of 28 units, built from nothing, with the recorder on its 18 native steps | about 16,000 in these steps | 2.20 s | 2.69 s | 22 % longer |
+| 153 Go tests, each a unit, which start `git` and other programs, 30 at once | about 35,000 | 11.1 s | 88 s | 8 times as long |
+| 240 C files of one line and six headers, `gcc -O1 -c`, 8 at once | about 27,000 | 1.7 s | 9.4 s | 5.6 times as long |
+| 600 of them, 30 at once | about 27,000 | 1.5 s | 25 s | 17 times as long |
+| 248 tests under Bun that open many connections to addresses of the machine itself | not counted | 18 s | 90 s | 5 times as long |
 
-Such a compile makes about 2,000 calls that stop, and little else. Work that computes loses less.
+**So the aim is met for the first row alone.**
+
+- **Bun:** the stops are not what costs there. They take half a second of the 25 that the recorder adds. Under it the main threads of the
+  program move from one processor to another 1,872 times and not 107 times, and why is not known yet. By `ptrace` the same work has
+  2.9 % more processor time, and the 30 files take 9 % longer.
+- **Connections to the machine itself:** for each one the recorder reads the kernel's tables of sockets. Whether that is the cause, and what
+  to do about it, is being looked at.
+- **Lean:** of the 0.89 s of processor time that come on top, the stops take 0.27 s. Most of the rest is a fixed price: in a build that
+  starts with an empty store, the 18 records take 590 ms, and 506 ms of them are the one read of 211 files of the toolchain with 619 MB.
+  In a project of 22,340 units with 529 such steps all records together take 4.0 s of a build of 761 s.
+- **Work that starts many other programs** is the worst case known. In the 153 tests 3.2 million calls stop, and only one in seven of
+  them notes something new. Such a program looks at hundreds of files at its start and does little else. A quarter of the stops are
+  handlers for signals (`rt_sigaction`), of which a program in Go sets 50 at its start; they are the cheapest ones and take 5 % of
+  the time. More threads do not help: two serve all units of one plug-in, from four units at once on they are busy all the time, and more of them wait
+  for each other (4 threads 82 s, 8 threads 88 s, 16 threads 108 s). So such work is to be kept by what its own language says of it,
+  as the plug-in for Go tests does.
+
+Where the kernel can refuse a call that changes something, its thread stops once more behind it. Against the recorder that did this for
+fewer calls, the 153 Go tests have 7,008 more stops of 3.19 million, and the Lean module 27. By the clock the module takes between 1 % less
+and 2.5 % more than with that recorder, and for the Go tests eight rounds by turns gave no verdict. Where such a call is refused and another
+thread used the same place meanwhile, the record has a gap. That never came in these Go tests, in the Lean module and in the 95 files under
+Bun.
+
+Nobody has the recorder on who does not ask for it.
 
 Each directory on the way to a file is looked at when a unit first comes there and once more when the unit ends, since only its two
 times say that a stranger moved it away and back. Without that a wrong result could be kept, so its price is accepted. A Lean project
@@ -276,8 +321,11 @@ How a signal ends no such call (`src/guard.rs`):
 - The kernel wakes a traced thread also for a signal that its process ignores, such as the end of a child, and a wait like
   `epoll_wait` then says `EINTR`. The recorder has the kernel make that call again too, here and where it traces the whole work.
   Nobody knows how long such a call had waited by the first of these signals, so from then on it has its whole time once more, however
-  many of them come: it ends after up to twice its time. A call that waits on a socket with a time of its own (`SO_RCVTIMEO`) has its
-  whole time again after each.
+  many of them come: it ends after up to twice its time. Where that time stands in the program's memory (`epoll_pwait2`,
+  `io_getevents`, `semtimedop`, `rt_sigtimedwait`), the recorder does not change it, and the kernel begins with the whole of it after
+  each signal: such a call ends after up to three times its time. Measured: one of 0.4 seconds, with signals after 0.3 and 0.65
+  seconds, took 1.05 seconds. A call that waits on a socket with a time of its own (`SO_RCVTIMEO`) has its whole time again after
+  each.
 - Beside its signals and its forks nothing of such a process stops for that. A Go program sets no such handler; `dash`, `bash`,
   Python and Node do.
 - A process has one tracer. Before one of the work traces such a process, the recorder lets it go, and that is a named gap
@@ -291,7 +339,7 @@ How a signal ends no such call (`src/guard.rs`):
   more (`exit`, `exit_group`): one that is gone and did not was killed. A process that is killed right after such a call is taken for
   one whose call was given up, and its unit runs again without need.
 
-What a program gets in another way because it is watched. In each case its record has a gap, so no result of it is kept:
+What a program gets in another way because it is watched. In each of these cases its record has a gap, so no result of it is kept:
 
 - **By both ways of watching:** a seccomp filter of the program's own that stops a call for a tracer (`SECCOMP_RET_TRACE`). The kernel
   makes that call, which fails when nobody watches. It also refuses the program seccomp's strict mode. A filter that only refuses calls, or
@@ -301,6 +349,11 @@ What a program gets in another way because it is watched. In each case its recor
 - **Only by notification:** the kernel refuses the program a seccomp filter with a listener of its own
   (`SECCOMP_FILTER_FLAG_NEW_LISTENER`, `EBUSY`). Where the recorder traces, the program gets one, and the recorder does not see the calls
   that it answers. That is a gap too.
+
+One such thing is no gap: **what a process asks about itself.** `/proc/self/status` has the recorder in `TracerPid`, `Seccomp`,
+`Seccomp_filters` and `NoNewPrivs`, and `prctl` in `PR_GET_SECCOMP` and `PR_GET_NO_NEW_PRIVS`. Programs read that file for other things, such
+as the memory that they have, so a gap there would take the record from all of them. A program that does something else because somebody
+watches it gives the result of a watched run, and that one is kept.
 
 What stays: two equal calls for a lock or a connection, one right after the other and with nothing between them that the
 recorder sees. If a signal ends the second one before the recorder took it, it says `EINTR`, though it had nothing to wait for.
@@ -336,6 +389,19 @@ goes on. Six looks (a stat, a read, a listing, a link on the way, a directory ab
 recorder's yes and the kernel's answer until the other unit has made its change. `PAIRS=20000 PAIRS_FROM=1 cargo test --test
 pairs by_chance` takes other pairs than the 400 of each run, and says for each one that fails how to run it again.
 
+`src/refused.rs` does the same for what the kernel refuses or gives: two or three calls of a unit for one name, each with each answer of the
+kernel, and somebody else who writes there at each moment. What is right it asks of the kernel: the same calls, alone, at each start at
+which the record holds. A run takes the orders in which a planted fault was found, and a fixed share of the others.
+`REFUSED_PART=1/48 cargo test --lib refused::` takes the first of 48 parts of all orders, and of forty for each group of three calls.
+
+`src/at_path.rs` takes each call with a path, in each form in which it asks for something else, with each thing that can be at a path and on
+the way to it: nothing, files and directories with and without each right, and links to each of them, to nowhere and over one another. The
+record of each one is held against each other such tree, and where the kernel gives the call something else there, the record may not hold.
+It does the same for each call after another one at the same path, and where a rule of the kernel (Landlock) keeps the files from being
+read though their rights say otherwise. The list of calls is checked against the text of `src/world.rs`. The
+trees are in `src/at_path.txt`, one in each line, so that any other program that keeps results by what it asked of a path can go through
+them too. A run takes each call alone, the pairs in which a fault was found, and a fixed share of the others; `AT_PATH_PART=1/1 cargo test --lib at_path::` takes all.
+
 ## What it does not do
 
 - **x86-64 Linux only.** The call numbers and the filter in `src/filter.rs` are of that machine, and `src/trace.rs` reads
@@ -353,6 +419,15 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
 - **What comes and goes while a unit runs, by somebody who is not watched.** Three things leave no trace: a file made where
   nothing was and gone again before the unit ends; a name that comes to a listed directory and goes within one tick of the
   clock; and a file that has its old content again at the end, where the unit read it in between.
+- **Three answers leave something out of the machine.** A program can see each of these, and its result is kept over a change:
+  - `memory` is the smaller of the machine's memory and the limit of the group. The machine's memory changes and the group's limit, which
+    is smaller, stays the same: `sysinfo` and `/proc/meminfo` say something else then.
+  - `cpus` is how many processors the work may use. It may use others, and as many: `sched_getaffinity` says something else then.
+  - A device file is asked for by its kind, `character device` or `block device`. Another device of that kind comes in its place: a look at
+    it says another number then. Whoever reads from a device beside the known ones, such as `/dev/null`, has a gap.
+- **The rights and the owner of a file**, but whether its owner may run it. What the work may do there is a question of its own (`may`), and
+  that is the same while the kernel lets the work do the same. A look (`stat`) says more, and a program that rests on that is kept over a
+  `chmod` or a `chown`. Of a file or a directory that may not be read these two change the answer, since they change the time in it.
 - **A file with two names, and a directory that is mounted at two places.** A program that compares inodes sees that two paths
   are one thing. For directories the record asks for each link on the way, which says it. For these two no question does.
 - **A descriptor that another thread closes or puts something else in, while a call goes from it** (`openat`). The recorder looks where
@@ -377,6 +452,7 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
 - **The terminal.** A unit that opens the terminal of its session for reading runs each time while a terminal is there: what somebody
   types is in no record, and the recorder does not stop at a `read`, so it can not tell whether the unit only asked for the size.
   Without a terminal, as in CI, the unit is kept. One that opens it only for writing is kept while its size stays the same.
+  A terminal that it opens for reading by its name (`/dev/pts/3`) is such a gap too, whoever has it.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than
@@ -424,8 +500,14 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
     answer where somebody has the file open for writing at the end and nobody had at the look. If that one has let go of it by
     then, or another unit read the file before and its digest is known, such a change goes unnoticed.
   - A writer on another machine that shares the mount is seen only by the time of the file.
-- **A stranger who writes to what a unit wrote.** What a unit wrote itself is no question of it, so nobody waits for the clock
-  there. If a program outside the work changes that file before the unit reads it back, the record does not say so.
+- **A stranger who writes to what a unit wrote.** What a unit wrote itself, or opened to write there, is no question of it, so nobody waits
+  for the clock there. If a program outside the work changes that file before the unit reads it back, the record does not say so.
+- **Who comes to the unit.** If a program outside the work sends something to a server or a socket that the unit opened, or writes into its
+  named pipe or into a terminal that the unit made (`/dev/ptmx`), the unit reads that and the record does not say so. It is the same
+  where such a program puts its own server in the place of the unit's in the instant after the unit made it.
+  Nobody comes there where the recorder is started in a network of its own (`unshare --map-root-user --net`, with `lo` up) and the
+  unit has its sockets and pipes in a directory that no other user may enter. A terminal of its own can only be opened by the same user
+  and by root.
 - **A stranger who writes to a file in the instant before the unit moves it or writes to it.** The recorder looks before the kernel makes
   a call. Where the unit takes away or moves what it did not make, the recorder asks afterwards what the kernel gave. So it notices that
   somebody took the file away in between, or put one where none was. The kernel does not say what was in the file by then. If a stranger
@@ -438,5 +520,8 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   would have made, whoever made it. Anything else that somebody made first is a gap (`moved`).
 - **What comes in by a copy of standard output or standard error.** Either can be a socket or a terminal, and then it can be read from as
   well. A read from descriptor 1 or 2 is a gap. One from a copy that `dup` made of it is not seen.
-- Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
-  to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.
+- Where the work mounts something or takes another root (`mount`, `chroot`, `pivot_root`, `open_tree` and the like, `setns`), a path
+  does not mean to it what it means to the recorder, which reads paths from outside. That is the gap `namespace`, and so is each later
+  question about a path, in every unit of the recording: a process keeps what it opened and where it is for its next unit, and can hand
+  a directory to another one. So one such call, as the sandbox of Chrome or `bwrap` makes, ends the reuse for all later units of the
+  same recording.
