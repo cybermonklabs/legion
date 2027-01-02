@@ -2,7 +2,6 @@ package documentkit
 
 import (
 	"context"
-	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
@@ -51,13 +50,12 @@ func PlanDocumentWriteRefusal(ctx context.Context, q core.Queryer, writer core.I
 	return true, requireTaskPlanWrite(ctx, q, writer, *artifact.IssueKey, artifact.Project, "")
 }
 
-func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact model.Artifact, author model.Actor) error {
-	ctx := r.Context()
-	caller, _, ok := core.AdmittedCallerOf(r)
+func (s *Server) RequirePlanDocumentWrite(ctx context.Context, tx pgx.Tx, artifact model.Artifact, author model.Actor) error {
+	caller, _, ok := core.AdmittedCallerIn(ctx)
 	if !ok {
 		return core.ErrNoAdmittedCaller
 	}
-	writer, err := s.IssueWriterAs(r, caller, author)
+	writer, err := core.IssueWriterAs(ctx, caller, author)
 	if err != nil {
 		return err
 	}
