@@ -114,7 +114,11 @@ func (b *Bot) journalsAsSeen(ctx context.Context, s Staging, seen evaluated) (bo
 		return false, err
 	}
 	judged := mergewindow.JournalDecisions(seen.snapshot, seen.evaluation)
-	return !slices.ContainsFunc(numbers, func(number int) bool { return recorded[number] != judged[number] }), nil
+	return !slices.ContainsFunc(numbers, func(number int) bool {
+		r, j := recorded[number], judged[number]
+		r.Admission, j.Admission = "", ""
+		return r != j
+	}), nil
 }
 
 func readAfterRunEnd(e mergewindow.Evaluation, push StagingPush) bool {
