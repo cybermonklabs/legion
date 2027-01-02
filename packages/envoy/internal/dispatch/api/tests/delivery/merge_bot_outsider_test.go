@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -160,6 +161,7 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 		{id: 202, sha: "s2", branch: "automation/merge-bot/VAULT-1-fix", created: shadowAt(10, 30), conclusion: "success"},
 	}, func(options *testserver.TestServerOptions) {
 		options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
+		options.Register = apptest.RegisterModules
 	})
 	apitest.SeedPeople(t, database, "alice", "bob")
 	apitest.CreateTestProject(t, handler, "HUB", "VAULT")
@@ -260,7 +262,8 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 // prefix is not named. A visible pull request's departure keeps its words where they speak of it, of
 // the files it conflicts on or of the layer below it, and where a batch without a hidden one left
 // together; the merge window's line on one that was not ready goes from every batch. The shadow report
-// names bob no test at all, a visible pull request's included. An agent of alice's whose token names
+// names bob no test at all, a visible pull request's included. The addresses of /api/internal answer
+// each of them the same records. An agent of alice's whose token names
 // HUB alone is answered bob's bytes, though the list names alice. Alice is answered the bytes of
 // before, and so is bob while VAULT is public.
 func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T) {
@@ -286,6 +289,10 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 			target := "/api/v2/merge-bot/" + route + "?repo=" + shadowRepo + "&day=" + shadowDay.Format(time.DateOnly)
 			answers[route] = outsiderAnswer(t, handler, request(target))
 		}
+		day := "?repo=" + shadowRepo + "&day=" + shadowDay.Format(time.DateOnly)
+		requireSameAnswers(t, "the shadow report at its internal address", map[string]string{"shadow": outsiderAnswer(t, handler, request("/api/internal/merge-bot/shadow"+day))},
+			map[string]string{"shadow": answers["shadow"]})
+		requireSameRecords(t, stagingList.address, pagedRecords(t, handler, 2, stagingList.address+day, request), stagingList.wholeRecords(t, answers["staging"]))
 		return answers
 	}
 
