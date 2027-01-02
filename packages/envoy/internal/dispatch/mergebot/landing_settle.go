@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/checknames"
@@ -206,6 +207,22 @@ func heldInDoubt(merges []MergeAction, except uuid.UUID) map[int]int64 {
 		}
 	}
 	return held
+}
+
+func directCallMayStillLand(merges []MergeAction, unit []Member, now time.Time) (int64, time.Time, bool) {
+	for _, a := range merges {
+		if !a.directPending() || !a.ConfirmedAt.IsZero() || a.PostedAt.IsZero() {
+			continue
+		}
+		layer := a.Layers[0]
+		if !slices.ContainsFunc(unit, func(m Member) bool { return m.Number == layer.Number && m.Head == layer.Head }) {
+			continue
+		}
+		if until := a.PostedAt.Add(landUnitBudget + mergewindow.GitHubWorks + mergewindow.GitHubClockSkew); now.Before(until) {
+			return a.ID, until, true
+		}
+	}
+	return 0, time.Time{}, false
 }
 
 func topMoved(ctx context.Context, store LandStore, reads LandReads, repo string, a MergeAction) (bool, error) {
