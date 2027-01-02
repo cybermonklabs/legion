@@ -72,7 +72,9 @@ In `another-agent`, only the socket of the launcher is stood in: it names the se
 The command does not print the words of Dispatch, so the pass-through keeps its status and its words.
 A request that does not reach Dispatch makes the result unknown.
 
-In `cancelled`, the run sends the late message itself, so the sender that the agent sees is the account of the run and not the daemon.
+In `cancelled`, the run tells the implementer to start, because the message of the daemon is held.
+Dispatch gives a message up after some seconds when the session is not live yet, so the run writes it again until it is not failed.
+The run sends the late message itself, so the sender that the agent sees is the account of the run and not the daemon.
 The text is word for word the one that the daemon sent for the cancelled launch, as the door `envoy` kept it.
 The daemon's own message cannot come this late: Envoy gives it only to a session that is live, and it refuses a request whose proof of identity is old.
 

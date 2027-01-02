@@ -173,6 +173,9 @@ Times are in Unix seconds.
 
 - `daemon-pods`: the UID of each pod of the daemon that is not ending, so an empty list while the daemon is down.
 
+- `comments`: each message of Dispatch to the session of ROLE, as `text` and `state`.
+  `state` is what Dispatch says of its last delivery; it is `failed` when the session was not live for some seconds, and nobody sends that message again.
+
 - `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
   `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
   `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and `v1` for one below `legion worker-shim`.

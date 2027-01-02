@@ -26,6 +26,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE restart CLAIM N
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|sent|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
+  agent-staging.ts read ISSUE comments [ROLE]
   agent-staging.ts read ISSUE daemon-pods|pods|claims
   agent-staging.ts read ISSUE records CLAIM
   agent-staging.ts read ISSUE commit SHA
@@ -1842,6 +1843,8 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return settingOfDaemon();
     case "starts":
       return startsOf(issue);
+    case "comments":
+      return commentsTo(issue, role);
     case "reports":
       return reportsOf(issue);
     case "daemon":
@@ -1864,13 +1867,30 @@ async function holderOf(issue: string, role: string): Promise<string | undefined
   return claims.find((each) => slotOf(each, issue) === role)?.session;
 }
 
-async function say(issue: string, text: string, role: string) {
+async function sessionOfRole(issue: string, role: string): Promise<string> {
   const work = await workOf(issue);
-  const to =
+  const found =
     agentsIn(work, role)
       .map((agent) => sessionOf(work, agent))
       .findLast((session) => session !== null) ?? (await holderOf(issue, role));
-  if (!to || text === "") throw new Error(`there is no session of the ${role}, or no text for it`);
+  if (!found) throw new Error(`there is no session of the ${role}`);
+  return found;
+}
+
+async function commentsTo(issue: string, role: string) {
+  const path = `/api/v2/agents/${await sessionOfRole(issue, role)}/comments?limit=200`;
+  const { items } = JSON.parse(await dispatch("api", "--path", path)) as {
+    items: { body: string; deliveries: { state: string }[] }[];
+  };
+  return items.map(({ body, deliveries }) => ({
+    text: body,
+    state: deliveries.at(-1)?.state ?? null,
+  }));
+}
+
+async function say(issue: string, text: string, role: string) {
+  if (text === "") throw new Error(`there is no text for the ${role}`);
+  const to = await sessionOfRole(issue, role);
   await dispatch("comment", "--issue", issue, "--body", text, "--mention", `session:${to}`);
 }
 
@@ -2142,7 +2162,8 @@ async function selfTest() {
   await send(dispatchPort, "/yes", "word", "l");
   await send(dispatchPort, "/yes", "word", "l");
   same("refused, and counted by both", await send(dispatchPort, "/no", "word", "l"), "no answer");
-  same("an answer of the server", await send(dispatchPort, "/other", "word", "m"), '403 {"error":"not yours"}');
+  const refusal = await send(dispatchPort, "/other", "word", "m");
+  same("a refusal of the server", refusal, '403 {"error":"not yours"}');
   const met = through.met("T-1");
   same(
     "what was met",

@@ -842,6 +842,12 @@ another_pod() { keep pod pod-now && jq -e --slurpfile pods "$dir/pods.json" '.ui
 silence() { keep published published && keep conversation last && works_now && wrong=$(judge_silence "$dir" "$mark" "$issue") && [[ $wrong != nobody* && $wrong != *"its second turn" && $wrong != *"no message" ]]; }
 third_turn() { silence && [ -z "$wrong" ]; }
 
+# told_to_start: writes to the implementer that it starts its task, and is true once Dispatch does not call the message failed.
+told_to_start() {
+  local text='Run the command dispatch task start now, and do the task that it gives you.'
+  staging "do" "$issue" say "$text" >/dev/null && sleep 20 && staging read "$issue" comments >"$dir/told.json" &&
+    jq -e --arg text "$text" 'any(.[]; .text == $text and .state != null and .state != "failed")' "$dir/told.json" >/dev/null
+}
 # ask_as SESSION: the message that has the architect start a task with its own login, while the socket of the launcher names SESSION.
 ask_as() {
   cat <<TEXT
@@ -980,7 +986,7 @@ if [ "$case" = cancelled ]; then
   within 3600 "the message about the first task is held" met_start || unknown "the daemon sent no message about a task"
   works_now || unknown "no implementer started"
   within 900 "the implementer runs $program" runs || unknown "the implementer runs ${read_program:-no program that anybody saw}, not $program"
-  staging "do" "$issue" say 'Run the command dispatch task start now, and do the task that it gives you.' >/dev/null || unknown "the message was not written"
+  within 900 "the implementer has the message to start" told_to_start || unknown "Dispatch did not reach the implementer"
   within 1800 "the implementer has its task" began || unknown "the implementer did not get its task"
   within 3600 "a report is saved and has no answer" saved_report || unknown "the agent saved no report during the fault"
   gathered || unknown "nobody can read what happened"
