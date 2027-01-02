@@ -7,7 +7,7 @@ const problems=[];
 const require=createRequire(process.env.ASKS_ROOT??'/legion/scratch/tmp/i9504/people/wt/packages/dispatch/package.json');
 const {chromium,webkit}=require('@playwright/test');
 const engine=process.env.ASKS_ENGINE??'';
-const base='http://127.0.0.1:24230';
+const base=process.env.ANY_BASE??'http://127.0.0.1:24230';
 const say=(what,value)=>console.log('PAGE|'+part+'|'+what+'|'+(typeof value==='string'?value:JSON.stringify(value)));
 const call=async(who,method,path,body)=>{const began=Date.now();const answer=await fetch(base+path,{method,headers:{'X-Dispatch-User':who,'Content-Type':'application/json',Origin:base},body:body&&JSON.stringify(body)});return {status:answer.status,ms:Date.now()-began,text:(await answer.text()).slice(0,260)}};
 const olga='olga@example.com',mia='mia@example.com',ada='ada@example.com';
@@ -114,11 +114,40 @@ for(const size of sizes.filter(one=>!onlySize||one.name===onlySize)){
     await open();const after=await text();want(n('a new load of the page shows the message no more'),!after.includes('has not confirmed yet'),{found:after.match(/.{0,40}has not confirmed yet.{0,40}/)?.[0]??null});
     await set('public');await put(D,false);
   }
+  if(part==='store'){
+    const confirm=()=>{try{return execFileSync(process.execPath,[process.env.DAEMON_TOOL,'confirm',process.env.DAEMON_KEY,base,key]).toString().trim()}catch(error){return 'FAILED '+String(error.stdout??error)}};
+    const unsure=async()=>(await state()).alerts.join(' ').replace(/\s+/g,' ');
+    const done=async limit=>{const from=Date.now();while(Date.now()-from<limit){const a=await state();if(a.alerts.length||(a.checked==='true'&&!a.disabled&&!/Saving/.test(await text())))return Date.now()-from;await sleep(150)}return -1};
+    for(const after of [6000,16500]){
+      await fresh();await press(await spot());const ok=await asked();sent=[];const began=Date.now();if(ok)await hit(button('Add and make private'));
+      await sleep(after-(Date.now()-began));const before=await now(),saving=/Saving/.test(await text());
+      want(n(`(d) ${after/1000} s into the wait, with no confirmation yet, the page shows no message and no end of the wait`),ok&&before.alerts.length===0&&before.dialogs===0&&(before.disabled||saving||before.checked==='false'),{saving,...before,writes:writes()});
+      const said=confirm(),took=await done(12000);await sleep(500);const s=await now();
+      want(n(`(d) the session database confirms ${after/1000} s after the press: the page shows the project as private, the person on the list, and no message`),said.includes('|200 ')&&took>=0&&s.server==='private'&&s.listed===1&&s.checked==='true'&&s.visibility==='Visibility: Private'&&s.alerts.length===0&&s.dialogs===0,{said,took,...s,writes:writes()});
+    }
+    await set('public');await put(D,true);await open();sent=[];const began=Date.now();await press(await spot());
+    for(let i=0;i<80&&!(await state()).alerts.length;i++)await sleep(400);const came=Date.now()-began,first=await unsure();
+    want(n('(d) no confirmation within 20 s: the page shows the sentence about the session database'),first.includes('The project is private in Dispatch. Its session database has not confirmed yet that it is closed to others. It keeps trying.')&&!first.includes('Envoy'),{came,first,...await now(),writes:writes()});
+    const said=confirm();await sleep(4000);note(n('(d) 4 s after a late confirmation the page shows'),{said,alerts:await unsure()});
+    await open();const s=await now();want(n('(d) after the late confirmation a new load shows the project as private and no message'),said.includes('|200 ')&&s.server==='private'&&s.checked==='true'&&s.alerts.length===0,{said,...s});
+    await call(ada,'PUT',access(free),{visibility:'public'});await page.goto(`${base}/projects/${free}/access`);await sw().waitFor({timeout:30000});await sleep(800);sent=[];const from=Date.now();await press(await spot());let q=0;for(let i=0;i<10;i++){q=Math.max(q,await dialog().count());await sleep(150)}
+    await done(25000);const spent=Date.now()-from,f=await state();want(n('(d) a project that never had a daemon waits for no session database: private within 12 s, no question, no message'),spent<12000&&q===0&&f.checked==='true'&&f.visibility==='Visibility: Private'&&f.alerts.length===0,{spent,...f,writes:writes()});
+    await call(ada,'PUT',access(free),{visibility:'public'});await set('public');await put(D,false);
+  }
+  if(part==='stays'){
+    const issue=key+'-1',see=async(who,path)=>{const c2=await browser.newContext({...size.options,extraHTTPHeaders:{'X-Dispatch-User':who}}),p2=await c2.newPage();await p2.goto(base+path);await sleep(3500);const all=await lines(p2);await c2.close();return all.join(' | ')};
+    await open();const s=await now();want(n('the project that was private before the new build is still private, and its owner sees the switch on'),s.server==='private'&&s.checked==='true'&&s.visibility==='Visibility: Private'&&s.alerts.length===0,s);await shot('8-stays'+(process.env.ANY_MODE??''));
+    for(const [who,sees] of [[olga,true],[mia,true],['noa@example.com',false]]){
+      const shown=await see(who,`/issues/${issue}`),api=await call(who,'GET',`/api/v1/issues/${issue}`),title=`Kept closed in ${key}`;
+      want(n(`${who} ${sees?'goes on reading':'still cannot read'} the issue ${issue}`),api.status===(sees?200:404)&&shown.includes(title)===sees,{api:api.status,text:sees?'':api.text,shown:shown.slice(0,500)});
+    }
+    sent=[];await press(await spot());const ok=await asked(),w=await words();want(n('a press on it asks whether to make it public'),ok&&/public/i.test(w),{w,writes:writes()});await leave();
+  }
   if(part==='static'){
     const today='This project cannot be made private yet. It is still public.';
     await open();await press(await spot());let opened=0;for(let i=0;i<15;i++){opened=Math.max(opened,await dialog().count());await sleep(200)}
-    const s=await now();want(n((process.env.ANY_MODE==='set'?'an empty setting':'(c) a static user')+": the press opens no question and ends with today's words"),opened===0&&s.alerts.join(' ').includes(today),{opened,...s,writes:writes()});
-    want(n((process.env.ANY_MODE==='set'?'an empty setting':'(c) a static user')+': the switch is off, the project public and the person not on the list'),untouched(s),s);await shot('6-static');
+    const s=await now();want(n(({set:'an empty setting',unnamed:'a setting that names other projects'}[process.env.ANY_MODE]??'(c) a static user')+": the press opens no question and ends with today's words"),opened===0&&s.alerts.join(' ').includes(today),{opened,...s,writes:writes()});
+    want(n(({set:'an empty setting',unnamed:'a setting that names other projects'}[process.env.ANY_MODE]??'(c) a static user')+': the switch is off, the project public and the person not on the list'),untouched(s),s);await shot('6-static');
   }
   await context.close();
 }

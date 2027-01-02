@@ -4463,3 +4463,153 @@ func runDocumentsOpen(t *testing.T) {
 func TestClickWhileDocumentsAreOpen(t *testing.T) {
 	runDocumentsOpen(t)
 }
+
+type clickBuild struct {
+	name    string
+	process *dispatchProcess
+}
+
+func (r *clickRig) at(build clickBuild) {
+	r.process = build.process
+	r.serving.Store(build.process)
+}
+
+// stands reads and writes project at each build as its people and agents, and as somebody outside.
+func (r *clickRig) stands(project, owner string, inside []string, builds ...clickBuild) {
+	r.t.Helper()
+	path := "/api/v1/issues/" + r.issue[project]
+	for _, build := range builds {
+		r.at(build)
+		access := r.accessOf(project)
+		r.line("upgrade", access.Visibility == "private", project+" is private at "+build.name, "GET access", fmt.Sprintf("%+v", access))
+		for _, login := range append([]string{owner}, inside...) {
+			r.reads("upgrade", login+", who is inside, at "+build.name+",", path, http.StatusOK, r.asPerson(login, http.MethodGet, path, ""))
+			r.line("upgrade", r.personComments("upgrade", login, project) != "", login+" writes at "+build.name, "POST", "")
+		}
+		none := r.asPerson(clickMember, http.MethodGet, "/api/v1/issues/NOSUCH-1", "")
+		answer := r.asPerson(clickMember, http.MethodGet, path, "")
+		r.line("upgrade", answer.status == http.StatusNotFound && answer.status == none.status, clickMember+", who is outside, finds nothing at "+build.name, "GET "+path, clickAnswer(answer))
+		answer = r.asPerson(clickMember, http.MethodPost, path+"/comments", `{"body":"from outside"}`)
+		r.line("upgrade", answer.status == http.StatusNotFound, clickMember+", who is outside, cannot write at "+build.name, "POST "+path+"/comments", clickAnswer(answer))
+		answer = r.asToken(clickToken(clickOutside), http.MethodGet, path, "")
+		r.line("upgrade", answer.status == http.StatusNotFound, "an agent outside finds nothing at "+build.name, "GET "+path, clickAnswer(answer))
+		if project == clickP {
+			r.reads("upgrade", "the agent inside, at "+build.name+",", path, http.StatusOK, r.asToken(clickToken(clickInside), http.MethodGet, path, ""))
+			_ = r.tokenComments("upgrade", clickInside, project)
+		}
+		if project != anyR {
+			r.signsIn("upgrade", project, clickToken(clickDaemon(project)))
+		}
+		listed := r.asPerson(clickMember, http.MethodGet, "/api/v1/issues", "")
+		r.line("upgrade", listed.status == http.StatusOK && !strings.Contains(string(listed.body), r.issue[project]), "the issues that "+clickMember+" lists at "+build.name+" leave it out", "GET /api/v1/issues", strconv.Itoa(len(listed.body)))
+	}
+	r.line("upgrade", clickListedEntry(r.entryOf(project)), project+" stands on Envoy's list", "NATS", r.entryOf(project))
+}
+
+func (r *clickRig) turns(build clickBuild, confirmAt *dispatchProcess, login, project string, change anyChange, daemon bool) {
+	r.t.Helper()
+	r.at(build)
+	var before struct {
+		Revision int64 `json:"revision"`
+	}
+	state := "/api/v2/projects/" + project + "/privacy-state"
+	_ = json.Unmarshal(r.asStore(r.process, anyStore, http.MethodGet, state, "").body, &before)
+	one := r.presses(login, project, change)
+	if change.visibility == "private" && daemon {
+		revision := r.newSwitch("upgrade", project, before.Revision)
+		ack := r.confirms(confirmAt, anyStore, project, revision, "held")
+		r.line("upgrade", ack.status == http.StatusOK, "the store confirms the switch of "+project, "PUT acks/"+anyStore, clickAnswer(ack))
+	}
+	r.ends("upgrade", login+" makes "+project+" "+change.visibility+" at "+build.name, one, anyList, http.StatusOK)
+}
+
+func TestClickGoesOnFromTheReleaseBefore(t *testing.T) {
+	earlier := os.Getenv("CLICK_EARLIER_DIR")
+	if earlier == "" {
+		t.Fatal("CLICK_EARLIER_DIR names no build of the release before")
+	}
+	named := strings.Join([]string{clickP, anyR, anyS}, ",")
+	r := startClickRig(t, map[string]string{"_ALONE": "yes", "_EARLIER": earlier, "_EMPTY": "on", "_STORES": anyStore, anyNames: anyStore, "DISPATCH_PRIVATE_SWITCH": named})
+	before := clickBuild{"the release before", r.process}
+	conn, err := pgx.Connect(t.Context(), r.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(t.Context())) }()
+	rows := func(what string) string {
+		var held string
+		if err := conn.QueryRow(t.Context(), `select (select count(*) from schema_migrations)::text || ' migrations, newest ' || (select max(version) from schema_migrations)::text`).Scan(&held); err != nil {
+			held = err.Error()
+		}
+		r.say("INFO", "upgrade", what, "schema_migrations", held)
+		return held
+	}
+	r.phase = "the release before, alone"
+	for project, owner := range map[string]string{clickP: clickOwner, anyR: anyOwnerR, anyS: anyOwnerS} {
+		r.create(project, owner)
+	}
+	r.addToList("upgrade", clickPersonP)
+	for _, project := range []string{clickP, anyS} {
+		r.signsIn("setup", project, clickToken(clickDaemon(project)))
+	}
+	r.turns(before, before.process, clickOwner, clickP, anyChange{visibility: "private"}, true)
+	r.stands(clickP, clickOwner, []string{clickPersonP}, before)
+	people, entry := r.accessOf(clickP), r.entryOf(clickP)
+	was := rows("under the release before")
+
+	r.phase = "the new build starts beside it"
+	direct := r.options
+	direct.Binary, direct.EarlierBuild, direct.SkipProvision, direct.NATSURL = "", false, true, r.conn.ConnectedUrl()
+	process := startDispatchProcessWith(t, r.database, direct)
+	process.waitHealthy(t)
+	after := clickBuild{"the new build", process}
+	r.line("upgrade", rows("after the new build's start") != was, "the new build has migrated the database", "schema_migrations", was)
+	r.at(after)
+	r.line("upgrade", fmt.Sprintf("%+v", r.accessOf(clickP)) == fmt.Sprintf("%+v", people), "the owner, the list and the visibility of "+clickP+" are the same", "GET access", fmt.Sprintf("%+v before, %+v after", people, r.accessOf(clickP)))
+	r.line("upgrade", r.entryOf(clickP) == entry, "its entry on Envoy's list is the same", "NATS", entry+" before, "+r.entryOf(clickP)+" after")
+	r.stands(clickP, clickOwner, []string{clickPersonP}, after, before)
+	time.Sleep(15 * time.Second)
+	r.phase = "15 s later"
+	r.line("upgrade", r.entryOf(clickP) == entry, "its entry on Envoy's list is still the same", "NATS", r.entryOf(clickP))
+	r.stands(clickP, clickOwner, []string{clickPersonP}, before, after)
+
+	r.phase = "the new build turns projects private, the one before reads"
+	r.turns(after, after.process, anyOwnerR, anyR, anyChange{visibility: "private"}, false)
+	r.stands(anyR, anyOwnerR, nil, before, after)
+	r.turns(after, before.process, anyOwnerS, anyS, anyChange{visibility: "private"}, true)
+	r.stands(anyS, anyOwnerS, nil, before, after)
+
+	r.phase = "public at the one, private at the other"
+	r.turns(before, before.process, clickOwner, clickP, anyChange{visibility: "public"}, true)
+	r.at(after)
+	path := "/api/v1/issues/" + r.issue[clickP]
+	r.reads("upgrade", clickMember+", at the new build, once it is public,", path, http.StatusOK, r.asPerson(clickMember, http.MethodGet, path, ""))
+	r.at(before)
+	off := r.asPerson(clickOwner, http.MethodDelete, "/api/v2/projects/"+clickP+"/access/persons/"+clickPersonP, "")
+	r.say("INFO", "upgrade", "the owner takes "+clickPersonP+" off the list", "DELETE", clickAnswer(off))
+	r.at(after)
+	r.namesMissing("upgrade", clickOwner, clickP, anyChange{visibility: "private"}, clickPersonP)
+	r.turns(after, before.process, clickOwner, clickP, anyChange{visibility: "private", add: clickPersonP}, true)
+	r.stands(clickP, clickOwner, []string{clickPersonP}, before, after)
+	r.turns(after, before.process, clickOwner, clickP, anyChange{visibility: "public"}, true)
+	r.turns(before, after.process, clickOwner, clickP, anyChange{visibility: "private"}, true)
+	r.stands(clickP, clickOwner, []string{clickPersonP}, before, after)
+
+	r.phase = "the release before stops"
+	before.process.Terminate(t)
+	before.process.WaitExit(t, "SIGTERM")
+	r.stands(clickP, clickOwner, []string{clickPersonP}, after)
+	r.stands(anyR, anyOwnerR, nil, after)
+	r.stands(anyS, anyOwnerS, nil, after)
+	for _, build := range []clickBuild{before, after} {
+		faults := map[string]int{}
+		for line := range strings.SplitSeq(build.process.Output.String(), "\n") {
+			if low := strings.ToLower(line); strings.Contains(low, "level=error") || strings.Contains(low, `"level":"error"`) || strings.Contains(low, "panic") || strings.Contains(low, "sqlstate") {
+				at := strings.Index(line, "msg")
+				faults[line[max(at, 0):min(len(line), max(at, 0)+300)]]++
+			}
+		}
+		r.say("INFO", "upgrade", fmt.Sprintf("kinds of error lines that %s logged: %d", build.name, len(faults)), "the log", fmt.Sprintf("%v", faults))
+	}
+	r.say("INFO", "end", t.Name()+" ran to its end", "", "")
+}

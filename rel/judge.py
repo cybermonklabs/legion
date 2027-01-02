@@ -5,10 +5,10 @@ part=sys.argv[2]; log=open(sys.argv[3],errors="replace").read()
 want={"click":["TestClickWithTheSettingOn","TestClickWithTheSettingOff","TestClickWhileTheListCannotBeWritten","TestClickThenTheSettingTurnedOff","TestClickWhileTheBrokerHasNoProjectCheck","TestClickWhileNATSIsSilent","TestClickWithTwoDispatchProcesses","TestClickWaitsForTheNewestSwitch"],
  "any":["TestClickByAnyOwner", "TestClickWaitsForTheSessionDatabase"],"set":["TestClickByAnyOwner", "TestClickWaitsForTheSessionDatabase"],
  "owner":["TestClickWithTheSettingOn", "TestClickWhileTheListCannotBeWritten", "TestClickThenTheSettingTurnedOff", "TestClickWhileTheBrokerHasNoProjectCheck", "TestClickWhileNATSIsSilent", "TestClickWithTwoDispatchProcesses", "TestClickWaitsForTheNewestSwitch"],
- "pairs":["TestClickMembersSeeThePublicAgents"],"ask":["TestClickThenAPrivateAgentAsksOutside"],"deploy":["TestClickThenADeployIsRecorded"],"direct":["TestClickThenADirectMessageLeaves"],"open":["TestClickWhileDocumentsAreOpen"],"answer":["TestClickThenAnAnswerStaysInside"],"plain":["TestClickThenAPlainAgentKeepsItsHistory"]}[part]
+ "upgrade":["TestClickGoesOnFromTheReleaseBefore"],"pairs":["TestClickMembersSeeThePublicAgents"],"ask":["TestClickThenAPrivateAgentAsksOutside"],"deploy":["TestClickThenADeployIsRecorded"],"direct":["TestClickThenADirectMessageLeaves"],"open":["TestClickWhileDocumentsAreOpen"],"answer":["TestClickThenAnAnswerStaysInside"],"plain":["TestClickThenAPlainAgentKeepsItsHistory"]}[part]
 ran=[c for c in want if f"--- PASS: {c} " in log or f"--- FAIL: {c} " in log]
 ended={r[3].split(" ")[0] for r in rows if r[1]=="end"}
-if part in("any","set"): ran=[c for c in ran if c in ended]
+if part in("any","set","upgrade"): ran=[c for c in ran if c in ended]
 stopped=re.findall(r"[a-z_0-9]+_test\.go:\d+: (?![A-Z]+\||the output of|storetest: )[^\n]{1,200}",log.replace("\x0e","").replace("\x0f","").replace("\x16",""))
 CONTROL="control: the setting is empty"
 control,rare,real,gap=[],[],[],[]
