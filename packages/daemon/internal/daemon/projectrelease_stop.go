@@ -638,9 +638,16 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		return bootForecast{}, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
 	}
 	for token, root := range roots {
-		unknown, err := r.taskImportHoldsStart(ctx, root.issue, token)
+		stopped, err := store.ReadOnly(ctx, r.pool, "read whether the tries to start the pod of a released root stopped",
+			func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				return record.PodTriesStopped(ctx, tx, root.issue.Key)
+			})
+		var unknown string
+		if err == nil && !stopped {
+			unknown, err = r.taskImportHoldsStart(ctx, root.issue, token)
+		}
 		starts := false
-		if err == nil && unknown == "" {
+		if err == nil && !stopped && unknown == "" {
 			starts, unknown, err = r.releasedArchitectStarts(ctx, root.issue, token, root.released, root.route)
 		}
 		if err != nil {
