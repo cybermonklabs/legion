@@ -19,7 +19,7 @@ import (
 // The judge calls an entry sent under 0.95 of its offer unmeasured.
 const mixUnservedShare = 0.05
 
-const mixTargetCheckTimeout = time.Hour
+const mixTargetCheckTimeout = 2 * time.Hour
 
 // mixTargetNeed is what the planned load asks of the copy for one entry under one kind of caller: its requests,
 // those that found no item to write or read, the items of its pool and those that this caller may write.

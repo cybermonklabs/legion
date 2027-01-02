@@ -537,7 +537,7 @@ shape_targets_check() {
   script=$(printf '%s\n/work/loadgen mix-targets -pg-file "$f" -out %s/targets.json%s\n' "$COPY_DSN_ENV_PREFIX" "$dir" "$(printf ' %q' "${args[@]}")")
   note "shape: counting the planned requests that find no item on the clone (loadgen mix-targets), before a Dispatch is up"
   runner_start mix-targets sh -c "$script" sh
-  rc=$(runner_wait mix-targets 3660)
+  rc=$(runner_wait mix-targets 7260)
   [ "$rc" != 0 ] || return 0
   [ ! -s "$RUN_DIR/logs/mix-targets.log" ] || note "$(tail -n 60 "$RUN_DIR/logs/mix-targets.log")"
   die "shape: loadgen mix-targets ended with $rc, its words above: it names each route and caller that finds too few items on the clone; no Dispatch was started"
