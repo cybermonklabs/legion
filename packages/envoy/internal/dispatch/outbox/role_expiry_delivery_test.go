@@ -79,7 +79,7 @@ func copyExpiryCount(t *testing.T, database *store.Store) int {
 // attempt's send reports after the notice (keptDeliveryEnded in internal/dispatch/api), so the
 // attempt's error is the same in either order. A notice whose keep time no read takes leaves the
 // keep time unknown, and the error names none; the outbox records it as unknown
-// (store.KeptDeliveryUnknown), which the API cannot read either, also a keep time that holds a NUL,
+// (attempts.KeptCopyUnknown), which the API cannot read either, also a keep time that holds a NUL,
 // which PostgreSQL does not store. With the keep time taken away, every error names one hour, and
 // the rows of the other keep times fail.
 func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
@@ -100,8 +100,8 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 			{"one attempt kept for one minute", 1, time.Minute, "", "one minute", "1m0s"},
 			{"one attempt kept for thirteen minutes", 1, 13 * time.Minute, "", "thirteen minutes", "13m0s"},
 			{"one attempt kept for a time that is no whole number of hours", 1, 90 * time.Minute, "", "90 minutes", "1h30m0s"},
-			{"one attempt whose notice names a keep time no read takes", 1, 2 * time.Hour, "4h0m0s", "", store.KeptDeliveryUnknown},
-			{"one attempt whose notice names a keep time that holds a NUL", 1, 2 * time.Hour, "2h0m0s\x00", "", store.KeptDeliveryUnknown},
+			{"one attempt whose notice names a keep time no read takes", 1, 2 * time.Hour, "4h0m0s", "", attempts.KeptCopyUnknown},
+			{"one attempt whose notice names a keep time that holds a NUL", 1, 2 * time.Hour, "2h0m0s\x00", "", attempts.KeptCopyUnknown},
 		} {
 			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
 				rig := newRoleRig(t)
@@ -330,12 +330,12 @@ func TestAKeptDeliverysExpiryEndsTheSendToTheSessionThatHeldItsRole(t *testing.T
 			name                           string
 			forward                        bool
 			forwardedFirst, forwardedAfter bool
-			underOtherKind                 bool
+			byReleaseBefore                bool
 		}{
 			{"no later forward was claimed", false, false, false, false},
 			{"a later forward may have reached a holder", true, false, false, false},
 			{"a confirmed forward of the copy was read first", false, true, false, false},
-			{"a confirmed forward of the copy recorded under the other kind of post was read first", false, true, false, true},
+			{"a confirmed forward of the copy that the release before recorded was read first", false, true, false, true},
 			{"a confirmed forward of the copy is read after its end", false, false, true, false},
 		} {
 			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
@@ -350,15 +350,14 @@ func TestAKeptDeliverysExpiryEndsTheSendToTheSessionThatHeldItsRole(t *testing.T
 				}
 				seedRoleAttempts(t, rig.database, post, role, sent)
 				if tc.forwardedFirst {
-					copied := store.KeptDeliveryCopy{EnvelopeID: sent.envelope, Role: role, PostKind: post.Kind, PostID: post.ID}
-					if tc.underOtherKind {
-						copied.PostKind = listenerwire.DispatchPostMessage
-						if post.Kind == listenerwire.DispatchPostMessage {
-							copied.PostKind = listenerwire.DispatchPostComment
-						}
-					}
 					if err := pgx.BeginFunc(context.Background(), rig.database.Pool, func(tx pgx.Tx) error {
-						return store.RecordKeptDeliveryForward(context.Background(), tx, copied, holder)
+						if tc.byReleaseBefore {
+							_, err := tx.Exec(context.Background(), `insert into kept_delivery_forwards (envelope_id, role, post_kind, post_id, session_id)
+								values ($1, $2, 'message', $3, $4)`, sent.envelope, role, post.ID, holder)
+							return err
+						}
+						_, err := attempts.RecordKeptForward(context.Background(), tx, attempts.KeptCopy{EnvelopeID: sent.envelope, Role: role, PostID: post.ID}, holder)
+						return err
 					}); err != nil {
 						t.Fatalf("record the forward of the copy: %v", err)
 					}
@@ -824,7 +823,7 @@ func keptDeliveryKeepTimes(t *testing.T, database *store.Store) map[string]strin
 // session took names the copy's keep time; the error of a forward not confirmed, of a mode the
 // holder does not advertise, of a key another role's message holds and of a copy too large for the
 // bus names none, whatever the keep time, also one no read takes. The outbox records the keep time
-// with the copy's end in each case, as unknown (store.KeptDeliveryUnknown) where no read takes it.
+// with the copy's end in each case, as unknown (attempts.KeptCopyUnknown) where no read takes it.
 func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		role := "kept-delivery-forward-" + kind.post
@@ -837,7 +836,7 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 		}{
 			{"", 0, "", "one hour", "1h0m0s"},
 			{", the copy kept for two hours", 2 * time.Hour, "", "two hours", "2h0m0s"},
-			{", its notice naming a keep time no read takes", 2 * time.Hour, "4h0m0s", "", store.KeptDeliveryUnknown},
+			{", its notice naming a keep time no read takes", 2 * time.Hour, "4h0m0s", "", attempts.KeptCopyUnknown},
 		} {
 			for _, tc := range []struct {
 				name        string
@@ -986,7 +985,7 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 
 // A notice whose keep time, cause or mode holds text PostgreSQL does not store, such as a NUL,
 // which a JSON notice carries as \u0000, is recorded in the one form a kept_delivery_expiries row
-// holds (keptDeliveryEndOf): the keep time and the cause as unknown (store.KeptDeliveryUnknown),
+// holds (keptCopyEndOf): the keep time and the cause as unknown (attempts.KeptCopyUnknown),
 // the mode as none. A cause this release does not know is recorded as unknown too. Its copy's
 // attempts are settled with the error that form gives: no keep time for an unknown one, the end of
 // the keep time for an unknown cause, and the attempt's own delivery mode for a mode not stored.
@@ -1005,11 +1004,11 @@ func TestAKeptDeliverysNoticeWithTextPostgreSQLDoesNotStoreHoldsNoLaterNoticeBac
 			storedCause, storedMode, storedKeepFor string
 		}{
 			{"its keep time holds a NUL", "2h0m0s\x00", "expired", "",
-				unknownKeepEndedFailure(role), "expired", "", store.KeptDeliveryUnknown},
+				unknownKeepEndedFailure(role), "expired", "", attempts.KeptCopyUnknown},
 			{"its cause holds a NUL", "2h0m0s", "expired\x00", "",
-				keptEndedFailure(role, "two hours"), store.KeptDeliveryUnknown, "", "2h0m0s"},
+				keptEndedFailure(role, "two hours"), attempts.KeptCopyUnknown, "", "2h0m0s"},
 			{"its cause is one this release does not know", "2h0m0s", "lost_in_transit", "",
-				keptEndedFailure(role, "two hours"), store.KeptDeliveryUnknown, "", "2h0m0s"},
+				keptEndedFailure(role, "two hours"), attempts.KeptCopyUnknown, "", "2h0m0s"},
 			{"its mode holds a NUL", "2h0m0s", "delivery_mode", "steer\x00",
 				deliveryMode, "delivery_mode", "", "2h0m0s"},
 		} {
@@ -1050,7 +1049,7 @@ func TestAKeptDeliverysNoticeWithTextPostgreSQLDoesNotStoreHoldsNoLaterNoticeBac
 				if cursor := expiryCursor(t, rig.database); cursor != int64(last) {
 					t.Fatalf("the expiry cursor is %d, want it at the next notice's sequence %d", cursor, last)
 				}
-				want := keptDeliveryExpiryRow{envelope: carried.envelope, role: role, kind: kind.post, post: post.ID, cause: tc.storedCause, mode: tc.storedMode}
+				want := keptDeliveryExpiryRow{envelope: carried.envelope, role: role, kind: listenerwire.DispatchPostComment, post: post.ID, cause: tc.storedCause, mode: tc.storedMode}
 				if got := keptDeliveryEnds(t, rig.database)[carried.envelope]; got != want {
 					t.Fatalf("the recorded end of the copy is %+v, want %+v", got, want)
 				}
@@ -1594,7 +1593,11 @@ func TestAKeptDeliverysRecordKeepsItsFirstEndAndForwardUnderTheWholeRoleOrItsDig
 			role := randomRole(t, tc.bytes)
 			seedIssue(t, rig.database, "T-1", nil)
 			post := seedRolePost(t, rig.database, listenerwire.DispatchPostMessage, role)
-			copyOf := store.KeptDeliveryCopy{EnvelopeID: strings.Repeat("e", 32), Role: role, PostKind: post.Kind, PostID: post.ID}
+			copyOf := attempts.KeptCopy{EnvelopeID: strings.Repeat("e", 32), Role: role, PostID: post.ID}
+			seedRoleAttempts(t, rig.database, post, role, roleAttempt{
+				attempt: 1, delivery: "aside", session: sqlNull, envelope: copyOf.EnvelopeID,
+				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+			})
 			inTx := func(step string, write func(tx pgx.Tx) error) {
 				t.Helper()
 				tx, err := rig.database.Pool.Begin(ctx)
@@ -1616,7 +1619,7 @@ func TestAKeptDeliverysRecordKeepsItsFirstEndAndForwardUnderTheWholeRoleOrItsDig
 				column, other = other, column
 				refusesKeptDeliveryKey(t, rig.database, copyOf.EnvelopeID, role, post)
 				inTx("record the first end", func(tx pgx.Tx) error {
-					_, err := store.RecordKeptDeliveryExpiry(ctx, tx, copyOf, store.KeptDeliveryEnd{Cause: "expired", KeepFor: "2h0m0s"})
+					_, err := attempts.RecordKeptEnd(ctx, tx, copyOf, attempts.CopyEnd{Cause: "expired", KeepFor: "2h0m0s"})
 					return err
 				})
 			} else if _, err := rig.database.Pool.Exec(ctx, `
@@ -1625,36 +1628,33 @@ func TestAKeptDeliverysRecordKeepsItsFirstEndAndForwardUnderTheWholeRoleOrItsDig
 			`, copyOf.EnvelopeID, role, post.Kind, post.ID); err != nil {
 				t.Fatalf("record the first end under the whole role, as both releases record it: %v", err)
 			}
-			var repeated store.KeptDeliveryEnd
+			var repeated attempts.CopyRecord
 			inTx("record the repeat", func(tx pgx.Tx) (err error) {
-				repeated, err = store.RecordKeptDeliveryExpiry(ctx, tx, copyOf, store.KeptDeliveryEnd{Cause: "expired", KeepFor: "3h0m0s"})
+				repeated, err = attempts.RecordKeptEnd(ctx, tx, copyOf, attempts.CopyEnd{Cause: "expired", KeepFor: "3h0m0s"})
 				return err
 			})
-			if repeated.KeepFor != "2h0m0s" {
-				t.Fatalf("the repeat of the copy's end answers %+v, want the keep time recorded first, 2h0m0s", repeated)
+			if repeated.End == nil || repeated.End.KeepFor != "2h0m0s" {
+				t.Fatalf("the repeat of the copy's end answers %+v, want the keep time recorded first, 2h0m0s", repeated.End)
 			}
 			inTx("record the forwards", func(tx pgx.Tx) error {
-				if err := store.RecordKeptDeliveryForward(ctx, tx, copyOf, "ses_first_holder"); err != nil {
+				if _, err := attempts.RecordKeptForward(ctx, tx, copyOf, "ses_first_holder"); err != nil {
 					return err
 				}
-				return store.RecordKeptDeliveryForward(ctx, tx, copyOf, "ses_second_holder")
+				_, err := attempts.RecordKeptForward(ctx, tx, copyOf, "ses_second_holder")
+				return err
 			})
 			requireReads := func(step string) {
 				t.Helper()
 				inTx(step, func(tx pgx.Tx) error {
-					end, found, err := store.ReadKeptDeliveryExpiry(ctx, tx, copyOf)
+					read, err := attempts.ReadKeptCopy(ctx, tx, copyOf)
 					if err != nil {
 						return err
 					}
-					if !found || end.KeepFor != "2h0m0s" {
-						t.Fatalf("%s: the read of the copy's end found %t with %+v, want the keep time recorded first, 2h0m0s", step, found, end)
+					if read.End == nil || read.End.KeepFor != "2h0m0s" {
+						t.Fatalf("%s: the read of the copy's end answers %+v, want the keep time recorded first, 2h0m0s", step, read.End)
 					}
-					session, forwarded, err := store.ReadKeptDeliveryForward(ctx, tx, copyOf)
-					if err != nil {
-						return err
-					}
-					if !forwarded || session != "ses_first_holder" {
-						t.Fatalf("%s: the read of the copy's forward found %t with %q, want the holder recorded first", step, forwarded, session)
+					if read.Session != "ses_first_holder" {
+						t.Fatalf("%s: the read of the copy's forward answers %q, want the holder recorded first", step, read.Session)
 					}
 					return nil
 				})
@@ -1848,7 +1848,7 @@ func TestNoIndexHoldsAKeptNoticesDedupeKey(t *testing.T) {
 // though this release's encoding omits an empty one and writes a string. Only a notice that holds
 // no keep_for was kept for the listener's default window of one hour: an empty, a null, or a
 // keep_for that is no string (a number of seconds, a list) names no keep time that a read takes,
-// so its copy's keep time is recorded as unknown (store.KeptDeliveryUnknown) and its attempts'
+// so its copy's keep time is recorded as unknown (attempts.KeptCopyUnknown) and its attempts'
 // error names no keep time. With an empty keep_for read as none, the empty and the null rows are
 // worded "for one hour" and record 1h0m0s; with a keep_for that is no string refused at its
 // decode, the notice is passed over and its attempts stay queued.
@@ -1862,10 +1862,10 @@ func TestAnExpiryNoticeWhoseKeepForIsEmptyOrNullIsWordedWithNoKeepTime(t *testin
 			recorded string
 		}{
 			{"no keep_for", "", hourEndedFailure(role), "1h0m0s"},
-			{"an empty keep_for", `""`, unknownKeepEndedFailure(role), store.KeptDeliveryUnknown},
-			{"a null keep_for", `null`, unknownKeepEndedFailure(role), store.KeptDeliveryUnknown},
-			{"a keep_for of 7200, a number", `7200`, unknownKeepEndedFailure(role), store.KeptDeliveryUnknown},
-			{"a keep_for that is a list", `["2h0m0s"]`, unknownKeepEndedFailure(role), store.KeptDeliveryUnknown},
+			{"an empty keep_for", `""`, unknownKeepEndedFailure(role), attempts.KeptCopyUnknown},
+			{"a null keep_for", `null`, unknownKeepEndedFailure(role), attempts.KeptCopyUnknown},
+			{"a keep_for of 7200, a number", `7200`, unknownKeepEndedFailure(role), attempts.KeptCopyUnknown},
+			{"a keep_for that is a list", `["2h0m0s"]`, unknownKeepEndedFailure(role), attempts.KeptCopyUnknown},
 		} {
 			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
 				rig := newRoleRig(t)

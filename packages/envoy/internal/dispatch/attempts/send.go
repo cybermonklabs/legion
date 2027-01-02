@@ -186,6 +186,15 @@ type Outcome struct {
 	Duplicate  bool
 	// Session is who the listener said has the post, and nil where the listener said nothing of it.
 	Session *OutcomeSession
+	// DeferredBy is who keeps the post for the next holder of its role, model.DeferredByListener or
+	// model.DeferredByRoleService, and nil where nobody does.
+	DeferredBy *string
+	// ForwardedTo is the session that the kept copy of the post reached before this outcome (CopyRecord.Session), and
+	// empty where it reached none.
+	ForwardedTo string
+	// EndedEnvelopeID is the envelope of the kept copy whose end fails the attempt (CopyRecord.End), and nil for every
+	// other outcome.
+	EndedEnvelopeID *string
 }
 
 // OutcomeSession is the session and the resolve error that an attempt gets from the listener's answer.
@@ -205,11 +214,14 @@ func (o Outcome) Store(ctx context.Context, tx pgx.Tx, attempt Key) (model.Comme
 	return writeAttempt(ctx, tx, attempt, nil, `
 		update comment_deliveries
 		set envelope_id = $4, state = $5, error = $6, duplicate = $7,
-		    session_id = case when $5 = 'failed' then `+failedSessionSQL("comment_deliveries", recorded)+` else `+recorded+` end,
-		    resolve_error = case when $8::boolean then $10::text else resolve_error end
+		    session_id = coalesce(nullif($11::text, ''),
+		        case when $5 = 'failed' then `+failedSessionSQL("comment_deliveries", recorded)+` else `+recorded+` end),
+		    resolve_error = case when $8::boolean then $10::text else resolve_error end,
+		    deferred_by = $12, kept_expiry_envelope_id = $13
 		where `+openHere+`
 		returning `+Columns,
-		o.EnvelopeID, o.State, o.Error, o.Duplicate, o.Session != nil, session.SessionID, session.ResolveError)
+		o.EnvelopeID, o.State, o.Error, o.Duplicate, o.Session != nil, session.SessionID, session.ResolveError,
+		o.ForwardedTo, o.DeferredBy, o.EndedEnvelopeID)
 }
 
 // FailReplaced fails an attempt that the relay does not send, since a later one delivered the post. Its errors are
