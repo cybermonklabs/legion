@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -66,6 +67,19 @@ func (e *Engine) holders(ctx context.Context, by rolelease.Caller, after string)
 	}
 	if err != nil {
 		e.logger.ErrorContext(ctx, "the holders name what cannot be decoded as unreadable", "error", err)
+	}
+	for _, name := range [...]contracts.CutoffGroup{contracts.CutoffSmall, contracts.CutoffRest} {
+		group := groups.named(name)
+		if !group.hasLeases() {
+			continue
+		}
+		seen, err := e.goesOnByLease(ctx, rolelease.ActHeartbeat, rolelease.Role{}, group)
+		if err != nil {
+			return native.RoleHoldersAnswer{}, err
+		}
+		if seen.group.Number != group.Number || seen.group.Side != group.Side {
+			return native.RoleHoldersAnswer{}, errMoving
+		}
 	}
 	known, err := e.stores.Presence.Known(ctx)
 	if err != nil {
