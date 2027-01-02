@@ -330,13 +330,6 @@ const ROWS: readonly WriteRow[] = [
     kind: "comment",
   },
   {
-    answer: [{ id: "ask-1", thread: askThread() }],
-    copies: (answer) => threadCopies(answer, 0, "thread"),
-    family: "asks",
-    key: ["asks", "CORE-1", "thread"],
-    kind: "comment",
-  },
-  {
     answer: threadsReadPages([{ id: "ask-1", thread: askThread() }]),
     copies: (answer) => threadCopies(answer, "pages", 0, "threads", 0, "thread"),
     family: "asks",

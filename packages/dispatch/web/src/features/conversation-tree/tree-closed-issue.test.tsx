@@ -4,6 +4,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
+import { askPage } from "../../__tests__/ask-answers";
 import { browserLocks, onBrowserLocks } from "../../__tests__/browser-locks";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api, type WriteRequest } from "../../api/client";
@@ -53,7 +54,7 @@ async function withIssue(
   let isClosedNow = isClosedAtFirst;
   answerRequests(
     ...READ_MARK_ANSWERS,
-    http.get("/api/v1/issues/:key/asks", () => Response.json([])),
+    http.get("/api/v2/issues/:key/asks", ({ request }) => askPage(request, [])),
     http.get("/api/v1/issues/:key/collaborators", () => Response.json([]))
   );
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {

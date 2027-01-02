@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { askPage } from "../../__tests__/ask-answers";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -152,13 +153,13 @@ async function withTree(
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
     ...READ_MARK_ANSWERS,
-    http.get("/api/v1/issues/:key/asks", () =>
+    http.get("/api/v2/issues/:key/asks", ({ request }) =>
       given.refuseAsks === true
         ? Response.json(
             { code: "INTERNAL", error: "the questions could not be read" },
             { status: 500 }
           )
-        : Response.json(asks())
+        : askPage(request, asks())
     ),
     http.get("/api/v1/asks/:id", ({ params }) => {
       const read = askReadOf(asks(), String(params.id));

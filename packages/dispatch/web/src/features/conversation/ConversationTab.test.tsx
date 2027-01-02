@@ -48,6 +48,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { askThreadPage } from "../../__tests__/ask-answers";
 import {
   commentDeliveryFields,
   commentThreadPage,
@@ -117,6 +118,7 @@ import { seedUnread } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { writesOf } from "../writes/useWrites";
 import { ConversationTab } from "./ConversationTab";
+import { conversationAsksQuery } from "./conversation-asks";
 import { conversationCommentsQuery } from "./conversation-comments";
 import { duplicateText, retryGuidance } from "./delivery";
 import { heldSends } from "./held-sends";
@@ -2547,7 +2549,7 @@ test.each([
 
 interface ConversationRead {
   readonly what: "comments" | "handoffs" | "questions";
-  readonly list: "listCommentThreads" | "listHandoffs" | "listIssueAskThreads";
+  readonly list: "listAskThreads" | "listCommentThreads" | "listHandoffs";
   readonly queryKey: readonly string[];
   readonly answer: (row: "kept" | "late") => unknown;
   readonly words: { readonly kept: string; readonly late: string };
@@ -2564,9 +2566,10 @@ const CONVERSATION_READS: ConversationRead[] = [
     words: BODY_WORDS,
   },
   {
-    answer: (row) => [askRow({ id: row, question: row === "kept" ? "Ship it?" : "Hold it?" })],
-    list: "listIssueAskThreads",
-    queryKey: ["asks", "CORE-1", "thread"],
+    answer: (row) =>
+      askThreadPage([askRow({ id: row, question: row === "kept" ? "Ship it?" : "Hold it?" })]),
+    list: "listAskThreads",
+    queryKey: conversationAsksQuery("CORE-1").queryKey as readonly string[],
     what: "questions",
     words: { kept: "Ship it?", late: "Hold it?" },
   },
@@ -2842,9 +2845,9 @@ test("each of three failed reads has its own line, and a Retry takes away its li
     expect(said()).toEqual(["comments", "questions", "handoffs"].map(failedLoad));
     const line = screen.getByText(failedLoad("questions")).closest<HTMLElement>('[role="alert"]');
     if (line === null) throw new Error("expected the questions' line");
-    (api.listIssueAskThreads as Mock<() => Promise<unknown>>).mockResolvedValue([
-      askRow({ id: "late", question: "Hold it?" }),
-    ]);
+    (api.listAskThreads as Mock<() => Promise<unknown>>).mockResolvedValue(
+      askThreadPage([askRow({ id: "late", question: "Hold it?" })])
+    );
     const before = readCounts();
     act(() => within(line).getByRole("button", { name: "Retry loading the questions" }).focus());
     await user.keyboard("{Enter}");
@@ -4528,6 +4531,50 @@ test(
 
       expect(screen.getByTestId("jump-to-latest").textContent).toBe("Jump to latest");
     } finally {
+      view.unmount();
+      layout.restore();
+      stub.restore();
+    }
+  })
+);
+
+test(
+  "Jump to latest gives no number of new conversations until every unread question is read",
+  withScrollY(async () => {
+    const layout = installScrollLayoutMocks();
+    const older = Promise.withResolvers<void>();
+    const unread = (id: string, minute: number) =>
+      askRow({ created_at: `2026-09-20T00:0${minute}:00Z`, id, question: `Question ${id}?` });
+    const stub = stubLists({ unread: [headEvent(9, "2026-09-20T00:02:00Z")] });
+    (api.listAskThreads as Mock<typeof api.listAskThreads>).mockImplementation(
+      async (_key, asked) => {
+        if (asked?.before === undefined)
+          return { ...askThreadPage([unread("newest", 4)]), before: "older", remaining: 2 };
+        await older.promise;
+        return askThreadPage([unread("unread", 3), unread("read", 1)]);
+      }
+    );
+    const queryClient = newQueryClient();
+    const view = render(tab({ "CORE-1": issueState([], 3) }, true, queryClient));
+
+    try {
+      await screen.findByText("Question newest?");
+      await waitFor(() => expect(window.scrollY).toBe(RESTING_SCROLL_Y));
+      Object.defineProperty(window, "scrollY", {
+        configurable: true,
+        value: 4_500,
+        writable: true,
+      });
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+      });
+      expect((await screen.findByTestId("jump-to-latest")).textContent).toBe("Jump to latest");
+
+      await act(async () => older.resolve());
+      await screen.findByText("Question read?");
+      expect(screen.getByTestId("jump-to-latest").textContent).toBe("Jump to latest · 2 new");
+    } finally {
+      older.resolve();
       view.unmount();
       layout.restore();
       stub.restore();

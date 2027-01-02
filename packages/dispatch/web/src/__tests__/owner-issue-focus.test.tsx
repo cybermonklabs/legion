@@ -8,6 +8,7 @@ import { liveSocketFor } from "../api/live-socket";
 import { AuthGate } from "../app";
 import { DocumentRuntime } from "../features/doc/runtime";
 import { comment, issue, specArtifact } from "../features/margin/margin-fixture";
+import { askThreadPage } from "./ask-answers";
 import { agentRow, commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { realClock } from "./fake-clock";
@@ -121,7 +122,7 @@ async function onShell(at: string, body: () => Promise<void>, held: Held) {
       spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
       spyOn(api, "listHandoffs").mockResolvedValue([]),
       spyOn(api, "listIssueAsks").mockResolvedValue([]),
-      spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+      spyOn(api, "listAskThreads").mockResolvedValue(askThreadPage([])),
       spyOn(api, "getComment").mockImplementation(async (id) => {
         await held.commentRead;
         const found = held.comments.find((each) => each.id === id);

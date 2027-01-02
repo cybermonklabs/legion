@@ -8,6 +8,7 @@ import type {
   MyReplyRow,
 } from "@legion/contracts";
 import { http } from "msw";
+import { askPage } from "../../__tests__/ask-answers";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRequests } from "../../__tests__/network";
@@ -54,7 +55,9 @@ export function installInboxApiMocks(): InboxApiMocks {
 
 export function installInboxIssueAskReads(issueKey: string): void {
   beforeEach(() => {
-    answerRequests(http.get(`/api/v1/issues/${issueKey}/asks`, () => Response.json([])));
+    answerRequests(
+      http.get(`/api/v2/issues/${issueKey}/asks`, ({ request }) => askPage(request, []))
+    );
   });
 }
 

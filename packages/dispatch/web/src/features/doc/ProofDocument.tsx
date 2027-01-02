@@ -48,7 +48,6 @@ import {
   artifactBlocksQuery,
   artifactQueryOptions,
   issueAsksQuery,
-  issueDocumentAsksQuery,
   type SignedInUser,
 } from "../../api/queries";
 import {
@@ -179,20 +178,14 @@ const CONTROL_CHARACTERS = /\p{Cc}/gu;
 
 type OwnerAsk = Ask & Pick<AskWithTrees, "question_tree">;
 
-export const ownerAsksQueryOptions = (
-  artifactId: string,
-  issueKey: string | null,
-  isSpec = false
-) => {
+export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | null) => {
   const { queryKey, queryFn } =
     issueKey === null
       ? {
           queryKey: ["artifact", artifactId, "asks"],
           queryFn: () => api.listArtifactAsks(artifactId),
         }
-      : isSpec
-        ? issueDocumentAsksQuery(issueKey, artifactId)
-        : issueAsksQuery(issueKey);
+      : issueAsksQuery(issueKey);
   return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({ queryKey, queryFn });
 };
 
@@ -571,7 +564,7 @@ export function ProofDocument({
     queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
   });
   const asksQuery = useQuery(
-    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, artifact.primary)
+    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null)
   );
   const blockAsks = useMemo(
     () =>

@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { askThreadPage } from "../../__tests__/ask-answers";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -88,7 +89,7 @@ beforeEach(() => {
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+    spyOn(api, "listAskThreads").mockResolvedValue(askThreadPage([])),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
     spyOn(api, "listHandoffs").mockResolvedValue([]),

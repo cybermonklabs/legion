@@ -6,6 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { askThreadPage } from "../../__tests__/ask-answers";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import {
@@ -136,7 +137,7 @@ async function openIssuePage(
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+    spyOn(api, "listAskThreads").mockResolvedValue(askThreadPage([])),
     spyOn(api, "listComments").mockImplementation(async (key) =>
       key === issue.key
         ? [commentA, commentB]

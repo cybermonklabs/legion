@@ -4,6 +4,7 @@ import { render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
+import { askPage } from "../../__tests__/ask-answers";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -48,7 +49,7 @@ async function withLongTree(body: (user: UserEvent) => Promise<void>): Promise<v
   });
   answerRequests(
     ...READ_MARK_ANSWERS,
-    http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(nodes))),
+    http.get("/api/v2/issues/:key/asks", ({ request }) => askPage(request, sampleAsks(nodes))),
     http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
     http.get("/api/v2/users", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),
     http.get("/api/v2/projects/:project/architecture", () =>

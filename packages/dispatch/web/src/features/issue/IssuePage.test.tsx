@@ -24,6 +24,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { askThreadPage, askThreadsAnswer } from "../../__tests__/ask-answers";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
 import {
@@ -246,7 +247,7 @@ function stubIssuePage(
   const originalGetIssue = api.getIssue;
   const originalGetIssueEvents = api.getIssueEvents;
   const originalListIssueAsks = api.listIssueAsks;
-  const originalListIssueAskThreads = api.listIssueAskThreads;
+  const originalListAskThreads = api.listAskThreads;
   const originalListComments = api.listComments;
   const originalListCommentThreads = api.listCommentThreads;
   const originalListHandoffs = api.listHandoffs;
@@ -260,7 +261,7 @@ function stubIssuePage(
   api.getMyState = async () => ({ "CORE-1": state });
   api.getIssueEvents = async () => [];
   api.listIssueAsks = async () => asks;
-  api.listIssueAskThreads = async () => [];
+  api.listAskThreads = async () => askThreadPage([]);
   api.listComments = async () => [];
   api.listCommentThreads = async () => commentThreadPage([]);
   api.listHandoffs = async () => [];
@@ -273,7 +274,7 @@ function stubIssuePage(
     api.getMyState = originalGetMyState;
     api.getIssueEvents = originalGetIssueEvents;
     api.listIssueAsks = originalListIssueAsks;
-    api.listIssueAskThreads = originalListIssueAskThreads;
+    api.listAskThreads = originalListAskThreads;
     api.listComments = originalListComments;
     api.listCommentThreads = originalListCommentThreads;
     api.listHandoffs = originalListHandoffs;
@@ -2487,7 +2488,9 @@ function answerThreadsTab() {
   const page = () => Response.json({ before: null, remaining: 0, threads: [] });
   answerRequests(
     http.get("/api/v1/issues/:key/messages", page),
-    http.get("/api/v1/issues/:key/asks", page),
+    http.get("/api/v2/issues/:key/ask-threads", () =>
+      askThreadsAnswer({ remaining: 0, threads: [] })
+    ),
     http.get("/api/v1/asks/:id", none),
     http.get("/api/v1/issues/:key/messages/:id", none),
     http.get("/api/v1/handoffs/:id", none),

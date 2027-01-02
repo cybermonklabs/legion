@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
-import { issueDocumentAsksQuery } from "../../api/queries";
+import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -34,12 +34,7 @@ const answeredAsk: Ask = {
 
 const staleRow: IssueAskRow = { ...unanchoredAsk, last_reply: null };
 const otherRow: IssueAskRow = { ...anchoredAsk, last_reply: null };
-const scopedCall: Parameters<typeof api.listIssueAsks> = [
-  issue.key,
-  "all",
-  issue.primary_artifact_id,
-  true,
-];
+const listCall: Parameters<typeof api.listIssueAsks> = [issue.key, "all"];
 
 function renderAnswerRemoval() {
   const user = userEvent.setup();
@@ -49,9 +44,9 @@ function renderAnswerRemoval() {
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  const documentAsks = issueDocumentAsksQuery(issue.key, issue.primary_artifact_id).queryKey;
+  const issueAsks = issueAsksQuery(issue.key).queryKey;
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(documentAsks, [staleRow, otherRow]);
+  queryClient.setQueryData(issueAsks, [staleRow, otherRow]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) => {
@@ -86,7 +81,7 @@ function renderAnswerRemoval() {
   const margin = within(view.getByTestId("margin-sheet"));
   return {
     answerAsk,
-    documentAsks,
+    issueAsks,
     listIssueAsks,
     margin,
     queryClient,
@@ -122,8 +117,8 @@ test("an unanchored margin ask leaves Needs you while its answer is still out", 
   }
 });
 
-test("a stale document read cannot restore an answered ask while its refresh fails or after its mutation expires", async () => {
-  const { answerAsk, close, documentAsks, listIssueAsks, margin, queryClient, user, write } =
+test("a stale read of the questions cannot restore an answered ask while its refresh fails or after its mutation expires", async () => {
+  const { answerAsk, close, issueAsks, listIssueAsks, margin, queryClient, user, write } =
     renderAnswerRemoval();
   const earlier = Promise.withResolvers<IssueAskRow[]>();
   const refresh = Promise.withResolvers<IssueAskRow[]>();
@@ -135,26 +130,26 @@ test("a stale document read cannot restore an answered ask while its refresh fai
     expect(card).toBeVisible();
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
     await act(async () => {
-      void queryClient.refetchQueries({ exact: true, queryKey: documentAsks });
+      void queryClient.refetchQueries({ exact: true, queryKey: issueAsks });
     });
-    await waitFor(() => expect(listIssueAsks.mock.calls).toEqual([scopedCall]));
+    await waitFor(() => expect(listIssueAsks.mock.calls).toEqual([listCall]));
 
     await user.click(within(card).getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await act(async () => write.resolve(answeredAsk));
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-    expect(listIssueAsks.mock.calls).toEqual([scopedCall]);
+    expect(listIssueAsks.mock.calls).toEqual([listCall]);
 
     await act(async () => earlier.resolve(earlierRows));
-    await waitFor(() => expect(listIssueAsks.mock.calls).toEqual([scopedCall, scopedCall]));
+    await waitFor(() => expect(listIssueAsks.mock.calls).toEqual([listCall, listCall]));
     await act(nextFrame);
-    expect(queryClient.getQueryData<IssueAskRow[]>(documentAsks)).toEqual(earlierRows);
+    expect(queryClient.getQueryData<IssueAskRow[]>(issueAsks)).toEqual(earlierRows);
     expect(shownAsk()).toBeNull();
 
     await act(async () => refresh.reject(new Error("Ask lists unavailable")));
     const alert = await margin.findByRole("alert");
     expect(alert).toHaveTextContent("Could not load this document's asks.");
-    expect(queryClient.getQueryData<IssueAskRow[]>(documentAsks)).toEqual(earlierRows);
+    expect(queryClient.getQueryData<IssueAskRow[]>(issueAsks)).toEqual(earlierRows);
     expect(shownAsk()).toBeNull();
 
     const cache = queryClient.getMutationCache();
@@ -174,8 +169,8 @@ test("a stale document read cannot restore an answered ask while its refresh fai
 
     await user.click(margin.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(alert).not.toBeInTheDocument());
-    expect(listIssueAsks.mock.calls).toEqual([scopedCall, scopedCall, scopedCall]);
-    expect(queryClient.getQueryData<IssueAskRow[]>(documentAsks)).toEqual([otherRow]);
+    expect(listIssueAsks.mock.calls).toEqual([listCall, listCall, listCall]);
+    expect(queryClient.getQueryData<IssueAskRow[]>(issueAsks)).toEqual([otherRow]);
     expect(shownAsk()).toBeNull();
   } finally {
     earlier.resolve(earlierRows);

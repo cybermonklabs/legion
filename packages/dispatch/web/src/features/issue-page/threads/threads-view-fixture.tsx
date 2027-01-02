@@ -6,6 +6,7 @@ import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
+import { askThreadsAnswer } from "../../../__tests__/ask-answers";
 import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
@@ -82,9 +83,9 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       }
       return Response.json(pages.comments?.() ?? releaseOneFirstPage());
     }),
-    http.get("/api/v1/issues/:key/asks", () => {
+    http.get("/api/v2/issues/:key/ask-threads", () => {
       sent.asks += 1;
-      return Response.json(pages.asks?.() ?? asksThreadBody);
+      return askThreadsAnswer(pages.asks?.() ?? asksThreadBody);
     }),
     http.get("/api/v1/issues/:key/events", () => Response.json(eventsBody)),
     http.get("/api/v1/me/replies", ({ request }) => {

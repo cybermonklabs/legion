@@ -31,6 +31,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
+import { askThreadPage } from "../../__tests__/ask-answers";
 import { commentDeliveryFields, movedThreads } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
@@ -63,6 +64,7 @@ import { dialogOpen } from "../../hooks/useDialog";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { focusPageMain } from "../../lib/roving";
 import { momentOnPage } from "../agents/delivery-fixture";
+import { conversationAsksQuery } from "../conversation/conversation-asks";
 import { keptForRoleWait, queuedWait, retryGuidance } from "../conversation/delivery";
 import { runningAgent } from "../credentials/agent-fixture";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
@@ -1284,11 +1286,14 @@ test("a focused question's facts keep its recipients while an unsubscribe of its
     thread: { ...PLANNERS_THREAD, claimant: null, followers: [] },
   };
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([PLANNERS_QUESTION]);
-  const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([unclaimed]);
+  const listAskThreads = spyOn(api, "listAskThreads").mockResolvedValue(askThreadPage([unclaimed]));
   await warmMarkdownRenderer();
   const client = readsHeld();
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  client.setQueryData(["asks", KEY, "thread"], [unclaimed]);
+  client.setQueryData(conversationAsksQuery(KEY).queryKey, {
+    pageParams: [null],
+    pages: [askThreadPage([unclaimed])],
+  });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -1323,16 +1328,19 @@ test("a focused question's facts keep its recipients while an unsubscribe of its
     unsubscribeIssueSession.mockRestore();
     getIssueSubscribers.mockRestore();
     listIssueAsks.mockRestore();
-    listIssueAskThreads.mockRestore();
+    listAskThreads.mockRestore();
   }
 });
 
 test("a focused question's facts draw its edit history, its recipients and its copy handles from the issue's questions read with their threads, and send no read", async () => {
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(PLANNERS_READ);
-  const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([]);
+  const listAskThreads = spyOn(api, "listAskThreads").mockResolvedValue(askThreadPage([]));
   await warmMarkdownRenderer();
   const client = readsHeld();
-  client.setQueryData(["asks", KEY, "thread"], [{ ...PLANNERS_QUESTION, thread: PLANNERS_THREAD }]);
+  client.setQueryData(conversationAsksQuery(KEY).queryKey, {
+    pageParams: [null],
+    pages: [askThreadPage([{ ...PLANNERS_QUESTION, thread: PLANNERS_THREAD }])],
+  });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -1395,13 +1403,13 @@ test("a focused question's facts draw its edit history, its recipients and its c
       "the facts read the question though the page held its thread"
     ).not.toHaveBeenCalled();
     expect(
-      listIssueAskThreads,
+      listAskThreads,
       "the facts read the issue's questions themselves"
     ).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     getAsk.mockRestore();
-    listIssueAskThreads.mockRestore();
+    listAskThreads.mockRestore();
   }
 });
 

@@ -24,9 +24,9 @@ const refusals: readonly Refusal[] = [
     method: "getIssueEvents",
   },
   {
-    call: (api) => api.listIssueAskThreads(""),
-    message: "/api/v1/issues/{key}/asks has no value for {key}",
-    method: "listIssueAskThreads",
+    call: (api) => api.listAskThreads(""),
+    message: "/api/v2/issues/{key}/ask-threads has no value for {key}",
+    method: "listAskThreads",
   },
   {
     call: (api) => api.markThreadRead("", timestamp, bounds),

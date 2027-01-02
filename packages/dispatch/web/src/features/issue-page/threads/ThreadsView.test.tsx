@@ -5,6 +5,7 @@ import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
+import { askThreadsAnswer } from "../../../__tests__/ask-answers";
 import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
@@ -209,9 +210,9 @@ describe("load, failure, an older build and empty", () => {
     const asks = Promise.withResolvers<void>();
     answerThreads();
     answerRequests(
-      http.get("/api/v1/issues/:key/asks", async () => {
+      http.get("/api/v2/issues/:key/ask-threads", async () => {
         await asks.promise;
-        return Response.json(asksThreadBody);
+        return askThreadsAnswer(asksThreadBody);
       })
     );
     const drawn = drawThreads(listPath);

@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
+import { askPage } from "../../__tests__/ask-answers";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import {
   dwellOn,
@@ -142,7 +143,7 @@ async function withTree(
   const asks = sampleAsks(nodes);
   answerRequests(
     ...READ_MARK_ANSWERS,
-    http.get("/api/v1/issues/:key/asks", () => Response.json(asks)),
+    http.get("/api/v2/issues/:key/asks", ({ request }) => askPage(request, asks)),
     http.get("/api/v1/asks/:id", ({ params }) => Response.json(askReadOf(asks, String(params.id)))),
     http.get("/api/v1/me/replies", () => Response.json(replies))
   );

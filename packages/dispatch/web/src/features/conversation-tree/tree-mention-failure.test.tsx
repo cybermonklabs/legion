@@ -5,6 +5,7 @@ import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
+import { askPage } from "../../__tests__/ask-answers";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
@@ -84,7 +85,7 @@ async function withTree(given: Server, body: (tree: DrawnTree) => Promise<void>)
   });
   answerRequests(
     ...READ_MARK_ANSWERS,
-    http.get("/api/v1/issues/:key/asks", () => Response.json([])),
+    http.get("/api/v2/issues/:key/asks", ({ request }) => askPage(request, [])),
     http.get("/api/v2/known-sessions", ({ request }) => {
       const items = new URL(request.url).searchParams
         .getAll("id")

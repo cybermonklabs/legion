@@ -76,6 +76,8 @@ import type {
   ArtifactReadV2,
   ArtifactV2,
   AskRewriteAnswer,
+  AskThread,
+  AskV2,
   CheckInInput,
   CommentBodyInput,
   CommentBodyV2,
@@ -508,8 +510,13 @@ export function isNotOfferedYet(error: unknown): boolean {
 
 type ThreadPageQuery<P extends PathsOf<"get">> = Omit<Query<P, "get">, "order">;
 
-type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
-  threads: (AskThreadRow & IssueAskThreadRow)[] | null;
+type AskThreadPageQuery = Pick<
+  Query<"/api/v2/issues/{key}/ask-threads", "get">,
+  "author" | "before" | "limit"
+>;
+
+export type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
+  threads: (AskThreadRow & IssueAskThreadRow)[];
 };
 
 export const AGENT_LIST_REFILLING = "The agent list is refilling. Try again in a moment.";
@@ -1193,6 +1200,25 @@ export function statesOfList(
         title: agent.title,
       };
     });
+}
+
+// Only a read at a past time leaves these words out.
+type PresentAsk = AskV2 & Required<Pick<AskV2, "multiple" | "options" | "question" | "urgency">>;
+
+// A row that names its owner is read as an Inbox row.
+function askRow({
+  document: _document,
+  issue: _issue,
+  priority: _priority,
+  ref: _ref,
+  ...row
+}: PresentAsk): IssueAskRow {
+  return row;
+}
+
+function threadOf({ id, thread }: AskV2): AskThread {
+  if (thread === undefined) throw new Error(`Dispatch answered question ${id} without its thread`);
+  return thread;
 }
 
 export interface MyInboxRead {
@@ -2090,50 +2116,36 @@ export class DispatchApiClient {
 
   async listIssueAsks(
     key: string,
-    state: "all" | "open" | "answered" = "all",
-    document?: string,
-    withOpen = false
-  ): Promise<IssueAskRow[]> {
-    const answer = await this.read(
-      "/api/v1/issues/{key}/asks",
-      { key },
-      {
-        state,
-        document,
-        include_issue_open: withOpen ? "1" : undefined,
-      }
-    );
-    return Array.isArray(answer) ? answer : (answer.threads ?? []);
-  }
-
-  async listIssueAskThreads(
-    key: string,
     state: "all" | "open" | "answered" = "all"
-  ): Promise<IssueAskThreadRow[]> {
-    return this.json<IssueAskThreadRow[]>(
-      routeUrl("/api/v1/issues/{key}/asks", { key }, { state, thread: "1" })
+  ): Promise<IssueAskRow[]> {
+    const asks = await everyListRow(
+      (page) => this.read("/api/v2/issues/{key}/asks", { key }, { ...page, state }),
+      ({ id }: AskV2) => id
     );
+    return asks.map((ask) => askRow(ask as PresentAsk));
   }
 
-  listAskThreads(
-    key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> & { thread: "1" }
-  ): Promise<AskThreadPageWithThreads>;
-  listAskThreads(
-    key: string,
-    query?: ThreadPageQuery<"/api/v1/issues/{key}/asks">
-  ): Promise<AskThreadPage>;
   async listAskThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> = {}
-  ): Promise<AskThreadPage> {
-    const answer = await this.read(
-      "/api/v1/issues/{key}/asks",
+    query: AskThreadPageQuery = {}
+  ): Promise<AskThreadPageWithThreads> {
+    const { items, total } = await this.read(
+      "/api/v2/issues/{key}/ask-threads",
       { key },
-      { ...query, order: "activity" }
+      { ...query, include: ["thread"] }
     );
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    return answer;
+    const threads = (items ?? []).map((ask) => ({
+      ...askRow(ask),
+      last_activity_at: ask.last_activity_at,
+      thread: threadOf(ask),
+    }));
+    const remaining = total - threads.length;
+    const last = threads.at(-1);
+    return {
+      before: remaining > 0 && last !== undefined ? `${last.last_activity_at},${last.id}` : null,
+      remaining,
+      threads,
+    };
   }
 
   answerAsk(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">, bounds: WriteBounds) {

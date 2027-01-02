@@ -1,6 +1,12 @@
 import type { UserState } from "@legion/contracts";
 import { Button, type Segment } from "@legion/design/ui";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryKey,
+  type UseInfiniteQueryResult,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -51,6 +57,7 @@ import {
   type TurnShared,
 } from "./ConversationTurns";
 import { issueComposerKey, type ReplyTarget, repliedThread, replyParentOf } from "./composer-model";
+import { conversationAsksQuery, useAskRows } from "./conversation-asks";
 import {
   activityFrontier,
   conversationCommentsQuery,
@@ -95,6 +102,57 @@ const FILTERS = [
   { label: "Closed", value: "closed" },
 ] as const satisfies readonly Segment<ConversationFilter>[];
 
+function latestOf(left: string | undefined, right: string | undefined): string | undefined {
+  if (left === undefined || right === undefined) return left ?? right;
+  return compareTimestamps(left, right) < 0 ? right : left;
+}
+
+function usePagesReadOn(
+  {
+    fetchNextPage,
+    hasNextPage,
+    isFetching,
+    isFetchNextPageError,
+  }: Pick<
+    UseInfiniteQueryResult,
+    "fetchNextPage" | "hasNextPage" | "isFetching" | "isFetchNextPageError"
+  >,
+  queryKey: QueryKey
+): void {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (hasNextPage && !isFetching && !isFetchNextPageError)
+      void continuingRead(queryClient, queryKey, () => fetchNextPage({ cancelRefetch: false }));
+  });
+}
+
+function OlderPages({
+  left,
+  read,
+  rows,
+}: {
+  readonly left: (count: number) => string;
+  readonly read: Pick<
+    UseInfiniteQueryResult<{ readonly pages: readonly { readonly remaining: number }[] }>,
+    "data" | "hasNextPage" | "isFetchNextPageError"
+  >;
+  readonly rows: string;
+}): ReactNode {
+  if (read.isFetchNextPageError) {
+    const count = read.data?.pages.at(-1)?.remaining ?? 0;
+    return (
+      <p className={`text-sm ${dangerText}`} role="alert">
+        Could not load {count} older {left(count)}.
+      </p>
+    );
+  }
+  return read.hasNextPage ? (
+    <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+      Loading older {rows}…
+    </p>
+  ) : null;
+}
+
 export const ConversationTab = memo(function ConversationTab({
   issueArtifacts,
   focusItemId,
@@ -110,21 +168,17 @@ export const ConversationTab = memo(function ConversationTab({
   const store = useHeldSends();
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
-  const asksKey = ["asks", issueKey, "thread"];
-  const asks = useQuery({
-    queryKey: asksKey,
-    queryFn: () => api.listIssueAskThreads(issueKey, "all"),
-  });
+  const asksQuery = conversationAsksQuery(issueKey);
+  const asks = useInfiniteQuery(asksQuery);
+  usePagesReadOn(asks, asksQuery.queryKey);
+  const askRows = useAskRows(asks.data);
   const commentsQuery = conversationCommentsQuery(issueKey);
   const comments = useInfiniteQuery(commentsQuery);
-  const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
-  useEffect(() => {
-    if (hasNextPage && !isFetching && !isFetchNextPageError)
-      void continuingRead(queryClient, commentsQuery.queryKey, () =>
-        fetchNextPage({ cancelRefetch: false })
-      );
-  });
-  const frontier = activityFrontier(comments.data, isFetchNextPageError);
+  usePagesReadOn(comments, commentsQuery.queryKey);
+  const frontier = latestOf(
+    activityFrontier(comments.data, comments.isFetchNextPageError),
+    activityFrontier(asks.data, asks.isFetchNextPageError)
+  );
   const commentRows = useCommentRows(comments.data);
   const handoffsKey = ["handoffs", issueKey];
   const handoffs = useQuery({
@@ -142,15 +196,16 @@ export const ConversationTab = memo(function ConversationTab({
   const conversations = useMemo(
     () =>
       buildConversations({
-        asks: asks.data ?? [],
+        asks: askRows,
         comments: commentRows,
         handoffs: handoffs.data ?? [],
       }),
-    [asks.data, commentRows, handoffs.data]
+    [askRows, commentRows, handoffs.data]
   );
   const listed = useMemo(
-    () => (comments.data === undefined || hasNextPage ? undefined : listedReplies(commentRows)),
-    [commentRows, comments.data, hasNextPage]
+    () =>
+      comments.data === undefined || comments.hasNextPage ? undefined : listedReplies(commentRows),
+    [commentRows, comments.data, comments.hasNextPage]
   );
   const [filter, setFilter] = useState<ConversationFilter>("all");
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
@@ -188,11 +243,11 @@ export const ConversationTab = memo(function ConversationTab({
   const focus = useMemo(
     () =>
       focusConversation(focusItemId, {
-        asks: asks.data ?? [],
+        asks: askRows,
         comments: commentRows,
         handoffs: handoffs.data ?? [],
       }),
-    [asks.data, commentRows, focusItemId, handoffs.data]
+    [askRows, commentRows, focusItemId, handoffs.data]
   );
   const revealed = useRef<{ issueKey: string; ids: ReadonlySet<string> } | undefined>(undefined);
   const reached = useMemo(
@@ -243,7 +298,13 @@ export const ConversationTab = memo(function ConversationTab({
     [actionFailures, filter, heldCardReplies, openThreads, phone.holds, reached]
   );
   const [drawnFocus, setDrawnFocus] = useState<string>();
-  const unreadCount = shown.filter((conversation) => isUnread(conversation.at, unreadFrom)).length;
+  const everyUnreadRead = [comments.data, asks.data].every((pages) => {
+    const end = activityFrontier(pages, false);
+    return end === undefined || !isUnread(end, unreadFrom);
+  });
+  const unreadCount = everyUnreadRead
+    ? shown.filter((conversation) => isUnread(conversation.at, unreadFrom)).length
+    : 0;
   useEffect(() => {
     if (focus === undefined || filter === "all") return;
     if (shown.some((conversation) => conversation.id === focus.id)) return;
@@ -316,10 +377,9 @@ export const ConversationTab = memo(function ConversationTab({
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
   const commentsFailure = useFailedReadLine("comments", commentsQuery.queryKey, comments);
   const failures = [
-    useFailedReadLine("questions", asksKey, asks),
+    useFailedReadLine("questions", asksQuery.queryKey, asks),
     useFailedReadLine("handoffs", handoffsKey, handoffs),
   ].filter((failure) => failure !== null);
-  const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
   const [turnList, setTurnList] = useState<HTMLElement | null>(null);
   const turnScroller = useMemo<RefObject<HTMLElement | null>>(
     () => ({
@@ -444,7 +504,7 @@ export const ConversationTab = memo(function ConversationTab({
       isClosed,
       issueArtifacts,
       readAskThreadSeedTime: () =>
-        queryClient.getQueryState(["asks", issueKey, "thread"])?.dataUpdatedAt,
+        queryClient.getQueryState(conversationAsksQuery(issueKey).queryKey)?.dataUpdatedAt,
       viewerLogin,
     }),
     [actions, composerSending, isClosed, issueArtifacts, issueKey, queryClient, viewerLogin]
@@ -553,15 +613,16 @@ export const ConversationTab = memo(function ConversationTab({
             />
           </ol>
           {}
-          {isFetchNextPageError ? (
-            <p className={`text-sm ${dangerText}`} role="alert">
-              Could not load {olderLeft} older comment {olderLeft === 1 ? "thread" : "threads"}.
-            </p>
-          ) : hasNextPage ? (
-            <p className={`text-sm ${textMutedOnCanvas}`} role="status">
-              Loading older comments…
-            </p>
-          ) : null}
+          <OlderPages
+            left={(count) => (count === 1 ? "comment thread" : "comment threads")}
+            read={comments}
+            rows="comments"
+          />
+          <OlderPages
+            left={(count) => (count === 1 ? "question" : "questions")}
+            read={asks}
+            rows="questions"
+          />
           {}
           {phoneThread === undefined && phone.replyTo === null ? null : (
             <AppDialog
@@ -666,7 +727,8 @@ export const ConversationTab = memo(function ConversationTab({
           commentsFailure === null &&
           failures.length === 0 &&
           !handoffs.isPending &&
-          !hasNextPage ? (
+          !comments.hasNextPage &&
+          !asks.hasNextPage ? (
             <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
               No conversations yet.
             </p>

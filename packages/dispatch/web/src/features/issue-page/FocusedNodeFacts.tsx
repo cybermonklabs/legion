@@ -1,7 +1,7 @@
 import type { Actor, CommentDelivery, MessageDeliveryMode, UserState } from "@legion/contracts";
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 import { CopyWordsButton, PaletteScope } from "@legion/design/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type SyntheticEvent,
@@ -29,6 +29,7 @@ import { recipient } from "../activity/activity-model";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
+import { conversationAsksQuery, useAskRows } from "../conversation/conversation-asks";
 import { latestAttempts, targetHasPost } from "../conversation/conversation-model";
 import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import {
@@ -208,12 +209,8 @@ function AskThreadFacts({
 }): ReactNode {
   const drawer = useMarginDrawer();
   const open = drawer === undefined || drawer.open;
-  const threads = useQuery({
-    enabled: false,
-    queryFn: () => api.listIssueAskThreads(issueKey, "all"),
-    queryKey: ["asks", issueKey, "thread"],
-  });
-  const held = threads.data?.find((row) => row.id === askId);
+  const threads = useInfiniteQuery({ ...conversationAsksQuery(issueKey), enabled: false });
+  const held = useAskRows(threads.data).find((row) => row.id === askId);
   const own = useQuery({ ...askThreadQuery(askId), enabled: open && held === undefined });
   const ask = held ?? own.data?.ask;
   const thread = held?.thread ?? own.data;

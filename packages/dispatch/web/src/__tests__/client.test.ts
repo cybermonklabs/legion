@@ -2740,11 +2740,12 @@ test(
 test("API client reaches every remaining documented endpoint", async () => {
   const stub = stubFetch((request) => {
     if (
-      request.path.startsWith("/api/v1/inbox") ||
-      request.path.startsWith("/api/v1/issues/CORE-1/asks?")
+      request.path.startsWith("/api/v2/issues/CORE-1/asks?") ||
+      request.path.startsWith("/api/v2/issues/CORE-1/ask-threads?")
     ) {
-      return Response.json([]);
+      return Response.json({ items: [], limit: 20, offset: 0, total: 0 });
     }
+    if (request.path.startsWith("/api/v1/inbox")) return Response.json([]);
     if (request.path === "/api/v1/asks/ask-1") {
       return Response.json({
         ask: {
@@ -2782,7 +2783,7 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.getSessionAskCounts();
   await api.createAsk("CORE-1", { question: "Ship?" }, keyed("write-2"));
   await api.listIssueAsks("CORE-1");
-  await api.listIssueAskThreads("CORE-1");
+  await api.listAskThreads("CORE-1");
   await api.getAsk("ask-1");
   await api.listMyAnswers({ limit: 50, offset: 100 });
   await api.listMyAnswers({
@@ -2862,8 +2863,8 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v2/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
-    ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
-    ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
+    ["GET", "/api/v2/issues/CORE-1/asks?limit=200&offset=0&state=all"],
+    ["GET", "/api/v2/issues/CORE-1/ask-threads?include=thread"],
     ["GET", "/api/v1/asks/ask-1"],
     ["GET", "/api/v1/me/answers?limit=50&offset=100"],
     [

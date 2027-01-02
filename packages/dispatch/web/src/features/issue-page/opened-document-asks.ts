@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
-import { issueDocumentAsksQuery, issueQuery } from "../../api/queries";
+import { issueAsksQuery, issueQuery } from "../../api/queries";
 import { parseIssuePath } from "../refs/page-routes";
 import { useIssuePageChoice } from "./choice";
 
@@ -24,6 +24,6 @@ export function useOpenedDocumentAsks(): void {
   const queryClient = useQueryClient();
   useEffect(() => {
     if (key === undefined || documentId === undefined) return;
-    void queryClient.prefetchQuery(issueDocumentAsksQuery(key, documentId));
+    void queryClient.prefetchQuery(issueAsksQuery(key));
   }, [documentId, key, queryClient]);
 }

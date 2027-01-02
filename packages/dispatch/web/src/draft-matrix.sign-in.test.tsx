@@ -4,6 +4,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { signOutItem } from "./__tests__/account-menu";
+import { askThreadPage } from "./__tests__/ask-answers";
 import { commentThreadPage } from "./__tests__/comment-fixture";
 import {
   commentA,
@@ -126,7 +127,7 @@ function answerIssueReads(): () => void {
     spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": state }),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+    spyOn(api, "listAskThreads").mockResolvedValue(askThreadPage([])),
     spyOn(api, "listComments").mockResolvedValue([commentA, commentB]),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([commentA, commentB])),
     spyOn(api, "listHandoffs").mockResolvedValue([]),

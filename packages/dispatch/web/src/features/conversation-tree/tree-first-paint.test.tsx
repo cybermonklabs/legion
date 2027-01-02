@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { http } from "msw";
+import { askPage } from "../../__tests__/ask-answers";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
@@ -102,13 +103,14 @@ afterEach(async () => {
 function openTab(given: Reads, client: QueryClient, target: string | null = null): Tab {
   answerRequests(
     ...READ_MARK_ANSWERS,
-    http.get("/api/v1/issues/:key/asks", async () => {
+    http.get("/api/v2/issues/:key/asks", async ({ request }) => {
       given.asks += 1;
       await given.asksHeld;
       if (given.refuseAsks) {
         return Response.json({ code: "INTERNAL", error: "no questions" }, { status: 500 });
       }
-      return Response.json(
+      return askPage(
+        request,
         sampleAsks(given.nodes).map((ask) =>
           given.waitingOnAgent ? { ...ask, waiting_on: "agent" } : ask
         )

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
+import { askPage } from "../../__tests__/ask-answers";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { KeymapProvider } from "../../components/KeymapProvider";
@@ -200,7 +201,9 @@ export async function withServer(body: (server: Server) => Promise<void>): Promi
   };
   answerRequests(
     ...READ_MARK_ANSWERS,
-    http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(server.nodes))),
+    http.get("/api/v2/issues/:key/asks", ({ request }) =>
+      askPage(request, sampleAsks(server.nodes))
+    ),
     http.get("/api/v1/asks/:id", ({ params }) => {
       const read = askReadOf(sampleAsks(server.nodes), String(params.id));
       return read === undefined

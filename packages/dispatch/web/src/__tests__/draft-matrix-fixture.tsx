@@ -39,6 +39,7 @@ import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/useWrites";
 import { SAME_KEY_CHANGE_NOTE, SEND_KIND_WORDS } from "../features/writes/write-words";
+import { askThreadPage } from "./ask-answers";
 import { commentDeliveryFields, commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { sameKeyRetryWords } from "./kept-sends-harness";
@@ -195,7 +196,7 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
   const lists: Lists = { ...initial };
   const registry = answerRegistry(() => lists.agents ?? []);
   const spies = [
-    spyOn(api, "listIssueAskThreads").mockImplementation(async () => lists.asks ?? []),
+    spyOn(api, "listAskThreads").mockImplementation(async () => askThreadPage(lists.asks ?? [])),
     spyOn(api, "listComments").mockImplementation(async () => lists.comments ?? []),
     spyOn(api, "listCommentThreads").mockImplementation(async () =>
       commentThreadPage(lists.comments ?? [])

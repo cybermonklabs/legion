@@ -5,6 +5,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
+import { askThreadsAnswer } from "../../../__tests__/ask-answers";
 import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { answerRequests } from "../../../__tests__/network";
@@ -209,9 +210,9 @@ describe("lookups in the view: record and line (R12, R15)", () => {
     answerThreads();
     const sent = answerLookups();
     answerRequests(
-      http.get("/api/v1/issues/:key/asks", async () => {
+      http.get("/api/v2/issues/:key/ask-threads", async () => {
         await asks.promise;
-        return Response.json(asksThreadBody);
+        return askThreadsAnswer(asksThreadBody);
       })
     );
     const drawn = drawThreads(threadsAt(AGENTS));
@@ -297,10 +298,10 @@ describe("lookups in the view: record and line (R12, R15)", () => {
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
       let asksRead = 0;
       answerRequests(
-        http.get("/api/v1/issues/:key/asks", async () => {
+        http.get("/api/v2/issues/:key/ask-threads", async () => {
           asksRead += 1;
           await asks.promise;
-          return Response.json(asksThreadBody);
+          return askThreadsAnswer(asksThreadBody);
         })
       );
       watch.observe(document.body, { characterData: true, childList: true, subtree: true });

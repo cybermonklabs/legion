@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { type ReactNode, StrictMode } from "react";
 
+import { askPage } from "../../__tests__/ask-answers";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import { AnswerNotKeptError, ApiError, api } from "../../api/client";
@@ -2241,7 +2242,7 @@ for (const kept of [undefined, "Words from before."]) {
     }
     answerRequests(
       ...READ_MARK_ANSWERS,
-      http.get("/api/v1/issues/:key/asks", () => Response.json([]))
+      http.get("/api/v2/issues/:key/asks", ({ request }) => askPage(request, []))
     );
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const known = Promise.withResolvers<void>();

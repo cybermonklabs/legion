@@ -29,7 +29,7 @@ import { doneIssuesKey } from "../api/done-issues";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { legionIssueQuery } from "../api/legion-issue";
 import { liveSocketFor } from "../api/live-socket";
-import { GITHUB, inboxQuery, issueAsksQuery, issueDocumentAsksQuery } from "../api/queries";
+import { GITHUB, inboxQuery, issueAsksQuery, issueOpenAsksQuery } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
@@ -1013,9 +1013,9 @@ test("a live plan answer survives an older issue ask read until a later read lan
   const pending = issueAsk({ id: "pending-ask" });
   const rows = [planAsk, pending];
   const issueAsks = issueAsksQuery("CORE-1").queryKey;
-  const specAsks = issueDocumentAsksQuery("CORE-1", "spec-doc").queryKey;
+  const openAsks = issueOpenAsksQuery("CORE-1").queryKey;
   const otherIssueAsks = issueAsksQuery("CORE-2").queryKey;
-  client.setQueryData(specAsks, [pending]);
+  client.setQueryData(openAsks, [pending]);
   client.setQueryData(otherIssueAsks, []);
 
   const snapshot = Promise.withResolvers<typeof rows>();
@@ -1029,7 +1029,7 @@ test("a live plan answer survives an older issue ask read until a later read lan
 
     expect(client.getQueryData<typeof rows>(issueAsks)).toEqual(rows);
     expect(Array.from(client.askListAnswers(issueAsks)?.keys() ?? [])).toEqual(["plan-ask"]);
-    expect(Array.from(client.askListAnswers(specAsks)?.keys() ?? [])).toEqual(["plan-ask"]);
+    expect(Array.from(client.askListAnswers(openAsks)?.keys() ?? [])).toEqual(["plan-ask"]);
     expect(client.askListAnswers(otherIssueAsks)).toBeUndefined();
 
     await client.fetchQuery({ queryFn: async () => [event.payload, pending], queryKey: issueAsks });

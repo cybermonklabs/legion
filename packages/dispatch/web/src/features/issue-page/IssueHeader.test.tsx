@@ -18,6 +18,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { askPage } from "../../__tests__/ask-answers";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
@@ -205,8 +206,11 @@ function answerHeaderReads(): void {
         spec_artifact_id: "",
       } satisfies IssueCoverage)
     ),
-    http.get("/api/v1/issues/:key/asks", () =>
-      Response.json((stubbedIssue.open_asks ?? []).filter((ask) => ask.state === "open"))
+    http.get("/api/v2/issues/:key/asks", ({ request }) =>
+      askPage(
+        request,
+        (stubbedIssue.open_asks ?? []).filter((ask) => ask.state === "open")
+      )
     ),
     artifactRecordHandler((id) => (stubbedIssue.artifacts ?? []).find((each) => each.id === id)),
     ...decisionsAndReadMarkHandlers()

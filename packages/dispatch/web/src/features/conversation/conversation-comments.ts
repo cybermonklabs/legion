@@ -181,8 +181,17 @@ export function useCommentRows(pages: ConversationCommentPages | undefined): Com
   );
 }
 
+interface ActivityPages {
+  readonly pages: readonly {
+    readonly before: string | null;
+    readonly threads:
+      | readonly { readonly carried?: true; readonly last_activity_at: string }[]
+      | null;
+  }[];
+}
+
 export function activityFrontier(
-  pages: ConversationCommentPages | undefined,
+  pages: ActivityPages | undefined,
   nextPageFailed: boolean
 ): string | undefined {
   const all = pages?.pages ?? [];

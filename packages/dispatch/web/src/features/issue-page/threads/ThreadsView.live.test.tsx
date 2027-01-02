@@ -15,6 +15,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
+import { askThreadsAnswer } from "../../../__tests__/ask-answers";
 import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
@@ -249,7 +250,7 @@ function answerServer(start: Partial<Server>): Server {
       await server.messagesHeld;
       return Response.json(releaseOneFirstPage(server.comments, server.messages));
     }),
-    http.get("/api/v1/issues/:key/asks", () => Response.json(server.asks)),
+    http.get("/api/v2/issues/:key/ask-threads", () => askThreadsAnswer(server.asks)),
     http.get("/api/v1/issues/:key/events", async () => {
       await server.eventsHeld;
       return Response.json(server.events);
