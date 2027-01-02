@@ -1,11 +1,12 @@
 {
   "get": {
-    "description": "Who follows a node (node=), or what an agent follows (agent=): one of the two. node is an issue's key, or the id, whole or its first 8 characters or more, of a project document, a question or a comment; a comment stands for its thread, and one in the thread of a question for the question. how says why the agent hears of the node, and an agent that left is not listed. An agent that the reader may not see is in no list and not counted; agent= answers it, and an unknown one, with an empty page. agent= lists the questions and threads that the agent chose to follow, the questions that it wrote in, and each issue and document with an open request to end its subscription. It leaves out the threads that the agent only wrote in, and the other issues and documents that the agent's own program is subscribed to, which the Envoy listener alone knows: read those with node=. Rows are in the order of node.kind, node.id and agent. limit 0 to 200 (default 50), where 0 answers the total alone, and page_token; {items, total, next}. 404 ISSUE_NOT_FOUND for an issue's key and 404 NOT_FOUND for an id that names nothing or what the reader may not see; 409 ID_AMBIGUOUS for a short id that fits several things; 410 ARTIFACT_DELETED for a deleted document, 400 ARTIFACT_LINKED for an issue's document and 400 ARTIFACT_AGENT_OWNED for a conversation's file; 409 THREAD_ROOTLESS for a thread that reaches no first comment; 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING for an issue or a document while the listener cannot answer; 403 ACTOR_SESSION_MISMATCH where session= names another agent than the credential proves.",
+    "description": "Who follows a node (node=), or what an agent follows (agent=): one of the two. node is an issue's key, or the id, whole or its first 8 characters or more, of a project document, a question or a comment; a comment stands for its thread, and one in the thread of a question for the question. how says why the agent hears of the node, and an agent that left is not listed. An agent that the reader may not see is in no list and not counted; agent= answers it, and an unknown one, with an empty page. agent= lists the questions and threads that the agent chose to follow, the questions that it wrote in, and each issue and document with an open request to end its subscription. It leaves out the threads that the agent only wrote in, and the other issues and documents that the agent's own program is subscribed to, which the Envoy listener alone knows: read those with node=. Rows are in the order of node.kind, node.id and agent. 404 ISSUE_NOT_FOUND for an issue's key and 404 NOT_FOUND for an id that names nothing or what the reader may not see; 409 ID_AMBIGUOUS for a short id that fits several things; 410 ARTIFACT_DELETED for a deleted document, 400 ARTIFACT_LINKED for an issue's document and 400 ARTIFACT_AGENT_OWNED for a conversation's file; 409 THREAD_ROOTLESS for a thread that reaches no first comment; 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING for an issue or a document while the listener cannot answer; 403 ACTOR_SESSION_MISMATCH where session= names another agent than the credential proves.",
     "operationId": "getApiV2Follows",
     "parameters": [
       {
         "name": "limit",
         "in": "query",
+        "description": "The most things that the page holds. 0 answers no thing and no next page.",
         "schema": {
           "default": 50,
           "maximum": 200,
@@ -16,6 +17,7 @@
       {
         "name": "page_token",
         "in": "query",
+        "description": "The place of this page. The next of the page before it holds it: send that address as it stands.",
         "schema": {
           "type": "string"
         }
@@ -23,6 +25,7 @@
       {
         "name": "node",
         "in": "query",
+        "description": "Lists who follows this issue, document, question or comment's thread.",
         "schema": {
           "type": "string"
         }
@@ -30,6 +33,7 @@
       {
         "name": "agent",
         "in": "query",
+        "description": "Lists what this agent follows.",
         "schema": {
           "type": "string"
         }
@@ -77,7 +81,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/FollowsPage"
+              "$ref": "#/components/schemas/ListOfFollow"
             }
           }
         }

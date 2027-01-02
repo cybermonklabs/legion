@@ -22,8 +22,8 @@
       "description": "When the agent began to follow; null where no time is stored.",
       "format": "date-time",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "subscription": {

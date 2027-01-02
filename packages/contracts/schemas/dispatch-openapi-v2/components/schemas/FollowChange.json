@@ -1,7 +1,15 @@
 {
   "properties": {
     "actor": {
-      "$ref": "#/components/schemas/Actor"
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The session that writes, for a caller with a bearer token."
     },
     "kind": {
       "description": "What {node} is: an issue by its key, or a document, a question or a comment by its id, whole or its first 8 characters or more. A comment stands for its thread.",

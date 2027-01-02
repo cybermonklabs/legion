@@ -8,13 +8,14 @@
       "type": "array"
     },
     "next": {
-      "description": "The address of the next page, to be sent as it stands; null on the last one.",
+      "description": "The address of the next page, to be sent as it stands. It is null on the last page and with limit=0.",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "total": {
+      "description": "How many things the filters keep, of those that the caller may see.",
       "type": "integer"
     }
   },

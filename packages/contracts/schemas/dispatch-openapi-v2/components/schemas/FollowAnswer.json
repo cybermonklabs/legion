@@ -11,8 +11,8 @@
       "description": "When the agent began to follow the question or the thread, or left it; null where no time is stored, and for an issue or a document.",
       "format": "date-time",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "state": {
