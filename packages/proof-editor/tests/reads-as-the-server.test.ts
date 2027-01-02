@@ -109,6 +109,18 @@ const STORED: Readonly<Record<string, readonly (readonly [markdown: string, stor
       "- a\n  > - [r]: /u\n- b [r]",
       'bullet_list[list_item[paragraph["a"] blockquote[bullet_list[list_item[paragraph[]]]]] list_item[paragraph["b " "r"(/u)]]]',
     ],
+    [
+      "[^1]: - a [r]\n\n      [r]: /u\n    - b",
+      'footnote_definition[bullet_list[spaced list_item[paragraph["a " "r"(/u)]] list_item[paragraph["b"]]]]',
+    ],
+    [
+      "[^1]: - a\n    - b [r]\n\n      [r]: /u",
+      'footnote_definition[bullet_list[list_item[paragraph["a"]] list_item[paragraph["b " "r"(/u)]]]]',
+    ],
+    [
+      "[^1]: - a [r]\n\n      [r]: /u\n    * b",
+      'footnote_definition[bullet_list[spaced list_item[paragraph["a " "r"(/u)]]] bullet_list[list_item[paragraph["b"]]]]',
+    ],
   ],
 };
 

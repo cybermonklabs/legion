@@ -35,6 +35,8 @@ const BLANK = /^[\t\n\v\f\r ]*$/;
 
 const HOLDS_NO_TEXT = new Set(["footnoteReference", "html", "image", "link"]);
 
+const SPACES_A_LIST = new Set<string | undefined>(["blockquote", "footnoteDefinition", "list"]);
+
 const SPACED_WITH_ITS_ITEM = new Set(["containerDirective", "footnoteDefinition"]);
 
 function collectDefinitions(node: MdastNode, found: Map<string, MdastNode>): void {
@@ -122,23 +124,35 @@ function holdsBlocksApart(blocks: readonly MdastNode[]): boolean {
   );
 }
 
-function settleDefinitions(node: MdastNode, used: ReadonlySet<MdastNode>): void {
+function settleDefinitions(
+  node: MdastNode,
+  used: ReadonlySet<MdastNode>,
+  inFootnote = false,
+  followed = false
+): void {
   const { children } = node;
   if (children === undefined) return;
   const settled = children.flatMap((child) => {
-    if (child.type !== "definition") {
-      settleDefinitions(child, used);
-      return [child];
-    }
+    if (child.type !== "definition") return [child];
     return used.has(child) ? [] : [asParagraph(child)];
   });
   node.children = settled;
+  for (const [index, child] of settled.entries()) {
+    const next = settled[index + 1];
+    settleDefinitions(
+      child,
+      used,
+      inFootnote || node.type === "footnoteDefinition",
+      node.type === "list" ? followed || next !== undefined : SPACES_A_LIST.has(next?.type)
+    );
+  }
   if (node.type !== "listItem") return;
   if (holdsBlocksApart(settled)) node.spread = true;
   else if (
     settled.length < children.length &&
     settled.length < 2 &&
-    !settled.some((child) => SPACED_WITH_ITS_ITEM.has(child.type))
+    !settled.some((child) => SPACED_WITH_ITS_ITEM.has(child.type)) &&
+    !(inFootnote && followed)
   ) {
     node.spread = false;
   }
