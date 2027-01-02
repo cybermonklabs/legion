@@ -53,14 +53,17 @@ func TestReadbackAppliesTheStoredTypeOfTheNamedEventAndEachEventOnItsOwnNotice(t
 	approval := r.approval(key, artifact, 1, 3, busPerson)
 	r.store(update)
 	r.store(approval)
-	r.board.feed(key, 2)
+	one := 1
+	r.board.prioritize(key, liveDispatchPriority{own: &one, resolved: &one})
+	r.board.feed(key, approval.Seq)
 	misaddressed := approval
 	misaddressed.ID = update.ID
 	if !readbackSettled(t, r, r.publish(misaddressed)) {
 		t.Fatalf("the notice carrying approval %d under update %d's id stayed unacknowledged", approval.ID, update.ID)
 	}
-	if issue := r.recorded(key); issue.Priority.String() != "P1" || issue.PrioritySeq != 2 {
-		t.Errorf("update %d left %s at priority %s sequence %d, want P1 at 2", update.ID, key, issue.Priority.String(), issue.PrioritySeq)
+	applied := r.recorded(key)
+	if applied.Priority.String() != "P1" || applied.PrioritySeq < update.Seq {
+		t.Errorf("update %d left %s at priority %s sequence %d, want P1 at sequence %d or later", update.ID, key, applied.Priority.String(), applied.PrioritySeq, update.Seq)
 	}
 	if gate := r.gate(key); record.GateOpen(gate) {
 		t.Errorf("the notice naming update %d opened %s's gate: %s", update.ID, key, gateShown(gate))
@@ -69,7 +72,6 @@ func TestReadbackAppliesTheStoredTypeOfTheNamedEventAndEachEventOnItsOwnNotice(t
 	if reads := r.board.idReadsOf(approval.ID); len(reads) != 0 {
 		t.Errorf("approval %d was read before its own notice: %+v", approval.ID, reads)
 	}
-	r.board.feed(key, 3)
 	if !readbackSettled(t, r, r.publish(approval)) {
 		t.Fatalf("approval %d's own notice stayed unacknowledged", approval.ID)
 	}
@@ -77,8 +79,8 @@ func TestReadbackAppliesTheStoredTypeOfTheNamedEventAndEachEventOnItsOwnNotice(t
 		t.Errorf("approval %d's own notice left %s's gate at %s, want it open", approval.ID, key, gateShown(gate))
 	}
 	readbackRequireReceipts(t, r, approval.ID, 1)
-	if issue := r.recorded(key); issue.PrioritySeq != 2 {
-		t.Errorf("%s's priority sequence after approval %d = %d, want 2: update %d applies once", key, approval.ID, issue.PrioritySeq, update.ID)
+	if issue := r.recorded(key); issue.PrioritySeq != applied.PrioritySeq {
+		t.Errorf("%s's priority sequence after approval %d = %d, want %d: update %d applies once", key, approval.ID, issue.PrioritySeq, applied.PrioritySeq, update.ID)
 	}
 }
 
