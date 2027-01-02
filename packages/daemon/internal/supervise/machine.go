@@ -1342,7 +1342,7 @@ func (m *Machine) StartTaskProcessInRole(ctx context.Context, role claim.Role, b
 }
 
 // StartTaskProcessWithRecoveryNotice confirms the replacement before clearing its predecessor's process end.
-// A claim with no session takes the role of its task.
+// The role is empty where the kept session resumes.
 func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, role claim.Role, binding string, nativePod bool, start TaskStart, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
@@ -1365,9 +1365,6 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	}
 	if matches != nil && !matches(m.claim) {
 		return nil
-	}
-	if matches != nil && m.claim.Session != "" {
-		role = ""
 	}
 	if IsGone(m.claim.State) || start.refuses(&m.claim) || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)

@@ -842,11 +842,11 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 			return bindPod(ctx, s.launch, loc)
 		}
 	}
+	role := s.role
+	if step.Do == taskgraph.ResumeSession || step.Notice && s.c.Session != "" {
+		role = ""
+	}
 	if !step.Notice {
-		role := s.role
-		if step.Do == taskgraph.ResumeSession {
-			role = ""
-		}
 		return s.started(ctx, spec,
 			m.StartTaskProcessInRole(withTaskLaunch(ctx, spec), role, s.launch.BindingID, nativeInPod, s.kind, prepare))
 	}
@@ -869,7 +869,7 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		}
 	}
 	return s.started(ctx, spec,
-		m.StartTaskProcessWithRecoveryNotice(withTaskLaunch(ctx, spec), s.role, s.launch.BindingID, nativeInPod, s.kind, s.recoverNotice, s.confirmAgain, prepare))
+		m.StartTaskProcessWithRecoveryNotice(withTaskLaunch(ctx, spec), role, s.launch.BindingID, nativeInPod, s.kind, s.recoverNotice, s.confirmAgain, prepare))
 }
 
 func (s *taskStart) stillFree(ctx context.Context) (bool, error) {

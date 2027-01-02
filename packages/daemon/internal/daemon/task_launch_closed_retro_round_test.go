@@ -621,6 +621,10 @@ func TestACancelledRetroInTheRoundOfAPodThatIsGoneHoldsNoOtherRetro(t *testing.T
 		c, found, err := p.st.ReadClaim(p.ctx, kept)
 		return err == nil && found && podOf(c.Locator) == after
 	})
+	for range 3 {
+		p.sweep(s)
+		s.plan.clock.(*heldClock).advance(podUpdateGrace)
+	}
 	if n := p.replacements(); n != 1 {
 		t.Fatalf("the sweeps replaced the pod %d times, want one round over the pod from outside", n)
 	}

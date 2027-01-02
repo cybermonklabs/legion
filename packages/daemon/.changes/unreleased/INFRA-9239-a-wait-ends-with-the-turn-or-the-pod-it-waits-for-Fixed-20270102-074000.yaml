@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A task that waits for an agent's turn to end starts right after that turn, whatever began the
+  turn. After a turn that no task had started, such as one from a message, the daemon found the
+  waiting task only at its next paced read, up to ten minutes later. And a worker that waits for a
+  pod which is gone starts in the new pod at the next sweep, also while the update round of the old
+  pod stays open because the message about it could not be written.
+time: 2027-01-02T07:40:00Z
+custom:
+  Issue: INFRA-9239
