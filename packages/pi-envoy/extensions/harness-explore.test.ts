@@ -513,6 +513,11 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     expect(await playSteps(await opening(1), steps)).toEqual([]);
   });
 
+  test("a topic that a second process followed stays once the first one comes back to the session, since it reads the transcript again", async () => {
+    const steps = ["start", "p2:follow:github", "kill:p2", "p1:visit"];
+    expect(await playSteps(await opening(1), steps)).toEqual([]);
+  });
+
   test("a follow's answer without an error that names no topic as followed counts as left out", () => {
     const answered = (answer: Partial<ToolResult>) =>
       outcomeOf("follow", [TEAM], { content: [], details: {}, ...answer }, false);
