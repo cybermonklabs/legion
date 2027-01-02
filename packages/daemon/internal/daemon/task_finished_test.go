@@ -2687,6 +2687,7 @@ func TestATaskEndTheWayBackParksIsDeliveredOnceAfterTheRollForwardOverItsDoneRoo
 	t.Parallel()
 	ctx := t.Context()
 	d := newArchitectDelivery(t, 12)
+	servesProjectOf(d.pool, d.issue.Key)
 	finished := restoredSlotRead(d.issue, 11, restoredSlotFinished)
 	d.read(finished, finished.Revision)
 	queued := d.rows()
