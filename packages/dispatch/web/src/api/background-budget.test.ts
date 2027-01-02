@@ -26,7 +26,7 @@ import {
   referencedByRead,
   referencedByWindow,
 } from "../features/refs/referenced-by-pages";
-import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
+import { useQueriesOnScreen } from "../hooks/useQueriesOnScreen";
 import { resetReadObservation } from "../lib/read-observation";
 import { BACKGROUND_REFILL_MS, BackgroundBudget } from "./background-budget";
 import { createApiClient, isReadRefusal, REQUEST_DEADLINE_MS } from "./client";
@@ -320,6 +320,13 @@ test("the window's focus and the network's return end no wait of a background re
   }
 });
 
+function refuseEveryRead(): void {
+  network.mockImplementation((async () => {
+    sent.push({ at: Date.now(), path: "refused", read: "background" });
+    return Response.json({ code: "ISSUE_NOT_FOUND", error: "issue not found" }, { status: 404 });
+  }) as unknown as typeof fetch);
+}
+
 test("an issue read the server refuses ends at its first refusal, with no retry waiting for a start", async () => {
   const client = page();
   const observer = new QueryObserver(client, { ...issueRead("CORE-1"), staleTime: 0 });
@@ -328,15 +335,31 @@ test("an issue read the server refuses ends at its first refusal, with no retry 
   expect(observer.getCurrentResult().status).toBe("success");
   sent = [];
   grantOnly(1);
-  network.mockImplementation((async () => {
-    sent.push({ at: Date.now(), path: "refused", read: "background" });
-    return Response.json({ code: "ISSUE_NOT_FOUND", error: "issue not found" }, { status: 404 });
-  }) as unknown as typeof fetch);
+  refuseEveryRead();
   refreshQueries(client);
   await advance(2_000);
   expect(sent).toHaveLength(1);
   const { error, status } = observer.getCurrentResult();
   expect({ refused: isReadRefusal(error), status }).toEqual({ refused: true, status: "error" });
+});
+
+test("a reader that mounts within 30 s of a refused issue read takes that refusal, and a later one asks again", async () => {
+  const client = page();
+  refuseEveryRead();
+  const mount = () => {
+    const observer = new QueryObserver(client, issueRead("CORE-1"));
+    stops.push(observer.subscribe(() => undefined));
+    return observer.getCurrentResult().status;
+  };
+  expect(mount()).toBe("pending");
+  await advance(1_000);
+  expect(mount()).toBe("error");
+  await advance(1_000);
+  expect(sent).toHaveLength(1);
+  await advance(30_000, 1_000);
+  expect(mount()).toBe("pending");
+  await advance(1_000);
+  expect(sent).toHaveLength(2);
 });
 
 test("each further request of a background read claims a start of its own, and its wait is no silence of Dispatch", async () => {

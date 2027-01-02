@@ -5,8 +5,10 @@ package delivery_test
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -243,9 +246,27 @@ func TestTheSessionThatHasARolesPostMayReplyToIt(t *testing.T) {
 				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateSent || got.session != replier {
 					t.Errorf("after its reply the attempt is %+v, want it sent to %s", got, replier)
 				}
+				if got := receiptsOfPost(t, rig.database, post); !slices.Equal(got, []string{model.DeliveryStateSent + " to " + replier}) {
+					t.Errorf("the reply leaves the receipts %q, want one that says it was sent to %s", got, replier)
+				}
 			})
 		}
 	}
+}
+
+func receiptsOfPost(t *testing.T, database *store.Store, post listenerwire.DispatchPost) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select coalesce(payload ->> 'state', '') || ' to ' || coalesce(payload ->> 'session_id', 'nobody') from events
+		where type = $1 and payload ->> $2 = $3 order by id`, post.Kind+".delivery", post.Kind+"_id", post.ID)
+	if err != nil {
+		t.Fatalf("read the receipts of %s %s: %v", post.Kind, post.ID, err)
+	}
+	receipts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the receipts of %s %s: %v", post.Kind, post.ID, err)
+	}
+	return receipts
 }
 
 // answer is session's reply to the first attempt of post, with field "body", or its report, with "error".
@@ -334,7 +355,8 @@ func TestALostSendIsStillKnownAfterAReadThatFailedAndASecondStop(t *testing.T) {
 }
 
 // At listener a try can end before any send. Dispatch stops right before it records such a try, and the row
-// tells why it sent nothing. The next try ends the post as without that stop: with no comment on its issue.
+// tells why it sent nothing. The next try ends the post as without that stop: with no comment on its issue, or,
+// where the holder cannot be read until the post's limit, with one that says that it was not delivered.
 func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
 	t.Parallel()
 	const session = "session:s-unknown"
@@ -342,11 +364,13 @@ func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
 		name, target string
 		read         http.HandlerFunc
 		cause        string
+		untilLimit   bool
 	}{
-		{"the holder lacks the mode", "role:" + servedRole, holds(roleHolder, "aside"), "does not advertise steer"},
-		{"the read of the holder fails", "role:" + servedRole, readFails, "the role store does not answer"},
-		{"nobody holds the role", "role:" + servedRole, nobodyHolds, "no holder for role"},
-		{"a post for a session, which can still be queued", session, nobodyHolds, ""},
+		{"the holder lacks the mode", "role:" + servedRole, holds(roleHolder, "aside"), "does not advertise steer", false},
+		{"the read of the holder fails", "role:" + servedRole, readFails, "the role store does not answer", false},
+		{"nobody holds the role", "role:" + servedRole, nobodyHolds, "no holder for role", false},
+		{"the holder cannot be read until the limit", "role:" + servedRole, readUnavailable, "the role store is away", true},
+		{"a post for a session, which can still be queued", session, nobodyHolds, "", false},
 	} {
 		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 			t.Run(row.name+", "+kind, func(t *testing.T) {
@@ -370,12 +394,127 @@ func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
 					return
 				}
 
+				if row.untilLimit {
+					rig.exec(t, `update delivery_intents set created_at = created_at - interval '73 hours', first_tried_at = first_tried_at - interval '73 hours' where post_id = $1`, post.ID)
+					rig.exec(t, `update `+kind+`_deliveries set created_at = created_at - interval '73 hours' where `+kind+`_id = $1`, post.ID)
+				}
 				requireRelayed(t, listener, post.ID)
 				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || !strings.Contains(got.failure+got.resolveError, row.cause) {
 					t.Errorf("after the next try the attempt is %+v, want it failed with %q", got, row.cause)
 				}
-				if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != 0 {
+				comments := apitest.UndeliveredComments(t, rig.database)
+				if row.untilLimit {
+					if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch did not deliver the "+kind) || !strings.Contains(comments[0], row.cause) {
+						t.Errorf("the undelivered comments are\n%q, want one that says that the %s was not delivered, and why", comments, kind)
+					}
+				} else if len(comments) != 0 {
 					t.Errorf("the undelivered comments are %q, want none for a refusal of the listener", comments)
+				}
+			})
+		}
+	}
+}
+
+// A try keeps with the intent who held the role at its send, by the relay's own read. After a lost answer the session
+// of that send may have the post, so later tries leave it, and a try that never left puts back what was there.
+func TestATryKeepsWhoHeldTheRoleAtItsSend(t *testing.T) {
+	t.Parallel()
+	const other = "s-role-other"
+	lost := rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+	away, unsent := rolesend.Answer{Outcome: rolesend.Unavailable}, rolesend.Answer{Outcome: rolesend.NotSent}
+	type try struct {
+		read   http.HandlerFunc
+		answer rolesend.Answer
+	}
+	held := func(session string) *string { return &session }
+	for _, row := range []struct {
+		name  string
+		tries []try
+		want  *string
+	}{
+		{"a session holds the role", []try{{holds(roleHolder, "steer"), away}}, held(roleHolder)},
+		{"the holder lacks the mode", []try{{holds(roleHolder, "aside"), away}}, held(roleHolder)},
+		{"nobody holds the role", []try{{nobodyHolds, away}}, held("")},
+		{"the holder cannot be read", []try{{readFails, away}}, nil},
+		{"another session holds the role at the next try", []try{{holds(roleHolder, "steer"), away}, {holds(other, "steer"), away}}, held(other)},
+		{"another session holds the role at the try after a lost answer", []try{{holds(roleHolder, "steer"), lost}, {holds(other, "steer"), away}}, held(roleHolder)},
+		{"nobody held the role at the try whose answer was lost", []try{{nobodyHolds, lost}, {holds(other, "steer"), away}}, held("")},
+		{"the holder could not be read at the try whose answer was lost", []try{{readFails, lost}, {holds(other, "steer"), away}}, nil},
+		{"the first try never left", []try{{holds(roleHolder, "steer"), unsent}}, nil},
+		{"the next try never left", []try{{holds(roleHolder, "steer"), away}, {holds(other, "steer"), unsent}}, held(roleHolder)},
+	} {
+		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+			t.Run(row.name+", "+kind, func(t *testing.T) {
+				t.Parallel()
+				rig := newRoleSendRig(t)
+				post := rig.seed(t, kind)
+				for _, one := range row.tries {
+					rig.reads.set(one.read)
+					rig.sender.tell(one.answer)
+					if _, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{}); err != nil && one.answer != unsent {
+						t.Fatalf("relay the %s: %v", kind, err)
+					}
+				}
+				var got *string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select holder_at_send from delivery_intents where post_id = $1`, post.ID).Scan(&got); err != nil {
+					t.Fatalf("read who held the role at the send: %v", err)
+				}
+				if (got == nil) != (row.want == nil) || core.DerefForTest(got) != core.DerefForTest(row.want) {
+					t.Errorf("the intent says that %q held the role (known: %t), want %q (known: %t)", core.DerefForTest(got), got != nil, core.DerefForTest(row.want), row.want != nil)
+				}
+			})
+		}
+	}
+}
+
+// The epoch of the holder's claim goes with the holder: a session that gave the role up and took it again holds it
+// under another one.
+func TestATryKeepsUnderWhichClaimTheRoleWasHeldAtItsSend(t *testing.T) {
+	t.Parallel()
+	lost := rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+	away, unsent := rolesend.Answer{Outcome: rolesend.Unavailable}, rolesend.Answer{Outcome: rolesend.NotSent}
+	under := func(epoch int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"role": servedRole, "holder": roleHolder, "title": "Holder", "capabilities": []string{"steer"},
+				"holder_state": envoy.StateLive, "last_seen": apitest.ReadAsBeforeLastSeen, "holder_epoch": epoch,
+			})
+		}
+	}
+	type try struct {
+		read   http.HandlerFunc
+		answer rolesend.Answer
+	}
+	for _, row := range []struct {
+		name  string
+		tries []try
+		want  int64
+	}{
+		{"at the newest try", []try{{under(3), away}, {under(5), away}}, 5},
+		{"at the try whose answer was lost", []try{{under(3), lost}, {under(5), away}}, 3},
+		{"at the try before one that never left", []try{{under(3), away}, {under(5), unsent}}, 3},
+		{"none, as the only try never left", []try{{under(3), unsent}}, 0},
+		{"none, as nobody holds the role at the newest try", []try{{under(3), away}, {nobodyHolds, away}}, 0},
+		{"none, as the newest read tells none", []try{{under(3), away}, {holds(roleHolder, "steer"), away}}, 0},
+	} {
+		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+			t.Run(row.name+", "+kind, func(t *testing.T) {
+				t.Parallel()
+				rig := newRoleSendRig(t)
+				post := rig.seed(t, kind)
+				for _, one := range row.tries {
+					rig.reads.set(one.read)
+					rig.sender.tell(one.answer)
+					if _, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{}); err != nil && one.answer != unsent {
+						t.Fatalf("relay the %s: %v", kind, err)
+					}
+				}
+				var got int64
+				if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(holder_epoch_at_send, 0) from delivery_intents where post_id = $1`, post.ID).Scan(&got); err != nil {
+					t.Fatalf("read under which claim the role was held at the send: %v", err)
+				}
+				if got != row.want {
+					t.Errorf("the intent names the epoch %d, want %d (0 for none)", got, row.want)
 				}
 			})
 		}

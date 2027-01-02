@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/azurefoundry"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -240,7 +241,7 @@ func copyRerankPassage(issue *displaymodel.SearchResult, doc displaymodel.Search
 
 func searchRerankFailure(search, outcome string, err error) []any {
 	reason, status := SearchOutcomeFailed, 0
-	var failed *rerank.Error
+	var failed *azurefoundry.Error
 	switch {
 	case outcome == core.SearchOutcomeTimedOut:
 		reason = outcome

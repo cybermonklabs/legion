@@ -33,10 +33,6 @@ type RelatedExclusionFieldsForTest struct {
 	IssueKey   string
 }
 
-var SearchAsOfIssueOfForTest = SearchAsOfIssueOf
-
-const SearchAsOfTextsOfProjectForTest = SearchAsOfTextsOfProject
-
 type SearchBM25ReadFieldsForTest struct {
 	Matched *int64
 }
@@ -55,10 +51,6 @@ type SearchStatementsFieldsForTest struct {
 	MeaningJoined string
 	MeaningScoped string
 }
-
-const SearchStepSecondConnForTest = SearchStepSecondConn
-
-const SearchStepWordsReadForTest = SearchStepWordsRead
 
 type SearchStepClockFieldsForTest struct {
 	Name    string
@@ -194,8 +186,6 @@ type MeaningItemSeenForTest = MeaningItemSeen
 type MeaningRoleForTest = MeaningRole
 
 type MeaningSettingForTest = MeaningSetting
-
-var MeaningWalkBreakEvenVectorsForTest = MeaningWalkBreakEvenVectors
 
 type SearchExactNumberSourceFieldsForTest struct {
 	Fields []string

@@ -58,6 +58,7 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 				subject["mergeable"] = "MERGEABLE"
 				subject["potentialMergeCommit"] = readinessTestPull("MERGEABLE", "base")["potentialMergeCommit"]
 			}
+			seeded := seedReadinessCoverage(t, r)
 			err := r.sweepGitHubReadiness(ctx)
 			wantComplete := kind != "stale_test_merge_wrong_head" && kind != "omitted_mergeability" &&
 				kind != "omitted_merge" && kind != "missing_parents" && kind != "malformed_merge"
@@ -69,7 +70,7 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 			if err := r.pool.QueryRow(ctx, `select
 				(select github_readiness from pull_request_window_facts where repo='acme/widgets' and number=7),
 				(select github_readiness from pull_request_window_facts where repo='acme/widgets' and number=8),
-				github_readiness_complete_at is not null from merge_window_repositories where repo='acme/widgets'`).
+				github_readiness_complete_at > $1 from merge_window_repositories where repo='acme/widgets'`, seeded).
 				Scan(&pending, &ready, &complete); err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +83,7 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 				t.Fatalf("the ready sibling or its repository was left uncovered: readiness=%+v complete=%t", ready, complete)
 			}
 			if !wantComplete && complete {
-				t.Fatal("omitted evidence set the repository completion clock")
+				t.Fatal("omitted evidence renewed the repository completion clock")
 			}
 		})
 	}
@@ -149,6 +150,7 @@ func TestGitHubReadinessCensusConfirmsMembershipAfterChurn(t *testing.T) {
 					fake.pulls[0]["headRefOid"] = "new-head-2"
 				}
 			}
+			seeded := seedReadinessCoverage(t, r)
 			err := r.sweepGitHubReadiness(ctx)
 			wantComplete := change == "close" || change == "close_and_open" || change == "merge_to_base" || change == "base_moves_before_retry"
 			if wantComplete && err != nil || !wantComplete && !errors.Is(err, errReadinessIncomplete) {
@@ -164,12 +166,12 @@ func TestGitHubReadinessCensusConfirmsMembershipAfterChurn(t *testing.T) {
 				(select count(*) from pull_request_window_facts where repo='acme/widgets' and number between 2 and $1
 					and github_readiness->>'head' = case when $2='base_moves_before_retry' and number=2
 						then 'new-head-2' else 'head-' || number end),
-				github_readiness_complete_at is not null from merge_window_repositories where repo='acme/widgets'`, last, change).
+				github_readiness_complete_at > $3 from merge_window_repositories where repo='acme/widgets'`, last, change, seeded).
 				Scan(&covered, &complete); err != nil {
 				t.Fatal(err)
 			}
 			if complete != wantComplete || wantComplete && covered != wantCovered {
-				t.Fatalf("covered %d of %d open subjects, completion clock set=%t, want %t", covered, wantCovered, complete, wantComplete)
+				t.Fatalf("covered %d of %d open subjects, completion clock renewed=%t, want %t", covered, wantCovered, complete, wantComplete)
 			}
 			if change == "merge_to_base" {
 				var observedBase string

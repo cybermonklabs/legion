@@ -2708,7 +2708,7 @@ test("at 1024 px Un-snooze hands its focus to Snooze, More copies the reference 
   );
 });
 
-// SLOW(>=2s): one question seeded, its card read at 1024 and 1440 px awake and snoozed, and its clock pressed at each.
+// SLOW(>=2s): one question seeded, its card read at 1024 and 1360 px awake and snoozed, and its clock pressed at each.
 test("in a head too narrow for Snooze's words, a snoozed question's clock wears the tint of a control that is on, in the box of the clock that snoozes, and one press takes the snooze back", async ({
   page,
 }) => {
@@ -2732,7 +2732,7 @@ test("in a head too narrow for Snooze's words, a snoozed question's clock wears 
       };
     });
   };
-  for (const width of [1024, 1440]) {
+  for (const width of [1024, 1360]) {
     const at = `at ${width} px`;
     await page.setViewportSize({ height: 900, width });
     await page.goto(`${INBOX}&item=${ask.id}`);

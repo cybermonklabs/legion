@@ -179,7 +179,7 @@ func moveEventOwner(e model.Event, newest string) string {
 			select issue.key, issue.project_key, greatest(coalesce(
 				(select s.last_event_id from issue_last_event s where s.key = issue.key), ` + issueRowNewestEvent + `), issue.id)
 			from issue
-			` + store.IssueLastEventOnConflict("stored") + `
+			` + store.IssueLastEventOnConflict + `
 		)`
 	case e.ArtifactID != nil:
 		return `, artifact as (

@@ -39,8 +39,6 @@ import type {
   DeliveryRankRequest,
   DeliveryRankUnread,
   Deploy,
-  DeployInput,
-  DeployResponse,
   DeploysResponse,
   DispatchApiMethod,
   DispatchEvent,
@@ -143,6 +141,7 @@ import {
   type AskFollower,
   type AskWriteV2,
   type CredentialPendingRow,
+  type DeployInput,
   type FinishedIssue,
   type IssueListItemV2,
   type IssueTreeRead,
@@ -2382,7 +2381,7 @@ export class DispatchClient {
     );
   }
 
-  async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<DeployResponse>> {
+  async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<{ deploy: Deploy }>> {
     const { write_recipients, ...deploy } = await this.#write<WithWriteRecipients<Deploy>>(
       "POST",
       ["api", "v2", "deploys"],

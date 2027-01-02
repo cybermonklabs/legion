@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1100,10 +1101,6 @@ func TestEachCallMatchesDispatchsDocument(t *testing.T) {
 	named.check(t)
 }
 
-type roundTripper func(*http.Request) *http.Response
-
-func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
-
 type documentedServer struct {
 	t        *testing.T
 	document *apiDocument
@@ -1136,7 +1133,7 @@ func (s *documentedServer) settle() {
 
 func (s *documentedServer) send(served, refused int) (requests int, err error) {
 	s.filled = false
-	client := dispatch.New("http://dispatch", 1, roundTripper(func(r *http.Request) *http.Response {
+	client := dispatch.New("http://dispatch", 1, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		requests++
 		s.settle()
 		w := httptest.NewRecorder()
@@ -1146,7 +1143,7 @@ func (s *documentedServer) send(served, refused int) (requests int, err error) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.WriteString(`{"code": "NO_ROUTE", "error": "no route for ` + r.Method + " " + r.URL.Path + `"}`)
 		}
-		return w.Result()
+		return w.Result(), nil
 	}))
 	dispatch.ObserveWire(client, func(sent any) ([]byte, error) {
 		s.body = reflect.TypeOf(sent)

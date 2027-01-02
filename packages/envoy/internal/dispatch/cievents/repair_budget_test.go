@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -2859,4 +2860,39 @@ func TestOwnerGroupsOfOneInstallationShareItsRequestsInFlight(t *testing.T) {
 		t.Errorf("with acme's read of installation 101 in flight at %d of %d, ACME's permit answered %v, want the ceiling",
 			used, gitHubLimit, err)
 	}
+}
+
+func TestAWaitForATurnEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		r := &installationReads{pass: &repairPass{}, last: began, pace: time.Hour, deadline: began.Add(2 * time.Hour)}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		err := r.awaitTurn(ctx, func() error { return nil }, false, githubrate.Core)
+		if waited := time.Since(began); !errors.Is(err, context.DeadlineExceeded) || waited != time.Minute {
+			t.Errorf("a turn an hour away answered %v after %v, want the context's end after a minute", err, waited)
+		}
+	})
+}
+
+func TestAWaitToReadTheCountAgainEndsWithItsContextAndGivesTheLastFailure(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		asked := 0
+		unnamedAtFirst := func(int64, string, func(githubrate.Window) int, time.Duration, bool) (*githubrate.Ticket, githubrate.AdmitResult) {
+			if asked++; asked > 1 {
+				return nil, githubrate.AdmitResult{Verdict: githubrate.AtCeiling}
+			}
+			return nil, githubrate.AdmitResult{Verdict: githubrate.NeedProbe}
+		}
+		step := &RepairStep{Publisher: &lanerepair.Publisher{}, CountRetryPace: time.Hour, CountRetryFor: 2 * time.Hour}
+		began := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		_, err := step.readCountInTime(ctx, &installationReads{admit: unnamedAtFirst}, 101)
+		if waited := time.Since(began); asked != 1 || !errors.Is(err, githubapp.ErrNoAppKey) || waited != time.Minute {
+			t.Errorf("a count to be read again in an hour answered %v after %v, with its limits looked up %d times, want the first try's failure after a minute and one lookup", err, waited, asked)
+		}
+	})
 }

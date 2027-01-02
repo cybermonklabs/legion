@@ -4,7 +4,6 @@ package documents_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -212,6 +211,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 			return change(rig.PremortemMap())
 		}
 		unheld := "dispatch://" + rig.Issue + "/artifact/verification-md#b-k404"
+		path := "/api/v1/issues/" + rig.Issue + "/artifacts/" + rig.Slug + "/premortem-convert"
 		for _, refused := range []struct {
 			name        string
 			entries     []documents.PremortemEntry
@@ -244,12 +244,14 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 				return entries
 			}), 1, 0, []string{rig.Check}},
 		} {
-			_, err := rig.Convert(refused.entries, false)
-			t.Logf("%s: %v", refused.name, err)
-			var mapError *documents.PremortemMapError
-			if !errors.As(err, &mapError) || mapError.Entry != refused.entry || mapError.Risk != refused.risk ||
-				!graphstoretest.NamesAsAWord(mapError.Problem, refused.names...) {
-				t.Errorf("%s is refused %v, want entry %d, risk %d, naming %q", refused.name, err, refused.entry, refused.risk, refused.names)
+			answer := apitest.RequireRefusedNaming(t, refused.name, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
+				map[string]any{"prevented_by": refused.entries}, "alice"), http.StatusBadRequest, "ARTIFACT_INPUT")
+			opening := fmt.Sprintf("prevented_by entry %d (risk %d): ", refused.entry, refused.risk)
+			if refused.entry == 0 {
+				opening = fmt.Sprintf("risk %d has no entry in prevented_by: ", refused.risk)
+			}
+			if problem, opens := strings.CutPrefix(answer.Error, opening); !opens || !graphstoretest.NamesAsAWord(problem, refused.names...) {
+				t.Errorf("%s is refused %q, want it opening with %q and then naming %q", refused.name, answer.Error, opening, refused.names)
 			}
 			if after := rig.StoreCounts(); after != before {
 				t.Errorf("%s left %v nodes and tuples, want the %v it found", refused.name, after, before)
@@ -258,10 +260,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	})
 
 	t.Run("a dry run answers what it would write and writes nothing", func(t *testing.T) {
-		report, err := rig.Convert(rig.PremortemMap(), true)
-		if err != nil {
-			t.Fatalf("the dry run: %v", err)
-		}
+		report := rig.Convert(rig.PremortemMap(), true)
 		t.Logf("the dry run: %s", report.Summary)
 		if !report.DryRun || report.AlreadyConverted || report.Lens.Address != nil || report.Document.MovedTo != nil ||
 			report.Document.Address != rig.Address || report.Lens.Kind != graphstore.LensKindPreMortem ||
@@ -290,10 +289,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	})
 
 	apitest.CreateReferenceAPIComment(t, rig.Handler, rig.OtherIssue, "As "+rig.Address+" warns.")
-	report, err := rig.Convert(rig.PremortemMap(), false)
-	if err != nil {
-		t.Fatalf("convert the pre-mortem: %v", err)
-	}
+	report := rig.Convert(rig.PremortemMap(), false)
 	t.Logf("the conversion: %s", report.Summary)
 	if report.DryRun || report.AlreadyConverted || report.Lens.Address == nil || report.Document.MovedTo == nil ||
 		*report.Document.MovedTo != *report.Lens.Address || len(report.Risks) != 11 {
@@ -398,16 +394,16 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	}
 
 	converted := rig.StoreCounts()
-	again, err := rig.Convert(rig.PremortemMap(), false)
-	if err != nil {
-		t.Fatalf("convert the pre-mortem again: %v", err)
-	}
+	again := rig.Convert(rig.PremortemMap(), false)
 	t.Logf("the second call: %s", again.Summary)
 	if !again.AlreadyConverted || again.Lens.Address == nil || *again.Lens.Address != *report.Lens.Address || len(again.Risks) != 0 {
 		t.Errorf("the second call answers %+v, want the document already converted into %s", again, *report.Lens.Address)
 	}
 	if after := rig.StoreCounts(); after != converted {
 		t.Errorf("the second call left %v nodes and tuples, want the %v the conversion left", after, converted)
+	}
+	if retirements := rig.Retirements(report.Document.ID); len(retirements) != 1 {
+		t.Errorf("after the second call the document holds the document.retired events %q, want the one of its conversion", retirements)
 	}
 }
 
@@ -528,17 +524,7 @@ func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 	}
 
 	for _, dryRun := range []bool{true, false} {
-		name := fmt.Sprintf("the conversion with dry run %t", dryRun)
-		_, err := rig.Convert(entries, dryRun)
-		t.Logf("%s: %v", name, err)
-		var mapError *documents.PremortemMapError
-		if !errors.As(err, &mapError) || !errors.Is(err, graphstore.ErrInvalidPointer) || mapError.Entry != 6 || mapError.Risk != 5 ||
-			!graphstoretest.NamesAsAWord(err.Error(), names...) {
-			t.Errorf("%s is refused %v, want the store's refusal of entry 6, risk 5, naming %q", name, err, names)
-		}
-		unchanged(name)
-
-		name = fmt.Sprintf("the route with dry_run %t", dryRun)
+		name := fmt.Sprintf("the conversion with dry_run %t", dryRun)
 		apitest.RequireRefusedNaming(t, name, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
 			map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice"), http.StatusBadRequest, "INVALID_POINTER",
 			append([]string{"6", "5"}, names...)...)

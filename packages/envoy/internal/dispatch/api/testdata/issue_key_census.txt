@@ -151,11 +151,6 @@ documents.blockCutInput block_id none
 documents.blockCutInput excerpt none
 documents.blockCutInput text none
 documents.blockCutInput text_gone none
-requestkit.CapabilityCheckRequest command none
-requestkit.CapabilityCheckRequest policy{key} none
-requestkit.CapabilityCheckRequest policy{} issue any JSON value, placed in the judged step's path or body; that route's own checks judge an unknown or foreign issue key
-requestkit.CapabilityCheckRequest targets{key} none
-requestkit.CapabilityCheckRequest targets{} issue
 api.checkInClockInput offset_seconds none
 api.checkInInput interval_hours none
 api.checkInInput prompt none

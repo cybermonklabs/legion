@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -190,7 +191,7 @@ func (s *Server) dismissInboxUnder(
 		return
 	}
 	s.Publish(r.Context(), events...)
-	core.WriteJSON(w, http.StatusOK, inboxDismissResponse{Dismissed: dismissed})
+	routing.WriteJSON(w, http.StatusOK, inboxDismissResponse{Dismissed: dismissed})
 }
 
 func (s *Server) dismissInboxThreads(

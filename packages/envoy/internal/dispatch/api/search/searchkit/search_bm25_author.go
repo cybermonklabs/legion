@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -68,7 +67,7 @@ func countAuthorFirst(ctx context.Context, tx pgx.Tx, parameters SearchParameter
 }
 
 func searchBM25AuthorFirst(kind, anyWord, filters, author, must, ordered string, cutoff int) (cte, scan string) {
-	return searchBM25AuthorMatches(kind, anyWord, filters, author, must, cutoff+1), core.SearchBM25MatchesOrScan("author_"+kind, author+" <> ''", "("+ordered+")", cutoff)
+	return searchBM25AuthorMatches(kind, anyWord, filters, author, must, cutoff+1), SearchBM25MatchesOrScan("author_"+kind, author+" <> ''", "("+ordered+")", cutoff)
 }
 
 func searchBM25AuthorMatches(kind, anyWord, filters, author, must string, limit int) string {
@@ -76,5 +75,5 @@ func searchBM25AuthorMatches(kind, anyWord, filters, author, must string, limit 
 	authored := fmt.Sprintf(`s.ctid = any(array(select w.item from public.%[1]s(%[2]s, %[3]s, %[4]s) w
                              where %[2]s <> '' and numnode(plainto_tsquery('english', $1)) > 0))`,
 		searchAuthorWordsFunction, author, store.QuoteLiteral(kind), words)
-	return core.SearchBM25Matching("author_"+kind, authored, kind, anyWord, filters, strconv.Itoa(limit))
+	return SearchBM25Matching("author_"+kind, authored, kind, anyWord, filters, strconv.Itoa(limit))
 }

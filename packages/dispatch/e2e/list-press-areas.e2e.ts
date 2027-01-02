@@ -399,10 +399,8 @@ async function linesOf(chips: Locator): Promise<number> {
 }
 
 for (const [width, height] of CHOICE_HEIGHTS) {
-  // The row of tabs scrolls on one line below 768 px and wraps from there.
-  const oneLine = width < 768;
   // SLOW(>=2s): a sign-in on a touch screen, and the conversation and the spec of an issue.
-  test(`by touch at ${width} px, ${oneLine ? "the tabs of an issue stand on one line and each" : "each tab of an issue"} takes its own 44 px press, the document's tools on the Spec tab alone`, async ({
+  test(`by touch at ${width} px, each tab of an issue takes its own 44 px press, the document's tools on the Spec tab alone`, async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
@@ -424,7 +422,6 @@ for (const [width, height] of CHOICE_HEIGHTS) {
         await expect(tools, `the document's tools with ${where}`).toHaveCount(
           view === "Spec" ? 1 : 0
         );
-        if (oneLine) expect(await linesOf(tabs), `the lines of the tabs, ${where}`).toBe(1);
         await expectClear(tabs, await tabs.count(), `the tabs, ${where}`);
       }
     });

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -1242,10 +1243,10 @@ func commandReaders(session string) []answersReader {
 	return []answersReader{{session: session}, {session: session, commandOutcomes: true}, {session: apitest.AnswersOther}}
 }
 
-func (rig *writersRig) outboxFor(client *envoybustest.Client) outbox.Deps {
+func (rig *writersRig) outboxFor(client *envoybustest.Client, wake <-chan struct{}) outbox.Deps {
 	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	return outbox.Deps{
-		Store: rig.Database, Publisher: client, Broker: rig.Deps.Events, Listen: rig.Database.Pool.Listener,
+		Store: rig.Database, Publisher: client, Broker: rig.Deps.Events, Listen: rig.Database.Pool.Listener, Events: wake,
 		RoleClaims: holders, Sessions: holders, KeptLanes: client, Intents: api.ServerBackgroundForTest(rig.Served).RelayIntent,
 		Undelivered: api.ServerBackgroundForTest(rig.Served).Undelivered,
 	}
@@ -2102,11 +2103,14 @@ func otherWriterRows() []answersWriterRow {
 			testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 			listener := apitest.NewKeepingListener(t, client)
 			rig := newWritersRig(t, writersRigOptions{envoyURL: listener.URL})
+			notices := apitest.NewNoticeHub(rig.Database)
+			wake := notices.Hub.Wake(events.EventsChannel)
+			notices.Run(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			stopped := make(chan struct{})
 			go func() {
 				defer close(stopped)
-				outbox.New(rig.outboxFor(client)).Run(ctx)
+				outbox.New(rig.outboxFor(client, wake)).Run(ctx)
 			}()
 			testcleanup.Add(t, func() {
 				cancel()
@@ -2138,11 +2142,14 @@ func otherWriterRows() []answersWriterRow {
 				t.Fatalf("store the expiry notice of the kept copy: %v", err)
 			}
 			// The notice wakes no outbox: without a wake the next read of the expiries is up to 30 s away.
-			apitest.WakeTheRelay(t, rig.Database)
+			notices.Hub.Signal(events.EventsChannel)
 			testwait.Until(t, "the outbox to settle the kept attempt failed at its copy's expiry", func() (string, bool) {
 				attempts := rig.attempts(t, comment.id)
 				return strings.Join(attempts, ", "), len(attempts) == 1 && strings.HasPrefix(attempts[0], model.DeliveryStateFailed)
 			})
+			if comments := apitest.UndeliveredComments(t, rig.Database); len(comments) != 1 || !strings.Contains(comments[0], comment.id) {
+				t.Fatalf("the kept attempt ended with the comments %q, want one about comment %s", comments, comment.id)
+			}
 			rig.checkListing(t, "the keep's expiry", comment, true)
 		}},
 	}

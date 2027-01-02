@@ -27,8 +27,6 @@ const (
 	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
-	// PrivacyAnswerBucket holds Dispatch's deployment-wide privacy answer.
-	PrivacyAnswerBucket = "envoy_privacy_answer"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -262,15 +260,6 @@ func Declared() []Store {
 				Replicas: 3,
 			},
 			Source: "dispatch://INFRA-6179; internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
-		},
-		{
-			Bucket: &nats.KeyValueConfig{
-				Bucket:   PrivacyAnswerBucket,
-				History:  1,
-				Storage:  nats.FileStorage,
-				Replicas: 3,
-			},
-			Source: "dispatch://INFRA-10021; internal/bus/privacy_answer.go, Dispatch's stored privacy answer",
 		},
 		{
 			Stream: &nats.StreamConfig{

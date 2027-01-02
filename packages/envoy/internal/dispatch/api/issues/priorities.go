@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -188,7 +189,7 @@ func (s *Server) listPriorities(w http.ResponseWriter, r *http.Request) {
 	}
 	s.readPriorityTrees(r, body.Priorities)
 	s.readPriorityReferences(r, body.Priorities)
-	core.WriteJSON(w, http.StatusOK, body)
+	routing.WriteJSON(w, http.StatusOK, body)
 }
 
 type createPriorityInput struct {
@@ -279,7 +280,7 @@ func (s *Server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		MadeBy:      actor,
 	}, texttrees.Wanted(r))
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), id, input.Description)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 type patchPriorityInput struct {
@@ -440,7 +441,7 @@ func (s *Server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	if input.Description != nil {
 		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), id, *input.Description)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func patchExpected(input patchPriorityInput) (map[string][]string, string) {
@@ -555,7 +556,7 @@ func (s *Server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapePriorityActs(reader, acts)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, acts)
+	routing.WriteJSON(w, http.StatusOK, acts)
 }
 
 func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]displaymodel.PriorityAct, error) {

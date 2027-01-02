@@ -91,9 +91,6 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 		if !reflect.DeepEqual(runs, want) {
 			t.Fatalf("the window's facts of #7 hold the check runs %+v, want %+v", runs, want)
 		}
-		if name, failed := mergewindow.FirstUnsuccessfulCheck(mergewindow.PullRequest{CheckRuns: runs}, []string{"ci-ok"}, map[string][]int64{"ci-ok": {15368}}); failed {
-			t.Fatalf("with ci-ok pinned to App 15368, the window reads %s unsuccessful beside the check runs %+v", name, runs)
-		}
 	}
 	t.Run("the CI intake's record of the head", func(t *testing.T) {
 		t.Parallel()
@@ -144,6 +141,8 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 	}
 }
 
+// The stored name-only settlement fails when any source fails, even where only
+// check_runs_by_app identifies that source. The issue-result reader still uses this view.
 func TestTheWindowFailsAnUnpinnedCheckByAnotherAppsFailedRun(t *testing.T) {
 	t.Parallel()
 	for _, legacy := range []bool{false, true} {
@@ -167,10 +166,6 @@ func TestTheWindowFailsAnUnpinnedCheckByAnotherAppsFailedRun(t *testing.T) {
 			if !slices.Contains(facts.FailedChecks, "ci-ok") || slices.Contains(facts.PassedChecks, "ci-ok") || slices.Contains(facts.SuccessfulChecks, "ci-ok") {
 				t.Fatalf("the window reads ci-ok failed %v, passed %v and strictly successful %v; want it failed alone",
 					facts.FailedChecks, facts.PassedChecks, facts.SuccessfulChecks)
-			}
-			pr := mergewindow.PullRequest{FailedChecks: facts.FailedChecks, PassedChecks: facts.PassedChecks, SuccessfulChecks: facts.SuccessfulChecks, CheckRuns: facts.CheckRuns}
-			if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, []string{"ci-ok"}, nil); !failed || name != "ci-ok" {
-				t.Fatalf("with no rule pinning ci-ok, the bot's rule reads the first unsuccessful check as %q (%v), want ci-ok", name, failed)
 			}
 		})
 	}
@@ -229,9 +224,6 @@ func TestTheWindowTakesTheNewerReportOfARunNamedByNoApp(t *testing.T) {
 	if want := []mergewindow.CheckRun{{Name: "ci-ok", Conclusion: "success", App: 15368}}; !reflect.DeepEqual(runs, want) {
 		t.Fatalf("the window's facts of #7 hold the check runs %+v, want Actions' run 100 passed: %+v", runs, want)
 	}
-	if name, failed := mergewindow.FirstUnsuccessfulCheck(mergewindow.PullRequest{CheckRuns: runs}, []string{"ci-ok"}, map[string][]int64{"ci-ok": {15368}}); failed {
-		t.Fatalf("with ci-ok pinned to App 15368, the window reads %s unsuccessful beside the check runs %+v", name, runs)
-	}
 }
 
 func TestTheWindowKeepsItsNewerCopyOfARunAnOlderReportNamesTheAppOf(t *testing.T) {
@@ -284,12 +276,12 @@ func TestLegacyWindowPolicyIgnoresDistinctRunReporting(t *testing.T) {
 	if len(settlement.CheckRuns) != 1 || settlement.CheckRuns[0].Name != "test" || settlement.CheckRuns[0].ID != 102 {
 		t.Fatalf("legacy decoder did not retain the one-name projection: %+v", settlement.CheckRuns)
 	}
-	failed, passed, running, strict := windowCheckResults(reduceWindowChecks(nil, settlement))
+	failed, passed, running, strict := windowCheckResults(reduceWindowChecks(nil, settlement).Summary)
 	if len(failed) != 0 || len(running) != 0 || !slices.Equal(passed, []string{"test"}) || !slices.Equal(strict, []string{"test"}) {
 		t.Fatalf("run reporting changed legacy policy: failed=%v passed=%v running=%v successful=%v", failed, passed, running, strict)
 	}
 	settlement.Failed.Count, settlement.Failed.Checks = 1, []string{"test"}
-	failed, passed, _, _ = windowCheckResults(reduceWindowChecks(nil, settlement))
+	failed, passed, _, _ = windowCheckResults(reduceWindowChecks(nil, settlement).Summary)
 	if !slices.Equal(failed, []string{"test"}) || len(passed) != 0 {
 		t.Fatalf("legacy failed-group control did not change the verdict: failed=%v passed=%v", failed, passed)
 	}
@@ -357,11 +349,12 @@ func TestAnUnfinishedRunIsNoPassForTheWindowInAnyGroup(t *testing.T) {
 		in := tc.newer
 		in.Generation, in.Snapshot, in.CheckRuns = 2, "newer", []cirecord.CheckRunRef{{Name: "test", ID: 110, AppID: 15368}}
 		for _, afterAPass := range []bool{false, true} {
-			held := &earlier
+			first := reduceWindowChecks(nil, earlier)
+			held := &first
 			if !afterAPass {
 				held = nil
 			}
-			_, passed, _, strict := windowCheckResults(reduceWindowChecks(held, in))
+			_, passed, _, strict := windowCheckResults(reduceWindowChecks(held, in).Summary)
 			if len(passed) != 0 || len(strict) != 0 {
 				t.Errorf("in the group %s, after a pass of run 101 %t: the window passes %v and %v, want neither: run 110 has no conclusion", tc.group, afterAPass, passed, strict)
 			}
@@ -403,7 +396,7 @@ func TestTheWindowWaitsForARunOnlyWhereEachReadOfOneGenerationGivesItAStatus(t *
 			t.Run(view+", "+tc.name, func(t *testing.T) {
 				t.Parallel()
 				held := reduceWindowChecks(nil, of(tc.first.generation, tc.first.status))
-				runs := legacyWindowCheckRuns(reduceWindowChecks(&held, of(tc.second.generation, tc.second.status)))
+				runs := legacyWindowCheckRuns(reduceWindowChecks(&held, of(tc.second.generation, tc.second.status)).Summary)
 				i := slices.IndexFunc(runs, func(run mergewindow.CheckRun) bool { return run.App == actions })
 				if i < 0 || runs[i].Running != tc.running {
 					t.Fatalf("the window reads the runs %+v, want run 101 running: %t", runs, tc.running)

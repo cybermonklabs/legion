@@ -99,6 +99,7 @@ type Config struct {
 	StateTokenFile             string
 	EnvoyURL                   string
 	NatsURLs                   []string
+	NativeNatsURLs             []string
 	EnvoyTokenFile             string
 	NatsNkeySeedFile           string
 	NatsDaemonNkeySeedFile     string
@@ -230,6 +231,7 @@ type fileConfig struct {
 	StateTokenFile              *string
 	EnvoyURL                    *string
 	NatsURLs                    []string
+	NativeNatsURLs              []string
 	EnvoyTokenFile              *string
 	NatsNkeySeedFile            *string
 	GitBaseURL                  *string
@@ -628,7 +630,7 @@ func readNatsURLs(value *yaml.Node, key string) ([]string, error) {
 			return nil, fmt.Errorf("%s entry %d carries a user name or password in an unquoted [...] list item; quote it, or write the list as a block list", key, index+1)
 		}
 		if strings.Contains(raw, ",") {
-			return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, index+1, natsurl.CommaReason)
+			return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, index+1, strings.Replace(natsurl.CommaReason, "nats_urls", key, 1))
 		}
 		parsed, err := endpointURL(raw, key)
 		if err != nil {
@@ -1315,6 +1317,7 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 		cfg.EnvoyURL = *file.EnvoyURL
 	}
 	cfg.NatsURLs = file.NatsURLs
+	cfg.NativeNatsURLs = file.NativeNatsURLs
 	if file.EnvoyTokenFile != nil {
 		cfg.EnvoyTokenFile = underConfig(*file.EnvoyTokenFile, configDir)
 	}

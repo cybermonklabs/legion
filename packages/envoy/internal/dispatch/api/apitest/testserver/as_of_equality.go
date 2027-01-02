@@ -413,6 +413,10 @@ var AsOfEqualityRows = []AsOfRow{
 	}), Window: apitest.AnswersCursorWindow},
 	{Route: "GET /api/v1/asks/open", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/asks/open?project=" + apitest.AsOfProject }), Window: openAsksWindow},
 	{Route: "GET /api/v1/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/inbox?assignee=me" })},
+	{Route: "GET /api/v2/agents/{session_id}/answers", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/agents/" + apitest.AsOfListenerSession + "/answers?" + url.Values{"from": {w.since}}.Encode()
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "&limit=1&offset=1"}}
+	}},
 	{Route: "GET /api/v2/artifacts/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		return []apitest.AsOfRead{
 			{Target: "/api/v2/artifacts/" + w.notes},

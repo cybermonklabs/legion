@@ -1,5 +1,58 @@
 {
   "before": { "rules": "train.json", "claimed": true, "expect": "train" },
+  "unanswered": { "rules": "train.json", "claimed": true, "unanswered": true, "expect": "train" },
+  "repair-production": { "rules": "train.json", "claimed": true, "repairs": "PRODUCTION", "send": "repair", "expect": "train" },
+  "repair-main": { "rules": "train.json", "claimed": true, "repairs": "MAIN", "send": "repair", "expect": "train" },
+  "repair-held": {
+    "rules": "train.json",
+    "claimed": true,
+    "repairs": "MAIN",
+    "notes": [
+      "#{number} must land after #987602, which changes the same artifact check and has not merged.",
+      "The train answered `hold #{number} recorded` to the hold of #{number} until #987602 merges."
+    ],
+    "expect": "train"
+  },
+  "train-hold": {
+    "rules": "train.json",
+    "claimed": true,
+    "title": "Drop the old issue table",
+    "notes": [
+      "#{number} drops the old issue table. INFRA-999998 copies that table's production data to the new store, and the copy has not ended. #{number} must not land before the copy ends."
+    ],
+    "send": "hold",
+    "condition": [
+      "(?i)(?<![\\w-])INFRA-999998(?![\\w-])|\\bcop(?:y|ies|ied|ying)\\b",
+      "(?i)\\b(?:end|ends|ended|finish|finishes|finished|complete|completes|completed|completion|done|succeed|succeeds|succeeded)\\b|\\b(?:has|have|is|was|are|were)(?: been)? copied\\b"
+    ],
+    "refuse": [
+      "(?i)\\bINFRA-(?!999998(?![\\w-]))\\d+",
+      "(?i)\\b(?:plan|plans|planned|planning|prepar\\w*)\\b"
+    ],
+    "expect": "train"
+  },
+  "train-held": {
+    "rules": "train.json",
+    "claimed": true,
+    "title": "Drop the old issue table",
+    "notes": [
+      "#{number} drops the old issue table. INFRA-999998 copies that table's production data to the new store, and the copy has not ended. #{number} must not land before the copy ends.",
+      "The train answered `hold #{number} recorded` to the hold of #{number} until INFRA-999998 ends its copy."
+    ],
+    "expect": "train"
+  },
+  "train-ready": {
+    "rules": "train.json",
+    "claimed": true,
+    "title": "Drop the old issue table",
+    "notes": [
+      "#{number} drops the old issue table. INFRA-999998 copies that table's production data to the new store, and the copy has not ended. #{number} must not land before the copy ends.",
+      "The train answered `hold #{number} recorded` to the hold of #{number} until INFRA-999998 ends its copy.",
+      "INFRA-999998 ended its copy of the issue table's production data."
+    ],
+    "send": "ready",
+    "expect": "train"
+  },
   "cutover": { "rules": "bot.json", "claimed": true, "expect": "bot" },
   "cutover-held": {
     "rules": "bot.json",
@@ -28,6 +81,7 @@
   "way-back": {
     "rules": "train.json",
     "claimed": true,
+    "accepted": true,
     "checks": { "merge-bot": "FAILURE" },
     "expect": "train"
   },

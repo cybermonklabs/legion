@@ -82,6 +82,7 @@ type Settings struct {
 	Journal        string
 	Saved          string
 	Log            *slog.Logger
+	Work           func(line string)
 }
 
 // Command is a command with its whole environment.

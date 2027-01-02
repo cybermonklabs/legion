@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -720,7 +720,7 @@ func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOp
 	h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
 	sim := &simClock{Fake: clocktest.New(harnessStart), running: map[*simBudget]bool{}, waiting: -1}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: h.github.serve})
-	gitHub := &fakeGitHubLatency{base: inProcess{handler: server.Config.Handler}, clock: sim.Fake, paths: map[string]bool{}}
+	gitHub := &fakeGitHubLatency{base: roundtrip.Handler(server.Config.Handler), clock: sim.Fake, paths: map[string]bool{}}
 	s := &verifySim{
 		t:        t,
 		h:        h,
@@ -774,18 +774,6 @@ func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOp
 		s.processes = append(s.processes, r)
 	}
 	return s
-}
-
-type inProcess struct {
-	handler http.Handler
-}
-
-func (p inProcess) RoundTrip(request *http.Request) (*http.Response, error) {
-	recorder := httptest.NewRecorder()
-	p.handler.ServeHTTP(recorder, request)
-	response := recorder.Result()
-	response.Request = request
-	return response, nil
 }
 
 func (s *verifySim) timed(pull fakePull) {

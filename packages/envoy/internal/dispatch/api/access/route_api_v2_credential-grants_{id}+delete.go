@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/credential-grants/{id}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodDelete, Pattern: "/credential-grants/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: "Revoke a credential grant as the caller, as the secrets broker decides: its approver, or the " +
 			"person its enrollment acts for, ends it whatever project it touches, and a revoke has no way back. 204. " +
 			"A grant revoked by someone it does not name is 404 CREDENTIAL_GRANT_NOT_FOUND when it belongs to a " +
@@ -37,12 +38,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or a group that lists them, by a person the broker kept as a full member. Needs the person and " +
 			"approve scopes; a credential scoped to one project is refused. " + BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).revokeCredentialGrantV2,
-		Resource: "credential-grants", Kind: core.KindItemForAPI, Key: "{id}",
+		Resource: "credential-grants", Kind: routing.KindItem, Key: "{id}",
 		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: BrokerRefusalAnswers(brokerRevokeGrantCall)},
 		ApproveOnly: true,
-		Scope:       core.ScopeDeploymentForAPI,
-		IDs:         &core.IdRoute{Reason: "a credential grant id"},
+		Scope:       routing.ScopeDeployment,
+		IDs:         &routing.IDRoute{Reason: "a credential grant id"},
 		Refusals:    BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeGrantCall),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

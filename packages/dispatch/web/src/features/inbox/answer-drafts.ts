@@ -1,6 +1,6 @@
 import { type Dispatch, type SetStateAction, useCallback, useMemo } from "react";
 
-import { type DraftKind, draftStore } from "./draft-store";
+import { type DraftKind, draftStore } from "../writes/draft-store";
 
 export interface AnswerPick {
   readonly held: boolean;

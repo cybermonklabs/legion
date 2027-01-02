@@ -32,7 +32,6 @@ internal/dispatch/delivery.(*Attributor).loadWindowSnapshot
 internal/dispatch/delivery.(*Reconcile).moveParentRow
 internal/dispatch/delivery.(*WindowReconcile).finishWindowEvents
 internal/dispatch/delivery.(*WindowReconcile).readWindowQueue
-internal/dispatch/delivery.(*WindowReconcile).writeMergeableTarget
 internal/dispatch/delivery.RecordDeploy
 internal/dispatch/delivery.RecordProductionDeploys
 internal/dispatch/delivery.RecordReceiptDeploy
@@ -41,7 +40,6 @@ internal/dispatch/delivery.inRepositoryBranchWrite
 internal/dispatch/delivery.recordWindowObservation
 internal/dispatch/delivery.writeWindowFacts
 internal/dispatch/docs.(*Service).SeedStoredVersionForTest
-internal/dispatch/docs.(*Service).backfillAnchorBlock
 internal/dispatch/docs.(*Service).beginIndexTransaction
 internal/dispatch/docs.(*Service).commitBlockBatch
 internal/dispatch/docs.(*Service).lockWindowOwner

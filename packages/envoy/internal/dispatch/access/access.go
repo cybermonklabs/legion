@@ -32,6 +32,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -439,6 +441,26 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 			else false end)`
 
 const rosterIDs = `(select $1::text[])::text[]`
+
+// SeenSessions answers which of the sessions ids viewer sees, by RosterSessionsSQL. The statement runs as the tables' owner:
+// the policy of agent_sessions hides from a request the row that places an agent in a hidden project, and the policy of
+// projects hides from a limited person that the project is there, so an agent that also worked in it would show.
+func SeenSessions(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
+	seen := make(map[string]bool, len(ids))
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, RosterSessionsSQL, ids, VisibilityArgument(viewer))
+		if err != nil {
+			return err
+		}
+		var id string
+		_, err = pgx.ForEachRow(rows, []any{&id}, func() error {
+			seen[id] = true
+			return nil
+		})
+		return err
+	})
+	return seen, err
+}
 
 // SessionContentClause passes a session whose whole conversation the viewer bound at viewerParam may
 // read: the agent view's transcript, and each file and message of a conversation (PartyClause). It

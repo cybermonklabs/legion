@@ -33,6 +33,8 @@ const (
 	searchStepEmbed       = "embed"
 	SearchStepEmbedWait   = "embed_wait"
 	searchStepBM25Read    = "bm25_read"
+	SearchStepSecondConn  = "second_connection"
+	SearchStepWordsRead   = "words_read"
 
 	searchStepStatement       = "statement"
 	searchStepCount           = "statement_count"

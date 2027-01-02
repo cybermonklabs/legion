@@ -149,7 +149,7 @@ A row's time can be a server's clock, and an event's is the database's, so the p
 The pick of the documents allows the same hour for another reason.
 A document's first version carries the start of its transaction and its row the time of the insert, so the row is later by the time that the transaction had run.
 A document whose transaction had run for more than an hour is found only from an hour before its row's time on, not from its first version's time.
-`GET /api/v1/agents/{session_id}/answers` picks the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
+The two reads of a session's answers, `GET /api/v1/agents/{session_id}/answers` and `GET /api/v2/agents/{session_id}/answers`, pick the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
 The text of a document builds only the asks whose row names its issue, since an ask block can move to another document of the issue, or, where the text is on no issue, the asks whose row names the document.
 A block with no ask of its own can be a copy, and the read that looks for its source builds the asks of the same issue, or of the project's documents that are on no issue.
 The state of a delivery attempt is `sent` once a reply answered it at the cut, and else comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.

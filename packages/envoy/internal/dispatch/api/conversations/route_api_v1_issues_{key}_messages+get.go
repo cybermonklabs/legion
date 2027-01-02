@@ -6,13 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/{key}/messages",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "List an issue's message threads: every root message, oldest first, each with its deliveries and its replies. " + core.ThreadPageDescription(
 		"A message thread is a root message and every message under it at any depth, and its row is the list's row with last_activity_at.",
 		"?person=in keeps each thread with an entry a person wrote, and each thread whose root has no target; ?person=none keeps each thread whose root targets an agent, as role:<name> or session:<id>, and that holds no entry a person wrote. Neither value holds a thread whose root the Legion daemon of the issue's project wrote, the session legion-daemon:<PROJECT> (legion-daemon:ACME on an ACME issue), whoever wrote its other entries, so each other thread is on the pages of exactly one of the two.") +
@@ -22,10 +23,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).listIssueMessages(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/messages").ThreadsAt("/issues/{key}/message-threads"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route lists the message threads that existed then, each message with the text that it had at the cut. " + asOfDeletedMessageAtACut + " " + core.AsOfThreadPageAtACut},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the message threads that existed then, each message with the text that it had at the cut. " + asOfDeletedMessageAtACut + " " + core.AsOfThreadPageAtACut},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: []messageRead{}, Params: issueMessagesQuery{},
-		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: messageThreadPage{}}},
+		Also: []routing.StatusBody{{Status: http.StatusOK, Body: messageThreadPage{}}},
 	},
 	AbsentFields: slices.Concat(asof.MessageFields("/*/message"), asof.MessageFields("/*/replies/*")),
 })

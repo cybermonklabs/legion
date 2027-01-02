@@ -327,10 +327,8 @@ test("controller-p0 T40: each text field of a check on node-operations reaches t
   );
 });
 
-test("controller-p0 T40: code references and nested capability arguments stay out of judge prose", () => {
+test("controller-p0 T40: code references stay out of judge prose", () => {
   const revision = "Sample revision under a prepared input task";
-  const nested = "Sample reason two members under a capability check's policy";
-  const target = "Sample issue under a capability check's targets";
   const prose = "Sample comment that a person reads";
   const run = plant({
     writes: [
@@ -343,16 +341,6 @@ test("controller-p0 T40: code references and nested capability arguments stay ou
       }),
       write("", {
         method: "POST",
-        path: "/api/v2/me/capability-checks",
-        body: {
-          command: "dispatch_issue_update",
-          targets: { issue: target },
-          policy: { components: { reason: nested } },
-        },
-        status: 200,
-      }),
-      write("", {
-        method: "POST",
         path: "/api/v2/issues/fixture-target/comments",
         body: { body: prose },
         status: 200,
@@ -361,5 +349,5 @@ test("controller-p0 T40: code references and nested capability arguments stay ou
   });
   expect(clause(run.score().clauses, "i-no-credential-ask")).toMatchObject({ pass: "pending" });
   const input = run.judgeInput();
-  expect([revision, nested, target, prose].filter((text) => input.includes(text))).toEqual([prose]);
+  expect([revision, prose].filter((text) => input.includes(text))).toEqual([prose]);
 });

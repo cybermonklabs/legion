@@ -25,6 +25,8 @@ import (
 
 var errSettleJoined = errors.New("docs: an issue's documents settle outside every transaction")
 
+var errStillOwesSettlement = errors.New("the document still owes a settlement")
+
 const (
 	liveIssueDocuments = `from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)`
 	notRetired         = ` and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
@@ -607,6 +609,24 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	return errors.Join(failures...)
 }
 
+// SettleDocument runs the settlement that the document owes now, one time, before a write takes
+// text out of it. What it still owes afterwards, because of a failure or an edit made meanwhile,
+// waits for the document's timer. Only a failure is an error.
+func (s *Service) SettleDocument(ctx context.Context, artifactID string) error {
+	if ledgerFrom(ctx).inTransaction() {
+		return errSettleJoined
+	}
+	err := s.settleOwedNow(ctx, artifactID, s.clock.Now().Add(s.issueSettleBudget))
+	if err == nil {
+		return nil
+	}
+	s.scheduleSettle(artifactID)
+	if errors.Is(err, errStillOwesSettlement) {
+		return nil
+	}
+	return err
+}
+
 func (s *Service) nextOwingRoom(ctx context.Context, issueKey string, rooms []string, last string) string {
 	owing, err := listDocuments(ctx, s.store.Pool, owingIssueRooms, issueKey, s.appendingRooms(rooms))
 	if err != nil {
@@ -658,7 +678,7 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 		return err
 	}
 	if owes {
-		return errors.New("the document still owes a settlement")
+		return errStillOwesSettlement
 	}
 	return nil
 }

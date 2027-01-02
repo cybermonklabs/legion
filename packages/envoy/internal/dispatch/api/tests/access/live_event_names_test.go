@@ -84,7 +84,7 @@ func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 
 // TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject has the page of an outsider and the page of the member on the list
 // open before the events of TestEventListsNameNothingOfAHiddenProject are planted, so that each socket gets every event as it happens
-// and replays none. A planted row wakes the event relay as a real write does, by the table's trigger.
+// and replays none. A planted row wakes the event relay as a real write does, by the server's read of the log (events.LogWaker).
 func TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)

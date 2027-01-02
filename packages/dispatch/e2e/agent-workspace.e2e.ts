@@ -146,7 +146,7 @@ test("c1 the open column is separate from pins, resizes, and collapses", async (
   await expect(drawnLiveViews(page)).toHaveCount(0);
   await expectRailAgents(page, [first.id, pinOnly.id]);
   await expectWidth(column, 240);
-  await expectWidth(area, 807);
+  await expectWidth(area, 887);
   const [viewBox, columnBox] = await Promise.all([area.boundingBox(), column.boundingBox()]);
   if (viewBox === null || columnBox === null) {
     throw new Error("The workspace area and column must have boxes");
@@ -205,7 +205,7 @@ test("c1 the open column is separate from pins, resizes, and collapses", async (
       return box === null ? null : 1440 - box.x - box.width;
     })
     .toBe(80);
-  await expect.poll(async () => (await area.boundingBox())?.width ?? 0).toBeGreaterThan(807);
+  await expect.poll(async () => (await area.boundingBox())?.width ?? 0).toBeGreaterThan(887);
   await rail.getByRole("button", { name: "Expand open agents" }).click();
   await expectWidth(column, 240);
 });
@@ -475,6 +475,7 @@ test("c4 the column stops at two readable panes and narrowing moves right-pane f
 }) => {
   const [first, second] = await seedWorkspaceAgents(2);
   await putAgentState(second.id, { pinned: true });
+  await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto(liveAddress(first));
   await openAgentFromRail(page, second.id);
   const column = openColumn(page);
@@ -496,7 +497,7 @@ test("c4 the column stops at two readable panes and narrowing moves right-pane f
   await handle.press("ArrowRight");
   await expectWidth(column, 219);
 
-  await page.setViewportSize({ width: 1424, height: 900 });
+  await page.setViewportSize({ width: 1344, height: 900 });
   await expect(handle).toHaveAttribute("aria-valuemax", "227");
   await handle.dblclick();
   await expectWidth(column, 227);
@@ -505,16 +506,16 @@ test("c4 the column stops at two readable panes and narrowing moves right-pane f
   await page.getByRole("button", { name: "Expand open agents" }).click();
   await expect(handle).toHaveAttribute("aria-valuemax", "227");
   await expectPaneWidths(page, 390, 390);
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width: 1360, height: 900 });
   await handle.dblclick();
   await expectWidth(column, 240);
 
   await column.getByRole("button", { name: "Collapse open agents" }).click();
   const expand = page.getByRole("button", { name: "Expand open agents" });
-  await page.setViewportSize({ width: 1396, height: 900 });
+  await page.setViewportSize({ width: 1316, height: 900 });
   await expect(expand).toBeDisabled();
   await expectPane(pane(page, "right"), first);
-  await page.setViewportSize({ width: 1397, height: 900 });
+  await page.setViewportSize({ width: 1317, height: 900 });
   await expect(expand).toBeEnabled();
   await expand.click();
   await expect(handle).toHaveAttribute("aria-valuemax", "200");
@@ -524,7 +525,7 @@ test("c4 the column stops at two readable panes and narrowing moves right-pane f
   await dragPointer(page, handle, { x: minimumStart.x - 100, y: minimumStart.y });
   await expectWidth(column, 200);
   await expectPaneWidths(page, 390, 390);
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width: 1360, height: 900 });
   await handle.dblclick();
   await expectWidth(column, 240);
 
@@ -540,7 +541,7 @@ test("c4 the column stops at two readable panes and narrowing moves right-pane f
   await expect(page).toHaveURL(liveAddress(second));
   await expectNoSidewaysScroll(page);
 
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width: 1360, height: 900 });
   await expect(split).toBeEnabled();
   await expect(pane(page, "right")).toHaveCount(0);
   await expect(page).toHaveURL(liveAddress(second));
@@ -769,12 +770,12 @@ test("c6 pointer controls open, swap, drop, close, and resize panes", async ({ p
 
   const middle = await centerOf(divider);
   await dragPointer(page, divider, { x: middle.x + 300, y: middle.y });
-  await expectPaneWidths(page, 393, 390);
+  await expectPaneWidths(page, 473, 390);
   await dragPointer(page, divider, { x: middle.x - 300, y: middle.y });
-  await expectPaneWidths(page, 390, 393);
+  await expectPaneWidths(page, 390, 473);
 
   await page.setViewportSize({ width: 2048, height: 900 });
-  await expect(divider).toHaveAttribute("aria-valuemax", "1001");
+  await expect(divider).toHaveAttribute("aria-valuemax", "1081");
   const [leftBox, rightBox] = await Promise.all([left.boundingBox(), right.boundingBox()]);
   if (leftBox === null || rightBox === null) throw new Error("Cannot resize without both panes");
   const total = leftBox.width + rightBox.width;
@@ -794,7 +795,7 @@ test("c6 pointer controls open, swap, drop, close, and resize panes", async ({ p
   await expectWidth(left, before - 24);
   await divider.dblclick();
   await expect(divider).toHaveAttribute("aria-valuetext", "50% left pane");
-  await expectPaneWidths(page, 695.5, 695.5);
+  await expectPaneWidths(page, 735.5, 735.5);
   await expectNoSidewaysScroll(page);
 
   await left.getByRole("button", { name: "Close left pane" }).click();
@@ -1458,6 +1459,7 @@ test("a resize absorbed by the open column does not excuse a later streamed focu
   try {
     await other.goto("/agents");
     await expect(other.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+    await page.setViewportSize({ width: 1360, height: 900 });
     await page.goto(liveAddress(first, second));
     const left = pane(page, "left");
     await expectPane(left, first);
@@ -1474,7 +1476,7 @@ test("a resize absorbed by the open column does not excuse a later streamed focu
     const link = left.getByRole("link", { name: "Open the second conversation" });
     await link.focus();
     await expect(link).toBeFocused();
-    await page.setViewportSize({ width: 1424, height: 900 });
+    await page.setViewportSize({ width: 1344, height: 900 });
     await expectWidth(column, 227);
     await expectWidth(area, 804);
     await expectPaneWidths(page, 390, 390);

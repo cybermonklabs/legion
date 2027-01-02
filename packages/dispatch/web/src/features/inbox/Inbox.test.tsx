@@ -89,6 +89,7 @@ import {
   NetworkError,
   RequestTimeoutError,
 } from "../../api/client";
+import { credentialPendingQuery } from "../../api/credential-pending";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
   artifactRowQuery,
@@ -115,7 +116,6 @@ import type {
   Project,
 } from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
-import { credentialPendingQuery } from "../credentials/pending";
 import type { DocumentRuntimeValue } from "../doc/runtime";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
@@ -12208,6 +12208,86 @@ function mockReviewColumnReads(rows: readonly InboxRow[] = REVIEWED_ROWS): () =>
     for (const mock of mocks) mock.mockRestore();
   };
 }
+
+test("Reviews opened from a row stays open, and its row stays, when a read drops the approval", async () => {
+  const width = movableReadingPaneWidth(1440);
+  const user = userEvent.setup();
+  const first = approvalRow("ask-c", "CORE-3");
+  const second = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce([first, second])
+    .mockResolvedValue([second]);
+  const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([]);
+  const restoreReads = mockReviewColumnReads([first, second]);
+  const { queryClient, unmount } = renderInbox("/?item=ask-c", { pane: false });
+
+  try {
+    const card = within(await screen.findByTestId("ask-ask-c"));
+    const before = rowIds();
+    expect(before).toContain("ask-c");
+    await user.click(await card.findByRole("button", { name: /^More for CORE-3/u }));
+    await user.click(await screen.findByRole("menuitem", { name: "Reviews" }));
+    const dialog = await screen.findByRole("dialog", { name: "Reviews" });
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    await user.hover(dialog);
+
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["inbox"] });
+    });
+    expect(getInbox).toHaveBeenCalledTimes(2);
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual(before);
+    expect(screen.getByRole("dialog", { name: "Reviews" })).toBe(dialog);
+  } finally {
+    unmount();
+    width.restore();
+    restoreReads();
+    reviews.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Reviews opened from the column leaves the record on the row the reader came from", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?"), approvalRow("ask-c", "CORE-3")];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([]);
+  const restoreReads = mockReviewColumnReads(rows);
+  const { unmount } = renderInbox();
+
+  try {
+    await screen.findByTestId("inbox-pane");
+    await user.keyboard("j");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-c"]));
+    shortRow("ask-a").focus();
+    await user.keyboard("l");
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+
+    const more = await waitFor(() => {
+      const found = screen
+        .getByTestId("inbox-pane")
+        .querySelector<HTMLElement>("[data-ask-card-head] [data-ask-more]");
+      if (found === null) throw new Error("the card head has no More");
+      return found;
+    });
+    await user.click(more);
+    await user.click(await screen.findByRole("menuitem", { name: "Reviews" }));
+    const dialog = await screen.findByRole("dialog", { name: "Reviews" });
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(more).toHaveFocus());
+    await user.keyboard("{Escape}");
+    expect(shortRow("ask-a")).toHaveFocus();
+    expect(selectedIds()).toEqual(["ask-c"]);
+  } finally {
+    unmount();
+    narrow();
+    restoreReads();
+    reviews.mockRestore();
+    getInbox.mockRestore();
+  }
+});
 
 test("Inbox list summaries are batched while the selected approval's document is pending", async () => {
   const restoreWidth = widenToReadingPane();

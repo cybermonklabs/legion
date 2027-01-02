@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var rewriteInstructionsRefusal = apicode.Refusal{Condition: apicode.RewriteInstructionsOverBound, Code: apicode.RewriteInstructionsTooLong}
@@ -15,8 +16,8 @@ var instructedRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteIns
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: routing.Caller{Kind: routing.CallerPerson},
+		Sight: routing.SightPath,
 		Description: "PUT /api/v2/asks/{id}/rewrite takes the place of this route. Rewrite an open question for its reader with the person's own instructions, {instructions}, which " +
 			"the rewrite follows within the rules of what a rewrite keeps; it is POST /asks/{id}/rewrites in every other way, " +
 			"and answers as it does: 202 at once with {ask_id, started, rewrite}. The body is optional: no body, {} and " +
@@ -37,12 +38,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no test " +
 			"model.",
 		Handler:  (&Server{Server: s}).rewriteAskWithInstructions,
-		Resource: "instructed-rewrites", Kind: core.KindCollectionForAPI,
+		Resource: "instructed-rewrites", Kind: routing.KindCollection,
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askroutes.AskRewriteAnswer{}},
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.AskRewriteInput{}, Optional: true},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.AskRewriteInput{}, Optional: true},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathAsk,
 		GoingExempt: core.GoingWriteNoToolYet,
-		IDs:         &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
+		IDs:         &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, rewriteInstructionsRefusal,

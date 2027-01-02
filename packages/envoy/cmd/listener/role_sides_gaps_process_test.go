@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -141,6 +142,7 @@ func TestAListenerProcessForwardsNothingToAHolderThatItReadBeforeTheRoleWentToTh
 		bus.ServiceTokenFileEnvVar+"="+hub.credential(t, entry), bus.AllowRemoteEnvVar+"=1")
 	listener.waitHealthy(t)
 	holder := claimRoleThrough(t, listener, sidesRole)
+	standIn := listenertest.StartStandIn(t, hub.admin, holder, listenertest.Done)
 	type answer struct {
 		status int
 		body   string
@@ -154,6 +156,7 @@ func TestAListenerProcessForwardsNothingToAHolderThatItReadBeforeTheRoleWentToTh
 	if sent := send("before-the-move"); sent.status != http.StatusOK {
 		t.Fatalf("UNKNOWN: while the listener serves the role a send is answered %d %s", sent.status, sent.body)
 	}
+	nextOf(t, standIn, "before-the-move")
 	before := hub.stored(t, contracts.LegacyAgentSubject(holder))
 
 	release := make(chan struct{})

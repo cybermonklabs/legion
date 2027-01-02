@@ -174,7 +174,7 @@ func QuestionsOf(s Snapshot, number int) []conflicts.Question {
 	w := newWindow(s)
 	var out []conflicts.Question
 	for i, p := range w.prs {
-		if p.Number != number {
+		if p.Number != number || !w.subject(i) {
 			continue
 		}
 		for _, q := range w.questions(i) {

@@ -238,3 +238,24 @@ func (l *Ledger) PendingReview(artifactID string) (model.ArtifactReview, bool) {
 	review, queued := l.reviews[artifactID]
 	return review, queued
 }
+
+func (l *Ledger) keepStoredReview(artifactID string, newest *model.ArtifactReview) {
+	if l == nil {
+		return
+	}
+	if l.storedReviews == nil {
+		l.storedReviews = make(map[string]*model.ArtifactReview, 1)
+	}
+	l.storedReviews[artifactID] = newest
+}
+
+// StoredReview answers the document's newest review as the transaction read it under its owner's
+// lock, nil where it has none, and whether the transaction read it. PendingReview has the review
+// that the transaction writes itself.
+func (l *Ledger) StoredReview(artifactID string) (newest *model.ArtifactReview, read bool) {
+	if l == nil || l.writes.Sealed() {
+		return nil, false
+	}
+	newest, read = l.storedReviews[artifactID]
+	return newest, read
+}

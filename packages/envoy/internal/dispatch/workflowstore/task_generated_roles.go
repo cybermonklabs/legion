@@ -209,7 +209,12 @@ func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 
 // IsGeneratedRetro reports whether the attempt is for a generated retro.
 func IsGeneratedRetro(a *TaskAttempt) bool {
-	task, generated := generatedTaskOf(a.TaskKey)
+	return GeneratedRetro(a.TaskKey)
+}
+
+// GeneratedRetro reports whether key names a generated retrospective task.
+func GeneratedRetro(key string) bool {
+	task, generated := generatedTaskOf(key)
 	return generated && task.role == generatedRetro
 }
 

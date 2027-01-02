@@ -71,12 +71,7 @@ const (
 	issueListV2SharedParameters = issueListFiltersV2Parameters + 1
 )
 
-var issueProgressLateralV2AtCut = `
-	left join lateral (
-		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from ` + issuekit.IssueCandidateChildren(`i.key`, `c.status, c.project_key`, `c`, ``) + `
-		where ` + issueSeenV2("$19")("c") + `
-	) progress on true`
+var issueProgressLateralV2AtCut = issuekit.IssueProgressLateralOf(true, issuekit.IssueChildSeen("$19"))
 
 var issueListFiltersV2AtCut = `where ` + issueListProjectFilterV2 + `
 		  and ` + IssueListStatusFilter + `

@@ -153,7 +153,7 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 				t.Errorf("a search of one project for %s, ends missing %t, reads %v versions and looks for a newer one of %v, want the %v of that kind and %v, of the %v of them with one of the words in the project",
 					name, versions.EndsMissing, read, lookedUp, ofKind, looks(ofProject), ofProject)
 			}
-			without := strings.ReplaceAll(sql, core.SearchAsOfTextsOfProjectForTest, "")
+			without := strings.ReplaceAll(sql, searchkit.SearchAsOfTextsOfProjectForTest, "")
 			without = strings.ReplaceAll(without, "v.kind in ('"+name+"')", "not (v."+searchkit.SearchKindsExclusionForTest(parameters.Kinds)+")")
 			if read, lookedUp, _ := planned(without, parameters); read != all || lookedUp != looks(withWords) {
 				t.Errorf("the control without the two conditions, ends missing %t, reads %v versions for %s and looks for a newer one of %v, want all %v and %v, of the %v with one of the words",
@@ -222,7 +222,7 @@ func (s cutIssueSearch) joining(t *testing.T, legs ...string) func(sql string) s
 	t.Helper()
 	return func(sql string) string {
 		for _, leg := range legs {
-			lookup := core.SearchAsOfIssueOfForTest(leg)
+			lookup := searchkit.SearchAsOfIssueOfForTest(leg)
 			if !strings.Contains(sql, lookup) {
 				t.Fatalf("a search of %s does not look up the issue of its leg %s", s.name, leg)
 			}
@@ -615,7 +615,7 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	apitest.RequireNoMoreWork(t, []string{search, search + "&project=ASWK", search + "&kind=ask&kind=message"}, added/2, func(target string) apitest.RowsRead {
 		hits := []string{"ask " + ask, "message " + message}
 		took := searchRowsAtTheCut(t, w, statements, cut, target, "meaning_message_candidates", *searchkit.SearchMeaningScanForTest, hits)
-		words := searchRowsAtTheCut(t, w, statements, cut, target, wordsStatement, []string{core.SearchWordsMemoryForTest}, hits)
+		words := searchRowsAtTheCut(t, w, statements, cut, target, wordsStatement, []string{searchkit.SearchWordsMemoryForTest}, hits)
 		took.Rows, took.Scans = took.Rows+words.Rows, append(took.Scans, words.Scans...)
 		return took
 	}, func() {
@@ -1229,7 +1229,7 @@ func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
 				t.Errorf("a search whose words ran out of time and are in no text answers %d %s and records the shape %q and the fallback %q, want %d, %q and %q",
 					answer.Code, answer.Body.String(), record.Shape, fallback, http.StatusServiceUnavailable, searchkit.SearchShapeMeaningAsOfScopedForTest, searchkit.SearchFallbackMeaningTimeout)
 			}
-			if names := searchStepNames(record.Steps); !slices.Contains(names, core.SearchStepWordsReadForTest) || slices.Contains(names, searchkit.SearchStepStatementForTest) {
+			if names := searchStepNames(record.Steps); !slices.Contains(names, searchkit.SearchStepWordsReadForTest) || slices.Contains(names, searchkit.SearchStepStatementForTest) {
 				t.Errorf("the record's steps are %v, want the read of the words and no statement of the page", names)
 			}
 		})

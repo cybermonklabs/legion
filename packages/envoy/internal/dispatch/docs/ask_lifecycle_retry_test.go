@@ -141,6 +141,45 @@ func TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands(t *testing.
 	}
 }
 
+func TestSettlingADocumentTriesOnceAndLeavesTheRestToItsTimer(t *testing.T) {
+	t.Parallel()
+	alice, bob := model.Actor{Kind: "session", ID: "first-session"}, model.Actor{Kind: "session", ID: "second-session"}
+	for _, row := range []struct {
+		name  string
+		edit  bool
+		fails bool
+	}{
+		{name: "a settlement that stops short", fails: true},
+		{name: "an edit as the settlement starts", edit: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			service, artifactID := newSettleRetryService(t, fake)
+			seedServiceText(t, service, artifactID, "Context.\n")
+			writeThroughLedger(t, service, artifactID, alice, "First.\n", withoutVersion)
+			var attempts atomic.Int32
+			service.beforeSettleStart = func(room string) {
+				if room == artifactID && attempts.Add(1) == 1 && row.edit {
+					writeThroughLedger(t, service, artifactID, bob, "Second.\n", withoutVersion)
+				}
+			}
+			stopSettlementShort(service, artifactID, func() bool { return row.fails && attempts.Load() == 1 })
+
+			if err := service.SettleDocument(poolguard.WithTransactionTracking(testwait.Context(t)), artifactID); (err != nil) != row.fails {
+				t.Fatalf("settle the document = %v, want an error: %t", err, row.fails)
+			}
+			if got := attempts.Load(); got != 1 {
+				t.Errorf("the document's settlement started %d times, want 1", got)
+			}
+			requireDueAt(t, fake, "the document's next settlement", fake.Now().Add(time.Hour))
+			fake.Advance(time.Hour)
+			awaitSettled(t, service, "the document's timer to settle it", artifactID)
+			requireSettledAtLatestVersion(t, service, artifactID)
+		})
+	}
+}
+
 // Control: with the retries and the issue's other documents left to a fence's refusal, the settlements
 // run six times.
 func TestSettlingAnIssuesDocumentsEndsAtTheFencesRefusal(t *testing.T) {

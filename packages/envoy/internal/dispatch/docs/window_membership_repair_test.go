@@ -132,6 +132,11 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
+	totals, err := store.MigrationText(20270101132051)
+	if err != nil {
+		t.Fatal(err)
+	}
+	membershipExec(t, database, totals)
 	service := blockIndexServiceOn(t, database)
 	embedding := embedqueue.DevDepsForTest(database)
 	membershipExec(t, database, `update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
@@ -214,6 +219,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	if err := testwait.Receive(t, "the repair's call that was open when the triggers stopped", spanning); err != nil {
 		t.Fatal(err)
 	}
+	membershipExec(t, database, `drop table document_version_totals`)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("run the migrations after the one that stops the triggers: %v", err)
 	}

@@ -1,3 +1,8 @@
+import {
+  EVERYONE_FILTER_VALUE,
+  listHoldsAsksOf,
+  UNASSIGNED_FILTER_VALUE,
+} from "../../api/inbox-one-read";
 import type { MenuField } from "../../components/field-menu";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
@@ -18,8 +23,7 @@ import {
   inFieldFilter,
 } from "./grouping";
 import type { InboxListRow } from "./list-row";
-import { listHoldsAsksOf } from "./one-read";
-import { EVERYONE_FILTER_VALUE, inAssigneeFilter, UNASSIGNED_FILTER_VALUE } from "./sections";
+import { inAssigneeFilter } from "./sections";
 import type { RowsRead } from "./useInboxThreadRows";
 
 type Narrowing = InboxFilterField | "assignee" | "answered-by";

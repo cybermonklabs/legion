@@ -53,7 +53,6 @@ go_test(
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
@@ -133,8 +132,8 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refsindex",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/safedeletehooks",
-        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
@@ -190,9 +189,8 @@ go_test(
 
 test_parts(
     long_parts = [
-        "capability_checks_test",
-        "capability_matrix_issues_test",
-        "capability_matrix_posts_test",
+        "write_matrix_test",
+        "write_rows_test",
     ],
     part_tools = {"on_request_test": ["jj"]},
 )

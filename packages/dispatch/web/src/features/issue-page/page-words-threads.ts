@@ -39,6 +39,8 @@ export default {
       threads_reply_not_sent: MESSAGE_WORDS.reply_not_sent,
       threads_message_not_sent: MESSAGE_WORDS.message_not_sent,
       threads_no_delivery: MESSAGE_WORDS.no_delivery,
+      threads_agent_first: MESSAGE_WORDS.agent_first,
+      threads_words_first: MESSAGE_WORDS.words_first,
     },
     EMPTY_STATE_LINES: {
       threads: "This issue has no threads yet.",

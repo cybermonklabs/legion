@@ -155,7 +155,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	if !listed || principal == "" {
 		return delegationRefusal(oauthwire.DelegationSubjectAccountUnlisted, "No current exchange entry lists the subject's verified pod account.")
 	}
-	if err := h.registry.Pods().IssuerNamed(verified, evidence.Issuer); err != nil {
+	if err := issuerNamed(h.registry, verified, evidence.Issuer); err != nil {
 		return delegationRefusal(oauthwire.DelegationSubjectIssuerNotNamed,
 			fmt.Sprintf("The subject's current entry does not take a pod token of the issuer that verified its registration: %s.", err))
 	}
@@ -197,6 +197,27 @@ type delegationActorToken struct {
 	clientID string
 	scopes   oauth2.Arguments
 	claims   oauthwire.Claims
+}
+
+// podsOf is the pod provider whose issuer the URL issuer is (identity.Registry.PodsOf), or, for a
+// URL no pod provider names, the first pod provider, the Kubernetes one, whose rule then judges
+// that URL. It is nil only on a broker that serves no pod provider.
+func podsOf(registry *identity.Registry, issuer string) identity.PodProvider {
+	if pods, ok := registry.PodsOf(issuer); ok {
+		return pods
+	}
+	return registry.Pods()
+}
+
+// issuerNamed reports whether the current entry of the verified pod account takes a pod token of
+// the issuer whose URL a registration's evidence recorded, by the rule of that issuer's provider
+// (podsOf).
+func issuerNamed(registry *identity.Registry, account, issuer string) error {
+	pods := podsOf(registry, issuer)
+	if pods == nil {
+		return errors.New("this broker serves no pod provider")
+	}
+	return pods.IssuerNamed(account, issuer)
 }
 
 // restoredActorToken reads the actor token the library restored into session, the trade's own

@@ -28,6 +28,7 @@ import { countOf, waitingOf } from "./dashboard-support";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
 import { closeDetails, gotoIssue, issuePage, openDetails, phase } from "./issue-page";
+import { expectOpeningLanded } from "./issue-page-g";
 import { detailsRow } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
@@ -202,6 +203,7 @@ async function settleHead(page: Page, seeded: HeaderSeed): Promise<void> {
 async function openSettled(page: Page, seeded: HeaderSeed, width: number): Promise<void> {
   await openHead(page, `/issues/${seeded.key}/conversation`, width);
   await settleHead(page, seeded);
+  await expectOpeningLanded(page);
 }
 
 interface Box {

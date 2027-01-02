@@ -5,9 +5,9 @@ import {
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { Agent, MessageDeliveryMode } from "../../api/types";
+import { ownWords } from "../../lib/own-words";
 import { deliveryCapabilities, MODE_LABELS } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
-import { ownWords } from "../threads/quote-reply";
 
 export interface BroadcastExclusionPlan {
   readonly agent: Agent | undefined;

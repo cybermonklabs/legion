@@ -421,8 +421,9 @@ for ended pods and lets it in.
 With both, each broker looks every 2 seconds for rights that have ended and has the hub's servers end
 their connections, within 10 seconds of the end. Such an end is a change of a session's mail path, a
 new link of it, the operator's end of a pod or an account (below), the loss of a project, of which
-Dispatch tells the broker, or the revocation of a token, a machine login, a person's sign-in or an
-agent's binding. A machine login that a new one replaces ends in the same way: its sessions lose their
+Dispatch tells the broker, the revocation of a token, a machine login or a person's sign-in, or the
+move of a registered session to another instance ("Accept an OIDC workload issuer", below). A
+machine login that a new one replaces ends in the same way: its sessions lose their
 connections at once and come back with a new token. The cut is in force once every broker process of the
 stack runs with both settings. An end that was stored before that is not lost: the first look finds it.
 A new link that an older broker gave is not among them, so the answer to a move within 12 minutes of it
@@ -436,7 +437,7 @@ either: its connections stay until their logins end, 10 minutes at most.
 - **One log line for each cut**, `broker: cut a NATS connection`, names the `server`, the number of the
   `connection` there, its `user`, the `cause` (`path_changed`, `pod_ended`,
   `account_ended`, `access_lost`, `token_revoked`, `credential_revoked`, `credential_retired` or
-  `binding_ended`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
+  `session_moved`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
   brokers can find the same connection, and then one of them logs `outcome=not_cut`, since the server no longer had it. The line
   `broker: the login that cuts NATS connections signed in` comes each time a broker has a new connection of
   its own to a server: once for each server at a start, and again every few minutes, since that login ends too.
@@ -1131,12 +1132,15 @@ could register a pod whose token it holds for a session name of its choice.
 whitespace-separated `<registrar account>=<pod account>` entries, one entry per pair, for example
 `BROKER_POD_REGISTRARS=system:serviceaccount:legion-system:legion-daemon-legion=system:serviceaccount:legion:legion-worker`.
 The registrar is the account the caller logs in as, and the pod account is the subject of the pod
-token in the request's body. Each account is a ServiceAccount subject,
+token in the request's body. The registrar is a ServiceAccount subject,
 `system:serviceaccount:<namespace>:<name>`, named exactly, as `BROKER_SERVICE_LOGINS` names its
-accounts. An entry names no issuer: the registrar's own token is held to the issuers its
-`BROKER_SERVICE_LOGINS` entry names, and the pod token may come from any issuer
-`BROKER_K8S_OIDC_ISSUER` names, so a daemon registers the pods it starts in each cluster the
-broker trusts. The route admits a registration only where an entry pairs the two accounts, and
+accounts. The pod account is one too, or the account of an OIDC issuer's workload,
+`oidc:<issuer name>:<account claim value>`, which a `BROKER_OIDC_ACCOUNTS` entry must list
+([Accept an OIDC workload issuer](#accept-an-oidc-workload-issuer)). An entry names no issuer: the
+registrar's own token is held to the issuers its `BROKER_SERVICE_LOGINS` entry names, a pod token
+may come from any issuer `BROKER_K8S_OIDC_ISSUER` names, so a daemon registers the pods it starts
+in each cluster the broker trusts, and an OIDC workload's token comes from the issuer its account
+names. The route admits a registration only where an entry pairs the two accounts, and
 refuses every other one `403 POD_REGISTRAR_NOT_LISTED`, naming both accounts. A registrar may
 have several pod accounts, a pod account may have several registrars, and an entry may pair an
 account with itself, for a daemon that registers the sibling pods of its own account.
@@ -1216,7 +1220,7 @@ session or thumbprint and a negative generation among them; a machine the list d
 renewal tries again; a machine whose exchange entry names no person or gives a job list
 `403 MACHINE_REFUSED`, since a pane's token acts for that entry's person; and a session that is
 another caller's own, a `legion-daemon:` name, a person's pod's name or a session any exchange
-entry fixes (the machine's own, another machine's or the actor pilot's), `400 SESSION_INVALID`,
+entry fixes (the machine's own or another machine's), `400 SESSION_INVALID`,
 since a pane that traded under it would act as that caller. The route reads who holds a name, for
 the `409` below, only after these checks, so a name an exchange entry fixes is refused `400` and
 never `409`.
@@ -2181,8 +2185,7 @@ account as a VM service. The remaining fleet settings are optional, subject to t
 - `BROKER_NATS_HOLD_READERS`: comma-separated `google:<service account email>` entries. Each one
   may read the NATS writer hold's row with its Google identity token for
   `BROKER_GOOGLE_OIDC_AUDIENCE` on `GET /v1/nats-hold` alone, and is answered only a row the
-  hold's signing keys verify. It gets no other broker route, no write and no NATS grant. The broker
-  refuses to start with the `BROKER_ACTOR_PILOT` account in this list.
+  hold's signing keys verify. It gets no other broker route, no write and no NATS grant.
 - `BROKER_VM_SERVICES`: whitespace-separated `<service>=<service account email>` entries. Use a
   dedicated user-managed account for each fleet: the broker refuses a project's default Compute
   Engine or App Engine account, which every workload in the project runs as by default. Without a
@@ -2367,7 +2370,14 @@ which identity this machine proves: `metadata` with `AGENT_SECRETS_MACHINE_AUDIE
 Engine machine's own token from its metadata server, which is the fleet above; `kubernetes` with
 `AGENT_SECRETS_MACHINE_TOKEN_FILE`, a pod's projected service-account token, which `agent-secrets`
 refuses (exit 2) since the broker mints no launcher credential for it, so no session could be
-registered under it; `github-actions` with `ACTIONS_ID_TOKEN_REQUEST_URL`,
+registered under it; `oidc` with `AGENT_SECRETS_MACHINE_TOKEN_FILE`, a JWT that one of the
+broker's configured OIDC issuers signs, such as an Agent Substrate actor's token, which a
+refresher keeps fresh in that file: the client reads the file again at every trade, presents the
+token as RFC 8693's `urn:ietf:params:oauth:token-type:jwt`, and, where `AGENT_SECRETS_KEY_DIR` is
+set, proves the role's own `key.pem` in that directory as a `kubernetes` role does, so its trade
+meets a registration bound to that key; `agent-secrets` refuses it in the same way, since the
+broker mints no launcher credential for it either; `github-actions` with
+`ACTIONS_ID_TOKEN_REQUEST_URL`,
 `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `AGENT_SECRETS_MACHINE_AUDIENCE`, a GitHub Actions run's
 token (above), which `agent-secrets` refuses in the same way; or `pool`, a token
 minted through a workload identity pool, which takes all four of
@@ -2458,35 +2468,93 @@ These steps leave open:
 - the person's browser sessions and personal agent tokens in Dispatch, which count again when Dispatch is back: end them there;
 - each secret value that a session of theirs has already read: change the secret.
 
-## Bind the actor pilot
+## Accept an OIDC workload issuer
 
-Set `BROKER_ACTOR_PILOT` to `account=subject=actor-uid=registrar=owner=project=person=session=audience`.
-The value `subject` is the account ID in Google's signed `sub` claim.
-Give the registrar a service login.
-The value `owner` is 1 to 64 lower-case letters, digits and `-`; the broker refuses to start with another one.
-The setting names what the registrar may grant the dedicated account: the person and one project, for one fixed session.
-Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`. A broker that does not understand actor bindings must not exchange its token.
-Do not list it in `BROKER_API_ACCOUNTS`, `BROKER_NATS_SERVICES`, `BROKER_NATS_HOLD_READERS` or `BROKER_PANE_REGISTRARS`. The pilot audience enables the exchange only.
-The broker refuses a pane session registration or a pane's trade for the pilot account, also when a registration row already exists.
-The broker also refuses pane registrations and trades under the pilot's session, even if no live
-hold exists or an older pane registration still exists.
-If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
+`BROKER_OIDC_ISSUERS` (optional) lists the OIDC issuers whose workload tokens the broker takes, at
+the token exchange and at `POST /v1/oauth/exchange/pod-sessions`. Its entries are
+whitespace-separated, each five fields joined by `=`:
 
-The registrar sends `POST /v1/oauth/exchange/actor-bindings` with `actor_uid`, `session`, `binding_generation`, `thumbprint` and the grant: `person`, `project_scope` and `projects`.
-The grant must be the setting's person and project, with `project_scope` `named`. The broker refuses a grant of another person, another or a second project, or another scope with `403 ACTOR_GRANT_BEYOND_AUTHORITY`.
-The binding stores the grant, and each token that the binding issues or renews carries that grant.
-In the same transaction, the broker holds the session name for the pilot account alone, including
-on a retry of a valid registration. It refuses other identities' trades under that name and logs
-when registration takes the name from a live holder. Tokens already issued to that holder keep
-their expiry (`BROKER_ACCESS_TOKEN_SECONDS`).
-The session exchanges its Google token and proof of the registered key at `POST /v1/oauth/token`. It gets no launcher credential.
-The answer carries `binding_id`, `owner` and `binding_generation`.
-To renew, the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`. Use the returned `binding_id` for `id`. Renewal needs no Google token.
+```text
+BROKER_OIDC_ISSUERS=actors=https://actors.example=https://broker.example=/actor.example/space=/actor.example/uid
+BROKER_OIDC_ACCOUNTS=oidc:actors:team-a=EXAMPLE=ada@example.com
+BROKER_POD_REGISTRARS=system:serviceaccount:legion-system:legion-daemon-legion=oidc:actors:team-a
+```
 
-To end a generation, the registrar sends `POST /v1/oauth/exchange/actor-bindings/end` with that actor UID, session and generation. The broker refuses future mints and marks the issued tokens inactive.
-End the live binding before changing the configured actor UID, account, session, registrar or owner. The end request must match the live binding while the current settings still name it.
-A change of the configured person or project does not change a live binding's grant. To change the grant, end the binding and register the next generation.
-Introspection of an active actor token names `actor_uid`, `owner` and `binding_generation`.
+- The name is a DNS label: lowercase letters, digits and hyphens, at most 63. An account of the
+  issuer is written `oidc:<name>:<account claim value>`.
+- The issuer URL is an `https` origin, `https://<host>[:<port>]`, with no path. A token's `iss`
+  must equal it exactly, and its discovery document names the keys the token is checked against.
+  The broker also takes `http` on the literal addresses `127.0.0.1` and `[::1]`, for a test's local
+  issuer only: no deployed issuer listens there.
+- The audience is an `https` origin with no path, query or fragment. A token of the issuer carries
+  it in `aud`, at the exchange and at the registration route alike.
+- The account claim and the instance claim are RFC 6901 JSON Pointers into the token's verified
+  claims. Each must point at a string of 1 to 256 printable bytes with no white space. They differ:
+  the instance tells apart the workloads of one account.
+
+`BROKER_OIDC_ACCOUNTS` maps those accounts, whitespace-separated
+`<oidc account>=<project>=<person>[=<session>]` entries, read as a Kubernetes account's
+`BROKER_EXCHANGE_ACCOUNTS` entry is, with no issuer field, since the account names its issuer.
+
+The broker refuses to start, naming the setting and the entry's place but never its URL, on an
+entry of another form, a name or an issuer URL two entries give, `BROKER_OIDC_ACCOUNTS` set with
+no issuer, an account of an issuer `BROKER_OIDC_ISSUERS` does not name, an account listed twice, a
+project with no person, and a fixed `legion-daemon:` session. It also refuses to start, naming the
+two kinds of issuer, on an issuer URL that `BROKER_K8S_OIDC_ISSUER` names too. At startup it logs
+one `broker: oidc issuer` line for each issuer ([Health and logs](#health-and-logs)), and
+`token exchange state=on` counts `oidc_issuers` and `oidc_accounts`.
+
+A workload trades its token with `subject_token_type` `urn:ietf:params:oauth:token-type:jwt`, which
+the exchange permits only while `BROKER_OIDC_ISSUERS` names an issuer. Its token must name an
+instance: one that names none is refused at the exchange and at the route (`400 POD_NOT_BOUND`),
+since it proves only that its account exists. The instance stands where a pod's uid stands. Its
+registrar registers it at `POST /v1/oauth/exchange/pod-sessions` with the workload's token as
+`pod_token`, and the route holds the registration to the rules of a pod's: the
+`BROKER_POD_REGISTRARS` pair, an account an entry lists (`403 POD_ACCOUNT_NOT_LISTED`), an entry
+that fixes no session (`409 SESSION_FIXED`), and a session name a pod may be registered for
+(`400 SESSION_INVALID` for a `legion-daemon:` or `pod/` name). Unlike a pod's, the registration
+must name `thumbprint`, the key the session proves, else `400 THUMBPRINT_REQUIRED`: the workload's
+token names no session, so only that key tells two sessions of one instance apart. The exchange of
+an entry that fixes no session mints a token only for a session a registration names for that
+instance, and refuses every other `invalid_grant` with `pod_session_not_registered:`. Every
+instance of one account is one holder of a session name, so the registration is what keeps each
+instance to its own sessions.
+
+A registration moves its session when the workload's account, or the account that the session's
+last registration verified, is an OIDC workload's: from one instance to another, and between a
+Kubernetes pod and a workload in either direction. Every registration of a session, and its
+release, first takes the session name's binding, so the writes of one session take turns. A move is
+refused `409 GENERATION_SUPERSEDED`, and writes nothing, while the registrar's live registration of
+the session for another instance has a higher `generation`, so a late registration of the instance
+the session left does not bring the session back. An equal generation is not refused. An applied
+move releases in the same transaction the session's registrations for every other instance whose
+`generation` is not above its own. It also ends every access token that a registration of the
+session for another instance admitted, a pod's or a workload's, whoever released that registration
+and when, and writes an `ended_rights` row for each, so their connections at the hub end within 10
+seconds (cause `session_moved`). A trade of the old instance that is still open at the move holds
+its registration, so the move waits for that trade and then ends its token. So the instance that the
+session left is refused before the new one can trade. The first trade of the new instance takes the
+session name from the account of the instance that it replaced, when one of the two is a Kubernetes
+account and the other an OIDC workload's account, and both map to the same person and projects. A
+registration of one Kubernetes pod after another, as a relaunch is, releases nothing.
+
+Where the trade or the registration is an OIDC workload's, the exchange also holds the trade to the
+registration's account: the registration must have verified the trade's own account, a workload's
+registration also the `iss` of its token and the key that it proves. The exchange refuses every
+other such trade `invalid_grant` with `pod_session_not_registered:`. An instance claim is its
+issuer's to sign, so this keeps a workload whose instance names a pod's uid from that pod's
+registration, and a pod from a workload's.
+
+Introspection of such a token names `instance`, and Dispatch holds the token to the session's
+current move as it holds a person's pod's token, with the instance in place of the Sandbox uid.
+Dispatch also refuses an instance's token while no move assigns its session
+(`401 BROKER_TOKEN_NOT_A_SESSION`). The broker takes any printable instance, but Dispatch compares
+it with the workload of the session's move, which it keeps in a `uuid` column, so Dispatch admits
+only an instance that is a UUID in its lowercase hyphenated form. Set `BROKER_OIDC_ISSUERS` only once every copy of the
+broker runs this release: a copy of an earlier release answers introspection without `instance`,
+and Dispatch then does not check the session's move. An entry that fixes a session needs no
+registration and its tokens name no instance. A workload's account and instance come from its
+verified token alone; the broker asks Google Workspace nothing about them.
 
 ## Registered-session delegation
 
@@ -2516,6 +2584,7 @@ project.
 The permanent registration must belong to that account, and its verified pod account must have
 a current exchange entry for the same project.
 That entry must name the issuer that verified the registered pod token, as the pod's own trade requires of its token: the same account name in another cluster is another ServiceAccount.
+For an OIDC workload, the verified account is its `oidc:` account and the issuer is the URL `BROKER_OIDC_ISSUERS` gave its issuer when it registered; a URL that the setting no longer gives that issuer is `DELEGATION_SUBJECT_ISSUER_NOT_NAMED`.
 As for the subject pod's own trade, Dispatch must not hold the subject's person, that person must
 see the project, and a current entry that fixes a session must fix the subject's name.
 The broker claims the session name for that subject account under the ordinary reservation,
@@ -4332,6 +4401,8 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `oidc: discover the issuer; retrying in the background, and what needs it answers 503 meanwhile issuer=<issuer URL> error=…` | At ERROR, at most once a minute for each issuer: the background read of a cluster's issuer failed. The broker tries again with a wait that doubles from 1 second to 30 seconds, and reads the issuer at most once in 5 seconds. Check the broker's route to that issuer. |
 | `broker: kubernetes issuer cannot be read name=<name> url=<issuer URL> error=…` | At WARN: the broker answered a token of an issuer it had read `503 ISSUER_UNAVAILABLE` with `Retry-After`, because the token names a key that the broker does not hold and the issuer's key set cannot be read. `error` names the key set it could not read. The broker writes this line once, not once for each token, until the issuer can be read again. Check the broker's route to that issuer. |
 | `broker: kubernetes issuer can be read again name=<name> url=<issuer URL>` | At INFO, once for each issuer that could not be read, as the startup's `read=false` line or the line above said, when it can be read again: a token of it verifies, the token exchange reads a key of it, or the background read of an issuer the startup could not read succeeds, whichever comes first. From then the broker checks that issuer's tokens. |
+| `broker: oidc issuer name=<name> url=<issuer URL> read=<true or false>` | At startup, one line for each issuer of `BROKER_OIDC_ISSUERS`, after one try to read each, all at once: `read=true` when its discovery document was read, `read=false` when it was not, and the broker then reads it in the background. No issuer refuses the start. A broker with no issuer writes no such line. |
+| `broker: oidc issuer can be read again name=<name> url=<issuer URL>` | At INFO, once for each issuer of `BROKER_OIDC_ISSUERS` that could not be read, when it can be read again. |
 | `broker listening addr=<host:port>` | Startup finished: configuration, migrations and the first read of the namespace all succeeded, and every port is bound: the API's, at this address; the airlock's proxy port, where the deployment has one (`airlock proxy listening addr=<host:port>`, just after), and its TLS port, where the deployment has one (`airlock TLS proxy listening addr=<host:port>`, after that); the edge, where the deployment has one (the line below); and the metrics port. |
 | `proxy certificate authority source=pool pool=<pool> renew_before=<duration> release_roots=<n>` / `proxy certificate authority source=mounted release_roots=<n>` | At INFO, at startup, on a broker with the airlock: where the proxy's certificate authority comes from, the pool `BROKER_PROXY_CA_POOL` names or the mounted pair, how long before its intermediate's end a pod on a pool asks for the next (2 days, unless the local stack's `BROKER_PROXY_TEST_RENEWAL_MARGIN` says otherwise), and how many roots of `BROKER_PROXY_RELEASE_ROOTS_FILE` each release carries beside the chain's own. |
 | `proxy intermediate serial=<hex> names=<names> not_before=<time> not_after=<time> self_signed=<bool>` | At INFO, once for each certificate the proxy signs with: the mounted one at startup, and each intermediate a pod on a pool takes, the first and each renewal. `names` are its name constraints, the names it may sign a leaf for and the names under them, space-separated, and empty for a certificate that has none. The pool also lists each intermediate it issued, by this serial. |

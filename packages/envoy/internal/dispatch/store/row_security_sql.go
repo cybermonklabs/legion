@@ -110,7 +110,7 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		return "", fmt.Errorf("row security: supply projects, full membership and person parties")
 	}
 	if name == "search_records" || name == "search_opened_hits" {
-		return searchRecordPredicate(alias, viewer), nil
+		return searchRecordPredicate(name, alias, viewer), nil
 	}
 	if table.Class == RowSecurityServer {
 		return "false", nil
@@ -158,7 +158,7 @@ func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) stri
 // name items of every project that its maker saw. So it is for its maker and for a reader of every project, as each full
 // member is while nothing is private. names_project says whether it had such a filter: a number that was looked up in one
 // project is none, although that project stands in filter_project_keys.
-func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
+func searchRecordPredicate(name, alias string, viewer RowSecurityViewer) string {
 	if viewer.Anonymous {
 		return "false"
 	}
@@ -178,8 +178,12 @@ func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
 	filter, truncated, maker, makerProject := column("filter_project_keys"), column("filter_projects_truncated"), column("maker_key"), column("maker_project_key")
 	everyProject := "(select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))"
 	own := maker + " = 'person:' || (" + person + ") or " + maker + " = 'session:' || (" + session + ")"
+	searchedFor := column("acting_session") + " = (" + session + ")"
+	if name == "search_opened_hits" {
+		searchedFor = "exists (select from public.search_records searched where searched.id = " + column("search_id") + " and searched.acting_session = (" + session + "))"
+	}
 	return "case when " + filter + " is null or " + truncated + " is null or " + maker + " is null then (" + viewer.readsUnfinished() + ") else " +
-		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (" + column("names_project") + " or " + own + " or " + everyProject + ") and (not " + truncated + " or " + everyProject + ") and " +
+		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (" + column("names_project") + " or " + own + " or " + searchedFor + " or " + everyProject + ") and (not " + truncated + " or " + everyProject + ") and " +
 		"(case when (" + viewer.Open + ") then " + maker + " not like 'session:%' or " + makerProject + " is null or " + viewer.seesProject(makerProject) +
 		" or " + maker + " = 'session:' || (" + session + ") or " + makerProject + " = '" + EveryProjectTarget + "' and " + everyProject + " else " +
 		own + " end) end"

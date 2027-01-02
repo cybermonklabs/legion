@@ -1431,7 +1431,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameter: {cut.String()}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a search by meaning at a cut", "dispatch/1.4.0 (steps-meaning-at-a-cut)", url.Values{"q": {"lighthouse"}, core.AsOfParameter: {cut.String()}},
-			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, core.SearchStepSecondConnForTest, core.SearchStepWordsReadForTest, searchkit.SearchStepEmbedWaitForTest,
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, searchkit.SearchStepSecondConnForTest, searchkit.SearchStepWordsReadForTest, searchkit.SearchStepEmbedWaitForTest,
 				searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, core.AsOfParameter: {cut.String()}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
@@ -1467,7 +1467,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 			}
 			for _, step := range record.Steps {
 				want := core.SearchOutcomeOKForTest
-				if step.Name == core.SearchStepSecondConnForTest {
+				if step.Name == searchkit.SearchStepSecondConnForTest {
 					want = core.SearchOutcomeTimedOutForTest
 				}
 				if step.Outcome != want {

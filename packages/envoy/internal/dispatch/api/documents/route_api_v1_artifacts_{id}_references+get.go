@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/references",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "Cross-references to and from a document." +
 		" The outgoing list contains the artifact's visible mentions, including links written in its blocks. " +
 		"A block target keeps its own kind and ID. It has its document in artifact while the current document " +
@@ -22,7 +23,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).getArtifactReferences(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/artifacts/{id}/references"),
-	ID:        &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	ID:        &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: ArtifactReferencesRead{}},
 })

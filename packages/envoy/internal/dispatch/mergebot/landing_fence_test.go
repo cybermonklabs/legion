@@ -89,12 +89,12 @@ type aroundSuccess struct {
 	before, after func()
 }
 
-func (w aroundSuccess) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
+func (w aroundSuccess) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
 	if post.HeadSHA != w.head || post.Conclusion != "success" {
-		return w.landingGitHub.PostCheck(ctx, repo, post)
+		return w.landingGitHub.PostCheck(ctx, repo, post, beforeSend)
 	}
 	w.before()
-	id, err := w.landingGitHub.PostCheck(ctx, repo, post)
+	id, err := w.landingGitHub.PostCheck(ctx, repo, post, beforeSend)
 	w.after()
 	return id, err
 }
@@ -105,7 +105,7 @@ type answeredMerge struct {
 	then     func()
 }
 
-func (w answeredMerge) MergeStack(context.Context, string, int, string, bool) (string, error) {
+func (w answeredMerge) MergeStack(context.Context, string, int, string, string, bool) (string, error) {
 	w.then()
 	return "", w.stackErr
 }
@@ -139,9 +139,10 @@ func sendHeldSuccess(t *testing.T, r *stagingRig, g *landingGitHub, head string)
 
 func sweptProcess(t *testing.T, r *stagingRig, g *landingGitHub) *stagingRig {
 	t.Helper()
-	next := &stagingRig{s: r.s, p: r.p, g: r.g, d: r.d, builder: r.builder, tokens: r.tokens, group: r.group, readiness: r.readiness}
+	next := &stagingRig{s: r.s, p: r.p, g: r.g, d: r.d, builder: r.builder, tokens: r.tokens, group: r.group, readiness: r.readiness, finish: r.finish}
 	next.b = &mergebot.Bot{Modes: r.b.Modes, Stacks: r.b.Stacks, Store: r.s, Stagings: r.s, StagingGitHub: g, Builder: r.builder, Tokens: r.tokens,
-		Teller: r.b.Teller, Writes: g, WindowLease: landingLease(r.p), Log: slog.New(slog.NewTextHandler(&next.logs, nil))}
+		BuildTester: r.b.BuildTester, NewStagingTester: r.b.NewStagingTester,
+		Teller: r.b.Teller, Writes: g, WindowLease: landingLease(r.p), Rules: judgedRules{next}, Log: slog.New(slog.NewTextHandler(&next.logs, nil))}
 	g.failPrepare = true
 	next.step(t)
 	g.failPrepare = false
@@ -161,6 +162,7 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 	moveLease := func(t *testing.T, r, next *stagingRig) {
 		t.Helper()
 		dutytest.LoseLease(t, r.p, "merge-window")
+		next.readiness = r.readiness
 		next.step(t)
 	}
 	for _, moves := range []string{"before the intent", "between the intent and the post"} {
@@ -191,7 +193,7 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 				}
 				next.b.Now = afterTheLastSend
 			}
-			next.step(t)
+			next.landSteps(t, g, 4)
 			if !landed(t, r) {
 				t.Fatalf("the lease's holder did not land the group: staging=%+v calls=%v logs=%s", r.first(t), g.calls, next.logs.String())
 			}
@@ -229,7 +231,7 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 		if posts := g.posts(); len(posts) != 0 {
 			t.Fatalf("the process that lost the lease posted %v on heads the lease's holder may merge", posts)
 		}
-		r.step(t)
+		r.landSteps(t, g, 4)
 		if posts := g.posts(); len(posts) == 0 || posts[0] != "post #2 head-2 failure" || !landed(t, r) {
 			t.Fatalf("with the lease again: posts=%v staging=%+v, want the sweep's failure on head-2 and then the landing", posts, r.first(t))
 		}
@@ -251,14 +253,13 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 		r, g := newLandingRig(t, 2, 3)
 		next := sweptProcess(t, r, g)
 		r.b.Writes = aroundSuccess{landingGitHub: g, head: "head-2", before: func() {}, after: func() { moveLease(t, r, next) }}
-		r.step(t)
+		r.landSteps(t, g, 2)
 		want := []string{"post #1 head-1 success", "post #2 head-2 success", "post #2 head-2 failure"}
 		if posts, merges := g.posts(), g.merges(); !slices.Equal(posts, want) || !slices.Equal(merges, []string{"merge #1 head-1"}) {
 			t.Fatalf("posts = %v, want %v, the failure from the lease's holder; merges = %v, want #1's alone", posts, want, merges)
 		}
 		next.b.Now = afterTheLastSend
-		next.step(t)
-		next.step(t)
+		next.landSteps(t, g, 4)
 		if !slices.Contains(g.posts(), "post #3 head-3 failure") || !landed(t, r) {
 			t.Fatalf("after the former holder's last post could arrive: staging=%+v calls=%v logs=%s", r.first(t), g.calls, next.logs.String())
 		}
@@ -268,8 +269,8 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 		r, g := newLandingRig(t, 2, 3)
 		next := sweptProcess(t, r, g)
 		r.b.Writes = aroundSuccess{landingGitHub: g, head: "head-3", before: func() {}, after: func() { moveLease(t, r, next) }}
-		r.step(t)
-		next.step(t)
+		r.landSteps(t, g, 2)
+		next.landSteps(t, g, 3)
 		want := []string{"post #1 head-1 success", "post #2 head-2 success", "post #3 head-3 success", "post #2 head-2 failure", "post #3 head-3 failure",
 			"post #2 head-2 success", "post #3 head-3 success"}
 		posts := g.posts()
@@ -282,14 +283,13 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 		t.Parallel()
 		r, g := newLandingRig(t, 2, 3)
 		r.b.Stagings = intentErrs{landingStore: r.s, asked: new(int), at: 3}
-		r.step(t)
+		r.landSteps(t, g, 2)
 		if merges := g.merges(); !slices.Contains(g.posts(), "post #2 head-2 success") || g.check("head-2") != "failure" || g.check("head-3") == "success" ||
 			!slices.Equal(merges, []string{"merge #1 head-1"}) {
 			t.Fatalf("after the step, head-2's merge-bot = %q and head-3's = %q, want no success on an unmerged head; posts=%v merges=%v",
 				g.check("head-2"), g.check("head-3"), g.posts(), merges)
 		}
-		r.step(t)
-		r.step(t)
+		r.landSteps(t, g, 3)
 		if !landed(t, r) {
 			t.Fatalf("the next two steps did not land the group: calls=%v logs=%s", g.calls, r.logs.String())
 		}
@@ -307,11 +307,11 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			g.autoMerge[2] = true
 			next := sweptProcess(t, r, g)
 			r.b.Writes = answeredMerge{landingGitHub: g, stackErr: tc.err, then: windowTakesTheLease(t, r)}
-			r.step(t)
+			r.landSteps(t, g, 2)
 			if g.check("head-3") != "success" {
 				t.Fatalf("setup: the former holder took head-3's success back itself: calls=%v", g.calls)
 			}
-			next.step(t)
+			next.landSteps(t, g, 1)
 			if g.check("head-2") != "success" || g.check("head-3") != "failure" || landingFailure(t, r) == "" {
 				t.Fatalf("after the holder's step, head-2, which merged, has merge-bot %q and head-3 has %q, want success and failure; landing failure=%q journal=%v",
 					g.check("head-2"), g.check("head-3"), landingFailure(t, r), journal(t, r))
@@ -338,8 +338,8 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			g.refuse[2] = "Pull Request is not mergeable"
 			next := sweptProcess(t, r, g)
 			r.b.Stagings = moves.store(r.s, windowTakesTheLease(t, r))
-			r.step(t)
-			next.step(t)
+			r.landSteps(t, g, 2)
+			next.landSteps(t, g, 1)
 			if merges, failure := g.merges(), landingFailure(t, r); !slices.Equal(merges, []string{"merge #1 head-1", "merge #2 head-2"}) || g.check("head-2") != "failure" ||
 				!strings.Contains(failure, "GitHub refused the merge of #2") {
 				t.Fatalf("merges = %v, want no second call for #2; head-2 merge-bot = %q; landing failure = %q", merges, g.check("head-2"), failure)
@@ -350,13 +350,13 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			r, g := newLandingRig(t, 2, 3)
 			g.pending = 5
 			next := sweptProcess(t, r, g)
-			r.step(t)
+			r.landSteps(t, g, 2)
 			g.mu.Lock()
 			g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "Merge conflict"
 			g.mu.Unlock()
 			r.b.Stagings = moves.store(r.s, windowTakesTheLease(t, r))
-			r.step(t)
-			next.step(t)
+			r.landSteps(t, g, 1)
+			next.landSteps(t, g, 1)
 			if merges, failure := g.merges(), landingFailure(t, r); !slices.Equal(merges, []string{"merge #1 head-1", "merge-async #3 head-3"}) ||
 				g.check("head-2") != "failure" || g.check("head-3") != "failure" || !strings.Contains(failure, "GitHub failed the stack merge of #3") {
 				t.Fatalf("merges = %v, want no second call for the stack; merge-bot of head-2 = %q and of head-3 = %q; landing failure = %q",
@@ -382,7 +382,15 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			r, g := newLandingRig(t)
 			holdNewStagings(r)
 			next := sweptProcess(t, r, g)
-			arrive, ended := sendHeldSuccess(t, r, g, "head-2")
+			sent, arrives, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			arrive := sync.OnceFunc(func() { close(arrives) })
+			defer arrive()
+			r.b.Writes = aroundSuccess{landingGitHub: g, head: "head-2", before: func() { close(sent); <-arrives }, after: runtime.Goexit}
+			go func() {
+				defer close(ended)
+				r.landSteps(t, g, 2)
+			}()
+			testwait.Receive(t, "the success on head-2 to be sent", sent)
 			if landing == "ended" {
 				if stopped, err := r.s.DiscardStaging(t.Context(), stagingRepo, next.first(t).ID, "stopped"); err != nil || !stopped {
 					t.Fatalf("setup: end the landing: %t, %v", stopped, err)
@@ -429,7 +437,7 @@ func TestMergeBotTheWaitHoldsAcrossLooksUntilTwoMinutes(t *testing.T) {
 		}
 	}
 	next.b.Now = func() time.Time { return rows[0].IntendedAt.Add(121 * time.Second) }
-	next.step(t)
+	next.landSteps(t, g, 4)
 	wantPosts := []string{"post #1 head-1 failure", "post #1 head-1 success", "post #2 head-2 success", "post #3 head-3 success", "post #4 head-4 success"}
 	wantMerges := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 	if posts, merges := g.posts(), g.merges(); !slices.Equal(posts, wantPosts) || !slices.Equal(merges, wantMerges) || !landed(t, r) {
@@ -454,6 +462,12 @@ func TestMergeBotALaterLandingWaitsForAnEarlierLandingsSuccess(t *testing.T) {
 	}
 	dutytest.LoseLease(t, r.p, "merge-window")
 	next.step(t)
+	// The later staging is a build-service staging: one look sends it, the build service's result
+	// arrives, and the next look judges it.
+	if all := next.all(t); len(all) == 2 && all[1].Verdict == "" {
+		next.finish(all[1], nil)
+		next.step(t)
+	}
 	later, _, found, err := r.s.InFlightStaging(t.Context(), stagingRepo)
 	if err != nil || !found || later.ID == earlier || later.Verdict != mergebot.StagingPassed || !later.EndedAt.IsZero() {
 		t.Fatalf("before the earlier success arrives: staging in flight = %+v, found %t, %v, want a later one that passed and has not ended", later, found, err)
@@ -463,7 +477,7 @@ func TestMergeBotALaterLandingWaitsForAnEarlierLandingsSuccess(t *testing.T) {
 	}
 	arrive()
 	testwait.Receive(t, "the former process to end", ended)
-	next.step(t)
+	next.landSteps(t, g, 4)
 	wantPosts := []string{"post #1 head-1 success", "post #1 head-1 failure", "post #1 head-1 success", "post #2 head-2 success", "post #3 head-3 success", "post #4 head-4 success"}
 	wantMerges := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 	if posts, merges := g.posts(), g.merges(); !slices.Equal(posts, wantPosts) || !slices.Equal(merges, wantMerges) {

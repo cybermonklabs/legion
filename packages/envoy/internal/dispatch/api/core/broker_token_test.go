@@ -24,11 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type brokerTransport func(*http.Request) (*http.Response, error)
-
-func (answer brokerTransport) RoundTrip(r *http.Request) (*http.Response, error) { return answer(r) }
 
 type proofStore func(context.Context) error
 
@@ -89,7 +86,7 @@ func TestACallerWhoHangsUpIsNotABrokenDependency(t *testing.T) {
 				}
 				const origin = "https://dispatch.test"
 				asked := 0
-				broker := brokerTransport(func(r *http.Request) (*http.Response, error) {
+				broker := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 					asked++
 					if err := row.broker(r.Context()); err != nil {
 						return nil, err

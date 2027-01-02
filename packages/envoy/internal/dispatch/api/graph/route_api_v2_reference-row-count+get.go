@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/reference-row-count", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightFilteredForAPI,
+		Method: http.MethodGet, Pattern: "/reference-row-count", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightFiltered,
 		Read:  core.ReadNoHistory,
 		Description: "How many rows an issue's Referenced by list holds on one surface of the dashboard, {count}: the rows the " +
 			"pages of GET /api/v2/reference-rows hold joined, read with the same to, surface, kind and node_kind, which mean what " +
@@ -24,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"costs, without that read's node reads, shaping and encoding. 404 NOT_FOUND for an issue that does not exist, the " +
 			"caller may not see, or of a project the caller may not read.",
 		Handler:  (&Server{Server: s}).getReferenceRowCountV2,
-		Resource: "reference-row-count", Kind: core.KindReportForAPI,
+		Resource: "reference-row-count", Kind: routing.KindReport,
 		Query: referencedByCountV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: referencedByCountV2{}},
 		Refusals: []apicode.Refusal{

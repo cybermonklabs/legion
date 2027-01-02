@@ -233,7 +233,7 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 		arguments = append(arguments, item.project, meaningWalkVector(item.arm.graph, vector),
 			slices.Sorted(maps.Keys(item.filtered.counted)), q.walkDepth(item.arm))
 	case meaningKeptItem:
-		arguments = append(arguments, item.project, core.MeaningWalkBreakEvenVectors(q.walkDepth(item.arm), item.copies))
+		arguments = append(arguments, item.project, MeaningWalkBreakEvenVectors(q.walkDepth(item.arm), item.copies))
 	}
 	for _, unread := range statement.unread {
 		if unread <= len(arguments) {

@@ -30,6 +30,7 @@ import type {
   InboxRow,
   IssueDetails,
   Message,
+  MessageDelivery,
   MessageRead,
   MyReplyRow,
   MyReplyThreadRow,
@@ -415,6 +416,86 @@ test("a reply whose accepted attempt failed before Dispatch stored its receipt s
   );
   expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
 });
+
+function readMessageSentAs(...deliveries: readonly Partial<MessageDelivery>[]): void {
+  listed([session]);
+  spy("listAgentMessages", [
+    {
+      message: message("message-1", "Have a look at the build", {
+        deliveries: deliveries.map((attempt, index) => ({
+          ...messageDeliveryFields(),
+          attempt: index + 1,
+          created_at: "2026-10-12T01:00:01Z",
+          delivery: "steer",
+          envelope_id: null,
+          error: null,
+          message_id: "message-1",
+          reply_id: null,
+          session_id: "planner",
+          state: "sent",
+          ...attempt,
+        })),
+      }),
+      replies: [],
+    } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+}
+
+test("a message that failed before the session accepted it says why, as the live view does", async () => {
+  readMessageSentAs({ error: "the session did not answer", state: "failed" });
+
+  expect(await screen.findByTestId("agent-reply-refused")).toHaveTextContent(
+    "Failed: the session did not answer"
+  );
+});
+
+test("another session's attempt leaves no note in this session's thread", async () => {
+  readMessageSentAs(
+    { accepted_as: "user_turn" },
+    { accepted_as: "user_turn", error: "refused", session_id: "builder", state: "failed" }
+  );
+
+  expect(await screen.findByTestId("agent-reply-accepted")).toHaveTextContent(
+    "Accepted as a turn of the live conversation, not yet confirmed in it."
+  );
+  expect(screen.queryByTestId("agent-reply-refused")).not.toBeInTheDocument();
+});
+
+test("another session's answer does not confirm a message in this session's thread", async () => {
+  readMessageSentAs({ accepted_as: "user_turn" }, { reply_id: "reply-1", session_id: "builder" });
+
+  expect(await screen.findByTestId("agent-reply-accepted")).toHaveTextContent(
+    "Accepted as a turn of the live conversation, not yet confirmed in it."
+  );
+});
+
+const KEPT_FOR_ROLE = { session_id: "", state: "queued" } as const;
+
+test.each([
+  {
+    attempt: "was withdrawn",
+    first: { withdrawn_at: "2026-10-12T01:00:02Z" },
+    words: "A stop withdrew this message before it ran.",
+  },
+  {
+    attempt: "was accepted and answered",
+    first: { accepted_as: "user_turn", reply_id: "reply-1" },
+    words: "Accepted as a turn of the live conversation.",
+  },
+  {
+    attempt: "was accepted and failed",
+    first: { accepted_as: "user_turn", error: "the process ended", state: "failed" },
+    words: "Failed: the process ended",
+  },
+] as const)(
+  "a message that $attempt here keeps its note while a later attempt waits for the role",
+  async ({ first, words }) => {
+    readMessageSentAs(first, KEPT_FOR_ROLE);
+
+    expect(await screen.findByText(words, { exact: false })).toBeVisible();
+  }
+);
 
 test("a session the live list no longer holds says so and offers no composer", async () => {
   await warmMarkdownRenderer();

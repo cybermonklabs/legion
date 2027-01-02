@@ -316,7 +316,7 @@ func declaredOwedDecision(t *testing.T) {
 					t.Errorf("GET /api/v1/issues/%s/decisions (decisionread's walker.changed) over %s lists the decision of walk.md %s, want it left out",
 						issue.Key, v.Name, apitest.AsJSON(t, entry))
 				}
-				apitest.ExpectRefusal(t, "POST /api/v1/artifacts/{id}/blocks/d1/keep (decisionread's walker.changed) over "+v.Name, kept, http.StatusNotFound, "TARGET_NOT_FOUND")
+				apitest.RequireRefused(t, kept, http.StatusNotFound, "TARGET_NOT_FOUND")
 				return
 			}
 			if !listed || !strings.Contains(entry.Text, declaredWalkedAfter) || entry.ChangedVersion != 2 {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1307,9 +1308,13 @@ func heldCreateRig(t *testing.T, sessionOptions ...session.SessionRegistryOption
 }
 
 func registerInBackground(rig *sessionConsumerRig, sessionID string, answers chan<- *httptest.ResponseRecorder) {
+	subscribeInBackground(rig, consumerRegistration(sessionID, "epoch-1"), answers)
+}
+
+func subscribeInBackground(rig *sessionConsumerRig, body string, answers chan<- *httptest.ResponseRecorder) {
 	go func() {
 		recorder := httptest.NewRecorder()
-		rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1")))
+		rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", body))
 		answers <- recorder
 	}()
 }

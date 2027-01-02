@@ -145,7 +145,7 @@ Each package below belongs to one part or is shared by several; its line names t
   Bare tags, drafts and prereleases reserve names but never establish that changes shipped.
   Proven workflow drift defers an automatic family; other reservation refusals fail.
   The fixed-version AWS provider reserves before preparing its source and treats every refusal as fatal.
-  Only the Listener's comparison-pin writer receives the deploy key.
+  No release job receives a deploy key.
 
 - Each project runs one daemon: on a shared box, with its tmux server, or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
   A host runs one Envoy listener for its sessions; a pod reaches the listener at the deployment's `envoy_url`.

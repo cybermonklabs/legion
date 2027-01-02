@@ -94,26 +94,30 @@ action, and the fields used to check the delivery's identity. Of a push's commit
 commit's `added`, `removed` and `modified` lists. It leaves out a pull request's and a review's
 `html_url` and a push's `compare`, so a reader that needs more reads the body copy below.
 If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
-A `repository_ruleset` delivery from the readiness App carries them too, on its `….readiness`
-envelope, with GitHub's ruleset body whole as `github_body`. Other events, except the four kinds
-below, do not carry these fields. The capped `payload` is unchanged.
+Other events, except the four kinds below, do not carry these fields. The capped `payload` is unchanged.
+A `repository_ruleset` delivery of the webhook of the merge window's App
+(`ENVOY_MERGE_WINDOW_APP_ID`) goes out as a `….readiness` envelope that carries no GitHub body:
+its payload (`kind` `ruleset`) names the repository as `repo`, or, for an organization's ruleset,
+the organization as `org` on the subject `notifications.github.<org>.~organization.readiness`.
+It only starts the merge window's decisions, which read the branch's rules from GitHub.
 The listener then publishes each pull request, review and push delivery once more, last, after the
 delivery's CI copy records, on its repository's `body` subject under its current name alone: the
 envelope the stream holds for the delivery, with the same `event_id`, `trace_id` and `issued_at`
 when GitHub sent the delivery again, and the whole projection as `github_body`. The whole
 projection keeps every field the event's decoder reads, push commit entries intact, and the fields
 ctx-memory reads: the repository's and the installation's `id`, a pull request's `id`, `url`,
-author `id` and `type` and assignees' `login`, and a review author's `id` and `type`. A ruleset's
-readiness envelope gets no copy. A reader that needs the whole body reads that subject. The copy
-is the whole projection, or the `github_body_omitted` marker where the copy does not fit within the
-hub's max payload less 8 KiB, the hub refuses it as too large, or the delivery's own envelope went
-as the marker. The omission is shared across a delivery's own envelopes: once one goes as the
-marker, each one after it takes the same marker, even where its own cut would fit (a mentioning
-review's `….pr.<n>.mention` envelope comes before its `….pr.<n>.review` envelope); the ones before
-it keep their cut body. The listener logs `github body copy omitted` (`copy=marker`) with the
-delivery, the topic, the marker's `body_bytes` and the reason when it stores a marker copy. A copy
-write that fails for any other cause than its size fails the delivery (HTTP 503), so a redelivery
-can store the copy. An attempt whose copy the hub refuses
+author `id` and `type` and assignees' `login`, a review author's `id` and `type`, and of an
+edited pull request's `changes` the `title` and `body` it names, each as `{}`, without the old
+text. A ruleset's readiness envelope gets no copy. A reader that needs the whole body reads that
+subject. The copy is the whole projection, or the `github_body_omitted` marker where the copy does
+not fit within the hub's max payload less 8 KiB, the hub refuses it as too large, or the delivery's
+own envelope went as the marker. The omission is shared across a delivery's own envelopes: once one
+goes as the marker, each one after it takes the same marker, even where its own cut would fit (a
+mentioning review's `….pr.<n>.mention` envelope comes before its `….pr.<n>.review` envelope); the
+ones before it keep their cut body. The listener logs `github body copy omitted` (`copy=marker`)
+with the delivery, the topic, the marker's `body_bytes` and the reason when it stores a marker copy.
+A copy write that fails for any other cause than its size fails the delivery (HTTP 503), so a
+redelivery can store the copy. An attempt whose copy the hub refuses
 even as the marker (its limit fell since the delivery's own envelope was stored) adds no copy, and
 the delivery still goes; a copy an earlier attempt stored stays. After the delivery's required
 work, the merge-state record included, and only with the time that work left, the listener then
@@ -130,8 +134,10 @@ reads to build the delivery's record, and no others, so ctx-memory reads none of
 from GitHub:
 
 - every kind: the action, the repository's `id` and `full_name`, and the installation's `id`
-- an issue: its `number`, `title`, `body`, `html_url`, `state`, `updated_at`, author `login`, `id`
-  and `type`, assignees' `login`, and `pull_request` (as `{}`) where GitHub sends it
+- an issue: its `number`, `title`, `body`, `html_url`, `state`, `created_at`, `updated_at`, author
+  `login`, `id` and `type`, assignees' `login`, and `pull_request` (as `{}`) where GitHub sends it
+- an issue delivery that holds `changes`, such as an edit or a transfer: the `title` and `body`
+  they name, each as `{}`, without the old text
 - a comment: the issue's or pull request's `number`, and the comment's `id`, `body`, `html_url`,
   `created_at`, `updated_at` and author `login`, `id` and `type`
 
@@ -142,7 +148,8 @@ Values stay as GitHub sent them: an `assignees` list of `[]` stays `[]`, and an 
 stays `null`.
 
 ctx-memory requires all of these fields but the repository's `full_name` and `id`, the
-installation's `id` and `pull_request`. A body that lacks a required field goes as
+installation's `id`, an issue's `created_at` and `changes`, and `pull_request`. ctx-memory reads an
+issue whose body lacks `created_at` from GitHub. A body that lacks a required field goes as
 `github_body_omitted` on each envelope. Its `body_omitted` names the field, and its `number` and
 `object_id` name the item (the issue's or comment's `id`). These kinds get no `body` copy, because
 their own envelopes carry the whole projection.
@@ -1100,9 +1107,9 @@ role meanwhile (`holder`), or `queued` with no session for a `202`, while the li
 copy for the role's first holder. Dispatch chooses no stopped session itself, and names the
 session the listener returns by its own record of session titles. When the listener's expiry
 notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
-session answered as `failed`, with no envelope, so a person can retry it. When the notice says
-`forward_unconfirmed`, or an earlier try of the attempt got no answer, the attempt's error says that
-a session may already have the message, and the
+session answered as `failed`, with no envelope, so a person can retry it. When the attempt read `sent`,
+the notice says `forward_unconfirmed`, or an earlier try of the attempt got no answer, the attempt's
+error says that a session may already have the message, and the
 targeted message's card warns beside its Retry that sending it in a different mode delivers it
 again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
@@ -1110,32 +1117,36 @@ when its send reports. A target whose lookup carries neither field, and a send t
 refuses or only stores for the stopped session, keeps the answer the listener gave. Each Legion
 daemon's answering record says it does not answer, so no lookup carries either field.
 
-An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
-as a role message is. When that hour ends with no session taking it, Dispatch keeps the event
-for the role again, up to three times in all; a session that holds the role by then is sent it
-instead. If the third keep also ends with no session taking it, Dispatch stops and writes one
-comment that says so, at once. The comment names the event and the role, says when Dispatch first
-kept the event, when it stopped and why, and what to do. Where Envoy did not confirm whether the
-last copy arrived, the comment says that Dispatch does not know whether the event reached the role.
-With `DISPATCH_ROLE_DELIVERY=service` it says so too where an earlier try of the event failed.
-It is on the event's issue, or on the issue of the document the event is about, or on the project
-document. An event whose project document is deleted gets no comment, only a line in the server's
-log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the
-role either.
-A role of another project than the comment's is "a role of another project" there, and an event that
-tells of another project's issue, such as `child.status` or a check's result, is "an event" without its times and reason:
+Envoy keeps an event that Dispatch routes to a role while no live session takes it.
+When a listener serves the role, it keeps the event for one hour.
+When that hour ends with no session taking it, Dispatch keeps the event for the role again, up to three times in all.
+A session that holds the role by then is sent it instead.
+If the third keep also ends with no session taking it, Dispatch stops and writes one comment.
+When the role service itself serves the role, its mailbox keeps the event for up to 72 hours while no holder confirms it.
+Dispatch also stops retrying a role's copy 72 hours after its first try, before it sends again, whichever side serves the role.
+That end writes the same comment.
+An event of the controller feed has no retry limit.
+The comment names the event and the role and says when Dispatch first tried to send it, or that the time is not known.
+It says when Dispatch stopped, why, and what to do.
+Where Envoy did not confirm whether a copy arrived, the comment says that Dispatch does not know whether the event reached the role.
+It is on the event's issue, or on the issue of the document the event is about, or on the project document.
+An event whose project document is deleted gets no comment, only a line in the server's log.
+Dispatch writes the comment itself, so the comment notifies no route and is not sent to the role either.
+A role of another project than the comment's is "a role of another project" there, and an event that tells of another project's issue, such as `child.status` or a check's result, is "an event" without its times and reason:
 the server's log has the rest.
 
-A comment or a message to a role gets such a comment too when it ends undelivered: when Envoy keeps it
-for the role and no session takes it in time, and when Dispatch gives it up with no final answer from
-Envoy. The comment is on the issue or the project document that the post is on. It names the post and
-the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
-Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post
-reached the role. Dispatch writes none for a post that was deleted, for a mention that an edit took
-out, and for a post whose later attempt is on its way or arrived. It also writes none where somebody who
-wrote the post, or asked for one of its tries, may not see a project that the role's name gives: only the
-server's log then tells that the post ended undelivered. A role of another project is not named in this
-comment either.
+A comment or a message to a role gets such a comment too when it ends undelivered.
+It can end when a kept copy expires, the role service gives a final refusal, or Dispatch gets no final answer before its retry deadline.
+Dispatch stops retrying a post to a role at most 72 hours after its first try.
+A comment or a message to another target keeps its existing bound: at most 24 hours after its write when first tried in that day, and otherwise at most 72 hours from the earlier of its write and its attempt's creation.
+A post to a role that Dispatch never tried follows that same rule until its first try.
+A message meant only for a running session still ends after its first day.
+The comment is on the issue or the project document that the post is on.
+It names the post and the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
+Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post reached the role.
+Dispatch writes none for a post that was deleted, for a mention that an edit took out, and for a post whose later attempt is on its way or arrived.
+It also writes none where somebody who wrote the post, or asked for one of its tries, may not see a project that the role's name gives: only the server's log then tells that the post ended undelivered.
+A role of another project is not named in this comment either.
 
 ### What a restored session gets
 
@@ -1225,7 +1236,8 @@ registration naming a port above 0 is refused `400` naming the `port` field, and
 
 A message that Dispatch sends to one session or to a role, such as a comment that mentions it, a direct message or an event of an issue routed to it, never needs that notice.
 Dispatch leaves 8 KiB of the NATS payload limit free in each of them.
-One that does not fit that way arrives with its text left out: it keeps its ids, its project and its author, its payload carries `payload_omitted: true`, and the session's Envoy plugin names the route that reads the whole text.
+One that does not fit that way arrives with its long parts left out: it keeps its ids, its project and its author, its payload carries `payload_omitted: true`, and the session's Envoy plugin reads the text from Dispatch, or names the route that reads it.
+The plugin reads the text alone. So where a comment on an issue or a document also lost the replacement text of a suggestion or the passage it stands on, its card names them in `left_out`, with the route that answers the whole comment.
 
 The listener deletes the consumer when the session deregisters. Otherwise it deletes it once the
 session's registration record, quiet long enough to read `gone` (`ENVOY_SESSION_GONE_HORIZON`, an

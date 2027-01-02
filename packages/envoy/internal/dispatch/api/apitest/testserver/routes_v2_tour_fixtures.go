@@ -448,7 +448,7 @@ func (tour *RouteTour) ArchitectureRepo(t *testing.T) string {
 func OutageByItsDaemon(t *testing.T, tour *RouteTour, key string, body map[string]any) TourRequest {
 	t.Helper()
 	caller := NewBrokerCaller(t)
-	token := "a-tour-outage-daemon-token-" + key
+	token := "a-tour-outage-daemon-token-" + key + "-" + caller.Jkt
 	answer := LiveDaemonTokenOf(caller.Jkt, key)
 	tour.BrokerSays(token, answer)
 	return TourRequest{

@@ -20,6 +20,7 @@ const (
 	LegionDaemon Program = "the Legion daemon"
 	WebPage      Program = "the web page"
 	LegionTool   Program = "the plugins' legion tool"
+	LegionWorker Program = "the dispatch command of a Legion worker"
 	PrivacyStore Program = "a store that holds a copy"
 )
 

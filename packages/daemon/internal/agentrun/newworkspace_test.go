@@ -151,6 +151,45 @@ func TestAPromptThatNeverReachedTheModelSaysAgainThatTheWorkspaceIsNew(t *testin
 	})
 }
 
+func TestThePromptRightAfterOneThatNeverReachedTheModelSaysAgainThatTheWorkspaceIsNew(t *testing.T) {
+	t.Parallel()
+	for name, never := range map[string]func(r *rig){
+		"the program refuses it": func(r *rig) {
+			r.agent.Refuse = func(string) *acp.RequestError { return agentruntest.Overloaded().Error }
+			r.turn("m1", "Do it.")
+			synctest.Wait()
+			r.agent.Refuse = nil
+		},
+		"a person stops it": func(r *rig) {
+			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Hold().WithoutRow() }
+			r.turn("m1", "Do it.").silent()
+			r.stopTurn(r.running()).next()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, made := onANewDisk(t)
+				r.settings.NewTries = 0
+				r.launch()
+				never(r)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					time.Sleep(10 * time.Millisecond)
+					turn.Say("Done.")
+					return agentruntest.Outcome{}.WithoutRow()
+				}
+				pass(time.Second)
+				r.turn("m2", "Do it.")
+				pass(20 * time.Millisecond)
+				r.turn("m3", "Go on.")
+				pass(time.Minute)
+				wantPrompts(t, r, "Earlier work.", "Do it.", "Do it.", "Go on.")
+				wantNewWorkspace(t, r, made, false, true, true, false)
+			})
+		})
+	}
+}
+
 func TestAMessageThatTheConversationShowsBehindTheNewWorkspaceIsNotWrittenAgain(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

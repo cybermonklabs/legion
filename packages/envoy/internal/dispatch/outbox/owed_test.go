@@ -111,6 +111,7 @@ func TestACopyBesideAMentionKeptForItsSessionsRoleIsOwedOnlyAtListener(t *testin
 				t.Fatalf("record the owner's topics as reached: %v", err)
 			}
 			holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, map[string]string{role: reader})}
+			recordHolderAtSend(t, database, comment, reader, new(int64(holders.listener.epochOf(role))))
 			counted := Deps{Store: database, RoleClaims: holders, Sessions: holders, RolesAtService: row.atService}
 			var owed *Owed
 			unsent := map[string]int64{}

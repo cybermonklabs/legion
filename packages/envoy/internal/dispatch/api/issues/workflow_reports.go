@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -124,7 +125,7 @@ func (s *Server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 	if len(events) != 0 {
 		s.Publish(ctx, events...)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func(*runReportWrite) (any, error)) (any, []model.Event, error) {
@@ -550,11 +551,11 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		if launch.Placement != nil {
-			merger, err := retiredMerger(ctx, write.tx, write.Issue, write.Run)
+			releasesCI, err := retiredLaunchMayReleaseCI(ctx, write.tx, write.Issue, write.Run)
 			if err != nil {
 				return nil, err
 			}
-			if merger {
+			if releasesCI {
 				events, err := legionkit.Of(s.Server).SettleHeldCI(ctx, write.tx, write.Issue, write.writer.CallerProject, write.writer.Actor, "")
 				if err != nil {
 					return nil, err
@@ -566,14 +567,14 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
 }
 
-func retiredMerger(ctx context.Context, tx pgx.Tx, issue, run string) (bool, error) {
+func retiredLaunchMayReleaseCI(ctx context.Context, tx pgx.Tx, issue, run string) (bool, error) {
 	var key, role string
 	err := tx.QueryRow(ctx, `select task_key, coalesce(task->>'role', '') from workflow_task_attempts
 		where issue_key = $1 and id = $2::uuid`, issue, run).Scan(&key, &role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	return err == nil && (workflowstore.GeneratedMerger(key) || role == "merger"), err
+	return err == nil && (workflowstore.GeneratedMerger(key) || workflowstore.GeneratedRetro(key) || role == "merger"), err
 }
 
 func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch, id string) error {
@@ -1033,7 +1034,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, legionkit.TaskWriteError(err)
 		}
-		if taskReport.workflow.MergedWork(taskReport.attempt) != nil {
+		if workflowstore.IsGeneratedRetro(taskReport.attempt) || taskReport.workflow.MergedWork(taskReport.attempt) != nil {
 			tasks, err := taskReport.workflow.SettleHeldCI(ctx, write.tx)
 			if err != nil {
 				return nil, legionkit.TaskWriteError(err)
@@ -1257,14 +1258,14 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 			s.WriteHandlerError(w, r, errors.New("the request key has no original report answer"))
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, *point.Answer)
+		routing.WriteJSON(w, http.StatusOK, *point.Answer)
 		return
 	}
 	read := core.RunReportRead{Receipt: receipt}
 	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
 	documentkit.ShapeHandoffBody(reader, read.Body, &read.FieldTrees)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input report.Submission, receipt report.Receipt) error {

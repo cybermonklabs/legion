@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
+import { wssServers } from "@legion/envoy-client/test/path-token";
 import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
@@ -24,6 +25,7 @@ import {
   sessionMail,
 } from "../test/confirmed-host";
 import {
+  configDirectory,
   onPassClock,
   rowProbe,
   settle,
@@ -53,6 +55,9 @@ useNativeRows();
 
 const TOPIC = "notifications.team.alpha";
 const workDirectory = temporaryDirectories("host-records-native-");
+
+const isLine = (card: object): boolean => cardIdentity(RECORDED_SESSION, card) !== undefined;
+const dialled = () => natsState.connects.map(({ servers }) => servers);
 
 describe("which paths the session names", () => {
   restoreEnvironment(["AGENT_SECRETS_KEY_DIR", "AGENT_SECRETS_SESSION", "CIPHER_TOKEN_FILE"]);
@@ -120,6 +125,95 @@ describe("which paths the session names", () => {
       const envoy = new StandInEnvoy("legacy", false);
       await start("no-removals", envoy);
       expect(envoy.requests.map(({ paths }) => paths)).toEqual([["legacy"]]);
+    })
+  );
+});
+
+describe("the servers of each path", () => {
+  const RELAY = ["nats://nats-under-test:4222"];
+
+  test.each([
+    { who: "a program without a server for the native path", isFilesBroker: false },
+    {
+      who: "a program whose file asks for the broker's token and names no such server as its environment does",
+      isFilesBroker: true,
+    },
+  ])(
+    "$who names only the relay, and takes its mail there",
+    async ({ isFilesBroker }) =>
+      await inRow(async () => {
+        if (isFilesBroker) {
+          delete process.env.NATS_AUTH;
+          const envoy = { natsAuth: "broker", natsUrls: RELAY };
+          writeFileSync(join(configDirectory, "envoy.json"), JSON.stringify({ envoy }));
+        } else delete process.env.ENVOY_NATIVE_NATS_URL;
+        const label = `no-native-server-${isFilesBroker}`;
+        const { host, envoy } = await start(label, new StandInEnvoy("legacy"));
+        await until(
+          "the registration at the listener",
+          rowProbe(() => host.registrations.length > 0)
+        );
+        await settlement(host, host.relay(1, sessionMail("from the relay")));
+        expect(host.shown("words from the relay")).toHaveLength(1);
+        expect(envoy.requests.map(({ paths }) => paths)).toEqual([["legacy"]]);
+        expect(dialled()).toEqual([RELAY]);
+      })()
+  );
+
+  test(
+    "where an answer names the native path and no server for it is set, neither path starts and the agent hears once why",
+    inRow(async () => {
+      delete process.env.ENVOY_NATIVE_NATS_URL;
+      const { host, envoy } = await start("no-native-server-answered");
+      const told = () => host.journal().cards("ENVOY_NATIVE_NATS_URL").filter(isLine).length;
+      await until(
+        "the agent to hear why",
+        rowProbe(() => told() > 0)
+      );
+      expect(told()).toBe(1);
+      expect(envoy.requests.map(({ paths }) => paths)).toEqual([["legacy"]]);
+      expect([envoy.libraries, dialled(), host.registrations]).toEqual([[], [], []]);
+    })
+  );
+
+  test(
+    "each path dials only the servers of its own setting",
+    inRow(async () => {
+      const native = ["nats://native-a.example.com:4222", "nats://native-b.example.com:4222"];
+      process.env.ENVOY_NATIVE_NATS_URL = native.join(",");
+      const { envoy } = await start("own-servers");
+      await until(
+        "the native path's dial",
+        rowProbe(() => dialled().length > 0)
+      );
+      expect(dialled()).toEqual([native]);
+      await envoy.moveToRelay();
+      await until(
+        "the relay's dial",
+        rowProbe(() => dialled().length > 1)
+      );
+      expect(dialled()).toEqual([native, RELAY]);
+    })
+  );
+
+  test(
+    "the native path dials each wss server of its setting, and the relay none of them",
+    inRow(async () => {
+      const native = wssServers();
+      try {
+        process.env.ENVOY_NATIVE_NATS_URL = native.setting;
+        const { envoy } = await start("wss-servers");
+        await until("a dial of each native server", rowProbe(native.areDialled));
+        expect(dialled()).toEqual([]);
+        await envoy.moveToRelay();
+        await until(
+          "the relay's dial",
+          rowProbe(() => dialled().length > 0)
+        );
+        expect(dialled()).toEqual([RELAY]);
+      } finally {
+        native.stop();
+      }
     })
   );
 });
@@ -486,7 +580,6 @@ describe("a skill sent as an Aside that waits while the session compacts", () =>
 });
 
 describe("an outage of the session's mail", () => {
-  const isLine = (card: object): boolean => cardIdentity(RECORDED_SESSION, card) !== undefined;
   const linesOf = (host: RecordedTestHost): number =>
     host.journal().cards("").filter(isLine).length;
   const savesEnd = (row: Readonly<Record<string, unknown>>): boolean =>

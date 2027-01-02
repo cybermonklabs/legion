@@ -107,14 +107,13 @@ func (state *startupState) registerBeforeLoops() bool {
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
 	registration, err := joinRegistry(state.ctx, state.database, processes.Instance{
-		Commit:             buildCommit,
-		DashboardBuild:     state.release.DashboardBuild,
-		SigningKeys:        state.signingKey.Fingerprints(),
-		SchemaVersion:      pmdoc.SchemaVersion(),
-		SchemaCreatable:    pmdoc.SchemaCreatable(),
-		EmbedderIdentity:   state.embedderIdentity(),
-		FileStore:          state.fileStore != nil,
-		MergeableReadSince: state.mergeableReadSince,
+		Commit:           buildCommit,
+		DashboardBuild:   state.release.DashboardBuild,
+		SigningKeys:      state.signingKey.Fingerprints(),
+		SchemaVersion:    pmdoc.SchemaVersion(),
+		SchemaCreatable:  pmdoc.SchemaCreatable(),
+		EmbedderIdentity: state.embedderIdentity(),
+		FileStore:        state.fileStore != nil,
 	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
 	if err == nil {
 		registrationTestHooks(registration)
@@ -309,9 +308,6 @@ func (state *startupState) serve() {
 	runner.startJob(jobRegistryPrune, func() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})
-	if !boot.MigrateStep {
-		state.startAnnouncer()
-	}
 	state.awaitPrivateProjects()
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
@@ -327,8 +323,8 @@ func (state *startupState) serve() {
 			state.startTextTreeFill()
 		}
 		state.startMeaningVectorIndexBuild()
-		state.startAnnouncer()
 	}
+	state.startAnnouncer()
 	var repairWorkers sync.WaitGroup
 	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
 		Deps: appCtx.APIDeps(), people: state.people, canRevoke: signIn != nil,

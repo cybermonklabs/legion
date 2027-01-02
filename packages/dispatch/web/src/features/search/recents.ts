@@ -3,6 +3,7 @@ import { useEffect } from "react";
 
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { usePageAddress } from "../../lib/page-address";
 import { useThreadsHere } from "../conversation-tree/tree-here";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
@@ -13,7 +14,6 @@ import {
   documentRouteOf,
   parseIssuePath,
 } from "../refs/page-routes";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 
 export const RECENT_LIMIT = 8;
 

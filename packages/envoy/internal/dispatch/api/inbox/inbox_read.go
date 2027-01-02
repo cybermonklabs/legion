@@ -17,6 +17,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -219,7 +220,7 @@ func (s *Server) markInboxReadUnder(
 		return
 	}
 	s.Publish(r.Context(), events...)
-	core.WriteJSON(w, http.StatusOK, inboxReadResponse{Marked: marked})
+	routing.WriteJSON(w, http.StatusOK, inboxReadResponse{Marked: marked})
 }
 
 // markInboxReadThreads is the one transaction: it reads the threads, takes their owners, writes

@@ -54,6 +54,7 @@ go_library(
         "//packages/envoy/internal/cipher/proxyrules",
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/tunnelconn",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/fold",

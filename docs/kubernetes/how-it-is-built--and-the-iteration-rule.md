@@ -52,7 +52,7 @@ Publication never recreates the tag and creates the release without naming a tar
 An interrupted publication can reuse its same-source reservation without advancing the notes boundary when its run plans again.
 A bare reservation at a newer commit does not stop an older rerun; a public release that contains its source does.
 
-Only the Listener's isolated comparison-pin writer receives the deploy key, after release publication.
+No release job receives a deploy key.
 
 The build exports an image archive without registry credentials.
 The workflow runs its notice preparation action before the selected checkout's release planning scripts.

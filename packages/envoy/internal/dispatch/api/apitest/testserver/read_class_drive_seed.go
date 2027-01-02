@@ -602,6 +602,17 @@ func (w *DriveWorld) SeedWrites(t *testing.T) {
 		returning id::text
 	`, author)
 	w.Values["going"] = going
+	w.SeedAgentTask(t, apitest.DriveSession)
+	w.Values["taskSession"] = apitest.DriveSession
+}
+
+// SeedAgentTask gives a session a launch of a new issue's task, whose text it has not read.
+func (w *DriveWorld) SeedAgentTask(t *testing.T, session string) {
+	t.Helper()
+	issue := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": apitest.DriveProject, "title": "A worker's task for " + session, "force": true,
+	}, http.StatusCreated))
+	SeedAgentTask(t, taskReportReadRig(t, w.Rig, issue.Key).RouteTour, issue, session)
 }
 
 func (w *DriveWorld) staleRoster(t *testing.T) {

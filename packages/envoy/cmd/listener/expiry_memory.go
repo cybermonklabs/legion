@@ -403,18 +403,21 @@ func (m *sessionRelays) expiryStarting(sessionID string) bool {
 
 // expiryCreating is the start of the create of sessionID's consumer that this listener waits for, or that brought no
 // answer. The second counts for a live session only: nobody reads the consumer of a session that ended, so its create can
-// stay under way for ever.
+// stay under way for ever. Neither counts once the session's record names a consumer that came after the one that the
+// create replaces: the session reads from that one, which another call made, and its place there can be before start.
 func (m *sessionRelays) expiryCreating(sessionID string) (start bus.SessionConsumerStart, creating bool) {
-	if held := m.delivery.inFlight(sessionID); held != nil {
-		return held.start, true
-	}
 	if m.delivery == nil {
 		return bus.SessionConsumerStart{}, false
 	}
-	if _, state := m.sessions.Lookup(sessionID); state != session.Live {
+	entry, state := m.sessions.Lookup(sessionID)
+	start, creating = m.delivery.startInFlight(sessionID)
+	if !creating && state == session.Live {
+		start, creating = m.delivery.consumers.StartUnderWay(sessionID)
+	}
+	if entry.ConsumerCreatedAt.After(start.PriorCreated) {
 		return bus.SessionConsumerStart{}, false
 	}
-	return m.delivery.consumers.StartUnderWay(sessionID)
+	return startNoLater(start, entry.PromisedStart()), creating
 }
 
 func (m *sessionRelays) expiryStarted(sessionID string) (started, relayed bool) {

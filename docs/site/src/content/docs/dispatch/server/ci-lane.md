@@ -178,7 +178,9 @@ Before anything turns the copies off, such as a listener rollback or a roll back
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
-3. Only then turn the copies off, or roll the listener back.
+3. Before a listener rollback, turn `ENVOY_CI_VERIFY` off at the listener where [the release order](/legion/dispatch/server/ci-reconcile/#release-order) asks for it.
+
+4. Only then turn the copies off, or roll the listener back.
 
 With copies off, a spec-file result write for an unrecorded check run returns `503 CHECK_RUN_UNREADABLE`.
 
@@ -203,6 +205,7 @@ When the copies are to carry every delivery again, and every Dispatch process ru
 5. Verify every Dispatch replica runs a release whose changelog says that the CI verify loop goes on after `ci-lane serve`.
    An older one stops that loop, and the listeners then hold their result events.
    Before a roll back to an older release, run `envoy-dispatch ci-lane legacy`.
+   Update every webhook receiver to a listener release that [may have `ENVOY_CI_VERIFY` on](/legion/dispatch/server/ci-reconcile/#release-order), then turn it on there.
    Verify every webhook receiver runs the listener's suite-completeness guard with `ENVOY_CI_VERIFY` on, and `listener-ci-repairs` is bound and has folded applicable backfill answers.
    An unguarded listener can announce an incomplete head.
 
@@ -219,7 +222,8 @@ The copies alone fill the CI record, and from about 31,000 commits the repair's 
 Before that release, each pass of the repair looks for needs at every commit in its scope, and a full backfill gives all of these commits rows.
 
 `ci-lane serve` stops the CI reconcile.
-Keep `ENVOY_CI_VERIFY` on at every listener, through the switch and after a return to legacy, and turn it on where it is off: the CI verify loop, which answers the listeners' verify and read requests, runs in both serving modes.
+Before you run it, update every listener to a release that [may have `ENVOY_CI_VERIFY` on](/legion/dispatch/server/ci-reconcile/#release-order), then turn it on where it is off.
+Keep it on at these listeners through the switch and after a return to legacy: the CI verify loop, which answers the listeners' verify and read requests, runs in both serving modes.
 
 Three limits hold while the lane serves:
 

@@ -40,7 +40,6 @@ type bootRepairDeps struct {
 	retry                time.Duration
 	leaseInterval        time.Duration
 	repairParentStatuses bool
-	taskRunStarts        store.TaskRunStartsFiller
 }
 
 type bootRepairJob struct {
@@ -66,7 +65,6 @@ var bootRepairJobs = [...]bootRepairJob{
 		failed, err := retirePlainRefreshTokens(ctx, deps.people, deps.IdentityCache)
 		return bootRepairOutcome{finished: err == nil && (failed == 0 || !deps.canRevoke)}
 	}},
-	{name: "fill-task-run-starts", run: runTaskRunStartsFill},
 	{name: "seed-event-delivery-state", run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
 		horizon := events.NewHorizon(deps.Store.Pool)
 		return runDeliverySeed(ctx, clock.Real(), func(ctx context.Context) (bool, error) {
@@ -124,20 +122,6 @@ func oneShotBootRepairLeases() []string {
 		}
 	}
 	return leases
-}
-
-func runTaskRunStartsFill(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
-	deadline, _ := ctx.Deadline()
-	fill, err := deps.taskRunStarts.Fill(poolguard.WithTransactionTracking(ctx), deps.Store.Pool, time.Now, deadline)
-	counts := []any{"batches", fill.Batches, "filled", fill.Filled, "unreadable", fill.Unreadable}
-	outcome := bootRepairOutcome{progressed: fill.Filled > 0 || fill.Unreadable > 0}
-	if err == nil && !fill.Ended || err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		slog.Info("dispatch: the task run starts fill stopped for this pass; the next pass selects the versions still owed", counts...)
-		return outcome
-	}
-	outcome.finished = logBootRepair(ctx, "dispatch: fill task run starts for stored document versions",
-		"dispatch: no stored document version owes its task run starts", err, counts...)
-	return outcome
 }
 
 func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, runner *jobRunner, leases duty.Leases, deps *bootRepairDeps) {

@@ -90,6 +90,14 @@ function startNotice(
       `Envoy's inbound messages are off: ${envoy.inbound.off}; the Envoy tools still work`
     );
   }
+  if (envoy.enabled && nats && "natsUrls" in envoy.inbound) {
+    const { nativeServersLeftOut } = envoy.inbound;
+    if (nativeServersLeftOut !== undefined) {
+      parts.push(
+        `the servers of Envoy's native path are left out, and this session stays on the relay: ${nativeServersLeftOut}`
+      );
+    }
+  }
   if (envoy.enabled && nats && "relaySetting" in envoy.inbound) {
     parts.push(
       `Envoy's inbound messages come through the listener's relay socket (${envoy.inbound.relaySetting} is listener), which carries no live view: the Agents page shows nothing of this session's turns`

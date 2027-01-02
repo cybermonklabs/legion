@@ -56,12 +56,6 @@
   {
     "rule": "feature-cycle",
     "from": "agent-view",
-    "to": "inbox",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agent-view",
     "to": "refs",
     "owner": "INFRA-7732"
   },
@@ -718,6 +712,12 @@
     "from": "inbox",
     "to": "issue",
     "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "kept-edits",
+    "owner": "INFRA-7732"
   },
   {
     "rule": "feature-cycle",
@@ -1563,12 +1563,6 @@
     "rule": "feature-cycle",
     "from": "steps",
     "to": "refs",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "threads",
-    "to": "conversation",
     "owner": "INFRA-7732"
   },
   {

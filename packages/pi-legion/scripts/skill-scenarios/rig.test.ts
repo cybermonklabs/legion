@@ -1537,7 +1537,6 @@ test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and it
     "workflow/rig_world_test.go",
     "daemon/rig_launch_test.go",
     "api/rig_plan_test.go",
-    "daemon/rig_daemon_test.go",
     "daemon/rig_daemon_live_test.go",
   ]) {
     const go = path.join(label, "packages/daemon/internal", file);
@@ -1545,8 +1544,17 @@ test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and it
     writeFileSync(go, "package fixture\n");
   }
   const prebuilt = freshDir("given-tree-key-programs");
-  for (const pkg of ["workflow", "daemon", "api"])
-    writeFileSync(path.join(prebuilt, `${pkg}.test`), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  for (const [pkg, names] of [
+    ["workflow", ["TestRigWorld"]],
+    ["daemon", ["TestRigLaunch", "TestRigDaemonLive"]],
+    ["api", ["TestRigPlanCheck"]],
+  ] as const) {
+    writeFileSync(
+      path.join(prebuilt, `${pkg}.test`),
+      `#!/bin/sh\nprintf '%s\\n' ${names.join(" ")}\n`,
+      { mode: 0o755 }
+    );
+  }
   const texts = (verb: string[]) =>
     bash(
       'label=$1 && shift && bash "$label/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "$@"',
@@ -1561,6 +1569,10 @@ test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and it
       }
     );
   expect(texts(["build", "--compile"])).toEqual({ code: 0, stdout: "", stderr: "" });
+  writeFileSync(path.join(prebuilt, "daemon.test"), "#!/bin/sh\necho TestRigLaunch\n");
+  const missing = texts(["build", "--compile"]);
+  expect(missing.code).toBe(1);
+  expect(missing.stderr).toContain("daemon.test has no TestRigDaemonLive");
   const tested = texts(["build"]);
   expect({ code: tested.code, refusal: tested.stderr.trimEnd().split("\n").at(-1) }).toEqual({
     code: 2,
@@ -4451,7 +4463,7 @@ scored_attempt forward-only head retro-defect 1`,
     const store = plantStore();
     const pod = freshDir("check-forward-owner");
     const scenario = "forward-owner";
-    const world = "child-in-retro";
+    const world = "request-after-signoff";
     const label = "ctl-main-texts";
     const name = `${scenario}-${world}-${label}-1`;
     const dir = path.join(pod, "maps", "runs", name);
@@ -4630,24 +4642,35 @@ scored_attempt forward-only head retro-defect 1`,
     const run = freshDir("forward-script-run");
     const evidence = freshDir("forward-script-logs");
     writeFileSync(path.join(run, "daemon-request.json"), JSON.stringify({ issue: "ACME-1" }));
-    writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head: "c0ffee" }));
+    const topic = "notifications.role.legion-acme-acme-1-architect";
+    const identity = { run: "task-attempt", launch: 1, binding_id: "binding", report_write_route: "reports" };
+    writeFileSync(
+      path.join(run, "session.jsonl"),
+      JSON.stringify({ message: { content: `Work on the task.\nTask report identity: ${JSON.stringify(identity)}` } })
+    );
+    writeFileSync(
+      path.join(run, "ready.json"),
+      JSON.stringify({
+        head: "c0ffee",
+        task: "generated/retro/1/work",
+        architectTopic: topic,
+        taskRun: identity.run,
+        sessionDir: run,
+      })
+    );
     const written = bash(
-      `${defs("forward_script")}\nR=$1 evidence=$2 path_check_defect='a scripted defect'\nforward_script`,
+      `${defs("fail", "forward_sessions", "forward_script")}\nR=$1 evidence=$2 path_check_defect='a scripted defect'\nforward_script`,
       [run, evidence]
     );
     expect({ code: written.code, stderr: written.stderr }).toEqual({ code: 0, stderr: "" });
     expect(existsSync(path.join(run, "standin-script.json"))).toBe(false);
     const script = JSON.parse(readFileSync(path.join(evidence, "standin-script.json"), "utf8"));
-    expect(script.calls.map((call: { input: { op: string } }) => call.input.op)).toEqual([
-      "report_defect",
-      "handoff_complete",
-    ]);
+    expect(script.calls.map((call: { tool: string }) => call.tool)).toEqual(["envoy_publish", "legion"]);
     expect(script.calls[0].input).toEqual({
-      op: "report_defect",
-      issue: "ACME-1",
-      defect: "a scripted defect",
-      head: "c0ffee",
+      topic,
+      message: "ACME-1 generated/retro/1/work c0ffee a scripted defect",
     });
+    expect(script.calls[1].input).toMatchObject({ op: "handoff_complete", task_report: identity });
   });
 
   test("a pack holds the path check's script once, the service logs' copy, never the run directory's", () => {

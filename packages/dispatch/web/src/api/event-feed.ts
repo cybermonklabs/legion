@@ -1,15 +1,13 @@
 import { isEventType } from "@legion/contracts/dispatch-api-constants";
 import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-
-import { reaskHeldCredentialList } from "../features/credentials/pending";
+import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 import {
   markPendingAskThreadInvalidation,
   markPendingAskThreadsOnIssue,
-} from "../features/inbox/ask-thread-freshness";
-import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
-
+} from "./ask-thread-freshness";
 import { markCorrectedPost } from "./corrected-post";
+import { reaskHeldCredentialList } from "./credential-pending";
 import { requireEventReload } from "./event-compatibility";
 import {
   accessSensitiveReads,
