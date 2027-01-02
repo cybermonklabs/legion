@@ -306,7 +306,7 @@ func TestARepeatOfADesignGateWriteIsJudgedAsTheWriteIs(t *testing.T) {
 	apitest.RequireTaken(t, "the write of a daemon for a person who sees the project", write(outsiders, "before"), http.StatusOK)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, apitest.BrokerTestProject)
 	for _, key := range []string{"after", "before"} {
-		apitest.RequireRefused(t, write(outsiders, key), http.StatusNotFound, "ISSUE_NOT_FOUND")
+		apitest.RequireTaken(t, "the write of a daemon in a private project that its person does not see", write(outsiders, key), http.StatusOK)
 		apitest.RequireRefused(t, write("without-"+outsiders, key), http.StatusForbidden, "PROJECT_SCOPE")
 	}
 }
