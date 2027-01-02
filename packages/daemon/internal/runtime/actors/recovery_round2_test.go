@@ -67,15 +67,17 @@ func newQuietRecoveryRig(t *testing.T) (*quietRig, *recoveryOwners, runtime.Loca
 // from its saved session. The control is the quiet resume of
 // TestAQuietActorSuspendsAndResumesWithTheSameProcesses, where the thaw keeps the processes and the
 // open is sent; an owner that keeps the open after a fresh boot waits for a launcher that never
-// connects, and the test fails at the wake.
+// connects, and the test fails at the wake. A quiet period whose suspend the agent's admission calls
+// off runs again.
 func TestAQuietActorThatBootsAfreshAfterARelease(t *testing.T) {
 	q, owners, loc := newQuietRecoveryRig(t)
 	uid := q.actor.UID
 	boot := owners.recoveryOf(uid).Worker.Boot
-	q.quietPeriod()
-	if sleep := q.sleeps.sleepOf(uid); !sleep.Suspended || sleep.Transition != "" || !slices.Equal(sleep.Opens, []string{string(q.tester.Token)}) {
-		t.Fatalf("after the quiet period the record holds %+v, want the actor suspended with the open that %s owes", sleep, q.tester.Token)
-	}
+	untilTrue(t, "a quiet suspend that records the open that "+string(q.tester.Token)+" owes", func() bool {
+		q.quietPeriod()
+		sleep := q.sleeps.sleepOf(uid)
+		return sleep.Suspended && sleep.Transition == "" && slices.Equal(sleep.Opens, []string{string(q.tester.Token)})
+	})
 	if !owners.recoveryOf(uid).Saved {
 		t.Fatal("the quiet suspend recorded no confirmed save")
 	}
@@ -791,4 +793,24 @@ func TestAReplayHeldOnOneActorHoldsUpNoOther(t *testing.T) {
 		sleep := owners.sleepOf(first.UID)
 		return !sleep.Suspended && sleep.Transition == ""
 	})
+}
+
+// A boot replay whose ctx ends before a transition does returns an error: the transition is left,
+// and the caller is not told that every transition ended. The control is a replay that returns what
+// it gathered when its ctx ends: the held transition has given no error yet, and the test fails.
+func TestAReplayCutBeforeATransitionEndsSaysSo(t *testing.T) {
+	g, owners, _ := newRecoveryRig(t)
+	actor := spawnTester(t, g, owners)
+	suspendAsleep(t, g, owners, actor, true)
+	owners.put(actor.UID, Sleep{Transition: transitionID("resume"), Phase: SleepResuming}, func(*Recovery) {})
+	unlock := g.r.lock(actor.Key)
+	defer unlock()
+	ctx, cancel := context.WithTimeout(g.ctx, 200*time.Millisecond)
+	defer cancel()
+	if err := g.r.ReplayTransitions(ctx, time.Minute); err == nil || !strings.Contains(err.Error(), "was cut before they ended") {
+		t.Fatalf("ReplayTransitions cut while one actor was held = %v, want the cut's error", err)
+	}
+	if sleep := owners.sleepOf(actor.UID); sleep.Phase != SleepResuming {
+		t.Fatalf("the held actor's record holds %+v, want its resume still recorded", sleep)
+	}
 }

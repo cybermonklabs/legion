@@ -566,8 +566,8 @@ func (r *Runtime) dropLinks(uid string) {
 // answers (createRecorded); a suspend or a resume is sent again until Agent Substrate answers; and a rescue ends once
 // its pod's removal is confirmed. Each record takes its actor's lock and at most bound. The transitions of the actors
 // go on side by side, and ReplayTransitions waits for them at most bound, so an actor whose lock or call holds its
-// transition holds up no other actor. A create or a transition left is logged and returned; every later step of its
-// actor settles it first.
+// transition holds up no other actor. A create or a transition left is logged and returned, and so is a ctx that ends
+// before the transitions do; every later step of its actor settles it first.
 func (r *Runtime) ReplayTransitions(ctx context.Context, bound time.Duration) error {
 	records, err := r.sleepRecords()
 	if err != nil {
@@ -622,6 +622,9 @@ func (r *Runtime) ReplayTransitions(ctx context.Context, bound time.Duration) er
 		errs = append(errs, fmt.Errorf("a transition an earlier daemon recorded did not end within %s, as its actor's lock or its call held it; it goes on, and its actor's next step finishes it", bound))
 		mu.Unlock()
 	case <-ctx.Done():
+		mu.Lock()
+		errs = append(errs, fmt.Errorf("the replay of the transitions an earlier daemon recorded was cut before they ended: %w", context.Cause(ctx)))
+		mu.Unlock()
 	}
 	mu.Lock()
 	defer mu.Unlock()
