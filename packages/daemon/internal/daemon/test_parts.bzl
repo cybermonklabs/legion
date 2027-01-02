@@ -151,6 +151,7 @@ _ATTESTATION = {
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
     "daemon_refusal_branch_pull_test": "TestABranchCheckHoldsOnlyCloseAndABoundReviewKeepsItsPullRequest",
     "daemon_refusal_delivery_test": "TestAContextReviewHoldsNoMergeAndAnUnmergedChangeDeliversNothing",
+    "daemon_refusal_matrix_test": "TestEachAcceptedCheckVariantRunsUnderItsRecordedRoleAgentAndModel",
     "daemon_refusal_pod_slot_test": "TestATmuxRuntimeRefusesATaskPodAndADisplayNameRunsInASlotOfAValidName",
     "daemon_refusal_stale_start_test": "TestALaunchNeedsTheCurrentPassAndTheTeamsAuthorityWhenItIsConfirmed",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",

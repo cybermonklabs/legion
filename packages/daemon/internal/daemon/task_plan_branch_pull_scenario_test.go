@@ -80,10 +80,10 @@ A passes its branch check.
 	a.submit(t, client, report.Facts{Summary: "Implemented A.", Commit: headA, Body: "{}"})
 	a.worker.endTurn()
 
-	b := takeAttestationTask(r, client, "b", "joiner", "", 0)
-	branchB := branchOf(b)
+	b := takeAttestationTask(r, client, "b", "joiner", headA, 0)
+	branchB := claim.IssueBranch(r.key) + ".b"
 	r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+branchB, headA)
-	headB := r.repo.Commit(t, branchB, map[string]string{"b.txt": "the change of B\n"}, "Carry A in B")
+	headB := headA
 	_, pullB := attestationPull(r, branchB, headB, base)
 	resultB := b.submit(t, client, report.Facts{Summary: "A passes, and B carries it.", Commit: headB, Verdict: "pass", Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pullB}})
@@ -218,9 +218,9 @@ Review the person's other pull request after the preparation.
 	}
 	status, body := r.registerPlan(artifact, 2)
 	t.Run("a second binding of the bound pull request is refused naming the bound task", func(t *testing.T) {
-		if status != http.StatusBadRequest || !strings.Contains(body, "PLAN_INPUT") || !strings.Contains(body, fmt.Sprintf("%s#%d", liveRepo, pullN)) ||
-			!strings.Contains(body, "person-review") {
-			t.Errorf("the second binding of %s#%d answered HTTP %d %s, want 400 PLAN_INPUT naming the bound task person-review", liveRepo, pullN, status, body)
+		if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, fmt.Sprintf("%s#%d", liveRepo, pullN)) ||
+			!strings.Contains(body, "already bound to task person-review") {
+			t.Errorf("the second binding of %s#%d answered HTTP %d %s, want 409 PLAN_REFUSED naming the bound task person-review", liveRepo, pullN, status, body)
 		}
 		after := view()
 		if !reflect.DeepEqual(after.Plan, before.Plan) || typedPlanSlot(t, after, "person-review").Attempt != bound.start.Run ||
