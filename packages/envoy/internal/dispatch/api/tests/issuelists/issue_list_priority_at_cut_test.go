@@ -122,13 +122,14 @@ func TestAPriorityAtACutListsTheIssuesThatItListedThen(t *testing.T) {
 }
 
 // TestAPriorityAtACutReadsTheIssuesOfThePriorityAlone: a list of a priority at a cut walks from the issues that
-// name it down to their children, and reads for it the rows and the states of those issues. A hundred issues
-// beside them, which no step of the walk may build, leave the count as it is.
+// name it down to their children, and reads for it the rows and the states of those issues. Two thousand issues
+// beside them, which no step of the walk may build, leave the count as it is. In a table of a few pages PostgreSQL
+// reads every row sooner than it looks one up by its key, so fewer issues would show nothing of a real store.
 func TestAPriorityAtACutReadsTheIssuesOfThePriorityAlone(t *testing.T) {
 	t.Parallel()
 	sent := &storetest.SentStatements{}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: storetest.SentStore(t, storetest.Open(t), sent)})
-	const project, priority, others = "APCR", "apcr-a-small-priority", 100
+	const project, priority, others = "APCR", "apcr-a-small-priority", 2000
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "A walk at a cut"}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "Advanced by a few"}, "alice")
 	root := apitest.CreateAtCutIssue(t, handler, project, "Root", map[string]any{"advances": []string{priority}})
@@ -137,11 +138,13 @@ func TestAPriorityAtACutReadsTheIssuesOfThePriorityAlone(t *testing.T) {
 	for leaf := range 6 {
 		listed = append(listed, apitest.CreateAtCutIssue(t, handler, project, fmt.Sprintf("Leaf %d", leaf), map[string]any{"parent": branch}))
 	}
-	for other := range others {
-		apitest.CreateAtCutIssue(t, handler, project, fmt.Sprintf("Other %d", other), nil)
-	}
+	touched := apitest.CreateAtCutIssue(t, handler, project, "Advances nothing", nil)
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+touched, map[string]any{"title": "Advances nothing at all"}, "alice")
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time())
+	cutBulk{project: project, first: 1001, count: others, title: `'Another issue ' || n`, states: []cutBulkState{
+		{at: cut.Literal() + ` - interval '3 hours'`, parent: `null`, blocked: `'{}'::text[]`},
+	}}.Write(t, database, readCutBulkTemplate(t, database))
 	for _, changed := range listed[1:4] {
 		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+changed, map[string]any{"title": "Renamed after the cut"}, "alice")
 	}
