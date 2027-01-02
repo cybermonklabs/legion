@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -81,6 +82,18 @@ func TrimRankNeighbours(move *core.RankInput) {
 			*neighbour = strings.TrimSpace(*neighbour)
 		}
 	}
+}
+
+func (w *issueWrite) readRankVisibility(ctx context.Context, tx pgx.Tx) error {
+	if w.call.RankVisibility == nil {
+		return nil
+	}
+	viewer, err := access.Resolve(asof.WithoutCut(ctx), tx, w.call.Writer.Caller)
+	if err != nil {
+		return err
+	}
+	w.call.RankVisibility = access.VisibilityArgument(viewer)
+	return nil
 }
 
 func ProbeEqualMove(ctx context.Context, q core.Queryer, call core.IssueWriteCall) error {

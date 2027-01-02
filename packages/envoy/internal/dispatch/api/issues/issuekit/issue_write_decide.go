@@ -29,7 +29,10 @@ func (w *issueWrite) planLocks(ctx context.Context) error {
 	w.locks.restoresRank = mutation != nil && mutation.Rank != nil
 	err := w.server.nameIssueWrite(ctx, tx)
 	if err == nil {
-		w.locks.rankPlan, err = PlanBoardMove(ctx, tx, call)
+		err = w.readRankVisibility(ctx, tx)
+	}
+	if err == nil {
+		w.locks.rankPlan, err = PlanBoardMove(ctx, tx, w.call)
 	}
 	if err != nil {
 		return err

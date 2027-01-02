@@ -285,7 +285,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		if advances, noAdvances, anyAdvances, err := ParseAdvancesFilter(filters.Advances); err == nil {
 			accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
 		}
-		s.answerLaterIssueListV2(w, r, viewer, filters, owner)
+		s.answerLaterIssueListV2(w, r, filters, owner)
 		return
 	}
 	include := apiissues.IssueListIncludesOf(filters.Include)
