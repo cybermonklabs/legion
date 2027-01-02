@@ -28,7 +28,7 @@ func beforeCommentActs(classes RowSecurityList) RowSecurityList {
 }
 
 func contentBeforeCommentActs() RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentActs(RowSecurityClasses))))
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentActs(leftThrough(RowSecurityClasses, "")))))
 }
 
 const commentActTablesHead = `-- 20270102002800_comment_act_tables.up.sql: what became of a comment is for who reads the comment.
@@ -45,7 +45,7 @@ const commentActTablesHead = `-- 20270102002800_comment_act_tables.up.sql: what 
 // RowSecurityCommentActTablesSQL renders the columns and the stamps of commentActTables, the stamp of events with
 // commentActTypes in it, and the policies of commentActTables and commentCopyTables.
 func RowSecurityCommentActTablesSQL() (string, error) {
-	classes := contentBeforeClaimPlanEvents()
+	classes := beforeClaimPlanEvents(contentLeftThrough("20270102002800_comment_act_tables"))
 	changed, err := changedStatements(contentBeforeCommentActs(), classes)
 	if err != nil {
 		return "", err

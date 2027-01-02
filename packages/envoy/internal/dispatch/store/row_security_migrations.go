@@ -490,17 +490,21 @@ func RowSecurityMilestoneEventsDownSQL() (string, error) {
 const claimPlanEventsMigration = "20270102055254_events_claim_plan_judged"
 
 func contentBeforeClaimPlanEvents() RowSecurityList {
-	return contentWithoutClaimEvents(claimPlanEventType, claimStepEventType)
+	return beforeClaimPlanEvents(contentNewestRegistry())
 }
 
-func contentWithoutClaimEvents(kinds ...string) RowSecurityList {
+func beforeClaimPlanEvents(classes RowSecurityList) RowSecurityList {
+	return withoutClaimEvents(classes, claimPlanEventType, claimStepEventType)
+}
+
+func withoutClaimEvents(classes RowSecurityList, kinds ...string) RowSecurityList {
 	ownerless := slices.Concat(ownerlessEventTypes, directPostEventTypes, commentActTypes)
-	return beforeEventTypesFrom(contentNewestRegistry(), judgedEventTypes, ownerless, kinds...)
+	return beforeEventTypesFrom(classes, judgedEventTypes, ownerless, kinds...)
 }
 
 func rowSecurityClaimPlanEventsSQL() (string, error) {
 	const head = "-- Use the issue's project for claim plan changes so its readers can refresh the plan.\n"
-	return eventsStampSQL(head, contentWithoutClaimEvents(claimStepEventType))
+	return eventsStampSQL(head, withoutClaimEvents(contentNewestRegistry(), claimStepEventType))
 }
 
 func rowSecurityClaimPlanEventsDownSQL() (string, error) {
@@ -517,7 +521,7 @@ func rowSecurityClaimStepEventsSQL() (string, error) {
 
 func rowSecurityClaimStepEventsDownSQL() (string, error) {
 	const head = "-- Restore the stamp after the last writer of claim step changes has stopped.\n"
-	return eventsStampSQL(head, contentWithoutClaimEvents(claimStepEventType))
+	return eventsStampSQL(head, withoutClaimEvents(contentNewestRegistry(), claimStepEventType))
 }
 
 func withRecordParent(parents from, types []string) from {
