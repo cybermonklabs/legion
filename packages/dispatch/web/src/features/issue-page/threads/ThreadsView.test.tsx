@@ -5,14 +5,14 @@ import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
-import { movedThreadPage } from "../../../__tests__/comment-fixture";
+import { commentThreadsAnswer, movedThreadPage } from "../../../__tests__/comment-fixture";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import asksBareBody from "./fixtures/asks-bare.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
-import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import { commentThreadsQuery } from "./thread-reads";
@@ -243,14 +243,16 @@ describe("load, failure, an older build and empty", () => {
     let commentReads = 0;
     answerThreads();
     answerRequests(
-      http.get("/api/v1/issues/:key/comments", ({ request }) => {
+      http.get("/api/v2/issues/:key/comment-threads", ({ request }) => {
         if (new URL(request.url).searchParams.get("person") === "none") {
           return Response.json(
-            movedThreadPage(messagesNoneAuthorBody as unknown as MessageThreadPage)
+            commentThreadsAnswer(
+              movedThreadPage(messagesNoneAuthorBody as unknown as MessageThreadPage)
+            )
           );
         }
         commentReads += 1;
-        return lost ? Response.error() : Response.json(releaseOneFirstPage());
+        return lost ? Response.error() : Response.json(commentThreadsAnswer(releaseOneFirstPage()));
       })
     );
     const client = signedInAsReader(
@@ -279,7 +281,7 @@ describe("load, failure, an older build and empty", () => {
 
   test("a build that answers a route's bare list draws the older-build sentence, and that route is read once", async () => {
     const window = stubWindow(DESKTOP_WIDTH);
-    const sent = answerThreads({ comments: () => commentsBareBody });
+    const sent = answerThreads({ asks: () => asksBareBody });
     const drawn = drawThreads(listPath);
     try {
       await screen.findByText(ANSWER_LINES.threads_older_build);
@@ -290,7 +292,7 @@ describe("load, failure, an older build and empty", () => {
         "the older build's answer draws a Retry"
       ).toBeNull();
       expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
-      expect(sent.comments, "the older build's route was read again").toBe(1);
+      expect(sent.asks, "the older build's route was read again").toBe(1);
     } finally {
       drawn.done();
       window.restore();

@@ -533,7 +533,7 @@ export function documentTextRead(page: Page, artifactId: string): DocumentTextRe
 }
 
 export async function holdThreadReplies(page: Page, threadId: string) {
-  const read = `**/api/v1/comments/${threadId}`;
+  const read = `**/api/v2/comments/${threadId}`;
   const held = Promise.withResolvers<void>();
   let requested = false;
   await page.route(read, async (route) => {

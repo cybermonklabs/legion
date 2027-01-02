@@ -469,12 +469,12 @@ export async function seedDocLinks(): Promise<DocLinksWorld> {
     deleted: {
       comment: {
         id: deletedComment.id,
-        read: `/api/v1/comments/${deletedComment.id}`,
+        read: `/api/v2/comments/${deletedComment.id}`,
         text: deletedCommentText,
       },
       message: {
         id: deletedMessage.id,
-        read: `/api/v1/comments/${deletedMessage.id}`,
+        read: `/api/v2/comments/${deletedMessage.id}`,
         text: deletedMessageText,
       },
     },

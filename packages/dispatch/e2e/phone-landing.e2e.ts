@@ -99,8 +99,7 @@ const READS = ["asks", "comments"] as const;
 function conversationRead(issueKey: string, read: (typeof READS)[number]): (url: URL) => boolean {
   if (read === "asks") return asksThreadRead(issueKey);
   return (url) =>
-    url.pathname === `/api/v1/issues/${issueKey}/comments` &&
-    url.searchParams.get("order") === "activity" &&
+    url.pathname === `/api/v2/issues/${issueKey}/comment-threads` &&
     !url.searchParams.has("artifact");
 }
 

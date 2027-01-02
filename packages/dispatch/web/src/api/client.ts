@@ -8,6 +8,7 @@ import type {
   ArtifactVersionBlob,
   ArtifactVersionContent,
   AuthenticatedUser,
+  CommentRead,
   CommentWithTrees,
   CreateArtifactInput,
   DispatchEvent,
@@ -90,6 +91,7 @@ import {
   type WritePressRoute,
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
+import { commentRead, commentThreadPage } from "./comment-pages";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
@@ -2325,19 +2327,12 @@ export class DispatchApiClient {
 
   async listCommentThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {},
-    whole?: (comments: CommentWithTrees[]) => CommentThreadPage,
+    query: QueryParams<Op<"/api/v2/issues/{key}/comment-threads", "get">> = {},
     signal?: AbortSignal
   ): Promise<CommentThreadPage> {
-    const answer = await this.read(
-      "/api/v1/issues/{key}/comments",
-      { key },
-      { ...query, order: "activity" },
-      { signal }
+    return commentThreadPage(
+      await this.read("/api/v2/issues/{key}/comment-threads", { key }, query, { signal })
     );
-    if (!Array.isArray(answer)) return answer;
-    if (whole === undefined) throw notOfferedYetError();
-    return whole(answer);
   }
 
   createComment(
@@ -2352,10 +2347,12 @@ export class DispatchApiClient {
     );
   }
 
-  getComment(id: string, press?: NamedPress, signal?: AbortSignal) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, {
-      signal,
-    });
+  async getComment(id: string, press?: NamedPress, signal?: AbortSignal): Promise<CommentRead> {
+    return commentRead(
+      await this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, {
+        signal,
+      })
+    );
   }
 
   resolveComment(id: string, bounds: WriteBounds) {

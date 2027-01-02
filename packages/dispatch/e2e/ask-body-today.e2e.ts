@@ -1430,7 +1430,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     issueRead,
     `/api/v2/issues/${data.key}?include=check_in&exclude=artifacts`,
     `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
-    `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
+    `/api/v2/issues/${data.key}/comment-threads?artifact=${data.specArtifactId}&limit=100`,
     `${api}/me/state`,
     `${api}/projects/${project}/architecture-sources`,
   ]);
@@ -1451,11 +1451,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     ].map(askRead)
   );
   const replyPaneReads = new Set([askRead(data.records.thread), issueRead]);
-  const commentThreadRead = `${api}/comments/${data.threads.comment}`;
+  const commentThreadRead = `/api/v2/comments/${data.threads.comment}`;
   const threadReads = new Set([
     commentThreadRead,
-    `${api}/comments/${data.threads.message}`,
-    `${api}/comments/${data.threads.daemon}`,
+    `/api/v2/comments/${data.threads.message}`,
+    `/api/v2/comments/${data.threads.daemon}`,
   ]);
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
@@ -1542,7 +1542,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     return (
       conversationTab &&
       (path === `${issue}/asks?state=all&thread=1` ||
-        path === `${issue}/comments?limit=100&order=activity` ||
+        path === `/api/v2/issues/${data.key}/comment-threads?limit=100` ||
         [`${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
     );

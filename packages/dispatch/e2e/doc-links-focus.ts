@@ -36,9 +36,9 @@ export async function isolatedFocusRecovery(
     readKeys.message(linked.message),
   ];
   const paths = [
-    `/api/v1/comments/${linked.comment}`,
+    `/api/v2/comments/${linked.comment}`,
     `/api/v1/asks/${linked.ask}`,
-    `/api/v1/comments/${linked.message}`,
+    `/api/v2/comments/${linked.message}`,
   ];
   const context = await asUser(browser, "alice", { viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();

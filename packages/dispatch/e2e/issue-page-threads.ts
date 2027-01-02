@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import type {
   Actor,
   Agent,
-  CommentThreadPage,
   CommentWithTrees,
   DispatchEvent,
   IssueCollaborators,
@@ -11,7 +10,8 @@ import type {
 import type { PageOfAskThreadV2 } from "@legion/contracts/dispatch-api-v2";
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { routeUrl } from "../web/src/api/paths";
+import { commentThreadPage } from "../web/src/api/comment-pages";
+import { type Result, routeUrl } from "../web/src/api/paths";
 import { agentRoleWord } from "../web/src/features/issue-page/agent-role";
 import { isViewer } from "../web/src/features/refs/actor";
 import { mentionOptions, stoppedRoleOptions } from "../web/src/features/refs/party-options";
@@ -835,11 +835,16 @@ export async function readRoutePage(
   query: PageQuery,
   reader: string = READER
 ): Promise<RoutePage> {
-  const shared = { author: query.author, before: query.before, limit: 20, order: "activity" };
   if (route === "comments") {
-    const page = await readAs<CommentThreadPage>(
-      routeUrl("/api/v1/issues/{key}/comments", { key }, { ...shared, person: query.person }),
-      reader
+    const page = commentThreadPage(
+      await readAs<Result<"/api/v2/issues/{key}/comment-threads", "get">>(
+        routeUrl(
+          "/api/v2/issues/{key}/comment-threads",
+          { key },
+          { author: query.author, before: query.before, limit: 20, person: query.person }
+        ),
+        reader
+      )
     );
     return {
       before: page.before,

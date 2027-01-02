@@ -3,12 +3,12 @@ import type {
   AskRead,
   AskThreadPage,
   AskThreadRow,
-  CommentWithTrees,
   IssueAskRow,
   MyReplyRow,
 } from "@legion/contracts";
+import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
-import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
+import type { CommentWithTrees, MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
 import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "../../../web/src/api/inbox-one-read";
 import type { Result } from "../../../web/src/api/paths";
@@ -25,7 +25,7 @@ import {
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
-import { closeWithdrawal, scenarioIssue } from "../issue-state";
+import { closeWithdrawal, heldIssue } from "../issue-state";
 import {
   type AgentConversation,
   type AskThread,
@@ -437,25 +437,23 @@ const ID_PREFIX = /^[0-9a-f-]{8,}$/iu;
 const commentDetail: Endpoint = {
   answer: (world, ask) => {
     const { id } = named(commentDetail, ask);
-    if (!UUID.test(id)) {
-      if (ID_PREFIX.test(id)) throw new UnmodelledRequest("comment id prefixes are not modelled");
-      const error = "comment id must be a whole uuid or a unique prefix of 8 characters or more";
-      return answers({ code: "COMMENT_ID_INPUT", error }, 400);
+    if (ID_PREFIX.test(id) && !UUID.test(id)) {
+      throw new UnmodelledRequest("comment id prefixes are not modelled");
     }
     const canonical = id.toLowerCase();
     for (const thread of world.threads) {
       const given = repliesOf(world, thread).find((held) => held.id === canonical);
       if (given === undefined) continue;
-      const read: Result<"/api/v1/comments/{id}", "get"> = {
-        comment: reply(thread, given),
+      const read: Result<"/api/v2/comments/{id}", "get"> = {
+        ...reply(thread, given),
         replies: [],
       };
       return answers(read);
     }
-    return answers({ code: "NOT_FOUND", error: "not found" }, 404);
+    return refusal("COMMENT_NOT_FOUND", `no comment has the id ${id}`, 404);
   },
   method: "GET",
-  path: "/api/v1/comments/{id}",
+  path: "/api/v2/comments/{id}",
 };
 
 const THREAD_PAGE_KEYS = ["order", "limit", "before", "author", "person"];
@@ -556,23 +554,35 @@ export function askActivityPage(
   };
 }
 
-type IssueComments = Result<"/api/v1/issues/{key}/comments", "get">;
+const issueCommentThreads: Endpoint = {
+  answer: (world, ask) => {
+    heldIssue(world, named(issueCommentThreads, ask).key);
+    const limit = singleQuery(ask, "limit") ?? String(MAX_THREAD_PAGE_LIMIT);
+    if (!/^\d+$/u.test(limit) || Number(limit) < 1 || Number(limit) > MAX_THREAD_PAGE_LIMIT) {
+      return refusal(
+        "INVALID_LIMIT",
+        `limit must be one integer from 1 to ${MAX_THREAD_PAGE_LIMIT}`,
+        400
+      );
+    }
+    return answers({
+      items: [],
+      limit: Number(limit),
+      offset: 0,
+      total: 0,
+    } satisfies Result<"/api/v2/issues/{key}/comment-threads", "get">);
+  },
+  method: "GET",
+  path: "/api/v2/issues/{key}/comment-threads",
+  queries: ["artifact", "author", "before", "limit", "person"],
+};
 
 const issueComments: Endpoint = {
   answer: (world, ask) => {
-    const { key } = named(issueComments, ask);
-    if (scenarioIssue(world, key) === undefined) {
-      throw new UnmodelledRequest("issue absent from the fixture");
-    }
-    const threads = world.threads.filter((held) => held.issue.key === key);
-    const problem = threadPageProblem(ask.query);
-    if (problem !== undefined) return answers({ code: "INVALID_QUERY", error: problem }, 400);
-    if (ask.query.has("order")) {
-      const page: IssueComments = { before: null, remaining: 0, threads: [] };
-      return answers(page);
-    }
+    const issue = heldIssue(world, named(issueComments, ask).key);
     if ((singleQuery(ask, "artifact") ?? "").trim() !== "") return answers([]);
-    const listed: IssueComments = threads
+    const listed: Result<"/api/v1/issues/{key}/comments", "get"> = world.threads
+      .filter((held) => held.issue.key === issue.key)
       .flatMap((thread) => repliesOf(world, thread).map((given) => reply(thread, given)))
       .sort(
         (left, right) =>
@@ -583,13 +593,14 @@ const issueComments: Endpoint = {
   },
   method: "GET",
   path: "/api/v1/issues/{key}/comments",
-  queries: ["artifact", "author", "before", "limit", "order", "person"],
+  queries: ["artifact"],
 };
 
 export const threadEndpoints: readonly Endpoint[] = [
   askDetail,
   agentStates,
   commentDetail,
+  issueCommentThreads,
   issueComments,
 ];
 

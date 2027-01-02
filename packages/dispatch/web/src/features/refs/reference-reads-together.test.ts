@@ -29,7 +29,7 @@ function queryOf(paths: readonly string[]): string {
 }
 
 const comment = (index: number) =>
-  `/api/v1/comments/${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`;
+  `/api/v2/comments/${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`;
 
 const QUESTION_MAP = "/api/v1/references/questions?id=doc-1&kind=artifact";
 
