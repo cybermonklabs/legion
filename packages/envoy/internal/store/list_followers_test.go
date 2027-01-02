@@ -1171,10 +1171,17 @@ func TestAListThatTheLeaderDoesNotReturnIsAskedForAgainByEachComparison(t *testi
 	url := testnats.URL(t)
 	leader := bustest.StartUnreadableReads(t, url)
 	leader.Fail(bustest.LastRead, native.SessionListPrefix+"ses_a", -1)
-	lists := newSessionListsOn(t, url, leader.URL())
+	lists := newSessionListsOn(t, url, changesReader(t, leader.URL(), pausesReader))
 	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsPull}})
 	lists.open(t)
+	awaitQuestion(t, lists, "the first comparison", nil)
+	lists.clock.Advance(time.Second)
 	lists.warned(t, "a list that the leader does not return", time.Minute, 1)
+	lists.resumeReader(t)
+	testwait.Until(t, "the reader to bring a list from before that answer", func() (uint64, bool) {
+		_, reached := lists.reading()
+		return reached, reached == 1
+	})
 	lists.follows(t, "a list that the leader does not return", true, widgetsJob)
 	leader.Heal()
 	lists.clock.Advance(time.Minute)
