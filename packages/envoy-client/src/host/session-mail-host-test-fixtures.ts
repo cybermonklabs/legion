@@ -740,7 +740,7 @@ export class Process {
     text: string,
     givenUp?: Promise<StopEnd>,
     begin?: () => Promise<void>,
-    shouldShow?: () => boolean
+    shouldShow?: () => boolean | Promise<boolean>
   ): Placed<DurableEffect> {
     const world = this.#world;
     const admitted = Promise.withResolvers<void>();
@@ -757,7 +757,16 @@ export class Process {
     queueMicrotask(world.onPlace);
     const show = (): void => {
       if (!this.#isAlive || state !== "queued") return;
-      if (world.isNeverShown || shouldShow?.() === false) {
+      const decision = world.isNeverShown ? false : shouldShow?.();
+      if (decision instanceof Promise) {
+        void decision.then(place, effect.reject);
+        return;
+      }
+      place(decision);
+    };
+    const place = (shown: boolean | undefined): void => {
+      if (!this.#isAlive || state !== "queued") return;
+      if (shown === false) {
         admitted.resolve();
         effect.reject(
           world.isNeverShown

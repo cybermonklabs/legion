@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { pullRequestMemoryOf } from "@legion/envoy-client/pull-request-view";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -510,6 +511,106 @@ test(
 );
 
 describe("a pull request that a task subagent follows", () => {
+  test(
+    "a queued close unsubscribe preserves a newer task subagent follow",
+    inRow(async () => {
+      const pr = pullRequest();
+      const directory = workDirectory();
+      await Bun.write(join(directory, `${RECORDED_SESSION}.jsonl`), "");
+      const registered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<undefined>();
+      let holdRegistration = false;
+      const host = await bootRecordedHost("pr-follows-child-race", new ConfirmedJournal(), {
+        sessionDirectory: directory,
+        meets: (path, request) => {
+          if (
+            !holdRegistration ||
+            path !== "/v1/interests/subscribe" ||
+            !request.topics?.includes(pr.wide)
+          )
+            return undefined;
+          holdRegistration = false;
+          registered.resolve();
+          return release.promise;
+        },
+      });
+      const child = await bootSubagent("pr-follows-child-race", directory);
+      const topics = { topics: [pr.wide] };
+      await child.use("envoy_subscribe", topics);
+      holdRegistration = true;
+      const holding = child.use("envoy_subscribe", topics);
+      await registered.promise;
+      const closed = lifecycle(pr, "closed");
+      const envelope = JSON.parse(closed.raw) as { issued_at: number };
+      await until(
+        "the newer follow to be after the close",
+        rowProbe(() => Date.now() > envelope.issued_at)
+      );
+      const newer = child.use("envoy_subscribe", topics);
+      await settle();
+      const delivery = host.relay(1, closed.raw, { subject: closed.topic });
+      try {
+        await until(
+          "the child to see the close",
+          rowProbe(() => child.shown(closed.id).length === 1)
+        );
+        expect(child.shown(closed.id)[0]?.content).toContain("This session will end its follows");
+        await settle();
+      } finally {
+        release.resolve(undefined);
+      }
+      await Promise.all([holding, newer]);
+      await settlement(host, delivery);
+      await settle();
+      expect((await child.use("envoy_list", {})).details).toMatchObject({
+        interests: expect.arrayContaining([expect.objectContaining({ topic: pr.wide })]),
+      });
+      expect(host.listed(pr.wide)).toBe(true);
+    })
+  );
+
+  test(
+    "a resumed task subagent keeps the checks evidence saved with its receipts",
+    inRow(async () => {
+      const pr = pullRequest();
+      const directory = workDirectory();
+      await Bun.write(join(directory, `${RECORDED_SESSION}.jsonl`), "");
+      const host = await bootRecordedHost("pr-follows-child-resume", new ConfirmedJournal(), {
+        sessionDirectory: directory,
+      });
+      const journal = new ConfirmedJournal([], "ses_pr_follows_resumed_child");
+      const child = await bootSubagent("pr-follows-child-original", directory, journal);
+      await child.use("envoy_subscribe", { topics: [pr.wide] });
+      let sequence = 0;
+      const deliver = async ({ raw, topic }: Mail) => {
+        sequence += 1;
+        await settlement(host, host.relay(sequence, raw, { subject: topic }));
+      };
+      const pass = checks(pr, NEW_HEAD, PASSED);
+      const delayedFailure = checks(pr, NEW_HEAD, FAILED);
+      const repeatedPass = checks(pr, NEW_HEAD, PASSED);
+      await deliver(pass);
+      await deliver(repeatedPass);
+      expect(child.shown(pass.id)).toHaveLength(1);
+      expect(child.shown(repeatedPass.id)).toHaveLength(0);
+      await child.stop();
+      const memory = pullRequestMemoryOf(journal.sessionId);
+      memory.shown.clear();
+      memory.confirmedAt.clear();
+      memory.confirmedCards.clear();
+      const resumed = await bootSubagent("pr-follows-child-resumed", directory, journal.reopened());
+      await resumed.use("envoy_subscribe", { topics: [pr.wide] });
+      await deliver(delayedFailure);
+      expect(resumed.shown(delayedFailure.id)).toHaveLength(0);
+      const same = checks(pr, NEW_HEAD, PASSED);
+      await deliver(same);
+      expect(resumed.shown(same.id)).toHaveLength(0);
+      const current = checks(pr, NEW_HEAD, FAILED);
+      await deliver(current);
+      expect(resumed.shown(current.id)).toHaveLength(1);
+    })
+  );
+
   test(
     "retries releasing a task subagent's follows after the close card is shown",
     inRow(async () => {

@@ -83,12 +83,12 @@ function createCodexMailHarness(
   const show = (
     identity: HandledIdentity,
     text: () => Promise<string>,
-    give: (content: string) => Promise<void>,
+    give: (content: string, signal: AbortSignal) => Promise<void>,
   ): Placed<DurableEffect> =>
     placeItem<DurableEffect>(identity, async (work) => {
       const content = await runtime.card(identity, await text())
       if (work.isTaken()) return
-      const handed = give(content)
+      const handed = give(content, work.signal)
       work.hand()
       await handed
       runtime.rowsChanged()
@@ -125,14 +125,16 @@ function createCodexMailHarness(
           },
           undefined,
           undefined,
-          rendered.checksCardAtHandoff,
+          rendered.pullRequestCardAtHandoff,
         ),
       )
     },
     line: (identity, text, message) =>
-      show(identity, text, (content) => {
-        const checks = message?.rendered.checksCardAtHandoff
-        const shown = checks === undefined ? content : checks(content)
+      show(identity, text, async (content, signal) => {
+        const handoff = message?.rendered.pullRequestCardAtHandoff
+        const prepared = handoff === undefined ? content : handoff(content)
+        const shown = prepared instanceof Promise ? await prepared : prepared
+        signal.throwIfAborted()
         if (shown === undefined) throw new SkippedChecksCard()
         return delivery.showLine({ content: shown, cardIdentity: identity, status: true })
       }),

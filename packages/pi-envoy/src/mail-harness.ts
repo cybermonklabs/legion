@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   DeliveryReplyArgs,
   DispatchDelivery,
+  PullRequestCardHandoff,
   RenderInboundResult,
   WholeBody,
 } from "@legion/envoy-client/delivery";
@@ -127,7 +128,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     prepare: () => PreparedContent | Promise<PreparedContent>,
     delivery?: DispatchDelivery,
     begin?: () => Promise<void>,
-    checks?: (content: string) => string | undefined
+    handoff?: PullRequestCardHandoff
   ): Placed<DurableEffect> => {
     let tag: string = randomUUID();
     return place(
@@ -144,8 +145,10 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         if (work.isTaken()) return;
         await begin?.();
         if (work.isTaken()) return;
-        const shown =
-          checks === undefined ? content : checks(typeof content === "string" ? content : "");
+        const prepared =
+          handoff === undefined ? content : handoff(typeof content === "string" ? content : "");
+        const shown = prepared instanceof Promise ? await prepared : prepared;
+        if (work.isTaken()) return;
         if (shown === undefined) throw new SkippedChecksCard();
         const sent = unwritten.sendCard(
           sessionId,
@@ -186,7 +189,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       },
       rendered.delivery,
       begin,
-      rendered.checksCardAtHandoff
+      rendered.pullRequestCardAtHandoff
     );
   };
 

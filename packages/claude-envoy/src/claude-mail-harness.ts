@@ -146,9 +146,11 @@ function createClaudeMailHarness(
           async () => {
             if (message !== undefined) await beginCard(message)
           },
-          () => {
-            const checks = message?.rendered.checksCardAtHandoff
-            const text = checks === undefined ? given.text : checks(given.text)
+          async () => {
+            const handoff = message?.rendered.pullRequestCardAtHandoff
+            const prepared = handoff === undefined ? given.text : handoff(given.text)
+            const text = prepared instanceof Promise ? await prepared : prepared
+            work.signal.throwIfAborted()
             if (text === undefined) {
               forgetCard(given.identity)
               throw new SkippedChecksCard()

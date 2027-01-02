@@ -1495,16 +1495,18 @@ export function createClaudeRecordDelivery(
             : {}),
           ...(by === undefined ? {} : { cameBy: by }),
           ...(input.notifier.checksAtHandoff === true && {
-            shouldShowChecks: whole.checksCardAtHandoff,
+            shouldShowChecks: whole.pullRequestCardAtHandoff,
           }),
         }
         let passedOver = false
         const written = await guard(async () => {
           start()
           if (isHeld) return undefined
-          const checks =
-            input.notifier.checksAtHandoff === true ? undefined : whole.checksCardAtHandoff
-          const shown = checks === undefined ? content : checks(content)
+          const handoff =
+            input.notifier.checksAtHandoff === true ? undefined : whole.pullRequestCardAtHandoff
+          const prepared = handoff === undefined ? content : handoff(content)
+          const shown = prepared instanceof Promise ? await prepared : prepared
+          check()
           if (shown === undefined) {
             passedOver = true
             return undefined

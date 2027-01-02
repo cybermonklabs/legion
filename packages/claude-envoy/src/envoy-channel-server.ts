@@ -35,6 +35,7 @@ import {
   type DeliveryClaim,
   type DeliveryReplyArgs,
   type DispatchDelivery,
+  type PullRequestCardHandoff,
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
@@ -516,7 +517,7 @@ interface ChannelNotificationOf<Block> {
   readonly cameBy?: CameBy
   readonly cameFor?: string
   readonly mayWrite?: () => Promise<void>
-  readonly shouldShowChecks?: ((content: string) => string | undefined) | undefined
+  readonly shouldShowChecks?: PullRequestCardHandoff | undefined
 }
 
 export type ChannelNotification = ChannelNotificationOf<ModContentBlock>
@@ -2382,11 +2383,13 @@ export function createChannelDelivery(
                 askedFollows,
               })
             : rendered
-        const check = shown.checksCardAtHandoff
-        if (
-          input.notifier.checksAtHandoff !== true &&
-          shown.shouldShowPullRequestCard?.() === false
-        ) {
+        const check = shown.pullRequestCardAtHandoff
+        const text = shown.content
+        const cardText =
+          input.notifier.checksAtHandoff === true || check === undefined ? text : check(text)
+        const content = cardText instanceof Promise ? await cardText : cardText
+        checkRecipient()
+        if (content === undefined) {
           await input.recordPullRequest?.(shown, recipient, false)
           return false
         }
@@ -2396,7 +2399,7 @@ export function createChannelDelivery(
                 startHandoff()
                 input.deliveryWritten?.(deliveryKey)
                 const card = {
-                  ...notification(shown, shown.content),
+                  ...notification(shown, content),
                   ...(input.notifier.checksAtHandoff === true && { shouldShowChecks: check }),
                 }
                 return shown.envelope !== undefined && input.notifier.card !== undefined

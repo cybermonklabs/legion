@@ -1,3 +1,4 @@
+import type { PullRequestCardHandoff } from "@legion/envoy-client/delivery"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
   type HandledIdentity,
@@ -119,7 +120,7 @@ export interface CodexDelivery {
     item: CodexInboxItem,
     deliveryKey?: string,
     about?: string,
-    shouldShow?: (content: string) => string | undefined,
+    shouldShow?: PullRequestCardHandoff,
   ): Promise<void>
   showLine(item: CodexInboxItem & { readonly status: true }): Promise<void>
   takeBack(identity: HandledIdentity): Promise<boolean>
@@ -144,7 +145,7 @@ interface Waiter {
   readonly isNotice: boolean
   readonly managed: boolean
   readonly landed: Promise<boolean>
-  readonly shouldShow?: ((content: string) => string | undefined) | undefined
+  readonly shouldShow?: PullRequestCardHandoff | undefined
   readonly resolve: () => void
   readonly done: Promise<void>
   readonly reject: (error: Error) => void
@@ -178,10 +179,18 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
 
   const showGuarded = async (
     item: CodexInboxItem,
-    shouldShow: (content: string) => string | undefined,
+    shouldShow: PullRequestCardHandoff,
     deliveryKey?: string,
   ): Promise<void> => {
-    const content = shouldShow(item.content)
+    const prepared = shouldShow(item.content)
+    const thread = options.sessionId()
+    const content =
+      prepared instanceof Promise
+        ? await Promise.race([prepared, halted.promise.then(() => requireOpen(thread))])
+        : prepared
+    requireOpen(thread)
+    if (options.sessionId() !== thread)
+      throw new SessionLeftError("the Codex session changed while a card waited")
     if (content === undefined) throw new SkippedChecksCard()
     const updated = { ...item, content }
     const passedOn = options.passOn(updated)
@@ -439,7 +448,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     earlier: Promise<void>,
     placed: () => void,
     flight: Flight,
-    shouldShow: ((content: string) => string | undefined) | undefined,
+    shouldShow: PullRequestCardHandoff | undefined,
   ): Promise<void> => {
     const requireHere = (): void => {
       requireOpen()

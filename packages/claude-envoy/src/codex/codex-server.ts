@@ -10,6 +10,7 @@ import {
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
+import type { PullRequestCardHandoff } from "@legion/envoy-client/delivery"
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
 import {
   commandAt,
@@ -303,7 +304,7 @@ export function codexCardNotifier(
     item: CodexInboxItem,
     deliveryKey?: string,
     about?: string,
-    shouldShow?: (content: string) => string | undefined,
+    shouldShow?: PullRequestCardHandoff,
   ) => Promise<void>,
 ): ChannelNotifier {
   const give = async (

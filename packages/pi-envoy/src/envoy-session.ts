@@ -60,7 +60,7 @@ export interface SubagentTopicRelay {
     target: SubagentTopicTarget,
     named: readonly string[],
     saves?: FollowSaves,
-    retryClose?: boolean
+    close?: { readonly issuedAt: number | undefined }
   ): Promise<string[]>;
   subagentEvent?(channel: string, data: unknown): void;
 }

@@ -240,21 +240,28 @@ Each host supplies the session identity, working directory and shell environment
 
 - A GitHub pull request reaches the agent through one rule, `pullRequestView` (`src/pull-request-view.ts`), which `renderInbound` applies on every host.
   Of the events on `…pr.<n>`, only `closed`, `reopened` and `dequeued` show; the others change the head that the view knows and show nothing.
-  A settlement on `…pr.<n>.checks` shows as a short card of its result, worked out from `check_run_details`, unless the session follows that topic by its own name (`follows` of `RenderInboundOptions`); a caller that cannot name the session's follows gets the short card.
-  The card lists at most 20 failing checks.
-  A cut or unreadable body can still give a result from the settlement's remaining counts or check-run summary.
-  The view keeps the heads that were replaced: each push's `before`, and each head that an event with a later GitHub `updated_at` replaced.
-  A synchronize event whose `before` is the current head changes it even when the timestamps are equal.
-  Inferred head changes use GitHub's update time, with an older or replaced head staying replaced on a tie.
-  A short card skips settlements for replaced heads and settlements that contain a run the publisher already named in `superseded_run_ids`.
-  Other settlements show in arrival order when their result or failing check names differ from the last confirmed card for the commit.
-  The host checks the card again before display and records the result when the card reaches the conversation.
-  What the session knows is kept in memory for each session of the process (`pullRequestMemoryOf`), so a restart that forgets it can show one settlement more.
+  At hand-off the current follows determine whether the session gets the short card or, for an exact `.checks` follow, every distinct settlement in full when the body is available.
+  If the body is cut, the short card uses the first readable result from run counts, check groups and the GitHub headline.
+  Every form is deduplicated by message ID, including a cut card on an exact follow.
+  A wildcard follow gets a short card with up to 20 failing checks when the result or listed failing names change.
+  The view skips a wildcard settlement for a commit when the latest `synchronize` naming it as `before` is strictly later than the latest GitHub update naming it as head.
+  It retains the latest settlement for a replaced commit and offers it again if the commit becomes head.
+  A short SHA identifies a commit only if it matches one known full SHA, including queued settlements.
+  An unknown commit can still produce a card.
+  A displayed card or a settlement skipped because it matches the displayed card advances that commit's confirmed envelope time.
+  A wildcard settlement strictly older than the confirmed time is skipped if its result or failing names differ from the displayed card.
+  An oversized notice has no publication time.
+  If the decision depends on an in-flight card, hand-off waits and checks again after that card is displayed or refused.
+  Hosts that save receipts restore the displayed result, failing names and confirmed time.
+  See [`check-settlement.md`](../../skills/envoy/references/check-settlement.md#session-checks-cards) for the settlement rules.
   With `skipNothing`, every lifecycle action shows and exact `.checks` follows still decide which settlements show in full.
-  A `closed` card names the session's follows of that pull request when its GitHub update time is later than its latest observed `reopened`.
+  At hand-off a `closed` card names the follows it still ends.
+  A merged close is terminal and an unmerged close must be strictly newer than the latest reopen by GitHub update time.
   Hosts with a journal save the removal once the card is in the conversation and retry it after restart.
   Hosts without a journal retry a bounded number of times while the session stays open.
-  A reopen with the same or a later GitHub update time cancels the pending removal, and any follow asked for after the close stays.
+  Any follow asked for after the close's envelope time stays.
+  Hosts that keep close records for restoration retain them through the stream's replay window, even after the unsubscribe succeeds.
+  A Dispatch removal checks the original ask times in those records, and a base-topic opt-out applies to that exact topic.
 
 - A host without records answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
   The consumer redelivers what is not acknowledged, so the delivery ledger records what the host wrote and keeps a frame from showing twice.

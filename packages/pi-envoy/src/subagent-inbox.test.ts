@@ -157,7 +157,7 @@ test("a checks card becomes stale while the task inbox waits for an earlier save
     { ...identity, source: "github", eventId: "check-a", publicationDigest: "check-a" },
     check.content,
     undefined,
-    check.checksCardAtHandoff
+    check.pullRequestCardAtHandoff
   );
   offer(base, "push-b", 2, {
     kind: "pr",

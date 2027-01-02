@@ -573,7 +573,70 @@ describe("a check settlement of a pull request", () => {
     expect(render(old, { memory, follows }).skip).toBe(true);
   });
 
-  test("an in-flight result suppresses a duplicate, and a retry can show a changed result", () => {
+  test("an exact checks follow shows each cut settlement for a replaced head", () => {
+    const memory = createPullRequestMemory();
+    const follows = [CHECKS];
+    render(frame(PR, pullRequest("synchronize", NEW_HEAD, { before: OLD_HEAD })), { memory });
+    const cut = () => frame(CHECKS, settlement(OLD_HEAD, PASSED, { payload_truncated: true }));
+    const first = cut();
+    const second = cut();
+    for (const raw of [second, first]) {
+      const shown = render(raw, { memory, follows });
+      expect(shown.skip).toBe(false);
+      expect(messageOf(shown.content)["result"]).toBe("passed");
+      expect(shown.content).not.toContain("check_run_details");
+    }
+    expect(render(first, { memory, follows }).skip).toBe(true);
+  });
+
+  test("an older pass can show when the in-flight failure is refused", async () => {
+    const memory = createPullRequestMemory();
+    const pass = frame(CHECKS, settlement(NEW_HEAD, PASSED));
+    const failure = renderInbound(
+      frame(CHECKS, settlement(NEW_HEAD, FAILED)),
+      READER,
+      CHECKS,
+      undefined,
+      {
+        pullRequests: memory,
+      }
+    );
+    const next = renderInbound(pass, READER, CHECKS, undefined, { pullRequests: memory });
+    expect(failure.shouldShowPullRequestCard?.()).toBe(true);
+    const handoff = next.pullRequestCardAtHandoff?.(next.content);
+    failure.discardPullRequestCard?.();
+    expect(await handoff).toContain("result: passed");
+    next.afterPullRequestCardShown?.();
+  });
+
+  test("a matching pass waiting for display advances the confirmed time", async () => {
+    const memory = createPullRequestMemory();
+    const offer = (raw: string) =>
+      renderInbound(raw, READER, CHECKS, undefined, { pullRequests: memory });
+    const first = offer(frame(CHECKS, settlement(NEW_HEAD, PASSED)));
+    const earlierFailure = frame(CHECKS, settlement(NEW_HEAD, FAILED));
+    const repeated = offer(frame(CHECKS, settlement(NEW_HEAD, PASSED)));
+    expect(first.shouldShowPullRequestCard?.()).toBe(true);
+    const handoff = repeated.pullRequestCardAtHandoff?.(repeated.content);
+    first.afterPullRequestCardShown?.();
+    expect(await handoff).toBeUndefined();
+    expect(render(earlierFailure, { memory }).skip).toBe(true);
+  });
+
+  test("an older failure matching the displayed card waits for a newer pass to confirm", async () => {
+    const memory = createPullRequestMemory();
+    render(frame(CHECKS, settlement(NEW_HEAD, FAILED)), { memory });
+    const offer = (raw: string) =>
+      renderInbound(raw, READER, CHECKS, undefined, { pullRequests: memory });
+    const older = offer(frame(CHECKS, settlement(NEW_HEAD, FAILED)));
+    const newer = offer(frame(CHECKS, settlement(NEW_HEAD, PASSED)));
+    expect(newer.shouldShowPullRequestCard?.()).toBe(true);
+    const handoff = older.pullRequestCardAtHandoff?.(older.content);
+    newer.afterPullRequestCardShown?.();
+    expect(await handoff).toBeUndefined();
+  });
+
+  test("an in-flight result delays a duplicate, and a retry can show a changed result", async () => {
     const memory = createPullRequestMemory();
     const offer = (raw: string) =>
       renderInbound(raw, READER, CHECKS, undefined, { pullRequests: memory });
@@ -583,8 +646,10 @@ describe("a check settlement of a pull request", () => {
     const first = offer(pass);
     const second = offer(duplicate);
     expect(first.shouldShowPullRequestCard?.()).toBe(true);
-    expect(second.shouldShowPullRequestCard?.()).toBe(false);
+    const waiting = second.shouldShowPullRequestCard?.();
     first.discardPullRequestCard?.();
+    expect(await waiting).toBe(true);
+    second.discardPullRequestCard?.();
     const retry = offer(pass);
     expect(retry.shouldShowPullRequestCard?.()).toBe(true);
     const change = offer(frame(CHECKS, settlement(NEW_HEAD, FAILED, { generation: 3 })));
@@ -788,6 +853,24 @@ describe("a check settlement of a pull request", () => {
 });
 
 describe("a lifecycle event of a pull request", () => {
+  test("a queued close omits the end-of-follows text after a newer ask", async () => {
+    const raw = frame(PR, pullRequest("closed"));
+    const follows = [PR, `${PR}.>`];
+    let repeated = false;
+    const closed = renderInbound(raw, READER, PR, undefined, {
+      follows,
+      currentFollows: () => follows,
+      followedAfter: () => repeated,
+      pullRequests: createPullRequestMemory(),
+    });
+    const prepared = closed.content;
+    expect(prepared).toContain("This session will end its follows");
+    repeated = true;
+    const handed = closed.pullRequestCardAtHandoff?.(prepared) ?? prepared;
+    expect(await handed).not.toContain("This session will end its follows");
+    expect(closed.afterPullRequestCardShown?.()).toBeUndefined();
+  });
+
   test("shows closed, reopened and dequeued, and passes over every other action", () => {
     for (const action of ["closed", "reopened", "dequeued"]) {
       expect(render(frame(PR, pullRequest(action))).skip).toBe(false);

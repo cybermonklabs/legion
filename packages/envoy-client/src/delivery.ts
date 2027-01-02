@@ -316,13 +316,17 @@ export type RenderInboundResult = {
   readonly payloadShownAsText?: string;
   readonly endsFollows?: readonly string[];
   readonly afterPullRequestCardShown?: () => readonly string[] | undefined;
-  readonly shouldShowPullRequestCard?: () => boolean;
-  readonly checksCardAtHandoff?: (prepared: string) => string | undefined;
+  readonly shouldShowPullRequestCard?: () => boolean | Promise<boolean>;
+  readonly pullRequestCardAtHandoff?: PullRequestCardHandoff;
   readonly discardPullRequestCard?: () => void;
-  readonly pullRequestChecksEvidence?: () => PullRequestChecksEvidence | undefined;
+  readonly pullRequestChecksEvidence?: (offered?: boolean) => PullRequestChecksEvidence | undefined;
   readonly closeWithoutFollowsWhenShown?: () => boolean;
   readonly pullRequestLifecycle?: PullRequestLifecycle;
 };
+
+export type PullRequestCardHandoff = (
+  prepared: string
+) => string | undefined | Promise<string | undefined>;
 
 export function isUserTurnCandidate(
   rendered: RenderInboundResult
@@ -1875,7 +1879,7 @@ export function renderInbound(
   const checks = pullRequest?.kind === "checks" ? pullRequest : undefined;
   const settlement = checks?.settlement;
   const afterPullRequestCardShown = ended?.topicsWhenShown ?? settlement?.confirm;
-  const encodeCard = (short: typeof checks): InboundCardText =>
+  const encodeCard = (short: typeof checks, endedLine: string | undefined): InboundCardText =>
     encodeInboundCard(
       {
         ...inboundCardRecord(
@@ -1885,20 +1889,38 @@ export function renderInbound(
           dispatch
         ),
         ...(short === undefined ? {} : { message: short.message }),
-        ...(ended === undefined ? {} : { ended: ended.line }),
+        ...(endedLine === undefined ? {} : { ended: endedLine }),
       },
       short === undefined ? envelope.payload : JSON.stringify(short.message),
       inboundCardBound(raw, wholeBody?.body),
       event?.targetedPost
     );
   const wasFull = settlement?.full() === true;
-  const { card, payloadShownAsText } = encodeCard(wasFull ? undefined : checks);
+  const { card, payloadShownAsText } = encodeCard(wasFull ? undefined : checks, ended?.line);
   let current = card;
-  const shouldShow = () => {
-    if (settlement?.shouldShow() !== true) return false;
-    const full = settlement.full();
-    current = wasFull === full ? card : encodeCard(full ? undefined : checks).card;
+  const refreshChecks = (show: boolean): boolean => {
+    if (!show) return false;
+    const full = settlement?.full() === true;
+    current = wasFull === full ? card : encodeCard(full ? undefined : checks, undefined).card;
     return true;
+  };
+  const shouldShow = () => {
+    const show = settlement?.shouldShow() ?? true;
+    return typeof show === "boolean" ? refreshChecks(show) : show.then(refreshChecks);
+  };
+  const refreshText = (prepared: string): string => {
+    if (prepared === card || prepared === current) return current;
+    return prepared.replace(card.slice("envoy:\n".length), () => current.slice("envoy:\n".length));
+  };
+  const pullRequestCardAtHandoff: PullRequestCardHandoff = (prepared) => {
+    if (ended !== undefined) {
+      const line = ended.lineWhenShown();
+      current = line === ended.line ? card : encodeCard(undefined, line).card;
+      return refreshText(prepared);
+    }
+    const show = shouldShow();
+    if (typeof show === "boolean") return show ? refreshText(prepared) : undefined;
+    return show.then((shown) => (shown ? refreshText(prepared) : undefined));
   };
 
   return {
@@ -1919,18 +1941,12 @@ export function renderInbound(
     ...(event?.cutItem === undefined ? {} : { cutItem: event.cutItem }),
     ...(payloadShownAsText === undefined ? {} : { payloadShownAsText }),
     ...(ended === undefined ? {} : { endsFollows: ended.topics }),
+    ...(ended === undefined && settlement === undefined ? {} : { pullRequestCardAtHandoff }),
     ...(afterPullRequestCardShown === undefined ? {} : { afterPullRequestCardShown }),
     ...(settlement === undefined
       ? {}
       : {
           shouldShowPullRequestCard: shouldShow,
-          checksCardAtHandoff: (prepared: string) => {
-            if (!shouldShow()) return undefined;
-            if (prepared === card || prepared === current) return current;
-            return prepared.replace(card.slice("envoy:\n".length), () =>
-              current.slice("envoy:\n".length)
-            );
-          },
           discardPullRequestCard: settlement.discard,
           pullRequestChecksEvidence: settlement.evidence,
         }),

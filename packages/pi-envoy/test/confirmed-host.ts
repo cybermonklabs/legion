@@ -347,21 +347,50 @@ export async function useTool(
   return await tool.execute("", parameters, signal, undefined, context);
 }
 
-export async function bootSubagent(label: string, sessionDirectory: string) {
+export async function bootSubagent(
+  label: string,
+  sessionDirectory: string,
+  journal?: ConfirmedJournal
+) {
   const { default: envoyExtension }: EnvoyModule = await import(
     `../extensions/envoy.ts?subagent-${label}`
   );
   const child = createPi();
-  await envoyExtension(child.pi as unknown as PiApi);
-  const base = sessionContext("ses_child", false);
+  const base = sessionContext(journal?.sessionId ?? "ses_child", false);
   const getSessionFile = () => join(sessionDirectory, RECORDED_SESSION, "Scout.jsonl");
-  const context = { ...base, sessionManager: { ...base.sessionManager, getSessionFile } };
-  rowSessionShutdown(child, context);
+  const context = {
+    ...base,
+    sessionManager: {
+      ...base.sessionManager,
+      getSessionFile,
+      ...(journal === undefined
+        ? {}
+        : { getEntries: () => journal.rows, flushSyncThenConfirm: () => journal.save() }),
+    },
+  };
+  await envoyExtension({
+    ...child.pi,
+    appendEntry(customType: string, data: unknown) {
+      child.pi.appendEntry(customType, data);
+      journal?.append("custom", { customType, data });
+    },
+    sendMessage(message: HostMessage, options: unknown) {
+      child.pi.sendMessage(message, options);
+      if (journal === undefined) return;
+      journal.append("custom_message", { ...message });
+      return child.handlers.get("message_end")?.(
+        { message: { ...message, role: "custom" } },
+        context
+      );
+    },
+  } as unknown as PiApi);
+  const stop = rowSessionShutdown(child, context);
   await child.handlers.get("session_start")?.({}, context);
   return {
     use: (name: string, parameters: Record<string, unknown>, signal?: AbortSignal) =>
       useTool(child, context, name, parameters, signal),
     shown: (text: string) => child.deliveries.filter(({ content }) => content.includes(text)),
+    stop,
   };
 }
 

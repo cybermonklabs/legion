@@ -4,7 +4,7 @@ import {
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { z } from "zod"
-import { renderInbound } from "../../envoy-client/src/delivery"
+import { type PullRequestCardHandoff, renderInbound } from "../../envoy-client/src/delivery"
 import {
   followRefusal,
   subscribeAnswer,
@@ -75,7 +75,7 @@ export interface FallbackReader {
   readonly deliver: (
     messageId: string,
     blocks: readonly AcpContentBlock[],
-    checks?: (content: string) => string | undefined,
+    checks?: PullRequestCardHandoff,
   ) => Promise<LauncherDeliveryOutcome>
   readonly stop: (turn: string) => Promise<StopAnswer>
   readonly state: () => Readonly<FallbackReaderState>
@@ -259,8 +259,11 @@ export function createFallbackReader(
             throw new Error("the conversation closed while waiting")
 
           const first = blocks[0]
-          const text =
+          const prepared =
             checks === undefined || first?.type !== "text" ? undefined : checks(first.text)
+          const text = prepared instanceof Promise ? await prepared : prepared
+          if (shuttingDown) throw new Error("the fallback reader shut down while waiting")
+          if (liveConversation !== reader.conversation) continue
           if (checks !== undefined && text === undefined) throw new SkippedCheckCard()
           const signalBefore = busySignalCounter
           const generationBefore = conversationGeneration
@@ -740,7 +743,7 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
       try {
         const result =
           retryClose === undefined
-            ? await reader.deliver(messageId, blocks, rendered.checksCardAtHandoff)
+            ? await reader.deliver(messageId, blocks, rendered.pullRequestCardAtHandoff)
             : undefined
         if (result === undefined || result.outcome === "confirmed") {
           if (retryClose !== undefined) {

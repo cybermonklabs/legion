@@ -5835,8 +5835,10 @@ function installDelivery(
             relayed.nak("shutdown");
             return;
           }
-          const checks = rendered.checksCardAtHandoff;
-          const content = checks === undefined ? card.content : checks(rendered.content);
+          const handoff = rendered.pullRequestCardAtHandoff;
+          const prepared = handoff === undefined ? card.content : handoff(rendered.content);
+          const content = prepared instanceof Promise ? await prepared : prepared;
+          if (inputWithdrawn({ input: held })) return;
           if (content === undefined) {
             await claim.settle({
               kind: "passed-over",
@@ -12117,10 +12119,20 @@ function installSubagentRelays(
         saves
       );
     },
-    unsubscribe(target, named, saves, retryClose) {
+    unsubscribe(target, named, saves, close) {
       return inTopicTurns(
         expandSubscriptionTopics(named),
-        () => removeSubagentTopics(target, endedOfSubagent(target, named), saves, retryClose),
+        () => {
+          const ended = endedOfSubagent(target, named);
+          const issuedAt = close?.issuedAt;
+          const topics =
+            issuedAt === undefined
+              ? ended
+              : ended.filter(
+                  (topic) => (target.topics.get(topic)?.askedAt ?? -Infinity) <= issuedAt
+                );
+          return removeSubagentTopics(target, topics, saves, close !== undefined);
+        },
         sharedInterestTurns,
         saves
       );
@@ -12192,6 +12204,7 @@ function installSubagentRelays(
   const subagentInbox = new SubagentInbox({
     context: () => vars.subagentContext,
     open: () => !vars.shuttingDown,
+    appendChecks: (type, evidence) => pi.appendEntry(type, evidence),
     send: (content, details) =>
       pi.sendMessage(
         { customType: ENVOY_MESSAGE, content, display: true, details },
@@ -12213,6 +12226,7 @@ function installSubagentRelays(
         direct ??
         renderInbound(frame.data, vars.subagentID, frame.subject, undefined, {
           follows,
+          pullRequests: subagentInbox.pullRequests,
           currentFollows: () => [...subagentTopicTarget.topics.keys()],
           reofferChecks: () => {
             if (!subagentTopicTarget.open()) return;
@@ -12224,7 +12238,7 @@ function installSubagentRelays(
           },
           askedFollows,
           followedAfter: (topic, at) =>
-            (topics.find(([name]) => name === topic)?.[1].askedAt ?? 0) > at,
+            (subagentTopicTarget.topics.get(topic)?.askedAt ?? -Infinity) > at,
         });
       if (rendered.skip || rendered.delivery !== undefined) return;
       const identity = direct?.subagentIdentity ?? frameIdentity(vars.subagentID, rendered, frame);
@@ -12233,7 +12247,8 @@ function installSubagentRelays(
           identity,
           rendered.content,
           direct && { mayBeRepeat: direct.mayBeRepeat === true },
-          rendered.checksCardAtHandoff
+          rendered.pullRequestCardAtHandoff,
+          rendered.pullRequestChecksEvidence
         );
         if (!shown) return;
         if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
@@ -12250,13 +12265,14 @@ function installSubagentRelays(
           );
         }
       } catch (error) {
-        rendered.discardPullRequestCard?.();
         if (direct !== undefined || childRefusalOf(error) === "at-work") throw error;
         scrubbedHostLogger.warn("envoy: a topic event could not be written to its subagent", {
           sessionID: vars.subagentID,
           subject: frame.subject,
           error: messageFor(error),
         });
+      } finally {
+        rendered.discardPullRequestCard?.();
       }
     },
   };
@@ -12608,6 +12624,7 @@ function installSessionLifecycle(
       vars.subagentID = context.sessionManager.getSessionId();
       vars.subagentContext = context;
       const sessionFile = context.sessionManager.getSessionFile();
+      subagentInbox.restoreChecks(context);
       vars.parentTopicRelay = resolveSubagentTopicRelay(sessionFile, vars.subagentID);
       vars.workerDirectReply = createWorkerDirectReplyLink(
         sessionFile,
@@ -13821,7 +13838,7 @@ function installEnvoyToolExecute(
               subagentTopicTarget,
               named ?? [...subagentTopicTarget.topics.keys(), ...topicTurns.awaited()],
               saves,
-              closedCard !== undefined
+              closedCard
             );
             return unsubscribedTopics({ removed, kept: [] }, saves);
           }
