@@ -96,8 +96,8 @@ index bb85b19c..7ef1f369 100644
      nogo_diagnosticss = []
  
 @@ -80,7 +84,7 @@ def _go_test_impl(ctx):
-         ctx.attr,
          testfilter = "exclude",
+         deps = go_deps(ctx),
      )
 -    internal_archive = go.archive(go, internal_go_info)
 +    internal_archive = go.archive(go, internal_go_info, source_tags = source_tags)

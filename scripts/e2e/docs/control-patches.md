@@ -32,9 +32,10 @@ Analysis refuses one whose tags, services or env differ from the test it runs; t
 
 A control of a data file compiles nothing again.
 Any other control compiles and links again its test, and each Go command that the test's `data` holds, also a command that the patch does not touch.
-Where the patched library is a test, or a command in `cmd/<name>`, every other package of this repository is the one that a build without the control makes, since nothing imports a test or a command.
-For any other library, the control compiles again every package of this repository that the test builds.
-Third-party packages, the standard library and the build's own Go tools are the ones that a build without the control makes.
+Of this repository's other packages, the control compiles again the patched library and the packages that import it, directly or through others.
+It also compiles again a package with cgo dependencies or with a source or data file that a build action writes, since that file can depend on the patch, and the packages that import such a package.
+Where the patched library is a test, or a command in `cmd/<name>`, it compiles no other package again, since nothing imports a test or a command.
+Every other package, the standard library and the build's own Go tools are the ones that a build without the control makes.
 `_MAIN_IMPORTPATHS` in [`rules_go-control-patch-config.patch`](../../../bazel/patches/rules_go-control-patch-config.patch) tells this repository's packages from third-party ones by import path, so a new Go module with another prefix needs a line there.
 Without it, the module's packages build without this repository's build tags.
 A control that reaches its library through that module fails: with `the test passed against the mutant`, with `package conflict error` at the link, or in rules_go's analysis.
