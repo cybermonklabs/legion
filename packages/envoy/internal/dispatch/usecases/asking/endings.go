@@ -65,7 +65,9 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 	var written Written
 	var appended []*model.Event
 	var dismissed Dismissal
-	if err := a.readAhead(ctx, model.Ask{Answer: &model.AskAnswer{Selected: answer.Selected, Text: answer.Text}}); err != nil {
+	if err := a.readHeldAhead(ctx, askID, func(words *model.Ask) {
+		words.Answer = &model.AskAnswer{Selected: answer.Selected, Text: answer.Text}
+	}); err != nil {
 		return Written{}, err
 	}
 	named := answer.Named(a.Origins)

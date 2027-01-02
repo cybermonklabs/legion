@@ -8,6 +8,7 @@ go_library(
         "doctext.go",
         "editor_block.go",
         "gocopy.go",
+        "heads.go",
         "parts.go",
         "places.go",
         "same_document.go",

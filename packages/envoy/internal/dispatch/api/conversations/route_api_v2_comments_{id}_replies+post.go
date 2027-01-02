@@ -53,7 +53,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, commentDocumentMissingRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
-			conversationkit.MentionInvalidRefusal, conversationkit.CommentInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
+			conversationkit.MentionInvalidRefusal, conversationkit.CommentInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.DocumentServiceDownRefusal, core.PostDeletedRefusal,
 			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal, definitionLateRefusal,
 		},
 		Delegation: routing.DelegationCommentReply,

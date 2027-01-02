@@ -42,8 +42,8 @@ function blocksOf(text: string): [string, string][] {
   const mark = text.startsWith("\ufeff") ? 1 : 0;
   const starts = parser
     .parse(text)
-    .children.map(({ position }, index) =>
-      index === 0 ? 0 : text.slice(0, (position?.start.offset ?? 0) + mark).search(/[^\r\n]*$/)
+    .children.map(({ position }) =>
+      text.slice(0, (position?.start.offset ?? 0) + mark).search(/[^\r\n]*$/)
     );
   return types.map((type, index) => [
     type,
@@ -164,7 +164,7 @@ test("the editor reads the lines of the fence cases as they say", () => {
   }
 });
 
-const OPENED_BY_THE_EDITOR: Record<string, readonly string[]> = {
+const UNDER_A_DIRECTIVE_THAT_ONLY_THE_EDITOR_OPENS: Record<string, readonly string[]> = {
   "an indented line after a `:::` line whose attributes open no block": ["x `y`"],
   "a fence that closing colons do not end after a `:::` line that opens no block": [
     "~~~\nx",
@@ -184,7 +184,7 @@ test("the editor finds the code of the code table", () => {
       code: placesOf(row.body).code.map(({ start, end }) => code(cut(start, end))),
     }).toEqual({
       name: row.name,
-      code: [...(OPENED_BY_THE_EDITOR[row.name] ?? row.code.map(code))],
+      code: [...(UNDER_A_DIRECTIVE_THAT_ONLY_THE_EDITOR_OPENS[row.name] ?? row.code.map(code))],
     });
   }
 });

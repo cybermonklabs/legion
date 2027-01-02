@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -1482,7 +1483,7 @@ func (s *Server) CheckBody(ctx context.Context, field, body string) error {
 	case err != nil:
 		return err
 	}
-	return s.Deps.Texts.ReadAhead(ctx, body)
+	return refs.ReadBodyAhead(ctx, s.Deps.Texts, body, s.Deps.Origins)
 }
 
 func CapExceeded(w http.ResponseWriter, r *http.Request, field string, length, limit int) {

@@ -6,8 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"runtime"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -252,9 +255,16 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	}
 	var asks []InboxAsk
 	var askRanks []*meInboxPriorityRank
-	var agents []displaymodel.MyReplyRow
+	agents := make([]displaymodel.MyReplyRow, len(page.Agents))
 	threads := make([]displaymodel.MyReplyRow, len(page.Threads))
 	threadRanks := make([]*meInboxPriorityRank, len(page.Threads))
+	lines := myReplyLines{}
+	var linesRead sync.Mutex
+	keepLines := func(read myReplyLines) {
+		linesRead.Lock()
+		defer linesRead.Unlock()
+		maps.Copy(lines, read)
+	}
 	checkInNow := s.CheckInClock().Now()
 	group, groupCtx := duty.NewGroup(ctx, 0)
 	group.Go(func() error {
@@ -280,32 +290,46 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		return s.meInboxAtTheCut(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})
 	group.Go(func() error {
-		shaped, lines := make([]displaymodel.MyReplyRow, len(page.Agents)), myReplyLines{}
+		read := myReplyLines{}
 		for index, row := range page.Agents {
 			var err error
-			if shaped[index], err = scanMyAgentRow(row.Row, lines); err != nil {
+			if agents[index], err = scanMyAgentRow(row.Row, read); err != nil {
 				return err
 			}
 		}
-		lines.cutInto(ctx, shaped, s.Deps.Display.ForAnswer(), s.Deps.Origins)
-		shapeMyReplyRows(shaped, nil, titles, request.Trees)
-		agents = shaped
+		keepLines(read)
 		return nil
 	})
 	for start := 0; start < len(page.Threads); start += meInboxDecodeRows {
 		end := min(start+meInboxDecodeRows, len(page.Threads))
 		group.Go(func() error {
-			decoded, ranks, err := s.decodeInboxThreads(ctx, inbox.ThreadRowsApart(page.Threads[start:end]), checkInNow)
+			read := myReplyLines{}
+			decoded, ranks, err := s.decodeInboxThreads(ctx, inbox.ThreadRowsApart(page.Threads[start:end]), checkInNow, read)
 			if err != nil {
 				return err
 			}
-			shapeMyReplyRows(decoded, threadGates, titles, request.Trees)
+			keepLines(read)
 			copy(threads[start:end], decoded)
 			copy(threadRanks[start:end], ranks)
 			return nil
 		})
 	}
 	if err := group.Wait(); err != nil {
+		return MeInbox{}, err
+	}
+	lines.cutInto(ctx, s.Deps.Display.ForAnswer(), s.Deps.Origins, agents, threads)
+	shaping, _ := duty.NewGroup(ctx, 0)
+	shaping.Go(func() error {
+		shapeMyReplyRows(agents, nil, titles, request.Trees)
+		return nil
+	})
+	for rows := range slices.Chunk(threads, meInboxDecodeRows) {
+		shaping.Go(func() error {
+			shapeMyReplyRows(rows, threadGates, titles, request.Trees)
+			return nil
+		})
+	}
+	if err := shaping.Wait(); err != nil {
 		return MeInbox{}, err
 	}
 	_, atCut := asof.CutFrom(ctx)
@@ -496,8 +520,8 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread,
 	return parts, nil
 }
 
-func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow, checkInNow time.Time) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
-	threads, lines := make([]displaymodel.MyReplyRow, len(rows)), myReplyLines{}
+func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow, checkInNow time.Time, lines myReplyLines) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
+	threads := make([]displaymodel.MyReplyRow, len(rows))
 	ranks := make([]*meInboxPriorityRank, len(rows))
 	for index, row := range rows {
 		thread, answerWrite, err := scanMyReplyRow(ctx, row.Row, lines)

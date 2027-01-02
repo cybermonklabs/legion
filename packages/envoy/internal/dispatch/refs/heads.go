@@ -32,9 +32,8 @@ func FirstLineCut(body string, runes int) mentions.Cut {
 	return mentions.Cut{Text: body[:mark+len(line)], Limit: runes, Ellipsis: "…"}
 }
 
-func ItemExcerpt(body string, origins text.Origins) string { return itemCut(body).Head(origins) }
-
-func itemCut(body string) mentions.Cut { return mentions.Cut{Text: body, Limit: excerptRunes} }
+// ItemCut is the text of an item, to cut to the length that an edge at the item shows.
+func ItemCut(body string) mentions.Cut { return mentions.Cut{Text: body, Limit: excerptRunes} }
 
 func BlockExcerpt(markdown string, origins text.Origins) string {
 	return BlockCut(markdown).Head(origins)

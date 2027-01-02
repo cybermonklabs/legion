@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -31,8 +32,9 @@ type Target struct {
 
 var refsSources = KindsOf("artifact", string(ItemAsk), string(ItemComment), string(ItemMessage))
 
-func EditedTargets(previous, body string, origins text.Origins, found []text.Ref) []Target {
-	if ItemExcerpt(previous, origins) == ItemExcerpt(body, origins) {
+func EditedTargets(ctx context.Context, texts *doctext.Texts, previous, body string, origins text.Origins, found []text.Ref) []Target {
+	heads, err := texts.Heads(ctx, []mentions.Cut{ItemCut(previous), ItemCut(body)}, origins)
+	if err == nil && heads[0] == heads[1] {
 		return nil
 	}
 	kinds, ids := refTargets(found)
