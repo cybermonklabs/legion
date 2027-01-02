@@ -139,7 +139,7 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 	err = q.QueryRow(ctx, `
 		select (`+framesOf+`)::text
 		from graph_nodes held
-		cross join lateral (select `+store.CanonicalUUID("held.id")+` as id) run
+		cross join lateral (select `+store.CanonicalUUID("held.id")+` as id offset 0) run
 		where held.kind = $1 and held.id = $2 and held.state <> $3
 			and held.attributes->>'`+graphstore.AttributeSource+`' is distinct from '`+graphstore.InteractionSourceAgentRun+`'
 			and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4")+asked, args...).Scan(&frames)

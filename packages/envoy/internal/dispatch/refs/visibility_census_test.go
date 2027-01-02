@@ -108,7 +108,10 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	requireEachAuthorKindAnswersItsAuthorAlone(t, ctx, database)
 }
 
-var SeedStoreThroughItsWriters func(t *testing.T, ctx context.Context, database *store.Store)
+var (
+	SeedStoreThroughItsWriters   func(t *testing.T, ctx context.Context, database *store.Store)
+	StateNodesThroughTheBackfill func(t *testing.T, ctx context.Context, database *store.Store)
+)
 
 var viewNodeKind = regexp.MustCompile(`'([a-z_]+)'::text AS (?:from_kind|to_kind)`)
 

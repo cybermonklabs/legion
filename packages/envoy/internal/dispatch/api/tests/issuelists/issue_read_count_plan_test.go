@@ -167,11 +167,14 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	}
 	t.Logf("issue row before count: %d generic plans, %d custom plans", rowGeneric, rowCustom)
 
-	if _, err := database.Pool.Exec(ctx, `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
-		select 'block','SORT-2/doc-'||(n/2)::text||'#b1',
-		       'mentions','issue',$1,now(),'{"kind":"user","id":"alice"}',0,true
-		from generate_series(1,50000) n`, fixture.Key); err != nil {
-		t.Fatal(err)
+	const tuples, part = 50000, 5000
+	for first := 1; first <= tuples; first += part {
+		if _, err := database.Pool.Exec(ctx, `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
+			select 'block','SORT-2/doc-'||(n/2)::text||'#b1',
+			       'mentions','issue',$1,now(),'{"kind":"user","id":"alice"}',0,true
+			from generate_series($2::int,$3::int) n`, fixture.Key, first, first+part-1); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze graph_tuples`); err != nil {
 		t.Fatal(err)

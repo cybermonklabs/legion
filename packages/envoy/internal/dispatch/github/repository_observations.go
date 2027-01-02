@@ -56,12 +56,3 @@ const RepositoryNameNowSQLForNobody = `select last.repository from (
 			select from public.github_repository_observations known
 			where known.source = 'github_delivery' and known.repository_id = other.repository_id
 				and lower(answered.queried_repository) in (lower(known.repository), lower(known.previous_repository))))`
-
-// RepositoryIdentitiesSQLForNobody is each stored owner/name, in lower case, with the id of the repository that
-// GitHub last gave it to. A name can be used again after a rename, so two names are one repository only
-// where their ids are equal.
-const RepositoryIdentitiesSQLForNobody = `select distinct on (named.name) named.name, o.repository_id
-	from public.github_repository_observations o
-	cross join lateral (values (lower(o.repository)), (lower(o.previous_repository)), (lower(o.queried_repository))) named(name)
-	where named.name <> ''
-	order by named.name, o.last_observed_at desc, o.repository_id desc`

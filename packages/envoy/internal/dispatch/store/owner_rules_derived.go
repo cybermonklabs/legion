@@ -9,7 +9,8 @@ const OwnerWritesTextReferences ownerrule.Rule = "derive references from a write
 
 // OwnerStatesDerivedGraph preserves text-derived links and party facts whose hidden ends must not refuse the write.
 // A link that only says who wrote, answered, decided, kept or removed an item, or whose agent it is, is such a party fact:
-// whoever reads the item or the agent reads the person there.
+// whoever reads the item or the agent reads the person there. The kinds that a lens holds are counted under it too, one that
+// its writer may not see among them, so that a second kind is refused and the hidden one is not named.
 const OwnerStatesDerivedGraph ownerrule.Rule = "state text-derived links and party facts"
 
 // OwnerRecordsReachedSession records a delivery's reached session without granting its sender session content.

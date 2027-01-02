@@ -28,7 +28,10 @@ func activateGraphRowSecurity(classes RowSecurityList) {
 		if !found {
 			panic("graph relation has no canonical row-security class: " + name)
 		}
-		table.Unkeyed, table.Activated, table.ClosedLater = false, true, policyLater
+		table.Unkeyed, table.Activated = false, true
+		if !slices.Contains(relationshipPolicyTables, name) {
+			table.ClosedLater = policyLater
+		}
 		switch name {
 		case "graph_nodes":
 			table.Parents = append(slices.Clone(table.Parents), questionOfInteraction)

@@ -888,8 +888,11 @@ func (s *Server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	if repo == nil || s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return
 	}
-	known, err := s.Deps.Attributor.HeadAttributedTo(ctx, s.Deps.Store.Pool, checkIssueKey, sha)
-	if err != nil {
+	var known bool
+	if err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		known, err = s.Deps.Attributor.HeadAttributedTo(ctx, q, checkIssueKey, sha)
+		return err
+	}); err != nil {
 		slog.Warn("dispatch: read the pull request heads of a recorded result", "issue", checkIssueKey, "error", err)
 		return
 	}

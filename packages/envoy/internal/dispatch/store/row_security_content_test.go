@@ -419,7 +419,8 @@ func TestTheEventOfAChildBelongsToTheParentToo(t *testing.T) {
 	reads := func(t *testing.T, id int64, projects string, open bool) bool {
 		t.Helper()
 		predicate, err := RowSecurityPredicate(classes, "events", "t", RowSecurityViewer{
-			Projects: quoteLiteral(projects) + "::text[]", Open: strconv.FormatBool(open), Parties: "'{}'::text[]"})
+			Projects: quoteLiteral(projects) + "::text[]", Open: strconv.FormatBool(open), Parties: "'{}'::text[]",
+			ClosedRepositories: "'{}'::text[]", HiddenNamedRepositories: "'{}'::text[]"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -496,7 +497,8 @@ func TestAnAgentsAnswerInADefinitionIsOfTheAgentsProjectToo(t *testing.T) {
 	reads := func(table, row string) bool {
 		t.Helper()
 		predicate, err := RowSecurityPredicate(RowSecurityClasses, table, "t", RowSecurityViewer{
-			Projects: "'{SEEN}'::text[]", Open: "true", Parties: "'{person:carol}'::text[]"})
+			Projects: "'{SEEN}'::text[]", Open: "true", Parties: "'{person:carol}'::text[]",
+			ClosedRepositories: "'{}'::text[]", HiddenNamedRepositories: "'{}'::text[]"})
 		if err != nil {
 			t.Fatal(err)
 		}

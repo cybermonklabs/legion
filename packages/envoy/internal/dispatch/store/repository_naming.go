@@ -10,6 +10,7 @@ type repositoryLink struct {
 	project    string
 	repository string
 	held       string
+	indexed    bool
 }
 
 func issueProject(key string) string { return "split_part(" + key + ", '-', 1)" }
@@ -42,21 +43,21 @@ var (
 		{rows: "public.spec_sources naming_spec", project: "naming_spec.project_key", repository: "lower(naming_spec.repo)"},
 		{
 			rows: "public.issues naming_issue", project: "naming_issue.project_key", repository: "lower(naming_issue.repo)",
-			held: "naming_issue.repo is not null",
+			held: "naming_issue.repo is not null", indexed: true,
 		},
 	}
 	repositoryNamings = append(slices.Clone(repositoryOpenings),
 		repositoryLink{
 			rows: "public.pull_request_heads naming_head", project: issueProject("naming_head.issue_key"), repository: "lower(naming_head.repo)",
-			held: "naming_head.issue_key is not null",
+			held: "naming_head.issue_key is not null", indexed: true,
 		},
 		repositoryLink{
 			rows: "public.pull_request_heads naming_head", project: issueProject("naming_head.issue_key"), repository: "lower(naming_head.read_via)",
-			held: "naming_head.issue_key is not null and naming_head.read_via is not null",
+			held: "naming_head.issue_key is not null and naming_head.read_via is not null", indexed: true,
 		},
 		repositoryLink{
 			rows: "public.delivery_pull_requests naming_delivery", project: issueProject("naming_delivery.issue_key"), repository: "lower(naming_delivery.repo)",
-			held: "naming_delivery.issue_key is not null",
+			held: "naming_delivery.issue_key is not null", indexed: true,
 		},
 		repositoryLink{
 			rows: "public.pull_request_closes naming_close", project: issueProject("naming_close.issue_key"), repository: "lower(naming_close.repo)",
@@ -66,7 +67,7 @@ var (
 		},
 		repositoryLink{
 			rows: "public.check_results naming_result", project: issueProject("naming_result.check_issue_key"), repository: "lower(naming_result.commit_repo)",
-			held: "naming_result.commit_repo is not null",
+			held: "naming_result.commit_repo is not null", indexed: true,
 		},
 		repositoryLink{
 			rows: `public.merge_window_stack_lending naming_stack
@@ -90,7 +91,7 @@ var (
 		},
 		repositoryLink{
 			rows: "public.issue_external_links naming_link", project: issueProject("naming_link.issue_key"), repository: gitHubRepositoryOfLink("naming_link.url"),
-			held: gitHubRepositoryOfLink("naming_link.url") + " is not null",
+			held: gitHubRepositoryOfLink("naming_link.url") + " is not null", indexed: true,
 		},
 	)
 )
@@ -140,3 +141,12 @@ func RepositoryNamedByHiddenSQL(names, hidden string) string {
 	}
 	return "(" + strings.Join(links, "\n\t\tor ") + ")"
 }
+
+// RepositoryIdentitiesSQLForNobody is each stored owner/name, in lower case, with the id of the repository that
+// GitHub last gave it to. A name can be used again after a rename, so two names are one repository only
+// where their ids are equal.
+const RepositoryIdentitiesSQLForNobody = `select distinct on (named.name) named.name, o.repository_id
+	from public.github_repository_observations o
+	cross join lateral (values (lower(o.repository)), (lower(o.previous_repository)), (lower(o.queried_repository))) named(name)
+	where named.name <> ''
+	order by named.name, o.last_observed_at desc, o.repository_id desc`

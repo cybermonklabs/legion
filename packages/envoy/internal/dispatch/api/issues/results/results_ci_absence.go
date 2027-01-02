@@ -77,11 +77,11 @@ func (s *Server) ResultCISubject(ctx context.Context, q core.Queryer, check Reso
 	refused := func(detail string) error {
 		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
 	}
-	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, check.IssueKey, delivery.HeadAnswers{}, nil, nil)
+	heads, err := checkkit.Of(s.Server).JudgedHeads(ctx, q, check.IssueKey, delivery.HeadAnswers{}, nil)
 	if err != nil {
 		return checkkit.CheckStateSubject{}, err
 	}
-	subjects, err := checkkit.CheckStateSubjects(ctx, q, heads)
+	subjects, err := checkkit.JudgedSubjects(ctx, q, heads)
 	if err != nil {
 		return checkkit.CheckStateSubject{}, err
 	}

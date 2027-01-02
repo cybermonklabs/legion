@@ -105,7 +105,7 @@ func ConversationParentSQL(kind, id string) string {
 		union all
 		select ` + graphstore.PostKindSQL("placed.to_kind") + `, placed.to_id, true, placed.seq from (
 			` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
-		`t.from_kind = `+kind+` and t.from_id = `+id+` and t.kind = '`+graphstore.TuplePartOf+`'
+		`t.from_kind = `+store.SearchValue(kind)+` and t.from_id = `+store.SearchValue(id)+` and t.kind = '`+graphstore.TuplePartOf+`'
 				and t.to_kind <> '`+graphstore.KindValue+`' and t.to_kind in (`+conversationUnderKinds+`)`) + `
 		) placed
 		where placed.asserted
@@ -126,7 +126,7 @@ func conversationChildren(kind, id string) string {
 		union all
 		select placed.from_kind, placed.from_id, true from (
 			` + graphstore.CurrentTupleRead(`t.to_kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-		`t.to_kind = any(`+graphstore.PostKindsSQL(kind)+`) and t.to_id = `+id+` and t.kind = '`+graphstore.TuplePartOf+`'
+		`t.to_kind = any(`+graphstore.PostKindsSQL(kind)+`) and t.to_id = `+store.SearchValue(id)+` and t.kind = '`+graphstore.TuplePartOf+`'
 				and t.to_kind <> '`+graphstore.KindValue+`' and t.from_kind in (`+conversationPlacedKinds+`)`) + `
 		) placed
 		where placed.asserted and ` + kind + ` in (` + conversationParentKinds + `)

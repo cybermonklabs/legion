@@ -20,19 +20,19 @@ var conversationSuperseded = `exists (select from graph_tuples s
 		and s.from_kind = '` + graphstore.KindSupersession + `')`
 
 func answerTuple(ask, kind, bound string) string {
-	return `from graph_tuples t where t.from_kind = '` + graphstore.KindAsk + `' and t.from_id = ` + ask + ` and t.kind = '` + kind + `' and ` + bound
+	return `from graph_tuples t where t.from_kind = '` + graphstore.KindAsk + `' and t.from_id = ` + store.SearchValue(ask) + ` and t.kind = '` + kind + `' and ` + bound
 }
 
 func conversationResponders(kind, id string) string {
 	return `select r.from_kind, r.from_id, false from graph_tuples r
-		where r.to_kind = ` + kind + ` and r.to_id = ` + id + ` and r.kind = '` + graphstore.TupleRespondsTo + `' and r.to_kind <> '` + graphstore.KindValue + `'
+		where r.to_kind = ` + store.SearchValue(kind) + ` and r.to_id = ` + store.SearchValue(id) + ` and r.kind = '` + graphstore.TupleRespondsTo + `' and r.to_kind <> '` + graphstore.KindValue + `'
 			and exists (select from (` + graphstore.RespondsToSQL("r.from_kind", "r.from_id") + `) now where now.to_kind = r.to_kind and now.to_id = r.to_id)`
 }
 
 func conversationMadeAt(kind, id string) string {
 	return `coalesce((select c.created_at from comments c where c.id = ` + conversationPost(kind, id, "comment") + `),
 		(select a.created_at from ` + askrows.Judged(askrows.ID, askrows.CreatedAt) + ` a where a.id = ` + conversationPost(kind, id, "ask") + `),
-		(select n.made_at from graph_nodes n where n.kind = ` + kind + ` and n.id = ` + id + `))`
+		(select n.made_at from graph_nodes n where n.kind = ` + store.SearchValue(kind) + ` and n.id = ` + store.SearchValue(id) + `))`
 }
 
 // conversationSupersessions reads every mark of the issue that is not gone. A mark on an answer

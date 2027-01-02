@@ -120,7 +120,7 @@ func (u *Unsent) follower(ctx context.Context, lock store.OwnerLock, id, session
 	var row followerRow
 	if err := u.writes.Tx().QueryRow(ctx, `
 		select a.id::text, a.issue_key, a.artifact_id::text, `+refs.AskScopeColumn("a", "sp")+`::text,
-		       exists (select 1 from graph_nodes node where node.kind = $3 and node.id = a.id::text),
+		       exists (select 1 from graph_nodes node where node.kind = $3 and node.id = $1::uuid::text),
 		       f.ask_id is not null, coalesce(f.node_kind is not null, false), f.since, now()
 		from asks a
 		`+refs.AskScopeJoin("a", "sp")+`

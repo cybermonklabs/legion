@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -110,6 +111,41 @@ func WatchedRoutesOnRequests(t *testing.T, database *store.Store, served *api.Se
 	return routesUnderViewer(t, served, DirectServer(deps), nil, roles, func(route core.ApiRoute) bool {
 		return slices.Contains(names, route.Method+" "+route.Pattern)
 	})
+}
+
+// RoutesUnderPolicies is base with the named routes of served on a request store of database with row security on, also where
+// served runs them on its own store. A route that served refuses to limited members answers them here, so that the policies alone
+// decide what a caller gets. Each transaction of these routes reports its database role to roles.
+func RoutesUnderPolicies(t *testing.T, database *store.Store, served *api.ServerForTest, base http.Handler, roles *storetest.RequestRoles, names ...string) http.Handler {
+	t.Helper()
+	deps := served.Deps
+	deps.Store = storetest.Request(t, database)
+	deps.Requests = deps.Store
+	answers := map[string]core.ApiRoute{}
+	for _, route := range api.ServerRoutesForTest(DirectServer(deps)) {
+		answers[route.Method+" "+route.Pattern] = route
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", base)
+	missing := slices.Clone(names)
+	for _, route := range api.ServerRoutesForTest(served) {
+		name := route.Method + " " + route.Pattern
+		if !slices.Contains(names, name) {
+			continue
+		}
+		missing = slices.DeleteFunc(missing, func(wanted string) bool { return wanted == name })
+		if route.Sight == routing.SightOpenOnly {
+			route.Sight = routing.SightFiltered
+		}
+		route.OnRequestPool = true
+		mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, AnsweredBy(route, answers[name], func(r *http.Request) *http.Request {
+			return r.WithContext(roles.Watch(r.Context(), name))
+		})))
+	}
+	if len(missing) > 0 {
+		t.Fatalf("no route of the server is %v", missing)
+	}
+	return mux
 }
 
 // RoutesUnderViewer mounts the named routes of served with the handlers of answering, whose request pools need the viewer

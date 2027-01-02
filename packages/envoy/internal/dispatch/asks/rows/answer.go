@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -55,7 +56,7 @@ func nodeAnswerTuplesIn(table, id string) string {
 	return graphstore.CurrentTupleReadIn(table,
 		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
 		`t.kind, t.to_kind, t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+id+` and t.kind in (`+answerKindsList+`)`)
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+store.SearchValue(id)+` and t.kind in (`+answerKindsList+`)`)
 }
 
 var answerKindsList = `'` + strings.Join(AnswerKinds(), `', '`) + `'`
@@ -73,13 +74,13 @@ func NodeAnswerColumnIn(table, ask string) string {
 
 func nodeValueOf(ask, kind string) string {
 	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.kind`, `t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = (select `+ask+`.id::text) and t.kind = '`+kind+
 			`' and t.to_kind = '`+graphstore.KindValue+`'`) + `) f where f.asserted offset 0)`
 }
 
 func nodeRelationOf(ask, kind string) string {
 	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = (select `+ask+`.id::text) and t.kind = '`+kind+
 			`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) f where f.asserted limit 1 offset 0)`
 }
 
@@ -112,14 +113,14 @@ func nodeAnsweredAtTextOf(ask string) string {
 
 func firstAnsweredAtTextOf(ask string) string {
 	answeredAt := func(alias string) string {
-		return alias + `.from_kind = '` + graphstore.KindAsk + `' and ` + alias + `.from_id = ` + ask + `.id::text and ` +
+		return alias + `.from_kind = '` + graphstore.KindAsk + `' and ` + alias + `.from_id = (select ` + ask + `.id::text) and ` +
 			alias + `.kind = '` + graphstore.TupleAnsweredAt + `' and ` + alias + `.to_kind = '` + graphstore.KindValue + `'`
 	}
 	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer->>'at' when ` +
 		nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then (
 		select f.to_id from graph_tuples f
 		where ` + answeredAt("f") + ` and f.asserted
-			and f.seq > coalesce((select max(r.seq) from graph_tuples r where ` + answeredAt("r") + ` and not r.asserted), 0)
+			and f.seq > (select coalesce(max(r.seq), 0) from graph_tuples r where ` + answeredAt("r") + ` and not r.asserted)
 		order by f.seq limit 1) end`
 }
 
