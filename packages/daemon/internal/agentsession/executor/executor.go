@@ -667,9 +667,7 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		kept = callAttempt{Dir: r.Dir, Attempt: attempt, Launcher: launcher}
 		if keepErr := e.keepAttempt(r.Session, r.Call, kept); keepErr != nil {
 			if err == nil {
-				return e.refuseStart(ctx, r, spec.Output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher,
-					Proof: "the executor could not keep its attempt, so it did not ask the reaper to fork: " + keepErr.Error()},
-					fmt.Errorf("%w: %w", ErrNoFork, keepErr))
+				return e.refuseUnkept(ctx, r, spec.Output, gen, attempt, launcher, keepErr)
 			}
 			e.cfg.Logf("executor: %v", keepErr)
 		}

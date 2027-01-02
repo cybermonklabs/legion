@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -179,6 +180,26 @@ func noForkProof(launcher *reaper.Client, attempt uuid.UUID, why string) (string
 		return "", fmt.Errorf("executor: the reaper aborted attempt %s but does not prove that nothing was cloned under it", attempt)
 	}
 	return fmt.Sprintf("the reaper aborted attempt %s and proved that no clone was made under it: %s", attempt, why), nil
+}
+
+// refuseUnkept ends a call whose attempt this executor could not keep after the log granted its
+// right, so the reaper was never asked to clone for it. The claim the reaper holds proves
+// nothing, so the reaper aborts the attempt and proves that no clone was made before the call
+// ends as not_started on that proof. A reaper that cannot prove it leaves the right consumed:
+// the close is kept to try again before this executor reports on a stop, and the call is not
+// said to be not started.
+func (e *Executor) refuseUnkept(ctx context.Context, r command.Run, output string, gen *generation, attempt, launcher uuid.UUID, keepErr error) error {
+	why := "the executor could not keep its attempt, so it did not ask the reaper to fork: " + keepErr.Error()
+	proof, err := noForkProof(gen.launcher, attempt, why)
+	if err != nil {
+		e.closeFailed(ticketClose{session: r.Session, gen: gen, attempt: attempt, launcher: launcher,
+			what: "call " + r.Call, refused: keepErr}, err)
+		e.removeCall(r.Session, r.Call, output)
+		return fmt.Errorf("executor: %s could not keep its attempt %s, and its reaper did not prove that nothing was cloned: %w",
+			r.Call, attempt, errors.Join(keepErr, err))
+	}
+	return e.refuseStart(ctx, r, output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher, Proof: proof},
+		fmt.Errorf("%w: %w", ErrNoFork, keepErr))
 }
 
 // attemptIn is the reaper's record of one attempt. An attempt the reaper does not list is
