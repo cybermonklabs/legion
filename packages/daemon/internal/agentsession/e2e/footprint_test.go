@@ -937,6 +937,55 @@ func diagCPU() []uint64 {
 	return out
 }
 
+// diagProcCPU sums each live process's CPU seconds by command name: "<comm>" is the process's
+// own time, "<comm> waited children" the time of the children it has waited for.
+func diagProcCPU() map[string]float64 {
+	out := map[string]float64{}
+	dirs, err := os.ReadDir("/proc")
+	if err != nil {
+		return out
+	}
+	for _, d := range dirs {
+		if _, err := strconv.Atoi(d.Name()); err != nil {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", d.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		s := string(raw)
+		open, closing := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
+		if open < 0 || closing < open {
+			continue
+		}
+		comm, fields := s[open+1:closing], strings.Fields(s[closing+1:])
+		if len(fields) < 15 {
+			continue
+		}
+		tick := func(i int) float64 {
+			v, _ := strconv.ParseFloat(fields[i], 64)
+			return v / 100
+		}
+		out[comm] += tick(11) + tick(12)
+		out[comm+" waited children"] += tick(13) + tick(14)
+		out[comm+" count"]++
+	}
+	return out
+}
+
+func diagLastPID() int {
+	raw, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return 0
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) < 5 {
+		return 0
+	}
+	pid, _ := strconv.Atoi(fields[4])
+	return pid
+}
+
 func diagSummary(t *testing.T, kind, name string, ds []time.Duration) {
 	t.Helper()
 	if len(ds) == 0 {
@@ -975,6 +1024,7 @@ func (r *rig) diagPreload(n int) func() {
 	diagTurns.on, diagTurns.samples = true, map[string][]time.Duration{}
 	diagTurns.mu.Unlock()
 	cpu0, began := diagCPU(), time.Now()
+	procs0, pid0 := diagProcCPU(), diagLastPID()
 	return func() {
 		took := time.Since(began)
 		cpu1 := diagCPU()
@@ -995,6 +1045,22 @@ func (r *rig) diagPreload(n int) func() {
 				parts = append(parts, fmt.Sprintf("%s %.1f%%", names[i], 100*float64(cpu1[i]-cpu0[i])/float64(max(total, 1))))
 			}
 			t.Logf("DIAG host cpu over the preload (%d cpus): %s", runtime.NumCPU(), strings.Join(parts, ", "))
+		}
+		procs1, pid1 := diagProcCPU(), diagLastPID()
+		t.Logf("DIAG tasks created over the preload (last pid %d to %d): %d", pid0, pid1, pid1-pid0)
+		var classes []string
+		for class := range procs1 {
+			classes = append(classes, class)
+		}
+		for class := range procs0 {
+			if _, ok := procs1[class]; !ok {
+				classes = append(classes, class)
+			}
+		}
+		slices.Sort(classes)
+		for _, class := range classes {
+			d := procs1[class] - procs0[class]
+			t.Logf("DIAG cpu %-34s %8.2fs over the preload, %6.2f ms a session", class, d, 1000*d/float64(max(len(turns["turn.total"]), 1)))
 		}
 		names := slices.Sorted(maps.Keys(turns))
 		for _, name := range names {
