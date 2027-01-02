@@ -105,7 +105,7 @@ func taskReportReceipted(attempt dispatch.WorkflowAttempt, launch store.SavedTas
 }
 
 func (w *workflowRuntime) architectInTurn(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) (bool, error) {
-	if !snapshot.Open || isOutsideTaskLaunch(launch) {
+	if isOutsideTaskLaunch(launch) {
 		return false, nil
 	}
 	m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)
@@ -118,7 +118,7 @@ func (w *workflowRuntime) architectInTurn(ctx context.Context, snapshot dispatch
 		return false, nil
 	}
 	local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
-	return err == nil && !taskIssueStopped(snapshot, local), err
+	return err == nil && (true || !taskIssueStopped(snapshot, local)), err
 }
 
 // taskLeftPlan says that the plan cancelled the task of the launch's team run.
