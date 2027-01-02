@@ -106,12 +106,17 @@ func (l StoredList) firstSeq() uint64 {
 	return l.Entry.Seq
 }
 
-func (l StoredList) counts() uint64 { return cmp.Or(l.from, l.firstSeq()) }
+func (l StoredList) counts() uint64 { return cmp.Or(l.Entry.CountsFrom, l.firstSeq()) }
 
+// addList keeps one copy of each stored entry. One that History gave makes way for the log's own, since no mark can
+// hold a list without its stored text.
 func (s *session) addList(list StoredList) {
 	at, stands := slices.BinarySearchFunc(s.lists, list, func(a, b StoredList) int { return cmp.Compare(a.Entry.Seq, b.Entry.Seq) })
-	if !stands {
+	switch {
+	case !stands:
 		s.lists = slices.Insert(s.lists, at, list)
+	case s.lists[at].Raw == nil:
+		s.lists[at] = list
 	}
 }
 

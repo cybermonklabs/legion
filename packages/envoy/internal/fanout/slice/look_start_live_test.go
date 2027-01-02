@@ -228,7 +228,7 @@ func TestTheSumIsComparedOnceTheStartsOwnMessageEnded(t *testing.T) {
 }
 
 // The session left its old path at one message, one of somebody else follows, and its first list stands behind that. So
-// the list counts from the other one's number, and the look of a start between the two knows it by that number.
+// the list counts from the other one's number, and a start between the two has to look for it at its own.
 func TestAStartBelowAMovedSessionsFirstListNotesNoLoss(t *testing.T) {
 	rig := newRig(t)
 	session := rig.name(0)
