@@ -579,10 +579,11 @@ case $program in
     fi
     while IFS='|' read -r prefix version previous skip superseded resolved unnoted; do
       [ "$prefix" = "$1" ] || continue
-      if [[ $* == *' --force-patch '* && $superseded = false ]]; then
-        if [ "$skip" = true ]; then
-          case "$prefix" in pi-envoy-v) version=33.4.5 ;; claude-envoy-v) version=55.6.7 ;; *) exit 2 ;; esac
+      if [ "$skip" = true ]; then
+        if [[ $* == *' --force-patch '* && $superseded = false ]]; then
           skip=false resolved=$version unnoted=true
+        else
+          version=
         fi
       fi
       notes=false
@@ -1315,7 +1316,7 @@ class WorkflowRun:
             resolved = "" if is_sup else previous if is_skip else version if has_npm else ""
             if family == "legion_cli" and cli_previous is not None:
                 resolved = cli_previous
-            rows.append("|".join((prefix, "" if is_skip else version, previous, string(is_skip), string(is_sup),
+            rows.append("|".join((prefix, version, previous, string(is_skip), string(is_sup),
                                   resolved, string(family in unnoted))))
         replies = {families[family][0] + families[family][1]: (0, "state=deferred") for family in deferred} | (answers or {})
         self.base = {key: value for key, value in os.environ.items()
