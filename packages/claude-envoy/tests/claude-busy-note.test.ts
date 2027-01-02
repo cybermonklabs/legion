@@ -1846,7 +1846,11 @@ test.each([
       isGivenUp = true
       running.session.modGivenUp()
     })
-    const isLive = (): boolean => isGivenUp && server.connected()
+    let hasHandedOver = false
+    const isHandedOver = (): boolean => {
+      hasHandedOver ||= isGivenUp && server.connected()
+      return hasHandedOver
+    }
     let isShown = false
     const second = await startMod({
       version,
@@ -1873,12 +1877,12 @@ test.each([
     const sent = running.send(FIRST)
     await until("the end of the first terminal", () => killed.signal.aborted)
     const isOver = ({ state }: typeof sent): boolean => state.done || state.failed
-    await untilItComes(passes, () => isOver(sent), isLive)
+    await untilItComes(passes, () => isOver(sent), isHandedOver)
     const last = sent.state.failed ? running.send(FIRST) : sent
-    await untilItComes(passes, () => isShown || isOver(last), isLive)
+    await untilItComes(passes, () => isShown || isOver(last), isHandedOver)
     await second.run("turn.start", { text: "next", turnId: "next" })
     await second.request("next")
-    await untilItComes(passes, () => isOver(last), isLive)
+    await untilItComes(passes, () => isOver(last), isHandedOver)
     const rows = await at.showing(WORDS)
     expect({ isDone: last.state.done, repeats: rows.map(saysRepeat), isHeld }).toEqual({
       isDone: true,
