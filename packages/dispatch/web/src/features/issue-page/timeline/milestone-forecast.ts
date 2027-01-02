@@ -73,7 +73,7 @@ type ForecastPart =
   | ((ForecastDate | { readonly missing: string; readonly cycle?: true }) & {
       readonly gaps?: GapsByIssue;
       readonly dependencies?: DependencyGaps;
-      readonly datedIssues?: ReadonlySet<string>;
+      readonly coveredIssues?: ReadonlySet<string>;
     })
   | "pending"
   | undefined;
@@ -116,12 +116,12 @@ function latestPart(parts: readonly ForecastPart[]): ForecastPart {
   let missing: string | undefined;
   const gaps = new Map<string, ForecastGaps>();
   const dependencies = new Map<string, DependencyGap>();
-  const datedIssues = new Set<string>();
+  const coveredIssues = new Set<string>();
   for (const part of parts) {
     if (part === undefined) continue;
     if (part === "pending") return part;
     for (const [key, gap] of part.dependencies ?? []) dependencies.set(key, gap);
-    for (const key of part.datedIssues ?? []) datedIssues.add(key);
+    for (const key of part.coveredIssues ?? []) coveredIssues.add(key);
     for (const [issue, count] of part.gaps ?? []) {
       const held = gaps.get(issue);
       gaps.set(issue, {
@@ -147,11 +147,11 @@ function latestPart(parts: readonly ForecastPart[]): ForecastPart {
       latest = { at: part.at, ...(part.sooner ? { sooner: true } : {}) };
     }
   }
-  for (const key of datedIssues) dependencies.delete(`child:${key}`);
+  for (const key of coveredIssues) dependencies.delete(`child:${key}`);
   const partial = {
     ...(gaps.size > 0 ? { gaps } : {}),
     ...(dependencies.size > 0 ? { dependencies } : {}),
-    ...(datedIssues.size > 0 ? { datedIssues } : {}),
+    ...(coveredIssues.size > 0 ? { coveredIssues } : {}),
   };
   if (latest !== undefined) return { ...latest, knownAt, ...partial };
   return missing === undefined ? undefined : { missing, ...partial };
@@ -275,7 +275,6 @@ function workOf(read: IssueTimeline, now: number, named?: NamedWork): ForecastPa
   return {
     at: finish.at,
     ...(finish.sooner ? { sooner: true } : {}),
-    ...(named === undefined ? { datedIssues: new Set([read.issue_key]) } : {}),
     ...partial(),
   };
 }
@@ -332,8 +331,12 @@ export function milestoneForecasts(
         : read === null
           ? dependencyGap(`issue:${key}`, "unavailableIssue", "1 linked issue unavailable")
           : workOf(read, now, named);
-    if (named === undefined) issueWork.set(key, finish);
-    return finish;
+    const part =
+      named === undefined && finish !== undefined && finish !== "pending"
+        ? { ...finish, coveredIssues: new Set([key]) }
+        : finish;
+    if (named === undefined) issueWork.set(key, part);
+    return part;
   }
   function visit(key: string, milestone: MilestoneRead): ForecastPart {
     if (milestone.done_at !== null) return undefined;

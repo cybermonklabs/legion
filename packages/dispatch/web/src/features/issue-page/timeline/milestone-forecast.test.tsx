@@ -957,6 +957,30 @@ test.each([
   }
 );
 
+test.each([
+  ["it has no steps", timelineRead([], { issue_key: "OPS-2" }), "1 linked issue has no forecast"],
+  ["its timeline read fails", null, "1 linked issue unavailable"],
+  [
+    "it has one measured finish and two open tasks",
+    timelineRead([timelineTask("build"), timelineTask("check"), ...measuredTimelineTasks([2])], {
+      issue_key: "OPS-2",
+    }),
+    "2 tasks have no forecast",
+  ],
+] as const)(
+  "a whole child member uses only its own forecast count when %s",
+  (_name, child, count) => {
+    const issues = ["OPS-1", "OPS-2"];
+    const active = forecastMilestone({ issues, issue_details: issues.map(forecastMember) });
+    const parent = {
+      ...work("OPS-1", 2),
+      child_issues: [childIssue("OPS-2", "in_progress", { parent: "OPS-1" })],
+    };
+    const forecast = askForecast([active], { "OPS-1": parent, "OPS-2": child }).get("deliver");
+    expect(milestoneForecastWords(forecast)).toBe(`Not before Tue 24 Nov. ${count}`);
+  }
+);
+
 test("a named milestone gives its earliest day and counts work without a schedule", () => {
   const active = forecastMilestone({ tasks: ["prepare", "review", "deliver"] });
   const timeline = timelineRead(

@@ -777,8 +777,10 @@ Each milestone is a row on top, with its tasks a step in under it; **Tasks in no
 Its sign says whether it is done, under way, not started or blocked, and its words give its due day and its owner's estimate,
 such as **Due 8 Jan. Expected 6 Jan.**, **Expected 9 Jan, first said 6 Jan.**, or **No estimate.**
 After them comes the forecast at the speed recorded so far, such as **At the speed so far: Wed 7 Jan.**, or why there is none, such as **No forecast: 1 linked issue unavailable.**
+When part of the work has a known finish, **Not before Wed 7 Jan. 2 tasks have no forecast.** gives the latest known finish day and counts the work without a forecast.
 **Late: due 5 Jan.** is red only once the due day is over, for a milestone that is not done.
-Before that, an estimate on or after the due day is red, and so is a forecast after it, unless that forecast may come sooner.
+Before that, an estimate on or after the due day is red.
+A forecast is red when work with a known finish already extends past the due day, even if another part of the work may come sooner.
 An estimate whose day has passed, **Expected 1 Jan, not done.**, is red only when the milestone has no due day.
 A diamond marks the due day; a filled bar spans its tasks' work so far, an outline runs on to the estimate, and the part after the due day is red.
 A milestone marked done is done. Otherwise the sign shows the status its owner set, if any (`dispatch milestone set --status`).
