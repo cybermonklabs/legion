@@ -23,14 +23,12 @@ type refused string
 
 func (r refused) Error() string { return "the call is answered " + string(r) }
 
-type standing = func(f rolelease.Facts, by rolelease.Caller, epoch uint64) rolelease.Standing
-
 type reader struct {
 	*Engine
 	facts rolelease.Facts
 	by    rolelease.Caller
 	epoch uint64
-	may   standing
+	may   func(f rolelease.Facts, by rolelease.Caller, epoch uint64) rolelease.Standing
 	page  map[rolemailbox.ID]native.RoleMailCopy
 	list  *visible.PrivateList
 }
