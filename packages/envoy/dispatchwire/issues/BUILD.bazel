@@ -8,6 +8,7 @@ go_library(
         "delivery_rank.go",
         "document_lookup.go",
         "issue_read.go",
+        "issue_write.go",
         "patch.go",
         "state.go",
     ],

@@ -1,0 +1,46 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "issuecmd",
+    srcs = [
+        "add.go",
+        "issue.go",
+        "issue_claim.go",
+        "issue_claim_run.go",
+        "issue_create.go",
+        "issue_create_run.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/issuecmd",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/advice",
+        "//packages/envoy/internal/dispatchcli/recipients",
+        "//packages/envoy/internal/dispatchcli/subscribe",
+        "//packages/envoy/internal/dispatchcli/wholelist",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_test(
+    name = "issuecmd_test",
+    size = "small",
+    srcs = [
+        "helpers_test.go",
+        "issue_claim_test.go",
+        "issue_create_test.go",
+    ],
+    embed = [":issuecmd"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+        "//packages/envoy/internal/dispatchcli/recipients",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
