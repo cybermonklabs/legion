@@ -324,7 +324,7 @@ func TestAKeyWaitCutByItsBoundAnswersWhatItTookBefore(t *testing.T) {
 func TestTwoKeysThatShareANumberAreBothAnswered(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, false)
-	keys := OwnerLocks(Exclusive, []string{"issue:ACME-11286", "issue:ACME-178626"}).Keys()
+	keys := OwnerLocks(Exclusive, []string{"issue:ACME-176514", "issue:ACME-184695"}).Keys()
 	for _, c := range []struct {
 		name   string
 		s      KeyStatement
