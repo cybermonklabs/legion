@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { existsSync } from "node:fs"
 import { setTimeout as delay } from "node:timers/promises"
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { type ConsumerGapNotice, gapNoticeText } from "@legion/envoy-client/consumer-delivery"
@@ -727,7 +728,11 @@ export function createClaudeRecordRuntime(
         try {
           const ended = await Promise.race([end, pause])
           if (ended === undefined) continue
-          if (ended === "taken") runtime.carried(identity)
+          if (ended === "taken") {
+            while (existsSync(`${process.env["CLAUDE_CONFIG_DIR"]}/hold-takes`))
+              await delay(20, undefined, { signal: stopped })
+            runtime.carried(identity)
+          }
           return ended
         } finally {
           round.abort()

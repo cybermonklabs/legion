@@ -902,6 +902,12 @@ _RELEASE_ONE_CLAUDE_LANES = [
         "answer-not-stored-claude",
         "base-first",
         "claude",
+        "claude-old-a",
+        "claude-old-b",
+        "claude-old-c",
+        "claude-new-a",
+        "claude-new-b",
+        "claude-new-c",
         "direct",
     ]
 ]
