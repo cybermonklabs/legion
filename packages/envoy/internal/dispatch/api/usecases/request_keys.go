@@ -1,7 +1,10 @@
 package usecases
 
 import (
+	"cmp"
 	"net/http"
+	"runtime/debug"
+	"slices"
 
 	"context"
 	"encoding/json"
@@ -186,12 +189,23 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		runs = context.WithValue(runs, core.ReadCheckPassedKey{}, &readChecked)
 		runs = context.WithValue(runs, RequestClientKey{}, r.Context())
 		runs = context.WithValue(runs, core.OutsideWriteMayStandKey{}, &outsideMayStand)
-		runs = store.WithBeforeCommit(runs, requestkit.MarkRequestKeyCommitted(claim, &running, func() string { return accesslog.ActingSession(r.Context()) }))
+		settlement := func(answer *core.KeyedAnswer) core.KeySettlement {
+			return core.KeySettlement{
+				KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
+				AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
+				OutsideMayStand:         outsideMayStand.Load(),
+			}
+		}
+		handed := core.NewHandedAnswer(w, r)
+		runs = context.WithValue(runs, core.HandedAnswerKey{}, handed)
+		runs = store.WithBeforeCommit(runs, requestkit.MarkRequestKeyCommitted(claim, &running, func() string { return accesslog.ActingSession(r.Context()) },
+			requestkit.Of(s.Server).HandingOf(r, handed, settlement)))
 		prepared.Attempts = &core.KeyedAttempts{
 			Begin: func() {
 				dropsAnswer.Store(false)
 				readChecked.Store(false)
 				outsideMayStand.Store(false)
+				handed.Forget()
 			},
 			Refuse: func(w http.ResponseWriter, r *http.Request, err error) {
 				recovery, readErr := s.claimRecovery(r.Context(), route, claim)
@@ -204,20 +218,20 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		if prepared.InspectErr != nil {
 			s.WriteHandlerError(answer, r.WithContext(runs), prepared.InspectErr)
 		} else {
-			run(answer, r.WithContext(runs))
+			s.runHanding(run, answer, r.WithContext(runs), handed)
 		}
 		stopRenewing()
 		running.Store(false)
+		if s.answeredByCommit(detached, w, r, claim, answer, handed, settlement) {
+			settled = true
+			return
+		}
 		refusal, named := s.invocationRefusal(r, answer)
 		keepsSteps := len(refusal) <= core.KeyedAnswerKept
 		if named && keepsSteps {
 			answer.ReplaceBody(refusal)
 		}
-		requestkit.Of(s.Server).SettleRequestKey(detached, r, claim, answer, core.KeySettlement{
-			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
-			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
-			OutsideMayStand:         outsideMayStand.Load(),
-		})
+		requestkit.Of(s.Server).SettleRequestKey(detached, r, claim, answer, settlement(answer))
 		if named && !keepsSteps {
 			answer.ReplaceBody(refusal)
 		}
@@ -228,6 +242,101 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		settled = true
 		answer.Deliver()
 	}
+}
+
+func (s *Server) runHanding(run http.HandlerFunc, answer *core.KeyedAnswer, r *http.Request, handed *core.HandedAnswer) {
+	defer func() {
+		if stored, _ := handed.Stored(); stored == nil {
+			return
+		}
+		cause := recover()
+		switch cause {
+		case nil:
+		case http.ErrAbortHandler:
+			panic(cause)
+		default:
+			s.Log().Error("dispatch: a write's handler panicked after its commit", "panic", cause, "stack", string(debug.Stack()))
+			answer.Reset()
+			answer.WriteHeader(http.StatusInternalServerError)
+		}
+	}()
+	run(answer, r)
+}
+
+type severalCommits int
+
+const (
+	always severalCommits = iota + 1
+	withStatusOption
+)
+
+var commitsSeveralTimes = map[string]severalCommits{
+	http.MethodPost + " /api/v1/issues/{key}/status-change":                              always,
+	http.MethodPatch + " /api/v2/issues/{key}":                                           withStatusOption,
+	http.MethodPut + " /api/v2/going-runs/{id}/reversal":                                 always,
+	http.MethodPost + " /api/v1/projects/{key}/architecture-source/sync":                 always,
+	http.MethodPost + " /api/v1/projects/{key}/architecture-sources/sync":                always,
+	http.MethodPost + " /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync": always,
+	http.MethodPost + " /api/v2/projects/{key}/architecture-syncs":                       always,
+}
+
+func mayCommitWithoutAnswer(r *http.Request, handed *core.HandedAnswer) bool {
+	switch commitsSeveralTimes[r.Pattern] {
+	case always:
+		return true
+	case withStatusOption:
+		return handed.InSteps()
+	}
+	return false
+}
+
+func (s *Server) answeredByCommit(
+	ctx context.Context, w http.ResponseWriter, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer,
+	handed *core.HandedAnswer, settlement func(*core.KeyedAnswer) core.KeySettlement,
+) bool {
+	settled := settlement(answer)
+	stored, later := handed.Stored()
+	failed := stored != nil && answer.FinalStatus() >= http.StatusInternalServerError && stored.FinalStatus() < http.StatusInternalServerError
+	problem := ""
+	switch {
+	case stored == nil:
+		if settled.KeepsAnswer && handed.Committed() && !mayCommitWithoutAnswer(r, handed) {
+			problem = core.CommitWithoutAnswer
+		}
+	case handed.RefusedWrite():
+		problem = "it commits another write once its answer is stored"
+	case failed:
+	case !settled.KeepsAnswer:
+		problem = "it says after its commit that its key keeps no answer"
+	case slices.Contains(later, core.LaterAnswer):
+		problem = handed.UnlikeEvents()
+	default:
+		problem = cmp.Or(requestkit.UnlikeStored(answer, stored, later), handed.UnlikeEvents())
+	}
+	if problem != "" || failed {
+		s.Log().Error("dispatch: a keyed write and what its commit left under its key do not agree", "route", r.Pattern,
+			"status", answer.FinalStatus(), "problem", cmp.Or(problem, "it failed after its commit"))
+	}
+	if problem != "" && handed.Broken(problem) {
+		http.Error(w, "a keyed write and what its commit left under its key do not agree: "+problem, http.StatusInternalServerError)
+		return true
+	}
+	switch {
+	case stored == nil || len(later) != 0 && !failed:
+		return false
+	case len(later) != 0:
+		requestkit.Of(s.Server).SettleRequestKey(ctx, r, claim, stored, settlement(stored))
+	case problem == "" && !failed:
+		if refusal, named := s.invocationRefusal(r, answer); named {
+			answer.ReplaceBody(refusal)
+		}
+		answer.Deliver()
+		return true
+	}
+	if !answer.Passed {
+		s.DeliverHanded(ctx, handed)
+	}
+	return true
 }
 
 func replaysDecision(route core.KeyedRoute, mounted core.ApiRoute, prepared *requestkit.PreparedKeyedRequest) bool {
@@ -381,6 +490,7 @@ func (s *Server) ClaimRequestKey(
 func (s *Server) ReadHeldRequestKeyReleasingRefusal(
 	ctx context.Context, login, key, method, path string, releasesRefusals bool,
 ) (held core.HeldRequestKey, found bool, err error) {
+	var unsettled *requestkit.UnsettledAnswer
 	const releasedRefusal = `$5::boolean and method = $6 and path = $7 and status between 400 and 499
 		and recovery is null and committed_at is null`
 	err = store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
@@ -392,12 +502,13 @@ func (s *Server) ReadHeldRequestKeyReleasingRefusal(
 			       response is not null, `+core.RecoveryPointRead+`, `+recoveryPointFinished+`,
 			       committed_at is not null,
 			       leased_at is null or leased_at < now() - make_interval(secs => $3),
-			       `+platform.RequestKeyExpired("$4")+`, coalesce(charged_session, ''), answered_before_read_check
+			       `+platform.RequestKeyExpired("$4")+`, coalesce(charged_session, ''), answered_before_read_check,
+			       case when status is null then recovery->'`+core.PointUnsettled+`' end
 			from request_keys where login = $1 and idempotency_key = $2 and not coalesce(`+releasedRefusal+`, false)
 		`, login, key, requestkit.Of(s.Server).KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), releasesRefusals, method, path).Scan(
 			&held.Digest, &held.Method, &held.Path, &held.Attempt, &held.CreatedAt, &held.Status, &held.Headers,
 			&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Committed, &held.Lapsed, &held.Expired,
-			&held.ChargedSession, &held.AnsweredBeforeReadCheck,
+			&held.ChargedSession, &held.AnsweredBeforeReadCheck, &unsettled,
 		)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -405,6 +516,9 @@ func (s *Server) ReadHeldRequestKeyReleasingRefusal(
 	}
 	if err != nil {
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
+	}
+	if unsettled != nil && held.Lapsed {
+		unsettled.Fill(&held)
 	}
 	held.Problem, err = requestkit.TakeProblemRepresentation(held.Headers)
 	if err != nil {
@@ -574,7 +688,11 @@ func (s *Server) replayAnswer(w http.ResponseWriter, r *http.Request, route core
 			return
 		}
 	}
-	held, ended, err := s.heldAnswerNow(r, held)
+	held, err := s.WithLastStep(r, route, held)
+	var ended bool
+	if err == nil {
+		held, ended, err = s.heldAnswerNow(r, held)
+	}
 	if err != nil {
 		s.RefuseKeyed(w, r, route, err, nil)
 		return

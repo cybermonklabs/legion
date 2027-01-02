@@ -137,14 +137,18 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 
-	created, events, committed, err := s.WriteBroadcast(ctx, actor, body, delivery, recipients, excluded, recovery)
+	var answer broadcastCreated
+	_, events, committed, err := s.WriteBroadcast(ctx, actor, body, delivery, recipients, excluded, recovery, func(tx pgx.Tx, sent BroadcastRead, events []model.Event) error {
+		texttrees.ShapeBuilt(texttrees.Wanted(r), sent.attachTrees)
+		answer = broadcastCreated{BroadcastRead: sent, Excluded: excluded}
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusCreated, Body: answer, Events: events})
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.PublishAt(r.Context(), committed, events...)
-	texttrees.ShapeBuilt(texttrees.Wanted(r), created.attachTrees)
-	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: created, Excluded: excluded})
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]string, error) {
@@ -292,6 +296,7 @@ func (s *Server) WriteBroadcast(
 	recipients []BroadcastTarget,
 	excluded []core.BroadcastExclusion,
 	recovery core.RecoveryHandle[core.BroadcastRecovery],
+	written func(tx pgx.Tx, sent BroadcastRead, events []model.Event) error,
 ) (BroadcastRead, []model.Event, time.Time, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
@@ -343,15 +348,17 @@ func (s *Server) WriteBroadcast(
 	}); err != nil {
 		return BroadcastRead{}, nil, time.Time{}, err
 	}
-	if err := ledger.Commit(ctx); err != nil {
-		return BroadcastRead{}, nil, time.Time{}, err
-	}
-	sent.Recipients = make([]broadcastRecipient, len(recipients))
-	for position, recipient := range recipients {
-		copies[position].Deliveries = []model.CommentDelivery{attempts[position]}
-		sent.Recipients[position] = broadcastRecipient{
-			SessionID: recipient.sessionID, Message: core.NewShapedMessage(core.MessageOfComment(copies[position]), false), Replies: []core.ShapedMessage{},
+	if err := ledger.CommitReading(ctx, func(_ context.Context, tx pgx.Tx) error {
+		sent.Recipients = make([]broadcastRecipient, len(recipients))
+		for position, recipient := range recipients {
+			copies[position].Deliveries = []model.CommentDelivery{attempts[position]}
+			sent.Recipients[position] = broadcastRecipient{
+				SessionID: recipient.sessionID, Message: core.NewShapedMessage(core.MessageOfComment(copies[position]), false), Replies: []core.ShapedMessage{},
+			}
 		}
+		return written(tx, sent, slices.Concat(ledger.Events(), core.AppendedEvents(created...)))
+	}); err != nil {
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, sent.ID, body)
 	return sent, core.AppendedEvents(created...), ledger.CommittedAt(), nil

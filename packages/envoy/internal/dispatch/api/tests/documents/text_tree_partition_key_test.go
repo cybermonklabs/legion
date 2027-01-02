@@ -33,7 +33,7 @@ func TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked(t *testing
 			apitest.SeedExec(t, database, "the key", apitest.KeyedBookkeepingSeed, key)
 			var running atomic.Bool
 			running.Store(true)
-			keyed := store.WithBeforeCommit(ctx, requestkit.MarkRequestKeyCommittedForTest(testserver.ReadSeededRequestKeyClaim(t, database, "alice", key, 1), &running, func() string { return "" }))
+			keyed := store.WithBeforeCommit(ctx, requestkit.MarkRequestKeyCommittedForTest(testserver.ReadSeededRequestKeyClaim(t, database, "alice", key, 1), &running, func() string { return "" }, nil))
 			storetest.DropTextTreePartition(t, database, version)
 			if leftover != "" {
 				apitest.SeedExec(t, database, "a table that holds the partition's name", leftover)

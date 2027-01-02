@@ -487,7 +487,10 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first still holds it is
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks again after. Some
  * answers, such as most 5xx, are not stored (`storedAnswer`), so the next attempt runs the request
- * again - unless the first attempt's write committed, for which most routes answer
+ * again - unless the first attempt's write committed. A write stores its answer in its own
+ * transaction, so a repeat gets that answer also where the server ended before it answered, with
+ * each part that only a step after the commit knows given as not known. Where the write committed
+ * and its key holds no answer, such as one that held a secret, the repeat is
  * `409 IDEMPOTENCY_KEY_COMMITTED`. A repeat of a `POST /api/v2/definitions` that committed its
  * definition is answered that definition instead, without another model call.
  * On the comment, message, ask and result writes that hide unreadable rows, a repeat first passes
@@ -575,9 +578,10 @@ export const IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed";
  *  of the request is not known yet, and the client asks again under the same key. */
 export const IDEMPOTENCY_KEY_IN_FLIGHT = "KEY_IN_FLIGHT";
 
-/** The code of the `409` for a key whose write landed before its answer was lost: Dispatch will
- *  not run it again and has no answer to replay. The write is done; a client treats it as landed
- *  and reads again what it wrote, except a minted token's secret, which is shown once. */
+/** The code of the `409` for a key whose write landed and that holds no answer, such as one that
+ *  held a secret: Dispatch will not run it again and has no answer to replay. The write is done; a
+ *  client treats it as landed and reads again what it wrote, except a minted token's secret, which
+ *  is shown once. */
 export const IDEMPOTENCY_KEY_COMMITTED = "KEY_COMMITTED";
 
 /** The code a replay's body carries when Dispatch gives no copy of the first answer: one larger

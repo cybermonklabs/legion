@@ -623,6 +623,10 @@ func TestAReversalWhoseSecondRowConflictsFinishesUnderItsKey(t *testing.T) {
 			}
 			apitest.E4IssueTitle(t, w.Alice, first, "", "Unpublished log")
 			apitest.E4IssueTitle(t, w.Alice, last, "", applied)
+			if answers := apitest.CountRows(t, w.Db, `select count(*) from request_keys
+				where idempotency_key = $1 and (status is not null or response is not null or recovery ? 'unsettled_answer')`, key); answers != 0 {
+				t.Error("the key holds an answer after one row of two, want none before the reversal's own")
+			}
 
 			done := reverse()
 			apitest.RequireCommandStatus(t, "the reversal sent again", done, http.StatusOK)

@@ -629,9 +629,29 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			})
 		}
 	}
+	answer := func() any {
+		shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
+		if direct != nil {
+			return PostAnswer(r, shaped)
+		}
+		return PostAnswer(r, displaymodel.WithAdvice(core.CommentWriteResponse{
+			ShapedComment: shaped, AskWaitingOn: waitingOn, People: people, JoinedThread: joinedThread, Under: threadTarget.Under.address(),
+		}, advice))
+	}
+	awaitsAttempt := len(attempts) == 1 && onMessageRoute
+	if direct != nil {
+		awaitsAttempt = !direct.ReturnPending
+	}
 	err = s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs)
 	if err == nil {
-		err = ledger.CommitReading(r.Context(), keep)
+		err = ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, keep, func() core.WriteAnswer {
+			comment.Deliveries = attempts
+			handed := core.WriteAnswer{Status: http.StatusCreated, Body: answer(), Events: core.AppendedEvents(events...)}
+			if awaitsAttempt {
+				handed.Later = []string{core.LaterDeliveries}
+			}
+			return handed
+		}))
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -642,23 +662,15 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	}
 	comment.Deliveries = attempts
-	if direct != nil {
-		if direct.ReturnPending {
-			s.Hooks.AfterDeliveryCommitForAPI(r.Context(), core.DeliveryWrite{PostKind: model.IntentPostComment, PostID: comment.ID, IntentIDs: intentIDs})
-		} else {
-			s.awaitOneAttemptSettled(r.Context(), &comment, intentIDs)
-		}
-		direct.noted(r.Context(), comment)
-		AnswerPost(w, r, http.StatusCreated, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
-		return
-	}
-	if _, message := core.MessageRouteOf(r); message {
+	if awaitsAttempt {
 		s.awaitOneAttemptSettled(r.Context(), &comment, intentIDs)
+	} else if direct != nil {
+		s.Hooks.AfterDeliveryCommitForAPI(r.Context(), core.DeliveryWrite{PostKind: model.IntentPostComment, PostID: comment.ID, IntentIDs: intentIDs})
 	}
-	AnswerPost(w, r, http.StatusCreated, displaymodel.WithAdvice(core.CommentWriteResponse{
-		ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)), AskWaitingOn: waitingOn, People: people,
-		JoinedThread: joinedThread, Under: threadTarget.Under.address(),
-	}, advice))
+	if direct != nil {
+		direct.noted(r.Context(), comment)
+	}
+	core.WriteJSON(w, http.StatusCreated, answer())
 }
 
 func (s *Server) queueCreatedCommentRefresh(

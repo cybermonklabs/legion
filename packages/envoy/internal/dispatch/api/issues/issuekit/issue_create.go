@@ -567,7 +567,38 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			return
 		}
 	}
-	if err := ledger.CommitReading(r.Context(), s.GoingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
+	if advice != nil && input.SeededSpec() != "" {
+		advice.DocumentBlocks = documentkit.DocumentBlocksFor(documentReadBack, markdown)
+	}
+	answer := func(suggestions *displaymodel.Suggestions) any {
+		suggestions.TitleMatches = outcome.TitleMatches
+		suggestions.LikelyDuplicate = outcome.LikelyDuplicate
+		suggestions.NearCopyCheck = outcome.NearCopyCheck
+		return displaymodel.WithSuggestions(issue, advice, suggestions)
+	}
+	published := func() []model.Event {
+		appended := append([]*model.Event{event}, orders...)
+		if outageComment != nil {
+			appended = append(appended, outageComment)
+		}
+		return core.AppendedEvents(appended...)
+	}
+	last := s.GoingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)
+	if outage == nil {
+		keep := last
+		last = core.HandingOver(w, r, ledger, func(ctx context.Context, tx pgx.Tx) error {
+			ProjectWrittenIssue(ctx, tx, &issue)
+			if keep == nil {
+				return nil
+			}
+			return keep(ctx, tx)
+		}, func() core.WriteAnswer {
+			return core.WriteAnswer{
+				Status: http.StatusCreated, Body: answer(searchkit.ReplayedSuggestions()), Events: published(), Later: []string{"advice"},
+			}
+		})
+	}
+	if err := ledger.CommitReading(r.Context(), last); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -576,20 +607,13 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
 	// transaction is durable.
 	s.Deps.Docs.ScheduleSettlement(artifactID)
-	s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
-	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(orders...)...)
-	if outageComment != nil {
-		s.PublishAt(r.Context(), ledger.CommittedAt(), *outageComment)
-	}
+	s.PublishAt(r.Context(), ledger.CommittedAt(), published()...)
 	if outage != nil {
 		routing.WriteJSON(w, http.StatusOK, core.LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
 		return
 	}
 	if !recordInTx {
 		graphkit.Of(s.Server).RecordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
-	}
-	if advice != nil && input.SeededSpec() != "" {
-		advice.DocumentBlocks = documentkit.DocumentBlocksFor(documentReadBack, markdown)
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
 	// result rides the advice even if the advice read fails. Its time runs from the commit, so the
@@ -614,11 +638,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		Step: accesslog.CreateStepRan, MS: searchkit.Milliseconds(answeredAt.Sub(committed)), AnswerMS: answerMS,
 		EmbedMS: embedding.Took(answeredAt),
 	})
-	suggestions.TitleMatches = outcome.TitleMatches
-	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
-	suggestions.NearCopyCheck = outcome.NearCopyCheck
-	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &issue)
-	routing.WriteJSON(w, http.StatusCreated, displaymodel.WithSuggestions(issue, advice, suggestions))
+	routing.WriteJSON(w, http.StatusCreated, answer(suggestions))
 }
 
 var errExternalIssueExists = errors.New("another create made the issue of this external reference")
@@ -910,16 +930,13 @@ func (s *Server) respondWithExistingExternalIssue(
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := adviceReadTx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
+	var appended []model.Event
 	if verified.ID != 0 {
 		existing.LastSeq = verified.Seq
-		s.Publish(r.Context(), verified)
+		appended = append(appended, verified)
 	}
-	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &existing)
-	routing.WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, check.Suggestions))
+	ProjectWrittenIssue(r.Context(), adviceReadTx, &existing)
+	s.CommitAnswer(w, r, adviceReadTx, http.StatusOK, displaymodel.WithSuggestions(existing, advice, check.Suggestions), appended...)
 }
 
 func IsUniqueViolation(err error) bool {

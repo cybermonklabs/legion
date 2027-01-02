@@ -21,9 +21,15 @@ func OnMessageRoute(ctx context.Context) bool {
 }
 
 func AnswerPost(w http.ResponseWriter, r *http.Request, status int, value any) {
-	if route, ok := core.MessageRouteOf(r); ok {
-		trees := texttrees.Wanted(r)
-		value = displaymodel.Reshaped(value, func(payload any) any { return route.Answer(payload, trees) })
+	core.WriteJSON(w, status, PostAnswer(r, value))
+}
+
+// PostAnswer is value as the route of r answers it: a message route gives a post in the shape of a message.
+func PostAnswer(r *http.Request, value any) any {
+	route, ok := core.MessageRouteOf(r)
+	if !ok {
+		return value
 	}
-	core.WriteJSON(w, status, value)
+	trees := texttrees.Wanted(r)
+	return displaymodel.Reshaped(value, func(payload any) any { return route.Answer(payload, trees) })
 }

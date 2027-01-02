@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -59,6 +60,29 @@ func (capture *WriteEventCapture) Finish() []int64 {
 	defer capture.mu.Unlock()
 	capture.closed = true
 	return capture.Ids
+}
+
+// Appended is whom a write names before its transaction ends: the events that it observed and appended, and nobody yet.
+// An event that the transaction has not stored yet has no id, and is refused.
+func (capture *WriteEventCapture) Appended(appended []model.Event) (*model.WriteRecipients, error) {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	ids := append([]int64{}, capture.Ids...)
+	for _, event := range appended {
+		if event.ID == 0 {
+			return nil, fmt.Errorf("the answer of a write names its event %s before the event is stored", event.Type)
+		}
+		if !capture.closed && !slices.Contains(ids, event.ID) {
+			ids = append(ids, event.ID)
+		}
+	}
+	return &model.WriteRecipients{Known: capture.Complete, Items: []model.WriteRecipient{}, EventIDs: ids}, nil
+}
+
+func (capture *WriteEventCapture) observed() (ids []int64, complete bool) {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	return slices.Clone(capture.Ids), capture.Complete
 }
 
 type WriteCaptureKey struct{}

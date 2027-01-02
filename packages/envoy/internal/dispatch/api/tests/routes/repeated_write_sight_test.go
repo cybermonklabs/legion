@@ -894,7 +894,7 @@ func TestAKeyedWritesTransactionKeepsItsKeyAsTheOwnerOnARequestPool(t *testing.T
 	var running atomic.Bool
 	running.Store(true)
 	ctx := context.WithValue(store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true}), core.RequestKeyClaimKey{}, claim)
-	ctx = store.WithBeforeCommit(ctx, requestkit.MarkRequestKeyCommitted(claim, &running, func() string { return "" }))
+	ctx = store.WithBeforeCommit(ctx, requestkit.MarkRequestKeyCommitted(claim, &running, func() string { return "" }, nil))
 	tx, err := requests.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

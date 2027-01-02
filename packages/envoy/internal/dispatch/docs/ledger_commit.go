@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -121,6 +122,10 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 func (l *Ledger) AfterPublish(step func()) {
 	l.afterPublish = append(l.afterPublish, step)
 }
+
+// Events is the events that the ledger appended for its documents and publishes once it committed, each with the id that
+// the queue gave it: in the read of CommitReading it is all of them.
+func (l *Ledger) Events() []model.Event { return slices.Clone(l.events) }
 
 func (l *Ledger) publishEvents() {
 	if len(l.events) > 0 {

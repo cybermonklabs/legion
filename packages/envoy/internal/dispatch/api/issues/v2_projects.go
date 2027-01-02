@@ -201,12 +201,7 @@ func (s *Server) deletePriorityV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), event)
-	w.WriteHeader(http.StatusNoContent)
+	s.CommitAnswer(w, r, tx, http.StatusNoContent, nil, event)
 }
 
 func (s *Server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {

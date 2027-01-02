@@ -136,6 +136,7 @@ go_library(
         "going_routes.go",
         "going_withdrawn.go",
         "gone_subtree.go",
+        "held_delivery.go",
         "held_snapshot.go",
         "id_prefix.go",
         "inbox_dismiss.go",

@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -293,9 +292,18 @@ func TestIssueStateReasonSurvivesAProcessKilledBeforeItsAnswer(t *testing.T) {
 				t.Fatalf("backends waiting on the answer-settlement gate = %v, want exactly A's statement", waiting)
 			}
 
+			var closed bool
+			if err := pair.database.Pool.QueryRow(ctx, `select status = 'done' from issues where key = $1`, issue).Scan(&closed); err != nil || closed {
+				t.Fatalf("closed=%t, %v, while the answer waits to be stored; want both in one commit", closed, err)
+			}
+			reads := queueForTable(t, pair, "artifacts")
+			if err := gate.Rollback(ctx); err != nil {
+				t.Fatalf("release the answer's statement: %v", err)
+			}
+			reads.hold(t)
 			committed := readKilledIssueState(t, pair, path, issue, beforeSeq)
-			if !committed.unanswered || !committed.marked || committed.attempt != 1 {
-				t.Fatalf("before the kill: unanswered=%t committed=%t attempt=%d; want the first business commit with no stored status, headers or response",
+			if committed.unanswered || !committed.marked || committed.attempt != 1 {
+				t.Fatalf("before the kill: unanswered=%t committed=%t attempt=%d; want the first business commit with its answer",
 					committed.unanswered, committed.marked, committed.attempt)
 			}
 			original := requireKilledIssueStateCommit(t, committed, issue, beforeSeq, reason)
@@ -320,18 +328,14 @@ func TestIssueStateReasonSurvivesAProcessKilledBeforeItsAnswer(t *testing.T) {
 			}
 
 			pair.a.kill(t)
-			terminateBackend(t, pair, waiting[0])
 			if interrupted := testwait.Receive(t, "the killed request's client failure", first); interrupted.err == nil {
 				t.Fatalf("the killed request received an answer: %v", interrupted.answer)
 			}
 			afterKill := readKilledIssueState(t, pair, path, issue, beforeSeq)
-			if !afterKill.unanswered || !reflect.DeepEqual(afterKill, committed) {
-				t.Fatalf("terminating A and its orphaned statement changed the durable state:\nbefore %+v\nafter %+v", committed, afterKill)
+			if !reflect.DeepEqual(afterKill, committed) {
+				t.Fatalf("the end of A changed the durable state:\nbefore %+v\nafter %+v", committed, afterKill)
 			}
-			if err := gate.Rollback(ctx); err != nil {
-				t.Fatalf("release the gate after the orphaned statement is gone: %v", err)
-			}
-			setKeyLeaseAge(t, pair.database, committed.key, contracts.IdempotencyLease+time.Second)
+			reads.release(t)
 
 			for range 2 {
 				answer := pair.b.send(t, http.MethodPut, path, body, header)
