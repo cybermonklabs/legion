@@ -214,7 +214,7 @@ for (const row of rows) {
           await page.goto(`/issues/${issue.key}/comments/${comment.id}`);
           await expect(card).toHaveCount(1);
         },
-        reset: new RegExp(`/api/v1/issues/${issue.key}/comments(\\?.*)?$`),
+        reset: new RegExp(`/api/v2/issues/${issue.key}/comment-threads(\\?.*)?$`),
       });
       await expectSettled(card);
       record(measured);
@@ -246,7 +246,7 @@ test("Conversation draws a message of 8,000 list items without holding the main 
         await expect(card).toHaveCount(1);
         await openedTurnThread(page, card);
       },
-      reset: new RegExp(`/api/v1/issues/${issue.key}/comments(\\?.*)?$`),
+      reset: new RegExp(`/api/v2/issues/${issue.key}/comment-threads(\\?.*)?$`),
     });
     await expectSettled(card);
     record(measured);
@@ -321,7 +321,7 @@ test("a hover card of a comment of 8,000 list items draws without holding the ma
         await reference.hover();
         await expect(page.getByRole("tooltip")).toBeVisible();
       },
-      reset: new RegExp(`/api/v1/comments/${list.id}(\\?.*)?$`),
+      reset: new RegExp(`/api/v2/comments/${list.id}(\\?.*)?$`),
     });
     await expectSettled(page.getByRole("tooltip"));
     record(measured);

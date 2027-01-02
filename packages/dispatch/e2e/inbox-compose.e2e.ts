@@ -170,13 +170,10 @@ function nextPostRead(page: Page) {
   return page.waitForResponse(
     (response) =>
       response.request().method() === "GET" &&
-      /^\/api\/v1\/comments\/[^/]+$/.test(new URL(response.url()).pathname)
+      /^\/api\/v2\/comments\/[^/]+$/.test(new URL(response.url()).pathname)
   );
 }
 
-interface PostRead {
-  readonly comment: Comment;
-}
 async function deliveredCopies(id: string): Promise<BroadcastCreated["recipients"]> {
   let recipients: BroadcastCreated["recipients"] = [];
   await expect
@@ -910,7 +907,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     };
 
     await pickUnknownAlone();
-    const reads = await holdRequests(page, "GET", /\/api\/v1\/comments\/[^/]+$/);
+    const reads = await holdRequests(page, "GET", /\/api\/v2\/comments\/[^/]+$/);
     let queuedMessage: Comment;
     let queuedReadAnswer: Promise<Response>;
     try {
@@ -922,9 +919,9 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
       await expect
         .poll(
           async () => {
-            const answer = await page.request.get(`/api/v1/comments/${queuedMessage.id}`);
+            const answer = await page.request.get(`/api/v2/comments/${queuedMessage.id}`);
             expect(answer.ok(), `the post read answered ${answer.status()}`).toBe(true);
-            return ((await answer.json()) as PostRead).comment.deliveries?.at(-1)?.state;
+            return ((await answer.json()) as Comment).deliveries?.at(-1)?.state;
           },
           { message: "the server never settled the message", timeout: 20_000 }
         )
@@ -936,9 +933,9 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
       await reads.release();
     }
     const queuedReadResponse = await queuedReadAnswer;
-    expect(new URL(queuedReadResponse.url()).pathname).toBe(`/api/v1/comments/${queuedMessage.id}`);
-    const queuedRead = (await queuedReadResponse.json()) as PostRead;
-    expect(queuedRead.comment.deliveries?.at(-1)?.state).toBe("queued");
+    expect(new URL(queuedReadResponse.url()).pathname).toBe(`/api/v2/comments/${queuedMessage.id}`);
+    const queuedRead = (await queuedReadResponse.json()) as Comment;
+    expect(queuedRead.deliveries?.at(-1)?.state).toBe("queued");
     const envelopes = await queuedEnvelopesOf(queuedMessage.id);
     expect(envelopes.map((envelope) => envelope.subject)).toEqual([
       `notifications.agent.${unknown.session_id}`,
@@ -955,17 +952,17 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
 
     await pickUnknownAlone();
     const failure = `no live session ${unknown.session_id}`;
-    await page.route(/\/api\/v1\/comments\/[^/]+$/, async (route) => {
+    await page.route(/\/api\/v2\/comments\/[^/]+$/, async (route) => {
       if (route.request().method() !== "GET") return route.continue();
       const response = await route.fetch();
-      const read = (await response.json()) as PostRead;
-      const deliveries = (read.comment.deliveries ?? []).map((delivery) => ({
+      const read = (await response.json()) as Comment;
+      const deliveries = (read.deliveries ?? []).map((delivery) => ({
         ...delivery,
         error: failure,
         state: "failed",
       }));
       await route.fulfill({
-        json: { ...read, comment: { ...read.comment, deliveries } },
+        json: { ...read, deliveries },
         response,
       });
     });
@@ -976,7 +973,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     expect(failedLabel, "the failed send's outcome").toContain(unknown.session_id);
     expect(failedLabel, "the failed send's outcome").not.toContain("Stored");
     expect(failedLabel, "the failed send's outcome").not.toContain("Left out");
-    await page.unroute(/\/api\/v1\/comments\/[^/]+$/);
+    await page.unroute(/\/api\/v2\/comments\/[^/]+$/);
     await dialog.getByRole("button", { name: "Done" }).click();
     await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
@@ -1212,7 +1209,7 @@ test("a message to one agent with an issue picked is the comment that mentions i
     const commentRead = page.waitForResponse(
       (read) =>
         read.request().method() === "GET" &&
-        /^\/api\/v1\/comments\/[^/]+$/.test(new URL(read.url()).pathname)
+        /^\/api\/v2\/comments\/[^/]+$/.test(new URL(read.url()).pathname)
     );
     await dialog.getByRole("button", { name: "Send" }).click();
     const response = await commentAnswer;
@@ -1221,7 +1218,7 @@ test("a message to one agent with an issue picked is the comment that mentions i
     expect(posted.body).toContain(body);
     expect(writes, `the writes to agents:\n${described(writes)}`).toEqual([]);
     const comment = (await response.json()) as Comment;
-    expect(new URL((await commentRead).url()).pathname).toBe(`/api/v1/comments/${comment.id}`);
+    expect(new URL((await commentRead).url()).pathname).toBe(`/api/v2/comments/${comment.id}`);
     await expect(outcomeOf(page, builder.session_id)).toContainText("Sent", { timeout: 15_000 });
     expect(await outcomeOf(page, builder.session_id).textContent()).not.toContain("Left out");
   } finally {

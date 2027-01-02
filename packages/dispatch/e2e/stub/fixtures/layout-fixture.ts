@@ -2,12 +2,11 @@ import type {
   Actor,
   ArtifactWithTrees,
   CommentEventPayload,
-  CommentThreadPage,
-  CommentWithTrees,
   IssueDetails,
   IssueEventPayload,
 } from "@legion/contracts";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import type { CommentWithTrees } from "@legion/contracts/dispatch-api-v2";
 
 import type { Body, Result } from "../../../web/src/api/paths";
 import { keepTodaysConversation } from "../../conversation-option";
@@ -266,29 +265,30 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
     {
       answer: (world) =>
         answers({
-          comment: readComment(given, issueKey, world),
+          ...readComment(given, issueKey, world),
           replies: [],
-        } satisfies Result<"/api/v1/comments/{id}", "get">),
+        } satisfies Result<"/api/v2/comments/{id}", "get">),
       method: "GET",
-      path: `/api/v1/comments/${encodeURIComponent(given.comment.id)}`,
+      path: `/api/v2/comments/${encodeURIComponent(given.comment.id)}`,
     },
     {
       answer: (world, ask) => {
-        const page = { limit: String(MAX_THREAD_PAGE_LIMIT), order: "activity" };
+        const page = { limit: String(MAX_THREAD_PAGE_LIMIT) };
         const onIssue = matchesQuery(ask, page);
         if (!onIssue && !matchesQuery(ask, { ...page, artifact: document })) {
           throw new UnmodelledQuery("expected the first activity page for the issue or its spec");
         }
         const comment = readComment(given, issueKey, world);
         return answers({
-          before: null,
-          remaining: 0,
-          threads: onIssue ? [{ comment, last_activity_at: comment.created_at, replies: [] }] : [],
-        } satisfies CommentThreadPage);
+          items: onIssue ? [{ ...comment, last_activity_at: comment.created_at, replies: [] }] : [],
+          limit: MAX_THREAD_PAGE_LIMIT,
+          offset: 0,
+          total: onIssue ? 1 : 0,
+        } satisfies Result<"/api/v2/issues/{key}/comment-threads", "get">);
       },
       method: "GET",
-      path: `${issuePath}/comments`,
-      queries: ["artifact", "limit", "order"],
+      path: `/api/v2/issues/${encodeURIComponent(issueKey)}/comment-threads`,
+      queries: ["artifact", "limit"],
     },
     {
       answer: (_world, ask) => {
