@@ -67,6 +67,14 @@ func wayBack(all []Migration, version int) (string, error) {
 	return "", fmt.Errorf("no migration has version %d", version)
 }
 
+// WayBackOf returns the way back that migration's header holds: the last paragraph of its leading
+// comment lines, when that paragraph's last line ends with ";". It returns an error that wraps
+// ErrNoWayBack when the header says that the migration carries no way back, and another error when
+// the header says neither.
+func WayBackOf(migration Migration) (string, error) {
+	return wayBackOf(migration)
+}
+
 func wayBackOf(migration Migration) (string, error) {
 	var paragraph []string
 	for line := range strings.SplitSeq(migration.SQL, "\n") {
