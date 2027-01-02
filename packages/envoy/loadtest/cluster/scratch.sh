@@ -1600,7 +1600,6 @@ prepare_m1_multiply() {
   prepare_m1_job prepare-m1-word-scores 86400 "check of the keyword indexes' words (loadgen copy-fills -check-word-scores)" "the words of its keyword indexes were still checked" \
     "$2"$'\n'"$(copy_fills_script prepare-m1-word-scores "$PREPARE_M1_COPY_DIR" " -check-word-scores")"
   scratch_step search-items-1x "$started"
-  prepare_m1_migrate
 }
 
 prepare_m1_build() {
