@@ -63,7 +63,7 @@ func (d agentDocument) edit(t *testing.T, session, find, with string, preconditi
 	if d.deletes != 0 {
 		body["delete_count"] = d.deletes
 	}
-	return apitest.SessionRequest(t, d.handler, http.MethodPost, "/api/v1/artifacts/"+d.artifactID+"/edits", body)
+	return apitest.SessionRequest(t, d.handler, http.MethodPost, "/api/v2/artifacts/"+d.artifactID+"/edits", body)
 }
 
 func (d agentDocument) mustEdit(t *testing.T, session, find, with string) {
@@ -115,7 +115,7 @@ func decodedDuring(act func()) int64 {
 
 func readDocumentText(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
-	return readTextFrom(t, handler, "/api/v1/artifacts/"+artifactID+"/text?blocks=true")
+	return readTextFrom(t, handler, "/api/v2/artifacts/"+artifactID+"?include=text,blocks")
 }
 
 func readTextFrom(t *testing.T, handler http.Handler, target string) string {
@@ -135,7 +135,7 @@ func requireReadsWhatIsStored(t *testing.T, handler http.Handler, database *stor
 	if read := readDocumentText(t, handler, artifactID); read != stored {
 		t.Errorf("a read with the blocks answers %q, and the store holds %q", read, stored)
 	}
-	if read := readTextFrom(t, handler, "/api/v1/artifacts/"+artifactID+"/text"); read != stored {
+	if read := readTextFrom(t, handler, "/api/v2/artifacts/"+artifactID+"?include=text"); read != stored {
 		t.Errorf("a read answers %q, and the store holds %q", read, stored)
 	}
 	for _, text := range holds {
