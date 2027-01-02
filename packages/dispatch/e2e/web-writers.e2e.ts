@@ -16,12 +16,12 @@ import {
 } from "./agents";
 import {
   claimIssue,
-  createAgentMessage,
   createBroadcast,
   createComment,
   createIssue,
   createMessage,
   createProject,
+  dashboardOrigin,
   editComment,
   getComment,
   listAgentComments,
@@ -57,7 +57,7 @@ import { keptWrites } from "./keyed-writes";
 import { isMessageRoute, messageRouteRequests } from "./message-routes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
-import { expect, type Locator, type Page, type Response, test } from "./test";
+import { type BrowserContext, expect, type Locator, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
 const AGENT: FakeSession = {
@@ -71,7 +71,7 @@ const AGENT: FakeSession = {
 const AGENT_TARGET = `session:${AGENT.session_id}`;
 const AGENT_ACTOR = { id: AGENT.session_id, kind: "session" as const };
 
-async function postedId(response: Response): Promise<string> {
+async function postedId(response: Pick<Response, "json" | "url">): Promise<string> {
   const answer: unknown = await response.json();
   if (
     typeof answer !== "object" ||
@@ -82,6 +82,20 @@ async function postedId(response: Response): Promise<string> {
     throw new Error(`${response.url()} answered no post: ${JSON.stringify(answer)}`);
   }
   return answer.id;
+}
+
+async function postAsPage(
+  context: BrowserContext,
+  path: string,
+  key: string,
+  data: object
+): Promise<string> {
+  return postedId(
+    await context.request.post(path, {
+      data,
+      headers: { "Idempotency-Key": key, Origin: dashboardOrigin },
+    })
+  );
 }
 
 function posted(page: Page, path: string): Promise<Response> {
@@ -667,13 +681,12 @@ for (const standing of ["went out", "re-pressed"] as const) {
     await setLiveSessions([AGENT]);
     const key = randomUUID();
     const body = "Status of the rollout?";
-    const first = await createAgentMessage(
-      AGENT.session_id,
-      { body, delivery: "steer" },
-      { idempotencyKey: key }
-    );
     const alice = await asUser(browser, "alice");
     try {
+      const first = await postAsPage(alice, `/api/v1/agents/${AGENT.session_id}/messages`, key, {
+        body,
+        delivery: "steer",
+      });
       const page = await alice.newPage();
       await plantKept(page, keptAgentSend(key, body, standing));
       const messageRoutes = messageRouteRequests(page);
@@ -683,9 +696,9 @@ for (const standing of ["went out", "re-pressed"] as const) {
       expect(sentKey, "the key the resumed send went under").toBe(key);
       expect(response.request().postDataJSON()).toEqual({ body, delivery: "steer" });
       expect(response.ok(), `the resumed send answered ${response.status()}`).toBe(true);
-      expect(await postedId(response), "the post Dispatch answered the key with").toBe(first.id);
+      expect(await postedId(response), "the post Dispatch answered the key with").toBe(first);
       await expect.poll(() => keptWrites(page), { message: "a kept write is left" }).toBe(0);
-      expect(await agentPosts()).toEqual([{ body, id: first.id }]);
+      expect(await agentPosts()).toEqual([{ body, id: first }]);
       expect(messageRoutes, "the one message-route request is the resumed send").toEqual([
         `POST /api/v1/agents/${AGENT.session_id}/messages`,
       ]);
@@ -702,13 +715,12 @@ test("a send an old tab kept out past the resume window comes back for Retry, wh
   await setLiveSessions([AGENT]);
   const key = randomUUID();
   const body = "Status of the rollout?";
-  const first = await createAgentMessage(
-    AGENT.session_id,
-    { body, delivery: "steer" },
-    { idempotencyKey: key }
-  );
   const alice = await asUser(browser, "alice");
   try {
+    const first = await postAsPage(alice, `/api/v1/agents/${AGENT.session_id}/messages`, key, {
+      body,
+      delivery: "steer",
+    });
     const page = await alice.newPage();
     await plantKept(page, keptAgentSend(key, body, "stale"));
     const messageRoutes = messageRouteRequests(page);
@@ -723,8 +735,8 @@ test("a send an old tab kept out past the resume window comes back for Retry, wh
     const { key: sentKey, response } = await resumed;
     expect(sentKey, "the key Retry went under").toBe(key);
     expect(response.request().postDataJSON()).toEqual({ body, delivery: "steer" });
-    expect(await postedId(response), "the post Dispatch answered the key with").toBe(first.id);
-    expect(await agentPosts()).toEqual([{ body, id: first.id }]);
+    expect(await postedId(response), "the post Dispatch answered the key with").toBe(first);
+    expect(await agentPosts()).toEqual([{ body, id: first }]);
     expect(messageRoutes, "the one message-route request is Retry's").toEqual([
       `POST /api/v1/agents/${AGENT.session_id}/messages`,
     ]);
@@ -769,7 +781,6 @@ test("a Threads post an old tab kept out lands with the first post and refreshes
   const key = randomUUID();
   const body = "Is the rollout green?";
   const request = { body, delivery: "steer", target: AGENT_TARGET };
-  const first = await createMessage(issue.key, request, { idempotencyKey: key });
   const kept: KeptWrite = {
     carried: "POST",
     detail: { body, issueKey: issue.key },
@@ -789,6 +800,7 @@ test("a Threads post an old tab kept out lands with the first post and refreshes
   };
   const alice = await asUser(browser, "alice");
   try {
+    const first = await postAsPage(alice, `/api/v1/issues/${issue.key}/messages`, key, request);
     await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -812,7 +824,7 @@ test("a Threads post an old tab kept out lands with the first post and refreshes
     await page.goto(threadsPath(issue.key));
     const { key: sentKey, response } = await resumed;
     expect(sentKey, "the key the resumed post went under").toBe(key);
-    expect(await postedId(response), "the post Dispatch answered the key with").toBe(first.id);
+    expect(await postedId(response), "the post Dispatch answered the key with").toBe(first);
     await expect
       .poll(
         () => {
@@ -823,7 +835,7 @@ test("a Threads post an old tab kept out lands with the first post and refreshes
       )
       .toContain("read comments");
     expect((await listComments(issue.key)).map(({ body, id }) => ({ body, id }))).toEqual([
-      { body, id: first.id },
+      { body, id: first },
     ]);
     expect(messageRoutes, "the one message-route request is the resumed post").toEqual([
       `POST /api/v1/issues/${issue.key}/messages`,
