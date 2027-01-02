@@ -75,29 +75,42 @@ func issueReturnDelay(delivered uint64, spec ConsumerSpec) time.Duration {
 	return nakDelay(max(delivered, 1), spec)
 }
 
-type issueWarnings struct {
-	mu   sync.Mutex
-	last map[string]time.Time
+type issueLine int
+
+const (
+	issueLineFailed issueLine = iota
+	issueLineRefused
+)
+
+type issueLineKey struct {
+	line  issueLine
+	issue string
 }
 
-func (w *issueWarnings) level(issue string, now time.Time) slog.Level {
+type issueWarnings struct {
+	mu   sync.Mutex
+	last map[issueLineKey]time.Time
+}
+
+func (w *issueWarnings) level(line issueLine, issue string, now time.Time) slog.Level {
 	if w == nil {
 		return slog.LevelWarn
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if at, seen := w.last[issue]; seen && now.Sub(at) < issueReturnWarnEvery {
+	key := issueLineKey{line: line, issue: issue}
+	if at, seen := w.last[key]; seen && now.Sub(at) < issueReturnWarnEvery {
 		return slog.LevelDebug
 	}
 	if w.last == nil {
-		w.last = make(map[string]time.Time)
+		w.last = make(map[issueLineKey]time.Time)
 	}
-	for key, at := range w.last {
+	for seen, at := range w.last {
 		if now.Sub(at) >= issueReturnWarnEvery {
-			delete(w.last, key)
+			delete(w.last, seen)
 		}
 	}
-	w.last[issue] = now
+	w.last[key] = now
 	return slog.LevelWarn
 }
 

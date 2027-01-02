@@ -123,6 +123,74 @@ func TestARetainedEventWhoseIssueKeepsFailingComesBackLaterEachTimeAndSettlesOnc
 	warnedOnceAtFirstFailure(t, logs, "could not reconcile the issue affected by a retained event")
 }
 
+func TestARefusedIssueKeepsTheWarningOfItsNextReconcileError(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, refused, failed string
+		deliver               func(t *testing.T, run consumerRun, delivery *fakeDelivery)
+		first                 func(t *testing.T, spec ConsumerSpec) *fakeDelivery
+	}{
+		{
+			name:    "a Dispatch notification",
+			refused: "the reconcile queue took no more work for the issue, so the notification is returned for retry",
+			failed:  "could not settle the notification",
+			first: func(t *testing.T, spec ConsumerSpec) *fakeDelivery {
+				example := dependencyWakeExample(t)
+				var envelope envoyEnvelope
+				if err := json.Unmarshal(example, &envelope); err != nil {
+					t.Fatal(err)
+				}
+				return newDelivery(t, dispatchConsumerName(spec.Project), envelope.Topic, example, 1, spec.Clock.Now())
+			},
+			deliver: func(t *testing.T, run consumerRun, delivery *fakeDelivery) {
+				consumers := Consumers{spec: run.spec}
+				if !consumers.handoffIssue(t.Context(), delivery, &delivery.metadata, run) {
+					t.Fatal("the issue receiver passed over the event")
+				}
+			},
+		},
+		{
+			name:    "a retained event",
+			refused: "the reconcile queue took no more work for the issue, so the retained event is returned for retry",
+			failed:  "could not reconcile the issue affected by a retained event",
+			first: func(t *testing.T, spec ConsumerSpec) *fakeDelivery {
+				return newDelivery(t, "legion-tt-wakes", legionWakeSubject, nil, 1, spec.Clock.Now())
+			},
+			deliver: func(t *testing.T, run consumerRun, delivery *fakeDelivery) {
+				wake := ListenerWake{Kind: ListenerWakeRole, Role: "legion-tt-tt-1-implementer", Kept: true, At: run.spec.Clock.Now()}
+				run.acknowledgeTaskSource(t.Context(), delivery, &delivery.metadata, decodedMessage{Fact: wake}, run.position(&delivery.metadata, false))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			logs := &lockedBuffer{}
+			run := consumerRun{spec: returnSpec(t, logs), names: &issueNames{}, remade: &remadeFailures{}, warned: &issueWarnings{}}
+			first := tc.first(t, run.spec)
+			for n := uint64(1); n <= 4; n++ {
+				run.spec.HandoffIssue = func(_ context.Context, _ IssueHint, complete func(error)) bool {
+					if n <= 2 {
+						return false
+					}
+					complete(errPodNotReady)
+					return true
+				}
+				delivery := first.deliveredAgain(n)
+				tc.deliver(t, run, delivery)
+				if acks, terms, naks := delivery.asked(); acks != 0 || terms != 0 || len(naks) != 1 {
+					t.Fatalf("delivery %d of TT-1's %s: %d acks, %d terms, returns %v; want one return", n, tc.name, acks, terms, naks)
+				}
+			}
+			if refused := warnings(logs, tc.refused); len(refused) != 1 || !strings.Contains(refused[0], " delivered=1 ") {
+				t.Errorf("two refusals of TT-1 within a minute warned %q, want one warning, at the first delivery:\n%s", refused, logs)
+			}
+			if failed := warnings(logs, tc.failed); len(failed) != 1 || !strings.Contains(failed[0], " delivered=3 ") {
+				t.Errorf("two reconcile errors of TT-1 after its refusals, within a minute, warned %q, want one warning, at the first error:\n%s", failed, logs)
+			}
+		})
+	}
+}
+
 // TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce checks that a missing event is the
 // only failure before the intake acknowledges the notification. An old unconfirmed event is checked
 // by ID. Young notifications, stored events, failed reads and independent failures are retried.
