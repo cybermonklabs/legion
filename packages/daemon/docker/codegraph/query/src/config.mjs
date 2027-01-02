@@ -26,7 +26,7 @@
 //   CODEGRAPH_QUERY_DEFAULT_ANSWER_S (5400): the service's promise that a default-ref ask is answered within this time
 //     (c-r35 stops a default branch arm after 90 min). An older default build holds back a newer head of its
 //     repository for min(B, this time − 2B), B the full build time (none if 2B ≥ this time), so a stalled build
-//     leaves the newer head one B for a slot to free and one B for its build within it; past that hold the stalled
+//     leaves the newer head one B for a slot to free and one B for its build within it; past that hold the older
 //     build's slot counts as lost, and the newer head told preparing takes the next free slot
 //   CODEGRAPH_QUERY_GIT_BASE (https://github.com), CODEGRAPH_QUERY_ENGINE_ROOT (/opt/codegraph), CODEGRAPH_QUERY_CLI
 //   CODEGRAPH_QUERY_CODE_TREE (the git tree of the code the server runs; /v1/status names it with

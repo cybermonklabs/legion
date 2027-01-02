@@ -449,19 +449,24 @@ export function createService(settings, deps = {}) {
     const full = fullBuildTime(id).ms;
     return Math.min(full, Math.max(0, settings.defaultAnswerMs - 2 * full));
   };
-  // Whether b is a default build inside its hold at time t. One past its hold holds neither its repository (a newer
-  // head can start) nor a share of the default builds' slots (plan): its slot counts as lost until it ends (usableSlots).
+  // Whether b is a default build inside its hold at time t: it holds its repository (a newer head waits).
   const holding = (b, t) => b.default && b.startedAt > t - holdMs(b.prep.info.repositoryId);
   const defaultRunning = (id, t) =>
     [...builds.values()].some((b) => b.prep.info.repositoryId === id && holding(b, t));
   const canStartDefault = (prep, t) =>
     currentDefault(prep.info.repositoryId) === prep.commit &&
     !defaultRunning(prep.info.repositoryId, t);
-  // The build slots at time t less those of the default builds past their hold. The rules of plan follow this number:
-  // with two slots and one default build stalled, the slot left serves both queues as with maxBuilds 1, so the newer
-  // head its default ask was told preparing for takes the next free slot, not an explicit build.
+  // Whether b's slot counts as lost at time t: a default build past its hold whose commit a newer head of its
+  // repository superseded (stalled, or the slowest yet). It holds neither its repository nor a share of the default
+  // builds' slots (plan) until it ends. A default build of the current head keeps its share past its hold, with a hold
+  // of 0 from its start too, so a build that plan starts never changes the slots plan counts.
+  const lost = (b, t) =>
+    b.default && !holding(b, t) && currentDefault(b.prep.info.repositoryId) !== b.prep.commit;
+  // The build slots at time t less the lost ones. The rules of plan follow this number: with two slots and one lost,
+  // the slot left serves both queues as with maxBuilds 1, so the newer head its default ask was told preparing for
+  // takes the next free slot, not an explicit build.
   const usableSlots = (t) =>
-    settings.maxBuilds - [...builds.values()].filter((b) => b.default && !holding(b, t)).length;
+    settings.maxBuilds - [...builds.values()].filter((b) => lost(b, t)).length;
   // Whether a default-ref request asked for prep's commit (preparingDefault: told preparing or answered from an ancestor
   // inside the bound) while it is the default branch's head. With one usable build slot only a request told preparing
   // counts (toldPreparing): an ancestor still answers the others.
@@ -481,23 +486,22 @@ export function createService(settings, deps = {}) {
   // The queued builds in the order free slots take them, decided at one clock reading t, so pump and /v1/status agree
   // and each queued build is in exactly one class:
   // - first: the default branch's head of a repository that a default-ref request asked for (defaultAsked), where a
-  //   default build of it can start (canStartDefault), while the default builds inside their hold (holding), running
-  //   (however they started) and first before it, hold fewer than usableSlots − 1 slots; with one usable slot, any
-  //   number. So from two usable slots up, at least one slot always goes to the explicit queue while an explicit build
-  //   waits.
+  //   default build of it can start (canStartDefault), while the default builds not lost (lost), running (however they
+  //   started) and first before it, hold fewer than usableSlots − 1 slots; with one usable slot, any number. So from
+  //   two usable slots up, at least one slot always goes to the explicit queue while an explicit build waits.
   // - explicit: the other explicit builds, a head asked for by its commit too among them, the one asked for most
   //   recently first.
   // - default: the other catch-up builds (at most one per repository: a newer head drops the older, queue). One starts
   //   only while no explicit build waits, where its repository runs no default build inside its hold; it may take the
   //   last free slot. Those that can start at t come first, in queue order, then those held back, in queue order.
-  // Starting any of these changes no other's class or place, and the stalled builds' lost slots (usableSlots) stay
-  // lost, so the lists joined are the order in which successive free slots at t take the builds, ending with the
-  // held-back catch-ups, which no slot takes before their hold ends.
+  // A build that any of these starts is explicit or of its repository's current head, so it is never lost: starting one
+  // changes neither usableSlots nor another entry's class or place. The lists joined are the order in which successive
+  // free slots at t take the builds, ending with the held-back catch-ups, which no slot takes before their hold ends.
   function plan(t) {
     const slots = usableSlots(t);
     let room =
       slots >= 2
-        ? slots - 1 - [...builds.values()].filter((b) => holding(b, t)).length
+        ? slots - 1 - [...builds.values()].filter((b) => b.default && !lost(b, t)).length
         : Number.POSITIVE_INFINITY;
     const first = [];
     for (const prep of queue)
@@ -1524,8 +1528,8 @@ export function createService(settings, deps = {}) {
         queued: queued.length,
         // The queues joined are the order in which successive free slots take the queued builds now (plan):
         // defaultFirst (the default branch's head that a default request asked for, asked for explicitly too or not,
-        // where a default build can start, while the default builds inside their hold hold fewer than the usable slots
-        // − 1), then explicit (the one asked for most recently, lastAskedAt, first), then default (the other catch-up
+        // where a default build can start, while the default builds whose slot is not lost hold fewer than the usable
+        // slots − 1), then explicit (the one asked for most recently, lastAskedAt, first), then default (the other catch-up
         // builds, each while no explicit build waits: those that can start now first, then those held back).
         queues: {
           defaultFirst: order.first.filter(mine).map(queueEntry),

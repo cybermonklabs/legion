@@ -205,3 +205,53 @@ test("under the cap, status lists the queued default heads in the order free slo
   assert.ok(!started(q, c3), "legion's head started inside c2's hold");
   assert.equal(stateOf(q, c3, ID), "queued");
 });
+
+test("with no hold (B = 50 min), a default build just started keeps its share, so status order stays the start order", async (t) => {
+  const q = await quickService({ shared, settings: { maxBuilds: 2 } });
+  t.after(() => q.stop());
+  const { c1, c3, feature, pr } = q.up.commits;
+  // Both repositories record a 50-min build: 2B > D, so no default build holds a newer head back.
+  for (const id of [ID, INFRA_ID])
+    q.service.store.noteBuild(id, { commit: "1".repeat(40), ms: 50 * MIN });
+  q.setMain(c3);
+  git(infra.bare, "update-ref", "refs/heads/main", c3);
+  await askStarted(q, c1, c1);
+  await askStarted(q, feature, feature);
+
+  // Both default heads are told preparing; a pull request waits too.
+  await askQueued(q, "", c3);
+  const infraAsk = await askInfra(q, "");
+  assert.equal(infraAsk.status, 202, JSON.stringify(infraAsk.body));
+  await waitFor("agent-infra's head c3 to be queued", () => stateOf(q, c3, INFRA_ID) === "queued");
+  await askQueued(q, "pr:1", pr);
+  const order = async () => {
+    const res = await call(`${q.base}/v1/status`, {
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    });
+    assert.equal(res.status, 200);
+    const { queues } = JSON.parse(res.body.toString("utf8")).builds;
+    return [...queues.defaultFirst, ...queues.explicit, ...queues.default].map(
+      (p) =>
+        `${p.repositoryId === INFRA_ID ? "agent-infra" : "legion"} ${p.commit === c3 ? "c3" : "pr"}`
+    );
+  };
+  assert.deepEqual(await order(), ["legion c3", "legion pr", "agent-infra c3"]);
+
+  // legion's c3 takes the first free slot. Its build, of the current head, holds a default share from its start.
+  end(q, c1);
+  await waitFor("legion's c3 at the first free slot", () => started(q, c3));
+  const afterFirst = await order();
+
+  // The second free slot goes to the pull request, as status listed.
+  end(q, feature);
+  await waitFor(
+    "a build at the second free slot",
+    () => started(q, pr) || started(q, c3, INFRA_ID)
+  );
+  assert.ok(
+    started(q, pr),
+    "agent-infra's default head took the slot that status gave the pull request"
+  );
+  assert.ok(!started(q, c3, INFRA_ID));
+  assert.deepEqual(afterFirst, ["legion pr", "agent-infra c3"], "status after the first start");
+});
