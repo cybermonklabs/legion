@@ -9,6 +9,7 @@ go_library(
         "bridge_testhooks.go",
         "compose.go",
         "compose_testhooks.go",
+        "handoffs.go",
         "huma.go",
         "modules.go",
         "modules_testhooks.go",
