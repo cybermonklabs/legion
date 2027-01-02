@@ -997,7 +997,7 @@ func TestOldAndNewIntrospectionAnswersRollOutInEitherOrder(t *testing.T) {
 		rollback bool
 	}{
 		{"old8-new-reader", 8, false},
-		{"new6-old-reader", 6, false},
+		{"new6-new-reader", 6, false},
 		{"broker-rollback-to8", 6, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
