@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -20,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var (
@@ -47,6 +45,7 @@ type checkInReportedBody struct {
 type reportTask struct {
 	id, name string
 	underWay bool
+	from     *issues.TimelineRun
 }
 
 const reportWordLimit = 150
@@ -80,12 +79,17 @@ func (s *Server) recordCheckInReport(w http.ResponseWriter, r *http.Request, rec
 	}
 	var tasks []reportTask
 	if err == nil {
-		tasks, err = s.reportTasks(ctx, issueKey)
+		tasks, err = s.reportTasks(r, issueKey)
 	}
 	fields := taskIDsOf(checkinreport.Clean(input.Fields), tasks)
 	if err == nil {
 		err = reportFieldsRefusal(fields, tasks)
 	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	person, err := s.personName(ctx, row.OwnerLogin)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -98,7 +102,7 @@ func (s *Server) recordCheckInReport(w http.ResponseWriter, r *http.Request, rec
 	comment.Body, comment.ReplyTo, comment.Actor = checkinreport.Text(issueKey, fields, names), &row.ThreadID, supplied
 	conversationkit.Of(s.Server).ValidateAndWriteReport(w, r, core.IssueOwner(issueKey), comment, &conversationkit.CommentReport{
 		Mark:   reportMark(issueKey, row.ID, session.ID, credential, fields),
-		Advice: reportAdvice(issueKey, row.OwnerLogin, fields, tasks),
+		Advice: reportAdvice(issueKey, person, fields, tasks),
 	}, recovery)
 }
 
@@ -166,60 +170,16 @@ func reportMark(issueKey, id, session string, credential []byte, fields checkinr
 	}
 }
 
-func (s *Server) reportTasks(ctx context.Context, issueKey string) ([]reportTask, error) {
-	steps, err := issues.Of(s.Server).ReadIssueSteps(ctx, issueKey)
+func (s *Server) reportTasks(r *http.Request, issueKey string) ([]reportTask, error) {
+	states, err := issues.Of(s.Server).ReadTaskStates(r, issueKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the tasks of %s: %w", issueKey, err)
 	}
-	names := map[string]string{}
-	err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
-		if err != nil {
-			return err
-		}
-		plans, err := workflowstore.IssuesPlans(ctx, tx, []string{issueKey})
-		if err != nil {
-			return err
-		}
-		versions := plans[issueKey].Versions
-		if err := issues.RedactVisiblePlanVersions(ctx, tx, versions); err != nil {
-			return err
-		}
-		for _, made := range versions {
-			for _, task := range made.Plan.Tasks {
-				if label := contracts.FirstNonEmptyLine(task.Text); label != "" {
-					names[task.ID] = label
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read the task names of %s: %w", issueKey, err)
-	}
-	tasks := make([]reportTask, 0, len(steps.Tasks))
-	for _, task := range steps.Tasks {
-		tasks = append(tasks, reportTask{id: task.Task, name: names[task.Task], underWay: underWay(task)})
+	tasks := make([]reportTask, 0, len(states))
+	for _, state := range states {
+		tasks = append(tasks, reportTask{id: state.Task, name: state.Name, underWay: state.UnderWay, from: state.From})
 	}
 	return tasks, nil
-}
-
-func underWay(task model.StepTask) bool {
-	// Under way: a run of a step past planning began, and not every step that the plan gives the
-	// task passed. The timeline's rule replaces this one once both stand on main.
-	done := len(task.Planned) > 0
-	for _, step := range task.Planned {
-		done = done && step.State == "passed"
-	}
-	if done {
-		return false
-	}
-	for _, step := range task.Steps {
-		if phase := workflowstore.StepPhase(step.Kind, step.Role, step.Type); phase != "" && phase != "plan" && step.StartedAt != nil {
-			return true
-		}
-	}
-	return false
 }
 
 func taskOf(tasks []reportTask, said string) (reportTask, bool) {

@@ -10,11 +10,24 @@ import { withWriteRecipients } from "./results";
 const WORD_LIMIT = 150;
 
 const LABEL =
-  /^(overall|finished|doing|from you|blocked(?:\s+[^:]{0,80})?|task\s+[^:]{1,80})\s*:(.*)$/i;
+  /^(overall|finished|doing|from you|tasks|blocked(?:\s+[^:]{0,80})?|task\s+[^:]{1,80})\s*:(.*)$/i;
+
+const BULLET = /^(?:[-*+•]|\d+[.)])\s+/;
+
+const NAMED = [
+  /^\[([^\]]+)\]\(([^)\s]+)\)\s*:\s*(.*)$/,
+  /^\*\*([^*]+?)\s*:?\s*\*\*\s*:?\s*(.*)$/,
+  /^([^:[\]*]{1,80}?)\s*:\s+(.*)$/,
+];
 
 export interface ParsedReportForm {
   readonly report: CheckInReportFields;
   readonly stray: readonly string[];
+}
+
+interface Part {
+  readonly text: string;
+  readonly bullet: boolean;
 }
 
 function stripChars(text: string, chars: string, { start = true, end = true } = {}): string {
@@ -25,48 +38,109 @@ function stripChars(text: string, chars: string, { start = true, end = true } = 
   return text.slice(from, to);
 }
 
+function named(line: string): { name: string; rest: string } | undefined {
+  for (const form of NAMED) {
+    const match = form.exec(line);
+    if (!match) continue;
+    if (match.length === 4) {
+      const [, name = "", link = "", rest = ""] = match;
+      return { name: name.trim(), rest: `${rest.trim()} ([${name.trim()}](${link}))`.trim() };
+    }
+    return { name: (match[1] ?? "").trim(), rest: (match[2] ?? "").trim() };
+  }
+  return undefined;
+}
+
+function joined(parts: readonly Part[]): string {
+  let text = "";
+  for (const { text: part, bullet } of parts) {
+    if (part === "") continue;
+    text = text === "" ? part : `${text}${bullet && !/[.;:!?]$/.test(text) ? ";" : ""} ${part}`;
+  }
+  return text.trim();
+}
+
+// parseReportForm reads the form that reportForm prints, and the text of the check-in prompt that
+// agents write in a thread: "**Overall:**", "**Finished:**", "**Doing:**", "**Blocked:**",
+// "**From you:**", then "**Tasks:**" with one "<task name>: <line>" item for each task.
 export function parseReportForm(text: string): ParsedReportForm {
-  const single: Record<"overall" | "finished" | "doing" | "from you", string[]> = {
+  const single: Record<"overall" | "finished" | "doing" | "from you", Part[]> = {
     overall: [],
     finished: [],
     doing: [],
     "from you": [],
   };
-  const blocked: [string, string[]][] = [];
-  const tasks = new Map<string, string[]>();
+  const blocked: [string, Part[]][] = [];
+  const tasks = new Map<string, Part[]>();
   const stray: string[] = [];
-  let current: string[] | undefined;
+  let current: Part[] | undefined;
+  let section: "single" | "blocked" | "tasks" | undefined;
+  let taskList = false;
+  const addTask = (name: string, rest: string) => {
+    current = tasks.get(name) ?? [];
+    tasks.set(name, current);
+    if (rest !== "") current.push({ text: rest, bullet: false });
+  };
+  const addBlocked = (what: string, cause: string) => {
+    const entry: [string, Part[]] = [what, []];
+    blocked.push(entry);
+    current = entry[1];
+    if (cause !== "") current.push({ text: cause, bullet: false });
+  };
   for (const raw of text.split(/\r\n?|\n/)) {
     const line = raw.trim();
     if (line === "" || line.startsWith("#")) continue;
+    const bullet = BULLET.test(line);
+    const item = line.replace(BULLET, "");
     const match = LABEL.exec(line.replace(/^[>*_\-\s]+/, ""));
     const label = match && stripChars(match[1]?.trim() ?? "", "*_", { start: false }).trim();
     const low = label?.replace(/\s+/g, " ").toLowerCase();
-    if (match && label && low && (low !== "task" || label.length > 4)) {
+    if (
+      match &&
+      label &&
+      low &&
+      (low !== "task" || label.length > 4) &&
+      !(section === "tasks" && bullet && low.startsWith("task "))
+    ) {
       const body = stripChars((match[2] ?? "").trim(), "*_", { end: false }).trim();
-      const named = label.replace(/\s+/g, " ");
-      if (low.startsWith("task ")) {
-        const id = stripChars(
-          named.slice(5).trim().split(/\s+/)[0] ?? "",
-          "`*_\"'()"
-        ).toLowerCase();
-        current = tasks.get(id) ?? [];
-        tasks.set(id, current);
+      const name = label.replace(/\s+/g, " ");
+      taskList = low === "tasks";
+      if (low === "tasks") {
+        section = "tasks";
+        current = undefined;
+        const first = body === "" ? undefined : named(body);
+        if (first) addTask(first.name, first.rest);
+        else if (body !== "") stray.push(body);
+      } else if (low.startsWith("task ")) {
+        section = "tasks";
+        addTask(
+          stripChars(name.slice(5).trim().split(/\s+/)[0] ?? "", "`*_\"'()").toLowerCase(),
+          body
+        );
       } else if (low.startsWith("blocked")) {
-        const entry: [string, string[]] = [stripChars(named.slice(7).trim(), "`*_"), []];
-        blocked.push(entry);
-        current = entry[1];
+        section = "blocked";
+        addBlocked(stripChars(name.slice(7).trim(), "`*_"), body);
       } else {
+        section = "single";
         current = single[low as keyof typeof single];
+        if (body !== "") current.push({ text: body, bullet: false });
       }
-      if (body !== "") current?.push(body);
+      continue;
+    }
+    const task = section === "tasks" && (taskList || bullet) ? named(item) : undefined;
+    if (task) {
+      addTask(task.name, task.rest);
+    } else if (section === "blocked" && bullet) {
+      const last = blocked.at(-1);
+      if (last && last[0] === "" && last[1].length === 0) blocked.pop();
+      const thing = /^(?:\[|\*\*)/.test(item) ? named(item) : undefined;
+      addBlocked(thing?.name ?? "", thing?.rest ?? item);
     } else if (current !== undefined) {
-      current.push(line);
+      current.push({ text: item, bullet });
     } else {
       stray.push(line);
     }
   }
-  const joined = (parts: readonly string[]) => parts.join(" ").trim();
   return {
     report: {
       overall: joined(single.overall),
@@ -97,6 +171,12 @@ function reminder(view: CheckInReportFormView, key: string, path: string): strin
   ].join("\n");
 }
 
+function stateFrom(run: NonNullable<CheckInReportFormView["tasks"]>[number]["state_from"]): string {
+  if (!run) return "";
+  const by = run.session_id === "" ? "" : ` by session ${run.session_id}`;
+  return ` Under way by its ${run.role} run ${run.attempt}, started ${run.started_at ?? "at a time not known"}${by}.`;
+}
+
 export function reportForm(view: CheckInReportFormView, key: string): string {
   const p = view.person;
   const tasks = view.tasks ?? [];
@@ -115,7 +195,10 @@ export function reportForm(view: CheckInReportFormView, key: string): string {
       : [
           "",
           "# One line for each task under way. Dispatch shows the task's name above your line.",
-          ...tasks.flatMap(({ task, name }) => [`# ${task}: "${name}"`, `Task ${task}: `]),
+          ...tasks.flatMap(({ task, name, state_from }) => [
+            `# ${task}: "${name}".${stateFrom(state_from)}`,
+            `Task ${task}: `,
+          ]),
         ]),
   ].join("\n")}\n`;
 }

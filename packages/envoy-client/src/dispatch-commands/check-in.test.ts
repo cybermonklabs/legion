@@ -30,8 +30,20 @@ const VIEW: CheckInReportFormView = {
   due_at: AT,
   report_id: null,
   tasks: [
-    { task: "mailer", name: "The mailer sends the weekly mail" },
-    { task: "test-send", name: "A test send reaches one person" },
+    {
+      task: "mailer",
+      name: "The mailer sends the weekly mail",
+      state_from: {
+        role: "implement",
+        attempt: 2,
+        started_at: "2027-01-01T17:00:00Z",
+        ended_at: null,
+        result: null,
+        session_id: "mailer-session",
+        agent: "legion-implementer",
+      },
+    },
+    { task: "test-send", name: "A test send reaches one person", state_from: null },
   ],
 };
 
@@ -164,6 +176,84 @@ test("the form keeps a line that goes on under its label and names each line bef
   });
 });
 
+test("the text of the check-in prompt reads as the same fields, each task by its name", () => {
+  expect(
+    parseReportForm(
+      [
+        "**Overall:** Your question: yes, the old mails stay. On time for Friday.",
+        "",
+        "**Finished:**",
+        "- The mail has its new layout",
+        "- [The preview](https://example.com/preview) opens on a phone.",
+        "",
+        "**Doing:** The test send; next I check the links.",
+        "",
+        "**Blocked:** The mail server waits for ops to restart it, asked 09:40 UTC.",
+        "",
+        "**From you:** nothing",
+        "",
+        "**Tasks:**",
+        "- [The mailer sends the weekly mail](https://example.com/pull/7): sends to the test list; the links are left.",
+        "- A test send reaches one person: one mail reached alice.",
+        "  It took a minute.",
+        "- **Unsubscribe link:** not started.",
+      ].join("\n")
+    )
+  ).toEqual({
+    report: {
+      overall: "Your question: yes, the old mails stay. On time for Friday.",
+      finished:
+        "The mail has its new layout; [The preview](https://example.com/preview) opens on a phone.",
+      doing: "The test send; next I check the links.",
+      blocked: [
+        { what: "", cause: "The mail server waits for ops to restart it, asked 09:40 UTC." },
+      ],
+      from_you: "nothing",
+      tasks: [
+        {
+          task: "The mailer sends the weekly mail",
+          line: "sends to the test list; the links are left. ([The mailer sends the weekly mail](https://example.com/pull/7))",
+        },
+        {
+          task: "A test send reaches one person",
+          line: "one mail reached alice. It took a minute.",
+        },
+        { task: "Unsubscribe link", line: "not started." },
+      ],
+    },
+    stray: [],
+  });
+});
+
+test("the prompt's blocked list gives an item for each point, and its task list needs no marks", () => {
+  expect(
+    parseReportForm(
+      [
+        "Overall: Late by a day.",
+        "Blocked:",
+        "- **The mailer**: the mail server, which ops restart.",
+        "- Pat's choice of the sender name, asked 09:40 UTC.",
+        "Tasks:",
+        "The mailer sends the weekly mail: waits for the server.",
+        "A test send reaches one person: done at 10:00 UTC.",
+      ].join("\n")
+    ).report
+  ).toEqual({
+    overall: "Late by a day.",
+    finished: "",
+    doing: "",
+    blocked: [
+      { what: "The mailer", cause: "the mail server, which ops restart." },
+      { what: "", cause: "Pat's choice of the sender name, asked 09:40 UTC." },
+    ],
+    from_you: "",
+    tasks: [
+      { task: "The mailer sends the weekly mail", line: "waits for the server." },
+      { task: "A test send reaches one person", line: "done at 10:00 UTC." },
+    ],
+  });
+});
+
 test("without a form, the command prints what to write and saves the empty form in a new directory", async () => {
   const result = await cli(["check-in", "--issue", "ACME-7"]);
   expect(result.code, result.output).toBe(0);
@@ -176,7 +266,13 @@ test("without a form, the command prints what to write and saves the empty form 
   expect(result.output).toContain("Check-in due for ACME-7. Pat reads it on a phone.");
   expect(result.output).toContain(`dispatch check-in --issue ACME-7 --form-file ${saved}`);
   expect(reportForm(VIEW, "ACME-7")).toContain(
-    '# mailer: "The mailer sends the weekly mail"\nTask mailer: \n# test-send: "A test send reaches one person"\nTask test-send: \n'
+    [
+      '# mailer: "The mailer sends the weekly mail". Under way by its implement run 2, started 2027-01-01T17:00:00Z by session mailer-session.',
+      "Task mailer: ",
+      '# test-send: "A test send reaches one person".',
+      "Task test-send: ",
+      "",
+    ].join("\n")
   );
 });
 

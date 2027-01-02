@@ -399,3 +399,86 @@ func reportsEqual(a, b checkinreport.Report) bool {
 	return a.Overall == b.Overall && a.Finished == b.Finished && a.Doing == b.Doing && a.FromYou == b.FromYou &&
 		slices.Equal(a.Blocked, b.Blocked) && slices.Equal(a.Tasks, b.Tasks)
 }
+
+type reportFormRead struct {
+	Person string `json:"person"`
+	Tasks  []struct {
+		Task      string `json:"task"`
+		StateFrom *struct {
+			Role      string     `json:"role"`
+			Attempt   int        `json:"attempt"`
+			StartedAt *time.Time `json:"started_at"`
+			SessionID string     `json:"session_id"`
+		} `json:"state_from"`
+	} `json:"tasks"`
+}
+
+func (f checkInFixture) reportForm(t *testing.T, issue string) reportFormRead {
+	t.Helper()
+	response := f.send(t, http.MethodGet, checkInTarget(issue)+"/check-in/report-form", nil, "alice")
+	requireStatus(t, "read the report form", response, http.StatusOK, "")
+	return apitest.DecodeBody[reportFormRead](t, response)
+}
+
+// TestTheReportFormListsTheTasksThatTheTimelineMarksUnderWay holds the form, and so the report's
+// refusals, to the timeline's rule: a task that finished, or that did not start, is not under way.
+func TestTheReportFormListsTheTasksThatTheTimelineMarksUnderWay(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	f.planTasks(t, f.Issue)
+	daemon := apitest.DaemonSessionOf("ANS")
+	for i, step := range []struct{ role, kind string }{{"planner", "planning"}, {"implementer", "implementation"}, {"reviewer", "review"}} {
+		apitest.PutStepOK(t, f.Handler, f.Issue, uuid.NewString(), map[string]any{
+			"actor": daemon, "task": taskWaiting, "step": i + 1, "kind": "step", "role": step.role, "type": step.kind,
+			"generation": 1, "agent": "legion-" + step.role, "started_at": checkInStart.Add(time.Duration(i) * time.Minute),
+			"ended_at": checkInStart.Add(time.Duration(i)*time.Minute + 30*time.Second), "result": "passed",
+		})
+	}
+	thread := f.thread(t, "Report here every two hours.")
+	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+
+	response := f.send(t, http.MethodGet, checkInTarget(f.Issue)+"?include=timeline", nil, "alice")
+	requireStatus(t, "read the timeline", response, http.StatusOK, "")
+	var underWay []string
+	for _, task := range apitest.DecodeBody[struct {
+		Timeline struct {
+			Tasks []struct {
+				Key      string `json:"key"`
+				UnderWay bool   `json:"under_way"`
+			} `json:"tasks"`
+		} `json:"timeline"`
+	}](t, response).Timeline.Tasks {
+		if task.UnderWay {
+			underWay = append(underWay, task.Key)
+		}
+	}
+	form := f.reportForm(t, f.Issue)
+	var listed []string
+	for _, task := range form.Tasks {
+		listed = append(listed, task.Task)
+	}
+	if !slices.Equal(underWay, []string{taskBuilding}) || !slices.Equal(listed, underWay) {
+		t.Fatalf("the timeline marks %v under way and the form lists %v, want [%s] in both", underWay, listed, taskBuilding)
+	}
+	from := form.Tasks[0].StateFrom
+	if from == nil || from.Role != "implement" || from.Attempt != 1 || from.StartedAt == nil || !from.StartedAt.Equal(checkInStart) {
+		t.Fatalf("the form's task %s takes its state from %+v, want its implement run 1 that started at %s", taskBuilding, from, checkInStart)
+	}
+
+	if form.Person != "bob" {
+		t.Fatalf("the form names the person %q, want the login bob while bob has no name", form.Person)
+	}
+	if _, err := f.Database.Pool.Exec(t.Context(), `insert into people (email, name) values ('bob', 'Pat Builder')
+		on conflict (email) do update set name = excluded.name`); err != nil {
+		t.Fatalf("give bob a name: %v", err)
+	}
+	if person := f.reportForm(t, f.Issue).Person; person != "Pat Builder" {
+		t.Fatalf("the form names the person %q, want the name that people see, Pat Builder", person)
+	}
+	sent := buildingFields()
+	sent.Tasks[0].Line = "The form works; " + taskBuilding + " is left."
+	advice := f.reported(t, "a report that names a task id", view.ID, sent).Advice.CheckInReport
+	if !slices.ContainsFunc(advice, func(line string) bool { return strings.Contains(line, "Pat Builder sees task names") }) {
+		t.Fatalf("the report's advice does not name Pat Builder: %q", advice)
+	}
+}

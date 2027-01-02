@@ -15,7 +15,7 @@
       "type": "boolean"
     },
     "person": {
-      "description": "The login of the check-in's owner, the person who reads the report.",
+      "description": "The name that people see of the check-in's owner, the person who reads the report, or the owner's login where that person has no name.",
       "type": "string"
     },
     "report_id": {

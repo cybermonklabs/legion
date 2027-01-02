@@ -2930,7 +2930,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The due time is that of the newest `check_in.reminded` to the check-in's current session since `session_since` (`checkins.RemindedDueSQL`), and before that session's first reminder the next due time (`checkins.ReportDue`).
   The write takes the check-in's row lock and then looks for a report at that due time, so a second report is `409 CHECK_IN_REPORTED`; the unique index on the pair, without deleted comments, only backs that up.
   A read gives the fields as `checkinreport.Parse` reads the comment's text, so an edit that keeps the form changes them, and an edit that breaks it gives `fields` null.
-  `GET /api/v2/issues/{key}/check-in/report-form` gives the due time, the report of that due time and the tasks under way by the same rule the report route uses (`reportTasks`), so the `dispatch check-in` command writes its form without a rule of its own; the command reads the filled form and sends its fields to the report route.
+  `GET /api/v2/issues/{key}/check-in/report-form` gives the due time, the report of that due time and the tasks under way by the rule of the issue's timeline, which the report route uses too: `issues.ReadTaskStates` reads the tasks as `GET /api/v2/issues/{key}?include=timeline` does, and `timelineTask.underWay` decides for both, so the `dispatch check-in` command writes its form without a rule of its own; the command reads the filled form and sends its fields to the report route.
 
 - Two clocks judge a check-in.
   The check-in clock (`Server.CheckInClock`) decides due times, marks and the `now` an answer gives, and a testhooks build moves it by an offset (`checkins.OffsetClock`, `POST /api/v1/check-ins/_test/clock`).

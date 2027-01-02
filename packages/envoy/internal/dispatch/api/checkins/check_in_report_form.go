@@ -1,6 +1,7 @@
 package checkins
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -21,7 +23,7 @@ var checkInReportFormMissingRefusal = apicode.Refusal{Condition: apicode.CheckIn
 type checkInReportFormView struct {
 	CheckInID string                  `json:"check_in_id" description:"The issue's check-in that is not removed."`
 	Title     string                  `json:"title" description:"The issue's title."`
-	Person    string                  `json:"person" description:"The login of the check-in's owner, the person who reads the report."`
+	Person    string                  `json:"person" description:"The name that people see of the check-in's owner, the person who reads the report, or the owner's login where that person has no name."`
 	SessionID string                  `json:"session_id" description:"The agent session that the check-in names, the one session that sends its report."`
 	State     string                  `json:"state" enum:"active,paused" description:"The check-in's state."`
 	IssueOpen bool                    `json:"issue_open" description:"Whether the issue is open. A closed issue's check-in takes no report."`
@@ -31,8 +33,9 @@ type checkInReportFormView struct {
 }
 
 type checkInReportFormTask struct {
-	Task string `json:"task" description:"The task's id in the issue's plan, which fields.tasks[].task and fields.blocked[].what name."`
-	Name string `json:"name" description:"The first line of the task's text in the plan, or empty where the plan gives none that the caller may read."`
+	Task      string              `json:"task" description:"The task's id in the issue's plan, which fields.tasks[].task and fields.blocked[].what name."`
+	Name      string              `json:"name" description:"The first line of the task's text in the plan, or empty where the plan gives none that the caller may read."`
+	StateFrom *issues.TimelineRun `json:"state_from" description:"The record that the task's state comes from: its newest run past planning that began. The issue's timeline (include=timeline) marks the same task under_way, as it is not done."`
 }
 
 var visibleCheckInOfIssue = checkins.RowFrom + ` where ci.issue_key = $2 and ci.state <> '` + model.CheckInStateRemoved + `' and ` +
@@ -76,8 +79,13 @@ func (s *Server) readCheckInReportForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.MarkReadCheckPassed(ctx)
+	person, err := s.personName(ctx, row.OwnerLogin)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	view := checkInReportFormView{
-		CheckInID: row.ID, Title: title, Person: row.OwnerLogin, SessionID: row.SessionID, State: row.State,
+		CheckInID: row.ID, Title: title, Person: person, SessionID: row.SessionID, State: row.State,
 		IssueOpen: row.IssueOpen, DueAt: checkins.ReportDue(row, reminded), Tasks: []checkInReportFormTask{},
 	}
 	var report string
@@ -90,15 +98,29 @@ func (s *Server) readCheckInReportForm(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the report of check-in %s: %w", row.ID, err))
 		return
 	}
-	tasks, err := s.reportTasks(ctx, issueKey)
+	tasks, err := s.reportTasks(r, issueKey)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	for _, task := range tasks {
 		if task.underWay {
-			view.Tasks = append(view.Tasks, checkInReportFormTask{Task: task.id, Name: task.name})
+			view.Tasks = append(view.Tasks, checkInReportFormTask{Task: task.id, Name: task.name, StateFrom: task.from})
 		}
 	}
 	routing.WriteJSON(w, http.StatusOK, view)
+}
+
+// personName is the name that people see of login, or login where that person has none.
+func (s *Server) personName(ctx context.Context, login string) (string, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return "", err
+	}
+	name := login
+	if err := pool.QueryRow(ctx, `select coalesce((select nullif(btrim(name), '') from public.people where email = $1), $1)`, login).
+		Scan(&name); err != nil {
+		return "", fmt.Errorf("read the name of %s: %w", login, err)
+	}
+	return name, nil
 }

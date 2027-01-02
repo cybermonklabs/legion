@@ -269,6 +269,7 @@ go_library(
         "timeline_done.go",
         "timeline_estimates.go",
         "timeline_outputs.go",
+        "timeline_under_way.go",
         "v2_issues.go",
         "v2_logs.go",
         "v2_nodes.go",

@@ -716,11 +716,13 @@ Do not use your own clock.
 
 Answer the reminder with a report.
 From the CLI, `dispatch check-in --issue <KEY>` prints what the report must say and writes an empty form to a new file.
-The form has a line for each field and a `Task <id>:` line for each task under way.
+The form has a line for each field and a `Task <id>:` line for each task under way, with the run that its state comes from.
 Write after each colon, and send the file with `dispatch check-in --issue <KEY> --form-file <path>`.
+The command also reads the text of the check-in prompt: `**Overall:**`, `**Finished:**`, `**Doing:**`, `**Blocked:**` and `**From you:**`, then `**Tasks:**` with a `<task name>: <line>` item for each task.
 The command ignores lines that start with `#`, prints the comment that Dispatch wrote and its advice, and prints what is missing where Dispatch refuses the report.
 
-`GET /api/v2/issues/{key}/check-in/report-form` gives what the form needs: `check_in_id`, the owner in `person`, `due_at` (the due time that a report sent now counts for), `report_id` (the report for that due time, or null) and `tasks`, the tasks under way with their `task` id and `name`.
+`GET /api/v2/issues/{key}/check-in/report-form` gives what the form needs: `check_in_id`, in `person` the name that people see of the owner (the login where the owner has none), `due_at` (the due time that a report sent now counts for), `report_id` (the report for that due time, or null) and `tasks`, the tasks under way with their `task` id, `name` and `state_from`, the run that the state comes from.
+A task is under way where it is not done and one of its runs past planning began: the issue's timeline (`include=timeline`) marks the same tasks `under_way`.
 Any reader of the issue reads it.
 
 Over the API, send the report with `POST /api/v2/issues/{key}/check-in/reports` and the body `{"check_in_id": "<check_in.id>", "fields": {...}}`.
