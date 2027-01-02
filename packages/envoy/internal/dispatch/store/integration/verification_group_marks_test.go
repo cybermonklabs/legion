@@ -483,3 +483,89 @@ func TestAGroupMarkTakesItsGroupsInCommitOrder(t *testing.T) {
 		t.Fatalf("marks: group one %d, group two %d, want group one marked first", one, two)
 	}
 }
+
+func (g *groupMarks) bind() {}
+
+// Two transactions that mark one group at once each add a mark of their own, so neither waits for the
+// other's: a transaction that marks groups never waits on a mark, whatever order it marks them in.
+func TestTwoTransactionsMarkOneGroupWithoutWaiting(t *testing.T) {
+	g := newGroupMarks(t)
+	g.recordGroup(groupOne)
+	ctx := t.Context()
+	first, err := g.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Rollback(context.Background()) }()
+	if _, err := first.Exec(ctx, `select verification_owe_group($1, array[$2]::text[])`, wRepo, groupOne); err != nil {
+		t.Fatal(err)
+	}
+	second, err := g.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Rollback(context.Background()) }()
+	if _, err := second.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.Exec(ctx, `select verification_owe_group($1, array[$2]::text[])`, wRepo, groupOne); err != nil {
+		t.Fatalf("the second transaction waited for the first one's mark: %v", err)
+	}
+	for _, tx := range []interface{ Commit(context.Context) error }{first, second} {
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := g.count(`select count(*) from verification_owed_groups where head_sha = $1`, groupOne); n != 3 {
+		t.Fatalf("group one holds %d marks, want the recording's and one of each transaction", n)
+	}
+}
+
+// An issue link can make its issue own the pull request it names, so a link that names a member
+// marks the member's groups when it comes, when it goes and when it names another issue, and so does
+// a link that names a pull request open at a member's queued head. A link that names a pull request
+// no group holds marks none.
+func TestAnIssueLinkThatNamesAMemberMarksItsGroups(t *testing.T) {
+	g := newGroupMarks(t)
+	g.exec(`insert into projects (key, name, default_assignee) values ('PROJ', 'Project', 'alice')`)
+	for _, key := range []string{"PROJ-1", "PROJ-2"} {
+		g.exec(`insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ($1, 'PROJ', (select count(*) + 1 from issues where project_key = 'PROJ'), $1, 'todo', '{"kind":"system","id":"test"}', $1)`, key)
+	}
+	g.moveHead(7, head1)
+	g.moveHead(8, head2)
+	g.moveHead(9, head1)
+	g.recordGroup(groupOne)
+	g.recordGroup(groupTwo)
+	g.readQueue(
+		queued{Number: 8, Head: head2, Group: groupTwo, Position: 1, State: "QUEUED"},
+		queued{Number: 7, Head: head1, Group: groupOne, Position: 2, State: "QUEUED"},
+	)
+	g.bind()
+	wantMembers(t, g.members(groupOne), member(8, head2), member(7, head1))
+	link := func(query, pull string) {
+		t.Helper()
+		g.clearMarks()
+		g.exec(query, "https://github.com/"+wRepo+"/pull/"+pull)
+	}
+	link(`insert into issue_external_links (issue_key, url, kind) values ('PROJ-1', $1, 'github')`, "10")
+	if g.mark(groupOne) != 0 || g.mark(groupTwo) != 0 {
+		t.Fatalf("a link to #10, which no group holds, marked groups one %d and two %d, want none", g.mark(groupOne), g.mark(groupTwo))
+	}
+	link(`insert into issue_external_links (issue_key, url, kind) values ('PROJ-1', $1, 'github')`, "8")
+	if g.mark(groupOne) == 0 || g.mark(groupTwo) == 0 {
+		t.Fatalf("a link to #8 marked groups one %d and two %d, want both", g.mark(groupOne), g.mark(groupTwo))
+	}
+	link(`update issue_external_links set issue_key = 'PROJ-2' where url = $1`, "8")
+	if g.mark(groupOne) == 0 || g.mark(groupTwo) == 0 {
+		t.Fatalf("a link to #8 that names another issue marked groups one %d and two %d, want both", g.mark(groupOne), g.mark(groupTwo))
+	}
+	link(`delete from issue_external_links where url = $1`, "8")
+	if g.mark(groupOne) == 0 || g.mark(groupTwo) == 0 {
+		t.Fatalf("removing the link to #8 marked groups one %d and two %d, want both", g.mark(groupOne), g.mark(groupTwo))
+	}
+	link(`insert into issue_external_links (issue_key, url, kind) values ('PROJ-1', $1, 'github')`, "9")
+	if g.mark(groupOne) == 0 || g.mark(groupTwo) != 0 {
+		t.Fatalf("a link to #9, open at #7's queued head, marked groups one %d and two %d, want one alone", g.mark(groupOne), g.mark(groupTwo))
+	}
+}
