@@ -22,7 +22,10 @@ Each matrix writes its own evidence directory and is recorded on its own.
 
 A `stock-interoperability` record says "stock writer interoperability, fixture inventories; not
 release qualification". `route` only proves that the Job can build, start and return a copy; every
-file it writes says `"synthetic": true`.
+file it writes says `"synthetic": true`. It runs a duplicate control first: the stand-in posts one
+unkeyed reply twice to an origin of its own (`message/duplicate-control`), and the count check must
+see 2 stored replies and refuse them. Only then does the clean leg's count of 1
+(`message/engine-held`) show that the check can see a duplicate.
 
 ## Cells
 
@@ -78,7 +81,8 @@ A case that cannot run writes `unknown.txt` with the missing input, and the read
 - `answer-orders/overlay/`: the gate observer and the controls, copied into the Dispatch build.
 - `answer-orders/matrix.ts`, `holders.ts`: the cases of a matrix, and the seam for the sessions of R.
 - `answer-orders/stock-route-settings.yaml`: what the stock pair needs laid over the copy's
-  `legion.yaml` to start (`acp_roles: [implementer]`, the design gate off).
+  `legion.yaml` to start (`acp_roles: []`, the design gate off). The stock loader takes a role in
+  `acp_roles` only on the claude backend with no `model_key_command`, and the copy runs Oh My Pi.
 - `answer-orders/build.sh`, `job.sh`: the Job's build and body. `PHASE=build` and `PHASE=run` split
   them across an image with Go and the worker image. The evidence is packed from an allowlist: the
   run directory without tokens, keys or certificates, and of each copy only its logs, `legion.yaml`,

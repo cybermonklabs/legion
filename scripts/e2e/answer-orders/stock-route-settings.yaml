@@ -1,7 +1,9 @@
 # Laid over the copy's legion.yaml for the stock 60b21e0b pair in MODE route
-# (scripts/e2e/docs/answer-orders.md). The stock launcher runs only the implementer through ACP
-# ("legion start: acp_roles names planner, and the launcher runs only the implementer this way so
-# far"), and the stock e2e wrote the design gate as off where the copy writes an empty list.
-acp_roles: [implementer]
+# (scripts/e2e/docs/answer-orders.md). The copy lists every phase role in acp_roles, and the stock
+# loader takes a listed role only when it is the implementer on the claude backend with no
+# model_key_command (checkACPRoles, packages/daemon/internal/config/acproles.go at 60b21e0b).
+# The copy runs Oh My Pi and sets model_key_command, so the list is empty, the stock default.
+# The stock e2e wrote the design gate as off where the copy writes an empty list.
+acp_roles: []
 gates:
   design: "off"
