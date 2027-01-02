@@ -1,0 +1,406 @@
+diff --git a/packages/envoy/.changes/unreleased/INFRA-1588-every-route-writes-Added-20270102-050703.yaml b/packages/envoy/.changes/unreleased/INFRA-1588-every-route-writes-Added-20270102-050703.yaml
+index 929e02ed012c..75a367f50877 100644
+--- a/packages/envoy/.changes/unreleased/INFRA-1588-every-route-writes-Added-20270102-050703.yaml
++++ b/packages/envoy/.changes/unreleased/INFRA-1588-every-route-writes-Added-20270102-050703.yaml
+@@ -1,6 +1,6 @@
+ kind: Added
+ body: |-
+-  The command bar can record your acceptance of an issue you are the assignee of (`PUT /api/v2/issues/{key}/steps/{id}`) and the commits of that acceptance (`PUT /api/v2/issues/{key}/steps/{id}/commit-set`), and can clear a project's Legion controller (`PUT /api/v2/projects/{key}/controller` with a null session). An acceptance with a result ends at the moment of your request, which its row shows; where your words name another end, the row leaves the end out and says so. A commit that an acceptance already records stays, so the bar offers no row that sends another. Each of these changes waits for your approval in every mode and has no Undo. The clear's row says that the controller's writes stop for the whole project until its daemon publishes again.
++  The command bar can record your acceptance of an issue you are the assignee of (`PUT /api/v2/issues/{key}/steps/{id}`) and the commits of that acceptance (`PUT /api/v2/issues/{key}/steps/{id}/commit-set`), and can clear a project's Legion controller (`PUT /api/v2/projects/{key}/controller` with a null session). An acceptance with a result ends at the moment of your request, which its row shows; where your words name another end, or a pull request without its repository, the bar asks you instead of offering a change that Dispatch would refuse. A commit that an acceptance already records stays, so the bar offers no row that sends another. Each of these changes waits for your approval in every mode and has no Undo. The clear's row says that the controller's writes stop for the whole project until its daemon publishes again.
+ time: 2027-01-02T05:07:03Z
+ custom:
+   Issue: INFRA-1588
+diff --git a/packages/envoy/internal/dispatch/api/going_api_catalogue.go b/packages/envoy/internal/dispatch/api/going_api_catalogue.go
+index 5317fd3dcc5f..fa87a23d737e 100644
+--- a/packages/envoy/internal/dispatch/api/going_api_catalogue.go
++++ b/packages/envoy/internal/dispatch/api/going_api_catalogue.go
+@@ -203,6 +203,7 @@ func goingAPIOperations(
+ 		New:           route.Going.New,
+ 		Once:          route.Going.Once,
+ 		Now:           route.Going.Now,
++		Together:      route.Going.Together,
+ 	}
+ 	if shared.Leaves != goingapi.LeavesNothing && shared.Undo.Made() {
+ 		return nil, nil, fmt.Errorf("its declaration says what an Undo leaves of it (%s), and gives it an Undo", shared.Leaves)
+@@ -227,6 +228,9 @@ func goingAPIArms(
+ 	shared goingapi.Operation,
+ ) ([]goingapi.Operation, []goingapi.LeftOut, error) {
+ 	member := goingAPIArmMember(route)
++	if _, clash := shared.Picks[member]; clash {
++		return nil, nil, fmt.Errorf("its declaration picks %s, which each of its arms picks", member)
++	}
+ 	declared := make(map[string]goingapi.Arm, len(route.Going.Arms))
+ 	for _, arm := range route.Going.Arms {
+ 		if _, armed := route.Body.Arms[arm.Value]; !armed {
+diff --git a/packages/envoy/internal/dispatch/api/issues/going_words.go b/packages/envoy/internal/dispatch/api/issues/going_words.go
+index 0c27dd201554..6e38f9e8dc6b 100644
+--- a/packages/envoy/internal/dispatch/api/issues/going_words.go
++++ b/packages/envoy/internal/dispatch/api/issues/going_words.go
+@@ -1,11 +1,6 @@
+ package issues
+ 
+-import (
+-	"encoding/json"
+-	"strconv"
+-
+-	"github.com/sjawhar/envoy/internal/contracts"
+-)
++import "github.com/sjawhar/envoy/internal/contracts"
+ 
+ var goingResultWords = map[string]string{
+ 	"check": "check", "commit": "commit", "excluded": "excluded", "failed": "failed", "negative_control": "negative control",
+@@ -19,9 +14,8 @@ var goingResultUnfilled = map[string]string{
+ }
+ 
+ var goingAcceptancePicks = map[string]any{
+-	"task": contracts.AssigneeAcceptanceTask, "step": json.Number(strconv.Itoa(contracts.AssigneeAcceptancePlace)),
+-	"kind": contracts.AssigneeAcceptanceKind, "role": contracts.AssigneeAcceptanceRole,
+-	"generation": json.Number(strconv.Itoa(contracts.AssigneeAcceptanceGeneration)),
++	"task": contracts.AssigneeAcceptanceTask, "step": contracts.AssigneeAcceptancePlace, "kind": contracts.AssigneeAcceptanceKind,
++	"role": contracts.AssigneeAcceptanceRole, "generation": contracts.AssigneeAcceptanceGeneration,
+ }
+ 
+ var goingAcceptanceWords = map[string]string{
+diff --git a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_steps_{id}+put.go b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_steps_{id}+put.go
+index 31f23d9b5d2a..302edd337691 100644
+--- a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_steps_{id}+put.go
++++ b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_steps_{id}+put.go
+@@ -41,8 +41,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+ 		IDs:         &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
+ 		Refusals:    stepWriteRefusals(),
+ 		RefusalForm: routing.RefusalProblem,
+-		Going: goingapi.Declared{Own: goingapi.OwnApproval, Row: "Record your acceptance of", Picks: goingAcceptancePicks, New: "id", Now: map[string]string{"ended_at": "result"}, Words: goingAcceptanceWords,
+-			Leaves: goingapi.LeavesMade, Example: "record that I accept the pull request of this issue: passed",
+-			Unfilled: goingAcceptanceUnfilled("type", "agent", "session", "model", "set_model", "profile", "answers", "returned_to", "report", "start_ordinal")},
++		Going: goingapi.Declared{Own: goingapi.OwnApproval, Row: "Record your acceptance of", Picks: goingAcceptancePicks, New: "id", Fills: []string{"result"}, Now: map[string]string{"ended_at": "result"},
++			Together: [][]string{{"repo", "pull_request"}}, Words: goingAcceptanceWords, Leaves: goingapi.LeavesMade, Example: "record that I accept the pull request of this issue: passed",
++			Unfilled: goingAcceptanceUnfilled("actor", "type", "agent", "session", "model", "set_model", "profile", "answers", "returned_to", "report", "start_ordinal")},
+ 	}
+ })
+diff --git a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_steps_{id}_commit-set+put.go b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_steps_{id}_commit-set+put.go
+index 6a078b20d924..9d04dc43e02d 100644
+--- a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_steps_{id}_commit-set+put.go
++++ b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_steps_{id}_commit-set+put.go
+@@ -45,6 +45,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+ 		Refusals:    stepWriteRefusals(),
+ 		RefusalForm: routing.RefusalProblem,
+ 		Going: goingapi.Declared{Own: goingapi.OwnApproval, Row: "Record the commits of your acceptance", Picks: goingAcceptancePicks, Words: goingAcceptanceWords, Once: true,
+-			Example: "my acceptance of this issue accepts commit 9f2e1c0", Unfilled: goingAcceptanceUnfilled("fix_check", "type", "agent")},
++			Example: "my acceptance of this issue accepts commit 9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a", Unfilled: goingAcceptanceUnfilled("actor", "fix_check", "type", "agent")},
+ 	}
+ })
+diff --git a/packages/envoy/internal/dispatch/api/legion/route_api_v2_projects_{key}_controller+put.go b/packages/envoy/internal/dispatch/api/legion/route_api_v2_projects_{key}_controller+put.go
+index dad89b43e6ea..6a09be034be8 100644
+--- a/packages/envoy/internal/dispatch/api/legion/route_api_v2_projects_{key}_controller+put.go
++++ b/packages/envoy/internal/dispatch/api/legion/route_api_v2_projects_{key}_controller+put.go
+@@ -38,13 +38,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+ 			{Condition: apicode.ControllerClearNotTheDaemonOrAPerson, Code: apicode.RoleHolderForbidden},
+ 		},
+ 		RefusalForm: routing.RefusalProblem,
+-		Going: goingapi.Declared{Own: goingapi.OwnAccess, Picks: map[string]any{"session": nil}, Row: "Clear the Legion controller of",
++		Going: goingapi.Declared{Own: goingapi.OwnAccess, Picks: map[string]any{"session": nil, "status_session": nil}, Row: "Clear the Legion controller of",
+ 			Example: "clear the Legion controller of this project",
+ 			Since:   goingapi.Since{Read: "GET /projects/{key}/controller", Members: []string{"session", "status_session"}},
+ 			Heading: "Clear the Legion controller of {key}: its writes stop for the whole project until its daemon publishes again",
+ 			Unfilled: map[string]string{
+-				"status_session": "a clear sends none, so that it takes the null of session",
+-				"revision":       "only the daemon sends a revision, and Dispatch ignores one that a person sends",
++				"revision": "only the daemon sends a revision, and Dispatch ignores one that a person sends",
+ 			}},
+ 	}
+ })
+diff --git a/packages/envoy/internal/dispatch/changeplan/fill.go b/packages/envoy/internal/dispatch/changeplan/fill.go
+index 88a17140ab6c..411098138537 100644
+--- a/packages/envoy/internal/dispatch/changeplan/fill.go
++++ b/packages/envoy/internal/dispatch/changeplan/fill.go
+@@ -211,25 +211,52 @@ func (f *filler) fill() error {
+ 			return err
+ 		}
+ 	}
++	now := f.request.Now
++	if now.IsZero() {
++		now = time.Now()
++	}
+ 	for _, field := range fields {
+-		if with, stamped := f.operation.Now[field.name]; stamped && !touched(field) && f.body[with] != nil {
+-			f.put(field, f.request.Now.UTC().Format(time.RFC3339))
++		with, stamped := f.operation.Now[field.name]
++		if !stamped || f.body[with] == nil || f.body[field.name] != nil {
++			continue
++		}
++		if touched(field) {
++			return ask("I can only record the moment you ask as its %[1]s, and your words name another. To record it as of now, ask again without that %[1]s.", f.worded(field.name))
+ 		}
++		f.put(field, now.UTC().Format(time.RFC3339))
+ 	}
+ 	if err := f.write(prose); err != nil {
+ 		return err
+ 	}
++	if err := f.together(); err != nil {
++		return err
++	}
+ 	return f.changesSomething(fields)
+ }
+ 
++func (f *filler) worded(member string) string {
++	return cmp.Or(f.operation.Word(member), memberWords(member))
++}
++
++func (f *filler) together() error {
++	for _, members := range f.operation.Together {
++		held := slices.IndexFunc(members, func(member string) bool { return f.body[member] != nil })
++		missing := slices.IndexFunc(members, func(member string) bool { return f.body[member] == nil })
++		if held >= 0 && missing >= 0 {
++			return ask("I have its %s and not its %[2]s, and it takes the two together. What is its %[2]s?", f.worded(members[held]), f.worded(members[missing]))
++		}
++	}
++	return nil
++}
++
+ func (f *filler) changesSomething(fields []field) error {
+-	if f.operation.Method != http.MethodPatch {
++	if f.operation.Method != http.MethodPatch && !f.operation.Once {
+ 		return nil
+ 	}
+ 	var members []string
+ 	for _, field := range fields {
+ 		if !field.query {
+-			members = append(members, cmp.Or(f.operation.Word(field.name), strings.ReplaceAll(field.name, "_", " ")))
++			members = append(members, f.worded(field.name))
+ 		}
+ 	}
+ 	for name := range f.body {
+@@ -1454,7 +1481,7 @@ func (f *filler) summary() string {
+ 	said, headed := f.operation.Head(), f.operation.Heading
+ 	var shown []string
+ 	for _, segment := range strings.Split(f.operation.Pattern, "/") {
+-		if name, placeholder := strings.CutPrefix(segment, "{"); placeholder {
++		if name, placeholder := strings.CutPrefix(segment, "{"); placeholder && segment != "{"+f.operation.New+"}" {
+ 			name = strings.TrimSuffix(name, "}")
+ 			shown = append(shown, f.shownOr(name, f.path[name]))
+ 			headed = strings.ReplaceAll(headed, "{"+name+"}", f.shownOr(name, f.path[name]))
+diff --git a/packages/envoy/internal/dispatch/goingapi/catalogue.go b/packages/envoy/internal/dispatch/goingapi/catalogue.go
+index e7955df76fec..01ac0fff28fb 100644
+--- a/packages/envoy/internal/dispatch/goingapi/catalogue.go
++++ b/packages/envoy/internal/dispatch/goingapi/catalogue.go
+@@ -4,6 +4,7 @@
+ package goingapi
+ 
+ import (
++	"bytes"
+ 	"encoding/json"
+ 	"fmt"
+ 	"maps"
+@@ -63,9 +64,10 @@ import (
+ // value given, which the person never chooses ("role": "acceptance"); New names the path value
+ // that the bar fills with a new random (version 4) uuid, for a write that makes a record under an
+ // id its caller chooses; Once says that the write sets each member only where its record holds
+-// none, so that a value the record holds stays whatever the write sends; and Now names each body
+-// member that takes the moment of the request where the write sends the member it maps to and the
+-// person's words give the first no value ("ended_at": "result").
++// none, so that a value the record holds stays whatever the write sends; Now names each body
++// member that takes the moment of the request where the write sends the member it maps to, and the
++// bar asks where the person's words give the first another value ("ended_at": "result"); and
++// Together names each set of body members of which the write takes all or none.
+ type Declared struct {
+ 	LeftOut       string
+ 	Own           Own
+@@ -103,6 +105,7 @@ type Declared struct {
+ 	New           string
+ 	Once          bool
+ 	Now           map[string]string
++	Together      [][]string
+ }
+ 
+ // Leaves is what an Undo of the run leaves behind of a write that has no Undo: LeavesNothing says
+@@ -278,14 +281,16 @@ type Parameter struct {
+ 
+ // Operation is one thing the command bar may do: a whole route, or one arm of a route whose body
+ // member picks what it does. Picks are the body members the arm, or the route's declaration, fixes,
+-// which the person never chooses. Body is the JSON Schema of the request body, which may name a
+-// definition of the catalogue, and Answer that of a read's answer. Keyed says the route keeps its
++// which the person never chooses, each held as a JSON decoding of it holds it (a number as a
++// json.Number). Body is the JSON Schema of the request body, which may name a definition of the
++// catalogue, and Answer that of a read's answer. Keyed says the route keeps its
+ // answer under an Idempotency-Key, so a request repeated under the key it was first sent with
+ // replays that answer rather than writing again; a route that chooses per request whether it keys
+ // counts as unkeyed. Records, Prefix, Fills, Choices, People, Label, Content, Of, Noun, Row, Heading,
+ // Count, Words, Example, Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves, Unfilled, New,
+-// Once and Now are as the route declares them, Records naming each read, Copied its read and Same a
+-// write by the name of its operation in the catalogue, and Of a served pattern; Needs holds the arm's.
++// Once, Now and Together are as the route declares them, Records naming each read, Copied its read
++// and Same a write by the name of its operation in the catalogue, and Of a served pattern; Needs
++// holds the arm's.
+ type Operation struct {
+ 	Name          string
+ 	Method        string
+@@ -332,6 +337,7 @@ type Operation struct {
+ 	New           string
+ 	Once          bool
+ 	Now           map[string]string
++	Together      [][]string
+ }
+ 
+ // Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""
+@@ -354,8 +360,8 @@ func (o Operation) Waits() string {
+ func (o Operation) Writes() bool { return o.Method != http.MethodGet }
+ 
+ // Makes says whether the write makes the record its path names, under the new id the bar fills in
+-// (New), so that no record stands at its path before it.
+-func (o Operation) Makes() bool { return o.New != "" && strings.HasSuffix(o.Pattern, "{"+o.New+"}") }
++// as the last value of that path (New), so that no record stands at its path before it.
++func (o Operation) Makes() bool { return o.New != "" }
+ 
+ // LeftOut is one route, or one arm of one route, the catalogue does not offer, and why.
+ type LeftOut struct {
+@@ -375,13 +381,22 @@ type Catalogue struct {
+ // New orders the operations by name and holds them in one catalogue. It refuses two operations of
+ // one name, an operation whose method or pattern is empty, a member of Records that names no
+ // read of the catalogue or sends it a query key it does not take or a path value the write has
+-// not, and a Copied whose read is no read of the catalogue that the write's own path names.
++// not, a Copied whose read is no read of the catalogue that the write's own path names, a New
++// that is not the last value of the path of a write, and a Once on a write whose row reads its
++// record by a kept change or a Since read. It holds each operation's Picks as a JSON decoding of
++// them holds them, so a body the bar builds from them checks against the route's schema as the
++// stored call does.
+ func New(operations []Operation, left []LeftOut, definitions map[string]json.RawMessage) (Catalogue, error) {
+ 	held := make([]Operation, len(operations))
+ 	copy(held, operations)
+ 	slices.SortFunc(held, func(a, b Operation) int { return strings.Compare(a.Name, b.Name) })
+ 	index := make(map[string]int, len(held))
+ 	for at, operation := range held {
++		fixed, err := jsonValues(operation.Picks)
++		if err != nil {
++			return Catalogue{}, fmt.Errorf("%s picks body values that are no JSON: %w", operation.Name, err)
++		}
++		held[at].Picks = fixed
+ 		switch {
+ 		case operation.Method == "" || operation.Pattern == "":
+ 			return Catalogue{}, fmt.Errorf("the catalogue holds an operation with no method or pattern: %q", operation.Name)
+@@ -432,6 +447,11 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
+ 			return Catalogue{}, fmt.Errorf("%s copies members from a record with no read of it, or names options without their labels: %+v", operation.Name, operation.Copied)
+ 		case slices.Contains(slices.Collect(maps.Values(operation.Unfilled)), ""):
+ 			return Catalogue{}, fmt.Errorf("%s leaves members out of the writes the bar builds and gives no reason for one: %v", operation.Name, operation.Unfilled)
++		case operation.New != "" && (!operation.Writes() || !strings.HasSuffix(operation.Pattern, "/{"+operation.New+"}")):
++			return Catalogue{}, fmt.Errorf("%s fills %q with a new id, and that is not the last value of the path of a write", operation.Name, operation.New)
++		case operation.Once && (operation.Kept != "" || operation.Since.Kept()):
++			return Catalogue{}, fmt.Errorf("%s keeps each value its record holds, and its row reads the record by a kept change or a Since read, "+
++				"which the bar does not compare with what the write sends", operation.Name)
+ 		}
+ 		if taken, clash := index[operation.Name]; clash {
+ 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,
+@@ -635,6 +655,21 @@ func picks(operation Operation, body map[string]any) bool {
+ 	return true
+ }
+ 
++func jsonValues(values map[string]any) (map[string]any, error) {
++	if len(values) == 0 {
++		return values, nil
++	}
++	raw, err := json.Marshal(values)
++	if err != nil {
++		return nil, err
++	}
++	decoder := json.NewDecoder(bytes.NewReader(raw))
++	decoder.UseNumber()
++	var decoded map[string]any
++	err = decoder.Decode(&decoded)
++	return decoded, err
++}
++
+ func pathValues(pattern string, taken []string) (map[string]string, bool) {
+ 	wanted := strings.Split(pattern, "/")
+ 	if len(wanted) != len(taken) {
+diff --git a/packages/envoy/internal/dispatch/goingapi/schema.go b/packages/envoy/internal/dispatch/goingapi/schema.go
+index 3cb251629c3e..7b07038bcdcd 100644
+--- a/packages/envoy/internal/dispatch/goingapi/schema.go
++++ b/packages/envoy/internal/dispatch/goingapi/schema.go
+@@ -4,6 +4,7 @@ import (
+ 	"encoding/json"
+ 	"fmt"
+ 	"math"
++	"reflect"
+ 	"slices"
+ 	"strings"
+ 	"unicode/utf8"
+@@ -280,7 +281,7 @@ func sameJSON(a, b any) bool {
+ 	if json.Unmarshal(left, &x) != nil || json.Unmarshal(right, &y) != nil {
+ 		return false
+ 	}
+-	return fmt.Sprint(x) == fmt.Sprint(y)
++	return reflect.DeepEqual(x, y)
+ }
+ 
+ func listed(options []any) string {
+diff --git a/packages/envoy/internal/dispatch/goingapi/values.go b/packages/envoy/internal/dispatch/goingapi/values.go
+index 0643c0056e11..056fde70a48f 100644
+--- a/packages/envoy/internal/dispatch/goingapi/values.go
++++ b/packages/envoy/internal/dispatch/goingapi/values.go
+@@ -57,6 +57,9 @@ func (o Operation) Says() string {
+ func (c Catalogue) Values(operation Operation, call Call, path map[string]string, needs []int) []Value {
+ 	var values []Value
+ 	for _, name := range slices.Sorted(maps.Keys(path)) {
++		if name == operation.New {
++			continue
++		}
+ 		raw, _ := json.Marshal(path[name])
+ 		values = append(values, Value{In: "path", Name: name, Label: cmp.Or(operation.Word(name), c.Noun(operation.Pattern, name)), Value: raw, Type: "string", Head: operation.heads(name)})
+ 	}
+diff --git a/packages/envoy/internal/dispatch/goingplan/calls.go b/packages/envoy/internal/dispatch/goingplan/calls.go
+index e49ef775c929..a57d941969af 100644
+--- a/packages/envoy/internal/dispatch/goingplan/calls.go
++++ b/packages/envoy/internal/dispatch/goingplan/calls.go
+@@ -160,7 +160,8 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
+ 		return shown, err
+ 	}
+ 	pattern, record, err := callTarget(ctx, lookups, operation, values)
+-	if errors.Is(err, errPastPages) {
++	unread := errors.Is(err, errPastPages)
++	if unread {
+ 		shown.Also, err = pastPagesWords, nil
+ 	}
+ 	nameValues(&shown, lookups, operation, pattern, record)
+@@ -169,14 +170,18 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
+ 		if changes {
+ 			pattern, record, err = changedRecord(ctx, lookups, operation, values, pattern, record)
+ 			if errors.Is(err, errPastPages) {
+-				shown.Also, err = pastPagesWords, nil
++				unread, shown.Also, err = true, pastPagesWords, nil
+ 			}
+ 		}
+ 		if err == nil && record != nil {
+ 			shown.Before, err = shownMembers(lookups, operation, pattern, call, record)
+ 		}
+ 		if err == nil && operation.Once {
+-			err = heldOnce(operation, call, shown.Before, shown.Also == pastPagesWords)
++			if record == nil && !unread {
++				err = refusal("the target does not exist or is not available to this person")
++			} else {
++				err = heldOnce(operation, call, shown, unread)
++			}
+ 		}
+ 	}
+ 	if err == nil && lookups.Was != nil {
+@@ -185,18 +190,12 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
+ 	return shown, err
+ }
+ 
+-func heldOnce(operation goingapi.Operation, call goingapi.Call, before json.RawMessage, unread bool) error {
+-	if unread {
+-		return refusal("it cannot read whether the record already holds a value that this write sends, and Dispatch keeps a value that it records")
+-	}
++func heldOnce(operation goingapi.Operation, call goingapi.Call, shown Observation, unread bool) error {
+ 	var held map[string]json.RawMessage
+-	if json.Unmarshal(before, &held) != nil {
+-		return nil
++	if unread || json.Unmarshal(shown.Before, &held) != nil {
++		return refusal("it cannot read whether the record already holds a value that this write sends, and Dispatch keeps a value that it records")
+ 	}
+-	for _, member := range slices.Sorted(maps.Keys(call.Body)) {
+-		if _, fixed := operation.Picks[member]; fixed {
+-			continue
+-		}
++	for _, member := range shown.Fields {
+ 		sent, err := json.Marshal(call.Body[member])
+ 		if value, holds := held[member]; err == nil && holds && string(value) != "null" && !SameValue(value, sent) {
+ 			return refusal("it already records %s %s, and Dispatch keeps a value that it records", cmp.Or(operation.Word(member), member), value)
