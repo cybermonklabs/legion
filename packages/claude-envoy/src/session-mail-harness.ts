@@ -18,7 +18,7 @@ import type {
 } from "@legion/envoy-client/host/session-mail-host"
 import { isCommandBody } from "@legion/envoy-client/shell-host"
 import type { UserTurnRefusal } from "@legion/pi-shared/accept-user-turn"
-import { acceptUnlessStopped, findAnswer } from "@legion/pi-shared/stop-told"
+import { acceptOnceAnswered, findAnswer } from "@legion/pi-shared/stop-told"
 import { type ClaudeRecordRuntime, markableCard } from "./claude-record-delivery"
 import type { ChannelNotifier } from "./envoy-channel-server"
 import type { UserTurnRouter } from "./user-turn-router"
@@ -106,7 +106,7 @@ export function createMailHarness(
     isCommand: isCommandBody,
     stopWords,
     async accept(delivery, signal, rendered) {
-      const answer = await acceptUnlessStopped({
+      const answer = await acceptOnceAnswered({
         actorId: sessionId,
         checkRecipient: () => signal.throwIfAborted(),
         dispatch,

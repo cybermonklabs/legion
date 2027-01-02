@@ -409,6 +409,7 @@ import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
+  acceptOnceAnswered,
   acceptUnlessStopped,
   isBeforeStop,
   OMP_STOP_NOT_KNOWN,
@@ -9601,7 +9602,7 @@ function installMailHarness(
       dispatch,
       controllerWord: (rendered) => controllerWord(session, rendered),
       accept: (rendered, isNew) =>
-        acceptUnlessStopped({
+        acceptOnceAnswered({
           actorId: session,
           checkRecipient: () => {
             if (native() === undefined) throw withoutPath(vars);
