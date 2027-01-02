@@ -67,15 +67,25 @@ func FanOutDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker)
 	}
 }
 
+const allResultsTold = `(select max(key) from issues)`
+
+type fanOutStage int
+
+const (
+	tellingResults fanOutStage = iota
+	toldResults
+	noStoredMerge
+	waitingPutOff
+	tellingWaiting
+	toldWaiting
+)
+
 type fanOutStep struct {
 	deploy      model.Deploy
 	merge       *deployedMerge
+	stage       fanOutStage
 	issues      []string
-	resultsRead bool
-	waiting     bool
 	waitingRead string
-	putOff      bool
-	finished    bool
 }
 
 func openFanOutStep(ctx context.Context, tx pgx.Tx, pass *fanOutPass, most int) (*fanOutStep, error) {
@@ -107,23 +117,21 @@ func openFanOutStep(ctx context.Context, tx pgx.Tx, pass *fanOutPass, most int) 
 	if len(step.issues) == limit {
 		return step, nil
 	}
-	step.resultsRead = true
 	if step.merge, err = readDeployedMerge(ctx, tx, step.deploy.Repo, step.deploy.Commit); err != nil {
 		return nil, err
 	}
-	if step.merge == nil {
-		step.finished = true
+	switch {
+	case step.merge == nil:
+		step.stage = noStoredMerge
+		return step, nil
+	case len(step.issues) > 0:
+		step.stage = toldResults
+		return step, nil
+	case pass.waitingLeft == 0:
+		step.stage = waitingPutOff
 		return step, nil
 	}
-	if len(step.issues) > 0 {
-		return step, nil
-	}
-	if pass.waitingLeft == 0 {
-		step.putOff = true
-		return step, nil
-	}
-	step.waiting = true
-	candidates, err := waitingIssues(ctx, tx, step.deploy, *step.merge, `issue.key > $5`, pass.waitingRead[step.deploy.ID])
+	candidates, err := waitingIssues(ctx, tx, step.deploy, *step.merge, pass.waitingRead[step.deploy.ID], nil)
 	if err != nil {
 		return nil, err
 	}
@@ -131,8 +139,9 @@ func openFanOutStep(ctx context.Context, tx pgx.Tx, pass *fanOutPass, most int) 
 	if step.issues, read, err = issuesThatCheck(ctx, tx, candidates, step.deploy.Program, share(pass.waitingLeft)); err != nil {
 		return nil, err
 	}
-	if step.finished = read == len(candidates) && read < DeployFanOutBatch; !step.finished {
-		step.waitingRead = candidates[read-1].Key
+	step.stage = toldWaiting
+	if read < len(candidates) || read == DeployFanOutBatch {
+		step.stage, step.waitingRead = tellingWaiting, candidates[read-1].Key
 	}
 	return step, nil
 }
@@ -156,11 +165,11 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker, p
 			return store.LockOwners(ctx, tx, owners...)
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) error {
-			if step == nil || step.putOff {
+			if step == nil || step.stage == waitingPutOff {
 				return nil
 			}
-			if step.waiting && len(step.issues) > 0 {
-				still, err := waitingIssues(ctx, tx, step.deploy, *step.merge, `issue.key = any($5)`, step.issues)
+			if (step.stage == tellingWaiting || step.stage == toldWaiting) && len(step.issues) > 0 {
+				still, err := waitingIssues(ctx, tx, step.deploy, *step.merge, "", step.issues)
 				if err != nil {
 					return err
 				}
@@ -181,13 +190,13 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker, p
 				recorded = append(recorded, event)
 			}
 			var err error
-			switch {
-			case step.finished:
-				_, err = tx.Exec(ctx, `update deploys set fanned_out_at = now(), fan_out_cursor = null where id = $1`, deploy.ID)
-			case step.resultsRead:
-				_, err = tx.Exec(ctx, `update deploys set fan_out_cursor = (select max(key) from issues) where id = $1`, deploy.ID)
-			default:
+			switch step.stage {
+			case tellingResults:
 				_, err = tx.Exec(ctx, `update deploys set fan_out_cursor = $2 where id = $1`, deploy.ID, step.issues[len(step.issues)-1])
+			case toldResults, tellingWaiting:
+				_, err = tx.Exec(ctx, `update deploys set fan_out_cursor = `+allResultsTold+` where id = $1`, deploy.ID)
+			case noStoredMerge, toldWaiting:
+				_, err = tx.Exec(ctx, `update deploys set fanned_out_at = now(), fan_out_cursor = null where id = $1`, deploy.ID)
 			}
 			return err
 		},
@@ -199,33 +208,28 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker, p
 	if step == nil {
 		return 0, false, nil
 	}
-	if step.putOff {
+	switch step.stage {
+	case waitingPutOff:
 		pass.putOff = append(pass.putOff, step.deploy.ID)
-	}
-	if step.waiting {
+	case tellingWaiting, toldWaiting:
 		pass.waitingLeft -= len(recorded)
 		pass.waitingRead[step.deploy.ID] = step.waitingRead
-	}
-	if step.finished && step.merge == nil {
+	case noStoredMerge:
 		slog.Info("dispatch delivery: a deploy's commit is no stored merge, so no issue that waits for its first live result hears it",
 			"repo", step.deploy.Repo, "program", step.deploy.Program, "commit", step.deploy.Commit)
 	}
 	return len(recorded), true, nil
 }
 
-func issuesWithLiveResult(join string) string {
-	return `select distinct candidate.issue_key as key
-			from check_results r
-			cross join lateral (values (r.issue_key), (r.check_issue_key)) candidate(issue_key)
-			` + join + `
-			where r.check_subject in ('production', 'graph')
-				and (r.check_program = $1 or r.check_program = '')
-				and not exists (select 1 from check_result_retractions x where x.result_id = r.id)`
-}
-
 func liveCheckIssues(ctx context.Context, q store.Queryer, repo, program, after string, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, `with recursive subjects as (
-			`+issuesWithLiveResult(`join issues issue on issue.key = candidate.issue_key and issue.closed_at is null and issue.key > $3`)+`
+			select distinct candidate.issue_key as key
+			from check_results r
+			cross join lateral (values (r.issue_key), (r.check_issue_key)) candidate(issue_key)
+			join issues issue on issue.key = candidate.issue_key and issue.closed_at is null and issue.key > $3
+			where r.check_subject in ('production', 'graph')
+				and (r.check_program = $1 or r.check_program = '')
+				and not exists (select 1 from check_result_retractions x where x.result_id = r.id)
 		), `+refs.IssueRepoTerms+`
 		select i.key
 		from issues i `+refs.IssueRepoJoin+`
@@ -240,7 +244,7 @@ func liveCheckIssues(ctx context.Context, q store.Queryer, repo, program, after 
 }
 
 type deployedMerge struct {
-	Branch *string
+	Branch string
 	At     time.Time
 }
 
@@ -263,11 +267,13 @@ type waitingIssue struct {
 	Document string
 }
 
-func waitingIssues(ctx context.Context, q store.Queryer, deploy model.Deploy, merge deployedMerge, scope string, keys any) ([]waitingIssue, error) {
+func waitingIssues(ctx context.Context, q store.Queryer, deploy model.Deploy, merge deployedMerge, after string, among []string) ([]waitingIssue, error) {
 	const role = model.ArtifactRoleVerification
-	rows, err := q.Query(ctx, `with recursive answered as (
-			`+issuesWithLiveResult("")+`
-		), named as materialized (
+	scope, told, keys := `issue.key > $5`, `true`, any(after)
+	if among != nil {
+		scope, told, keys = `issue.key = any($5)`, `told.issue_key = any($5)`, any(among)
+	}
+	rows, err := q.Query(ctx, `with recursive named as materialized (
 			select issue.key, issue.project_key, document.id::text as document, merge.at as merged_at
 			from issues issue
 			cross join lateral (
@@ -286,14 +292,18 @@ func waitingIssues(ctx context.Context, q store.Queryer, deploy model.Deploy, me
 			) newest
 			where issue.closed_at is null and `+scope+` and merge.at <= $4
 				and strpos(newest.text, 'program="' || $1 || '"') > 0
-				and not exists (select 1 from answered where answered.key = issue.key)
+		), heard as materialized (
+			select told.issue_key as key, max(merge.merged_at) as merged_at
+			from events told
+			join pull_request_heads merge on merge.merge_commit_sha = told.payload->>'commit' and lower(merge.repo) = lower($2)
+				and merge.state = 'merged' and merge.base_ref = $3
+			where told.type = 'deploy.recorded' and `+told+`
+				and told.payload->>'program' = $1 and lower(told.payload->>'repo') = lower($2)
+			group by told.issue_key
 		), subjects as materialized (
-			select named.key, named.project_key, named.document from named
-			where not exists (select 1 from events told
-				join pull_request_heads heard on heard.merge_commit_sha = told.payload->>'commit' and lower(heard.repo) = lower($2)
-					and heard.state = 'merged' and heard.base_ref = $3 and heard.merged_at >= named.merged_at
-				where told.issue_key = named.key and told.type = 'deploy.recorded' and told.created_at > named.merged_at
-					and told.payload->>'program' = $1 and lower(told.payload->>'repo') = lower($2))
+			select named.key, named.project_key, named.document
+			from named left join heard on heard.key = named.key
+			where heard.key is null or heard.merged_at < named.merged_at
 		), `+refs.IssueRepoTerms+`
 		select i.key, i.document
 		from subjects i `+refs.IssueRepoJoin+`

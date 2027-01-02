@@ -541,20 +541,21 @@ func TestAnOlderDeployThatAnIssueHeardDoesNotHideTheFirstThatHoldsItsNewestMerge
 	})
 }
 
-type beforeStatement struct {
-	part string
-	once sync.Once
-	do   func()
-}
-
-func (b *beforeStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, b.part) {
-		b.once.Do(b.do)
+func TestAWaitingIssueHearsOneDeployOfAMergeThatGitHubsClockPutsAheadOfTheDatabase(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 1)
+	seedVerification(t, ctx, pool, issue, checkText(waitsForRenderer))
+	ahead := time.Now().Add(20 * time.Minute)
+	seedMerge(t, ctx, pool, "acme/widgets", 1, ahead, &issue)
+	seedMerge(t, ctx, pool, "acme/widgets", 2, ahead.Add(time.Minute), nil)
+	if got := fanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
+		t.Fatalf("%s heard the deploy of its merge %d times, want 1", issue, got)
 	}
-	return ctx
+	if got := fanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 0 {
+		t.Errorf("%s heard a second deploy of the same merge %d times, want none", issue, got)
+	}
 }
-
-func (b *beforeStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestTwoWorkersTellAWaitingIssueOneOfTwoDeploysOfItsMerge(t *testing.T) {
 	t.Parallel()
@@ -567,13 +568,14 @@ func TestTwoWorkersTellAWaitingIssueOneOfTwoDeploysOfItsMerge(t *testing.T) {
 		}
 	}
 	other := -1
-	second := &beforeStatement{part: "wanted(id)", do: func() {
+	second := storetest.NewStatementGate()
+	second.Arm(func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, "wanted(id)") }, func(context.Context, *pgx.Conn) {
 		appended, err := FanOutDeploys(ctx, pool, events.NewBroker())
 		if err != nil {
 			t.Errorf("the second worker: %v", err)
 		}
 		other = appended
-	}}
+	})
 	own, err := FanOutDeploys(ctx, storetest.Traced(t, pool, second, nil), events.NewBroker())
 	if err != nil {
 		t.Fatal(err)
@@ -587,8 +589,9 @@ func TestAPassTellsAFewWaitingIssuesAndThePassesAfterItTellTheRest(t *testing.T)
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	waiting := 2*deployFanOutWaiting + 2
+	issues := make([]string, waiting)
 	for number := range waiting {
-		seedWaitingIssue(t, ctx, pool, 1000+number, 1+number, checkText(waitsForRenderer))
+		issues[number] = seedWaitingIssue(t, ctx, pool, 1000+number, 1+number, checkText(waitsForRenderer))
 	}
 	answered := seedLiveCheck(t, ctx, pool, 2000, "renderer")
 	otherAnswered := seedLiveCheck(t, ctx, pool, 2001, "worker")
@@ -606,7 +609,11 @@ func TestAPassTellsAFewWaitingIssuesAndThePassesAfterItTellTheRest(t *testing.T)
 		if got[answered] != 1 || got[otherAnswered] != 1 {
 			t.Fatalf("after pass %d, the issues with a result heard their deploys %d and %d times, want once each from the first pass on", index+1, got[answered], got[otherAnswered])
 		}
-		if told := len(got) - 2; told != want {
+		told := 0
+		for _, issue := range issues {
+			told += got[issue]
+		}
+		if told != want {
 			t.Fatalf("after pass %d, %d of %d waiting issues heard the deploy, want %d", index+1, told, waiting, want)
 		}
 		for issue, count := range got {
@@ -615,13 +622,9 @@ func TestAPassTellsAFewWaitingIssuesAndThePassesAfterItTellTheRest(t *testing.T)
 			}
 		}
 		if index == 0 {
-			told := ""
-			for issue := range got {
-				if issue != answered && issue != otherAnswered && issue > told {
-					told = issue
-				}
-			}
-			recordLiveResult(t, ctx, pool, told, answered)
+			recordLiveResult(t, ctx, pool, issues[deployFanOutWaiting-1], answered)
+			recordLiveResult(t, ctx, pool, issues[deployFanOutWaiting], answered)
+			seedLiveCheck(t, ctx, pool, 3000, "renderer")
 		}
 	}
 	if owesDeploys(t, ctx, pool) {
