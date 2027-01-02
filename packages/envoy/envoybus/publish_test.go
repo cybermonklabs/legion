@@ -192,7 +192,7 @@ func TestAnAcknowledgementFromAnotherMachineCountsForNothing(t *testing.T) {
 	_, err := envoybus.ConnectPublisher(t.Name(), []string{"nats://127.0.0.1:1"}, testnats.SeedOnly(""), "", envoybus.PublisherClocks{})
 	require.ErrorContains(t, err, "reply prefix")
 	seed, public := testnats.User(t)
-	host := natsgrant.Host("example-host")
+	host := natsgrant.ListenerHost("example-host", nil)
 	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: host.Publish, Deny: host.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: host.Subscribe, Deny: host.SubscribeDeny},
