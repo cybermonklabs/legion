@@ -37,7 +37,7 @@ class Server:
             try:
                 if urllib.request.urlopen(self.url("/healthz"), timeout=5).status == 200: break
             except (urllib.error.URLError, ConnectionError, TimeoutError): pass
-            if time.time() - t > 600: raise SystemExit("no health in 600 s\n" + self.text()[-3000:])
+            if time.time() - t > 3600: raise SystemExit("no health in 3600 s\n" + self.text()[-3000:])
             time.sleep(0.2)
     def text(self): return open(self.log, errors="replace").read()
     def url(self, path): return "http://127.0.0.1:%d%s" % (self.port, path)
@@ -251,6 +251,8 @@ def hour(seconds="3600", uploads="10980", edits="5150", title="hour", binary=Non
     for held, what in sorted(holds.held, reverse=True)[:12]: say("HELD|%.3f s|%s" % (held, what))
     last = counts()
     for k in ("graph_tuples", "graph_nodes", "document_blocks", "document_block_texts", "block_refs", "refs", "embeddings", "artifact_versions", "events"): say("WROTE|%s|inserted %d, updated %d, deleted %d|%s rows at the end" % ((k,) + tuple(a - b for a, b in zip(last[k][:3], first[k][:3])) + (sql("select reltuples::bigint from pg_class where oid = 'public.%s'::regclass" % k),)))
+    for k, v in sorted(last.items()):
+        if v[2] > 10000 and k not in ("document_blocks", "block_refs"): say("SHRANK|%s|%d rows deleted since the copy, %d live now" % (k, v[2], v[3]))
     for line in lines[:12]: say("STEP|" + line[:500])
     seen = {}
     for line in s.text().splitlines():
@@ -437,5 +439,36 @@ def more(times="10", writers="20", builders="6", workers="4", memory="4GB", only
     for name in ("max_wal_size", "checkpoint_timeout", "autovacuum", "max_parallel_maintenance_workers"): sql("alter system reset %s" % name, "postgres")
     sql("alter system set max_wal_size = '8GB'", "postgres"); sql("alter system set wal_compression = 'lz4'", "postgres"); sql("select pg_reload_conf()", "postgres"); sql("checkpoint"); say("VACUUM|all, and a checkpoint|%.0f s" % (time.time() - at)); sizes("full", list(TODAY) + list(batches))
     say("FILLED|%g times production's rows in %d more tables in %.0f s" % (times, len(batches), time.time() - began))
-MODES = {"look": look, "more": more, "hour": hour, "fill": fill, "copy": copy, "keep": keep}
+def migrate(binary=None, idle="600"):
+    """Starts a newer server on a copy of a filled database: how long its migrations take, and what it writes afterwards while nobody calls it."""
+    versions = lambda: set(sql("select version from schema_migrations order by 1").split("\n")); had = versions(); began = time.time(); seen = {}; idle = int(idle)
+    s = Server("migrate", DB, binary or BIN, wait=False, DISPATCH_TEST_MEMORY_LIMIT_BYTES=str(24 << 30), DISPATCH_OPEN_DOCUMENTS_LIMIT=str(8 << 30), GOMAXPROCS="8")
+    while True:
+        if s.p.poll() is not None: raise SystemExit("the server exited %s after %.0f s:\n%s" % (s.p.returncode, time.time() - began, s.text()[-4000:]))
+        now = time.time() - began
+        for q in (sql(r"select left(regexp_replace(query, '\s+', ' ', 'g'), 150) from pg_stat_activity where datname = current_database() and state = 'active' and backend_type = 'client backend' and pid <> pg_backend_pid()", quiet=True) or "").split("\n"):
+            if q: seen.setdefault(q, [now, now])[1] = now
+        try:
+            if urllib.request.urlopen(s.url("/healthz"), timeout=5).status == 200: break
+        except (urllib.error.URLError, ConnectionError, TimeoutError): pass
+        if now > 7200: raise SystemExit("no health in 7200 s\n" + s.text()[-4000:])
+        time.sleep(0.5)
+    say("MIGRATED|healthy after %.1f s|new migrations %s" % (time.time() - began, ", ".join(sorted(versions() - had)) or "none"))
+    for q, (a, b) in sorted(seen.items(), key=lambda x: x[1][0] - x[1][1])[:16]: say("MIGRATED|seen from %.0f s to %.0f s|%s" % (a, b, q))
+    first = counts(); wal = sql("select pg_current_wal_lsn()"); seen = {}; end = time.time() + idle
+    while time.time() < end:
+        for line in (sql(r"select pid || '|' || left(regexp_replace(query, '\s+', ' ', 'g'), 130) from pg_stat_activity where datname = current_database() and state = 'active' and backend_type = 'client backend' and pid <> pg_backend_pid()", quiet=True) or "").split("\n"):
+            if line: q = line.split("|", 1)[1]; seen[q] = seen.get(q, 0) + 1
+        time.sleep(1)
+    say("IDLE|%d s with no call|%s of log written" % (idle, sql("select pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), '%s'))" % wal))); delta("idle", first)
+    for q, n in sorted(seen.items(), key=lambda x: -x[1])[:16]: say("IDLE|seen in %d looks|%s" % (n, q))
+    told = {}
+    for line in s.text().splitlines():
+        try: d = json.loads(line)
+        except ValueError: continue
+        k = (d.get("severity"), d.get("message", "")[:150]); n, _ = told.get(k, (0, "")); told[k] = (n + 1, str({x: y for x, y in d.items() if x not in ("time", "severity", "message")})[:260])
+    for k, (n, last) in sorted(told.items(), key=lambda x: -x[1][0])[:40]: say("LOG|%d times|%s|%s|last %s" % (n, k[0], k[1], last))
+    for row in (sql("select row_to_json(c)::text from document_block_text_compaction c", quiet=True) or "").split("\n"): say("PASS|%s" % row)
+    s.stop(); sql("checkpoint", "postgres"); print("RESULT MIGRATED", flush=True)
+MODES = {"migrate": migrate, "look": look, "more": more, "hour": hour, "fill": fill, "copy": copy, "keep": keep}
 if __name__ == "__main__": MODES[sys.argv[1]](*sys.argv[2:])
