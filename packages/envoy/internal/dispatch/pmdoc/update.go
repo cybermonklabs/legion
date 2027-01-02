@@ -115,7 +115,7 @@ func unchangedElements(frag *crdt.YXmlFragment, before ValidDocument, runs []Blo
 }
 
 func addUnchangedRows(unchanged map[*Node]*crdt.YXmlElement, table *crdt.YXmlElement, before, after *Node, inexact map[*Node]bool) {
-	was, now, ok := unchangedRows(before, after)
+	was, now, ok := unchangedRows(before, after, nil)
 	if !ok {
 		return
 	}

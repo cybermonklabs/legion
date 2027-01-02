@@ -128,6 +128,22 @@ func generateReplacement(t *testing.T, seed uint64) (replacement generatedReplac
 	}, true
 }
 
+func dropUnwrittenHalves(node *Node) {
+	if isTextblock(node.Type) {
+		return
+	}
+	written := writtenChildren(node)
+	kept := node.Children[:0]
+	for _, child := range node.Children {
+		if !slices.Contains(written, child) && child.ID() == "" {
+			continue
+		}
+		dropUnwrittenHalves(child)
+		kept = append(kept, child)
+	}
+	node.Children = kept
+}
+
 type wholeReadBackSpreads struct {
 	settled, keptWrong int
 }
