@@ -34,8 +34,7 @@
     "source": {
       "enum": [
         "default",
-        "owner",
-        "claim"
+        "owner"
       ],
       "type": "string"
     },

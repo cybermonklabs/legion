@@ -205,10 +205,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 			Message: "only the session itself reads its unsubscribe requests and its check-ins, and reports its unsubscribe requests and the messages it holds", LateGate: (*Server).gateNamedSession}
 	case routing.CallerIssuePlan:
 		return CallerKindFacts{Name: "callerIssuePlan", Auth: "any", code: apicode.StepWriter, Path: "key", Record: true,
-			refuse: (*Server).refuseNotTheDaemon, LateGate: (*Server).gateIssuePlan,
-			Refuses: func(_ *Server, _ *http.Request, actor model.Actor, _ bool) bool {
-				return actor.Credential.Holds(model.ScopePerson) && !CredentialProvesSession(actor)
-			}}
+			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateIssuePlan}
 	case routing.CallerTaskExecutionDaemon:
 		return CallerKindFacts{Name: "callerTaskExecutionDaemon", Auth: "bearer", code: apicode.RunReportForbidden, BrowserLate: true,
 			Message:  "only the proven daemon of the team that took the task records its launch execution",

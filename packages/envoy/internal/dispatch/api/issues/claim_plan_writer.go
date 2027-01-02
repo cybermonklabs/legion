@@ -1,9 +1,13 @@
 package issues
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,9 +15,92 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+type claimPlanInput struct {
+	Actor           *model.Actor    `json:"actor,omitempty"`
+	ID              string          `json:"id" format:"uuid" required:"true"`
+	Version         int             `json:"version" required:"true"`
+	PreviousVersion *int            `json:"previous_version" nullable:"false" required:"true"`
+	Tasks           []claimPlanTask `json:"tasks" nullable:"false" required:"true"`
+}
+
+type claimPlanTask struct {
+	ID    string    `json:"id" required:"true"`
+	Steps []string  `json:"steps,omitempty"`
+	Needs *[]string `json:"needs,omitempty"`
+}
+
+func (s *Server) authorizeStoredClaimPlan(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
+		return nil, false
+	}
+	input := core.V2Body[claimPlanInput](r)
+	tx, _, allowed := s.beginClaimPlanWrite(w, r, input.Actor)
+	if !allowed {
+		return nil, false
+	}
+	_ = tx.Rollback(r.Context())
+	return stored, true
+}
+
+func (s *Server) saveClaimPlan(w http.ResponseWriter, r *http.Request) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	s.UnderDecodedWriteSchema(w, r, s.saveClaimPlanUnderSchema)
+}
+
+func (s *Server) saveClaimPlanUnderSchema(w http.ResponseWriter, r *http.Request) {
+	ctx, key := r.Context(), r.PathValue("key")
+	input := core.V2Body[claimPlanInput](r)
+	tx, actor, ok := s.beginClaimPlanWrite(w, r, input.Actor)
+	if !ok {
+		return
+	}
+	defer tx.Rollback(ctx)
+	decoder := json.NewDecoder(bytes.NewReader(core.V2BodyBytes(r)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		core.WriteError(w, r, apicode.PlanInput, err.Error())
+		return
+	}
+	if input.PreviousVersion == nil {
+		core.WriteError(w, r, apicode.PlanInput, "a claim plan needs previous_version")
+		return
+	}
+	tasks := make([]workflowstore.PlanTask, len(input.Tasks))
+	for i, task := range input.Tasks {
+		tasks[i] = workflowstore.PlanTask{ID: task.ID, Steps: task.Steps, Needs: task.Needs}
+	}
+	plan, err := workflowstore.PutClaimPlan(ctx, tx, key, *input.PreviousVersion,
+		workflowstore.ClaimPlan{ID: input.ID, Version: input.Version, Tasks: tasks}, actor, time.Now())
+	switch {
+	case errors.Is(err, workflowstore.ErrPlanInput):
+		core.WriteError(w, r, apicode.PlanInput, err.Error())
+		return
+	case errors.Is(err, workflowstore.ErrTaskStale):
+		core.WriteError(w, r, apicode.RunReportConflict, err.Error())
+		return
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	changed, err := s.AppendEvent(ctx, tx, model.IssueClaimPlanChanged.New(model.Event{IssueKey: &key}, actor, struct{}{}))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.Publish(ctx, changed)
+	routing.WriteJSON(w, http.StatusOK, model.StepClaimPlan{ID: plan.ID, Version: plan.Version})
+}
 
 func (s *Server) beginClaimPlanWrite(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (pgx.Tx, model.Actor, bool) {
 	ctx, key := r.Context(), r.PathValue("key")

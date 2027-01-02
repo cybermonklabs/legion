@@ -96,6 +96,22 @@ func stepsTourSteps() []TourStep {
 			Missing: []TourMissing{issueMissing},
 		},
 		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/claim-plan", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				rig := TaskWorkflowRig{RouteTour: tour, Issue: tour.Issue(t)}
+				caller := NewBrokerCaller(t)
+				session := "claim-plan-tour-" + rig.Issue.Key
+				answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+				answer.Session = session
+				tour.BrokerSays(session, answer)
+				holder := TourCaller{Token: session, Broker: caller}
+				apitest.WantStatus(t, "take the claim",
+					rig.Call(t, http.MethodPut, "/claim", holder, map[string]any{}), http.StatusOK)
+				return TourRequest{Path: map[string]string{"key": rig.Issue.Key}, As: holder, Body: TourClaimPlanBody()}
+			},
+			Missing: []TourMissing{issueMissing}, RefusesUndeclared: true, UndeclaredCode: apicode.PlanInput,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/plans", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
@@ -133,6 +149,13 @@ func stepsTourSteps() []TourStep {
 			},
 			Missing: []TourMissing{issueMissing},
 		},
+	}
+}
+
+func TourClaimPlanBody() map[string]any {
+	return map[string]any{
+		"id": uuid.NewString(), "previous_version": 0, "version": 1,
+		"tasks": []map[string]any{{"id": "prepare", "steps": []string{"tester"}}},
 	}
 }
 

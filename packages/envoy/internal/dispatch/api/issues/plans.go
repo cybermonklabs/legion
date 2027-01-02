@@ -1,7 +1,6 @@
 package issues
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,14 +32,6 @@ import (
 
 func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	input := core.V2Body[core.PlanRecordInput](r)
-	if input.ClaimPlan() {
-		tx, _, allowed := s.beginClaimPlanWrite(w, r, input.Actor)
-		if !allowed {
-			return nil, false
-		}
-		_ = tx.Rollback(r.Context())
-		return stored, true
-	}
 	if input.PreviousVersion == nil {
 		return stored, true
 	}
@@ -94,67 +85,6 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.putIssuePlanFrom(w, r, input, nil)
-}
-
-func (s *Server) putClaimPlan(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput) {
-	ctx, key := r.Context(), r.PathValue("key")
-	tx, actor, ok := s.beginClaimPlanWrite(w, r, input.Actor)
-	if !ok {
-		return
-	}
-	defer tx.Rollback(ctx)
-	if input.Generation == nil || *input.Generation != 0 || input.Version == nil || input.PreviousVersion == nil {
-		core.WriteError(w, r, apicode.PlanInput, "a claim plan needs generation 0, version, previous_version and tasks")
-		return
-	}
-	if err := readClaimPlanFields(core.V2BodyBytes(r)); err != nil {
-		core.WriteError(w, r, apicode.PlanInput, err.Error())
-		return
-	}
-	plan, err := workflowstore.PutClaimPlan(ctx, tx, key, *input.PreviousVersion,
-		workflowstore.ClaimPlan{ID: r.PathValue("id"), Version: *input.Version, Tasks: input.StoreTasks()}, actor, time.Now())
-	switch {
-	case errors.Is(err, workflowstore.ErrPlanInput):
-		core.WriteError(w, r, apicode.PlanInput, err.Error())
-		return
-	case errors.Is(err, workflowstore.ErrTaskStale):
-		core.WriteError(w, r, apicode.RunReportConflict, err.Error())
-		return
-	case err != nil:
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	changed, err := s.AppendEvent(ctx, tx, model.IssueClaimPlanChanged.New(model.Event{IssueKey: &key}, actor, struct{}{}))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(ctx, changed)
-	record := core.PlanRecord(workflowstore.Plan{ID: plan.ID, Issue: key, Source: workflowstore.PlanSourceClaim, Tasks: plan.Tasks})
-	record.Version = &plan.Version
-	routing.WriteJSON(w, http.StatusOK, record)
-}
-
-func readClaimPlanFields(raw []byte) error {
-	var allowed struct {
-		Actor           json.RawMessage `json:"actor"`
-		Generation      *int64          `json:"generation"`
-		Source          *string         `json:"source"`
-		Version         *int            `json:"version"`
-		PreviousVersion *int            `json:"previous_version"`
-		Tasks           []struct {
-			ID    string    `json:"id"`
-			Steps []string  `json:"steps"`
-			Needs *[]string `json:"needs"`
-		} `json:"tasks"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	return decoder.Decode(&allowed)
 }
 
 func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool) {

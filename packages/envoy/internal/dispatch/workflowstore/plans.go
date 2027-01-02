@@ -38,9 +38,6 @@ func JoinedSteps(word string) []string {
 
 var planSources = []string{PlanSourceDefault, PlanSourceOwner}
 
-// PlanSourceClaim is a display-only plan written by the issue's ordinary claim holder.
-const PlanSourceClaim = "claim"
-
 const claimPlanKind = graphstore.KindClaimPlan
 
 // ClaimPlan records proposed work without assigning a run generation or a document.

@@ -85,7 +85,7 @@ type AttestationWrite struct {
 // PlanWrite selects the plan of an issue's run, without the member actor, which names its writer.
 type PlanWrite struct {
 	Generation        *int64                 `json:"generation" required:"true"`
-	Source            *string                `json:"source" enum:"default,owner,claim" required:"true"`
+	Source            *string                `json:"source" enum:"default,owner" required:"true"`
 	ArtifactID        *string                `json:"artifact_id,omitempty" nullable:"true"`
 	Version           *int                   `json:"version,omitempty" nullable:"true"`
 	PreviousVersion   *int                   `json:"previous_version,omitempty"`

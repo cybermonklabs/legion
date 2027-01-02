@@ -275,17 +275,19 @@ func TestOrdinaryClaimPlanRevisionsAreVisibleButNeverSelected(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	person := testserver.TourPerson("alice")
-	credential := testserver.NewBrokerCaller(t)
-	answer := apitest.PersonScopedTokenAnswer(credential.Jkt)
-	answer.Session, answer.Scope = "claim-plan-holder", model.ScopePerson
-	rig.BrokerSays("claim-plan-holder", answer)
-	holder := testserver.TourCaller{Broker: credential, Token: "claim-plan-holder"}
-	other := rig.Worker(t, "claim-plan-other")
+	personSession := func(session string) testserver.TourCaller {
+		credential := testserver.NewBrokerCaller(t)
+		answer := apitest.PersonScopedTokenAnswer(credential.Jkt)
+		answer.Session, answer.Scope = session, model.ScopePerson
+		rig.BrokerSays(session, answer)
+		return testserver.TourCaller{Broker: credential, Token: session}
+	}
+	holder, other := personSession("claim-plan-holder"), personSession("claim-plan-other")
 	planID := uuid.NewString()
-	path := "/plans/" + planID
+	path := claimPlanPath
 	needs := []string{"design", "prepare"}
 	body := func(base int, tasks ...map[string]any) map[string]any {
-		return map[string]any{"source": "claim", "generation": 0, "previous_version": base, "version": base + 1, "tasks": tasks}
+		return map[string]any{"id": planID, "previous_version": base, "version": base + 1, "tasks": tasks}
 	}
 	task := func(id string, needs []string, steps ...string) map[string]any {
 		return map[string]any{"id": id, "needs": needs, "steps": steps}
@@ -369,7 +371,7 @@ func TestOrdinaryClaimPlanRevisionsAreVisibleButNeverSelected(t *testing.T) {
 	}
 	if got := apitest.CountRows(t, rig.Database, `select count(*) from events e join event_delivery_state d on d.id = e.id
 		where e.issue_key = $1 and e.type = 'issue.claim_plan_changed' and not e.notify and d.published_at is not null
-		and e.payload = '{}'::jsonb and actor->>'id' = $2`, rig.Issue.Key, answer.Session); got != 2 {
+		and e.payload = '{}'::jsonb and actor->>'id' = $2`, rig.Issue.Key, holder.Token); got != 2 {
 		t.Fatalf("the claim holder's two writes stored %d quiet claim plan events, want 2", got)
 	}
 }
@@ -382,13 +384,13 @@ func TestClaimPlanRejectsRunFields(t *testing.T) {
 			holder := rig.Worker(t, "claim-plan-holder")
 			apitest.WantStatus(t, "take the ordinary claim", rig.Call(t, http.MethodPut, "/claim", holder, map[string]any{}), http.StatusOK)
 			task := map[string]any{"id": "work", "steps": []string{"tester"}}
-			input := map[string]any{"source": "claim", "generation": 0, "previous_version": 0, "version": 1, "tasks": []any{task}}
+			input := map[string]any{"id": uuid.NewString(), "previous_version": 0, "version": 1, "tasks": []any{task}}
 			if field == "attempts" {
 				input[field] = []map[string]any{{"id": "forged"}}
 			} else {
 				task[field] = 1
 			}
-			apitest.RequireRefused(t, rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), holder, input), http.StatusBadRequest, "PLAN_INPUT", field)
+			apitest.RequireRefused(t, rig.Call(t, http.MethodPut, claimPlanPath, holder, input), http.StatusBadRequest, "PLAN_INPUT", field)
 		})
 	}
 }
@@ -414,9 +416,9 @@ func TestClaimPlanDoesNotAdoptOrReorderEarlierRuns(t *testing.T) {
 	cut := apitest.DatabaseCut(t, rig.Database)
 	holder := rig.Worker(t, "new-plan-holder")
 	apitest.WantStatus(t, "take the ordinary claim", rig.Call(t, http.MethodPut, "/claim", holder, map[string]any{}), http.StatusOK)
-	write := map[string]any{"source": "claim", "generation": 0, "previous_version": 0, "version": 1,
+	write := map[string]any{"id": uuid.NewString(), "previous_version": 0, "version": 1,
 		"tasks": []map[string]any{{"id": "beta", "steps": []string{"tester"}}, {"id": "alpha", "steps": []string{"reviewer"}, "needs": []string{"beta"}}}}
-	apitest.WantStatus(t, "record the new holder's plan", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), holder, write), http.StatusOK)
+	apitest.WantStatus(t, "record the new holder's plan", rig.Call(t, http.MethodPut, claimPlanPath, holder, write), http.StatusOK)
 
 	after := readTasks(t)
 	if len(after) != 2 || after[0].Task != "alpha" || after[1].Task != "beta" ||
@@ -477,10 +479,10 @@ func TestClaimPlanNeedsTheReadersProjectAccess(t *testing.T) {
 	holder := rig.Worker(t, "private-plan-holder")
 	apitest.WantStatus(t, "take the ordinary claim", rig.Call(t, http.MethodPut, "/claim", holder, map[string]any{}), http.StatusOK)
 	testserver.MakeDependencyNoticeProjectPrivate(t, rig.RouteTour, core.LegionProjectOfForTest(rig.Issue.Key))
-	input := map[string]any{"source": "claim", "generation": 0, "previous_version": 0, "version": 1,
+	input := map[string]any{"id": uuid.NewString(), "previous_version": 0, "version": 1,
 		"tasks": []map[string]any{{"id": "hidden-work", "steps": []string{"tester"}}}}
 	apitest.WantStatus(t, "write a plan in the private project",
-		rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), holder, input), http.StatusOK)
+		rig.Call(t, http.MethodPut, claimPlanPath, holder, input), http.StatusOK)
 	read := apitest.DecodeBody[struct {
 		ClaimTasks []model.StepTask `json:"claim_tasks"`
 	}](t, apitest.WantStatus(t, "the reader with access sees plan tasks", rig.Call(t, http.MethodGet, "/runs", person, nil), http.StatusOK))
@@ -493,6 +495,7 @@ func TestClaimPlanNeedsTheReadersProjectAccess(t *testing.T) {
 		t.Fatalf("the private issue's member did not see the plan event: %+v", events.Items)
 	}
 	other := testserver.TourPerson("bob")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, claimPlanPath, other, input), http.StatusNotFound, "ISSUE_NOT_FOUND")
 	for _, path := range []string{"/step-tasks", "/steps", "/runs", "/events"} {
 		apitest.RequireRefused(t, rig.Call(t, http.MethodGet, path, other, nil), http.StatusNotFound, "ISSUE_NOT_FOUND")
 	}

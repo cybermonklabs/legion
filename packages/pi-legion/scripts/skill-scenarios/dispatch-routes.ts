@@ -141,6 +141,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v2/going-requests", "none", ["words"]],
   ["POST", "/api/v2/going-runs", "none", ["words"]],
   ["PUT", "/api/v2/going-runs/{id}/plan-review", "none", []],
+  ["PUT", "/api/v2/issues/{key}/claim-plan", "none", []],
   ["POST", "/api/v2/issues/{key}/close", "none", ["reason"]],
   ["POST", "/api/v2/issues/{key}/notice-comments", "none", BODY],
   [

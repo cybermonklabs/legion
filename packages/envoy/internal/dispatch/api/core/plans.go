@@ -47,10 +47,6 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 		if !ok {
 			return
 		}
-		if !route.Decoded() && caller.Credential.Holds(model.ScopePerson) {
-			s.RefuseCaller(w, r, route.Caller)
-			return
-		}
 		var input PlanRecordInput
 		if route.Decoded() {
 			input = V2Body[PlanRecordInput](r)
@@ -75,14 +71,6 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 			r = r.WithContext(context.WithValue(r.Context(), AdmittedPlanBodyKey{}, input))
 		}
 		key := r.PathValue("key")
-		if route.Decoded() && input.ClaimPlan() {
-			next(w, r)
-			return
-		}
-		if caller.Credential.Holds(model.ScopePerson) {
-			s.RefuseCaller(w, r, route.Caller)
-			return
-		}
 		if textEdit, taskForm := input.PlanForm(input.StoreTasks()); textEdit || taskForm {
 			if err := s.admitTaskPlanWriter(r, key, input); err != nil {
 				s.WriteHandlerError(w, r, err)
@@ -120,11 +108,6 @@ func (s *Server) admitTaskPlanWriter(r *http.Request, key string, input PlanReco
 		return Errorf(apicode.StepWriter, "the issue's proven daemon selects its task plan")
 	}
 	return RequireTaskPlanSelection(r.Context(), s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession)
-}
-
-// ClaimPlan reports whether a request writes a proposal outside the executable workflow.
-func (input PlanRecordInput) ClaimPlan() bool {
-	return input.Source != nil && *input.Source == workflowstore.PlanSourceClaim
 }
 
 func (input PlanRecordInput) StoreTasks() []workflowstore.PlanTask {

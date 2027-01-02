@@ -58,7 +58,6 @@
       "enum": [
         "default",
         "owner",
-        "claim",
         null
       ],
       "type": [

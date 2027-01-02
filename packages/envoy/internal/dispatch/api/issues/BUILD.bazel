@@ -165,6 +165,7 @@ go_library(
         "route_api_v2_issues_{key}_attestations_{generation}_{task}_{attester}_{place}+put.go",
         "route_api_v2_issues_{key}_claim+delete.go",
         "route_api_v2_issues_{key}_claim+put.go",
+        "route_api_v2_issues_{key}_claim-plan+put.go",
         "route_api_v2_issues_{key}_close+get.go",
         "route_api_v2_issues_{key}_close+post.go",
         "route_api_v2_issues_{key}_collaborators+get.go",
