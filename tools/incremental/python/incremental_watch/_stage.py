@@ -492,22 +492,32 @@ class Seen:
     def hears_of(self, path: str) -> None:
         """Before anything else is put down about this path."""
         table = self.table
-        if table is not None and (found := table.take(path)) is not None:
-            self.takes_reads([found])
+        if table is not None:
+            self.takes_reads(table.take(path))
 
     def changes(self, path: str) -> None:
         """Before the stage changes what has this name: also of what is below it."""
         if (table := self.table) is not None:
             self.takes_reads(table.take_below(path))
 
-    def takes_reads(self, found: Iterable[tuple[str, _Look, list[int]]]) -> None:
+    def takes_reads(self, found: Iterable[tuple[str, _Look | None, list[int]]]) -> None:
         """What the table had, as `read` puts it down where nothing was told of the path before: how
-        the file looked, and the places in the code that read it."""
+        the file looked, and the places in the code that read it. Without a look it is no regular
+        file by its own name, and somebody has to look what it is."""
         for path, look, read_from in found:
+            if look is None:
+                look = _GONE if (at := there(path)) is None else _stamp(at)
+            self.hollow.discard(path)
+            self.unfound.discard(path)
             self.reads[path] = None
-            self.looks[path] = {look: None}
-            if not path.startswith(_places.root):
-                self.dated[path] = look[3]
+            self.looks.setdefault(path, {})[look] = None
+            if look == _GONE:
+                self.found(path, _hooks.NOTHING)
+            else:
+                if self.got.get(path) == _hooks.NOTHING:
+                    self.found(path, _hooks.SOMETHING)
+                if not path.startswith(_places.root):
+                    self.dated[path] = look[3]
             if not _places.is_installed(path + "/"):
                 _kept.is_asked_from(read_from, path)
 
@@ -1773,6 +1783,8 @@ def _settle(*, by_folder: bool = False) -> Seen | None:
         table = None if seen.table is None else seen.table.settled()
         live, seen = seen, seen.as_of_now()
         live.table, seen.table = None, table
+        if table is not None:
+            seen.takes_reads(table.late())
         counts = {what: len(getattr(seen, what)) for what in _CAN_COME_LATE}
         _keep_ended(live, collections.Counter(counts))
         if table is not None and not by_folder:

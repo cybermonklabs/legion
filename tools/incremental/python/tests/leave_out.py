@@ -28,7 +28,7 @@ EVERYTHING = {"watch_begin", "watch_end"}
 def functions(source: str) -> list[str]:
     """The functions that the library exports, and dlsym, which it puts into the tables alone."""
     names = re.findall(r"^OUT [^(]*?\b(\w+)\(", source, re.M)
-    names += re.findall(r"^(?:ENTRY|ENTRY_OF|OLD|OLD_AT)\((\w+),", source, re.M)
+    names += re.findall(r"^(?:ENTRY|ENTRY_OF|OLD|OLD_AT|OLD_OPEN)\((\w+),", source, re.M)
     names += [f"old_{name}" for name in re.findall(r"^ENTRY_OF_FIRST\((\w+),", source, re.M)]
     names += re.findall(r'"\.globl (\w+)\\n"', source)
     return sorted(set(names)) + ["dlsym"]
@@ -43,7 +43,7 @@ def without(source: str, name: str) -> str:
         changed = re.sub(rf"^OUT ([^(]*?\b{name}\()", r"\1", changed, count=1, flags=re.M)
         first = rf"|ENTRY_OF_FIRST\({name.removeprefix('old_')}," if name.startswith("old_") else ""
         changed = re.sub(
-            rf"^((?:(?:ENTRY|ENTRY_OF|OLD|OLD_AT)\({name},{first})[^\n]*)$",
+            rf"^((?:(?:ENTRY|ENTRY_OF|OLD|OLD_AT|OLD_OPEN)\({name},{first})[^\n]*)$",
             rf'\1\n__asm__(".hidden {name}\\n");',
             changed,
             count=1,

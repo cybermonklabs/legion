@@ -554,6 +554,20 @@ enum announced {
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static __thread uint64_t named[2] __attribute__((tls_model("initial-exec")));  // the paths, as `name_of` has them
 static __thread uint64_t looked_at __attribute__((tls_model("initial-exec")));  // and the one that `watch_look` found last
+// An open that the hook of Python put down before it, without a look: that is the one which Python makes itself of each file
+// that it opened, right after the open. As `Slot` in reads.rs has it.
+struct waited {
+    _Atomic int has_look;
+    void (*asks)(const char *path, void *of);  // has the hook hear of it as of any other open: it is none to be put down so
+    void *of;
+    long look[5];
+};
+static __thread struct {
+    struct waited *at;
+    const char *path;
+    int fd;  // -1 until it is open
+} opening __attribute__((tls_model("initial-exec")));
+static atomic_int python_looks;  // at what it opened, by a function that comes here
 static int hooked = -1;
 static int in_stage;
 static int is_unknown_fork;  // a process that was forked, and Python's hooks there do not know of it
@@ -1421,6 +1435,35 @@ static void to_write(long fd, int flags) {
     else if (!K2(SYS_fstat, fd, &s)) note_own(flags & O_TRUNC || (flags & O_CREAT && flags & O_EXCL) ? 'w' : 'b', &s);
 }
 
+// How a regular file looks, in the order of `look_of`. 0 where it is none, or one that this process may not read.
+static int has_look(const struct stat *s, long *look) {
+    const unsigned all = S_IRUSR | S_IROTH;
+    if (!S_ISREG(s->st_mode)) return 0;
+    if ((s->st_mode & all) != all && !(s->st_mode & (s->st_uid == (uid_t)K0(SYS_geteuid) ? S_IRUSR : S_IROTH))) return 0;
+    look[0] = (long)s->st_ino, look[1] = s->st_size, look[2] = nanoseconds(s->st_mtim), look[3] = nanoseconds(s->st_ctim), look[4] = (long)s->st_dev;
+    return 1;
+}
+
+// Gives the open that waits its look. Where there is none to give, the hook hears of it as of any other open, and what Python
+// announced stays for what this library finds out of it.
+static void comes_to_look(const struct stat *s, const char *path) {
+    struct waited *at = opening.at;
+    opening.at = NULL;
+    if (s && has_look(s, at->look)) {
+        atomic_store_explicit(&at->has_look, 1, memory_order_release);
+        return;
+    }
+    int error = errno;
+    unsigned had = announced & ~(unsigned)LOOKED;
+    uint64_t first = named[0], second = named[1];
+    at->asks(path, at->of);
+    announced = had, named[0] = first, named[1] = second, errno = error;
+}
+
+static int is_waited(int dir, const char *path, const void *from) {
+    return opening.at && (announced & LOOKED) && is_left_out(OPENS, dir, path, from);
+}
+
 // After an open that gave the descriptor `fd`, or -1 where it is not in this process: what it opened for, but a file to
 // write anew only where it worked, since one that was there is not new; where it failed, what that depended on. One that
 // asks for a directory and finds none reads nothing: it is a look, and so is one that finds a directory, whose names a
@@ -1428,6 +1471,10 @@ static void to_write(long fd, int flags) {
 static long opened_as(long answer, long fd, int flags, int dir, const char *path, const void *from) {
     struct stat s;
     const unsigned what = OPENS | ((flags & O_ACCMODE) == O_RDONLY ? 0 : WRITES);
+    if (is_waited(dir, path, from)) {  // it failed, or is by another function than `open`, after which Python need not look
+        int is_there = fd >= 0 && !K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW);
+        comes_to_look(is_there ? &s : NULL, path);
+    }
     if (fd >= 0 && (announced & LOOKED) && is_left_out(what, dir, path, from)) {
         announced &= ~(unsigned)OPENS;
         return answer;
@@ -2773,13 +2820,26 @@ ENTRY(openat64, LITTLE)
 ENTRY(openat2, LITTLE)
 ENTRY(creat, LITTLE)
 ENTRY(creat64, LITTLE)
+static int opens_by_name(int (*real_)(const char *, int, ...), const char *path, int flags, mode_t mode, const void *from) {
+    int waits = is_waited(AT_FDCWD, path, from), fd = real_(path, waits ? flags | O_NOFOLLOW : flags, mode);
+    if (waits && fd >= 0) {  // next Python looks at it
+        announced &= ~(unsigned)(OPENS | LOOKED);
+        opening.path = path, opening.fd = fd;
+        return fd;
+    }
+    if (waits && errno == ELOOP) {  // a link, and this library notes where it led
+        comes_to_look(NULL, path);
+        fd = real_(path, flags, mode);
+    }
+    return (int)opened(fd, flags, AT_FDCWD, path, from);
+}
 int open(const char *p, int flags, ...) {
     MODE(AT_FDCWD) REAL(open, -1);
-    return (int)opened(real_(p, flags, mode), flags, AT_FDCWD, p, FROM);
+    return opens_by_name(real_, p, flags, mode, FROM);
 }
 int open64(const char *p, int flags, ...) {
     MODE(AT_FDCWD) REAL(open64, -1);
-    return (int)opened(real_(p, flags, mode), flags, AT_FDCWD, p, FROM);
+    return opens_by_name(real_, p, flags, mode, FROM);
 }
 int openat(int d, const char *p, int flags, ...) {
     MODE(d) REAL(openat, -1);
@@ -3143,7 +3203,33 @@ key_t ftok(const char *p, int i) {
     REAL(ftok, -1);
     return (key_t)looked(real_(p, i), 0, AT_FDCWD, p, FROM);
 }
+// A look at what is open tells of no path, and is none to note. By these Python looks at what it opened.
+static int looked_at_open(int answer, int fd, const struct stat *s, const void *from) {
+    if (opening.at && fd >= 0 && fd == opening.fd && from_interpreter(from)) comes_to_look(answer ? NULL : s, opening.path);
+    else if (!atomic_load_explicit(&python_looks, memory_order_relaxed) && from_interpreter(from)) atomic_store(&python_looks, 1);
+    return answer;
+}
+ENTRY(fstat, LITTLE)
+ENTRY(fstat64, LITTLE)
+int fstat(int fd, struct stat *s) {
+    REAL(fstat, -1);
+    return looked_at_open(real_(fd, s), fd, s, FROM);
+}
+int fstat64(int fd, struct stat64 *s) {
+    REAL(fstat64, -1);
+    return looked_at_open(real_(fd, s), fd, (const struct stat *)s, FROM);
+}
 // The names of the same looks before glibc 2.33. Programs that were built on an older system ask for these.
+#define OLD_OPEN(name, type) \
+    extern int name(int, int, struct type *); \
+    ENTRY(name, LITTLE) \
+    int name(int v, int fd, struct type *s) { \
+        REAL(name, -1); \
+        return looked_at_open(real_(v, fd, s), fd, (const struct stat *)s, FROM); \
+    }
+_Static_assert(sizeof(struct stat) == sizeof(struct stat64), "they are the same");
+OLD_OPEN(__fxstat, stat)
+OLD_OPEN(__fxstat64, stat64)
 #define OLD(name, type, flags) \
     extern int name(int, const char *, struct type *); \
     ENTRY(name, LITTLE) \
@@ -4112,13 +4198,20 @@ OUT void *watch_told_look(void *entry, void *const *given, ssize_t count, void *
 /// what this library finds out of such an open is known: that it goes through no link, and how the file looks.
 OUT int watch_look(const char *path, long *look) {
     struct stat s;
-    looked_at = 0;
-    if (K4(SYS_newfstatat, AT_FDCWD, path, &s, AT_SYMLINK_NOFOLLOW) || !S_ISREG(s.st_mode)) return 0;
-    const unsigned all = S_IRUSR | S_IROTH;
-    if ((s.st_mode & all) != all && !(s.st_mode & (s.st_uid == (uid_t)K0(SYS_geteuid) ? S_IRUSR : S_IROTH))) return 0;
-    look[0] = (long)s.st_ino, look[1] = s.st_size, look[2] = nanoseconds(s.st_mtim), look[3] = nanoseconds(s.st_ctim), look[4] = (long)s.st_dev;
+    looked_at = 0, opening.at = NULL;
+    if (K4(SYS_newfstatat, AT_FDCWD, path, &s, AT_SYMLINK_NOFOLLOW) || !has_look(&s, look)) return 0;
     looked_at = name_of(AT_FDCWD, path, strnlen(path, PATH_MAX));
     return 1;
+}
+
+/// The same without a look: `at` gets the one that Python makes itself of what it opens then. 0 where nothing waits, since no
+/// look of Python at an open file came here yet.
+OUT int watch_waits(const char *path, struct waited *at) {
+    looked_at = 0, opening.at = NULL;
+    if (!atomic_load_explicit(&python_looks, memory_order_relaxed)) return 0;
+    looked_at = name_of(AT_FDCWD, path, strnlen(path, PATH_MAX));
+    if (looked_at) opening.at = at, opening.fd = -1;
+    return looked_at != 0;
 }
 
 /// Between watch_own_listing(1) and watch_own_listing(0), the calls of this thread are the watch's own, made inside one of
@@ -4196,7 +4289,7 @@ __asm__(".text\n"
 extern const char entry_dlopen[] __asm__("dlopen"), entry_dlmopen[] __asm__("dlmopen"), entry_syscall[] __asm__("syscall");
 #define STAND(name) {#name, (void *)entry_##name}
 static const struct stand_in stand_ins[] = {
-    STAND(__fxstatat), STAND(__fxstatat64), STAND(__lxstat), STAND(__lxstat64), STAND(__open), STAND(__open64),
+    STAND(__fxstat), STAND(__fxstat64), STAND(__fxstatat), STAND(__fxstatat64), STAND(__lxstat), STAND(__lxstat64), STAND(__open), STAND(__open64),
     STAND(__open64_2), STAND(__open_2), STAND(__openat64_2), STAND(__openat_2), STAND(__readlink_chk),
     STAND(__readlinkat_chk), STAND(__realpath_chk), STAND(__xstat), STAND(__xstat64), STAND(access),
     STAND(bindtextdomain), STAND(canonicalize_file_name), STAND(chdir), STAND(chmod), STAND(chown), STAND(close),
@@ -4204,7 +4297,7 @@ static const struct stand_in stand_ins[] = {
     STAND(eaccess), STAND(euidaccess),
     STAND(execl), STAND(execle), STAND(execlp), STAND(execv), STAND(execve), STAND(execveat), STAND(execvp),
     STAND(execvpe), STAND(faccessat), STAND(fchdir), STAND(fchmodat), STAND(fchownat), STAND(fclose), STAND(fdopendir), STAND(fexecve),
-    STAND(fopen), STAND(fopen64), STAND(freopen), STAND(freopen64), STAND(fstatat), STAND(fstatat64),
+    STAND(fopen), STAND(fopen64), STAND(freopen), STAND(freopen64), STAND(fstat), STAND(fstat64), STAND(fstatat), STAND(fstatat64),
     STAND(ftok), STAND(fts64_read), STAND(fts_read), STAND(ftw), STAND(ftw64), STAND(futimesat), STAND(getdents64),
     STAND(getdirentries), STAND(getdirentries64), STAND(getenv), STAND(getxattr), STAND(glob), STAND(glob64),
     STAND(inotify_add_watch), STAND(lchown), STAND(lgetxattr), STAND(link), STAND(linkat), STAND(listxattr),

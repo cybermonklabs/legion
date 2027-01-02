@@ -342,14 +342,40 @@ STAGES = {
     "before a look for a link": ["reads('table.txt'); os.path.islink('table.txt')"],
     "after a list": ["os.listdir('data'); reads('data/one.txt')"],
     "through a link": ["reads('link')"],
+    "through a link that is removed then": ["reads('link'); os.remove('link')"],
+    "through a link that somebody else removes then": ["reads('link'); by_others(os.remove, 'link')"],
+    "through a link that somebody else puts a file for": ["reads('link'); by_others(os.replace, 'table.txt', 'link')"],
+    "through a link to a file that is written then": ["reads('link'); put('link.txt', 'new')"],
+    "through a link to a file that is written by way of it": ["reads('link'); put('link', 'new')"],
+    "through a link and by the file's own name": ["reads('link', 'link.txt', 'link')"],
+    "through a link that leads somewhere else then": [
+        "reads('link'); os.remove('link'); os.symlink('table.txt', 'link'); reads('link', 'data/one.txt')"
+    ],
+    "through a link that somebody else leads somewhere else": [
+        "reads('link'); by_others(os.remove, 'link'); by_others(os.symlink, 'table.txt', 'link'); reads('link')"
+    ],
+    "through a link by two stages": ["reads('link', 'table.txt')", "reads('link')", "keeps('link')", "kept"],
+    "a directory through a link that is removed then": ["reads('led/deep'); os.remove('led')"],
+    "a directory through a link that somebody else removes then": ["reads('led/deep'); by_others(os.remove, 'led')"],
     "through a link on the way": ["reads('led/one.txt')"],
     "not there": ["reads('maybe.txt')"],
+    "not there, and then made by a program": ["reads('table.txt', 'maybe.txt'); os.system('echo new > maybe.txt')"],
     "not there, and made by somebody else": [
         "reads('maybe.txt'); by_others(put, 'maybe.txt', 'new'); reads('maybe.txt')"
     ],
     "with nothing in it": ["reads('empty.txt')"],
     "no file": ["reads('data')"],
     "without the right to read it": ["reads('locked.txt')", "reads('locked.txt')"],
+    "no file to read, one after the other": [
+        "reads('table.txt', 'data', 'maybe.txt', 'link', 'locked.txt', 'led/deep', 'led/one.txt', 'data/two.txt')"
+    ],
+    "no file to read, as the first from there": [
+        f"for path in ['{name}', 'table.txt', '{name}', 'data/one.txt']:\n"
+        "    with contextlib.suppress(OSError):\n"
+        "        open(path).read()"
+        for name in ("link", "maybe.txt", "data", "locked.txt")
+    ],
+    "no file to read, as the last": [f"reads('table.txt', '{name}')" for name in ("maybe.txt", "data", "locked.txt")],
     "with a name of other letters": ["reads('\u00e4.txt', 'a\\nb.txt')"],
     "beside names that are no text": [
         "reads('table.txt', os.fsdecode(b'data/\\xff.txt'), 'data/one.txt'); os.path.exists(os.fsdecode(b'\\xfe'))",
@@ -358,6 +384,22 @@ STAGES = {
     "by an opener": ["reads('table.txt', opens=lambda path: open(path, opener=os.open))"],
     "by an opener that takes another one": [
         "reads('table.txt', opens=lambda path: open(path, opener=lambda _, how: os.open('data/one.txt', how)))"
+    ],
+    "by an opener that looks at it first": [
+        "def looks(path, how):\n"
+        "    os.path.exists(path)\n"
+        "    return os.open(path, how)\n"
+        "names = ['table.txt', 'link', 'maybe.txt', 'data', 'locked.txt', 'data/one.txt']\n"
+        "reads(*names, opens=lambda path: open(path, opener=looks))"
+    ],
+    "by an opener that takes another one for what is not there": [
+        "other = lambda _, how: os.open('data/one.txt', how)\n"
+        "reads('table.txt', 'maybe.txt', 'link', 'data', opens=lambda path: open(path, opener=other))"
+    ],
+    "by an opener that opens none": [
+        "def refuses(path, how):\n"
+        "    raise OSError(path)\n"
+        "reads('table.txt', 'maybe.txt', 'link', 'data/one.txt', opens=lambda path: open(path, opener=refuses))"
     ],
     "by os.open": ["reads('table.txt', opens=lambda path: os.fdopen(os.open(path, os.O_RDONLY)))"],
     "from an open directory": [
@@ -451,6 +493,35 @@ STAGES = {
     "by many threads": [
         "with concurrent.futures.ThreadPoolExecutor(4) as pool:\n"
         "    [*pool.map(reads, ['table.txt', 'data/one.txt', 'data/two.txt'] * 20)]"
+    ],
+    "by many threads, among them what is no file to read": [
+        "names = ['table.txt', 'data', 'maybe.txt', 'link', 'data/one.txt', 'locked.txt', 'data/two.txt']\n"
+        "reads('data/deep/three.txt')\n"
+        "with concurrent.futures.ThreadPoolExecutor(4) as pool:\n"
+        "    [*pool.map(reads, names * 20)]"
+    ],
+    "as the last of a thread that goes on": [
+        "over = threading.Event()\n"
+        "def stays(path):\n"
+        "    reads(path)\n"
+        "    read.set()\n"
+        "    over.wait(20)\n"
+        "read = threading.Event()\n"
+        "thread = threading.Thread(target=stays, args=['table.txt'])\n"
+        "thread.start(); read.wait(20)",
+        "over.set(); thread.join()",
+    ],
+    "by a thread that is about to open it as the stage ends": [
+        "over, at = threading.Event(), threading.Event()\n"
+        "def waits(path, how):\n"
+        "    if path == 'table.txt':\n"
+        "        at.set()\n"
+        "        over.wait(20)\n"
+        "    return os.open(path, how)\n"
+        "opens = lambda path: open(path, opener=waits)\n"
+        "thread = threading.Thread(target=lambda: reads('data/one.txt', 'table.txt', opens=opens))\n"
+        "thread.start(); at.wait(20)",
+        "over.set(); thread.join()",
     ],
     "by a forked process": ["reads('table.txt'); in_a_fork(reads, 'data/one.txt')"],
     "by a forked process from the same place": [
@@ -636,6 +707,54 @@ def test_python_is_told_of_the_first_file_from_a_place_and_the_others_are_in_the
     assert sorted(plain) == sorted(names)
     assert record["files"] == sorted(["first.txt", *names]) and not record["as_of"]
     assert told < 50
+
+
+def test_a_file_looks_in_the_table_as_it_did_when_it_was_open(project: Any, library: str) -> None:
+    """Python looks at each file that it opened, and that look is the one of what it read. A look before the open
+    would be of a file that somebody can have changed since."""
+    opens = """
+with watch.quiet():
+    one = os.open("data/one.txt", os.O_WRONLY | os.O_APPEND)
+"""
+    changes = """
+def adds(event, given):
+    if event == "open" and given[0] == "data/one.txt":
+        os.write(one, b" and new")
+sys.addaudithook(adds)
+assert reads("table.txt", "data/one.txt")[2] == "old and new"
+"""
+    (_, record), _, _ = records_of(project("one"), library, [opens, changes], has_table=True)
+    assert record["as_of"] == {"data/one.txt": True}, "a host takes it for changed"
+
+
+def test_an_older_look_that_comes_last_is_not_lost(project: Any, library: str) -> None:
+    """A thread opened the file before somebody replaced it, and looks at it only after another thread read the new one."""
+    hands_out_slots = """
+import ctypes
+Waits = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p)
+*others, address = _stage._held.for_plain_reads
+slots, asks = {}, Waits(address)
+@Waits
+def waits(path, slot):
+    slots[path] = slot
+    return asks(path, slot)
+_stage._held.for_plain_reads = *others, ctypes.cast(waits, ctypes.c_void_p).value
+"""
+    comes_last = """
+for path in "table.txt", "data/one.txt":
+    if path == "data/one.txt":
+        in_a_thread(reads, "table.txt", "link.txt", path)
+        slot = slots[path.encode()]  # `struct waited`
+        has_look, older = ctypes.c_int.from_address(slot), (ctypes.c_int64 * 5).from_address(slot + 24)
+        assert has_look.value and older[1] == len("old")
+        has_look.value = 0
+    reads(path)
+assert not any(one.endswith("data/one.txt") for one in told), "the table has it"
+older[2] -= 1
+has_look.value = 1
+"""
+    (_, record), _, _ = records_of(project("one"), library, [hands_out_slots, comes_last], has_table=True)
+    assert record["as_of"] == {"data/one.txt": False}
 
 
 def test_a_file_that_only_an_import_read_is_named_beside_the_others_of_its_directory(

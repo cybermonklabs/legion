@@ -7,20 +7,25 @@
 //!
 //! What is here is a name that leads to a regular file and is no link, was read from known places only, always looked the
 //! same, and is not below anything that the stage changed.
+//!
+//! Python itself looks at each file that it opened, right after the open. With the library that look is the one that is put
+//! down ([`Slot`]), since one more would cost more than all else here. So a file waits from before its open until then. Where
+//! it is none to be put down after all, as a link, a directory or what is not there, the library says so at once, and Python
+//! hears of it as of any other.
 
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, CString, c_char, c_int, c_ulong};
+use std::ffi::{CStr, CString, c_char, c_int, c_ulong, c_void};
 use std::fs;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicPtr, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 // Not among those of `pyo3` for the stable ABI. Each is there since 3.11 or longer, and this crate asks for 3.13.
@@ -40,8 +45,9 @@ unsafe extern "C" {
 /// How a file looked: its inode, size, both times and its device, in the order of `_stage._stamp`.
 type Look = [u64; 5];
 type LookInPython = (u64, u64, u64, u64, u64);
-/// A path that is taken out, how it looked, and the numbers of the places that read it.
-type Taken = (String, LookInPython, Vec<u32>);
+/// A path that is taken out, how it looked, and the numbers of the places that read it. Python has to look where there is no
+/// look.
+type Taken = (String, Option<LookInPython>, Vec<u32>);
 /// Of a place that is new, in another thread: its number and its calls, the outermost last, each as its code, the names of its
 /// module and the line.
 type Beside = (u32, Vec<(Py<PyAny>, Py<PyAny>, c_int)>);
@@ -51,6 +57,46 @@ type LookAt = unsafe extern "C" fn(*const c_char, *mut i64) -> c_int;
 /// `watch_moves` of that library: another number each time that the directory of this process can be another one than before,
 /// and 0 where nobody can tell.
 type Moves = unsafe extern "C" fn() -> u64;
+/// `watch_waits` of that library: as `watch_look`, but the look is the one that Python makes of what it opens then. 0 where
+/// nobody could hear that.
+type Waits = unsafe extern "C" fn(*const c_char, *const Slot) -> c_int;
+
+#[derive(Clone, Copy)]
+struct Library {
+    look: LookAt,
+    moves: Moves,
+    waits: Waits,
+}
+
+/// Where the library puts the look at what a thread opens, as `struct waited` in watch.c has it. A thread has one until it
+/// ends, and then another thread gets it: nobody drops one, since the library can still have it.
+#[repr(C)]
+pub struct Slot {
+    has_look: AtomicI32,
+    asks: unsafe extern "C" fn(*const c_char, *mut c_void),
+    hook: AtomicPtr<c_void>,
+    look: [AtomicI64; 5],
+}
+
+struct OwnSlot(&'static Slot);
+
+static FREE: Mutex<Vec<&'static Slot>> = Mutex::new(Vec::new());
+
+impl Drop for OwnSlot {
+    fn drop(&mut self) {
+        if let Ok(mut free) = FREE.try_lock() {
+            free.push(self.0);
+        }
+    }
+}
+
+/// A file that is put down and has no look yet.
+struct Opening {
+    slot: &'static Slot,
+    path: String,
+    group: u32,
+    before: u32,
+}
 
 /// A short and even hash of numbers and names, which takes a tenth of the time of the usual one.
 #[derive(Default)]
@@ -98,6 +144,20 @@ pub struct New {
 thread_local! {
     /// The places of the open that Python hears of now and that are not known yet.
     static NEW: RefCell<Vec<New>> = const { RefCell::new(Vec::new()) };
+
+    static SLOT: OwnSlot = OwnSlot({
+        let known = FREE.try_lock().ok().and_then(|mut free| free.pop());
+        known.unwrap_or_else(|| Box::leak(Box::new(Slot {
+            has_look: AtomicI32::new(0),
+            asks: crate::hear::asks,
+            hook: AtomicPtr::new(std::ptr::null_mut()),
+            look: Default::default(),
+        })))
+    });
+}
+
+fn own_slot() -> Option<&'static Slot> {
+    SLOT.try_with(|one| one.0).ok()
 }
 
 #[derive(Clone, Copy)]
@@ -127,6 +187,11 @@ struct Table {
     outer: Vec<Py<PyAny>>,
     next: u32,
     count: u32,
+    /// At most one of each thread.
+    opening: Vec<Opening>,
+    /// What Python has to put down with the next of which it hears: what is no file for here after all, and what one thread
+    /// opened as another one did something else with it.
+    late: Vec<Taken>,
     way: Vec<usize>,
     path: String,
     /// The directory of this process with a slash behind it, and what `Moves` said as it was asked for.
@@ -165,8 +230,86 @@ impl Table {
     }
 
     fn told(&self, path: String, file: File) -> Taken {
-        let places = self.groups[file.group as usize].to_vec();
-        (path, file.look.into(), places)
+        (path, Some(file.look.into()), self.places_of(file.group))
+    }
+
+    fn places_of(&self, group: u32) -> Vec<u32> {
+        self.groups[group as usize].to_vec()
+    }
+
+    fn is_for_python(&self, path: &str) -> bool {
+        self.heard.contains(path) || self.is_changed(path)
+    }
+
+    fn known(&self, path: &str) -> Option<File> {
+        let (folder, name) = folder_of(path);
+        self.folders.get(folder)?.get(name).copied()
+    }
+
+    fn puts(&mut self, path: &str, file: File) {
+        let (folder, name) = folder_of(path);
+        if let Some(files) = self.folders.get_mut(folder) {
+            files.insert(name.into(), file);
+            return;
+        }
+        let mut above = folder;
+        while self.above.insert(above.into()) && !above.is_empty() {
+            above = folder_of(above).0;
+        }
+        let files = self.folders.entry(folder.into()).or_default();
+        files.insert(name.into(), file);
+    }
+
+    /// Puts down what waited for this look.
+    fn has_look(&mut self, one: Opening, look: Look) {
+        let Opening {
+            path,
+            group,
+            before,
+            ..
+        } = one;
+        let known = self.known(&path);
+        if self.is_for_python(&path) || known.is_some_and(|known| known.look != look) {
+            self.tells_late(path, Some(look), group);
+            return;
+        }
+        let file = match known {
+            Some(known) => File {
+                group: self.joined(known.group, group),
+                ..known
+            },
+            None => File {
+                look,
+                group,
+                before,
+            },
+        };
+        self.puts(&path, file);
+    }
+
+    fn tells_late(&mut self, path: String, look: Option<Look>, group: u32) {
+        let known = self.take(&path);
+        self.late.extend(known);
+        self.heard.insert(path.as_str().into());
+        let places = self.places_of(group);
+        self.late.push((path, look.map(Look::into), places));
+    }
+
+    /// Puts down each file that has its look by now.
+    fn takes_looks(&mut self) {
+        let has_look = |one: &Opening| one.slot.has_look.load(Ordering::Acquire) != 0;
+        while let Some(at) = self.opening.iter().position(has_look) {
+            let one = self.opening.swap_remove(at);
+            let look = std::array::from_fn(|at| one.slot.look[at].load(Ordering::Relaxed) as u64);
+            self.has_look(one, look);
+        }
+    }
+
+    fn take_own_opening(&mut self) -> Option<Opening> {
+        let slot = own_slot()?;
+        let is_own = |one: &Opening| std::ptr::eq(one.slot, slot);
+        let at = self.opening.iter().position(is_own)?;
+        Some(self.opening.swap_remove(at))
     }
 
     /// In the order in which they were read first.
@@ -340,7 +483,7 @@ pub struct Reads {
     /// The flags of `os.open` of which a plain read has none.
     others: i64,
     is_utf8: bool,
-    library: Mutex<Option<(LookAt, Moves)>>,
+    library: Mutex<Option<Library>>,
     table: Mutex<Table>,
 }
 
@@ -381,8 +524,14 @@ impl Reads {
     ///
     /// # Safety
     ///
-    /// The thread is attached, and `given` has what Python tells of an `open`.
-    pub unsafe fn hears(&self, py: Python, given: *mut ffi::PyObject, new: &mut Vec<New>) -> bool {
+    /// The thread is attached, `given` has what Python tells of an `open`, and `hook` is what [`crate::hear::asks`] takes.
+    pub unsafe fn hears(
+        &self,
+        py: Python,
+        given: *mut ffi::PyObject,
+        new: &mut Vec<New>,
+        hook: *mut c_void,
+    ) -> bool {
         // Where Python asked for something here and a hook is called for that, it is for Python.
         let Some(mut table) = self
             .is_on
@@ -393,8 +542,53 @@ impl Reads {
             return false;
         };
         let table = &mut *table;
+        if unsafe { self.is_quiet(py) } {
+            return false;
+        }
+        table.takes_looks();
+        self.gives_up(table);
+        if !table.late.is_empty() {
+            return false;
+        }
         // SAFETY: as above; what is borrowed from `given` is there as long as that.
-        unsafe { self.hears_in(table, py, given, new) }.unwrap_or(false)
+        unsafe { self.hears_in(table, py, given, new, hook) }.unwrap_or(false)
+    }
+
+    /// This thread does something else before the open that it was about to make, as an opener of somebody's own can, or
+    /// somebody refused it. What is at the name now is put down.
+    fn gives_up(&self, table: &mut Table) {
+        let Some(one) = table.take_own_opening() else {
+            return;
+        };
+        let name = CString::new(&*one.path).ok();
+        match name.and_then(|name| self.look_at(name.as_ptr())) {
+            Some(look) => table.has_look(one, look),
+            None => table.tells_late(one.path, None, one.group),
+        }
+    }
+
+    /// The library found out that what this thread opens is none to be put down.
+    pub fn is_none_to_put_down(&self) {
+        drop(locked(&self.table).take_own_opening());
+    }
+
+    /// The table, for somebody who takes something out of it: with what waited until now.
+    fn with_looks(&self) -> MutexGuard<'_, Table> {
+        let mut table = locked(&self.table);
+        table.takes_looks();
+        table
+    }
+
+    unsafe fn is_quiet(&self, py: Python) -> bool {
+        // SAFETY: the thread is attached, as `py` shows.
+        unsafe {
+            let quiet = ffi::PyObject_GetAttr(self.here.as_ptr(), self.quiet.bind(py).as_ptr());
+            ffi::Py_XDECREF(quiet);
+            if quiet.is_null() {
+                ffi::PyErr_Clear();
+            }
+            quiet != ffi::Py_False()
+        }
     }
 
     unsafe fn hears_in(
@@ -403,26 +597,20 @@ impl Reads {
         py: Python,
         given: *mut ffi::PyObject,
         new: &mut Vec<New>,
+        hook: *mut c_void,
     ) -> Option<bool> {
-        let (text, name) = unsafe { self.plain_name(py, given)? };
+        let (text, name) = unsafe { self.plain_name(given)? };
         // SAFETY: it takes nothing and cannot fail.
-        let moves = locked(&self.library).map_or(0, |(_, moves)| unsafe { moves() });
+        let moves = locked(&self.library).map_or(0, |library| unsafe { (library.moves)() });
         whole(name, &mut table.path, &mut table.here, moves)?;
         let path = std::mem::take(&mut table.path);
-        let found = (!table.heard.contains(&*path) && !table.is_changed(&path))
-            .then(|| self.look_at(text))
-            .flatten();
-        let is_heard = found.is_some_and(|look| unsafe { self.puts_down(table, &path, look, new) });
+        let is_heard = unsafe { self.puts_down(table, py, &path, text, new, hook) };
         table.path = path;
-        Some(is_heard)
+        is_heard
     }
 
     /// The path of an open that only reads, by a name: as C has it, and as text.
-    unsafe fn plain_name<'a>(
-        &self,
-        py: Python,
-        given: *mut ffi::PyObject,
-    ) -> Option<(*const c_char, &'a str)> {
+    unsafe fn plain_name<'a>(&self, given: *mut ffi::PyObject) -> Option<(*const c_char, &'a str)> {
         unsafe {
             let of = |at| ffi::PyTuple_GetItem(given, at);
             let (path, mode, flags) = (of(0), of(1), of(2));
@@ -444,12 +632,6 @@ impl Reads {
                 ffi::PyErr_Clear(); // it has no such text, or the flags are no number
                 return None;
             }
-            let quiet = ffi::PyObject_GetAttr(self.here.as_ptr(), self.quiet.bind(py).as_ptr());
-            ffi::Py_XDECREF(quiet);
-            if quiet != ffi::Py_False() {
-                ffi::PyErr_Clear();
-                return None;
-            }
             let name = std::slice::from_raw_parts(text.cast::<u8>(), size as usize);
             let is_name =
                 !name.is_empty() && !name.contains(&0) && (self.is_utf8 || name.is_ascii());
@@ -459,23 +641,81 @@ impl Reads {
 
     /// How the regular file looks that is at this name itself.
     fn look_at(&self, name: *const c_char) -> Option<Look> {
-        if let Some((look, _)) = *locked(&self.library) {
+        if let Some(library) = *locked(&self.library) {
             let mut found = [0i64; 5];
             // SAFETY: it reads a text with a zero at its end, and writes five numbers.
-            return (unsafe { look(name, found.as_mut_ptr()) } != 0)
+            return (unsafe { (library.look)(name, found.as_mut_ptr()) } != 0)
                 .then(|| found.map(|one| one as u64));
         }
         // SAFETY: the name is Python's own text, with a zero at its end.
         plain_look(libc::AT_FDCWD, unsafe { CStr::from_ptr(name) })
     }
 
+    /// Lets the file wait for the look that Python makes of it. Not where nobody would hear that.
+    fn waits(&self, name: *const c_char, hook: *mut c_void) -> Option<&'static Slot> {
+        let (library, slot) = ((*locked(&self.library))?, own_slot()?);
+        slot.hook.store(hook, Ordering::Relaxed);
+        slot.has_look.store(0, Ordering::Relaxed);
+        // SAFETY: it reads a text with a zero at its end, and the slot is there for good.
+        (unsafe { (library.waits)(name, slot) } != 0).then_some(slot)
+    }
+
     unsafe fn puts_down(
         &self,
         table: &mut Table,
+        py: Python,
         path: &str,
-        look: Look,
+        name: *const c_char,
         new: &mut Vec<New>,
-    ) -> bool {
+        hook: *mut c_void,
+    ) -> Option<bool> {
+        if table.is_for_python(path) {
+            return None;
+        }
+        // One that was read before gets a look of its own, to be compared with the first. So does one that another thread is
+        // about to open.
+        let known = table.known(path);
+        let is_first = known.is_none() && !table.opening.iter().any(|one| one.path == path);
+        let has_library = locked(&self.library).is_some();
+        let look = if is_first && has_library {
+            None
+        } else {
+            Some(self.look_at(name)?)
+        };
+        // SAFETY: as of this function.
+        let group = unsafe { self.group(table, py, new) }?;
+        table.count += 1;
+        let before = table.count;
+        if look.is_none() {
+            if let Some(slot) = self.waits(name, hook) {
+                table.opening.push(Opening {
+                    slot,
+                    path: path.to_owned(),
+                    group,
+                    before,
+                });
+                return Some(true);
+            }
+        }
+        let look = look.or_else(|| self.look_at(name))?;
+        let file = match known {
+            Some(known) if known.look != look => return None, // Python has one look beside the other
+            Some(known) => File {
+                group: table.joined(known.group, group),
+                ..known
+            },
+            None => File {
+                look,
+                group,
+                before,
+            },
+        };
+        table.puts(path, file);
+        Some(true)
+    }
+
+    /// The group of the places where all threads are now. None where one of them is new.
+    unsafe fn group(&self, table: &mut Table, _: Python, new: &mut Vec<New>) -> Option<u32> {
         let mut places = Vec::with_capacity(8);
         // SAFETY: the thread is attached, so no thread of Python goes on meanwhile, and none ends.
         unsafe {
@@ -498,44 +738,11 @@ impl Reads {
             }
         }
         if !new.is_empty() {
-            return false;
+            return None;
         }
         places.sort_unstable();
         places.dedup();
-        let group = table.group(&places);
-        let (folder, name) = folder_of(path);
-        let is_new = !table.folders.contains_key(folder);
-        let known = table.folders.get(folder).and_then(|files| files.get(name));
-        let file = match known.copied() {
-            Some(known) if known.look != look => return false, // Python has one look beside the other
-            Some(known) => File {
-                group: table.joined(known.group, group),
-                ..known
-            },
-            None => {
-                table.count += 1;
-                File {
-                    look,
-                    group,
-                    before: table.count,
-                }
-            }
-        };
-        if !is_new {
-            let files = table.folders.get_mut(folder).expect("it was there");
-            files.insert(name.into(), file);
-            return true;
-        }
-        let mut above = folder;
-        while table.above.insert(above.into()) && !above.is_empty() {
-            above = folder_of(above).0;
-        }
-        table
-            .folders
-            .entry(folder.into())
-            .or_default()
-            .insert(name.into(), file);
-        true
+        Some(table.group(&places))
     }
 
     /// Adds the number of the place where `frame` is, or puts it among the new ones.
@@ -639,19 +846,20 @@ impl Reads {
     }
 
     /// From now on, with nothing known, for a stage that the callers of this start. `library` has the addresses of the library's
-    /// `watch_look` and `watch_moves`, None where there is none.
-    fn begins(&self, py: Python, library: Option<(usize, usize)>) {
+    /// `watch_look`, `watch_moves` and `watch_waits`, None where there is none.
+    fn begins(&self, py: Python, library: Option<(usize, usize, usize)>) {
         let table = Table {
             outer: outer(py),
             ..Table::default()
         };
         let before = std::mem::replace(&mut *locked(&self.table), table);
         // SAFETY: the host gives the addresses of these functions, and the library stays loaded.
-        *locked(&self.library) = library.map(|(look, moves)| unsafe {
-            (
-                std::mem::transmute::<usize, LookAt>(look),
-                std::mem::transmute::<usize, Moves>(moves),
-            )
+        *locked(&self.library) = library.map(|(look, moves, waits)| unsafe {
+            Library {
+                look: std::mem::transmute::<usize, LookAt>(look),
+                moves: std::mem::transmute::<usize, Moves>(moves),
+                waits: std::mem::transmute::<usize, Waits>(waits),
+            }
         });
         self.is_on.store(true, Ordering::Relaxed);
         drop(before); // it can have the last of somebody's code, and what goes with that
@@ -666,6 +874,12 @@ impl Reads {
 
     /// What is here, in a table of its own. Nothing is here afterwards.
     fn settled(&self, py: Python) -> Self {
+        let mut table = self.with_looks();
+        // That is what this thread did not open after all, and what others are about to open.
+        for one in std::mem::take(&mut table.opening) {
+            table.tells_late(one.path, None, one.group);
+        }
+        let table = std::mem::take(&mut *table);
         Self {
             is_on: AtomicBool::new(false),
             here: self.here.clone_ref(py),
@@ -673,8 +887,13 @@ impl Reads {
             others: self.others,
             is_utf8: self.is_utf8,
             library: Mutex::new(None),
-            table: Mutex::new(std::mem::take(&mut *locked(&self.table))),
+            table: Mutex::new(table),
         }
+    }
+
+    /// What Python has to put down besides what it has heard.
+    fn late(&self) -> Vec<Taken> {
+        std::mem::take(&mut locked(&self.table).late)
     }
 
     /// The places of the read that Python hears of now: whether the one where the code itself is has to become known, with its
@@ -719,14 +938,20 @@ impl Reads {
         locked(&self.table).places.clear();
     }
 
-    /// Python hears of `path`: what is known of it here, which is for Python from now on.
-    fn take(&self, path: &Bound<PyString>) -> Option<Taken> {
-        let path = text_of(path)?;
-        let mut table = locked(&self.table);
+    /// Python hears of `path`: what is known of it here, which is for Python from now on, after what is late.
+    fn take(&self, path: &Bound<PyString>) -> Vec<Taken> {
+        let Some(path) = text_of(path) else {
+            return Vec::new();
+        };
+        let mut table = self.with_looks();
+        self.gives_up(&mut table);
         if !table.heard.contains(path) {
             table.heard.insert(path.into());
         }
-        table.take(path)
+        let known = table.take(path);
+        let mut found = std::mem::take(&mut table.late);
+        found.extend(known);
+        found
     }
 
     /// The same before the stage changes `path`, with all that is below it.
@@ -734,7 +959,8 @@ impl Reads {
         let Some(path) = text_of(path) else {
             return Vec::new();
         };
-        let mut table = locked(&self.table);
+        let mut table = self.with_looks();
+        self.gives_up(&mut table);
         if !table.changed.contains(path) {
             table.heard.insert(path.into());
             table.changed.insert(path.into());
@@ -757,7 +983,9 @@ impl Reads {
                 found.extend(table.take_where(&folder, |_| true));
             }
         }
-        own.into_iter().chain(table.told_all(found)).collect()
+        let found = table.told_all(found);
+        let late = std::mem::take(&mut table.late);
+        late.into_iter().chain(own).chain(found).collect()
     }
 
     /// Those of `paths` that are here.

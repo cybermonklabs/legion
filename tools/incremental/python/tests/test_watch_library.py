@@ -7,6 +7,7 @@ parameter which functions of the library it needs, so that taking one out fails 
 from __future__ import annotations
 
 import dataclasses
+import errno
 import fnmatch
 import importlib.util
 import mmap
@@ -1626,6 +1627,28 @@ def test_where_the_c_library_looks_for_files_itself_is_said(
     assert [n[1].partition(": ")[0] for n in notes if n[0] == "U"] == [str(tmp_path)]
 
 
+LOOKS_AT_OPEN = "fstat", "fstat64", "__fxstat", "__fxstat64"
+
+
+@pytest.mark.parametrize("function", LOOKS_AT_OPEN)
+def test_a_look_at_what_is_open_says_what_it_says_without_and_is_none_to_note(
+    function: str, library: str, tmp_path: pathlib.Path
+):
+    (tmp_path / "file").write_text("text")
+    version = "1, " if function.startswith("__") else ""
+    look = f"""
+    import struct
+    looks = ctypes.CDLL(None, use_errno=True)["{function}"]
+    room = ctypes.create_string_buffer(256)
+    one = os.open("file", os.O_RDONLY)
+    print(looks({version}one, room), struct.unpack_from("QQ", room) == os.fstat(one)[2:0:-1])
+    print(looks({version}987, room), ctypes.get_errno())
+    """
+    (notes, _), said = host(library, tmp_path, look)
+    assert said == f"0 True\n-1 {errno.EBADF}\n"
+    assert [note for note in notes if str(tmp_path) in note[1]] == []
+
+
 @uses("openat", "fdopendir", "mkdirat", "renameat", "linkat", "symlinkat", "unlinkat")
 def test_what_python_announced_from_an_open_directory_is_left_out(
     library: str, tmp_path: pathlib.Path
@@ -3242,7 +3265,8 @@ def test_each_function_that_the_library_stands_in_for_has_a_row():
     source = (CRATE / "watch/watch.c").read_text()
     stood_in = set(re.findall(r"(?<!#define )STAND\((\w+)\)", source))
     assert stood_in, "no STAND( in watch.c"
-    stood_in -= INSIDE.keys() | LOOKS_ITSELF.keys() | {*LETS_GO, "sigaltstack"}  # no name of a file is in these
+    stood_in -= INSIDE.keys() | LOOKS_ITSELF.keys()
+    stood_in -= {*LETS_GO, *LOOKS_AT_OPEN, "sigaltstack"}  # no name of a file is in these
     assert sorted(stood_in - {row.split(" ")[0].split("-")[0] for row in rows()}) == []
 
 
