@@ -196,10 +196,20 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 	var approvalRetryBy time.Time
 	var approvalTried bool
+	var approvalRetired bool
 	if legionkit.IsTaskLaunchNotice(c.Comment) {
 		approvalRetryBy, approvalTried, err = legionkit.TaskLaunchNoticeRetryHistory(ctx, tx, intent.PostID, intent.Target, intent.DedupeID)
 		if err != nil {
 			return relayAttemptState{}, err
+		}
+		binding, valid := legionkit.DesignNoticeBinding(intent.DedupeID)
+		if !approvalTried && valid && c.Comment.IssueKey != nil {
+			if err := tx.QueryRow(ctx, `select exists (select from workflow_run_launches
+				where issue_key = $1 and binding_id = $2::uuid and kind = 'task' and session = $3
+				  and (retired or ended_at is not null or scope_end is not null))`,
+				*c.Comment.IssueKey, binding, intent.Addressee).Scan(&approvalRetired); err != nil {
+				return relayAttemptState{}, err
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -222,6 +232,8 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		state.refuseReason = undeliverableMentionGone
 	case documentGone:
 		state.refuseReason = undeliverableDocumentGone
+	case approvalRetired:
+		state.refuseReason = errStaleLaunchNotice.Error()
 	case deliveredLater:
 		state.refuseReason = mentionSupersededText(c.Comment, untried)
 		c.superseded = true

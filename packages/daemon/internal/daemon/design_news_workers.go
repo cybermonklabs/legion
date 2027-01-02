@@ -160,6 +160,9 @@ func (r *outbox) deliverWorkerApproval(ctx context.Context, tree string, worker 
 	prepared := prepareWorkerApproval(worker)
 	var after, ambiguity string
 	if offer != nil && offer.ExpiredMessageID != "" {
+		if recovered, err := r.recoverWorkerApprovalPredecessor(ctx, tree, worker, client); recovered || err != nil {
+			return err
+		}
 		after = offer.ExpiredMessageID
 		receipt, err := client.ReplayTaskLaunchNotice(ctx, worker.TaskLaunch, worker.Session, worker.TaskLaunchProof, offer.Key, offer.Text)
 		if err != nil {
@@ -206,6 +209,10 @@ func (r *outbox) deliverWorkerApproval(ctx context.Context, tree string, worker 
 			}
 			items = append(items, workflow.NewsChange{Step: item.Step, Changes: change})
 		}
+		var predecessor *record.WorkerApprovalOffer
+		if after != "" {
+			predecessor = offer
+		}
 		warning := ""
 		if ambiguity != "" {
 			warning = "\n\nThis may repeat an earlier notice of the same version because " + ambiguity + "."
@@ -222,12 +229,14 @@ func (r *outbox) deliverWorkerApproval(ctx context.Context, tree string, worker 
 			}
 			opening := phaseNews != nil && len(phaseNews.Openings) > 0
 			text := workflow.RenderTaskNews(tree, worker.Issue, worker.Task, facts.Steps, facts.Gates, items, opening)
-			offer = &record.WorkerApprovalOffer{Key: key, Text: text + warning, Items: worker.Items, PhaseNews: phaseNews}
+			offer = &record.WorkerApprovalOffer{Key: key, Text: text + warning, Items: worker.Items, PhaseNews: phaseNews,
+				Predecessor: predecessor, PreviousDeliveryUncertain: ambiguity != ""}
 			saved, err = record.PrepareWorkerApproval(ctx, tx, tree, worker, *offer)
 			return err
 		}); err != nil || !saved {
 			return err
 		}
+		worker.Offer = offer
 		if ambiguity != "" {
 			r.log.Warn("task approval catch-up may repeat an earlier notice", "issue", worker.Issue, "task", worker.Task,
 				"binding", worker.BindingID, "previous_message", after, "notice", offer.Key, "reason", ambiguity)
@@ -240,11 +249,28 @@ func (r *outbox) deliverWorkerApproval(ctx context.Context, tree string, worker 
 	var err error
 	if !prepared {
 		receipt, err = client.ReplayTaskLaunchNotice(ctx, worker.TaskLaunch, worker.Session, worker.TaskLaunchProof, offer.Key, offer.Text)
+		if receipt.DeliveryState != report.TaskNoticeSent && receipt.DeliveryState != report.TaskNoticeQueued {
+			if recovered, err := r.recoverWorkerApprovalPredecessor(ctx, tree, worker, client); recovered || err != nil {
+				return err
+			}
+		}
 	}
 	var refusal *dispatch.Error
 	missing := errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == "RUN_REPORT_NOT_FOUND"
 	if prepared || worker.Open && (missing ||
 		err == nil && receipt.DeliveryState == report.TaskNoticeFailed && !receipt.RetryWindowEnded) {
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			pause, found, err := store.OpenOrLastPauseTx(ctx, tx, r.dispatchProject)
+			if err != nil {
+				return err
+			}
+			if found && !pause.Ended() {
+				return wait.Routine(wait.Errorf("task approval notices for %s wait for project %s to resume", tree, r.dispatchProject))
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 		receipt, err = client.PostTaskLaunchNotice(ctx, worker.TaskLaunch, worker.Session, worker.TaskLaunchProof, offer.Key, offer.Text)
 	}
 	if dispatch.NoRouteAtV2(err) || dispatch.NoRoute(err) {
@@ -256,6 +282,9 @@ func (r *outbox) deliverWorkerApproval(ctx context.Context, tree string, worker 
 	switch {
 	case refused && (refusal.Status == http.StatusConflict && refusal.Code == "RUN_REPORT_CONFLICT" ||
 		refusal.Status == http.StatusNotFound && (refusal.Code == "RUN_REPORT_NOT_FOUND" || refusal.Code == dispatch.IssueNotFound)):
+		if recovered, err := r.recoverWorkerApprovalPredecessor(ctx, tree, worker, client); recovered || err != nil {
+			return err
+		}
 		passedOver = refusal.Code
 	case refused && refusal.Status == http.StatusConflict && refusal.Code == "TASK_LAUNCH_NOTICE_KEY_CONFLICT":
 		return wait.Errorf("design notice %s waits for its exact receipt: %s", offer.Key, refusal.Code)
@@ -277,6 +306,26 @@ func (r *outbox) deliverWorkerApproval(ctx context.Context, tree string, worker 
 		return fmt.Errorf("design notice %s has unknown delivery state %q", offer.Key, receipt.DeliveryState)
 	}
 	return r.settleWorkerApproval(ctx, tree, worker, *offer, delivered, expiredMessageID, passedOver, receipt.PreviousDeliveryUncertain)
+}
+
+func (r *outbox) recoverWorkerApprovalPredecessor(ctx context.Context, tree string, worker record.WorkerApproval,
+	client dispatch.TaskLaunchNoticeClient) (bool, error) {
+	for offer := worker.Offer.Predecessor; offer != nil; offer = offer.Predecessor {
+		receipt, err := client.ReplayTaskLaunchNotice(ctx, worker.TaskLaunch, worker.Session, worker.TaskLaunchProof, offer.Key, offer.Text)
+		if err != nil {
+			return false, fmt.Errorf("recheck the predecessor of design notice %s: %w", worker.Offer.Key, err)
+		}
+		if receipt.MessageID != offer.ExpiredMessageID {
+			return false, fmt.Errorf("Dispatch returned a different predecessor for design notice %s", worker.Offer.Key)
+		}
+		if receipt.DeliveryState == report.TaskNoticeSent || receipt.DeliveryState == report.TaskNoticeQueued {
+			return true, r.settleWorkerApproval(ctx, tree, worker, *offer, true, "", "", false)
+		}
+		if receipt.DeliveryState != report.TaskNoticeFailed || !receipt.RetryWindowEnded {
+			return false, wait.Errorf("design notice %s waits for its predecessor's receipt", worker.Offer.Key)
+		}
+	}
+	return false, nil
 }
 
 func (r *outbox) settleWorkerApproval(ctx context.Context, tree string, worker record.WorkerApproval, offer record.WorkerApprovalOffer,

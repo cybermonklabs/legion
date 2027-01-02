@@ -350,7 +350,11 @@ func TestLaunchNoticeBlocksReportUntilDurablyAccepted(t *testing.T) {
 		if write.PostKind != "comment" || write.PostID == "" || len(write.IntentIDs) != 1 {
 			return fmt.Errorf("unexpected notice commit: %+v", write)
 		}
-		entered <- tx.Conn().PgConn().PID()
+		var pid uint32
+		if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+			return fmt.Errorf("read the notice backend: %w", err)
+		}
+		entered <- pid
 		select {
 		case <-release:
 			return nil
@@ -445,6 +449,13 @@ func TestLaunchNoticeRelayKeepsTheStoppedSession(t *testing.T) {
 			api.ServerDepsForTest(rig.Served).Clock = clock
 			var sends atomic.Int32
 			setLaunchNoticeListener(t, rig.TaskWorkflowRig, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+rig.worker.Token {
+					if r.URL.Query().Get("include") != "unresponsive,stopped" {
+						t.Errorf("registry lookup did not include the stopped session: %s", r.URL)
+					}
+					core.WriteJSON(w, http.StatusOK, listenerwire.SessionInfo{SessionID: rig.worker.Token, State: "stopped"})
+					return
+				}
 				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
 					t.Errorf("unexpected listener request %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)

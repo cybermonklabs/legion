@@ -147,6 +147,10 @@ func (s *Server) tryIntent(
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
 
+	if !state.approvalRetryBy.IsZero() && !state.claim.claimedAt.Before(state.approvalRetryBy) {
+		return s.settlePastBoundIntent(ctx, intent, attempt, state, state.claim.claimedAt, fence)
+	}
+
 	send, instead, err := attempt.prepare(ctx, state)
 	if err != nil {
 		return model.IntentOutcome{}, err

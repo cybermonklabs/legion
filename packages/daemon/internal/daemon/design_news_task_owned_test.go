@@ -182,11 +182,11 @@ func TestAWorkerApprovalUsesACatchUpKeyOnlyAfterItsRetryWindowEnds(t *testing.T)
 		method, state, message string
 		expired, uncertain     bool
 		before                 func()
-		lost                   bool
+		lost, refused          bool
 	}
 	type notice struct{ key, text string }
 	for _, scenario := range []string{"same approval", "newer approval", "receipt aged out", "stored before the lost reply",
-		"retired before retry", "retired during expiry receipt", "retired after expiry receipt", "sent before retirement"} {
+		"stored during admission", "stored before catch-up relay", "retired before retry", "retired during expiry receipt", "retired after expiry receipt", "sent before retirement"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			r := newNewsReconcileRig(t)
@@ -248,6 +248,9 @@ func TestAWorkerApprovalUsesACatchUpKeyOnlyAfterItsRetryWindowEnds(t *testing.T)
 					if response.lost {
 						return report.TaskLaunchNoticeReceipt{}, fmt.Errorf("Dispatch POST response was lost")
 					}
+					if response.refused {
+						return report.TaskLaunchNoticeReceipt{}, &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
+					}
 					receipt := report.TaskLaunchNoticeReceipt{MessageID: response.message, Issue: launch.Issue, Run: launch.Attempt,
 						Launch: launch.Launch, Task: launch.Task, Session: session, TeamRun: proof.TeamRun, BindingID: proof.BindingID,
 						NoticeKey: key, DeliveryState: response.state, RetryWindowEnded: response.expired, PreviousDeliveryUncertain: response.uncertain}
@@ -270,6 +273,25 @@ func TestAWorkerApprovalUsesACatchUpKeyOnlyAfterItsRetryWindowEnds(t *testing.T)
 			}
 			pending := "waits for the listener's receipt"
 			failed := "listener refused this attempt"
+			if scenario == "stored during admission" || scenario == "stored before catch-up relay" {
+				initial := pass(failed, reply{method: "POST", state: report.TaskNoticeFailed, message: original})[0]
+				agedOut := reply{method: "PUT", state: report.TaskNoticeFailed, message: original, expired: true, uncertain: true}
+				pass("", agedOut)
+				stored := reply{method: "PUT", state: report.TaskNoticeSent, message: original}
+				var reads []notice
+				if scenario == "stored during admission" {
+					reads = pass("", agedOut, reply{method: "POST", refused: true}, stored)
+				} else {
+					pass(pending, agedOut, reply{method: "POST", state: report.TaskNoticePending, message: catchUp})
+					reads = pass("", reply{method: "PUT", state: report.TaskNoticeFailed, message: catchUp}, stored)
+				}
+				if got := reads[len(reads)-1]; got != initial {
+					t.Fatalf("recovering the predecessor read %+v, want the original %+v", got, initial)
+				}
+				wantVersion(5)
+				pass("")
+				return
+			}
 			if scenario == "same approval" || scenario == "newer approval" || scenario == "receipt aged out" {
 				ambiguous := scenario == "receipt aged out"
 				initial := pass(failed, reply{method: "POST", state: report.TaskNoticeFailed, message: original})[0]
@@ -673,6 +695,27 @@ func TestAnOwedTaskApprovalSurvivesProjectPause(t *testing.T) {
 	}
 	if sends != 1 || r.reconcilesQueued() != 0 {
 		t.Fatalf("the resumed worker received %d notices and owes %d reconciliations, want one notice and nothing left", sends, r.reconcilesQueued())
+	}
+}
+
+func TestAnApprovalSendWaitsWhenProjectPausesDuringTheChangeRead(t *testing.T) {
+	t.Parallel()
+	r := newNewsReconcileRig(t)
+	worker := r.holder(reconcileRoot, claim.RolePlanner, supervise.StateWorking, 1)
+	r.bindApprovalWorker(reconcileRoot, worker)
+	r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
+		openLegionPause(t, r.pool, time.Now().UTC())
+		return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
+			Sections: []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}}}, nil
+	}
+	r.runner.dispatch = &workerApprovalNoticeStub{changeSetDispatch: r.client,
+		reply: func(method string, _ claim.TaskLaunch, _ string, _ claim.TaskLaunchProof, _, _ string) (report.TaskLaunchNoticeReceipt, error) {
+			t.Fatalf("the paused project still issued %s for its approval notice", method)
+			return report.TaskLaunchNoticeReceipt{}, nil
+		}}
+	err := r.runner.deliverWorkerApprovals(r.ctx, record.OutboxRow{Issue: reconcileRoot})
+	if err == nil || !strings.Contains(err.Error(), "wait for project LEGION to resume") {
+		t.Fatalf("approval reconcile returned %v, want the project pause to hold it", err)
 	}
 }
 

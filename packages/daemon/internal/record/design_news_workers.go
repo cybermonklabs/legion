@@ -32,9 +32,10 @@ type WorkerApprovalOffer struct {
 	Text                      string
 	Items                     []NewsItem
 	Failed                    bool
-	ExpiredMessageID          string        `json:",omitempty"`
-	PhaseNews                 *DeliveryNews `json:",omitempty"`
-	PreviousDeliveryUncertain bool          `json:",omitempty"`
+	ExpiredMessageID          string               `json:",omitempty"`
+	PhaseNews                 *DeliveryNews        `json:",omitempty"`
+	PreviousDeliveryUncertain bool                 `json:",omitempty"`
+	Predecessor               *WorkerApprovalOffer `json:",omitempty"`
 }
 
 const relatedWorkerApproval = `(prior.session = l.session
@@ -174,7 +175,7 @@ func SettleWorkerApproval(ctx context.Context, tx pgx.Tx, tree string, worker Wo
 		        'PreviousDeliveryUncertain', case when $7 then true end)) end
 		where binding_id = $1::uuid and session = $2 and design_notice->>'Key' = $5
 		returning ended_at is null and execution_ended_at is null and scope_end is null`,
-		worker.BindingID, worker.Session, versions, delivered, offer.Key, expiredMessageID, uncertain).Scan(&open)
+		worker.BindingID, worker.Session, versions, delivered, worker.Offer.Key, expiredMessageID, uncertain).Scan(&open)
 	if err == nil && delivered && offer.PhaseNews != nil {
 		err = settleWorkerPhaseNews(ctx, tx, tree, worker, *offer.PhaseNews)
 	}
