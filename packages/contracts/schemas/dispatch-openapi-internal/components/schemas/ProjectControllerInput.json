@@ -12,7 +12,10 @@
     },
     "revision": {
       "minimum": 0,
-      "type": "integer"
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "session": {
       "minLength": 1,
