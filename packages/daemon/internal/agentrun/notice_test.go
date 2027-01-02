@@ -3,10 +3,12 @@ package agentrun_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -268,10 +270,11 @@ func TestAnEnvoyNoticeReachingARunnerThatIsEndingWaitsForTheNextRun(t *testing.T
 }
 
 // TestAnEnvoyRoleNoticeBeginsNoTurnOnASessionThatLostTheRole has envoy-agent fetch a notice to its session's role and
-// offer it to the runner, and hands the role to another session while that offer waits at the runner's socket.
+// offer it to the runner, and hands the role to a second session, with an envoy-agent and a runner of its own, while
+// that offer waits at the first runner's socket.
 func TestAnEnvoyRoleNoticeBeginsNoTurnOnASessionThatLostTheRole(t *testing.T) {
 	t.Parallel()
-	const role, next = "infra-lead", "notice-rig-next-holder"
+	const role = "infra-lead"
 	r := newRoleNoticeRig(t, role)
 	first := r.send("Say that you are here.")
 	if !testwait.Holds(noticeSettleBound, noticePoll, func() bool { return len(r.turnsOf(first)) == 1 }) {
@@ -280,30 +283,52 @@ func TestAnEnvoyRoleNoticeBeginsNoTurnOnASessionThatLostTheRole(t *testing.T) {
 	if !testwait.Holds(noticeStartBound, noticePoll, func() bool { return r.holder(role) == r.session }) {
 		t.Fatalf("the role %s has the holder %q, want the session %s within %s of its first turn", role, r.holder(role), r.session, noticeStartBound)
 	}
+	next := r.neighbour("next-")
+	text := "Review change " + uuid.NewString() + "."
 	r.proxy.holdNextNotice()
-	event := r.publish(role, "Review the change.")
+	event := r.publish(role, text)
 	notice := r.proxy.heldNotice(noticeStartBound)
 	if notice == "" {
 		t.Fatalf("envoy-agent offered the runner no notice of event %s to role %s within %s", event, role, noticeStartBound)
 	}
 	seq := r.delivered()
-	r.takeRole(next, role)
-	if holder := r.holder(role); holder != next {
-		t.Fatalf("the role %s has the holder %q after the claim, want %s", role, holder, next)
+	r.claim(next.session, role)
+	if holder := r.holder(role); holder != next.session {
+		t.Fatalf("the role %s has the holder %q after the claim, want %s", role, holder, next.session)
 	}
 	r.proxy.letGo()
 	if _, answered := r.proxy.answerTo(notice, noticeSettleBound, func(noticeAnswer) bool { return true }); !answered {
 		t.Fatalf("the runner did not answer envoy-agent's offer of notice %s", notice)
 	}
+	var got []noticeCarried
+	testwait.Holds(noticeHandOverBound, noticePoll, func() bool {
+		got = next.carried(text)
+		return slices.ContainsFunc(got, func(c noticeCarried) bool { return c.proven && len(c.turns) > 0 })
+	})
 	testwait.Holds(noticeQuiet, noticePoll, func() bool { return len(r.turnsOf(notice)) > 0 })
 	if turns := r.turnsOf(notice); len(turns) > 0 {
-		t.Errorf("the session %s began the turns %v for notice %s of role %s after %s took the role, want none", r.session, turns, notice, role, next)
+		t.Errorf("the session %s began the turns %v for notice %s of role %s after %s took the role, want none", r.session, turns, notice, role, next.session)
 	}
 	if m := r.message(notice); m.State == journal.MessageStarted {
 		t.Errorf("the journal proves notice %s in turn %q of the session that lost role %s, want no proof", notice, m.Turn, role)
 	}
-	if all := r.started(); len(all) != 1 {
-		t.Errorf("the runner began %d turns, want only the turn of notice %s: %v (delivered seq %d)", len(all), first, all, seq)
+	for _, c := range r.carried(text) {
+		if c.notice != notice && (len(c.turns) > 0 || c.proven) {
+			t.Errorf("the session %s that lost role %s took event %s again as notice %s: %v", r.session, role, event, c.notice, c)
+		}
+	}
+	testwait.Holds(noticeQuiet, noticePoll, func() bool { confirmed, _ := r.ackState(seq); return confirmed })
+	confirmed, state := r.ackState(seq)
+	copies := next.copiesOf(text, seq)
+	if taken := r.message(notice); confirmed && taken.State == journal.MessageStarted {
+		t.Errorf("the session %s that lost role %s confirmed notice %s to the broker as taken in its turn %q (%s; stream copies for %s: %v)", r.session, role, notice, taken.Turn, state, next.session, copies)
+	}
+	if confirmed && len(copies) == 0 {
+		t.Errorf("the session %s that lost role %s confirmed notice %s to the broker (%s), and the stream holds no copy of event %s for %s", r.session, role, notice, state, event, next.session)
+	}
+	got = next.carried(text)
+	if len(got) != 1 || len(got[0].turns) != 1 || !got[0].proven {
+		t.Errorf("the new holder %s of role %s has %v for event %s within %s, want one notice proven in one turn (stream copies %v)", next.session, role, got, event, noticeHandOverBound, copies)
 	}
 }
 
