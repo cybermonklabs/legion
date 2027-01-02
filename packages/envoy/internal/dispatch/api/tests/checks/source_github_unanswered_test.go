@@ -110,8 +110,6 @@ func TestASourceWriteThatGitHubDidNotAnswerSaysSo(t *testing.T) {
 	}
 }
 
-// granted is GitHub's status for a read that it grants, a token being created, and the size in bytes
-// past which Dispatch's client takes no more of that answer.
 func granted(r *http.Request) (status, limit int) {
 	if r.Method == http.MethodPost {
 		return http.StatusCreated, 16 << 20

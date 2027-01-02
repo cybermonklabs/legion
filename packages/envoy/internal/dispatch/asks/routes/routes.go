@@ -38,8 +38,6 @@ type Kit interface {
 	Decode(r *http.Request, input any) error
 	Answer(w http.ResponseWriter, status int, body any)
 	Refuse(w http.ResponseWriter, r *http.Request, err error)
-	// ReadBody reads the body of a request that takes none. It refuses one past the limit of a JSON
-	// body and one whose read fails, and logs why the read failed, which that refusal leaves unsaid.
 	ReadBody(r *http.Request) ([]byte, error)
 
 	// Caller is who the server admitted.
