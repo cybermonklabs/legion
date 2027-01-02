@@ -1185,7 +1185,13 @@ describe("rule 15: a claim that went out can win until it is settled", () => {
 
   test("an answer that tells it to wait settles nothing, and a look that goes out after that answer does", () => {
     const desk = new Desk().silent("claim").start();
-    desk.lease = putOff(desk.lease, desk.last.number, MINUTE, desk.now, least);
+    desk.lease = putOff(
+      desk.lease,
+      desk.last.number,
+      { result: "unavailable", retry_after_ms: MINUTE },
+      desk.now,
+      least
+    );
     expect(isOut(desk)).toBe(true);
     expect([desk.beat().since().at(-1), isOut(desk)]).toEqual(["read", false]);
   });
