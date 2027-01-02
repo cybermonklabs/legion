@@ -5,7 +5,7 @@ go_library(
     srcs = ["storeshape.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/storeshape",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/telemetry"],
+    deps = ["//packages/envoy/eventstoreaccess"],
 )
 
 go_test(

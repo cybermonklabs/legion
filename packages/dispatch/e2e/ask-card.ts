@@ -1,6 +1,5 @@
+import type { Actor, Ask, AskOption } from "@legion/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-
-import type { Actor, Ask, AskOption } from "../web/src/api/types";
 import { type FakeSession, getSentMessages } from "./agents";
 import {
   createAsk,

@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 const FreshFile = "fresh-shape.json"
@@ -17,7 +17,7 @@ var anyUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 
 var fixtureSyncSettings = []string{"fsync_after_insert", "fsync_part_directory"}
 
-func Read(ctx context.Context, admin *telemetry.Client) (map[string]string, error) {
+func Read(ctx context.Context, admin *eventstoreaccess.Client) (map[string]string, error) {
 	q := func(statement string) (string, error) {
 		answer, err := admin.Query(ctx, statement)
 		if err != nil {
@@ -96,7 +96,7 @@ func Read(ctx context.Context, admin *telemetry.Client) (map[string]string, erro
 		shape["role "+role] = create
 		shape["grants "+role] = sortedLines(grants)
 	}
-	for _, key := range []string{"rows legion_schema_versions", "grants " + telemetry.RoleReader} {
+	for _, key := range []string{"rows legion_schema_versions", "grants " + eventstoreaccess.RoleReader} {
 		if _, ok := shape[key]; !ok {
 			return nil, fmt.Errorf("the store's shape lacks %q, which the migrations make", key)
 		}

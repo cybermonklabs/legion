@@ -23,6 +23,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -211,7 +212,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		delete(counts, "events.legion_schema_versions")
 		require.Equal(t, held, counts, "replica %s holds every row the store held and every row stored since", r.name)
 		roles := strings.Fields(r.query(t, "default", "", "SELECT name FROM system.roles ORDER BY name"))
-		require.Equal(t, []string{telemetry.RoleBusWriter, telemetry.RoleDispatchReader, telemetry.RoleReader}, roles, r.name)
+		require.Equal(t, []string{eventstoreaccess.RoleBusWriter, eventstoreaccess.RoleDispatchReader, eventstoreaccess.RoleReader}, roles, r.name)
 		r.exec(t, "default", "", "SYSTEM RELOAD USERS")
 		require.Equal(t, fmt.Sprint(len(migrations)),
 			r.query(t, eventstore.ReaderUser, passwords.Reader, "SELECT count() FROM events.legion_schema_versions FINAL"), r.name)
@@ -224,7 +225,7 @@ const createDatabase = "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated
 func migrateBackupStore(t *testing.T, s *server, password string) []int {
 	t.Helper()
 	started := time.Now()
-	applied, err := telemetry.Migrate(t.Context(), telemetry.NewClient(s.url, telemetry.Login{User: eventstore.SchemaUser, Password: password}),
+	applied, err := telemetry.Migrate(t.Context(), eventstoreaccess.NewClient(s.url, eventstoreaccess.Login{User: eventstore.SchemaUser, Password: password}),
 		func(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
 			return fn(ctx, func(context.Context) error { return nil })
 		})
@@ -296,7 +297,7 @@ func tableUUIDs(t *testing.T, s *server) map[string]string {
 func requireFreshShape(t *testing.T, s *server, fresh map[string]string) {
 	t.Helper()
 	started := time.Now()
-	shape, err := storeshape.Read(t.Context(), telemetry.NewClient(s.url, telemetry.Login{User: "default"}))
+	shape, err := storeshape.Read(t.Context(), eventstoreaccess.NewClient(s.url, eventstoreaccess.Login{User: "default"}))
 	require.NoError(t, err, s.name)
 	differences := storeshape.Differences(shape, fresh)
 	require.Empty(t, differences, "%s, restored from //bazel/clickhouse:state_migrated, has the shape of a fresh migration:\n%s", s.name, strings.Join(differences, "\n"))

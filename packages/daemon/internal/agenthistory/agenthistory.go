@@ -38,6 +38,9 @@ func (r Recorder) harnessOf(ctx context.Context, c supervise.Claim, session stri
 	if backend := c.SessionRun.Backend; session == c.Session && backend != "" {
 		return backend, nil
 	}
+	if served := c.SessionRun.ServesAs; served != "" {
+		return r.Harness(served), nil
+	}
 	if r.HarnessForIssue != nil {
 		return r.HarnessForIssue(ctx, c.Issue, c.Role)
 	}

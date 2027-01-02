@@ -10,8 +10,8 @@ import {
   STATE_LINES,
 } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
-import { issueStatuses, statusLabel } from "../web/src/features/project/board-model";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
+import { issueStatuses, statusLabel } from "../web/src/lib/issue-status";
 import { getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {
   createAsk,
