@@ -113,7 +113,10 @@ type selfResponse struct {
 // token; cred is the launcher credential's own identity, read by server.authenticate from the
 // verified proof's launcher id. A machine's own credential enrols a session that carries no
 // operator and acts for its fleet's service, as a pod's enrolment does for the service its
-// token proves.
+// token proves. Under an enforcing role front the request carries the role front's subject
+// headers of its pod token (withSubjectRoles), to whose roles enroll holds the pod beside
+// BROKER_SERVICES and the exchange's mapping of its account, refused 403 ROLE_REQUIRED or
+// ROLE_HEADER_REFUSED (writeRoleRefusal).
 func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
 	var body createEnrollmentBody
 	if !readJSON(w, r, &body, "INVALID_ENROLLMENT") {
@@ -125,7 +128,7 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	}
 	kind := body.Kind
 
-	result, err := s.deps.Enroll.Create(r.Context(), cred, enroll.Enrollment{
+	result, err := s.deps.Enroll.Create(s.withSubjectRoles(r).Context(), cred, enroll.Enrollment{
 		Kind:       kind,
 		RuntimeID:  body.RuntimeID,
 		Slot:       body.Slot,
@@ -136,7 +139,7 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		Projects:   body.Projects,
 		Claim:      body.Claim,
 	})
-	if answered, _ := writePodPersonRefusal(w, err); answered || refuseEndedRight(w, err) {
+	if answered, _ := writePodPersonRefusal(w, err); answered || refuseEndedRight(w, err) || writeRoleRefusal(w, err) {
 		return
 	}
 	switch {

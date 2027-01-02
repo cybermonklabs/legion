@@ -83,7 +83,7 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	login := s.deps.MachineLogin
-	account, err := login.VerifyServiceToken(r.Context(), body.Token)
+	account, err := login.VerifyServiceToken(s.withSubjectRoles(r).Context(), body.Token)
 	if err != nil {
 		if tokenLoginEnded(w, r) {
 			return
@@ -164,6 +164,7 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 		writeError(w, http.StatusConflict, "KEY_HOLDS_LIVE_CREDENTIAL", err.Error())
 	case errors.Is(err, machine.ErrKeyBindsReadToken):
 		writeError(w, http.StatusConflict, "KEY_BINDS_READ_TOKEN", err.Error())
+	case writeRoleRefusal(w, err):
 	default:
 		writeInternal(w, "token login", err)
 		return true

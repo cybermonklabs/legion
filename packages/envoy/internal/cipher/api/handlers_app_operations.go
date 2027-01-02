@@ -46,7 +46,7 @@ func (s *server) appOperation(w http.ResponseWriter, r *http.Request, account Ac
 		writeError(w, http.StatusBadRequest, "APP_OPERATION_INVALID", err.Error())
 		return
 	}
-	if !slices.Contains(appOperations[account.Name], call.Operation) {
+	if !slices.Contains(appOperations[account.app], call.Operation) {
 		writeError(w, http.StatusForbidden, "APP_OPERATION_NOT_PERMITTED", fmt.Sprintf("the caller %q may not make the App operation %s", account.Name, call.Operation))
 		return
 	}
@@ -54,9 +54,9 @@ func (s *server) appOperation(w http.ResponseWriter, r *http.Request, account Ac
 		writeError(w, http.StatusForbidden, "APP_REPOSITORY_NOT_PERMITTED", fmt.Sprintf("the caller %q's account may not name the repository %s (BROKER_GITHUB_APP_REPOSITORIES)", account.Name, call.Repository))
 		return
 	}
-	answered, err := s.deps.AppOperations.Do(r.Context(), account.Name, call)
+	answered, err := s.deps.AppOperations.Do(r.Context(), account.app, call)
 	if err != nil {
-		writeAppOperationRefusal(w, r, account.Name, call.Operation, err)
+		writeAppOperationRefusal(w, r, account.app, call.Operation, err)
 		return
 	}
 	writeCarried(w, answered.Status, answered.Header, answered.Body)

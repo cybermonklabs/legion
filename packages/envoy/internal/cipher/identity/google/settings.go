@@ -363,6 +363,7 @@ func (c Config) EntryIssuers(setting, text, names string) ([]string, error) {
 func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
 	c.SignInDomain = shared.SignInDomain
 	c.NamedAsCaller = shared.Callers[Kind]
+	c.RolesDecide = shared.RolesDecide
 	return c
 }
 

@@ -25,7 +25,7 @@ type lookupMachineLoginBody = wire.MachineLookupRequest
 // CODE_MISMATCH), so a direct link to the record can never approve it (decision 13).
 // A box-approve request also takes a code. Its lookup requires Dispatch's browser flag and
 // returns the request even after its decision, expiry or revocation.
-func (s *server) lookupMachineLogin(w http.ResponseWriter, r *http.Request, callerName string) {
+func (s *server) lookupMachineLogin(w http.ResponseWriter, r *http.Request, caller Account) {
 	var body lookupMachineLoginBody
 	if !readJSON(w, r, &body, "INVALID_LOOKUP") {
 		return
@@ -44,7 +44,7 @@ func (s *server) lookupMachineLogin(w http.ResponseWriter, r *http.Request, call
 		return
 	}
 	if view.Kind == wire.KindPersonSignInApprove {
-		if !approverAtBrowser(r, callerName) {
+		if !approverAtBrowser(r, caller) {
 			writeBrowserSignInRequired(w)
 			return
 		}
@@ -62,10 +62,9 @@ func (s *server) lookupMachineLogin(w http.ResponseWriter, r *http.Request, call
 }
 
 // approverAtBrowser trusts a single exact assertion only from a caller that relays decisions.
-func approverAtBrowser(r *http.Request, callerName string) bool {
-	account, known := AccountFor(callerName)
+func approverAtBrowser(r *http.Request, caller Account) bool {
 	values := r.Header.Values(wire.HeaderApproverBrowser)
-	return known && account.may(relaysDecisions) && len(values) == 1 && values[0] == "true"
+	return caller.may(relaysDecisions) && len(values) == 1 && values[0] == "true"
 }
 
 // writeBrowserSignInRequired is the refusal for a box-approve lookup or decision without the flag.
