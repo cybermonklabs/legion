@@ -572,18 +572,31 @@ test("a project with no done issue says so", async () => {
   expect(screen.getByRole("tab", { name: "Done 0" })).toHaveAttribute("aria-selected", "true");
 });
 
+const noDoneIssue = {
+  issues: [],
+  params: "",
+  says: "This project has no done issues.",
+  what: "an empty Done",
+};
+const noneClosedThen = {
+  issues: doneIssues(2),
+  params: "&f.closed=2026-11-01..2026-11-02",
+  says: "No issues match these filters.",
+  what: "a Done whose filter Closed matches none of its issues",
+};
 test.each([
-  { ends: "an outage", how: "a Retry", status: 503 },
-  { ends: "an outage", how: "a later read", status: 503 },
-  { ends: "a refusal", how: "a Retry", status: 400 },
-  { ends: "a refusal", how: "a later read", status: 400 },
+  { ends: "an outage", how: "a Retry", status: 503, ...noDoneIssue },
+  { ends: "an outage", how: "a later read", status: 503, ...noDoneIssue },
+  { ends: "a refusal", how: "a Retry", status: 400, ...noDoneIssue },
+  { ends: "a refusal", how: "a later read", status: 400, ...noDoneIssue },
+  { ends: "an outage", how: "a Retry", status: 503, ...noneClosedThen },
 ] as const)(
-  "an empty Done says that it could not load where the read of the projects ends in $ends, until $how brings them",
-  async ({ how, status }) => {
+  "$what says that it could not load where the read of the projects ends in $ends, until $how brings them",
+  async ({ how, issues, params, says, status }) => {
     await inABrowser(() =>
       onFakeClock(async () => {
-        const server = answerDoneReads({ failingProjects: status });
-        const client = openProject("/projects/CORE/issues?view=done", (before) =>
+        const server = answerDoneReads({ failingProjects: status, issues });
+        const client = openProject(`/projects/CORE/issues?view=done${params}`, (before) =>
           before.setQueryData(projectsQuery().queryKey, [CORE])
         );
         const projects = () => client.getQueryState(projectsQuery().queryKey);
@@ -603,8 +616,8 @@ test.each([
           act(() => void client.invalidateQueries({ queryKey: projectsQuery().queryKey }));
         }
         await onRealTurns(
-          () => screen.queryByText("This project has no done issues.") !== null,
-          "Done is known to be empty"
+          () => screen.queryByText(says) !== null,
+          "the table is known to be empty"
         );
         expect(screen.queryByRole("alert")).toBeNull();
         expect(screen.getByRole("tab", { name: "Done 0" })).toBeVisible();
@@ -845,6 +858,26 @@ test("the tab Open keeps its number from before the press until its table has on
   server.issues = [2, 3].map((number) => doneIssue(number, { closed_at: null, status: "todo" }));
   open.resolve();
   expect(await screen.findByRole("tab", { name: "Open 2" })).toBeVisible();
+});
+
+test("the tab Open of another project has that project's number, and never the last project's", async () => {
+  const open = (key: string, number: number) =>
+    doneIssue(number, { closed_at: null, key: `${key}-${number}`, status: "todo" });
+  const server = answerDoneReads({
+    issues: [doneIssue(1, { key: "OPS-1" }), open("OPS", 2), open("CORE", 1), open("CORE", 2)],
+  });
+  openProject("/projects/OPS/issues?view=done");
+  await screen.findByRole("tab", { name: "Open 1" });
+  act(() => goTo("/projects/CORE/issues"));
+  await screen.findByRole("tab", { name: "Open 2" });
+
+  const wholes = Promise.withResolvers<void>();
+  server.hold = { wholes: wholes.promise };
+  act(() => goTo("/projects/OPS/issues"));
+  await waitFor(() => expect(keysShown()).toEqual([]));
+  expect(screen.getByRole("tab", { name: "Open 1" })).toHaveAttribute("aria-selected", "true");
+  wholes.resolve();
+  await rowShown("OPS-2");
 });
 
 test("the tab Open shows no number from before over rows whose number is not known", async () => {

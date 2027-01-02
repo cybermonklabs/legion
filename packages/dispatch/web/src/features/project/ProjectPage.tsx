@@ -121,7 +121,6 @@ function ProjectIssues({
           <IssuesTable
             empty={view === "done" ? "This project has no done issues." : undefined}
             issuesView={view}
-            key={project}
             label={view === "done" ? "Done issues" : undefined}
             listing={{ project }}
             onCount={onCount}
@@ -382,6 +381,7 @@ function ProjectPageContent(): ReactNode {
       <TabPanel className="mt-3" id="project-issues-panel" value="issues">
         {shownView === "list" ? (
           <ProjectIssues
+            key={route.project}
             onNotReadable={onNotReadable}
             onOpen={() => leaveDone(route.project, "list")}
             project={route.project}
