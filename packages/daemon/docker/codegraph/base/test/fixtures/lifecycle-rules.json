@@ -1,0 +1,13 @@
+{
+  "source": "theorem-labs/agent-infra bootstrap/internal/build/codegraphbases.go declareCodeGraphBucket at 952ee303692 (branch infra-6812/s3-buckets-grants): Delete, age 90 days in production and 30 in test, matchesPrefix runs/",
+  "production": {
+    "rule": [
+      { "action": { "type": "Delete" }, "condition": { "age": 90, "matchesPrefix": ["runs/"] } }
+    ]
+  },
+  "test": {
+    "rule": [
+      { "action": { "type": "Delete" }, "condition": { "age": 30, "matchesPrefix": ["runs/"] } }
+    ]
+  }
+}
