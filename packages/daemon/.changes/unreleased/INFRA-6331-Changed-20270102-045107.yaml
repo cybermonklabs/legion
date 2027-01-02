@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The shared role texts carry no command syntax or flags: each command's help holds them.
+  The engineering rules on CI restarts and on CI reads for subagents are in the pod part only, so the controller no longer gets them.
+  Each rule on CI reads, subagent briefs and branch preparation is stated once.
+time: 2027-01-02T04:51:07Z
+custom:
+    Issue: INFRA-6331
