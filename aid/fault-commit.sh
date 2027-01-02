@@ -1,6 +1,6 @@
 #!/bin/bash
 # fault-commit.sh <commit> <file> <text that stands there once> <text instead> <subject>: prints a commit with that fault on top, pushes nothing
-set -e
+set -e -o pipefail
 X=$(mktemp -u $TMPDIR/idx.XXXX); S=$(mktemp $TMPDIR/src.XXXX); git show "$1:$2" > $S
 B=$(python3 -I - "$S" "$3" "$4" <<'PY' | git hash-object -w --stdin
 import sys
