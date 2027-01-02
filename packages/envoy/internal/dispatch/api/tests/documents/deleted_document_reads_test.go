@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -118,6 +119,7 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	stand := modeltest.New(t)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
 		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		Register:      apptest.RegisterModules,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, key, "Documents a delete takes", "The spec.\n")
 	f := &deletedFixture{handler: handler, database: database, project: key, issue: issue.Key}
@@ -664,7 +666,7 @@ func TestEach410OfADeletedDocumentHoldsToItsRoutesSchema(t *testing.T) {
 		if deletedDocumentAnswers[route] != answer410 {
 			continue
 		}
-		row, walk := testserver.TableRoute(t, route), deletedRoutes[route]
+		row, walk := apptest.TableRoute(t, route), deletedRoutes[route]
 		for _, subject := range f.subjects(walk.kinds) {
 			response := walk.Send(t, route, f, subject)
 			apitest.RequireDeletedAnswer(t, route+" for the deleted "+subject.name, response)

@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "decision": {
+      "description": "accepted writes the suggestion's text into the document. rejected leaves the document as it was before the suggestion.",
+      "enum": [
+        "accepted",
+        "rejected"
+      ],
+      "type": "string"
+    },
+    "precondition": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EditPrecondition"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What was read of the document that the suggestion stands in, as GET /api/v2/artifacts/{id} gives it: document is token with include=text, and blocks are the id and the token of blocks with include=blocks. blocks names each block that the suggestion stands in. An accept needs it, and the reject of an insertion. Every other reject neither needs nor compares it. Null is the same as none."
+    }
+  },
+  "required": [
+    "decision"
+  ],
+  "type": "object"
+}

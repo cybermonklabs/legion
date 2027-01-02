@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `PUT /api/v2/comments/{id}/decision` accepts or rejects the suggestion that a comment holds, with
+  `decision`: `accepted` or `rejected`.
+  An accept, and the reject of an insertion, name in `precondition` what was read of the document:
+  its token, or the id and the token of each block that the suggestion stands in. Without it they
+  are `428 PRECONDITION_REQUIRED`, and where that text has changed since, `409 PRECONDITION_FAILED`.
+  Neither writes anything. Every other reject needs no `precondition`.
+  The same decision again, from whoever made it, is `200` and writes nothing. Every other decision
+  on a decided suggestion is `409 ALREADY_ACTIONED`.
+  It answers the comment with its `words_revision` and its `deliveries`, and `lost` is true where a
+  change made at the same time has taken the accepted text out of the document again.
+  `PUT /api/v2/comments/{id}/state` and the routes of `/api/v1` are as they were.
+time: 2027-01-01T23:30:00Z
+custom:
+    Issue: INFRA-10465
