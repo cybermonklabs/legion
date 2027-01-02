@@ -25,7 +25,7 @@ import (
 func AssistantRunOperations(server func() *core.Server) []routing.Binding {
 	handle := assistantRuns{server}
 	return []routing.Binding{
-		routing.Bind(assistantruns.Create, handle.create, routing.Hooks{AuthorizeStoredSuccess: handle.keptStart}),
+		routing.Bind(assistantruns.Create, handle.create, routing.Hooks{}),
 		routing.Bind(assistantruns.Read, handle.read, routing.Hooks{}),
 		routing.Bind(assistantruns.Change, handle.change, routing.Hooks{
 			AuthorizeRequestKey:    handle.authorizeChange,
@@ -174,19 +174,6 @@ func (h assistantRuns) withReadWords(ctx context.Context, call assistantCall, an
 	reader.Text(&answer.WordsTree, answer.Words)
 	reader.Resolve()
 	return answer
-}
-
-// keptStart holds a repeat to who may read the question or the run now.
-func (h assistantRuns) keptStart(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
-	kept, err := keptRun(stored)
-	if err != nil {
-		return nil, err
-	}
-	if kept.Kind == assistantruns.KindRun {
-		return stored, h.going().RequireStartedRun(ctx, stored)
-	}
-	_, err = h.ownQuestion(ctx, callOf(ctx, request), kept.ID)
-	return stored, err
 }
 
 func keptRun(stored []byte) (assistantruns.AssistantRun, error) {
@@ -351,18 +338,14 @@ func (h assistantRuns) authorizeChange(ctx context.Context, request *routing.Req
 	return refuseTiedStop(callOf(ctx, request))
 }
 
-// keptChange holds a repeat to who may read the question or the run now. The kept answer of a stop holds the run's
-// plan, with the titles of the items that it changes, so a caller from whom a row can be hidden gets the run as it is now.
+// keptChange holds the repeat of a stop to who may read the run now. Its kept answer holds the run's plan, with the
+// titles of the items that it changes, so a caller from whom a row can be hidden gets the run as it is now.
 func (h assistantRuns) keptChange(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
 	kept, err := keptRun(stored)
-	if err != nil {
-		return nil, err
-	}
-	call := callOf(ctx, request)
-	if kept.Kind == assistantruns.KindQuestion {
-		_, err := h.ownQuestion(ctx, call, kept.ID)
+	if err != nil || kept.Kind == assistantruns.KindQuestion {
 		return stored, err
 	}
+	call := callOf(ctx, request)
 	id, person, err := call.ownRun(kept.ID)
 	if err != nil {
 		return nil, err

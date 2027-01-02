@@ -84,6 +84,11 @@ const (
 	KeptAgent
 	// KeptReminder holds a receipt or a refusal for its writer alone, also where the issue is public.
 	KeptReminder
+	// KeptAssistantStart is a question, judged as KeptQuestion, or a run, judged as KeptRun. The stored answer says which.
+	KeptAssistantStart
+	// KeptAssistantEnd is a withdrawn question, which goes to its writer while they see its project, or a stopped run,
+	// which the hook of the route judges.
+	KeptAssistantEnd
 )
 
 // Policy is every fact of one route that the chain of layers around its handler reads and that is

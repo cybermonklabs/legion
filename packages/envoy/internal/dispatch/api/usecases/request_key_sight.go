@@ -104,7 +104,7 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
 	switch {
-	case notThere && names != routing.KeptReminder, route.JudgesStoredSuccess(held):
+	case notThere && names != routing.KeptReminder, route.JudgesStoredSuccess(held) && names != routing.KeptAssistantEnd:
 	case ofResult && (refused || names == routing.KeptDryRun):
 		err = s.refuseUnplacedCheck(r)
 	case requestkit.SightReadsPathRow(mounted.Sight) && (names == routing.KeptUnstated || refused && names != routing.KeptReminder):
@@ -145,6 +145,9 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names routin
 			return ErrKeptForAnother
 		}
 		return nil
+	}
+	if names == routing.KeptAssistantStart || names == routing.KeptAssistantEnd {
+		return s.refuseKeptAssistant(w, r, names, held)
 	}
 	refused := held.Status != nil && !held.Succeeded()
 	if refused && names == routing.KeptBroadcast {
@@ -211,6 +214,33 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names routin
 		return core.ErrProjectNotFound()
 	}
 	return nil
+}
+
+// refuseKeptAssistant judges the kept answer of a question or a run as the class of its own kind judges it. Where no
+// success is stored, there are no words to hold back, and either class asks for the writer alone.
+func (s *Server) refuseKeptAssistant(w http.ResponseWriter, r *http.Request, names routing.KeptAnswer, held core.HeldRequestKey) error {
+	stored, ends := held.StoredSuccess(), names == routing.KeptAssistantEnd
+	if stored == nil {
+		return s.refuseKept(w, r, routing.KeptRun, held)
+	}
+	var kept struct {
+		Question json.RawMessage `json:"question"`
+	}
+	if err := json.Unmarshal(stored, &kept); err != nil {
+		return errKeptUnjudged
+	}
+	switch isQuestion := len(kept.Question) > 0 && string(kept.Question) != "null"; {
+	case !isQuestion && ends:
+		return nil
+	case !isQuestion:
+		return s.refuseKept(w, r, routing.KeptRun, held)
+	case ends:
+		if err := s.RefuseOtherWriter(r, held); err != nil {
+			return err
+		}
+	}
+	held.Response = kept.Question
+	return s.refuseKept(w, r, routing.KeptQuestion, held)
 }
 
 func (s *Server) refuseUnseenAgent(w http.ResponseWriter, r *http.Request) error {

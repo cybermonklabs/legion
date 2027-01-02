@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -430,34 +431,136 @@ func TestAWriteOfTheAssistantIsMadeOnceUnderItsKey(t *testing.T) {
 	}
 }
 
-// TestARepeatedQuestionGoesToTheCredentialThatAskedIt: the old address also gives its person the answer that their
-// session was given, and the final one does not, since a read of the question does not either.
-func TestARepeatedQuestionGoesToTheCredentialThatAskedIt(t *testing.T) {
+type assistantSender struct {
+	name string
+	send func(t *testing.T, method, path string, body map[string]any, key string) *httptest.ResponseRecorder
+}
+
+func assistantPerson(rig *testserver.BrokerTokenRig) assistantSender {
+	return assistantSender{"its person at the sign-in", func(t *testing.T, method, path string, body map[string]any, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.KeyedRequest(t, rig.Handler, method, path, body, apitest.BrokerTestPerson, key)
+	}}
+}
+
+func assistantSession(t *testing.T, rig *testserver.BrokerTokenRig, name string) assistantSender {
+	t.Helper()
+	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
+	says := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	says.Session = "ses-" + uuid.NewString()
+	rig.Broker.Says(token, says)
+	return assistantSender{name, func(t *testing.T, method, path string, body map[string]any, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := caller.Presenting(t, method, path, token, body)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(request)
+	}}
+}
+
+func assistantToken(t *testing.T, rig *testserver.BrokerTokenRig) assistantSender {
+	t.Helper()
+	token := testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson, model.ScopePerson)
+	return assistantSender{"a personal token of the person", func(t *testing.T, method, path string, body map[string]any, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := apitest.NewDispatchRequest(t, method, path, body, "")
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(request)
+	}}
+}
+
+// TestARepeatOfTheAssistantGoesToWhomTheOldAddressGivesIt repeats the question of a session, and its withdrawal, as
+// each caller that shares the keys of the session's person, where every project is public and where one is private.
+// Both addresses give a repeat to the same callers, but for the withdrawal of a question whose project its person no
+// longer sees: the old answer holds its time alone, and the final one the words.
+func TestARepeatOfTheAssistantGoesToWhomTheOldAddressGivesIt(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
-	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
-	for _, c := range []struct {
-		address  string
-		question map[string]any
-		replays  bool
-	}{
-		{oldQuestions, map[string]any{"words": "Which way?"}, true},
-		{assistantRuns, map[string]any{"kind": "question", "words": "Which way?"}, false},
+	const (
+		words, seen, lost            = "Which way does the dock go?", "SEEN", "LOST"
+		kept, notKept, noProjectSeen = "the first answer", "ANSWER_NOT_KEPT", "404 PROJECT_NOT_FOUND"
+	)
+	// The callers of each row are the session that asked, its person, another session of theirs and a token of theirs.
+	type row struct {
+		project                 string
+		asked, withdrawn, final []string
+	}
+	everybody, writers := []string{kept, kept, kept, kept}, []string{kept, kept, notKept, notKept}
+	nobody := []string{noProjectSeen, noProjectSeen, noProjectSeen, noProjectSeen}
+	for world, rows := range map[string][]row{
+		"every project is public": {{"", everybody, everybody, everybody}, {seen, everybody, everybody, everybody}},
+		"a project is private": {{"", writers, writers, writers}, {seen, everybody, writers, writers},
+			{lost, nobody, writers, []string{noProjectSeen, noProjectSeen, notKept, notKept}}},
 	} {
-		asker, key := agentOfThePerson(t, rig, "the session"), uuid.NewString()
-		first := asker.send(t, c.address, c.question, key)
-		requireWritten(t, "the session asks at "+c.address, first, http.StatusCreated)
-		if again := asker.send(t, c.address, c.question, key); !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() {
-			t.Errorf("the session repeats at %s: %d %s, want the first answer", c.address, again.Code, again.Body)
-		}
-		if again := personAtSignIn(rig.Handler).send(t, c.address, c.question, key); isKeptAnswer(again, http.StatusCreated) != c.replays {
-			t.Errorf("its person repeats at %s: %d %s, want the first answer: %t", c.address, again.Code, again.Body, c.replays)
-		} else if !c.replays {
-			apitest.WantAccess(t, "its person repeats at "+c.address, again, http.StatusNotFound, apicode.GoingRunNotFound)
-		}
-		if !c.replays {
-			apitest.WantAccess(t, "another session repeats at "+c.address, agentOfThePerson(t, rig, "another session").send(t, c.address, c.question, key),
-				http.StatusNotFound, apicode.GoingRunNotFound)
-		}
+		t.Run(world, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
+			testserver.SeedProject(t, rig, seen, "Seen")
+			testserver.SeedProject(t, rig, lost, "Lost")
+			asker := assistantSession(t, rig, "the session that asked")
+			callers := []assistantSender{asker, assistantPerson(rig), assistantSession(t, rig, "another session of the person"), assistantToken(t, rig)}
+			type write struct {
+				name, method, path string
+				body               map[string]any
+				status             int
+				want               []string
+				key, first         string
+			}
+			var writes []*write
+			for _, of := range rows {
+				question := map[string]any{"words": words}
+				if of.project != "" {
+					question["project"] = of.project
+				}
+				asked := maps.Clone(question)
+				asked["kind"] = "question"
+				name := "of the project " + cmp.Or(of.project, "that it does not name")
+				for _, address := range []struct {
+					name, path, method, withdrawal string
+					body, withdraws                map[string]any
+					want                           []string
+				}{
+					{"old", oldQuestions, http.MethodPut, "/cancellation", question, map[string]any{"reason": "superseded"}, of.withdrawn},
+					{"final", assistantRuns, http.MethodPatch, "", asked, map[string]any{"state": "withdrawn", "reason": "superseded"}, of.final},
+				} {
+					ask := &write{"a question " + name + " at the " + address.name + " address", http.MethodPost, address.path, address.body, http.StatusCreated, of.asked, uuid.NewString(), ""}
+					answer := asker.send(t, ask.method, ask.path, ask.body, ask.key)
+					requireWritten(t, ask.name, answer, ask.status)
+					ask.first = answer.Body.String()
+					id, _ := membersOf(t, ask.name, answer, ask.status)["id"].(string)
+					end := &write{"the withdrawal of " + ask.name, address.method, address.path + "/" + id + address.withdrawal, address.withdraws, http.StatusOK, address.want, uuid.NewString(), ""}
+					answer = asker.send(t, end.method, end.path, end.body, end.key)
+					requireWritten(t, end.name, answer, end.status)
+					end.first = answer.Body.String()
+					writes = append(writes, ask, end)
+				}
+			}
+			if world == "a project is private" {
+				testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, lost)
+			}
+			before := countAssistantRows(t, rig.Database)
+			for _, w := range writes {
+				for at, caller := range callers {
+					again := caller.send(t, w.method, w.path, w.body, w.key)
+					body, got := again.Body.String(), ""
+					switch code := apitest.DecodeBody[struct{ Code string }](t, again).Code; {
+					case again.Code == w.status && code == "" && apitest.Replayed(again) && body == w.first:
+						got = kept
+					case again.Code == w.status && code == notKept && apitest.Replayed(again):
+						got = notKept
+					default:
+						got = fmt.Sprintf("%d %s", again.Code, code)
+					}
+					tells := strings.Contains(body, words)
+					t.Logf("%s, sent again by %s: %s; its words are told: %t", w.name, caller.name, got, tells)
+					if got != w.want[at] || tells && got != kept {
+						t.Errorf("%s, sent again by %s: %d %v %s, want %s", w.name, caller.name, again.Code, again.Header(), body, w.want[at])
+					}
+				}
+			}
+			if after := countAssistantRows(t, rig.Database); after != before {
+				t.Errorf("the repeats left %d questions and runs, want %d", after, before)
+			}
+		})
 	}
 }

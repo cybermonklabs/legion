@@ -44,7 +44,7 @@ var Create = routing.Declare(Operations, routing.Operation[CreateInput, Answer]{
 		Sight:      routing.SightFiltered,
 		Scope:      routing.ScopeProjectInBody,
 		OwnerRules: []ownerrule.Rule{ownerrule.ChecksRunLimits, ownerrule.RecordsRunGrant},
-		KeptAnswer: routing.KeptRun,
+		KeptAnswer: routing.KeptAssistantStart,
 		Refusals: []apicode.Refusal{
 			undeclaredKey, runMissing,
 			{Condition: apicode.CredentialNamesNobody, Code: apicode.GoingAskerNamesNobody},
@@ -107,9 +107,10 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 			routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: StateStopped, Scopes: routing.Scopes{model.ScopePerson}},
 			routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: StateWithdrawn, Anyone: true},
 		),
-		Sight: routing.SightOwn,
-		IDs:   ownID,
-		Scope: routing.ScopeSession,
+		Sight:      routing.SightOwn,
+		IDs:        ownID,
+		Scope:      routing.ScopeSession,
+		KeptAnswer: routing.KeptAssistantEnd,
 		Refusals: []apicode.Refusal{
 			undeclaredKey, runMissing,
 			{Condition: apicode.GoingRunStopByProjectCredential, Code: apicode.ProjectScopeDeployment},
