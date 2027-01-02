@@ -329,6 +329,8 @@ func TestWhichJoinAttemptsMakeARecordedMergeWait(t *testing.T) {
 		{name: "the join's reported pass waits for its checks", joinPull: &pull, waiting: true, wantCycle: true},
 		{name: "the join's waiting pass has an input that no longer stands", joinPull: &pull, waiting: true, stale: true},
 		{name: "the join runs and has not reported", running: true, joinAt: &atPull, wantCycle: true},
+		{name: "the running join has an input that no longer stands", running: true, joinAt: &atPull, stale: true},
+		{name: "a running join in an open failure round keeps its answer though an input no longer stands", running: true, joinAt: &atPull, stale: true, round: true, wantCycle: true},
 		{name: "the join is taken and not launched", running: true},
 		{name: "the join's launch is not confirmed", running: true, joinAt: &atPull, unconfirmed: true},
 		{name: "the join's last launch is retired", running: true, joinAt: &atPull, retired: true},
@@ -431,50 +433,78 @@ func recordedWaitWorkflow(tasks []PlanTask, attempts ...TaskAttempt) *TaskWorkfl
 	return w
 }
 
-// A separately merging task's merge waits for the checks of the work that its result holds or will
-// hold, also where the selected plan shows neither that work nor that merge. top, which merges, is not
-// taken, and the plan no longer gives runner's work to mid, which top builds on and which does not
-// merge on its own, but mid's standing result holds that work, and top will take that result. The
-// join's result, reported while the join needed its inputs, gives the join its merge, though the plan
-// in which the join attests api alone does not. accept needs runner's review and next, and next needs
-// that merge, so each makes a cycle. Controls: mid's result never held runner's work, and next builds
-// on the join's work, so that the join does not merge on its own.
+// For each task that merges on its own and has not merged, the write first asks whether the report of
+// the task's current attempt gives its result, or whether the task is taken again. An attempt that
+// gives the result gives both the duty to merge and the work that the merge holds. For a task taken
+// again both come from the plan, and each input that does not merge on its own answers the same
+// question. top, which merges, is not taken, and the plan no longer gives runner's work to mid, which
+// top builds on and which does not merge on its own. mid's standing or running result holds that
+// work, or mid is not taken and m0, which mid builds on, has a standing result that holds it, so the
+// merge of top will hold it. The join's standing result, reported while the join needed its inputs,
+// gives the join its merge, though the plan in which the join attests api alone does not, and so does
+// the join's running attempt, taken with that definition. accept needs runner's review or the join,
+// and next, and next needs that merge, so each makes a cycle. A join whose report failed is taken
+// again with the plan's definition, which does not merge on its own, so it makes none. Controls: the
+// result below top never held runner's work, next builds on the join's work, so that the join does
+// not merge on its own, and the running join's definition already attests api alone.
 func TestAMergeWaitThatOnlyTheRecordedResultsShowMakesACycle(t *testing.T) {
 	t.Parallel()
 	api := mergePlanTask("api", "implementer", new(false), nil)
 	runner := mergePlanTask("runner", "implementer", new(false), nil)
 	review := mergePlanTask("runner-review", "reviewer", nil, nil, "runner")
 	accept := mergePlanTask("accept", RoleAcceptance, nil, []string{"runner-review", "next"})
-	mid := mergePlanTask("mid", "joiner", new(false), []string{"api"})
-	midTasks := []PlanTask{api, runner, review, mid, mergePlanTask("top", "joiner", new(true), []string{"mid"}),
-		mergePlanTask("next", "implementer", new(true), []string{"top"}), accept}
-	joinTasks := func(nextRole string) []PlanTask {
-		return []PlanTask{api, runner, review, mergePlanTask("join", "joiner", nil, nil, "api"),
-			mergePlanTask("next", nextRole, nil, []string{"join"}), accept}
+	top := mergePlanTask("top", "joiner", new(true), []string{"mid"})
+	next := mergePlanTask("next", "implementer", new(true), []string{"top"})
+	mid, midHeld := mergePlanTask("mid", "joiner", new(false), []string{"api"}), mergePlanTask("mid", "joiner", new(false), []string{"api", "runner"})
+	m0, m0Held := mergePlanTask("m0", "joiner", new(false), []string{"api"}), mergePlanTask("m0", "joiner", new(false), []string{"api", "runner"})
+	midTasks := []PlanTask{api, runner, review, mid, top, next, accept}
+	belowTasks := []PlanTask{api, runner, review, m0, mergePlanTask("mid", "joiner", new(false), []string{"m0"}), top, next, accept}
+	join, joinHeld := mergePlanTask("join", "joiner", nil, nil, "api"), mergePlanTask("join", "joiner", nil, []string{"api", "runner"})
+	joinTasks := func(nextRole, check string) []PlanTask {
+		return []PlanTask{api, runner, review, join, mergePlanTask("next", nextRole, nil, []string{"join"}),
+			mergePlanTask("accept", RoleAcceptance, nil, []string{check, "next"})}
 	}
-	standing := func(task PlanTask, inputs ...string) TaskAttempt {
+	attempt := func(task PlanTask, inputs ...string) TaskAttempt {
 		a := TaskAttempt{ID: "a-" + task.ID, TaskKey: task.TaskKey(), Definition: report.AttemptPlanTask(task), Current: true}
-		a.PassStands, a.Decision, a.Report = true, report.TaskPass, &report.Receipt{ID: "r-" + task.ID}
 		for _, input := range inputs {
 			a.Inputs = append(a.Inputs, AttemptInput{Attempt: "a-" + input})
 		}
 		return a
 	}
-	joined := standing(mergePlanTask("join", "joiner", nil, []string{"api", "runner"}), "api", "runner")
+	standing := func(task PlanTask, inputs ...string) TaskAttempt {
+		a := attempt(task, inputs...)
+		a.PassStands, a.Decision, a.Report = true, report.TaskPass, &report.Receipt{ID: "r-" + task.ID}
+		return a
+	}
+	running := func(task PlanTask, inputs ...string) TaskAttempt {
+		a := attempt(task, inputs...)
+		a.Launches = []AttemptLaunch{{Number: 1, Session: "s-" + task.ID, Placement: &report.Placement{Repository: "acme/widgets", PullRequest: 70}}}
+		return a
+	}
+	joined, failed := standing(joinHeld, "api", "runner"), standing(joinHeld, "api", "runner")
 	joined.Report.PullRequest = &report.ResultPullRequest{Repository: "acme/widgets", Number: 70}
-	midHeld := []TaskAttempt{standing(api), standing(runner), standing(mid, "api", "runner")}
-	midNeverHeld := []TaskAttempt{standing(api), standing(runner), standing(mid, "api")}
-	joinResult := []TaskAttempt{standing(api), standing(runner), joined}
+	failed.PassStands, failed.Decision, failed.Report.PullRequest = false, report.TaskFail, joined.Report.PullRequest
+	withInputs := func(attempts ...TaskAttempt) []TaskAttempt {
+		return append([]TaskAttempt{standing(api), standing(runner)}, attempts...)
+	}
 	for _, tc := range []struct {
 		name     string
 		tasks    []PlanTask
 		attempts []TaskAttempt
 		merger   string
 	}{
-		{name: "a task not taken yet builds on a standing result that holds work the plan drops", tasks: midTasks, attempts: midHeld, merger: "top"},
-		{name: "control: the standing result never held that work", tasks: midTasks, attempts: midNeverHeld},
-		{name: "a join's result gives it the merge that the plan does not", tasks: joinTasks("planner"), attempts: joinResult, merger: "join"},
-		{name: "control: next builds on the join's work", tasks: joinTasks("implementer"), attempts: joinResult},
+		{name: "a task not taken yet builds on a standing result that holds work the plan drops", tasks: midTasks, attempts: withInputs(standing(midHeld, "api", "runner")), merger: "top"},
+		{name: "control: the standing result never held that work", tasks: midTasks, attempts: withInputs(standing(mid, "api"))},
+		{name: "a task not taken yet builds on a running result that holds work the plan drops", tasks: midTasks, attempts: withInputs(running(midHeld, "api", "runner")), merger: "top"},
+		{name: "control: the running result never held that work", tasks: midTasks, attempts: withInputs(running(mid, "api"))},
+		{name: "a task not taken yet builds on another not taken yet over a standing result that holds work the plan drops", tasks: belowTasks, attempts: withInputs(standing(m0Held, "api", "runner")), merger: "top"},
+		{name: "control: the standing result two steps down never held that work", tasks: belowTasks, attempts: withInputs(standing(m0, "api"))},
+		{name: "a join's result gives it the merge that the plan does not", tasks: joinTasks("planner", "runner-review"), attempts: withInputs(joined), merger: "join"},
+		{name: "control: next builds on the join's work", tasks: joinTasks("implementer", "runner-review"), attempts: withInputs(joined)},
+		{name: "a join's result gives it the merge that accept checks", tasks: joinTasks("planner", "join"), attempts: withInputs(joined), merger: "join"},
+		{name: "a join whose report failed is taken again with the plan's definition, which does not merge on its own", tasks: joinTasks("planner", "join"), attempts: withInputs(failed)},
+		{name: "a running join's own definition gives it the merge that the plan does not", tasks: joinTasks("planner", "join"), attempts: withInputs(running(joinHeld, "api", "runner")), merger: "join"},
+		{name: "control: the running join's own definition does not merge on its own", tasks: joinTasks("planner", "join"), attempts: withInputs(running(join, "api"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := recordedWaitWorkflow(tc.tasks, tc.attempts...).ValidateRecordedMergeWaits()
