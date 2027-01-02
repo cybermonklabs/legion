@@ -56,6 +56,7 @@ go_test(
         "names_test.go",
         "owners_fake_test.go",
         "policy_test.go",
+        "process_start_test.go",
         "registration_test.go",
         "requests_test.go",
         "rig_test.go",

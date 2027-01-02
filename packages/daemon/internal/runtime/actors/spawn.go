@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -187,6 +188,25 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 			return fail("confirm the task in its selected role slot", errors.Join(runtime.ErrTaskPreparation, err))
 		}
 	}
+	if spec.CheckProcessStart != nil {
+		if err := spec.CheckProcessStart(starting); err != nil {
+			return fail("check the issue before starting its role", err)
+		}
+	}
+	var taken atomic.Bool
+	var unresolved func(context.Context) error
+	if spec.OrderProcessStart != nil {
+		finish, err := spec.OrderProcessStart(starting, spec.Issue, func(context.Context) (bool, error) {
+			return taken.CompareAndSwap(false, true), nil
+		})
+		if err != nil {
+			return fail("order its start with the issue's stop", err)
+		}
+		defer func() { finish(unresolved) }()
+	}
+	if spec.OrderProcessStart != nil && !taken.CompareAndSwap(false, true) {
+		return fail("start through its launcher", runtime.ErrProcessStartStopped)
+	}
 	issued = true
 	if err := r.launchers.Start(starting, spec.Claim, session, frame); err != nil {
 		var refused launcherconn.StartRefusal
@@ -197,11 +217,37 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchBound+r.stopGrace)
 		defer cancel()
 		stopErr := r.launchers.Stop(stopping, spec.Claim, owner.UID, r.stopFrame(spec.Generation))
+		if stopErr != nil && spec.OrderProcessStart != nil {
+			unresolved = r.retryIssuedStop(spec.Claim, owner.UID, spec.Generation)
+		}
 		return fail("start through its launcher", errors.Join(err, stopErr))
 	}
 	r.record(loc)
 	r.nameSession(loc, spec, in.Session)
 	return loc, nil
+}
+
+// retryIssuedStop is the stop that the issue's stop order sends again when a start it ordered got
+// no answer and the stop after it failed too, so the generation may run: the same stop with a new
+// ID. Only a closed owner record settles it with no stop, since the actor it named is deleted; a
+// suspended actor keeps its processes in its snapshot, so its stop waits for its launcher.
+func (r *Runtime) retryIssuedStop(token claim.Token, uid string, generation uint64) func(context.Context) error {
+	return func(ctx context.Context) error {
+		stopping, cancel := context.WithTimeout(ctx, launchBound+r.stopGrace)
+		defer cancel()
+		if _, connected := r.launchers.State(token, uid); !connected {
+			_, live, err := r.owners.ByUID(stopping, uid)
+			if err != nil {
+				return err
+			}
+			if !live {
+				return nil
+			}
+		}
+		stop := r.stopFrame(generation)
+		stop.ID += "-" + uuid.NewString()
+		return r.launchers.Stop(stopping, token, uid, stop)
+	}
 }
 
 // LeakCheckReader reads the shared public leak check at a tag: its body, its manifest digest and
