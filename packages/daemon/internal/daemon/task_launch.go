@@ -873,12 +873,41 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
+	generatedRetro := (taskLaunchSpec{Definition: attempt.Definition}).generatedRetro(role)
+	var legacyRetro bool
 	var queued store.LegacyTaskDelivery
 	if issue == snapshot.Issue {
-		queued, err = w.importedQueuedTaskDelivery(ctx, snapshot.Issue, attempt.ID)
+		if found && generatedRetro {
+			imported, _, err := w.importedTaskAttempt(ctx, issue, attempt.ID)
+			if err != nil {
+				return err
+			}
+			legacyRetro = imported != nil && imported.Task == slot.Key && slices.ContainsFunc(imported.Launches, func(prior dispatch.TaskImportLaunch) bool {
+				return prior.Number == launch.Launch && prior.BindingID == launch.BindingID && prior.Agent == string(launch.Claim)
+			})
+		} else {
+			queued, err = w.importedQueuedTaskDelivery(ctx, issue, attempt.ID)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if !found && generatedRetro && queued.ID != "" {
+		m, unpin, exists, err := sup.MachineOf(ctx, claim.Token(queued.Claim))
 		if err != nil {
 			return err
 		}
+		if exists {
+			defer unpin()
+			if err := m.DropImportedTaskDelivery(ctx, queued.ID); err != nil {
+				return err
+			}
+			if p := m.View().Claim.Pending; p != nil && p.ID == queued.ID && p.TaskLaunch == nil {
+				w.readTaskIssueAgain(issue)
+				return nil
+			}
+		}
+		queued = store.LegacyTaskDelivery{}
 	}
 	if found {
 		worker = launch.Claim
@@ -906,6 +935,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		w: w, client: client, snapshot: snapshot, slot: slot, attempt: attempt, worker: worker, launch: launch, found: found, queued: queued,
 		issue: issue, tree: tree, agent: agent, role: role, kind: start, outside: outsideTask, newAttempt: !found && queued.ID == "",
 		podPlacement: podPlacement, mayLaunch: mayLaunch,
+		legacyRetro: legacyRetro,
 	}
 	return s.run(ctx)
 }

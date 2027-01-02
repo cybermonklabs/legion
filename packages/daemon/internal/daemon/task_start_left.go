@@ -56,6 +56,10 @@ func (s *taskStart) readLeft() {
 	s.facts.Worker.State, s.facts.Worker.Process = startWorkerState(c.State), startProcess(c)
 	s.facts.Launch.Ended = launch.EndedAt != nil
 	open := s.found && launch.EndedAt == nil
+	if s.legacyRetro && !open {
+		l.Exists = false
+		l.OthersEnded = taskgraph.Yes
+	}
 	l.Found, l.Imported = s.found, s.queued.ID != ""
 	l.Slot = s.podPlacement != nil
 	l.SlotBusy = l.Slot && (running || c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil)
@@ -474,11 +478,31 @@ func (s *taskStart) reserve(ctx context.Context) (err error) {
 		s.c = s.m.View().Claim
 	}
 	var launch store.SavedTaskLaunch
-	if c := s.c; s.found && s.facts.Left.Exists && taskSessionLost(c, s.launch) && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+	switch {
+	case s.legacyRetro && s.launch.EndedAt != nil:
+		name, err := w.slotForTaskAgent(ctx, s.snapshot, s.agent)
+		if err != nil {
+			return err
+		}
+		worker, err := claim.AgentToken(w.projectID, s.issue, name)
+		if err != nil {
+			return err
+		}
+		launch, err = w.bootStore.ReserveTaskLaunch(ctx, next, s.attempt.TeamRun, worker)
+		if err != nil {
+			return err
+		}
+		if s.unpin != nil {
+			s.unpin()
+		}
+		s.worker, s.m, s.unpin, s.c, s.legacyRetro = worker, nil, nil, supervise.Claim{}, false
+		s.facts.Left.FormerAgents, s.facts.Left.OthersEnded, s.facts.Left.FollowsTree = taskgraph.Unread, taskgraph.Unread, taskgraph.Unread
+	case s.found && s.facts.Left.Exists && taskSessionLost(s.c, s.launch) && s.c.Locator != nil && s.c.ProcessEndedAt().IsZero():
+		c := s.c
 		if launch, err = w.bootStore.ReserveRunningTaskLaunch(ctx, next, s.attempt.TeamRun, s.worker, c.Generation); err == nil {
 			s.held = append(s.held, launch)
 		}
-	} else {
+	default:
 		launch, err = w.bootStore.ReserveTaskLaunch(ctx, next, s.attempt.TeamRun, s.worker)
 	}
 	if err != nil {

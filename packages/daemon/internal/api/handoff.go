@@ -55,15 +55,21 @@ const handoffRecordRetired = "this completion names handoffId or handoffVersion,
 	"The daemon writes that record now, from the report the completion carries. Nothing was recorded. " +
 	"Complete again with report, the handoff as one JSON object, and without handoffId and handoffVersion"
 
-func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, grant credential.Grant, worker supervise.Claim, req HandoffCompleteRequest) {
+func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, grant credential.Grant, worker supervise.Claim, req HandoffCompleteRequest, retro int64) bool {
 	if !s.grants.StillMatches(grant, worker) {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
-		return
+		return true
 	}
 	facts := req.reportFacts()
 	var scoped bool
 	var err error
-	if grant.Role == claim.RoleReviewer && worker.Abandoned.Session != "" {
+	if retro != 0 {
+		facts.Rating, facts.RatingReason = req.PlanRating, req.PlanReason
+		scoped, err = store.StageLegacyRetrospectiveReport(r.Context(), s.pool, grant.Issue, grant.Claim, worker.Session, worker.Generation, retro, facts)
+		if err == nil && !scoped {
+			return false
+		}
+	} else if grant.Role == claim.RoleReviewer && worker.Abandoned.Session != "" {
 		prior := store.LegacyReviewReplay{Session: worker.Abandoned.Session,
 			Generation: worker.ServingRun(), Entry: worker.ServingEntry(claim.RoleReviewer)}
 		scoped, err = store.StageResumedLegacyTaskWorkflowReport(r.Context(), s.pool, grant.Issue, grant.Claim, worker.Session, worker.Generation, prior, facts)
@@ -90,11 +96,11 @@ func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, g
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read whether a legacy attestation already stands", "issue", grant.Issue)
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
-			return
+			return true
 		}
 		if problem != nil {
 			s.writeFailure(w, r, problem.refusal.Status, problem.refusal.Code, problem.refusal.Message)
-			return
+			return true
 		}
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_RUN", "this claim does not serve an imported launch")
 	default:
@@ -103,6 +109,7 @@ func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, g
 		}
 		s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	}
+	return true
 }
 
 // answerArchivedReplay answers a report whose own launch has an archived
@@ -332,8 +339,12 @@ func (s *server) answerUnboundCompletion(w http.ResponseWriter, r *http.Request,
 			grant.Issue, intake.LookIDRule))
 		return
 	}
-	if req.WakeAt == nil && req.PlanRating == nil && req.PlanReason == nil && worker.ServingRetro() == 0 && worker.ServingCheck().Look == 0 {
-		s.stageLegacyCompletion(w, r, grant, worker, req)
+	retroGeneration := int64(worker.ServingRetro())
+	if retroGeneration != 0 && req.WakeAt == nil && s.stageLegacyCompletion(w, r, grant, worker, req, retroGeneration) {
+		return
+	}
+	if req.WakeAt == nil && req.PlanRating == nil && req.PlanReason == nil && retroGeneration == 0 && worker.ServingCheck().Look == 0 {
+		s.stageLegacyCompletion(w, r, grant, worker, req, 0)
 		return
 	}
 	var issue *record.Issue
@@ -391,7 +402,7 @@ func (s *server) answerUnboundCompletion(w http.ResponseWriter, r *http.Request,
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	s.stageLegacyCompletion(w, r, grant, worker, req)
+	s.stageLegacyCompletion(w, r, grant, worker, req, 0)
 }
 
 const retryChangedCode = "HANDOFF_RETRY_CHANGED"

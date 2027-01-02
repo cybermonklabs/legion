@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An upgrade keeps a retrospective that was already running beside a pending merge in its
+  original session. If that process ends before it reports, one replacement runs the same
+  retrospective with the retrospective prompt.
+time: 2027-01-02T05:47:28Z
+custom:
+  Issue: open-retro-import

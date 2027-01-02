@@ -435,6 +435,16 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 		}
 		key := legacyTaskPlace{run.Task, run.Kind, run.Place}
 		task, found := definitions[key]
+		if run.Kind == "retro" {
+			producer, ok := selected[run.Task]
+			if !ok || producer.LegacyTask != run.Task {
+				return dispatch.TaskWorkflowImport{}, fmt.Errorf("%w: retrospective %s of %s has no selected source task", store.ErrRetainedTaskInput, id, issue)
+			}
+			key := fmt.Sprintf("%s%d/%s", claim.RetroTaskPrefix, run.Generation, importedTaskKey(producer.WorkflowTask))
+			task, found = legacyTaskDefinition{WorkflowTask: dispatch.WorkflowTask{
+				ID: key, BlockID: key, Role: string(claim.RoleRetro), Needs: []string{producer.ID},
+			}, LegacyTask: run.Task, Kind: run.Kind}, true
+		}
 		if run.Kind == "step" && (serves || waits) {
 			selectedID, stopped, err := source.SelectedTaskForRun(issue, stage.Tasks, stage.Generation, run)
 			if err != nil {
@@ -456,13 +466,9 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 		}
 		if !found {
 			switch run.Kind {
-			case "retro", "merge":
-				role := "retro"
-				if run.Kind == "merge" {
-					role = "merger"
-				}
+			case "merge":
 				task = legacyTaskDefinition{WorkflowTask: dispatch.WorkflowTask{
-					ID: "converted-" + importUUID(stage.ID, run.Kind+"/"+run.Task), Role: role, Needs: []string{}, Merges: new(false),
+					ID: "converted-" + importUUID(stage.ID, run.Kind+"/"+run.Task), Role: string(claim.RoleMerger), Needs: []string{}, Merges: new(false),
 				}, LegacyTask: run.Task, Kind: run.Kind, Place: run.Place}
 				definitions[key] = task
 				input.Plan.Tasks = append(input.Plan.Tasks, dispatch.TaskImportPlanTask{WorkflowTask: task.WorkflowTask})
@@ -474,6 +480,9 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 			ID: id, Task: task.ID, TeamRun: team, StartedAt: run.StartedAt,
 			PlanVersion: run.PlanVersion, Type: run.Record.Type, Model: run.Record.Model,
 			LegacyTask: run.Task, LegacyPlace: run.Place,
+		}
+		if run.Kind == "retro" {
+			attempt.Type = ""
 		}
 		if _, err := uuid.Parse(attempt.ID); err != nil {
 			return dispatch.TaskWorkflowImport{}, fmt.Errorf("the retained run of %s has invalid identity %q: %w", issue, attempt.ID, err)
@@ -648,7 +657,8 @@ func (s legacyTaskWorkflow) inputs(index int, row importedTaskRun, converted []i
 		attests := slices.Contains(row.task.Attests, id)
 		var best *int
 		for j, candidate := range converted {
-			if j == index || candidate.historical || candidate.task.ID != id || candidate.run.Record.Result != "passed" || !runPreceded(candidate.run, row.run) {
+			if j == index || candidate.historical || candidate.task.ID != id || candidate.run.Record.Result != "passed" || !runPreceded(candidate.run, row.run) ||
+				row.run.Kind == "retro" && candidate.run.Generation != row.run.Generation {
 				continue
 			}
 			if attests && !s.hasAttestationInput(row.run, candidate.run) {
@@ -1043,6 +1053,18 @@ func importedTaskKey(task dispatch.WorkflowTask) string {
 	return cmp.Or(task.BlockID, "default/"+task.ID)
 }
 
+func importedAttemptTaskKey(plan dispatch.TaskImportPlan, attempt dispatch.TaskImportAttempt) string {
+	for _, task := range plan.Tasks {
+		if task.ID == attempt.Task {
+			return importedTaskKey(task.WorkflowTask)
+		}
+	}
+	if strings.HasPrefix(attempt.Task, claim.RetroTaskPrefix) {
+		return attempt.Task
+	}
+	return ""
+}
+
 func findImportAttempt(attempts []dispatch.TaskImportAttempt, id string) *dispatch.TaskImportAttempt {
 	for i := range attempts {
 		if attempts[i].ID == id {
@@ -1065,8 +1087,8 @@ func (s legacyTaskWorkflow) processes(issue string, input dispatch.TaskWorkflowI
 		if attempt == nil || !attempt.Current {
 			continue
 		}
-		i := slices.IndexFunc(input.Plan.Tasks, func(task dispatch.TaskImportPlanTask) bool { return task.ID == attempt.Task })
-		if i < 0 {
+		key := importedAttemptTaskKey(*input.Plan, *attempt)
+		if key == "" {
 			continue
 		}
 		var deliveryID string
@@ -1079,7 +1101,7 @@ func (s legacyTaskWorkflow) processes(issue string, input dispatch.TaskWorkflowI
 					continue
 				}
 				processes = append(processes, store.ImportedTaskProcess{
-					TaskLaunch:      claim.TaskLaunch{Issue: issue, Task: importedTaskKey(input.Plan.Tasks[i].WorkflowTask), Attempt: attempt.ID, Launch: launch.Number},
+					TaskLaunch:      claim.TaskLaunch{Issue: issue, Task: key, Attempt: attempt.ID, Launch: launch.Number},
 					TaskLaunchProof: claim.TaskLaunchProof{TeamRun: attempt.TeamRun, BindingID: launch.BindingID},
 					Claim:           worker.Token, Session: worker.Session, Generation: worker.Generation, DeliveryID: deliveryID,
 				})
