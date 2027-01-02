@@ -931,6 +931,15 @@ function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarg
   return [...ancestors, key].map((owner) => ({ exact: true, queryKey: ["issue-map", owner] }));
 }
 
+const PRIORITY_ISSUES_LIST = ["priority-issues", "list"];
+
+function listsIssue(key: string): RefreshCheck {
+  return (data) =>
+    ((data as { issues?: readonly { key: string }[] } | undefined)?.issues ?? []).some(
+      (issue) => issue.key === key
+    );
+}
+
 function issueWriteTargets(
   event: DispatchEvent,
   key: string,
@@ -1063,6 +1072,11 @@ function issueWriteTargets(
     targets.push({ queryKey: ["priorities"] }, { queryKey: ["issues", "advances"] });
   } else if (moved("rank")) {
     targets.push({ queryKey: ["issues", "advances"] });
+  }
+  if (created || moved("labels")) {
+    targets.push({ queryKey: PRIORITY_ISSUES_LIST });
+  } else if (closed || moved("rank") || moved("title") || moved("status") || moved("closed_at")) {
+    targets.push({ queryKey: PRIORITY_ISSUES_LIST, when: listsIssue(key) });
   }
 
   if (moved("parent") || moved("blocked_by")) {
@@ -1502,6 +1516,7 @@ export const lostConnectionReads: readonly RefreshTarget[] = [
 
 export const accessChangeReads: readonly RefreshTarget[] = [
   ...lostConnectionReads,
+  { queryKey: ["priority-issues"], discardData: true },
   { queryKey: checkInsKey, discardData: true },
   { queryKey: checkInThreadsKey, discardData: true },
   { queryKey: ["referenced-by"], discardData: true },
@@ -1768,7 +1783,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (event.type === "issue.claimed" || event.type === "issue.released") {
       const ancestors = payloadStrings(event, "ancestors");
       targets.push(
-        ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key))
+        ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key)),
+        {
+          queryKey: ["priority-issues", "members"],
+          when: (data) => data instanceof Map && data.has(key),
+        }
       );
     }
     return targets;

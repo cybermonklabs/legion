@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import * as asks from "./milestone-asks";
+import * as words from "./milestone-dates";
 import * as entry from "./milestone-entry";
 import * as sign from "./milestone-sign";
 import * as standing from "./milestone-standing";
@@ -12,10 +13,11 @@ test("the entry another feature reads holds each name once, from its one home", 
     "SignGlyph",
     "asksForReader",
     "countedRuns",
-    "daysLate",
+    "datePieces",
     "forecasts",
     "isChild",
     "milestoneItems",
+    "pastDue",
     "signLook",
     "timelineTasks",
     "useMinute",
@@ -24,7 +26,7 @@ test("the entry another feature reads holds each name once, from its one home", 
     "wallClock",
   ]);
   const shown = new Map(Object.entries(entry));
-  for (const home of [asks, sign, standing, arithmetic, rows]) {
+  for (const home of [asks, sign, standing, arithmetic, rows, words]) {
     for (const [name, value] of Object.entries(home)) {
       if (shown.has(name)) expect(shown.get(name)).toBe(value);
     }

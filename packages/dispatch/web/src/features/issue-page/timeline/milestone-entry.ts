@@ -7,8 +7,13 @@ export {
   useReader,
   waitedAsks,
 } from "./milestone-asks";
+export {
+  datePieces,
+  type MilestoneFrame,
+  pastDue,
+  type WordPiece,
+} from "./milestone-dates";
 export { type MilestoneSign, SignGlyph, signLook } from "./milestone-sign";
-export { daysLate } from "./milestone-standing";
 export { countedRuns, forecasts, isChild, type Span, timelineTasks } from "./timeline-arithmetic";
 export {
   type MilestoneItem,

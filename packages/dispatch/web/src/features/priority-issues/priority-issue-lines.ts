@@ -1,25 +1,28 @@
 import type { IssueTimeline, MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 
+import { isNotOfferedYet } from "../../api/client";
 import {
   asksForReader,
   countedRuns,
-  daysLate,
+  datePieces,
   forecasts,
   isChild,
   type MilestoneAsk,
+  type MilestoneFrame,
   type MilestoneItem,
   type MilestoneMember,
   type MilestoneSign,
   milestoneItems,
+  pastDue,
   type Span,
   timelineTasks,
+  type WordPiece,
   waitedAsks,
   type wallClock,
 } from "../issue-page/timeline/milestone-entry";
 
 type WallClock = ReturnType<typeof wallClock>;
 
-/** One milestone of a priority issue, as its row under the issue shows it. */
 export interface MilestoneLine {
   readonly id: string;
   readonly name: string;
@@ -27,28 +30,19 @@ export interface MilestoneLine {
   readonly sign: MilestoneSign;
   readonly done: boolean;
   readonly doneAt: number | undefined;
-  /** The due day as the owner wrote it, YYYY-MM-DD. */
   readonly dueDate: string | undefined;
-  /** The end of the due day in the reader's time zone. */
   readonly due: number | undefined;
   readonly expected: number | undefined;
-  /** Not done, and its due day is over; without a due day, its expected day has passed. */
   readonly late: boolean;
-  /** Not done and not late yet, but the day its owner expects lies after its due day. */
-  readonly likelyLate: boolean;
-  readonly daysLate: number;
+  readonly day: readonly StatePiece[];
   readonly forYou: readonly MilestoneAsk[];
   readonly asksOthers: number;
-  /** Everything open it waits for: issues, milestones and those left out of the read. */
   readonly waits: number;
-  /** The issues it needs that are not its own members; the work column names those. */
   readonly waitsIssues: readonly string[];
-  /** The places, in the issue's order, of the open milestones it waits for. */
   readonly waitsMilestones: readonly number[];
   readonly waitsMore: number;
   readonly members: readonly MilestoneMember[];
   readonly membersMore: number;
-  /** The place for the forecast "At the speed so far"; it comes in its own change. */
   readonly forecast: undefined;
 }
 
@@ -56,7 +50,6 @@ export interface LinesSummary {
   readonly total: number;
   readonly done: number;
   readonly late: number;
-  readonly likelyLate: number;
   readonly blocked: number;
   readonly forYou: number;
   readonly next: MilestoneLine | undefined;
@@ -70,17 +63,35 @@ export type IssueMilestones =
 
 export const READING: IssueMilestones = { kind: "reading" };
 
-/** A milestone whose tasks are named needs the issue's timeline to know how far they are. */
+export function issueMilestonesOf(
+  milestones: { data?: MilestoneRead[]; error: unknown; isError: boolean } | undefined,
+  timeline: { data?: IssueTimeline; isError: boolean; isPending: boolean } | undefined,
+  now: number,
+  clock: WallClock,
+  reader: string | undefined,
+  day: (at: number) => string
+): IssueMilestones {
+  if (milestones === undefined) return READING;
+  if (milestones.isError) {
+    return isNotOfferedYet(milestones.error) ? { kind: "unknown" } : { kind: "failed" };
+  }
+  const read = milestones.data;
+  if (read === undefined || timeline?.isPending === true) return READING;
+  if (timeline?.isError === true) return { kind: "failed" };
+  return { kind: "read", lines: milestoneLines(read, timeline?.data, now, clock, reader, day) };
+}
+
 export function namesTasks(milestones: readonly MilestoneRead[]): boolean {
   return milestones.some((milestone) => milestone.tasks.length > 0);
 }
 
-const DAY_MS = 86_400_000;
+function dayPiece(piece: WordPiece): StatePiece {
+  return piece.tone === "failed" ? { text: piece.text, tone: "late" } : { text: piece.text };
+}
 
 function lineOf(
   item: MilestoneItem,
-  now: number,
-  clock: WallClock,
+  frame: MilestoneFrame,
   reader: string | undefined,
   orders: ReadonlyMap<string, number>
 ): MilestoneLine {
@@ -90,11 +101,6 @@ function lineOf(
   const dueDate = milestone.due_date ?? undefined;
   const due = standing.due;
   const expected = done ? undefined : item.estimate?.at;
-  const overDue = !done && due !== undefined && now >= due;
-  const expectedPassed = !done && due === undefined && expected !== undefined && now >= expected;
-  const late = overDue || expectedPassed;
-  const likelyLate =
-    !done && !late && due !== undefined && expected !== undefined && expected > due;
   const doneAt = state.kind === "done" ? state.at : undefined;
   const inside = new Set([
     ...(milestone.issues ?? []),
@@ -106,13 +112,7 @@ function lineOf(
       ? 0
       : waitedAsks(milestone).filter((ask) => ask.state === "open" && ask.recipient !== reader)
           .length,
-    daysLate: overDue
-      ? Math.max(1, daysLate(now, milestone.due_date, clock))
-      : expectedPassed && expected !== undefined
-        ? Math.max(1, Math.ceil((now - expected) / DAY_MS))
-        : state.kind === "done"
-          ? state.daysLate
-          : 0,
+    day: datePieces(item, frame).map(dayPiece),
     done,
     doneAt,
     due,
@@ -121,8 +121,7 @@ function lineOf(
     forYou: done ? [] : asksForReader(milestone, standing, reader),
     forecast: undefined,
     id: milestone.id,
-    late,
-    likelyLate,
+    late: pastDue(item, frame.now),
     members: item.members,
     membersMore: item.membersMore,
     name: milestone.name,
@@ -140,18 +139,23 @@ function lineOf(
   };
 }
 
-/**
- * The lines of one issue's milestones, in their order. The state of each comes from the same
- * reckoning as the issue page's Timeline, so the words agree; the timeline read is needed only
- * where a milestone names tasks.
- */
 export function milestoneLines(
   milestones: readonly MilestoneRead[],
   timeline: IssueTimeline | undefined,
   now: number,
   clock: WallClock,
-  reader: string | undefined
+  reader: string | undefined,
+  day: (at: number) => string
 ): readonly MilestoneLine[] {
+  const frame: MilestoneFrame = {
+    day,
+    now,
+    sameDay: (one, other) => {
+      const first = clock.read(one);
+      const second = clock.read(other);
+      return first.year === second.year && first.month === second.month && first.day === second.day;
+    },
+  };
   const items = (() => {
     if (timeline === undefined) {
       return milestoneItems(milestones, [], [], new Map<string, Span>(), now, clock, null);
@@ -184,7 +188,7 @@ export function milestoneLines(
       .filter(([id]) => open.has(id))
   );
   return items
-    .map((item) => lineOf(item, now, clock, reader, orders))
+    .map((item) => lineOf(item, frame, reader, orders))
     .sort(
       (one, other) =>
         one.order - other.order ||
@@ -200,7 +204,6 @@ export function summaryOf(lines: readonly MilestoneLine[]): LinesSummary {
     done: lines.length - open.length,
     forYou: open.filter((line) => line.forYou.length > 0).length,
     late: open.filter((line) => line.late).length,
-    likelyLate: open.filter((line) => line.likelyLate).length,
     next: open[0],
     total: lines.length,
   };
@@ -212,7 +215,6 @@ export const STATE_FACETS = {
   failed: "Could not read",
   for_you: "Waiting on you",
   late: "Late",
-  likely_late: "Likely late",
   none: "No milestones",
   on_time: "Not late",
   reading: "Not read yet",
@@ -221,7 +223,6 @@ export const STATE_FACETS = {
 
 export const STATE_ORDER: readonly string[] = [
   STATE_FACETS.late,
-  STATE_FACETS.likely_late,
   STATE_FACETS.blocked,
   STATE_FACETS.for_you,
   STATE_FACETS.on_time,
@@ -232,7 +233,6 @@ export const STATE_ORDER: readonly string[] = [
   STATE_FACETS.reading,
 ];
 
-/** The filter values of an issue's milestones: an issue with one late and one blocked has both. */
 export function stateFacets(read: IssueMilestones): string[] {
   if (read.kind !== "read") return [STATE_FACETS[read.kind]];
   const summary = summaryOf(read.lines);
@@ -240,30 +240,21 @@ export function stateFacets(read: IssueMilestones): string[] {
   if (summary.done === summary.total) return [STATE_FACETS.all_done];
   return [
     ...(summary.late > 0 ? [STATE_FACETS.late] : []),
-    ...(summary.likelyLate > 0 ? [STATE_FACETS.likely_late] : []),
-    ...(summary.late + summary.likelyLate === 0 ? [STATE_FACETS.on_time] : []),
+    ...(summary.late === 0 ? [STATE_FACETS.on_time] : []),
     ...(summary.blocked > 0 ? [STATE_FACETS.blocked] : []),
     ...(summary.forYou > 0 ? [STATE_FACETS.for_you] : []),
   ];
 }
 
-/** The first filter value, the heading when the table is grouped by state. */
 export function stateHeading(read: IssueMilestones): string {
   return stateFacets(read)[0] ?? STATE_FACETS.reading;
 }
 
-/** A larger number sorts first when the reader sorts by state, descending: late, then blocked. */
 export function stateRisk(read: IssueMilestones): number {
   if (read.kind !== "read") return -1;
   const summary = summaryOf(read.lines);
   const open = summary.total - summary.done;
-  return (
-    summary.late * 100_000_000 +
-    summary.likelyLate * 1_000_000 +
-    summary.blocked * 10_000 +
-    summary.forYou * 100 +
-    open
-  );
+  return summary.late * 100_000_000 + summary.blocked * 10_000 + summary.forYou * 100 + open;
 }
 
 export interface StatePiece {
@@ -274,7 +265,6 @@ export interface StatePiece {
 export const PRIORITY_ISSUE_WORDS = {
   done_of: (done: number, total: number) => `${done} of ${total} done`,
   late: (count: number) => `${count} late`,
-  likely_late: (count: number) => `${count} likely late`,
   blocked: (count: number) => `${count} blocked`,
   for_you: (count: number) => `${count} waiting on you`,
   waiting_on_you: "waiting on you",
@@ -284,17 +274,6 @@ export const PRIORITY_ISSUE_WORDS = {
   unknown: "Milestones not known",
   failed: "The milestones could not be read.",
   no_next: "Nothing open",
-  no_day: "No day",
-  due: (day: string) => `Due ${day}`,
-  late_due: (day: string, days: number) =>
-    `Late ${days} ${days === 1 ? "day" : "days"}, due ${day}`,
-  late_expected: (day: string, days: number) =>
-    `Late ${days} ${days === 1 ? "day" : "days"}, expected ${day}`,
-  due_expected: (due: string, expected: string) => `Due ${due}, expected ${expected}`,
-  expected: (day: string) => `Expected ${day}`,
-  done: "Done",
-  done_on: (day: string, late: number) =>
-    late > 0 ? `Done ${day}, ${late} ${late === 1 ? "day" : "days"} late` : `Done ${day}`,
   needs: "Needs",
   and: "and",
   and_more: (count: number) => `and ${count} more`,
@@ -304,15 +283,15 @@ export const PRIORITY_ISSUE_WORDS = {
   members_more: (count: number) => `and ${count} more`,
   no_members: "No issue does this yet",
   title: "Priority issues",
-  /** The drag handle's tooltip: the order it sets. */
   handle_title: "Board rank",
   holder_since: (at: string) => `Has it since ${at}`,
   not_offered:
     "This Dispatch does not know milestones yet, so the list shows the issues without them.",
   empty: "No issue has the label priority.",
+  first_of: (shown: number, total: number) =>
+    `First ${shown.toLocaleString("en-GB")} of ${total.toLocaleString("en-GB")} priority issues`,
 } as const;
 
-/** The state of an issue's milestones in words: "2 of 5 done", then what needs a look. */
 export function statePieces(read: IssueMilestones): readonly StatePiece[] {
   if (read.kind === "reading") return [{ text: PRIORITY_ISSUE_WORDS.reading }];
   if (read.kind === "unknown") return [{ text: PRIORITY_ISSUE_WORDS.unknown }];
@@ -324,14 +303,6 @@ export function statePieces(read: IssueMilestones): readonly StatePiece[] {
     ...(summary.late === 0
       ? []
       : [{ text: PRIORITY_ISSUE_WORDS.late(summary.late), tone: "late" as const }]),
-    ...(summary.likelyLate === 0
-      ? []
-      : [
-          {
-            text: PRIORITY_ISSUE_WORDS.likely_late(summary.likelyLate),
-            tone: "late" as const,
-          },
-        ]),
     ...(summary.blocked === 0
       ? []
       : [{ text: PRIORITY_ISSUE_WORDS.blocked(summary.blocked), tone: "blocked" as const }]),
@@ -342,9 +313,7 @@ export function statePieces(read: IssueMilestones): readonly StatePiece[] {
 }
 
 export interface DayWords {
-  /** An instant as a day in the reader's time zone, as "Mon 5 Jan". */
   readonly at: (at: number) => string;
-  /** A day as written, YYYY-MM-DD, as "Mon 5 Jan", in no time zone. */
   readonly date: (date: string) => string;
 }
 
@@ -364,7 +333,6 @@ function dayFormat(timeZone: string, year: boolean): (at: number) => string {
   };
 }
 
-/** No year for this year, nor for last December; a year for any other day. */
 function needsYear(year: number, month: number, thisYear: number): boolean {
   return !(year === thisYear || (year === thisYear - 1 && month === 12));
 }
@@ -397,32 +365,6 @@ export function dayWords(timeZone: string, now: number): DayWords {
   };
 }
 
-/** The day words of a line: when it was done, or whether it is late, due or expected. */
-export function lineDay(line: MilestoneLine, days: DayWords): StatePiece {
-  if (line.done) {
-    return {
-      text:
-        line.doneAt === undefined
-          ? PRIORITY_ISSUE_WORDS.done
-          : PRIORITY_ISSUE_WORDS.done_on(days.at(line.doneAt), line.daysLate),
-    };
-  }
-  const expected = line.expected === undefined ? undefined : days.at(line.expected);
-  if (line.dueDate !== undefined) {
-    const day = days.date(line.dueDate);
-    if (line.late) return { text: PRIORITY_ISSUE_WORDS.late_due(day, line.daysLate), tone: "late" };
-    if (expected === undefined) return { text: PRIORITY_ISSUE_WORDS.due(day) };
-    return line.likelyLate
-      ? { text: PRIORITY_ISSUE_WORDS.due_expected(day, expected), tone: "late" }
-      : { text: PRIORITY_ISSUE_WORDS.due_expected(day, expected) };
-  }
-  if (expected === undefined) return { text: PRIORITY_ISSUE_WORDS.no_day };
-  return line.late
-    ? { text: PRIORITY_ISSUE_WORDS.late_expected(expected, line.daysLate), tone: "late" }
-    : { text: PRIORITY_ISSUE_WORDS.expected(expected) };
-}
-
-/** The moment that sorts an issue by its next milestone: its due day, else its expected day. */
 export function nextAt(read: IssueMilestones): number {
   if (read.kind !== "read") return Number.POSITIVE_INFINITY;
   const next = summaryOf(read.lines).next;

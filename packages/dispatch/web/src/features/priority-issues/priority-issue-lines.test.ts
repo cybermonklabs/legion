@@ -4,7 +4,7 @@ import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { wallClock } from "../issue-page/plan-filter/gantt-time";
 import {
   dayWords,
-  lineDay,
+  issueMilestonesOf,
   milestoneLines,
   namesTasks,
   stateFacets,
@@ -17,6 +17,7 @@ import { movedOrder } from "./priority-issues-model";
 const ACTOR = { id: "ann", kind: "user" } as MilestoneRead["updated_by"];
 const TOKYO = wallClock("Asia/Tokyo");
 const PACIFIC = wallClock("America/Los_Angeles");
+const DAY = (at: number) => new Date(at).toISOString().slice(0, 10);
 
 function milestone(id: string, extra: Partial<MilestoneRead> = {}): MilestoneRead {
   return {
@@ -61,15 +62,14 @@ test("a day with no time is late only once that day has ended where the reader i
   const due = [milestone("m1", { due_date: "2027-01-05" })];
   const lastHourInTokyo = at("2027-01-05T14:30:00Z");
   const nextDayInTokyo = at("2027-01-05T15:30:00Z");
-  expect(milestoneLines(due, undefined, lastHourInTokyo, TOKYO, "ann")[0]?.late).toBe(false);
-  const late = milestoneLines(due, undefined, nextDayInTokyo, TOKYO, "ann")[0];
-  expect(late).toMatchObject({ daysLate: 1, late: true });
-  expect(milestoneLines(due, undefined, nextDayInTokyo, PACIFIC, "ann")[0]?.late).toBe(false);
-  const words = dayWords("Asia/Tokyo", nextDayInTokyo);
-  expect(late === undefined ? undefined : lineDay(late, words)).toEqual({
-    text: "Late 1 day, due Tue 5 Jan",
-    tone: "late",
-  });
+  expect(milestoneLines(due, undefined, lastHourInTokyo, TOKYO, "ann", DAY)[0]?.late).toBe(false);
+  const late = milestoneLines(due, undefined, nextDayInTokyo, TOKYO, "ann", DAY)[0];
+  expect(late?.late).toBe(true);
+  expect(milestoneLines(due, undefined, nextDayInTokyo, PACIFIC, "ann", DAY)[0]?.late).toBe(false);
+  expect(late?.day).toEqual([
+    { text: "Late: due 2027-01-05.", tone: "late" },
+    { text: " No estimate." },
+  ]);
 });
 
 test("a done milestone is never late, and says how many days after its day it was done", () => {
@@ -78,16 +78,14 @@ test("a done milestone is never late, and says how many days after its day it wa
     undefined,
     at("2027-01-20T00:00:00Z"),
     TOKYO,
-    "ann"
+    "ann",
+    DAY
   );
   const line = lines[0];
-  expect(line).toMatchObject({ daysLate: 2, done: true, late: false });
+  expect(line).toMatchObject({ done: true, late: false });
   expect(summaryOf(lines)).toMatchObject({ done: 1, late: 0, total: 1 });
   expect(statePieces({ kind: "read", lines })).toEqual([{ text: "1 of 1 done" }]);
-  const words = dayWords("Asia/Tokyo", at("2027-01-20T00:00:00Z"));
-  expect(line === undefined ? undefined : lineDay(line, words).text).toBe(
-    "Done Thu 7 Jan, 2 days late"
-  );
+  expect(line?.day).toEqual([{ text: "Done 2027-01-07, 2 days late." }]);
 });
 
 test("before its day a milestone that waits for open issues says so without red, even when those issues have no day", () => {
@@ -107,7 +105,8 @@ test("before its day a milestone that waits for open issues says so without red,
     undefined,
     at("2027-01-05T00:00:00Z"),
     TOKYO,
-    "ann"
+    "ann",
+    DAY
   );
   expect(lines[0]).toMatchObject({ late: false, waits: 3 });
   const pieces = statePieces({ kind: "read", lines });
@@ -117,7 +116,8 @@ test("before its day a milestone that waits for open issues says so without red,
     undefined,
     at("2027-01-05T00:00:00Z"),
     PACIFIC,
-    "ann"
+    "ann",
+    DAY
   );
   expect(statePieces({ kind: "read", lines: lateLines })).toEqual([
     { text: "0 of 1 done" },
@@ -153,7 +153,8 @@ test("a question waits for the reader only while it is open and asked of them", 
     undefined,
     at("2027-01-05T00:00:00Z"),
     TOKYO,
-    "ann"
+    "ann",
+    DAY
   );
   expect(lines[0]?.forYou.map((one) => one.id)).toEqual(["a1"]);
   expect(lines[0]?.asksOthers).toBe(1);
@@ -171,7 +172,8 @@ test("a question waits for the reader only while it is open and asked of them", 
     undefined,
     at("2027-01-05T00:00:00Z"),
     TOKYO,
-    "bob"
+    "bob",
+    DAY
   );
   expect(bob[0]).toMatchObject({ asksOthers: 0, forYou: [] });
 });
@@ -188,7 +190,8 @@ test("an owner's blocked mark counts as blocked and is not red before the day", 
     undefined,
     at("2027-01-05T00:00:00Z"),
     TOKYO,
-    "ann"
+    "ann",
+    DAY
   );
   expect(summaryOf(lines)).toMatchObject({ blocked: 1, late: 0 });
   expect(stateFacets({ kind: "read", lines })).toEqual(["Not late", "Blocked"]);
@@ -204,7 +207,8 @@ test("the lines keep the milestones' own order and the next one is the first not
     undefined,
     at("2027-01-05T00:00:00Z"),
     TOKYO,
-    "ann"
+    "ann",
+    DAY
   );
   expect(lines.map((line) => line.id)).toEqual(["m1", "m2", "m3"]);
   expect(summaryOf(lines).next?.id).toBe("m2");
@@ -218,16 +222,18 @@ test("sorting by state puts late first, then blocked, then questions for the rea
     undefined,
     now,
     TOKYO,
-    "ann"
+    "ann",
+    DAY
   );
   const blocked = milestoneLines(
     [milestone("m1", { status: "blocked" })],
     undefined,
     now,
     TOKYO,
-    "ann"
+    "ann",
+    DAY
   );
-  const quiet = milestoneLines([milestone("m1")], undefined, now, TOKYO, "ann");
+  const quiet = milestoneLines([milestone("m1")], undefined, now, TOKYO, "ann", DAY);
   const risks = [
     stateRisk({ kind: "read", lines: late }),
     stateRisk({ kind: "read", lines: blocked }),
@@ -259,36 +265,37 @@ test("a move places the issue where the one it lands on was", () => {
   expect(movedOrder(["A", "B"], "A", "Z")).toEqual(["A", "B"]);
 });
 
-test("an expected day after the due day is likely late and red before the day; without a due day a passed expected day is late", () => {
-  const now = at("2027-01-05T00:00:00Z");
-  const words = dayWords("Asia/Tokyo", now);
+test("late is the Plan tab's rule: an expected day on or after the due day is late before that day", () => {
+  const now = at("2027-01-05T12:00:00Z");
   const lines = milestoneLines(
     [
-      milestone("m1", { due_date: "2027-01-08", expected_at: "2027-01-09T03:00:00Z" }),
+      milestone("m1", { due_date: "2027-01-05", expected_at: "2027-01-06T00:00:00Z" }),
       milestone("m2", { expected_at: "2027-01-03T03:00:00Z" }),
-      milestone("m3", { due_date: "2027-01-08", expected_at: "2027-01-06T03:00:00Z" }),
     ],
     undefined,
     now,
-    TOKYO,
-    "ann"
+    wallClock("UTC"),
+    "ann",
+    DAY
   );
-  expect(lines.map(({ late, likelyLate }) => [late, likelyLate])).toEqual([
-    [false, true],
-    [true, false],
-    [false, false],
-  ]);
-  expect(lines.map((line) => lineDay(line, words))).toEqual([
-    { text: "Due Fri 8 Jan, expected Sat 9 Jan", tone: "late" },
-    { text: "Late 2 days, expected Sun 3 Jan", tone: "late" },
-    { text: "Due Fri 8 Jan, expected Wed 6 Jan" },
+  expect(lines.map((line) => line.late)).toEqual([true, false]);
+  expect(lines.map((line) => line.day)).toEqual([
+    [{ text: "Late: due 2027-01-05.", tone: "late" }, { text: " Expected 2027-01-06." }],
+    [{ text: "No due day." }, { text: " Expected 2027-01-03, not done.", tone: "late" }],
   ]);
   expect(statePieces({ kind: "read", lines })).toEqual([
-    { text: "0 of 3 done" },
+    { text: "0 of 2 done" },
     { text: "1 late", tone: "late" },
-    { text: "1 likely late", tone: "late" },
   ]);
-  expect(stateFacets({ kind: "read", lines })).toEqual(["Late", "Likely late"]);
+  expect(stateFacets({ kind: "read", lines })).toEqual(["Late"]);
+});
+
+test("while the timeline read of a milestone's tasks has failed, its state is not known", () => {
+  const read = { data: [milestone("m1", { tasks: ["t1"] })], error: null, isError: false };
+  const now = at("2027-01-05T00:00:00Z");
+  const failed = { isError: true, isPending: false };
+  expect(issueMilestonesOf(read, failed, now, TOKYO, "ann", DAY)).toEqual({ kind: "failed" });
+  expect(issueMilestonesOf(read, undefined, now, TOKYO, "ann", DAY).kind).toBe("read");
 });
 
 test("a milestone names what it needs: issues outside it by key, open milestones by their place in the issue", () => {
@@ -311,7 +318,8 @@ test("a milestone names what it needs: issues outside it by key, open milestones
     undefined,
     at("2027-01-05T00:00:00Z"),
     TOKYO,
-    "ann"
+    "ann",
+    DAY
   );
   expect(lines[1]).toMatchObject({
     waitsIssues: ["CORE-130", "CORE-131"],
@@ -326,7 +334,8 @@ test("a milestone names what it needs: issues outside it by key, open milestones
     undefined,
     at("2027-01-05T00:00:00Z"),
     TOKYO,
-    "ann"
+    "ann",
+    DAY
   );
   expect(afterDone[1]?.waitsMilestones).toEqual([]);
 });
