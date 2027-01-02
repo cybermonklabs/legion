@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/oldlog/history.go b/packages/envoy/internal/fanout/oldlog/history.go
+--- a/packages/envoy/internal/fanout/oldlog/history.go
++++ b/packages/envoy/internal/fanout/oldlog/history.go
+@@ -243,7 +243,6 @@
+ 		return nil
+ 	}
+ 	entry := inForce(*w.above, w.at)
+-	entry.Topics = nil
+ 	return []route.ListEntry{*entry}
+ }
+ 
