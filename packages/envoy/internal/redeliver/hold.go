@@ -30,10 +30,11 @@ type hold struct {
 	StruckAt time.Time                      `json:"struck_at"`
 	Owed     map[string]time.Time           `json:"owed,omitempty"`
 	Dispatch map[githubrate.Cause]time.Time `json:"dispatch,omitempty"`
-	// DispatchAt is when the sweep met each limit in Dispatch, on the sweep's clock as the Untils in
-	// Dispatch are, so that an Until less its DispatchAt is the wait the sweep's client read, which
-	// no offset between the sweep's clock and Dispatch's changes; Dispatch holds the App for that
-	// wait (appLimitWait).
+	// DispatchAt is when the sweep met each limit in Dispatch: its client's reading at the
+	// refusal, the Until less the wait, on the sweep's clock as the Untils in Dispatch are, so that
+	// an Until less its DispatchAt is the wait the sweep's client read, which no offset between the
+	// sweep's clock and Dispatch's, and no step of the sweep's clock before the strike, changes;
+	// Dispatch holds the App for that wait (appLimitWait).
 	DispatchAt map[githubrate.Cause]time.Time `json:"dispatch_at,omitempty"`
 	// DispatchStated is the end GitHub stated for each limit in Dispatch, on GitHub's own clock
 	// (githubapp.RateLimitError.Stated). With GitHub's Date (DispatchDate), Dispatch holds the App
@@ -366,12 +367,17 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 	// The sweep owes Dispatch the limit under its end on the sweep's clock, with its start there,
 	// whose difference is the wait the sweep's client read (githubrate.LimitWait), and the end
 	// GitHub stated and GitHub's Date, both on GitHub's own clock (githubapp.RateLimitError), whose
-	// difference is GitHub's wait (appLimitWait). id names the limit wherever it is owed, whatever
-	// any clock reads (hold.names); each try of the write below owes the same one. A limit replaces
-	// the one of its cause that the hold owes where it ends later on the sweep's clock, or, where
-	// this process met that one too, where it ends later on the sweep's monotonic clock
+	// difference is GitHub's wait (appLimitWait). The start is the client's own reading at the
+	// refusal, the end less the wait, not now: a step of the wall clock between the two readings
+	// would shorten the wait. id names the limit wherever it is owed, whatever any clock reads
+	// (hold.names); each try of the write below owes the same one. A limit replaces the one of
+	// its cause that the hold owes where it ends later on the sweep's clock, or, where this
+	// process met that one too, where it ends later on the sweep's monotonic clock
 	// (endsLaterHere), so a step of the wall clock drops no later limit.
-	forwardUntil := limited.Until
+	forwardUntil, forwardAt := limited.Until, now
+	if !forwardUntil.IsZero() {
+		forwardAt = forwardUntil.Add(-limited.Wait)
+	}
 	id := newLimitID()
 	owe := func(next hold) hold {
 		if !forward || !(forwardUntil.After(next.Dispatch[cause]) || s.endsLaterHere(next, cause, met, limited.Wait)) {
@@ -385,7 +391,7 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 		if at == nil {
 			at = make(map[githubrate.Cause]time.Time)
 		}
-		owed[cause], at[cause] = forwardUntil, now
+		owed[cause], at[cause] = forwardUntil, forwardAt
 		if limited.Stated.IsZero() {
 			delete(stated, cause)
 		} else {
@@ -452,7 +458,7 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 				s.unstoredApp = make(map[githubrate.Cause]owedAppHold)
 			}
 			s.unstoredApp[cause] = owedAppHold{
-				until: forwardUntil, at: now, stated: limited.Stated, date: limited.Date, met: met, wait: limited.Wait, id: id,
+				until: forwardUntil, at: forwardAt, stated: limited.Stated, date: limited.Date, met: met, wait: limited.Wait, id: id,
 			}
 		}
 		s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes",

@@ -802,3 +802,77 @@ func TestASweepSettlesARequestOwedPastItsClaimAsAStrike(t *testing.T) {
 			entry.Value(), claimed.Format(time.RFC3339Nano))
 	}
 }
+
+// steppedAfterRefusal runs then after GitHub refuses a listing read with a rate limit: after the
+// sweep's client read the refusal's wait, and before the sweep strikes.
+type steppedAfterRefusal struct {
+	redeliver.GitHub
+	then func()
+}
+
+func (g steppedAfterRefusal) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
+	page, err := g.GitHub.DeliveryPage(ctx, link)
+	if _, limited := githubapp.AsRateLimit(err); limited {
+		g.then()
+	}
+	return page, err
+}
+
+// fb20 Medium 3: main's Dispatch recorded the wait GitHub gave in seconds, 60 s, at the refusal.
+// Here GitHub refuses the sweep's listing with a Retry-After of 60 s, and the sweep's wall clock
+// steps 30 s forward after its client read that wait and before the sweep strikes. The forward
+// must carry the whole 60 s, and the bucket must owe the limit under an end and a start 60 s
+// apart, which is the wait a carry holds Dispatch for (appLimitWait): a step of the clock between
+// the two readings shortens neither. Fails with the control that takes the start from the strike's
+// reading of the clock (controls/wait/fb20-m3-strike-start.patch): both hold Dispatch for 30 s, so
+// an App call at second 40 goes out where main held it.
+func TestAClockStepBetweenTheRefusalAndTheStrikeShortensNoForwardedOrCarriedWait(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
+	s := h.sweeper()
+	s.GitHub = steppedAfterRefusal{GitHub: h.client, then: func() { h.clock.Advance(30 * time.Second) }}
+	forwarded := make(chan bus.DispatchRedeliveryRequest, 1)
+	s.Dispatch = dispatchForRedelivery(t, func(request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
+		if request.Operation != bus.RedeliveryHold {
+			return bus.DispatchRedeliveryAnswer{}, nil
+		}
+		select {
+		case forwarded <- request:
+		default:
+		}
+		// Dispatch records nothing, so the bucket keeps owing the limit for a carry.
+		return bus.DispatchRedeliveryAnswer{}, errors.New("hold storage unavailable")
+	})
+	if report, err := s.Sweep(t.Context()); err != nil || report.RateLimitedUntil.IsZero() || h.webhook.Listings() != 1 {
+		t.Fatalf("UNKNOWN: the sweep returned %+v, %v after %d GETs, want one rate-limited GET", report, err, h.webhook.Listings())
+	}
+	select {
+	case request := <-forwarded:
+		if request.Wait < time.Minute {
+			t.Errorf("the forward holds Dispatch for %s, want the 60 s GitHub gave: the clock's step shortened it", request.Wait)
+		}
+	default:
+		t.Fatal("UNKNOWN: the sweep forwarded no App hold to Dispatch")
+	}
+	entry, err := h.state.Get("hold")
+	if err != nil {
+		t.Fatalf("UNKNOWN: read the hold: %v", err)
+	}
+	var owed struct {
+		Dispatch   map[string]time.Time `json:"dispatch"`
+		DispatchAt map[string]time.Time `json:"dispatch_at"`
+	}
+	if err := json.Unmarshal(entry.Value(), &owed); err != nil {
+		t.Fatalf("UNKNOWN: decode the hold %s: %v", entry.Value(), err)
+	}
+	if len(owed.Dispatch) != 1 {
+		t.Fatalf("UNKNOWN: the hold %s owes Dispatch %d limits, want the one limit", entry.Value(), len(owed.Dispatch))
+	}
+	for cause, until := range owed.Dispatch {
+		if wait := until.Sub(owed.DispatchAt[cause]); wait < time.Minute {
+			t.Errorf("the bucket owes the %s limit for %s (%s), want the 60 s GitHub gave, which a carry holds Dispatch for",
+				cause, wait, entry.Value())
+		}
+	}
+}

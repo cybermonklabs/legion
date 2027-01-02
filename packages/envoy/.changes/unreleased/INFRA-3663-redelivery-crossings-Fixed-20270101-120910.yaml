@@ -66,7 +66,9 @@ body: |-
     deadline, so the rule is removed.
   - A carried or forwarded App limit holds Dispatch for a wait, not until a moment read on another
     clock. The wait is the one the listener's client read at GitHub's answer (the limit's end less
-    its start, both on the listener's clock, as main's client read it). Where GitHub sent its
+    its start, both on the listener's clock, as main's client read it). The start is the client's
+    reading at GitHub's answer, not a later reading at the strike, so a step of the listener's
+    clock between the two does not shorten the wait. Where GitHub sent its
     `Date`, the wait is no longer than GitHub's wait as GitHub's clock reads it (its stated end
     less its `Date`) plus one second. For a wait in seconds that cap is the same number of
     seconds, so the hold has no margin. The hold subtracts the time since the listener's sweep met
