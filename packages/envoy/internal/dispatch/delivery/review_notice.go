@@ -52,8 +52,8 @@ func (in *Intake) recordReviewNotice(ctx context.Context, envelope *contracts.En
 	}
 	fact := wireevents.GitHubReviewSubmitted{Repo: repository.FullName, Number: int(pull.Number), RepositoryID: repository.ID,
 		PullID: pull.ID, ReviewID: review.ID, ReviewNodeID: review.NodeID, Author: review.User.Login, AuthorID: review.User.ID,
-		AuthorNodeID: review.User.NodeID, AuthorType: review.User.Type, State: state, Body: text.Body,
-		BodyTruncated: text.Truncated == "true", ReviewedCommit: review.CommitID, WebhookHead: pull.Head.SHA,
+		AuthorNodeID: review.User.NodeID, AuthorType: review.User.Type, State: state, Body: review.Body,
+		ReviewedCommit: review.CommitID, WebhookHead: pull.Head.SHA,
 		WebhookHeadAt: pull.UpdatedAt, SubmittedAt: review.SubmittedAt.UTC(), DeliveryID: envelope.SourceEventID}
 	if !fact.ValidSubmission() {
 		return nil

@@ -422,9 +422,5 @@ func gitHubReviewText(review record.GitHubReviewNotice, head string) string {
 			text += " The reviewed head has been superseded."
 		}
 	}
-	if review.BodyTruncated {
-		return text + fmt.Sprintf("\n\nReview body supplied by GitHub, cut after its first part; read the rest of review %d on %s#%d on GitHub:\n",
-			review.ReviewID, review.Repo, review.Number) + review.Body
-	}
 	return text + "\n\nReview body supplied by GitHub:\n" + review.Body
 }
