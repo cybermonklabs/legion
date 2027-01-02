@@ -322,10 +322,6 @@ func (s *places) place(one named, name string) {
 			return
 		}
 		at, by, others := straight(all[i], s.links)
-		if s.below(at) {
-			// What lies there is the process's own doing.
-			continue
-		}
 		for link := at; link != "/"; link = filepath.Dir(link) {
 			for _, to := range s.links[link] {
 				others = append(others, to+strings.TrimPrefix(at, link))
@@ -348,7 +344,8 @@ func (s *places) place(one named, name string) {
 		if at == s.b.file || verb != "readlink" && ownProgram.MatchString(at) {
 			s.itself = true
 		}
-		if s.own(at) || s.leftOut(at) || s.system(verb, at, name) {
+		// What lies below a directory that a process made is its own doing. The names to which the links there lead count all the same (others).
+		if s.own(at) || s.below(at) || s.leftOut(at) || s.system(verb, at, name) {
 			continue
 		}
 		s.standing(at)

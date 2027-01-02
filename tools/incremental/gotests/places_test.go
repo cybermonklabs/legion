@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 )
 
 // seen is a package with one test that sees something of a file, a directory or a link, and what changes there.
@@ -281,7 +283,8 @@ func sorted(all map[string]seen) (names []string) {
 	return names
 }
 
-// TestWhatNobodyCanHearIsNeverKept has a name that no question can hold, a child that nobody hears, and a file to which a test gives one more
+// TestWhatNobodyCanHearIsNeverKept has a name that no question can hold, a child that nobody hears, as its own program starts it with another
+// directory to write into, and a file to which a test gives one more
 // name, which the engine takes for a change while the test ran. It also changes the directory for temporary files, and a variable whose name
 // shared a place with another one in a table that went by the name alone.
 func TestWhatNobodyCanHearIsNeverKept(t *testing.T) {
@@ -310,7 +313,7 @@ func TestMain(m *testing.M) {
 func TestSays(t *testing.T) {
 	self, _ := os.Executable()
 	c := exec.Command(self)
-	c.Env = []string{"PATH=" + os.Getenv("PATH"), "CHILD=1"}
+	c.Env = []string{"PATH=" + os.Getenv("PATH"), "CHILD=1", "` + flags.DirVariable + `=" + t.TempDir()}
 	out, err := c.Output()
 	t.Log(string(out), err)
 }
