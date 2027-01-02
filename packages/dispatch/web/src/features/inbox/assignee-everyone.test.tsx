@@ -28,6 +28,7 @@ function Assignee({ start }: { readonly start: readonly string[] | undefined }):
     counted: true,
     done: false,
     filters: {},
+    labels: true,
     rowsRead: { failed: false, more: false, reading: false },
     selection: assignees ?? [VIEWER],
     viewer: VIEWER,

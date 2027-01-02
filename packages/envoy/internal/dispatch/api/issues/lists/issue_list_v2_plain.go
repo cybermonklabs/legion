@@ -312,7 +312,7 @@ func (read *v2PlainRead) snapshotViewer(s *Server, r *http.Request, tx pgx.Tx) (
 		read.texts.filters.ProjectScan = true
 		read.texts.everyProject = false
 	}
-	if err := s.seeListingAgentsIn(ctx, tx, viewer, read.taken, read.routeStatus, read.takeable); err != nil {
+	if err := s.seeListingAgentsIn(ctx, tx, read.taken, read.routeStatus); err != nil {
 		return ctx, err
 	}
 	if read.takeable {

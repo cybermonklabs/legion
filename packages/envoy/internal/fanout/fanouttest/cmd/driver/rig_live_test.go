@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -58,6 +59,8 @@ type servers struct {
 
 	recordsID string
 	login     []string
+
+	readServices int
 }
 
 func startServers(t *testing.T, mailboxBytes int64) *servers {
@@ -240,10 +243,23 @@ type program interface {
 	Handler() http.Handler
 }
 
-func (s *servers) starts(name string, of func(*slog.Logger) program) (stop func()) {
+func (s *servers) keepsLog(name string) io.WriteCloser {
 	s.t.Helper()
-	logs := &logtest.Buffer{}
-	p := of(slog.New(slog.NewJSONHandler(logs, nil)))
+	out := cmp.Or(os.Getenv(outSetting), s.t.TempDir())
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		s.t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(out, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return file
+}
+
+func (s *servers) starts(name, log string, of func(*slog.Logger) program) (stop func()) {
+	s.t.Helper()
+	logs, kept := &logtest.Buffer{}, s.keepsLog(log)
+	p := of(slog.New(slog.NewJSONHandler(io.MultiWriter(logs, kept), nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	ended, over := make(chan error, 1), make(chan struct{})
 	go func() {
@@ -253,6 +269,9 @@ func (s *servers) starts(name string, of func(*slog.Logger) program) (stop func(
 	s.t.Cleanup(func() {
 		cancel()
 		testwait.ReceiveInCleanup(s.t, name+" to stop", over)
+		if err := kept.Close(); err != nil {
+			s.t.Errorf("close the log of %s: %v", name, err)
+		}
 		if s.t.Failed() {
 			said := logs.String()
 			s.t.Logf("%s said at last:\n%s", name, said[max(0, len(said)-20_000):])
@@ -332,7 +351,7 @@ func (s *servers) startsFanout() {
 	for _, address := range s.urls {
 		values.LogURLs = append(values.LogURLs, s.asListed(address))
 	}
-	s.starts("fan-out", func(logger *slog.Logger) program {
+	s.starts("fan-out", "fanout.jsonl", func(logger *slog.Logger) program {
 		return service.New(values, logger, clock.Real(), service.Copying(values))
 	})
 	s.comparesTheLists()
@@ -341,7 +360,9 @@ func (s *servers) startsFanout() {
 func (s *servers) startsReadService() (stop func()) {
 	s.t.Helper()
 	values := catchup.Values{NATSURLs: s.urls, TokenFile: s.token}
-	return s.starts("the read service", func(logger *slog.Logger) program { return catchup.New(values, logger, clock.Real()) })
+	log := fmt.Sprintf("read-service-%d.jsonl", s.readServices)
+	s.readServices++
+	return s.starts("the read service", log, func(logger *slog.Logger) program { return catchup.New(values, logger, clock.Real()) })
 }
 
 func (s *servers) comments(project string) uint64 {

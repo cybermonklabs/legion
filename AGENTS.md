@@ -40,6 +40,9 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 
 - `packages/claude-envoy/` (guide): the Claude Code plugin, and the Codex CLI plugin `@sjawhar/codex-envoy` built from the same source.
 
+- `dispatch/` (guide): the Go packages of Dispatch that stand outside `packages/envoy/`;
+  `packages/envoy/AGENTS.md` applies to them too.
+
 - `skills/` (guide): the skills Legion's agents load.
 
 - `scripts/e2e/`: the end-to-end tests.

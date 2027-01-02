@@ -1,8 +1,3 @@
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
-
-import { api } from "../../api/client";
-import { issueCoverageQuery, issueOpenAsksQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import type {
   AskApprovalDocument,
   Comment,
@@ -13,7 +8,11 @@ import type {
   IssueDetails,
   MyRepliesResponse,
   MyReplyRow,
-} from "../../api/types";
+} from "@legion/contracts";
+import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { api } from "../../api/client";
+import { issueCoverageQuery, issueOpenAsksQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
 import { approvalDocuments } from "../doc/approval-documents";
 import { issueDecisionsQuery } from "../doc/spec-marks";

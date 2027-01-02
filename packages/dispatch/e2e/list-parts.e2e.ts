@@ -392,7 +392,14 @@ async function expectRecordHeadNamesNoUrgency(
     true
   );
   const head = card.locator("[data-ask-card-head]");
-  await expect(head.locator("[data-ask-state]"), "the head names the ask's state").toBeVisible();
+  if (seeded.state === "answered") {
+    await expect(
+      head.locator("[data-ask-state]"),
+      "the head names no end word while the card shows the answer"
+    ).toHaveCount(0);
+  } else {
+    await expect(head.locator("[data-ask-state]"), "the head names the ask's state").toBeVisible();
+  }
   await expect(
     listForm(head, "urgency", "head"),
     "a completed ask's head names no urgency"

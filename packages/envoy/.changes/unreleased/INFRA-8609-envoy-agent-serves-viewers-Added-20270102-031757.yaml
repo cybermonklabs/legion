@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-agent` serves the live view of its agent to Dispatch, and registers the ability `acp` for the agent's session.
+time: 2027-01-02T03:17:57Z
+custom:
+  Issue: INFRA-8609

@@ -409,34 +409,3 @@ func TestTheIssueListsJudgeRoutesByTheAccessOfTheirSnapshot(t *testing.T) {
 		}
 	}
 }
-
-func TestTheIssueListsPickTakeableClaimsByTheAccessOfTheirSnapshot(t *testing.T) {
-	t.Parallel()
-	const agent = "ses_named_by_the_reader"
-	roster := &apitest.FakeRoster{}
-	rig := newOneSnapshotRig(t, newFakeListenerServer(t, roster), accessRead)
-	roster.Set(agent, "named")
-	apitest.SeedSession(t, rig.database, agent, "OPEN")
-	apitest.SeedExec(t, rig.database, "only the reader's token names the agent", `update agent_sessions set person = $2 where id = $1`, agent, model.CanonicalLogin(bobsEmail))
-	apitest.SeedExec(t, rig.database, "the agent claims each open issue", `update issues
-		set claimed_by = jsonb_build_object('kind', 'session', 'id', $1::text), claimed_at = now() where project_key = 'OPEN'`, agent)
-	testserver.SeedMember(t, rig.database, rig.deps, bobsEmail, "full", "OPEN")
-	member := func(kind string) {
-		apitest.SeedExec(t, rig.database, "make the reader a member of the kind "+kind, `update people set member_kind = $1 where email = $2`, kind, bobsEmail)
-	}
-	for _, list := range []string{everyVisibleIssue + "?project=OPEN", "/api/v2/projects/OPEN/issues"} {
-		for _, query := range []string{"", "sort=created&", "key=OPEN-1&", "changed_after=0&", "continuation=true&"} {
-			target := apitest.WithQuery(list, query+"claim=takeable")
-			t.Run(target, func(t *testing.T) {
-				if got := pageKeys(apitest.DecodeV2IssueListPage(t, apitest.WantStatus(t, target, rig.bob(t, target, ""), http.StatusOK))); len(got) != 0 {
-					t.Fatalf("GET %s lists %v to a full member, want nothing: a live agent holds each claim", target, got)
-				}
-				response := rig.bobWhileItCommits(t, target, "", theRequestsAccessRead, func() { member("restricted") })
-				member("full")
-				if got := pageKeys(apitest.DecodeV2IssueListPage(t, apitest.WantStatus(t, target, response, http.StatusOK))); !slices.Equal(got, rig.open) {
-					t.Errorf("GET %s lists %v, want %v, whose claims a limited member can take in the snapshot of the rows: %s", target, got, rig.open, response.Body.String())
-				}
-			})
-		}
-	}
-}

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Agent } from "../../api/types";
+import type { Agent } from "@legion/contracts";
 import { groupCountLabel, matchingSelection, selectionSummary, toggleMatching } from "./selection";
 
 function agent(sessionID: string): Agent {

@@ -25,8 +25,8 @@ var RoutePatchV1MessagesId = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).rereadMessage(arg0, arg1, arg2, arg3, arg4)
 	},
 	Successor:  core.SuccessorIs(http.MethodPatch, "/messages/{id}"),
-	WriteClass: routing.ScopeProject,
-	ID:         &routing.IDRoute{Kind: "message", NotFound: apicode.NotFound},
+	WriteClass: core.ScopeProjectForAPI,
+	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:   core.MissingRowV1,
 	Shape:      core.RouteShape{Status: http.StatusOK, Response: model.Message{}, Request: EditMessageInput{}},
 })
