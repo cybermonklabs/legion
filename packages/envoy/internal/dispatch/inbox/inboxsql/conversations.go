@@ -22,9 +22,9 @@ func UnreadReply(reply, agentAt, conversationAt string) string {
 }
 
 // ConversationReads selects how far the person $1 has read each conversation with an agent of roots, an expression of
-// uuid[], as root_id, session_id and at. $1 and $2 both hold their canonical login. It names only a conversation in which they
-// read a later reply than before. shown is true of a reply that the request showed, and names it as the row reply and its conversation as
-// the row root.
+// uuid[], as root_id, session_id and at. $1 and $2 both hold their canonical login. It names only a conversation in which
+// they read a later reply than before. shown is true of a reply that the request showed, and names it as the row reply and
+// its conversation as the row root.
 //
 // at is the time of the last reply that the person saw before the first one that they missed. They missed a reply that the
 // request did not show and that the list does not hold, where the conversation's own agent wrote it, or where it is hidden
