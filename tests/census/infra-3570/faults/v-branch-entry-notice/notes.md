@@ -48,10 +48,16 @@ keeps the existing rows valid. They replace 1.patch and 2.patch.
 
 | fault | first failing message (cluster) |
 |---|---|
-| 1 (first notice suppressed) | :244 received 0 verification-branch-entry notices after approval 1 (logs/cluster-cc-1.log) |
-| 2 (dedup keyed to version) | :255 received 1 more verification-branch-entry notices after approval 2 (logs/cluster-cc-2.log) |
+| 1 (first notice suppressed) | :244 received 0 verification-branch-entry notices after approval 1 (run 20270102T124237Z-e0a4f006d6dd-247f) |
+| 2 (dedup keyed to version) | :255 received 1 more verification-branch-entry notices after approval 2 (run 20270102T124238Z-7356df446492-a5ec) |
 
 Base on the cluster with race on: PASS 30.28 s (check-cases), PASS 28.00 s (origin/main).
+
+Build run receipts. Artifact: gs://theorem-build-io-us-central1/results/legion/<run>/artifacts.tar.gz; run, artifact sha256:
+- check-cases base: 20270102T124238Z-b0e479cf6794-47dc 0a167bd1aaddc3975aa89ee3a9395e9b425ffc415c48a9d3b15ae9e62691b10b
+- main base: 20270102T124237Z-e75b48059d13-162f 815462c858f5468cebca696178a2faf3046ec71b9101c3c05ee2a034d0ceb02d
+- control 1: 20270102T124237Z-e0a4f006d6dd-247f 8409a31af3b3be801242999d23a55e5b8fbfcc12538bcdccac0b40764cbf2b9d
+- control 2: 20270102T124238Z-7356df446492-a5ec 8cb71152e7744bc504fecbdb4c03c619b8de39a4f3a43f1691529eaaa1cda1be
 
 ## Finds
 
