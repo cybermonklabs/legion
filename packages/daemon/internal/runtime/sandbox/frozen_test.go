@@ -74,15 +74,16 @@ func (g *rig) freeze(name, uid string) {
 // neverAnswered shows a pod whose container has run for age and was not ready once.
 func (g *rig) neverAnswered(name string, age time.Duration) {
 	g.t.Helper()
+	started := g.now.Load().Add(-age)
 	g.update(g.pod(name), func(p *corev1.Pod) {
 		frozenNow(p)
-		started := g.now.Load().Add(-age)
 		containerStatus(p, runtime.IssuePodContainer).State.Running.StartedAt = metav1.NewTime(started)
 		p.Status.Conditions = readyConditions(corev1.ConditionFalse, started, corev1.ConditionFalse, started)
 	})
 	g.eventually("the pod store to hold a pod that never answered", func() bool {
 		pod := g.r.storedPod(name)
-		return unanswered(pod) && !g.r.frozen(pod)
+		return unanswered(pod) && !g.r.frozen(pod) &&
+			containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time.Equal(started)
 	})
 }
 
@@ -334,11 +335,11 @@ func (g *rig) asksBriefly() {
 	g.r.answerWait, g.r.lastAnswerWait = 50*time.Millisecond, 50*time.Millisecond
 }
 
-func (g *rig) questionEnds(pod string) {
+func (g *rig) questionEnds(sandbox, pod string) {
 	g.t.Helper()
 	g.eventually("the question to the launchers of the pod to end", func() bool {
 		_, asks := g.r.asking.Load(pod)
-		return !asks
+		return !asks && !g.r.turnHeld(sandbox)
 	})
 }
 
@@ -359,7 +360,8 @@ func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTh
 		otherLives = "a launcher answers nothing and the one of another role connects"
 		closing    = "the daemon closed its listener"
 		starting   = "a start holds the turn of the pod for a while"
-		replaced   = "the pod goes while a start holds its turn"
+		replaced   = "another pod takes its place while a start holds the turn"
+		released   = "the project is released"
 		lateDials  = "the launcher of another role connects after the wait and before the end"
 	)
 	for _, tc := range []struct {
@@ -378,6 +380,7 @@ func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTh
 		{launcher: closing, age: frozenTestBoot},
 		{launcher: starting, age: frozenTestBoot, ends: true},
 		{launcher: replaced, age: frozenTestBoot},
+		{launcher: released, age: frozenTestBoot},
 		{launcher: lateDials, age: frozenTestBoot},
 	} {
 		t.Run(fmt.Sprintf("%s %s after the start", tc.launcher, tc.age), func(t *testing.T) {
@@ -385,17 +388,22 @@ func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTh
 			told := make(chan runtime.PodFailure, 4)
 			listenerClosed := make(chan struct{})
 			g := runningIssuePod(t, withPodFailures(told), withMeasuredBootTimeout(frozenTestBoot),
-				withOptions(func(o *Options) { o.LaunchersClosed = listenerClosed }))
+				withOptions(func(o *Options) {
+					o.LaunchersClosed = listenerClosed
+					o.ProjectReleaseHolds = func() bool { return tc.launcher == released }
+				}))
 			name, loc := SandboxName(workerToken), rolesLocator(workerToken, recorded)
 			if tc.launcher == closing {
 				close(listenerClosed)
 			}
-			if tc.ends || tc.launcher == closing {
+			if tc.ends || tc.launcher == closing || tc.launcher == released {
 				g.asksBriefly()
 			}
 			switch tc.launcher {
-			case lateDials, replaced:
+			case lateDials:
 				g.r.answerWait = 50 * time.Millisecond
+			case replaced:
+				g.r.answerWait, g.r.lastAnswerWait = 50*time.Millisecond, time.Hour
 			case deaf, otherLives:
 				g.connectDeaf(workerToken, loc.Sandbox.Generation)
 			case answering:
@@ -433,7 +441,12 @@ func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTh
 				startEnds()
 			case replaced:
 				g.endPod(name)
-				g.eventually("the pod store to lose the pod", func() bool { return g.r.storedPod(name) == nil })
+				next := podObject(name, "uid-of-the-next-pod", sandboxUID, claimLabels(claim.RoleTester), runningStatus())
+				if err := g.kube.Tracker().Add(next); err != nil {
+					t.Fatal(err)
+				}
+				g.eventually("the pod store to hold the next pod", func() bool { pod := g.r.storedPod(name); return pod != nil && pod.UID == next.UID })
+				g.neverAnswered(name, tc.age)
 				startEnds()
 			case lateDials:
 				g.eventually("the daemon to take the turn of the pod", func() bool { return g.r.turnHeld(name) })
@@ -449,7 +462,7 @@ func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTh
 			}
 
 			if !tc.ends {
-				g.questionEnds(recorded)
+				g.questionEnds(name, recorded)
 				if mode := g.sandbox(name).mode(); mode != modeRunning || len(told) != 0 {
 					t.Errorf("the Sandbox is %s after %d pod failures, want the pod to stay", mode, len(told))
 				}
@@ -458,6 +471,7 @@ func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTh
 				}
 				return
 			}
+			g.eventually("the daemon to end the pod after one look", func() bool { return g.endedAsFrozen(name) })
 			g.eventually("the agent of the silent pod to be seen as gone", func() bool { return g.observed(loc).Kind == runtime.Gone })
 			if obs := g.observed(loc); obs.Cause.Kind != runtime.DeathPodFroze || !g.endedAsFrozen(name) {
 				t.Errorf("observed %+v with the Sandbox %s, want an agent that died in a frozen pod that the daemon ended", obs, g.sandbox(name).mode())
@@ -741,7 +755,7 @@ func TestASearchEndsAPodThatNeverAnsweredInTheTimeOfAStart(t *testing.T) {
 				})
 				return
 			}
-			g.questionEnds(loc.Sandbox.PodUID)
+			g.questionEnds(name, loc.Sandbox.PodUID)
 			if mode := g.sandbox(name).mode(); mode != modeRunning {
 				t.Errorf("the Sandbox is %s, want the pod to stay", mode)
 			}
@@ -911,6 +925,7 @@ func TestANativeTaskStartsAfterItsFrozenPodAndAnUnansweredReplacementAreGone(t *
 	told := make(chan runtime.PodFailure, 8)
 	g := newRig(t, nil, withMeasuredBootTimeout(frozenTestBoot), withPodFailures(told))
 	g.suspendDelay.Store(int64(time.Hour))
+	g.asksBriefly()
 	original := g.spawn(workerSpec(t))
 	name, old := original.Sandbox.Name, original.Sandbox.PodUID
 	spec := rootSpec(t)
@@ -959,6 +974,7 @@ func TestANativeTaskStartsAfterItsFrozenPodAndAnUnansweredReplacementAreGone(t *
 	g.autoStart.Store(false)
 	g.commandsMu.Lock()
 	delete(g.wanted, spec.Claim)
+	delete(g.wanted, original.Claim)
 	g.commandsMu.Unlock()
 	spec.Generation++
 	waiting := spawnAsync(g, spec)
@@ -977,20 +993,8 @@ func TestANativeTaskStartsAfterItsFrozenPodAndAnUnansweredReplacementAreGone(t *
 		t.Fatalf("unanswered pod ended %t, prepared %d receipts, sent %q",
 			g.endedAsFrozen(name), len(receipts), commandsOf(g.sent(spec.Claim)))
 	}
-	failedStarts, ended := 0, 0
-	for len(told) != 0 {
-		failure := <-told
-		switch {
-		case failure.PodUID == replacement && failure.Frozen:
-			ended++
-		case failure.PodUID == replacement && failure.WaitedIn == replacement && failure.Claim == spec.Claim:
-			failedStarts++
-		default:
-			t.Fatalf("unexpected pod failure report: %+v", failure)
-		}
-	}
-	if failedStarts != 1 || ended != 1 {
-		t.Fatalf("unanswered pod %s: %d failed starts and %d ends, want one of each", replacement, failedStarts, ended)
+	if failure := testwait.Receive(t, "the failure of the unanswered pod", told); failure.PodUID != replacement || !failure.Frozen || len(told) != 0 {
+		t.Fatalf("unanswered pod %s: reported %+v and %d more, want its end alone", replacement, failure, len(told))
 	}
 
 	g.endPod(name)
@@ -1071,6 +1075,7 @@ func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 			told := make(chan runtime.PodFailure, 4)
 			pods := &breakablePods{}
 			g := newRig(t, nil, withMeasuredBootTimeout(frozenTestBoot), withPodFailures(told), withBreakablePods(pods))
+			g.asksBriefly()
 			g.autoStart.Store(false)
 			g.suspendDelay.Store(int64(time.Hour))
 			spec := workerSpec(t)
@@ -1112,8 +1117,8 @@ func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 			if (freezes == 1) != tc.ended || freezes > 1 {
 				t.Errorf("the daemon was told of %d frozen pods, want one: %t", freezes, tc.ended)
 			}
-			if (starts == 1) != tc.podsFailed || starts > 1 {
-				t.Errorf("the daemon was told of %d failed starts of the pod, want one: %t", starts, tc.podsFailed)
+			if counted := tc.podsFailed && !tc.ended; (starts == 1) != counted || starts > 1 {
+				t.Errorf("the daemon was told of %d failed starts of the pod, want one: %t", starts, counted)
 			}
 		})
 	}

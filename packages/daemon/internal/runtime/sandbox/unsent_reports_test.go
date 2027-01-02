@@ -27,7 +27,7 @@ func marksRoles(g *rig, pod string, runs bool) {
 		state = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
 	}
 	g.editPod(pod, "the store to see the mark of the container", func(p *corev1.Pod) {
-		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: runtime.IssuePodContainer, State: state}}
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: runtime.IssuePodContainer, Ready: runs, State: state}}
 	})
 }
 
