@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import {
   rolesSchema,
@@ -533,33 +533,43 @@ async function published() {
   return { model, read, get };
 }
 
+// A publish of the fixture runs every step of a refresh. The rows that only read it share one
+// publication, made on first use; a row that writes to its model publishes its own.
+let shared: ReturnType<typeof published> | undefined;
+function sharedPublication() {
+  shared ??= published();
+  return shared;
+}
+afterAll(async () => {
+  await shared?.then(
+    ({ model }) => model.close(),
+    () => undefined
+  );
+});
+
 const project = (name: string) => (_: Session, link: Link) => link.issue.startsWith(`${name}-`);
 const issue = (key: string) => (_: Session, link: Link) => link.issue === key;
 
 test.each([day, shifted])(
   "an issue row equals the sum of its roles and of its sessions, and the rule, in $query",
   async ({ query, window }) => {
-    const { model, read } = await published();
-    try {
-      const { timeline, rows } = await read("project=DEMO", query, "sessions");
-      expect(timeline.issues.rows.map(({ key }) => key).sort()).toEqual([
-        "DEMO-1",
-        "DEMO-2",
-        "DEMO-3",
-      ]);
-      for (const issueRow of timeline.issues.rows) {
-        const detail = rows.find(({ key }) => key === issueRow.key);
-        expect(measured(issueRow)).toEqual(expected(row(issue(issueRow.key)), window));
-        expect(measured(sum(detail?.roles.map(({ role }) => role) ?? []))).toEqual(
-          measured(issueRow)
+    const { read } = await sharedPublication();
+    const { timeline, rows } = await read("project=DEMO", query, "sessions");
+    expect(timeline.issues.rows.map(({ key }) => key).sort()).toEqual([
+      "DEMO-1",
+      "DEMO-2",
+      "DEMO-3",
+    ]);
+    for (const issueRow of timeline.issues.rows) {
+      const detail = rows.find(({ key }) => key === issueRow.key);
+      expect(measured(issueRow)).toEqual(expected(row(issue(issueRow.key)), window));
+      expect(measured(sum(detail?.roles.map(({ role }) => role) ?? []))).toEqual(
+        measured(issueRow)
+      );
+      for (const { role, sessions: rowsOfRole } of detail?.roles ?? [])
+        expect(measured(sum(rowsOfRole.map((s) => ({ ...s, sessions: 1 }))))).toEqual(
+          measured(role)
         );
-        for (const { role, sessions: rowsOfRole } of detail?.roles ?? [])
-          expect(measured(sum(rowsOfRole.map((s) => ({ ...s, sessions: 1 }))))).toEqual(
-            measured(role)
-          );
-      }
-    } finally {
-      model.close();
     }
   }
 );
@@ -567,121 +577,104 @@ test.each([day, shifted])(
 test.each([day, shifted])(
   "a total equals its issue rows minus the work of sessions in more than one, in $query",
   async ({ query, window }) => {
-    const { model, read } = await published();
-    try {
-      for (const [scope, keys, target] of [
-        ["project=DEMO", ["DEMO-1", "DEMO-2", "DEMO-3"], row(project("DEMO"))],
-        [
-          "root=DEMO-1&related=DEMO-2",
-          ["DEMO-1", "DEMO-2"],
-          row((_, link) => ["DEMO-1", "DEMO-2"].includes(link.issue)),
-        ],
-        ["scope=all", ["DEMO-1", "DEMO-2", "DEMO-3", "OTHER-1"], row(() => true)],
-      ] as const) {
-        const { timeline } = await read(scope, query, "timeline");
-        const { totals, density } = timeline;
-        const issueRows = keys.map((key) => {
-          const found = timeline.issues.rows.find((r) => r.key === key);
-          if (!found) throw new Error(`No row for ${key}`);
-          return found;
-        });
-        const shared = overlap(
-          keys.map((key) => row(issue(key))),
-          window
-        );
-        const sumOfRows = sum(issueRows);
-        const time = new Map(Object.entries(sumOfRows.timeByState ?? {}));
-        for (const [state, ms] of shared.time) time.set(state, (time.get(state) ?? 0) - ms);
-        expect(totals.sessions).toBe(sumOfRows.sessions - shared.sessions);
-        expect(Object.fromEntries([...time].filter(([, ms]) => ms !== 0).sort())).toEqual(
-          Object.fromEntries(Object.entries(totals.timeByState ?? {}).sort())
-        );
-        expect(measured({ ...totals, buckets: density })).toEqual(expected(target, window));
-      }
-      expect(
-        overlap([row(issue("DEMO-1")), row(issue("DEMO-2")), row(issue("DEMO-3"))], window).sessions
-      ).toBe(2);
-    } finally {
-      model.close();
+    const { read } = await sharedPublication();
+    for (const [scope, keys, target] of [
+      ["project=DEMO", ["DEMO-1", "DEMO-2", "DEMO-3"], row(project("DEMO"))],
+      [
+        "root=DEMO-1&related=DEMO-2",
+        ["DEMO-1", "DEMO-2"],
+        row((_, link) => ["DEMO-1", "DEMO-2"].includes(link.issue)),
+      ],
+      ["scope=all", ["DEMO-1", "DEMO-2", "DEMO-3", "OTHER-1"], row(() => true)],
+    ] as const) {
+      const { timeline } = await read(scope, query, "timeline");
+      const { totals, density } = timeline;
+      const issueRows = keys.map((key) => {
+        const found = timeline.issues.rows.find((r) => r.key === key);
+        if (!found) throw new Error(`No row for ${key}`);
+        return found;
+      });
+      const shared = overlap(
+        keys.map((key) => row(issue(key))),
+        window
+      );
+      const sumOfRows = sum(issueRows);
+      const time = new Map(Object.entries(sumOfRows.timeByState ?? {}));
+      for (const [state, ms] of shared.time) time.set(state, (time.get(state) ?? 0) - ms);
+      expect(totals.sessions).toBe(sumOfRows.sessions - shared.sessions);
+      expect(Object.fromEntries([...time].filter(([, ms]) => ms !== 0).sort())).toEqual(
+        Object.fromEntries(Object.entries(totals.timeByState ?? {}).sort())
+      );
+      expect(measured({ ...totals, buckets: density })).toEqual(expected(target, window));
     }
+    expect(
+      overlap([row(issue("DEMO-1")), row(issue("DEMO-2")), row(issue("DEMO-3"))], window).sessions
+    ).toBe(2);
   }
 );
 
 // Fails if a session row shows the stored membership start or end, which can end before the
 // session's recorded activity.
 test("each session row shows the session's recorded span in the generation", async () => {
-  const { model, read } = await published();
-  try {
-    const { rows } = await read("project=DEMO", day.query, "sessions");
-    const shown = rows.flatMap(({ roles }) =>
-      roles.flatMap(({ sessions: listed }) =>
-        listed.map(({ sessionId, startedAt, endedAt }) => [sessionId, startedAt, endedAt])
-      )
-    );
-    expect(shown.length).toBeGreaterThan(5);
-    for (const [sessionId, startedAt, endedAt] of shown) {
-      const span = observed(sessions.find(({ id }) => id === sessionId) as Session);
-      expect([sessionId, startedAt, endedAt]).toEqual([
-        sessionId,
-        new Date(span?.[0] ?? 0).toISOString(),
-        new Date(span?.[1] ?? 0).toISOString(),
-      ]);
-    }
-  } finally {
-    model.close();
+  const { read } = await sharedPublication();
+  const { rows } = await read("project=DEMO", day.query, "sessions");
+  const shown = rows.flatMap(({ roles }) =>
+    roles.flatMap(({ sessions: listed }) =>
+      listed.map(({ sessionId, startedAt, endedAt }) => [sessionId, startedAt, endedAt])
+    )
+  );
+  expect(shown.length).toBeGreaterThan(5);
+  for (const [sessionId, startedAt, endedAt] of shown) {
+    const span = observed(sessions.find(({ id }) => id === sessionId) as Session);
+    expect([sessionId, startedAt, endedAt]).toEqual([
+      sessionId,
+      new Date(span?.[0] ?? 0).toISOString(),
+      new Date(span?.[1] ?? 0).toISOString(),
+    ]);
   }
 });
 
 test("a session whose stored span ended before its activity counts that activity everywhere", async () => {
-  const { model, read } = await published();
-  try {
-    const { timeline, rows } = await read("root=DEMO-1&related=DEMO-3", day.query, "sessions");
-    const demo1 = timeline.issues.rows.find(({ key }) => key === "DEMO-1");
-    expect(demo1?.sessions).toBe(4);
-    expect(demo1?.timeByState?.model).toBeGreaterThanOrEqual(10 * H);
-    const lead = rows
-      .find(({ key }) => key === "DEMO-1")
-      ?.roles.find(({ role }) => role.role === "lead");
-    expect(lead?.sessions.map(({ sessionId }) => sessionId).sort()).toEqual(["shared", "stale"]);
-    // The uncertified sessions count in the host receipt of their issue and their scope, also the
-    // one with no activity point in the window.
-    const waiting = "2 sessions waiting for the classifier.";
-    const intervalsOf = (
-      coverage: { source: string; host: string | null; detail: string | null }[]
-    ) =>
-      coverage.find(({ source, host: on }) => source === "intervals" && on === host)?.detail ?? "";
-    expect(intervalsOf(timeline.receipt.coverage)).toContain(waiting);
-    expect(intervalsOf(rows.find(({ key }) => key === "DEMO-3")?.receipt.coverage ?? [])).toContain(
-      waiting
-    );
-  } finally {
-    model.close();
-  }
+  const { read } = await sharedPublication();
+  const { timeline, rows } = await read("root=DEMO-1&related=DEMO-3", day.query, "sessions");
+  const demo1 = timeline.issues.rows.find(({ key }) => key === "DEMO-1");
+  expect(demo1?.sessions).toBe(4);
+  expect(demo1?.timeByState?.model).toBeGreaterThanOrEqual(10 * H);
+  const lead = rows
+    .find(({ key }) => key === "DEMO-1")
+    ?.roles.find(({ role }) => role.role === "lead");
+  expect(lead?.sessions.map(({ sessionId }) => sessionId).sort()).toEqual(["shared", "stale"]);
+  // The uncertified sessions count in the host receipt of their issue and their scope, also the
+  // one with no activity point in the window.
+  const waiting = "2 sessions waiting for the classifier.";
+  const intervalsOf = (
+    coverage: { source: string; host: string | null; detail: string | null }[]
+  ) => coverage.find(({ source, host: on }) => source === "intervals" && on === host)?.detail ?? "";
+  expect(intervalsOf(timeline.receipt.coverage)).toContain(waiting);
+  expect(intervalsOf(rows.find(({ key }) => key === "DEMO-3")?.receipt.coverage ?? [])).toContain(
+    waiting
+  );
 });
 
 test.each([day, shifted])(
   "experiment rows and their total follow the rule, legacy trials included, in $query",
   async ({ query, window }) => {
-    const { model, read } = await published();
-    try {
-      const { timeline, rows } = await read(
-        "experiment=trial-legacy&experiment=trial-modern",
-        query,
-        "roles"
-      );
-      const experimentRows = timeline.experiments?.rows ?? [];
-      expect(experimentRows.map(({ id }) => id)).toEqual(["trial-legacy", "trial-modern"]);
-      for (const item of experimentRows) {
-        expect(measured(item)).toEqual(expected(experimentRow([item.id]), window));
-        const roles = rows.find(({ key }) => key === item.id)?.roles.map(({ role }) => role) ?? [];
-        expect(measured(sum(roles))).toEqual(measured(item));
-      }
-      expect(measured({ ...timeline.totals, buckets: timeline.density })).toEqual(
-        expected(experimentRow(["trial-legacy", "trial-modern"]), window)
-      );
-    } finally {
-      model.close();
+    const { read } = await sharedPublication();
+    const { timeline, rows } = await read(
+      "experiment=trial-legacy&experiment=trial-modern",
+      query,
+      "roles"
+    );
+    const experimentRows = timeline.experiments?.rows ?? [];
+    expect(experimentRows.map(({ id }) => id)).toEqual(["trial-legacy", "trial-modern"]);
+    for (const item of experimentRows) {
+      expect(measured(item)).toEqual(expected(experimentRow([item.id]), window));
+      const roles = rows.find(({ key }) => key === item.id)?.roles.map(({ role }) => role) ?? [];
+      expect(measured(sum(roles))).toEqual(measured(item));
     }
+    expect(measured({ ...timeline.totals, buckets: timeline.density })).toEqual(
+      expected(experimentRow(["trial-legacy", "trial-modern"]), window)
+    );
   }
 );
 
