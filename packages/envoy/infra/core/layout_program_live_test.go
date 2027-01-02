@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -96,6 +97,9 @@ func TestAProgramAloneHearsItsMailAndAnswersAtNative(t *testing.T) {
 		var got []string
 		for {
 			m, err := sub.NextMsg(1)
+			if errors.Is(err, natsgo.ErrNoResponders) {
+				continue
+			}
 			if err != nil {
 				return got
 			}
