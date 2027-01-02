@@ -71,10 +71,10 @@ func URL(t testing.TB) string {
 	return ownURL(t)
 }
 
-// URLInMemory is URL for a test that runs alone and whose result depends on how soon its server
-// answers a write, as a lease's renewal does: other work that keeps the disk busy can hold that
-// answer back for seconds. The server's store is in memory, or on the disk where /dev/shm has no
-// room for it.
+// URLInMemory is URL for a test whose result depends on how soon its server answers a write, as a
+// lease's renewal does: other work that keeps the disk busy can hold that answer back for seconds.
+// The server's store is in memory, or on the disk where /dev/shm has no room for it. That room is
+// small and every test of the Job shares it, so few tests that run beside others may use this.
 func URLInMemory(t testing.TB) string {
 	t.Helper()
 	return ownURL(t, inMemory)
