@@ -1494,7 +1494,11 @@ func (w *workflowRuntime) heldTaskCloseRetros(ctx context.Context, snapshot disp
 			if !retroStandsAfterClose(snapshot, slot, attempt, w.dispatchProject) {
 				continue
 			}
-			worker, err := claim.AgentToken(w.projectID, snapshot.Issue, claim.Agent(taskSlotName(taskAgentKey(snapshot, attempt))))
+			taken, err := w.readTakenPodPlaces(ctx, snapshot)
+			if err != nil {
+				return nil, err
+			}
+			worker, err := claim.AgentToken(w.projectID, snapshot.Issue, taken.slotOf(taskAgentKey(snapshot, attempt)))
 			if err != nil {
 				return nil, err
 			}
@@ -3610,7 +3614,11 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		w.wakeIssueReconcile(snapshot.Issue)
 	}
 	facts, slots, waitingOn := taskGraphInputs(snapshot, local, team, w.clockNow())
-	w.expectPlanAgents(snapshot)
+	taken, err := w.readTakenPodPlaces(ctx, snapshot)
+	if err != nil {
+		return err
+	}
+	w.expectPlanAgents(snapshot, taken)
 	if w.admission != nil && facts.Runnable && waitingOn != "" {
 		cleared, err := w.clearedOutsideTakes(ctx, plans, snapshot.Issue, team)
 		if err != nil {

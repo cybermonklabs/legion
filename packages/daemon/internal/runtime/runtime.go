@@ -354,6 +354,12 @@ type IssuePodPrograms interface {
 	PodLacksProgram(token claim.Token, program string) (pod string, lacks bool)
 }
 
+// IssuePodSlots names the slots that the issue's live pod was built with, its free places (claim.PodPlace) too.
+// It names none where the issue has no live pod.
+type IssuePodSlots interface {
+	IssuePodSlots(issue string) []claim.Agent
+}
+
 type PlanSlotsDrift interface {
 	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
 }

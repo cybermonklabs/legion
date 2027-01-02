@@ -576,6 +576,19 @@ func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (str
 	return string(pod.UID), lack
 }
 
+func (r *Runtime) IssuePodSlots(issue string) []claim.Agent {
+	pod, _ := r.livePodOf(issue)
+	if pod == nil {
+		return nil
+	}
+	built := builtRoles(pod.Spec)
+	slots := make([]claim.Agent, len(built))
+	for i, role := range built {
+		slots[i] = slotOf(role)
+	}
+	return slots
+}
+
 func podLack(pod *corev1.Pod, slot claim.Agent, role claim.Role) runtime.PodLack {
 	built := builtRoles(pod.Spec)
 	return runtime.PodLacks(func(name claim.Role) bool { return len(lackedRoles(built, []claim.Role{name})) > 0 }, slot, role)
