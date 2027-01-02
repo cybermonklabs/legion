@@ -104,12 +104,8 @@ function ProjectIssues({
   return (
     <Tabs
       onValueChange={(next) => {
-        if (next === "done") {
-          navigate(buildDoneIssuesPath(project));
-          return;
-        }
-        onOpen();
-        navigate(buildProjectPath({ kind: "issues", project }));
+        if (next === "done") navigate(buildDoneIssuesPath(project));
+        else onOpen();
       }}
       value={view}
     >
@@ -166,13 +162,15 @@ function ProjectPageContent(): ReactNode {
   );
   const route = parseProjectPath(address.pathname, address.search);
   const projectKey = route?.project;
+  const leaveDone = (project: string, view: IssueView) => {
+    setIssueView(view);
+    navigate(buildProjectPath({ kind: "issues", project }));
+  };
   const pickView = (view: IssueView) => {
     if (view === shownView) return;
     setBoardPress(view === "board" ? pressNow() : undefined);
-    setIssueView(view);
-    if (issuesView === "done" && projectKey !== undefined) {
-      navigate(buildProjectPath({ kind: "issues", project: projectKey }));
-    }
+    if (issuesView === "done" && projectKey !== undefined) leaveDone(projectKey, view);
+    else setIssueView(view);
   };
   const human = useIsHuman();
   const blockedOnYou = useQuery({
@@ -385,7 +383,7 @@ function ProjectPageContent(): ReactNode {
         {shownView === "list" ? (
           <ProjectIssues
             onNotReadable={onNotReadable}
-            onOpen={() => setIssueView("list")}
+            onOpen={() => leaveDone(route.project, "list")}
             project={route.project}
             view={issuesView}
           />
