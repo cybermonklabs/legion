@@ -46,7 +46,10 @@ plant() {
         printf 'after the cancellation, the start said: dispatch task start: no task is ready'
       ;;
     lost-sent)
-      jq '([range(length) as $at | select(.[$at].payload.kind? == "task-waiting") | $at] | last) as $again | .[$again].key += "/again"' "$2/published.json" >"$3/published.json" &&
+      jq --slurpfile work "$2/work.json" '
+        first($work[0].attempts[] | select(.definition.role == "implementer")).id as $task |
+        ([range(length) as $at | select(.[$at].payload | .kind? == "task-waiting" and .attempt == $task) | $at] | last) as $again |
+        .[$again].key += "/again"' "$2/published.json" >"$3/published.json" &&
         printf 'the launch was announced with 2 messages'
       ;;
     lost-daemon)
@@ -109,13 +112,18 @@ judge_sent() {
     ($case == "lost-daemon") as $stopped |
     [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts | ($attempts[0] // null) as $task |
     [$published[0][] | select(.payload.kind? == "task-waiting" and .payload.attempt == $task.id and .payload.launch == 1)] as $sent |
-    [$sent[] | select(.status != null and .status < 300)] as $took |
+    def taken: .status != null and .status < 300;
+    [$sent[] | select(taken)] as $took |
+    (first(range($sent | length) as $at | select($sent[$at] | taken) | $at) // null) as $lost |
     [$last[0][] | select(.kind == "message" and (.text | contains("attempt \($task.id), launch 1.")))] as $read |
     if ($met[0][0].requests // 0) == 0 or $task == null then "UNKNOWN the fault met no message about a task"
     elif any($sent[]; .key == "") then "UNKNOWN a message has no key"
+    elif $stopped and ($sent == [] or $sent[0].at >= $stop[0].start) then "UNKNOWN the daemon had not tried to send the message when it stopped"
     elif $stopped and any($took[]; .at < $stop[0].start) then "UNKNOWN the message went out before the daemon stopped"
     elif $stopped and $took == [] then "the daemon that started again sent no message about the launch"
-    elif $took == [] then "the daemon did not send the message again after its answer was lost"
+    elif $took == [] then "UNKNOWN Envoy took no message about the task"
+    elif ($stopped | not) and $met[0][0].requests <= $lost then "UNKNOWN the answer of Envoy to the first message that it took was not lost"
+    elif ($stopped | not) and ($took | length) < 2 then "the daemon did not send the message again after its answer was lost"
     elif ([$sent[].key] | unique | length) > 1 then "the launch was announced with \([$sent[].key] | unique | length) messages"
     elif $read == [] then "the message is not in the conversation"
     elif ($read | length) > 1 then "the message is \($read | length) times in the conversation"
@@ -195,7 +203,7 @@ judge_v1() {
     [$programs[0][] | select(.role == "implementer")] as $ran |
     (first($reported[0].attempts[] | select(.definition.role == "implementer" and .report != null)) // null) as $first |
     (first($work[0].attempts[] | select(.definition.role == "implementer" and .id != $first.id)) // null) as $second |
-    (first(range($said | length) as $at | select($said[$at] | .kind == "call" and (.name // "" | endswith("handoff_complete"))) | $at) // null) as $report |
+    (first(range($said | length) as $at | select($said[$at] | .kind == "call" and (.name // "" | test("^(mcp__legion__)?legion$")) and (.text | fromjson | .op? == "handoff_complete")) | $at) // null) as $report |
     (if $report == null then null else first(range($report; $said | length) as $at | select($said[$at].kind == "answer" and ($said[$at + 1].kind // "message") == "message") | $at) // null end) as $end |
     (if $second == null then null else first(range($said | length) as $at | select($said[$at] | .kind == "message" and (.text | contains($second.id))) | $at) // null end) as $told |
     if $ran == [] or any($ran[]; .way != "v1") then "UNKNOWN the implementer does not run in the way of Legion v1"
@@ -266,14 +274,16 @@ test_start() {
   same "the control of start-taken" "$(judge_taken "$work/planted-taken")" "$want"
   same "the lines of the agent one" "$(printf '5\t0\t\n8\t1\tdispatch: no\ttask\n9\t' | asked_in)" '[{"at":5,"code":"0","said":""},{"at":8,"code":"1","said":"dispatch: no\ttask"}]'
 
-  again=$(sent_at 60 a) read=$(waits_for 61 a) of_a=$(sent_at 20 a | jq -c '.status = null')
+  again=$(sent_at 60 a) read=$(waits_for 61 a) of_a=$(sent_at 20 a) refused_a=$(sent_at 10 a | jq -c '.status = 404')
   one=sent
-  files last "[$read,$(call_at 62 'dispatch task start'),$(line_at 90 answer 'It is done.')]" work "$(work_with "$(task a r1)")" published "[$of_a,$again]" met '[{"requests":1},{"requests":4}]' stop null
+  files last "[$read,$(call_at 62 'dispatch task start'),$(line_at 90 answer 'It is done.')]" work "$(work_with "$(task a r1)")" published "[$refused_a,$of_a,$again]" met '[{"requests":3},{"requests":4}]' stop null
   expect lost-sent ""
   expect lost-sent "UNKNOWN the fault met no message about a task" met '[{"requests":0},{"requests":4}]'
   expect lost-sent "UNKNOWN the fault met no message about a task" work "$(work_with)"
   expect lost-sent "UNKNOWN a message has no key" published "[$of_a,$(jq -c '.key = ""' <<<"$again")]"
-  expect lost-sent "the daemon did not send the message again after its answer was lost" published "[$of_a]"
+  expect lost-sent "UNKNOWN Envoy took no message about the task" published "[$refused_a]"
+  expect lost-sent "UNKNOWN the answer of Envoy to the first message that it took was not lost" met '[{"requests":1},{"requests":4}]'
+  expect lost-sent "the daemon did not send the message again after its answer was lost" published "[$refused_a,$of_a]"
   expect lost-sent "the launch was announced with 2 messages" published "[$of_a,$(jq -c '.key = "other"' <<<"$again")]"
   expect lost-sent "" published "[$of_a,$again,$(sent_at 70 b)]"
   expect lost-sent "the message is not in the conversation" last "[$(waits_for 61 b),$(call_at 62 'dispatch task start')]"
@@ -283,11 +293,14 @@ test_start() {
   expect lost-sent "the task has no report" work "$(work_with "$(task a '')")"
   want=$(plant lost-sent "$work/sent" "$work/planted-sent")
   same "the control of lost-sent" "$(judge_sent lost-sent "$work/planted-sent")" "$want"
-  expect lost-daemon "" stop '{"start":30,"end":50}'
-  expect lost-daemon "UNKNOWN the message went out before the daemon stopped" stop '{"start":30,"end":50}' published "[$(sent_at 20 a),$again]"
-  expect lost-daemon "the daemon that started again sent no message about the launch" stop '{"start":30,"end":50}' published "[$of_a]"
-  echo '{"start":30,"end":50}' >"$work/sent/stop.json"
-  want=$(plant lost-daemon "$work/sent" "$work/planted-daemon")
+  one=daemon
+  files last "[$read,$(call_at 62 'dispatch task start'),$(line_at 90 answer 'It is done.')]" work "$(work_with "$(task a r1)")" published "[$(jq -c '.status = null' <<<"$of_a"),$again]" met '[{"requests":1}]' stop '{"start":30,"end":50}'
+  expect lost-daemon ""
+  expect lost-daemon "UNKNOWN the daemon had not tried to send the message when it stopped" published "[$(sent_at 20 b),$again]"
+  expect lost-daemon "UNKNOWN the daemon had not tried to send the message when it stopped" published "[$(sent_at 20 b)]"
+  expect lost-daemon "UNKNOWN the message went out before the daemon stopped" published "[$of_a,$again]"
+  expect lost-daemon "the daemon that started again sent no message about the launch" published "[$(jq -c '.status = null' <<<"$of_a")]"
+  want=$(plant lost-daemon "$work/daemon" "$work/planted-daemon")
   same "the control of lost-daemon" "$(judge_sent lost-daemon "$work/planted-daemon")" "$want"
 
   of_both=$(jq -c '. + [{"at":30,"kind":"call","text":"{}"}]' "$work/message/last.json")
@@ -348,7 +361,7 @@ test_start() {
   want=$(plant lost-retro "$work/retro" "$work/planted-retro")
   same "the control of lost-retro" "$(judge_retro "$work/planted-retro")" "$want"
 
-  reports_v1() { jq -cn --argjson at "$1" '{$at, id: "r\($at)", kind: "call", name: "mcp__legion__handoff_complete", text: "{\"summary\":\"done\"}"}'; }
+  reports_v1() { jq -cn --argjson at "$1" '{$at, id: "r\($at)", kind: "call", name: "mcp__legion__legion", text: "{\"op\":\"handoff_complete\",\"summary\":\"done\"}"}'; }
   sleeps() { local at; for at in $(seq "$1" "$2"); do call_at "$at" 'sleep 6'; done | paste -sd ,; }
   text_of() { line_at "$1" message "Do it. Task report identity: {\"run\":\"$2\",\"launch\":1}"; }
   slots() { jq -c --argjson ready "$1" '.tasks = [{key: "key-a", role: "implementer"}, ({key: "key-b", role: "implementer"} + $ready)]'; }
@@ -395,11 +408,10 @@ taken_now() {
 new_done() { works_now && wrong=$(judge_taken "$dir") && [[ $wrong != *'planned the task again'* && $wrong != 'the new task did not start' && $wrong != 'the new task has no report' ]]; }
 
 v1_reported() { works_now && jq -e 'any(.attempts[]; .definition.role == "implementer" and .report != null)' "$dir/work.json" >/dev/null && cp "$dir/work.json" "$dir/reported.json"; }
-v1_over() { works_now && keep conversation last && wrong=$(judge_v1 "$dir") && [[ $wrong != *'has no end' && $wrong != *'never came'* ]]; }
+v1_over() { works_now && keep conversation last && wrong=$(judge_v1 "$dir") && [[ $wrong != *'did not report its first task' && $wrong != *'has no end' && $wrong != *'fewer than 8'* && $wrong != *'never came'* ]]; }
 
 announced_twice() {
-  keep published published && jq -e '[.[] | select(.payload.kind? == "task-waiting")] | group_by([.payload.attempt, .payload.launch])
-    | any(.[]; length > 1 and (.[-1].status | . != null and . < 300))' "$dir/published.json" >/dev/null
+  keep published published && jq -e '[.[] | select(.payload.kind? == "task-waiting" and (.payload.task | contains("#first@")) and .status != null and .status < 300)] | length > 1' "$dir/published.json" >/dev/null
 }
 
 # control JUDGE...: what the judge says of the files of this run with a fault planted in them, and the end of the case
@@ -470,19 +482,17 @@ run_retro() {
 }
 
 run_sent() {
-  local began_at
+  local began_at action=refuse of_first='task-waiting.*#first@|#first@.*task-waiting'
   faulty=yes
   echo null >"$dir/stop.json"
+  [ "$case" = lost-daemon ] || action=lose-answer
+  staging on "$issue" envoy "$action" --from daemon --body "$of_first" || unknown "the fault did not start"
   if [ "$case" = lost-sent ]; then
-    staging on "$issue" envoy lose-answer --from daemon --body task-waiting --times 1 || unknown "the fault did not start"
+    within 3600 "Dispatch has the start of an implementer" works_now || unknown "no implementer started"
     staging on "$issue" dispatch status:503 --from pod --match '^GET /api/internal/agents/[^/]+/task([?]|$)' || unknown "the fault did not start"
+    within 900 "Envoy took the message about the task two times" announced_twice || true
   else
-    staging on "$issue" envoy refuse --from daemon --body task-waiting || unknown "the fault did not start"
-  fi
-  within 3600 "the daemon sent the message about the task" met_start || unknown "the daemon sent no message about a task"
-  if [ "$case" = lost-sent ]; then
-    within 600 "the daemon sent it again" announced_twice || true
-  else
+    within 3600 "the daemon could not send the message about the task" met_start || unknown "the daemon sent no message about the task"
     stopped=yes began_at=$(date +%s)
     staging "do" "$issue" daemon stop || unknown "the daemon did not stop"
   fi
