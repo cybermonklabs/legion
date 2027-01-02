@@ -54,8 +54,8 @@ func withTaskStartPass(ctx context.Context, pass *taskStartPass) context.Context
 }
 
 // noteTaskProcessStart notes that the roster pass ctx carries (withTaskStartPass) asks the machine of claim token to
-// start its task process (runSelectedTask). It notes the start whether or not the machine then starts the process.
-// Outside a pass it notes nothing.
+// start its task process (taskStart.startForMessage, taskStart.start). It notes the start whether or not the machine
+// then starts the process. Outside a pass it notes nothing.
 func noteTaskProcessStart(ctx context.Context, token claim.Token) {
 	pass, ok := ctx.Value(taskStartPassKey{}).(*taskStartPass)
 	if !ok || pass == nil {
@@ -140,6 +140,10 @@ func (w *workflowRuntime) answerTaskStarts(ctx context.Context, pass *taskStartP
 	pass.answered = true
 	if len(pass.asked) == 0 {
 		return nil
+	}
+	if w.beforeTaskStartAnswers != nil {
+		// A test's hook, nil in production: it runs after the pass's starts and before the pass reads the issue's hold.
+		w.beforeTaskStartAnswers(ctx, pass.issue)
 	}
 	if hold, err := w.taskWorkHold(ctx, pass.issue); hold != taskWorkFree || err != nil {
 		w.taskStartAsks.keep(pass.issue, pass.asked...)
