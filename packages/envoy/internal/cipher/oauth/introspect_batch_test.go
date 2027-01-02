@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -18,16 +19,19 @@ var batchReader = identity.Account{Kind: "kubernetes", Address: "system:servicea
 
 func TestAHoldCheckThatPanicsLeavesItsPersonUncheckable(t *testing.T) {
 	t.Parallel()
+	var panicOnCheck atomic.Bool
 	f := newExchangeFixture(t, func(c *oauth.Config) {
 		c.Exchange.Hold = hold.New(func(_ context.Context, login string) hold.Verdict {
-			if login == person {
+			if login == person && panicOnCheck.Load() {
 				panic("the stand-in's hold check panics")
 			}
 			return hold.Verdict{Kind: hold.Served, Person: login}
 		})
 	})
-	ada := f.devBoxToken(t, newKey(t), person)
+	adaKey := newKey(t)
+	ada := f.devBoxToken(t, adaKey, person)
 	bob := f.devBoxToken(t, newKey(t), servedBob)
+	panicOnCheck.Store(true)
 
 	tokens := []string{ada, bob, ada, bob}
 	results, err := f.provider.IntrospectBatch(t.Context(), tokens, batchReader)
@@ -54,4 +58,9 @@ func TestAHoldCheckThatPanicsLeavesItsPersonUncheckable(t *testing.T) {
 				uncheckable.Verdict.Person, cause, hold.CodeUncheckable, person)
 		}
 	}
+
+	before := f.count(t, "oauth_access_tokens")
+	status, body := f.exchange(t, exchangeForm(ada, oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), adaKey)
+	expectTrade(t, "a token trade while the hold check panics", status, body, http.StatusInternalServerError, "server_error", uncheckableWords)
+	expectNothingMinted(t, f, "the uncheckable trade", before)
 }

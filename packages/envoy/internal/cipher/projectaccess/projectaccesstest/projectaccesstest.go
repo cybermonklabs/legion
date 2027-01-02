@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -200,6 +201,7 @@ func (s *Server) HoldSource(_ context.Context, person string) hold.Verdict {
 	switch {
 	case s.holdUncheckable:
 		verdict.Kind = hold.Uncheckable
+		verdict.Err = errors.New("test hold source is unavailable")
 	case s.held[person]:
 		verdict.Kind = hold.Held
 	}

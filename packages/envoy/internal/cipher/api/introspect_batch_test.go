@@ -673,8 +673,8 @@ func TestABatchLogsTheHoldUncheckableCauseOnce(t *testing.T) {
 	if attrs["person"] != servedBob {
 		t.Errorf("logged person = %q, want %q", attrs["person"], servedBob)
 	}
-	if attrs["error"] == "" {
-		t.Fatalf("logged error is empty, want the underlying Verdict.Err cause")
+	if want := "test hold source is unavailable"; attrs["error"] != want {
+		t.Fatalf("logged error = %q, want the source error %q", attrs["error"], want)
 	}
 	for i, item := range results {
 		if strings.Contains(item.Error.Message, attrs["error"]) {
@@ -685,8 +685,11 @@ func TestABatchLogsTheHoldUncheckableCauseOnce(t *testing.T) {
 	for i, token := range []string{first, second} {
 		_, err := b.deps.OAuth.IntrospectAs(testwait.Context(t), token, inCluster(listenerAccount))
 		var uncheckable *oauth.HoldUncheckableError
-		if !errors.As(err, &uncheckable) || uncheckable.Verdict.Err == nil || uncheckable.Verdict.Err.Error() == "" {
-			t.Fatalf("provider result[%d] = %v, want HoldUncheckableError with a nonempty underlying cause", i, err)
+		if !errors.As(err, &uncheckable) {
+			t.Fatalf("provider result[%d] = %T %v, want *oauth.HoldUncheckableError", i, err, err)
+		}
+		if uncheckable.Verdict.Err == nil || !errors.Is(err, uncheckable.Verdict.Err) {
+			t.Fatalf("provider result[%d] did not wrap the hold source's error: %v", i, err)
 		}
 		cause := uncheckable.Verdict.Err.Error()
 		if strings.Contains(results[i].Error.Message, cause) {

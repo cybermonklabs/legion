@@ -3,9 +3,6 @@ package oauth
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
-	"runtime/debug"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -36,9 +33,8 @@ type IntrospectionResult struct {
 // fails the whole call with *oauthstore.IssuerUnavailableError rather than answering any token.
 // Every live position's validity is counted from one reading of the provider's clock, taken once
 // every position's token checks and hold decision are done, as IntrospectAs counts its one
-// answer's (withValidity). The hold gate is asked on goroutines of the call's own, where no HTTP
-// server recovers a panic, so a check that panics leaves its person uncheckable (decideHold)
-// rather than ending the broker.
+// answer's (withValidity). The hold gate turns a panicking source into an uncheckable
+// verdict even on the batch's goroutines.
 func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader identity.Account) ([]IntrospectionResult, error) {
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
@@ -138,7 +134,7 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 	deciding.SetLimit(4)
 	for i, person := range distinct {
 		deciding.Go(func() error {
-			verdicts[i] = p.decideHold(ctx, person)
+			verdicts[i] = p.exchange.Hold.Decide(ctx, person)
 			return nil
 		})
 	}
@@ -156,20 +152,4 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 		results[i].Answer = withValidity(results[i].Answer, now)
 	}
 	return results, nil
-}
-
-// decideHold is the hold gate's verdict on person (hold.Gate.Decide) for IntrospectBatch, which
-// asks it on a goroutine of its own, where no HTTP server recovers a panic. A check that panics is
-// the person's verdict, Uncheckable, so each of their positions is a *HoldUncheckableError (503
-// HOLD_UNCHECKABLE) and none is answered inactive. Its Err names the panic's value, and the panic
-// is logged once at ERROR with its stack.
-func (p *Provider) decideHold(ctx context.Context, person string) (verdict hold.Verdict) {
-	defer func() {
-		if r := recover(); r != nil {
-			err := fmt.Errorf("hold: checking %s panicked: %v", person, r)
-			slog.Error("broker: a batch introspection's hold check panicked", "error", err, "stack", string(debug.Stack()))
-			verdict = hold.Verdict{Kind: hold.Uncheckable, Person: person, Err: err}
-		}
-	}()
-	return p.exchange.Hold.Decide(ctx, person)
 }
