@@ -2526,7 +2526,10 @@ test("in the Inbox a decision's card offers Quote reply and Define, and its bloc
   await expectQuoted(answer, "> flip audit\n\n");
 
   await answer.fill("");
-  await releaseFocus(page);
+  await frame
+    .locator("[data-proof-block-content] p")
+    .first()
+    .click({ position: { x: 2, y: 2 } });
   await selectAcross(
     frame.locator("[data-proof-block-content]"),
     "flip audit",

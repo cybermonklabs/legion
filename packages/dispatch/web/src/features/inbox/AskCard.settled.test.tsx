@@ -8,7 +8,13 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { quotableSelection } from "../threads/quote-reply";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
-import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import {
+  answeredAsk,
+  installAskCardApiMocks,
+  openAsk,
+  renderCard,
+  thread,
+} from "./ask-card-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -134,6 +140,51 @@ for (const [state, ask] of [
     }
   });
 }
+
+test("a framed card's open decision quotes words selected from its block's question into its options", async () => {
+  const block = document.createElement("section");
+  block.setAttribute("data-proof-block-type", "ask");
+  const header = document.createElement("div");
+  header.setAttribute("data-quote-skip", "");
+  const content = document.createElement("div");
+  content.setAttribute("data-proof-block-content", "");
+  const words = document.createElement("p");
+  words.textContent = "Which release path?";
+  content.append(words);
+  const footer = document.createElement("div");
+  footer.setAttribute("data-quote-skip", "");
+  block.append(header, content, footer);
+  const holdBlock = (host: HTMLDivElement | null) => host?.append(block);
+  const ask = openAsk();
+  const { view } = renderCard(
+    <AskCard
+      ask={ask}
+      decisionDocument={{
+        drawn: <div ref={holdBlock} />,
+        slots: { footer, header, question: undefined },
+      }}
+      headFrame={AskCardHeadFrame}
+      head={HEAD}
+      initialThread={thread(ask)}
+      variant="full"
+    />
+  );
+  try {
+    const [option] = await within(footer).findAllByText("Ship");
+    const question = words.firstChild;
+    const label = option?.firstChild;
+    if (question == null || label == null) throw new Error("no words to select");
+    const range = document.createRange();
+    range.setStart(question, "Which ".length);
+    range.setEnd(label, "Ship".length);
+    getSelection()?.removeAllRanges();
+    getSelection()?.addRange(range);
+    expect(quotableSelection()?.blocks).toEqual(["release path?", "Ship"]);
+  } finally {
+    getSelection()?.removeAllRanges();
+    view.unmount();
+  }
+});
 
 for (const [state, ask] of [
   ["answered", answeredAsk()],
