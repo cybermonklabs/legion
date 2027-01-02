@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// linkOrigin is the canonical origin of the Dispatch the link tests give the check run.
 const linkOrigin = "https://dispatch.example.test"
 
 // TestTheCheckRunLinksEachStoredDecisionAtItsRevision: on Dispatch's canonical origin, the line
@@ -65,6 +64,7 @@ func TestTheCheckRunNamesOnlyTheCommandWhereDispatchHasNoOrigin(t *testing.T) {
 // whose summary links each deciding pull request's decision at the revision the writer stored,
 // and names nothing of the issue of a private project.
 func TestTheWriterLinksEachPostedDecisionOnItsOrigin(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.writer.Origin = linkOrigin
 	r.pull(1, head1, issue1)
@@ -95,5 +95,43 @@ func TestTheWriterLinksEachPostedDecisionOnItsOrigin(t *testing.T) {
 	}
 	if private := runs[head2]; strings.Contains(private.Summary, "PRIV") || strings.Contains(private.Title, "PRIV") {
 		t.Errorf("the run of a private project's pull request names its issue: %q %q", private.Title, private.Summary)
+	}
+}
+
+func TestRemovingTheLastOwnerReplacesTheFormerSuccess(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t)
+	r.pull(1, head1, "")
+	r.exec(`insert into issue_external_links (issue_key, url, kind)
+		values ($1, 'https://github.com/' || $2 || '/pull/1', 'pull_request')`, issue1, wRepo)
+	r.reader.pass(issue1, 1, head1)
+	r.round()
+	r.wantConclusion(head1, "success", "the pull request belonged to the issue that linked it")
+	r.exec(`delete from issue_external_links where issue_key = $1`, issue1)
+	r.round()
+	run := r.runs()[head1]
+	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "#1 has no issue") || r.marks(issue1) != 0 {
+		t.Fatalf("removing the last issue link left %+v, want a no-owner failure with the old owner's mark served", run)
+	}
+}
+
+func TestAChangedOriginRepostsTheLinksOnce(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.reader.pass(issue1, 1, head1)
+	r.passOf(r.writer)
+	newOrigin := r.writerOf(wApp, wRepo)
+	newOrigin.Origin = linkOrigin
+	r.passOf(newOrigin)
+	if run := r.runs()[head1]; !strings.Contains(run.Summary, linkOrigin) {
+		t.Fatalf("after the origin changed the run has summary %q, want a link to %s", run.Summary, linkOrigin)
+	}
+	r.passOf(newOrigin)
+	restarted := r.writerOf(wApp, wRepo)
+	restarted.Origin = linkOrigin
+	r.passOf(restarted)
+	if posts := r.github.Posted(); len(posts) != 2 {
+		t.Fatalf("after passes and a restart at the same origin GitHub got %d writes, want exactly two", len(posts))
 	}
 }

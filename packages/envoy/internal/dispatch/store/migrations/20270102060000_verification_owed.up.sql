@@ -3,20 +3,17 @@
 -- one answer of whether the writer's check run stands at a head.
 --
 -- verification_owed holds one row for each issue whose open pull requests the writer owes a
--- decision. Every mark goes through verification_owe, one upsert: it adds the row, or moves a row
--- that stands to its next generation (gen), due at once with no failure. So the table holds one row
--- for each owed issue however often its inputs change, whether or not a writer runs. The writer
--- deletes a row, or backs it off, only where both its id and its generation are still the ones it
--- read, so a mark made while it decided is never lost. A new row starts at generation 1 again, and
--- its new id tells it from the row it replaces. No foreign key: a mark takes no lock on the issue's
--- row. The triggers that call verification_owe come in the migrations after this one, one migration
--- for each input table, since each takes that table's SHARE ROW EXCLUSIVE lock.
+-- decision. Input writes append to verification_owed_pending without taking the issue mark's row
+-- lock. At commit the deferred trigger drains the transaction's keys in issue order and advances
+-- each issue's generation once, due at once with no failure. A writer settles a mark only when
+-- both its id and its generation still match the row it read. A new row starts at generation 1,
+-- and its id distinguishes it from the row it replaces. No foreign key takes a lock on the issue.
+-- The triggers on the input tables come later, one migration per table, since each takes the
+-- table's SHARE ROW EXCLUSIVE lock.
 --
--- verification_writer_scope holds one row: the GitHub App and the repositories (lower-case, sorted)
--- that the owed marks were last prepared for. A writer whose App or repositories differ marks every
--- open pull request of its own repositories and records its scope in one transaction, before it
--- serves any mark: a writer of other repositories may have served an issue's mark without deciding
--- a head outside its scope, and a run of another App is not this writer's.
+-- verification_writer_scope records the App, repositories and origin that the writer last
+-- prepared the marks for. When scope changes, the writer marks every open pull request of its
+-- repositories in the transaction that records the new scope.
 --
 -- verification_decisions keeps every decision the writer stored, each with its revision. A stored
 -- decision is never changed or removed: the check run, the route and the command name it by that
@@ -31,6 +28,7 @@ create table verification_owed (
     id bigint generated always as identity primary key,
     issue_key text not null unique,
     gen bigint not null default 1,
+    xact_id xid8 not null default pg_current_xact_id(),
     due_at timestamptz not null default now(),
     -- failures counts the writer's failed rounds of the mark, a small number.
     -- squawk-ignore prefer-bigint-over-int
@@ -38,10 +36,17 @@ create table verification_owed (
 );
 create index verification_owed_due on verification_owed (due_at, id);
 
+create table verification_owed_pending (
+    xact_id xid8 not null default pg_current_xact_id(),
+    issue_key text not null
+);
+create index verification_owed_pending_xact on verification_owed_pending (xact_id);
+
 create table verification_writer_scope (
     id boolean primary key default true check (id),
     app_id bigint not null,
     repos text[] not null,
+    origin text not null default '',
     prepared_at timestamptz not null default now()
 );
 
@@ -57,18 +62,25 @@ create table verification_decisions (
     legion_pr boolean not null,
     counted jsonb not null,
     missing jsonb not null,
-    decided_at timestamptz not null default now()
+    decided_at timestamptz not null default now(),
+    -- The route reads counted and missing as JSON arrays of items, and a decision passes when
+    -- nothing is missing. A stored decision is never changed, so a row that broke either rule would
+    -- answer every read of its revision wrongly or not at all.
+    constraint verification_decisions_counted_array check (jsonb_typeof(counted) = 'array'),
+    constraint verification_decisions_missing_array check (jsonb_typeof(missing) = 'array'),
+    constraint verification_decisions_pass_when_nothing_missing check (pass = (missing = '[]'::jsonb))
 );
 create index verification_decisions_pull_head_issue on verification_decisions (lower(repo), number, head_sha, issue_key, revision desc);
 create index verification_decisions_pull on verification_decisions (lower(repo), number, revision desc);
 create index verification_decisions_head on verification_decisions (lower(repo), head_sha, revision desc);
 
--- The read login reads the three tables whole: none holds a secret.
+-- The read login gets column-level access to every column of these tables.
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (id, issue_key, gen, due_at, failures) on verification_owed to dispatch_reader;
-    grant select (id, app_id, repos, prepared_at) on verification_writer_scope to dispatch_reader;
+    grant select (id, issue_key, gen, xact_id, due_at, failures) on verification_owed to dispatch_reader;
+    grant select (xact_id, issue_key) on verification_owed_pending to dispatch_reader;
+    grant select (id, app_id, repos, origin, prepared_at) on verification_writer_scope to dispatch_reader;
     grant select (revision, repo, number, head_sha, issue_key, pass, legion_pr, counted, missing, decided_at)
       on verification_decisions to dispatch_reader;
   end if;
@@ -91,18 +103,43 @@ create trigger verification_decisions_append_only
   before update or delete on verification_decisions
   for each row execute function verification_decisions_append_only();
 
--- verification_owe marks an issue owed and wakes the writer, in the caller's transaction: it adds
--- the issue's row, or moves the row to its next generation, due at once with no failure. A null or
--- empty key marks nothing.
+-- verification_owe queues a mark without locking the issue's standing mark. A null or empty key
+-- queues nothing.
 create function verification_owe(p_issue text) returns void language plpgsql as $$
 begin
   if p_issue is null or p_issue = '' then
     return;
   end if;
-  insert into verification_owed as owed (issue_key) values (p_issue)
-  on conflict (issue_key) do update set gen = owed.gen + 1, due_at = now(), failures = 0;
-  perform pg_notify('dispatch_verification_owed', '');
+  insert into verification_owed_pending (issue_key) values (p_issue);
 end $$;
+
+create function verification_owe_keys(p_keys text[]) returns setof text
+language sql stable as $$
+  select distinct issue_key from unnest(p_keys) pending(issue_key) where issue_key <> ''
+$$;
+
+create function verification_flush_owed() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+  with pending as (
+    delete from verification_owed_pending where xact_id = new.xact_id returning issue_key
+  )
+  insert into verification_owed as owed (issue_key, xact_id)
+  select issue_key, new.xact_id
+  from verification_owe_keys(array(select issue_key from pending)) keys(issue_key)
+  order by issue_key collate "C"
+  on conflict (issue_key) do update set gen = owed.gen + 1, due_at = now(), failures = 0,
+    xact_id = excluded.xact_id
+  where owed.xact_id is distinct from excluded.xact_id;
+  if found then
+    perform pg_notify('dispatch_verification_owed', '');
+  end if;
+  return null;
+end $$;
+revoke all on function verification_flush_owed() from public;
+
+create constraint trigger verification_flush_owed after insert on verification_owed_pending
+  deferrable initially deferred for each row execute function verification_flush_owed();
 
 -- verification_owe_head marks the issue of each open pull request of a repository at one head. The
 -- run at a head is decided by every pull request that decides there, so a change of which pull
@@ -287,13 +324,9 @@ end
 $$;
 revoke all on function verification_owe_on_design_gate_publications() from public;
 
--- A pull request head row marks the issues that own the pull request, before and after, where its
--- repository, number, head, base, state or issue moves, or where the repository proof of its head
--- appears, changes or becomes unread. It then also marks every open pull request at its head before
--- and after (verification_owe_head), since those changes change which pull requests decide there.
--- Where its head moves, its head branch moves, the row comes or goes, or that proof changes, it also
--- marks the pull requests stacked on its head branch, since a stacked pull request reads its base's
--- head and that head's proof.
+-- A pull request head change marks the issues that hold the pull request before and after, as
+-- well as the issues of its head's other open pull requests. A change of its head, branch, state
+-- or repository proof also marks the pull requests stacked on its head branch.
 create function verification_owe_on_pull_request_heads() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -313,22 +346,25 @@ begin
     proof_moved := before_proof is distinct from after_proof;
   end if;
   if tg_op <> 'UPDATE' or proof_moved
-     or (old.repo, old.number, old.head_sha, old.base_ref, old.state, old.issue_key)
-        is distinct from (new.repo, new.number, new.head_sha, new.base_ref, new.state, new.issue_key) then
+     or (old.repo, old.number, old.head_sha, old.base_ref, old.state, old.issue_key, old.head_ref, old.read_via)
+        is distinct from (new.repo, new.number, new.head_sha, new.base_ref, new.state, new.issue_key, new.head_ref, new.read_via) then
     if tg_op <> 'INSERT' then
-      perform verification_owe(old.issue_key);
-      perform verification_owe(verification_pr_issue(old.repo, old.number));
+      if old.issue_key is not null then
+        perform verification_owe(old.issue_key);
+      elsif old.read_via is null then
+        perform verification_owe((select min(holder)
+          from check_states_link_holders(array[lower(old.repo)], old.number) holder));
+      end if;
       perform verification_owe_head(old.repo, old.head_sha);
     end if;
     if tg_op <> 'DELETE' then
-      perform verification_owe(new.issue_key);
       perform verification_owe(verification_pr_issue(new.repo, new.number));
       perform verification_owe_head(new.repo, new.head_sha);
     end if;
   end if;
   if tg_op <> 'UPDATE' or proof_moved
-     or (old.repo, old.number, old.head_sha, old.head_ref)
-        is distinct from (new.repo, new.number, new.head_sha, new.head_ref) then
+     or (old.repo, old.number, old.head_sha, old.head_ref, old.state)
+        is distinct from (new.repo, new.number, new.head_sha, new.head_ref, new.state) then
     if tg_op <> 'INSERT' then
       perform verification_owe_stacked(old.repo, old.head_ref);
     end if;
@@ -595,8 +631,7 @@ revoke all on function verification_owe_on_workflow_task_pull_requests() from pu
 -- repository is in that scope, and no issue that owns a pull request open at that head holds an
 -- owed mark, due or in its backoff: a run outside the scope is one no writer keeps, and a mark says
 -- that the issue's inputs moved and the writer has not decided it again. No row where no confirmed
--- run stands at the head. The writer posts under the repository's lower-case name, and a reader may
--- give either that name or the exact one.
+-- run stands at the head under the writer's canonical lower-case repository name.
 create function verification_published(p_repo text, p_head text)
 returns table (check_run_id bigint, conclusion text, revision bigint, app_id bigint, completed_at timestamptz, posted boolean)
 language sql stable as $$
@@ -609,7 +644,5 @@ language sql stable as $$
            join verification_owed o on o.issue_key = verification_pr_issue(h.repo, h.number)
            where lower(h.repo) = lower(p_repo) and h.head_sha = p_head and h.state = 'open')
   from check_run_verdicts v
-  where v.repo in (p_repo, lower(p_repo)) and v.head_sha = p_head and v.check_name = 'Dispatch verification' and v.confirmed
-  order by (v.repo = p_repo) desc, v.repo collate "C"
-  limit 1
+  where v.repo = lower(p_repo) and v.head_sha = p_head and v.check_name = 'Dispatch verification' and v.confirmed
 $$;
