@@ -1196,6 +1196,7 @@ export type OpenHostRecords = (input: {
 
 interface ClaudeRecordsConfig {
   readonly configDir: string
+  readonly claudeStartedAt?: number
   readonly requiresKeeper: boolean
   readonly keeper?: ClaudeKeeper
   readonly ready?: () => Promise<void>
@@ -2486,8 +2487,8 @@ function openClaudeRecords(
       config.keeper ??
       (config.requiresKeeper ? createClaudeKeeper({ sessionId: binding.sessionId }) : undefined)
     const pod = launcher === undefined ? {} : { keeper: watchKeeperOwner(launcher, replaced) }
-    const { configDir } = config
-    const records = createClaudeHostRecords({ binding, configDir, steps, ...pod })
+    const { claudeStartedAt, configDir } = config
+    const records = createClaudeHostRecords({ binding, claudeStartedAt, configDir, steps, ...pod })
     const restored = await takeOverClaudeRecords({
       binding,
       records,
@@ -6655,6 +6656,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       "envoy-channel: the Legion bridge is older than this plugin and confirms no message\n",
     )
   }
+  const claudeStartedAt = processStartedAt(process.ppid, Date.now())
   const hostRecords = sessionHostRecords({
     served: identity.id,
     transcript: claudeRuntimeId,
@@ -6878,7 +6880,9 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
           identity,
           connection,
           notifier,
-          ...(hostRecords === undefined ? {} : { hostRecords }),
+          ...(hostRecords === undefined
+            ? {}
+            : { hostRecords: { ...hostRecords, claudeStartedAt } }),
           askedFile: configuredValue(process.env[ASKED_FILE_VAR]),
           clockOffset: () => serverClock.offset(),
           claudeStop: {
@@ -6941,7 +6945,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
           ...(paneCards === undefined ? {} : { paneCards }),
           link,
           sessionId: identity.id,
-          startedAt: processStartedAt(process.ppid, Date.now()),
+          startedAt: claudeStartedAt,
           ...(live.turnStop === undefined ? {} : { turnStop: live.turnStop }),
           transcript: {
             configDir,
