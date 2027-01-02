@@ -17,7 +17,7 @@ import (
 type ArchitectureSource struct {
 	Project        string     `json:"project"`
 	ID             int64      `json:"-"`
-	Repo           string     `json:"repo"`
+	Repo           string     `json:"-"`
 	Branch         string     `json:"branch"`
 	InstallationID int64      `json:"-"`
 	CreatedBy      Actor      `json:"created_by"`
