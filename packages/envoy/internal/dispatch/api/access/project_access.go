@@ -178,6 +178,9 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 			}
 			return answer, []model.Event{event}, nil
 		}
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('machine_login_approvals:' || $1::text, 0))`, person); err != nil {
+			return model.ProjectAccess{}, nil, err
+		}
 		answer, event, err := access.RemovePrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
 		if err != nil {
 			return model.ProjectAccess{}, nil, err
