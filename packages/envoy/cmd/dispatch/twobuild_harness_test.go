@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -25,18 +26,36 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const previousBuildVariable = "DISPATCH_PREVIOUS_BUILD"
+const (
+	previousBuildVariable  = "DISPATCH_PREVIOUS_BUILD"
+	candidateBuildVariable = "DISPATCH_CANDIDATE_BUILD"
+	pairFixturesVariable   = "DISPATCH_PAIR_FIXTURES"
+)
 
 const releaseOneRelease = "42f3fd732fbc027913c1fac3ba204dd153ce5044"
 
-var previousBuildParts = []struct {
+type buildPart struct {
 	path string
 	dir  bool
-}{
+}
+
+var previousBuildParts = []buildPart{
 	{"COMMIT", false},
 	{"envoy-dispatch", false},
 	{"dispatch.js", false},
 	{"web/index.html", false},
+	{"pmdoc/testdata/corpus", true},
+	{"pmdoc/schema/blocks.json", false},
+	{"text/testdata/dispatch-text-references.json", false},
+	{"text/testdata/dispatch-href-references.json", false},
+}
+
+var publishedImageParts = []buildPart{
+	{"envoy-dispatch", false},
+	{"web/index.html", false},
+}
+
+var pairFixtureParts = []buildPart{
 	{"pmdoc/testdata/corpus", true},
 	{"pmdoc/schema/blocks.json", false},
 	{"text/testdata/dispatch-text-references.json", false},
@@ -48,6 +67,11 @@ type previousBuild struct {
 	commit   string
 	variable string
 	earlier  bool
+	image    *publishedImage
+}
+
+type publishedImage struct {
+	role, index, manifest, platform, executable, fixtures string
 }
 
 func openPreviousBuild(t *testing.T) previousBuild {
@@ -70,27 +94,20 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	t.Helper()
 	dir, set := os.LookupEnv(variable)
 	if !set {
+		if variable == previousBuildVariable && publishedPair() {
+			t.Fatalf("%s is set and %s is not. The runner gives both builds of a pair as published images, so a previous build from source does not stand in.",
+				candidateBuildVariable, variable)
+		}
 		t.Skipf("%s is unset. Build it with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>, then set %s=<dir>.",
 			variable, buildArguments, variable)
 	}
 	if dir == "" {
 		t.Fatalf("%s is set but empty. Set it to the directory build-dispatch-build.sh wrote.", variable)
 	}
-	var missing []string
-	for _, part := range previousBuildParts {
-		info, err := os.Stat(filepath.Join(dir, part.path))
-		switch {
-		case err != nil:
-			missing = append(missing, part.path)
-		case part.dir && !info.IsDir(), !part.dir && info.IsDir():
-			missing = append(missing, part.path+" (wrong kind of file)")
-		case part.dir:
-			if entries, err := os.ReadDir(filepath.Join(dir, part.path)); err != nil || len(entries) == 0 {
-				missing = append(missing, part.path+" (empty)")
-			}
-		}
+	if _, err := os.Stat(filepath.Join(dir, "INDEX_DIGEST")); err == nil || publishedPair() {
+		return openPublishedBuild(t, variable, "previous")
 	}
-	if len(missing) > 0 {
+	if missing := missingParts(dir, previousBuildParts); len(missing) > 0 {
 		t.Fatalf("%s=%s is not a complete build. It has no %s. Build it again with packages/envoy/scripts/build-dispatch-build.sh %s.",
 			variable, dir, strings.Join(missing, ", "), buildArguments)
 	}
@@ -102,7 +119,96 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	return previousBuild{dir: dir, commit: commit, variable: variable, earlier: !isCurrentCommit(t, commit)}
 }
 
+func missingParts(root string, parts []buildPart) []string {
+	var missing []string
+	for _, part := range parts {
+		info, err := os.Stat(filepath.Join(root, part.path))
+		switch {
+		case err != nil:
+			missing = append(missing, part.path)
+		case part.dir && !info.IsDir(), !part.dir && info.IsDir():
+			missing = append(missing, part.path+" (wrong kind of file)")
+		case part.dir:
+			if entries, err := os.ReadDir(filepath.Join(root, part.path)); err != nil || len(entries) == 0 {
+				missing = append(missing, part.path+" (empty)")
+			}
+		}
+	}
+	return missing
+}
+
+func publishedPair() bool {
+	_, set := os.LookupEnv(candidateBuildVariable)
+	return set
+}
+
+func publishedCandidate(t *testing.T) (previousBuild, bool) {
+	t.Helper()
+	if !publishedPair() {
+		return previousBuild{}, false
+	}
+	return openPublishedBuild(t, candidateBuildVariable, "candidate"), true
+}
+
+var (
+	imageDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	fileDigestPattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+func openPublishedBuild(t *testing.T, variable, role string) previousBuild {
+	t.Helper()
+	dir, err := filepath.Abs(os.Getenv(variable))
+	if err != nil || os.Getenv(variable) == "" {
+		t.Fatalf("%s=%q names no directory: %v", variable, os.Getenv(variable), err)
+	}
+	read := func(name string) string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("%s=%s holds no %s, so it is no published image that packages/envoy/scripts/release-pairs-bundle.sh prepare wrote. A build from source does not stand in for the %s build: %v",
+				variable, dir, name, role, err)
+		}
+		return strings.TrimSpace(string(raw))
+	}
+	image := &publishedImage{index: read("INDEX_DIGEST")}
+	image.role, image.manifest, image.platform, image.executable = read("ROLE"), read("MANIFEST_DIGEST"), read("PLATFORM"), read("EXECUTABLE_SHA256")
+	commit := read("COMMIT")
+	if image.role != role {
+		t.Fatalf("%s=%s holds the %s image, and this test takes it as the %s build", variable, dir, image.role, role)
+	}
+	if !imageDigestPattern.MatchString(image.index) || !imageDigestPattern.MatchString(image.manifest) ||
+		!fileDigestPattern.MatchString(image.executable) || !currentCommitPattern.MatchString(commit) {
+		t.Fatalf("%s=%s holds a digest or a commit of the wrong form: INDEX_DIGEST %q, MANIFEST_DIGEST %q, EXECUTABLE_SHA256 %q, COMMIT %q",
+			variable, dir, image.index, image.manifest, image.executable, commit)
+	}
+	if missing := missingParts(dir, publishedImageParts); len(missing) > 0 {
+		t.Fatalf("%s=%s is not a complete published image. It has no %s. Prepare it again with packages/envoy/scripts/release-pairs-bundle.sh prepare.",
+			variable, dir, strings.Join(missing, ", "))
+	}
+	fixtures := os.Getenv(pairFixturesVariable)
+	if fixtures == "" {
+		t.Fatalf("%s is unset or empty. A released image holds no test fixtures, so the runner gives those of each build's commit in %s/<commit>.",
+			pairFixturesVariable, pairFixturesVariable)
+	}
+	image.fixtures = filepath.Join(fixtures, commit)
+	if missing := missingParts(image.fixtures, pairFixtureParts); len(missing) > 0 {
+		t.Fatalf("%s holds no %s of commit %s, the %s build. Write them with packages/envoy/scripts/release-pairs-bundle.sh fixtures.",
+			image.fixtures, strings.Join(missing, ", "), commit, role)
+	}
+	t.Logf("%s holds the build of commit %s", variable, commit)
+	t.Logf("%s is the published %s image %s, platform manifest %s (%s), with the fixtures of commit %s from %s",
+		variable, role, image.index, image.manifest, image.platform, commit, image.fixtures)
+	build := previousBuild{dir: dir, commit: commit, variable: variable, image: image}
+	if role == "previous" {
+		build.earlier = !isCurrentCommit(t, commit)
+	}
+	return build
+}
+
 func (b previousBuild) path(parts ...string) string {
+	if b.image != nil && len(parts) > 0 && (parts[0] == "pmdoc" || parts[0] == "text") {
+		return filepath.Join(append([]string{b.image.fixtures}, parts...)...)
+	}
 	return filepath.Join(append([]string{b.dir}, parts...)...)
 }
 

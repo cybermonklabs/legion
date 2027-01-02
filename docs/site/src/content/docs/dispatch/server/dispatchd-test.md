@@ -37,3 +37,10 @@ The two-build test and the browser suite's cross-build run start such a build, t
 Every launcher that can start one sets it.
 `dispatchd-test` takes that setting and ignores it, and the production build refuses it as it refuses every other test setting.
 When no pin names a build that needs the setting, remove it from the launchers and remove its row from `dispatchd-test`'s settings table.
+
+## Published builds
+
+The release pairs runner, [`packages/envoy/scripts/release-pairs-bundle.sh`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/scripts/release-pairs-bundle.sh), starts both builds of a pair from published images.
+`DISPATCH_CANDIDATE_BUILD` and `DISPATCH_PREVIOUS_BUILD` then name the directories its `prepare` wrote, and the two-build test builds neither side from source.
+It starts each with none of the `DISPATCH_TEST_*` settings and no test hook, as production runs it.
+A case that sets one fails and names it, and the runner names that case for its manifest's `source-only` list.

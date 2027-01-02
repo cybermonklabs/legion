@@ -49,7 +49,7 @@ func twoBuildsOn(t *testing.T, build previousBuild, current twoBuildExecutable, 
 
 func twoBuildCurrentBeside(t *testing.T, build previousBuild) twoBuildExecutable {
 	t.Helper()
-	if build.earlier {
+	if build.earlier || publishedPair() {
 		return currentTwoBuildExecutable(t)
 	}
 	current := unstampedTwoBuildExecutable(t, "same-source-pair")

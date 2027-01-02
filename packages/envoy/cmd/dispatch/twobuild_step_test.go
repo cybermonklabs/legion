@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/twobuild/contract"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -30,6 +31,10 @@ func openRollbackFloorBuild(t *testing.T) previousBuild {
 
 func forEachEarlierBuild(t *testing.T, check func(*testing.T, previousBuild)) {
 	t.Helper()
+	if publishedPair() {
+		t.Run("published-previous", func(t *testing.T) { check(t, openPreviousBuild(t)) })
+		return
+	}
 	t.Run("previous-release", func(t *testing.T) { check(t, openPreviousBuild(t)) })
 	t.Run("rollback-floor", func(t *testing.T) { check(t, openRollbackFloorBuild(t)) })
 }
@@ -46,6 +51,7 @@ const laneReadProjects = "/api/v1/projects"
 
 //nolint:paralleltest // it starts this tree's process while the earlier build's runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.T) {
+	contract.Ran(t)
 	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
 		b := unmigratedPair(t, earlier)
 		old := b.startPrevious(t, nil)
@@ -86,6 +92,7 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 
 //nolint:paralleltest // it restarts the earlier build's process while this tree's runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testing.T) {
+	contract.Ran(t)
 	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
 		b := unmigratedPair(t, earlier)
 		old := b.startPrevious(t, nil)
