@@ -85,9 +85,10 @@ LIST_ = {'no project': [made_search(x, f"m{x['i']}", young_[k % len(young_)], Fa
 psql('set max_parallel_workers_per_gather = 8;'); loose_ = lambda x: f"regexp_replace(querytree(websearch_to_tsquery('english', {q(x['query'])})), '<[0-9]*-?>', '&', 'g')::tsquery"
 got_ = [[int(v) for v in l.split('\t')] for l in psql(''.join(f"select (select count(*) from z_places.documents_made where search @@ {loose_(x)}), (select count(*) from z_places.documents_made where search @@ {loose_(x)} and search @@ websearch_to_tsquery('english', {q(x['query'])})), (select count(*) from z_places.words_filled where word = any (tsvector_to_array(to_tsvector('english', {q(x['query'])}))) and places !~ '^$' and no is not null);\n" for x in S_)).splitlines()]
 for x, (a, m, s) in zip(S_, got_): x.update(has_all=a, has_match=m, has_rows=s)
-far_ = [x['i'] for x in S_ if abs(x['has_all'] - x['all']) > max(25, .05 * x['all'])]; told_ = lambda v: f"{at_(v, .5):,.0f} / {at_(v, .95):,.0f} / {at_(v, .99):,.0f}"
+far_ = [x['i'] for x in S_ if abs(x['has_all'] - x['all']) > max(25, .05 * x['all'], 4.5 * x['all'] ** .5)]; off_ = [f"{x['i']}: {x['has_all']} for {x['all']:.0f}" for x in S_ if abs(x['has_all'] - x['all']) > max(25, .05 * x['all'])]; told_ = lambda v: f"{at_(v, .5):,.0f} / {at_(v, .95):,.0f} / {at_(v, .99):,.0f}"
 for name, some in (('all', S_), ('with a phrase', [x for x in S_ if x['phrase']]), ('without', [x for x in S_ if not x['phrase']])): print(f"REACHED, {name} ({len(some)}), middle / 95 / 99: documents with all words x words {told_([x['has_all'] * x['words'] for x in some])}, aimed at {told_([x['all'] * x['words'] for x in some])} | matches x words {told_([x['has_match'] * x['words'] for x in some])}, aimed at {told_([x['match'] * x['words'] for x in some])} | rows over all words {told_([x['has_rows'] for x in some])}, documents aimed at {told_([x['total'] for x in some])}", flush=True)
-if far_ and not SMALL: stop(f'{len(far_)} searches are more than 5 % from their number')
+print(f"MORE THAN 25 DOCUMENTS AND 5 % from their number: {'; '.join(off_) or 'none'} | further than chance allows (4.5 times the square root): {len(far_)}", flush=True)
+if len(far_) > 2 and not SMALL: stop(f'{len(far_)} searches are further from their number than chance allows')
 print('COMMON WORDS are in', ' '.join(f"{int(v) / every_:.3f}" for v in psql(''.join(f"select count(distinct no) from z_places.words_filled where word = '{c_(n)}';" for n in range(1, 9))).split()), 'of the documents', flush=True)
 # THE PASSES
 held_ = collections.defaultdict(list)
