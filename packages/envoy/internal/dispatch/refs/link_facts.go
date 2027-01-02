@@ -28,7 +28,10 @@ const (
 
 var errKeyFillHoldsLinkFacts = errors.New("the key fill of graph_tuples has begun and not ended")
 
-// LinkFacts deletes the facts of graph_tuples that repeat a link of a text, which text_links holds.
+// LinkFacts deletes the facts of graph_tuples that repeat a link of a text, which text_links holds. Its batches ascend,
+// because a fact that takes a link back is younger than the fact it takes back: in the other order a link that has ended
+// would hold again between two batches. No trigger lets such a fact in any more, so the highest seq at the start stands for
+// the whole deletion.
 type LinkFacts struct {
 	store    *store.Store
 	log      *slog.Logger
@@ -79,9 +82,6 @@ func (l *LinkFacts) Run(ctx context.Context) {
 	}
 }
 
-// step deletes the next batch. The batches ascend, because a fact that takes a link back is younger than the fact it takes
-// back: in the other order a link that has ended would hold again between two batches. No trigger lets such a fact in any
-// more, so the highest seq at the start stands for the whole deletion.
 func (l *LinkFacts) step(ctx context.Context) (ended bool, err error) {
 	var held store.TableCopy
 	var place linkFactsPlace

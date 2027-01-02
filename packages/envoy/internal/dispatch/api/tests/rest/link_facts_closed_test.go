@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// factsThatRepeatALink counts the facts of graph_tuples that repeat a link of a text.
 const factsThatRepeatALink = `
 	select count(*) from graph_tuples where to_kind <> 'value'
 		and ((from_kind = 'block' and from_id not like 'lens/%'
