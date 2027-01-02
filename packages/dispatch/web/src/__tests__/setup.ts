@@ -12,11 +12,10 @@ import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
 import { resetTimestampTick } from "../components/list/age";
 import { loadPanelParts } from "../components/panel-parts-store";
+import { DRAFT_STORES } from "../drafts.generated";
 import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetTreeLineStores } from "../features/conversation-tree/tree-line-store";
 import { resetFormRefusals } from "../features/doc/form-refusals";
-import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
-import { resetReplyDrafts } from "../features/inbox/reply-drafts";
 import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
 import { resetKnownSessions } from "../features/refs/known-sessions";
@@ -143,15 +142,21 @@ HTMLLabelElement.prototype.dispatchEvent = function (this: HTMLLabelElement, eve
 
 notifyManager.setScheduler((callback) => callback());
 
-afterEach(resetReplyDrafts);
-afterEach(resetAnswerDrafts);
+afterEach(() => {
+  for (const store of DRAFT_STORES) store.reset?.();
+});
 afterEach(resetDraftStorage);
 afterEach(resetSendTakes);
 afterEach(resetFormRefusals);
 afterEach(resetTreeLineStores);
 
 const madeStores = new Set<Writes>();
-watchWriteStores((store) => madeStores.add(store));
+watchWriteStores({
+  name: "tests",
+  opened: (store) => {
+    madeStores.add(store);
+  },
+});
 afterEach(() => {
   for (const store of madeStores) store.clear();
   madeStores.clear();

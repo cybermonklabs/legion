@@ -17,10 +17,12 @@ import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
 import { KeptPanel } from "../../components/KeptPanel";
 import { KeymapProvider } from "../../components/KeymapProvider";
+import { DRAFT_STORE_NAMES, type DraftStoreName } from "../../contributions/ids.generated";
+import { DRAFT_STORES } from "../../drafts.generated";
 import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { draftStoresSignedIn, unsentDraftsOf } from "../conversation/unsent-drafts";
+import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { UnsavedInput } from "../doc/UnsavedInput";
 import { setAnswerDraft } from "../inbox/answer-drafts";
 import { InboxDrawer } from "../inbox/InboxDrawer";
@@ -28,7 +30,6 @@ import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
 import { mockIssueReads } from "../inbox/inbox-page-fixture";
 import { setReplyDraft } from "../inbox/reply-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { STORE_NAMES, type StoreName } from "../writes/draft-store";
 import { entryNames } from "../writes/tab-storage";
 import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
 import { AppDialog } from "./AppDialog";
@@ -1225,9 +1226,12 @@ const DOCKED_KEY: MutationKey = ["conversation-composer", "CORE-1"];
 
 const KEPT_SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 
-const KEPT_DRAFTS: Readonly<
-  Record<StoreName, { readonly key: string; readonly keep: (client: QueryClient) => void }>
-> = {
+interface KeptDraft {
+  readonly key: string;
+  readonly keep: (client: QueryClient) => void;
+}
+
+const KEPT_DRAFTS: Readonly<Partial<Record<DraftStoreName, KeptDraft>>> = {
   answer: { key: "ask-1", keep: () => setAnswerDraft("ask-1", "An answer the reader typed") },
   away: {
     key: composerNameOf(DOCKED_KEY),
@@ -1260,6 +1264,18 @@ const KEPT_DRAFTS: Readonly<
       }),
   },
 };
+
+function keptDraftOf(name: DraftStoreName): KeptDraft {
+  const key = "draft-1";
+  const kept = { login: KEPT_LOGIN, text: "A draft the reader typed", version: 1 };
+  return (
+    KEPT_DRAFTS[name] ?? {
+      key,
+      keep: () =>
+        window.sessionStorage.setItem(`dispatch.draft:${name}:${key}`, JSON.stringify(kept)),
+    }
+  );
+}
 
 interface KeptRow {
   readonly page: string;
@@ -1349,9 +1365,9 @@ function keptEntries(): Record<string, string> {
 function keptEntryNames(row: KeptRow): string[] {
   return [
     ...(row.write === undefined ? [] : [`dispatch.write:${KEPT_WRITE_KEY}`]),
-    ...(row.typed ? [`dispatch.draft:unsent:${KEPT_DRAFTS.unsent.key}`] : []),
+    ...(row.typed ? [`dispatch.draft:unsent:${keptDraftOf("unsent").key}`] : []),
     ...(row.drafts
-      ? STORE_NAMES.map((name) => `dispatch.draft:${name}:${KEPT_DRAFTS[name].key}`)
+      ? DRAFT_STORE_NAMES.map((name) => `dispatch.draft:${name}:${keptDraftOf(name).key}`)
       : []),
   ].sort();
 }
@@ -1362,10 +1378,10 @@ for (const row of KEPT_ROWS) {
     const dateNow = spyOn(Date, "now").mockReturnValue(KEPT_AT + minute);
     const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    draftStoresSignedIn(queryClient, KEPT_LOGIN);
+    for (const store of DRAFT_STORES) store.signedIn?.(queryClient, KEPT_LOGIN);
     if (row.write !== undefined) writeStorage().keep(keptWrite(row.write));
     if (row.drafts) {
-      for (const name of STORE_NAMES) KEPT_DRAFTS[name].keep(queryClient);
+      for (const name of DRAFT_STORE_NAMES) keptDraftOf(name).keep(queryClient);
     }
     if (row.spent) {
       window.sessionStorage.setItem(

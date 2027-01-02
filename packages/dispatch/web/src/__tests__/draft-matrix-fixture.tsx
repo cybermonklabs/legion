@@ -21,8 +21,8 @@ import { ApiError, api } from "../api/client";
 import { userStateQuery } from "../api/queries";
 import { DispatchQueryClient } from "../api/query-client";
 import { KeymapProvider } from "../components/KeymapProvider";
+import { DRAFT_STORES } from "../drafts.generated";
 import { ConversationTab } from "../features/conversation/ConversationTab";
-import { draftStoresReloaded, draftStoresSignedIn } from "../features/conversation/unsent-drafts";
 import { DocumentRuntime } from "../features/doc/runtime";
 import { ReadingPane } from "../features/inbox/ReadingPane";
 import { Margin } from "../features/margin/Margin";
@@ -254,7 +254,7 @@ const READER_LOGIN = "alice";
 export function signedInAsReader(queryClient: QueryClient): QueryClient {
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER_LOGIN });
   writesOf(queryClient).signedIn(READER_LOGIN);
-  draftStoresSignedIn(queryClient, READER_LOGIN);
+  for (const store of DRAFT_STORES) store.signedIn?.(queryClient, READER_LOGIN);
   writesOf(queryClient).resume(READER_LOGIN);
   return queryClient;
 }
@@ -267,7 +267,7 @@ export function endAsAReload(end: () => void): void {
     (name) => [name, sessionStorage.getItem(name) ?? ""] as const
   );
   end();
-  draftStoresReloaded();
+  for (const store of DRAFT_STORES) store.reload?.();
   for (const name of entryNames(sessionStorage, "")) removeEntry(sessionStorage, name);
   for (const [name, value] of left) sessionStorage.setItem(name, value);
 }
