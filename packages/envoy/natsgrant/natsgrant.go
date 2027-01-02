@@ -83,7 +83,7 @@ func sessionConsumerCalls() []string {
 }
 
 func Presence() []string {
-	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*", kvSubjects+native.PresenceBucket+"."+native.ListenersKey)
+	return append(KVRead(native.PresenceBucket), jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket, kvSubjects+native.PresenceBucket+".*.*", kvSubjects+native.PresenceBucket+"."+native.ListenersKey)
 }
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
@@ -98,7 +98,7 @@ func Presence() []string {
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates, then those of the sessions' presence
 // records and of the one record that says that the listeners run (Presence), of which Dispatch holds
-// the two reads alone: the role service judges a role's holder by its record, and a listener under
+// the three reads alone: the role service judges a role's holder by its record, and a listener under
 // Dispatch's set registers no session. The direct Send
 // receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
 // and last the listener's one call to the role service, the read of the successors of a role's holder
@@ -257,9 +257,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // background, and so is the known-session bucket's, which raises no bucket it finds. A full
 // listener must create the spent-proof bucket before an edge can use it.
 // An edge has neither the delivery lease nor the shared last-seen store; run one edge pod per
-// machine id. It holds the presence records' calls (Presence), for the sessions registered at the
-// edge. The selection writes cover a session's record alone, neither the record of the edge's own
-// durable nor the sentinel: the sweep on a shared listener alone may end the bucket's replay mode.
+// machine id. It holds the presence records' calls (Presence) but their direct get, for the sessions
+// registered at the edge. The selection writes cover a session's record alone, neither the record of
+// the edge's own durable nor the sentinel: the sweep on a shared listener alone may end the bucket's
+// replay mode.
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
@@ -370,6 +371,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	removed = append(removed, migrationNames)
+	removed = append(removed, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
