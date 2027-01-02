@@ -1254,6 +1254,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		var stored bus.StoredMessage
 		var err error
+		// arch: receives id=dispatch-kept-role-mail at="Envoy listener"
 		stored, kept, err = reader.next(ctx, kept)
 		result.searched = reader.searched
 		result.unconfirmedGap = slices.ContainsFunc(lane.cursor.Gaps, func(gap bus.KeptGap) bool { return gap.Unconfirmed != 0 })
@@ -1962,6 +1963,7 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 func endKeptCopyWithExpiryNotice(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, judged keptCopyVerdict) (ended, unconfirmed bool, err error) {
 	cfg, role := lane.cfg, lane.role
 	notice := keptCopyExpiry(role, stored, judged.item, judged.at, judged.drop.Forwarded)
+	// arch: sends id=listener-dispatch-kept-expiry in="Envoy listener" to="Dispatch server" via="NATS (JetStream)" crosses="Expiry notices identifying the role, message, and delivery attempt"
 	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyPublish{
 		judged:  judged,
 		claim:   claimReason(judged.drop),

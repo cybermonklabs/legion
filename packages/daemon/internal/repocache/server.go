@@ -669,6 +669,7 @@ func walkEntries(gitDir string, visit func(name string, entry fs.DirEntry, info 
 
 func (c *cache) handler() http.Handler {
 	mux := http.NewServeMux()
+	// arch: receives id=kube-cache-probe at="Legion daemon" from="Kubernetes" via="HTTP" crosses="Direct readiness GET from kubelet to the repository-cache process managed by Legion" direction="two-way" when="runtime=kubernetes"
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		if !c.health.Load().Ready {
 			w.WriteHeader(http.StatusServiceUnavailable)

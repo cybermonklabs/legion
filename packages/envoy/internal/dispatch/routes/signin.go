@@ -53,6 +53,7 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	http.SetCookie(w, oauthStateCookieFor(value, oauthStateMaxAge, !r.ctx.InsecureCookie))
+	// arch: sends id=web-oidc in="Dispatch web page" to="Other outside services" via="HTTP or HTTPS OpenID Connect redirect" crosses="Browser login consent and authorization code" direction="two-way" when="DISPATCH_SIGNIN_ISSUER"
 	http.Redirect(w, req, authURL, http.StatusFound)
 }
 
@@ -90,6 +91,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.AuthStateInvalid, "invalid or expired state — start over at /auth/start")
 		return
 	}
+	// arch: sends id=dispatch-oidc in="Dispatch server" to="Other outside services" via="HTTP or HTTPS OpenID Connect" crosses="Discovery, authorization code exchange, and identity verification for Dispatch sign-in" direction="two-way" when="DISPATCH_SIGNIN_ISSUER"
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
 	clientLeft := accesslog.ClosedByClient(w, err)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {

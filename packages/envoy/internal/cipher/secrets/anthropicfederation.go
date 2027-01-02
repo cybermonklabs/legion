@@ -79,6 +79,7 @@ func (m *AnthropicFederation) Mint(ctx context.Context, req MintRequest) (Minted
 		now = m.Now
 	}
 	asked := now()
+	// arch: sends id=broker-model-anthropic in="Secrets broker" to="Model providers" via="HTTP or HTTPS OAuth" crosses="Federated workload assertion and a short-lived Anthropic organization access token" direction="two-way" when="an anthropic-federation secret in BROKER_SERVICE_ACCOUNT_SECRETS"
 	payload, err := mintCall(m.Retry.startOnce(req.Type), redirects.Refused(cmp.Or(m.HTTP, ownClient)), request, what, "Anthropic", http.StatusOK, mintResponseLimit, false, nil)
 	if err != nil {
 		return Minted{}, err

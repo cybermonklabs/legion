@@ -133,6 +133,7 @@ func (r *Route) Deliver(ctx context.Context, alert Alert) error {
 	}
 	publish, cancel := context.WithTimeout(ctx, publishBound)
 	defer cancel()
+	// arch: sends id=daemon-queue-alerts in="Legion daemon" to="Cloud queues" via="Google Pub/Sub or Amazon SNS" crosses="Operational alert messages with issue and project context" when="LEGION_ALERT_TOPIC or LEGION_ALERT_SNS_TOPIC_ARN"
 	if err := r.publish(publish, data); err != nil {
 		return fmt.Errorf("publish the alert %s to the alert topic %s: %w", alert.Key, r.topic, err)
 	}
