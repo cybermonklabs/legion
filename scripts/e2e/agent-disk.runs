@@ -1,1 +1,1 @@
-disk-sizes.sh --program omp --case disk-sizes --spec-file agent-disk-texts/idle.md
+kind disk-sizes.sh --program omp --case disk-sizes --spec-file agent-disk-texts/idle.md
