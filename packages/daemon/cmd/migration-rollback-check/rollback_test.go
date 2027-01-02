@@ -2852,21 +2852,23 @@ func TestAddedColumnsNamesEachTableColumnANewMigrationAdds(t *testing.T) {
 
 // TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites reads the file that rollbackReplayDatabase
 // appends to. Each line must be one name that testdb.RandomName draws; any other content, a last
-// line without its newline, or a missing file stops the replay.
+// line without its newline, or a missing file stops the replay. The error names the file and says
+// that its last line has no newline, or which line is not such a name.
 func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	for _, tc := range []struct {
 		name, contents string
 		want           []string
-		wantError      bool
+		wantError, cut bool
+		refused        string
 	}{
 		{name: "no name", contents: ""},
 		{name: "two names", contents: "outbox_0123456789abcdef\nlegion_store_test_fedcba9876543210\n", want: []string{"outbox_0123456789abcdef", "legion_store_test_fedcba9876543210"}},
-		{name: "a name without its newline", contents: "outbox_0123456789abcdef\nlegion_store_test_fedcba9876543210", wantError: true},
-		{name: "a line that is not a name", contents: "outbox_0123456789abcdef\nrollback replay database outbox_0123456789abcdef\n", wantError: true},
-		{name: "a suffix in upper case", contents: "outbox_0123456789ABCDEF\n", wantError: true},
-		{name: "a suffix one digit short", contents: "outbox_0123456789abcde\n", wantError: true},
+		{name: "a name without its newline", contents: "outbox_0123456789abcdef\nlegion_store_test_fedcba9876543210", wantError: true, cut: true},
+		{name: "a line that is not a name", contents: "outbox_0123456789abcdef\nrollback replay database outbox_0123456789abcdef\n", wantError: true, refused: "rollback replay database outbox_0123456789abcdef"},
+		{name: "a suffix in upper case", contents: "outbox_0123456789ABCDEF\n", wantError: true, refused: "outbox_0123456789ABCDEF"},
+		{name: "a suffix one digit short", contents: "outbox_0123456789abcde\n", wantError: true, refused: "outbox_0123456789abcde"},
 		{name: "an empty line", contents: "\n", wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2877,8 +2879,12 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 			databases := map[string]bool{}
 			err := readReplayDatabases(path, databases)
 			if tc.wantError {
-				if err == nil {
-					t.Errorf("readReplayDatabases(%q) = nil with %v, want an error", tc.contents, databases)
+				want := fmt.Sprintf("the rollback replay database names in %s hold %q, which testdb.RandomName does not draw", path, tc.refused)
+				if tc.cut {
+					want = fmt.Sprintf("the rollback replay database names in %s end in a line with no newline", path)
+				}
+				if err == nil || err.Error() != want {
+					t.Errorf("readReplayDatabases(%q) = %v with %v, want %s", tc.contents, err, databases, want)
 				}
 				return
 			}
@@ -2901,26 +2907,29 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 // appends the columns and relations of each untouched test template to. Each line must be a schema and
 // a relation, or a schema, a table and a column, each quoted as a Go string and split by one space; any
 // other content, an empty name, a last line without its newline, or a missing file stops the replay.
+// The error names the file and says that its last line has no newline, or which line it refuses and
+// that each name must be nonempty.
 func TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	for _, tc := range []struct {
 		name, contents string
 		want           []column
-		wantError      bool
+		wantError, cut bool
+		refused        string
 	}{
 		{name: "no entry", contents: ""},
 		{name: "quoted relations and columns", contents: "\"public\" \"claims\"\n\"public\" \"claims\" \"deaths\"\n\"public\" \"claims\" \"launch failures\"\n\"public\" \"claims\" \"line\\nbreak\"\n\"other\" \"claims.tree\"\n\"other\" \"claims.tree\" \"left.\"\n\"public\" \"claims\" \"deaths\"\n",
 			want: append(catalogOf("claims.", "claims.deaths", "claims.launch failures", "claims.line\nbreak"), column{relation: relation{schema: "other", table: "claims.tree"}}, column{relation: relation{schema: "other", table: "claims.tree"}, name: "left."})},
-		{name: "an entry without its newline", contents: "\"public\" \"claims\" \"deaths\"\n\"public\" \"claims\" \"tree_left\"", wantError: true},
-		{name: "one quoted name", contents: "\"public\" \"claims\"\n\"claims_tree\"\n", wantError: true},
-		{name: "four quoted names", contents: "\"public\" \"claims\" \"deaths\" \"more\"\n", wantError: true},
-		{name: "an empty quoted name", contents: "\"public\" \"claims\" \"\"\n", wantError: true},
-		{name: "two spaces between names", contents: "\"public\"  \"claims\"\n", wantError: true},
-		{name: "a space after the last name", contents: "\"public\" \"claims\" \n", wantError: true},
-		{name: "a name that is not quoted", contents: "\"public\" claims\n", wantError: true},
-		{name: "a name in back quotes", contents: "\"public\" `claims`\n", wantError: true},
-		{name: "a relation in one quoted string", contents: "\"claims_tree.\"\n", wantError: true},
+		{name: "an entry without its newline", contents: "\"public\" \"claims\" \"deaths\"\n\"public\" \"claims\" \"tree_left\"", wantError: true, cut: true},
+		{name: "one quoted name", contents: "\"public\" \"claims\"\n\"claims_tree\"\n", wantError: true, refused: `"claims_tree"`},
+		{name: "four quoted names", contents: "\"public\" \"claims\" \"deaths\" \"more\"\n", wantError: true, refused: `"public" "claims" "deaths" "more"`},
+		{name: "an empty quoted name", contents: "\"public\" \"claims\" \"\"\n", wantError: true, refused: `"public" "claims" ""`},
+		{name: "two spaces between names", contents: "\"public\"  \"claims\"\n", wantError: true, refused: `"public"  "claims"`},
+		{name: "a space after the last name", contents: "\"public\" \"claims\" \n", wantError: true, refused: `"public" "claims" `},
+		{name: "a name that is not quoted", contents: "\"public\" claims\n", wantError: true, refused: `"public" claims`},
+		{name: "a name in back quotes", contents: "\"public\" `claims`\n", wantError: true, refused: "\"public\" `claims`"},
+		{name: "a relation in one quoted string", contents: "\"claims_tree.\"\n", wantError: true, refused: `"claims_tree."`},
 		{name: "an empty line", contents: "\n", wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2931,8 +2940,12 @@ func TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames(t *testing
 			catalog := map[column]bool{}
 			err := readReplayColumns(path, catalog)
 			if tc.wantError {
-				if err == nil {
-					t.Errorf("readReplayColumns(%q) = nil with %v, want an error", tc.contents, catalog)
+				want := fmt.Sprintf("the rollback replay's template relations and columns in %s hold %q, which is neither a schema and a relation nor a schema, a table and a column, each a nonempty name quoted as a Go string and split by one space", path, tc.refused)
+				if tc.cut {
+					want = fmt.Sprintf("the rollback replay's template relations and columns in %s end in a line with no newline", path)
+				}
+				if err == nil || err.Error() != want {
+					t.Errorf("readReplayColumns(%q) = %v with %v, want %s", tc.contents, err, catalog, want)
 				}
 				return
 			}
@@ -3020,6 +3033,51 @@ func TestTheReadColumnsHookWritesEachLiveColumnAndEachRelation(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("migration-rollback-check --read-columns wrote %q, want %q", got, want)
+	}
+}
+
+// TestTheReadColumnsHookFailsWhenItCannotReadTheTemplate runs the checker's main() as a process with
+// --read-columns, as the template hook runs it, on a PostgreSQL database whose search_path puts a
+// schema before pg_catalog, with a !~ operator on name and text that raises an error. The hook
+// connects, but its read of the relations and columns fails: it exits with status 1, says what it
+// could not read, gives the error that PostgreSQL raised, and writes nothing to the file.
+func TestTheReadColumnsHookFailsWhenItCannotReadTheTemplate(t *testing.T) {
+	t.Parallel()
+	testdb.RequireUnderBazel(t)
+	database := testdb.PlainDatabase(t, "rollback_columns_refused")
+	conn, err := pgx.Connect(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(t.Context())
+	for _, statement := range []string{
+		"create schema refusal",
+		"create function refusal.refuse(name, text) returns boolean language plpgsql as 'begin raise exception ''the catalog read is refused''; end'",
+		"create operator refusal.!~ (function = refusal.refuse, leftarg = name, rightarg = text)",
+		"do 'begin execute format(''alter database %I set search_path = refusal, pg_catalog'', current_database()); end'",
+	} {
+		if _, err := conn.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "columns")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checker, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(checker, "--read-columns", path)
+	cmd.Env = append(os.Environ(), runAsChecker+"=1", replayDSN+"="+database)
+	output, err := cmd.CombinedOutput()
+	const want = "read the relations and columns of the rollback test template: "
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.HasPrefix(string(output), want) || !strings.Contains(string(output), "the catalog read is refused") {
+		t.Errorf("migration-rollback-check --read-columns = %v: %q, want exit status 1 and %q before the error that PostgreSQL raised", err, output, want)
+	}
+	if contents, err := os.ReadFile(path); err != nil || len(contents) != 0 {
+		t.Errorf("the file holds %q (%v), want nothing", contents, err)
 	}
 }
 

@@ -616,7 +616,7 @@ func readReplayDatabases(path string, databases map[string]bool) error {
 	}
 	names, found := strings.CutSuffix(string(contents), "\n")
 	if !found {
-		return fmt.Errorf("the rollback replay database names in %s end inside a name", path)
+		return fmt.Errorf("the rollback replay database names in %s end in a line with no newline", path)
 	}
 	for _, name := range strings.Split(names, "\n") {
 		if !replayDatabaseName.MatchString(name) {
@@ -637,12 +637,12 @@ func readReplayColumns(path string, catalog map[column]bool) error {
 	}
 	lines, found := strings.CutSuffix(string(contents), "\n")
 	if !found {
-		return fmt.Errorf("the rollback replay's template relations and columns in %s end inside a name", path)
+		return fmt.Errorf("the rollback replay's template relations and columns in %s end in a line with no newline", path)
 	}
 	for _, line := range strings.Split(lines, "\n") {
 		entry, ok := replayCatalogEntry(line)
 		if !ok {
-			return fmt.Errorf("the rollback replay's template relations and columns in %s hold %q, which is neither a schema and a relation nor a schema, a table and a column, each quoted as a Go string and split by one space", path, line)
+			return fmt.Errorf("the rollback replay's template relations and columns in %s hold %q, which is neither a schema and a relation nor a schema, a table and a column, each a nonempty name quoted as a Go string and split by one space", path, line)
 		}
 		catalog[entry] = true
 	}
