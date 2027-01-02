@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -12,21 +13,37 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A worker on an older plugin finishes its task and idles across a release. Its next task in the
-// selected plan reaches it through Dispatch's confirmation of a launch, and the old process is sent
-// none of it. The stale-plugin lane then ends that process once, for that task. The next launch is
-// confirmed in Dispatch before its process starts, and the first prompt of that process, once it
-// registers on the current plugin, is the one launch's record with the task, under that launch's
-// binding.
-func TestAnOlderPluginsWorkerMovesOnceForItsNextTaskLaunch(t *testing.T) {
-	t.Parallel()
-	const model, repo, agent, task = "old-provider/old-model", "acme/widgets", "same-worker", "build"
-	const session, sessionFile = "ses-older-plugin", "/sessions/older.jsonl"
+const (
+	olderPluginAgent, olderPluginTask          = "same-worker", "build"
+	olderPluginSession, olderPluginSessionFile = "ses-older-plugin", "/sessions/older.jsonl"
+)
+
+type olderPluginWorker struct {
+	t        *testing.T
+	st       *store.Store
+	r        *issueRig
+	m        *supervise.Machine
+	worker   claim.Token
+	held     supervise.Claim
+	older    int
+	oldConn  *fake.Conn
+	client   *olderPluginConfirmations
+	place    report.Placement
+	teamRun  string
+	snapshot dispatch.WorkflowSnapshot
+	slot     dispatch.WorkflowTaskSlot
+	w        *workflowRuntime
+}
+
+func newOlderPluginWorker(t *testing.T) *olderPluginWorker {
+	t.Helper()
+	const model, repo = "old-provider/old-model", "acme/widgets"
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	older := api.DaemonAPIVersion() - 1
@@ -39,7 +56,7 @@ func TestAnOlderPluginsWorkerMovesOnceForItsNextTaskLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker, err := claim.AgentToken(before.project, custodyTestIssue, agent)
+	worker, err := claim.AgentToken(before.project, custodyTestIssue, olderPluginAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,14 +67,14 @@ func TestAnOlderPluginsWorkerMovesOnceForItsNextTaskLaunch(t *testing.T) {
 	}
 	before.conns.Register(worker, fake.NewConn())
 	place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
-	previousTask := dispatch.WorkflowTask{ID: "previous", Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}
+	previousTask := dispatch.WorkflowTask{ID: "previous", Role: "implementer", Type: "implementation", Agent: olderPluginAgent, Model: model, Repository: repo}
 	if err := first.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: previousTask, Placement: place}), supervise.RequestSpawn{Claim: worker}); err != nil {
 		t.Fatal(err)
 	}
 	started := first.Claim()
 	for _, ev := range []supervise.Event{
-		supervise.RequestRegister{Claim: worker, Generation: started.Generation, Session: session, SessionFile: sessionFile, PluginContract: older},
-		supervise.RequestReady{Claim: worker, Generation: started.Generation, Session: session},
+		supervise.RequestRegister{Claim: worker, Generation: started.Generation, Session: olderPluginSession, SessionFile: olderPluginSessionFile, PluginContract: older},
+		supervise.RequestReady{Claim: worker, Generation: started.Generation, Session: olderPluginSession},
 	} {
 		if err := first.Handle(ctx, ev); err != nil {
 			t.Fatalf("handle %T for the older plugin's worker: %v", ev, err)
@@ -89,102 +106,196 @@ func TestAnOlderPluginsWorkerMovesOnceForItsNextTaskLaunch(t *testing.T) {
 	if !ok {
 		t.Fatal("the released daemon supervises no worker")
 	}
-	starts := func() int { return len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")) }
 
-	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, olderPluginTask, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
 		t.Fatal(err)
 	}
-	definition := dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}
-	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: definition, Current: true}
-	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt, previous}}
-	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
-	client := &olderPluginConfirmations{placement: place, starts: starts}
-	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
-	reconcile := func(stage string) {
-		t.Helper()
-		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
-			t.Fatalf("%s: %v", stage, err)
-		}
-		claimSettled(t, r.sup, worker)
-	}
+	definition := dispatch.WorkflowTask{ID: olderPluginTask, Role: "implementer", Type: "implementation", Agent: olderPluginAgent, Model: model, Repository: repo}
+	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: olderPluginTask, TeamRun: take.TeamRun, Definition: definition, Current: true}
+	p := &olderPluginWorker{t: t, st: st, r: r, m: m, worker: worker, held: held, older: older, oldConn: oldConn, place: place, teamRun: take.TeamRun,
+		snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt, previous}},
+		slot:     dispatch.WorkflowTaskSlot{ID: olderPluginTask, Key: olderPluginTask, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}}
+	p.client = &olderPluginConfirmations{placement: place, starts: p.starts}
+	p.w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: p.client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
+	return p
+}
 
-	reconcile("give the older plugin's worker its next task")
-	given, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
-	if err != nil || !found || given.Launch != 1 || given.Session != session || given.ProcessGeneration != held.Generation {
-		t.Fatalf("the next task's launch is %+v (found %t, error %v), want launch 1 bound to %q at generation %d", given, found, err, session, held.Generation)
-	}
-	if p := m.Claim().Pending; p == nil || p.ID != given.BindingID || !p.ConfirmedAt.IsZero() || len(oldConn.Prompts()) != 0 || starts() != 0 {
-		t.Fatalf("the older plugin's worker holds %+v after %d prompts and %d starts, want launch 1 owed and sent to no process",
-			p, len(oldConn.Prompts()), starts())
-	}
+func (p *olderPluginWorker) starts() int {
+	return len(p.r.rt.CallsOf("Spawn")) + len(p.r.rt.CallsOf("Resume"))
+}
 
-	s := &supervision{log: quietLogger(), supervisor: r.sup, claims: []supervise.Claim{m.Claim()}, plan: plan{pluginRelaunchable: true},
+func (p *olderPluginWorker) reconcile(stage string) {
+	p.t.Helper()
+	if err := p.w.launchSelectedTask(p.t.Context(), p.snapshot, p.slot); err != nil {
+		p.t.Fatalf("%s: %v", stage, err)
+	}
+	claimSettled(p.t, p.r.sup, p.worker)
+}
+
+func (p *olderPluginWorker) launch() store.SavedTaskLaunch {
+	p.t.Helper()
+	launch, found, err := p.st.LatestTaskLaunch(p.t.Context(), custodyTestIssue, olderPluginTask, custodyTestAttempt)
+	if err != nil || !found {
+		p.t.Fatalf("the task's launch: found %t, error %v", found, err)
+	}
+	return launch
+}
+
+func (p *olderPluginWorker) sweep() {
+	p.t.Helper()
+	s := &supervision{log: quietLogger(), supervisor: p.r.sup, claims: []supervise.Claim{p.m.Claim()}, plan: plan{pluginRelaunchable: true},
 		refreshGate: supervise.NewRefreshGate(0)}
-	s.refreshStalePlugins(ctx, s.claims, "sweep")
-	claimSettled(t, r.sup, worker)
-	if stops := r.rt.CallsOf("Stop"); len(stops) != 1 || stops[0].Locator.Incarnation != held.Locator.Incarnation || starts() != 0 {
-		t.Fatalf("the lane stopped %+v and started %d processes, want the older plugin's process %s ended once and nothing started before Dispatch confirms a launch",
-			stops, starts(), held.Locator.Incarnation)
-	}
+	s.refreshStalePlugins(p.t.Context(), s.claims, "sweep")
+	claimSettled(p.t, p.r.sup, p.worker)
+}
 
-	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: given.Launch, Session: session, Agent: agent, Placement: &place}}
-	reconcile("start the next launch")
-	next, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
-	if err != nil || !found || next.Launch != 2 || next.ProcessGeneration == 0 {
-		t.Fatalf("after the old process ended the task's launch is %+v (found %t, error %v), want launch 2 bound to a process", next, found, err)
+func (p *olderPluginWorker) register(generation uint64, contract int) error {
+	return p.m.Handle(p.t.Context(), supervise.RequestRegister{Claim: p.worker, Generation: generation, Session: olderPluginSession,
+		SessionFile: olderPluginSessionFile, PluginContract: contract})
+}
+
+// A worker on an older plugin finishes its task and idles across a release. The daemon refuses every call of
+// that process, so its next task in the selected plan is not given to it. The task's start confirms its
+// first launch in Dispatch, ends the old process once and starts the same session again in a process on the
+// current plugin, with no wait for the stale-plugin lane. The first prompt of that process, once it registers
+// on the current plugin, is the first launch's record with the task, under that launch's binding.
+func TestAnOlderPluginsWorkerMovesOnceForItsNextTaskLaunch(t *testing.T) {
+	t.Parallel()
+	p := newOlderPluginWorker(t)
+	r, m, held := p.r, p.m, p.held
+
+	p.reconcile("give the older plugin's worker its next task")
+	given := p.launch()
+	if given.Launch != 1 || given.ProcessGeneration != held.Generation+1 {
+		t.Fatalf("the next task's launch is %+v, want launch 1 bound to the process after generation %d", given, held.Generation)
 	}
-	if retired := client.retirements(); !slices.Equal(retired, []uint64{1}) {
-		t.Fatalf("Dispatch retired launches %v, want launch 1 only", retired)
+	stops, resumes := r.rt.CallsOf("Stop"), r.rt.CallsOf("Resume")
+	if len(stops) != 1 || stops[0].Locator.Incarnation != held.Locator.Incarnation || p.starts() != 1 || len(resumes) != 1 ||
+		resumes[0].Spec.Generation != given.ProcessGeneration || resumes[0].Spec.ResumeSessionID != olderPluginSession {
+		t.Fatalf("the start stopped %+v and the runtime saw %v, want the older plugin's process %s ended once and session %q resumed once at generation %d",
+			stops, r.rt.Methods(), held.Locator.Incarnation, olderPluginSession, given.ProcessGeneration)
 	}
 	confirmed := 0
-	for _, c := range client.seen() {
-		if c.number != 2 {
-			continue
+	for _, c := range p.client.seen() {
+		if c.number != 1 || c.binding.BindingID != given.BindingID || c.startsBefore != 0 {
+			t.Fatalf("Dispatch confirmed %+v after %d starts, want launch 1 under binding %s confirmed before any process started",
+				c, c.startsBefore, given.BindingID)
 		}
 		confirmed++
-		if c.binding.BindingID != next.BindingID || c.startsBefore != 0 {
-			t.Fatalf("Dispatch confirmed launch 2 as %+v after %d starts, want binding %s confirmed before any process started",
-				c.binding, c.startsBefore, next.BindingID)
-		}
 	}
-	resumes := r.rt.CallsOf("Resume")
-	if confirmed == 0 || starts() != 1 || len(resumes) != 1 || resumes[0].Spec.Generation != next.ProcessGeneration ||
-		resumes[0].Spec.ResumeSessionID != session || len(r.rt.CallsOf("Stop")) != 1 {
-		t.Fatalf("launch 2 was confirmed %d times and the runtime saw %v, want one start of the recorded session at generation %d after Dispatch confirmed it",
-			confirmed, r.rt.Methods(), next.ProcessGeneration)
+	if confirmed == 0 || len(p.client.retirements()) != 0 || len(p.oldConn.Prompts()) != 0 {
+		t.Fatalf("Dispatch confirmed launch 1 %d times and retired %v, and the old process got %d prompts; want a confirmation, no retirement and no prompt",
+			confirmed, p.client.retirements(), len(p.oldConn.Prompts()))
+	}
+
+	p.sweep()
+	if len(r.rt.CallsOf("Stop")) != 1 || p.starts() != 1 {
+		t.Fatalf("the stale-plugin lane after the start left the runtime with %v, want nothing more stopped or started", r.rt.Methods())
 	}
 
 	current := fake.NewConn()
-	r.conns.Register(worker, current)
-	for _, ev := range []supervise.Event{
-		supervise.RequestRegister{Claim: worker, Generation: next.ProcessGeneration, Session: session, SessionFile: sessionFile, PluginContract: api.DaemonAPIVersion()},
-		supervise.RequestReady{Claim: worker, Generation: next.ProcessGeneration, Session: session},
-	} {
-		if err := m.Handle(ctx, ev); err != nil {
-			t.Fatalf("handle %T for the replacement: %v", ev, err)
-		}
+	r.conns.Register(p.worker, current)
+	if err := p.register(given.ProcessGeneration, api.DaemonAPIVersion()); err != nil {
+		t.Fatalf("register the replacement: %v", err)
 	}
-	snapshot.Attempts[0].Launches = append(snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: next.Launch, Agent: agent, Placement: &place})
-	reconcile("give the replacement its launch")
-	bound, _, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if err := m.Handle(t.Context(), supervise.RequestReady{Claim: p.worker, Generation: given.ProcessGeneration, Session: olderPluginSession}); err != nil {
+		t.Fatalf("ready the replacement: %v", err)
+	}
+	p.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: given.Launch, Agent: olderPluginAgent, Placement: &p.place}}
+	p.reconcile("give the replacement its launch")
+	bound := p.launch()
 	prompts := current.Prompts()
-	if err != nil || bound.Launch != 2 || bound.Session != session || bound.ProcessGeneration != m.Claim().Generation ||
+	if bound.Launch != 1 || bound.Session != olderPluginSession || bound.ProcessGeneration != m.Claim().Generation ||
 		len(prompts) != 1 || prompts[0].DeliveryID != bound.BindingID {
-		t.Fatalf("the replacement holds launch %+v and was sent %d prompts (%+v), want one prompt under launch 2's binding to its registered session %q",
-			bound, len(prompts), prompts, session)
+		t.Fatalf("the replacement holds launch %+v and was sent %d prompts (%+v), want one prompt under launch 1's binding to its registered session %q",
+			bound, len(prompts), prompts, olderPluginSession)
 	}
 	text := prompts[0].Message
-	if !strings.Contains(text, "Work on task "+task+" of "+custodyTestIssue) || strings.Count(text, `"launch":`) != 1 ||
-		!strings.Contains(text, `"launch":2,"binding_id":"`+bound.BindingID+`"`) {
-		t.Fatalf("the replacement's first prompt is %q, want the task with launch 2's record, and no other launch's", text)
+	if !strings.Contains(text, "Work on task "+olderPluginTask+" of "+custodyTestIssue) || strings.Count(text, `"launch":`) != 1 ||
+		!strings.Contains(text, `"launch":1,"binding_id":"`+bound.BindingID+`"`) {
+		t.Fatalf("the replacement's first prompt is %q, want the task with launch 1's record, and no other launch's", text)
 	}
-	if len(oldConn.Prompts()) != 0 || starts() != 1 || m.Claim().PluginContract != api.DaemonAPIVersion() {
+	if len(p.oldConn.Prompts()) != 0 || p.starts() != 1 || m.Claim().PluginContract != api.DaemonAPIVersion() {
 		t.Fatalf("after the move the old process got %d prompts, %d processes started and the claim is on contract %d; want none, one and %d",
-			len(oldConn.Prompts()), starts(), m.Claim().PluginContract, api.DaemonAPIVersion())
+			len(p.oldConn.Prompts()), p.starts(), m.Claim().PluginContract, api.DaemonAPIVersion())
+	}
+}
+
+// TestAnOlderPluginsRestartThatRegistersTheOlderContractAgainIsCharged: the task's start that moves a worker onto the
+// current plugin records that relaunch, as the stale-plugin lane does. So a new process that registers the older contract
+// again is refused and charged one launch failure, and is not relaunched once more for free.
+func TestAnOlderPluginsRestartThatRegistersTheOlderContractAgainIsCharged(t *testing.T) {
+	t.Parallel()
+	p := newOlderPluginWorker(t)
+
+	p.reconcile("give the older plugin's worker its next task")
+	given := p.launch()
+	if c := p.m.Claim(); given.ProcessGeneration != p.held.Generation+1 || c.PluginRelaunchFor != api.DaemonAPIVersion() {
+		t.Fatalf("the start bound launch %+v and marked the claim for contract %d, want the process after generation %d and the mark %d",
+			given, c.PluginRelaunchFor, p.held.Generation, api.DaemonAPIVersion())
+	}
+	p.r.conns.Register(p.worker, fake.NewConn())
+	err := p.register(given.ProcessGeneration, p.older)
+	claimSettled(t, p.r.sup, p.worker)
+	if refusal := claim.StalePluginContract(p.older, api.DaemonAPIVersion()); !errors.Is(err, refusal) {
+		t.Fatalf("the restarted process's registration on contract %d answered %v, want %v", p.older, err, refusal)
+	}
+	if c := p.m.Claim(); c.Budgets.LaunchFailures != 1 {
+		t.Fatalf("the restarted process that registered contract %d again cost %d launch failures, want 1", p.older, c.Budgets.LaunchFailures)
+	}
+}
+
+// TestTheStalePluginLaneEndsAnOlderProcessThatHoldsItsTaskLaunch: a launch that was bound to the older plugin's process
+// before the release stays with that process, which the daemon sends nothing. The stale-plugin lane ends that process
+// once, and the next launch, confirmed in Dispatch before its process starts, goes on in the recorded session.
+func TestTheStalePluginLaneEndsAnOlderProcessThatHoldsItsTaskLaunch(t *testing.T) {
+	t.Parallel()
+	p := newOlderPluginWorker(t)
+	ctx, r, held := t.Context(), p.r, p.held
+	identity := claim.TaskLaunch{Issue: custodyTestIssue, Task: olderPluginTask, Attempt: custodyTestAttempt, Launch: 1}
+	bound, err := p.st.ReserveRunningTaskLaunch(ctx, identity, p.teamRun, p.worker, held.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.st.RecordTaskSession(ctx, bound, olderPluginSession); err != nil {
+		t.Fatal(err)
+	}
+
+	p.reconcile("give the older plugin's process the launch it holds")
+	given := p.launch()
+	if given.Launch != 1 || given.Session != olderPluginSession || given.ProcessGeneration != held.Generation {
+		t.Fatalf("the task's launch is %+v, want launch 1 bound to %q at generation %d", given, olderPluginSession, held.Generation)
+	}
+	if pending := p.m.Claim().Pending; pending == nil || pending.ID != given.BindingID || !pending.ConfirmedAt.IsZero() ||
+		len(p.oldConn.Prompts()) != 0 || p.starts() != 0 || len(r.rt.CallsOf("Stop")) != 0 {
+		t.Fatalf("the older plugin's worker holds %+v after %d prompts and the runtime saw %v, want launch 1 owed, sent to no process, and the process kept",
+			pending, len(p.oldConn.Prompts()), r.rt.Methods())
+	}
+
+	p.sweep()
+	if stops := r.rt.CallsOf("Stop"); len(stops) != 1 || stops[0].Locator.Incarnation != held.Locator.Incarnation || p.starts() != 0 {
+		t.Fatalf("the lane stopped %+v and started %d processes, want the older plugin's process %s ended once and nothing started",
+			stops, p.starts(), held.Locator.Incarnation)
+	}
+
+	p.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: given.Launch, Session: olderPluginSession, Agent: olderPluginAgent, Placement: &p.place}}
+	p.reconcile("start the next launch")
+	next := p.launch()
+	confirmed := 0
+	for _, c := range p.client.seen() {
+		if c.number == next.Launch && c.binding.BindingID == next.BindingID && c.startsBefore == 0 {
+			confirmed++
+		}
+	}
+	resumes := r.rt.CallsOf("Resume")
+	if next.Launch != 2 || confirmed == 0 || !slices.Equal(p.client.retirements(), []uint64{1}) || p.starts() != 1 || len(resumes) != 1 ||
+		resumes[0].Spec.Generation != next.ProcessGeneration || resumes[0].Spec.ResumeSessionID != olderPluginSession {
+		t.Fatalf("after the lane the task's launch is %+v, confirmed %d times before a start, Dispatch retired %v and the runtime saw %v; want launch 2 confirmed, launch 1 retired and session %q resumed once",
+			next, confirmed, p.client.retirements(), r.rt.Methods(), olderPluginSession)
 	}
 }
 

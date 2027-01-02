@@ -136,6 +136,28 @@ func TestNextStartNamesOneStep(t *testing.T) {
 		{"a live session starts again at the commit of the task", func(f *StartFacts) {
 			f.Worker, f.Place, f.Fit.Read, f.NeedsNewProcess, f.Confirmed = free, PlaceMatches, true, true, true
 		}, StartStep{Do: RestartProcess}},
+		{"a live process on another plugin contract starts again in its session", func(f *StartFacts) {
+			f.Worker, f.Place, f.Fit.Read, f.Confirmed = free, PlaceMatches, true, true
+			f.Worker.StalePlugin = true
+		}, StartStep{Do: RestartProcess}},
+		{"the restart of a process on another plugin contract is confirmed first", func(f *StartFacts) {
+			f.Worker, f.Place, f.Fit.Read = free, PlaceMatches, true
+			f.Worker.StalePlugin = true
+		}, StartStep{Do: ConfirmLaunch, Way: RestartProcess}},
+		{"a launch bound to a live process on another plugin contract stays with that process", func(f *StartFacts) {
+			f.Worker, f.Place, f.Confirmed = free, PlaceMatches, true
+			f.Worker.StalePlugin, f.Worker.Generation, f.Launch.Generation, f.Launch.Session = true, 3, 3, "kept"
+		}, StartStep{Do: AttachProcess}},
+		{"a worker in its turn on another plugin contract is given no task", func(f *StartFacts) {
+			f.Worker, f.Place, f.Fit.Read = free, PlaceMatches, true
+			f.Worker.State, f.Worker.StalePlugin = WorkerInTurn, true
+		}, StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
+		{"a worker that reads its task by command takes it in its turn on another plugin contract", keyed(func(f *StartFacts) {
+			f.Worker.State, f.Worker.StalePlugin = WorkerInTurn, true
+		}), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
+		{"a free worker that reads its task by command keeps its process on another plugin contract", keyed(func(f *StartFacts) {
+			f.Worker.StalePlugin = true
+		}), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
 		{"a live session starts again only after the update of its pod", func(f *StartFacts) {
 			f.Worker, f.Place, f.Fit.Read, f.NeedsNewProcess, f.Confirmed = free, PlaceMatches, true, true, true
 			f.Worker.InPodRound = true
@@ -193,6 +215,7 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		func(f *StartFacts) { f.Worker.InPodRound = true },
 		func(f *StartFacts) { f.Worker.Generation = 2 },
 		func(f *StartFacts) { f.Worker.KeyRegistered = true },
+		func(f *StartFacts) { f.Worker.StalePlugin = true },
 		func(f *StartFacts) { f.Dispatch.Session = "kept" },
 		func(f *StartFacts) { f.Dispatch.Session = "other" },
 		func(f *StartFacts) { f.Dispatch.Open = true },

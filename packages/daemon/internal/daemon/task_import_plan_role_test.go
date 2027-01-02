@@ -288,7 +288,7 @@ func TestARestoredPlanRoleKeepsOnlyASessionOfItsType(t *testing.T) {
 	} {
 		worker := supervise.Claim{Issue: custodyTestIssue, Role: role,
 			SessionRun: supervise.SessionRun{Role: role, RoleType: recorded, WorkerModel: importedRoleModel}}
-		reason, _, err := taskSessionMismatch(t.Context(), builder, worker, role, launch, importedRoleModel)
+		reason, _, err := taskSessionMismatch(t.Context(), builder, worker, role, launch, importedRoleModel, nil)
 		if err != nil || reason != want {
 			t.Errorf("a session that recorded role type %q: mismatch %q, error %v; want %q", recorded, reason, err, want)
 		}
@@ -321,7 +321,7 @@ func TestSessionFitUsesTheRoleSelectedForTheTask(t *testing.T) {
 			role := taskDefinitionRuntimeRole(d, "")
 			worker := supervise.Claim{Issue: custodyTestIssue, Role: role,
 				SessionRun: supervise.SessionRun{Role: role, RoleType: tc.recorded}}
-			reason, roleType, err := taskSessionMismatch(t.Context(), specs{}, worker, role, taskLaunchSpec{Definition: d}, "")
+			reason, roleType, err := taskSessionMismatch(t.Context(), specs{}, worker, role, taskLaunchSpec{Definition: d}, "", nil)
 			if err != nil || (reason != "") != tc.replaces || roleType != tc.wantType {
 				t.Fatalf("session fit returned mismatch %q, role type %q and error %v", reason, roleType, err)
 			}

@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  An imported task keeps the compatible worker's conversation when its first launch is refused. The
+  archive proves the type of a role only when every run of the served entry in the worker's current
+  conversation is an ended step under a version of the owner's plan and names that type. One such run
+  that is still open, is not a step, names no type or ran under another plan cancels the proof. A run
+  in another conversation, or a run with no session that started before the worker was abandoned, is
+  left out, and the death of the worker's last process does not cancel the proof. A repository role
+  with changed, conflicting or missing historical type evidence still starts a fresh conversation, and
+  a plan role is checked against the archive only when its claim records no type.
+time: 2027-01-02T08:29:17Z
+custom:
+    Issue: imported-session-retry
