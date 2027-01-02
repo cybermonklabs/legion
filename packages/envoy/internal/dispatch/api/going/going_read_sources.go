@@ -60,7 +60,7 @@ func goingReadRowsOf(route core.ApiRoute) (core.GoingReadRows, bool) {
 	case route.ProjectOf != core.ProjectPathNone, rows.Own, rows.Open:
 		return rows, true
 	case route.Sight == core.SightFiltered:
-		return rows, route.Kind == core.KindCollection || route.Kind == core.KindLog || route.Kind == core.KindReport
+		return rows, route.Kind == core.KindCollection || route.Kind == core.KindLog || route.Kind == core.KindReport || route.Kind == core.KindComputation
 	}
 	return core.GoingReadRows{}, false
 }
@@ -69,10 +69,10 @@ func goingReadRowsOf(route core.ApiRoute) (core.GoingReadRows, bool) {
 // names, for each read that answers many single reads at once, the routes it may answer ("GET
 // /api/v1/comments/{id}"), so that each member of its answer is made from what its single read
 // is made from.
-func GoingReadSourcesOf(routes []core.ApiRoute, agentReads func(pattern string) bool, batches map[string][]string) map[string]core.GoingReadRows {
+func GoingReadSourcesOf(routes []core.ApiRoute, agentReads func(method, pattern string) bool, batches map[string][]string) map[string]core.GoingReadRows {
 	sources := make(map[string]core.GoingReadRows)
 	for _, route := range routes {
-		if route.Method != http.MethodGet || !agentReads(route.Pattern) {
+		if route.Method != http.MethodGet && route.Kind != core.KindComputation || !agentReads(route.Method, route.Pattern) {
 			continue
 		}
 		if rows, decided := goingReadRowsOf(route); decided {
