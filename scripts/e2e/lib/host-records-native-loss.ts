@@ -7,41 +7,51 @@ import { hasNoProject } from "./host-records-pi-way-back";
 import { type Json, Refusal, until } from "./host-records-runtime";
 
 const MAIL = "ENVOY_MAILBOXES";
+/** The sessions' records, which name the last message that a session handled. They stand on the same servers as the mailboxes. */
+export const SESSION_RECORDS = "KV_envoy_session_records";
 const IS_AWAY_MS = 20_000;
 const COMES_AGAIN_MS = 600_000;
 const REACHES_MS = 10_000;
 const WIDE = "notifications.dispatch.issue.>";
 
-/** Takes the mailboxes' stream away while the services run. The topology job of a deployment makes it again, empty and with an identity of its own. */
-export async function losesTheMailboxes(session: NativeSession, whileAway: () => Promise<void>): Promise<Json> {
+/**
+ * Takes the mailboxes' stream away while the services run, and each stream of `alsoLost` with it. The topology job of a deployment makes them again,
+ * empty and each with an identity of its own.
+ */
+export async function losesTheMailboxes(session: NativeSession, whileAway: () => Promise<void>, alsoLost: readonly string[] = []): Promise<Json> {
   const services = servicesOf(session);
   if (services.nativeServers === undefined) throw new Refusal("This case needs the mailboxes on servers of their own");
   const { streams } = await session.relay.manager();
   const asked = join(services.tokens, "native-stores-anew");
   const answer = join(services.tokens, "native-stores-made");
   rmSync(answer, { force: true });
-  const before = await streams.info(MAIL);
+  const names = [MAIL, ...alsoLost];
+  const stand = (): Promise<{ id: string | null; messages: number; last: number }[]> =>
+    Promise.all(names.map(async (name) => {
+      const { config, state } = await streams.info(name);
+      return { id: config.metadata?.envoy_stream_id ?? null, messages: state.messages, last: state.last_seq };
+    }));
+  const before = await stand();
   const takenAt = Date.now();
-  let isBackAlready = false;
+  let backAlready: string[] = [];
   try {
-    await streams.delete(MAIL);
+    for (const name of names) await streams.delete(name);
     await whileAway();
     await Bun.sleep(IS_AWAY_MS);
-    isBackAlready = await streams.info(MAIL).then(
-      () => true,
-      () => false
-    );
+    const isThere = await Promise.all(names.map((name) => streams.info(name).then(() => true, () => false)));
+    backAlready = names.filter((_, place) => isThere[place]);
   } finally {
     writeFileSync(asked, "yes\n");
   }
-  const said = await until("the topology job to make the mailboxes again", () => (existsSync(answer) ? readFileSync(answer, "utf8") : undefined), 400_000, session.log);
+  const said = await until("the topology job to make the lost stores again", () => (existsSync(answer) ? readFileSync(answer, "utf8") : undefined), 400_000, session.log);
   const madeAt = Date.now();
-  if (!said.startsWith("0\n")) throw new Refusal(`The topology job did not make the mailboxes again: ${said.slice(-1_500)}`);
-  const after = await streams.info(MAIL);
-  const idOf = ({ config }: typeof before): string | null => config.metadata?.envoy_stream_id ?? null;
-  const found = { takenAt, madeAt, isBackAlready, before: { id: idOf(before), messages: before.state.messages, last: before.state.last_seq }, after: { id: idOf(after), messages: after.state.messages, last: after.state.last_seq } };
-  if (isBackAlready) throw new Refusal(`Another program made the mailboxes again: ${JSON.stringify(found)}`);
-  if (found.before.id === found.after.id) throw new Refusal(`The mailboxes came back with the same identity: ${JSON.stringify(found)}`);
+  if (!said.startsWith("0\n")) throw new Refusal(`The topology job did not make the lost stores again: ${said.slice(-1_500)}`);
+  const after = await stand();
+  const others = names.slice(1).map((name, place) => ({ name, before: before[place + 1]!, after: after[place + 1]! }));
+  const found = { takenAt, madeAt, isBackAlready: backAlready.length > 0, before: before[0]!, after: after[0]!, others };
+  if (backAlready.length > 0) throw new Refusal(`Another program made ${backAlready.join(" and ")} again: ${JSON.stringify(found)}`);
+  for (const [place, name] of names.entries())
+    if (before[place]!.id === null || before[place]!.id === after[place]!.id) throw new Refusal(`${name} came back with the same identity: ${JSON.stringify(found)}`);
   return found;
 }
 
