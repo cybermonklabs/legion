@@ -103,7 +103,7 @@ var issueAdvancesWalk = `advances_chain as (
 const PrioritiesLiveAtCutTerm = `priorities_live_at_cut as (
 		select stated.id from (
 			select distinct on (t.from_id) t.from_id as id, t.to_id as state
-			from priority_tuples t
+			from graph_tuples t
 			where t.from_kind = '` + prioritystore.KindPriority + `' and t.kind = '` + prioritystore.AttributeState + `'
 				and t.to_kind = '` + prioritystore.KindValue + `'
 			order by t.from_id, t.seq desc
@@ -559,4 +559,12 @@ func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRo
 	}
 	issue.ExternalLinks = links
 	return issue, progress, nil
+}
+
+func TextsForViewer[T any](ctx context.Context, everyRow, limited T) (texts T, viewerArgument []any) {
+	viewer, held := core.ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return everyRow, nil
+	}
+	return limited, []any{string(access.VisibilityArgument(viewer))}
 }

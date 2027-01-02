@@ -25,6 +25,8 @@ import (
 )
 
 var priorityMembersKeepingFunctions = []string{
+	"graph_priority_members_exclusive()",
+	"graph_priority_members_recompute()",
 	"issues_priority_members_delete()",
 	"issues_priority_members_fields()",
 	"issues_priority_members_pair()",
@@ -36,7 +38,6 @@ var priorityMembersKeepingFunctions = []string{
 	"priority_members_mark_exclusive()",
 	"priority_members_recompute(text[],text,boolean)",
 	"priority_members_trigger_lock(text,boolean)",
-	"priority_tuples_priority_members_recompute()",
 }
 
 const keepingFunctionSearchPath = "search_path=pg_catalog, public, pg_temp"
@@ -57,12 +58,13 @@ type schemaFunction struct {
 }
 
 // TestThePriorityMembersKeepingFunctionsRunAsTheirOwner reads, on a store with every migration
-// applied, every trigger on public.issues, public.priority_tuples and public.priority_members, and
+// applied, every trigger on public.issues, public.graph_tuples and public.priority_members, and
 // the functions each trigger's function calls, followed through each body until no new one appears.
 // A trigger keeps priority_members where it is on the table itself, whose rows it can change
-// through new, or its function runs priority_members_mark_exclusive, or a function it reaches
-// writes the table, and the functions those triggers reach are held to
-// priorityMembersKeepingFunctions exactly, so a new one fails here by name. Each is held to
+// through new, or its function runs priority_members_mark_exclusive or its like on graph_tuples,
+// graph_priority_members_exclusive, or a function it reaches writes the table, and the functions
+// those triggers reach are held to priorityMembersKeepingFunctions exactly, so a new one fails here
+// by name. Each is held to
 // security definer, to proconfig exactly keepingFunctionSearchPath, to granting EXECUTE to no
 // PUBLIC, and to naming each table of the schema it reads or writes with the schema. Then it reads
 // both forms of the priorities read (readPriorities) and holds that no statement either form sends,
@@ -113,10 +115,10 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 		from pg_trigger t
 		join pg_class c on c.oid = t.tgrelid
 		join pg_proc p on p.oid = t.tgfoid
-		where not t.tgisinternal and t.tgrelid in ('public.issues'::regclass, 'public.priority_tuples'::regclass, 'public.priority_members'::regclass)
+		where not t.tgisinternal and t.tgrelid in ('public.issues'::regclass, 'public.graph_tuples'::regclass, 'public.priority_members'::regclass)
 		order by c.relname, t.tgname`)
 	if err != nil {
-		t.Fatalf("read the triggers on issues, priority_tuples and priority_members: %v", err)
+		t.Fatalf("read the triggers on issues, graph_tuples and priority_members: %v", err)
 	}
 	type trigger struct{ name, table, function string }
 	var tgName, tgTable, tgFunction string
@@ -125,7 +127,7 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 		triggers = append(triggers, trigger{tgName, tgTable, tgFunction})
 		return nil
 	}); err != nil {
-		t.Fatalf("read the triggers on issues, priority_tuples and priority_members: %v", err)
+		t.Fatalf("read the triggers on issues, graph_tuples and priority_members: %v", err)
 	}
 
 	reached := func(name string) []string {
@@ -149,7 +151,7 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 	var keepers []string
 	for _, tg := range triggers {
 		closure := reached(tg.function)
-		keeps := tg.table == "priority_members" || tg.function == "priority_members_mark_exclusive" || slices.ContainsFunc(closure, func(name string) bool {
+		keeps := tg.table == "priority_members" || tg.function == "priority_members_mark_exclusive" || tg.function == "graph_priority_members_exclusive" || slices.ContainsFunc(closure, func(name string) bool {
 			return slices.ContainsFunc(functions[name], func(f schemaFunction) bool { return keepingFunctionWrite.MatchString(f.body) })
 		})
 		if !keeps {

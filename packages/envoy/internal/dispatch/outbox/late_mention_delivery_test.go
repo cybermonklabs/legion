@@ -295,13 +295,11 @@ func settleMention(t *testing.T, database *store.Store, broker *events.Broker, c
 
 // requireMentionRecorded fails unless the store holds what a mention of commentID delivered to a
 // session that claimed no role states, each fact once: the comment's delivered_to tuple into the
-// session, caused by the receipt cause, and the session's node, part of no role and with no page
-// beside it.
+// session, caused by the receipt cause, and the session's node, part of no role.
 func requireMentionRecorded(t *testing.T, database *store.Store, commentID, session string, cause int64) {
 	t.Helper()
 	requireDeliveredOnce(t, database, commentID, session, cause)
 	requireLiveNode(t, database, graphstore.KindSession, session)
-	requireNoNode(t, database, graphstore.KindPage, graphstore.SessionPageID(session))
 	if roles := history(t, database, graphstore.KindSession, session, graphstore.TuplePartOf); len(roles) != 0 {
 		t.Fatalf("the session %s, which claimed no role, is part of %+v", session, roles)
 	}

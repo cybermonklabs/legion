@@ -88,7 +88,7 @@ func TestAnIDNamesTheRowThatMadeItAndNoQueuesRow(t *testing.T) {
 func TestANameSaysWhichOfTheRowsAlikeButForIDsAndTimesItIs(t *testing.T) {
 	t.Parallel()
 	node := func(id, made, state string) sidebyside.Change {
-		return sidebyside.Change{Table: "workflow_nodes", Op: "INSERT", Depth: 1,
+		return sidebyside.Change{Table: "graph_nodes", Op: "INSERT", Depth: 1,
 			New: json.RawMessage(`{"id":"` + id + `","made_at":"` + made + `","kind":"plan","state":"` + state + `"}`)}
 	}
 	const replayed, other = "11111111-2222-4333-8444-555555555555", "66666666-7777-4888-9999-aaaaaaaaaaaa"

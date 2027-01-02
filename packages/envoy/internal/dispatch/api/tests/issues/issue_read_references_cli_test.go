@@ -50,7 +50,7 @@ func newReferencesReadCLI(t *testing.T) *referencesReadCLI {
 		return apitest.CreateIssue(t, read.rig.Handler, body, "alice").Key
 	}
 	read.source = create("Another plan", nil)
-	read.blocked = create("It waits", map[string]any{"blocked_by": []string{read.rig.Issue}})
+	read.blocked = create("It waits", map[string]any{"needs": []string{read.rig.Issue}})
 	read.child = create("A part of the work", map[string]any{"parent": read.rig.Issue})
 	checks := apitest.UploadDocument(t, read.rig.Handler, "/api/v1/issues/"+read.child, "checks.md", apitest.CheckServing("k3", read.rig.Requirement))
 	read.pointer = "dispatch://" + read.child + "/artifact/" + checks.Artifact.Slug

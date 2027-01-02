@@ -48,7 +48,7 @@ func TestAnIssueCreateHoldsItsTreesAgainAfterAnInstallOvertakesIt(t *testing.T) 
 	testcleanup.Add(t, func() { service.OnWriteStepForTest(nil) })
 	created := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "SCHEMA", "title": "Astrolabe calibration drifts after a reseat", "spec": apitest.DuplicateSpecAstrolabe,
-		"parent": parent, "blocked_by": []string{blocker},
+		"parent": parent, "needs": []string{blocker},
 	}))
 	if passes != 2 || steps[1] == 0 || steps[2] == 0 {
 		t.Errorf("the create made %d passes with the seed steps %v, want two passes that each reach the seed", passes, steps)

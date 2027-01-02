@@ -148,7 +148,7 @@ func TestPlanDependencyConcurrentBlockedBy(t *testing.T) {
 			b := testserver.NewDependencyPlanIssue(t, tour, "work")
 			planID := uuid.NewString()
 			selection := a.Selection(t, planID, 2, apitest.GraphTask("work", "dispatch://"+b.Issue.Key))
-			patch := b.RequestFor(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{"blocked_by": []string{a.Issue.Key}})
+			patch := b.RequestFor(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{"needs": []string{a.Issue.Key}})
 			if planFirst {
 				first, second := queueDependencyWrites(t, tour, b.Issue.Key, selection, patch)
 				apitest.WantStatus(t, "first plan waits for the whole issue", first, http.StatusOK)
@@ -857,7 +857,7 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 		contract.Hold(t, issuePatch, apitest.WantStatus(t, what, rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), change), http.StatusOK))
 	}
 	patch("attach the existing child", child, map[string]string{"parent": parentIssue.Key})
-	patch("save an actual issue-level blocker", blocked, map[string]any{"blocked_by": []string{child.Issue.Key}})
+	patch("save an actual issue-level blocker", blocked, map[string]any{"needs": []string{child.Issue.Key}})
 	delegate := apitest.GraphTask("delegate")
 	delegate["child_issue"] = child.Issue.Key
 	parent.SetPlan(t, delegate, apitest.GraphTask("wait", "delegate"), apitest.GraphTask("independent"))
@@ -995,7 +995,7 @@ func newMergeWaiters(t *testing.T, tour *testserver.RouteTour, windowBranch stri
 	first["merges"], second["merges"] = true, true
 	apitest.WantStatus(t, "select two separately merging tasks", tour.Serve(w.producer.Selection(t, uuid.NewString(), 2, first, second)), http.StatusOK)
 	apitest.WantStatus(t, "hold the other issue on whole delivery", w.whole.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string][]string{"blocked_by": {w.producer.Issue.Key}}), http.StatusOK)
+		map[string][]string{"needs": {w.producer.Issue.Key}}), http.StatusOK)
 	apitest.WantStatus(t, "queue the whole-issue waiter for Legion admission", w.whole.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
 		map[string]any{"status": "todo", "labels": []string{"legion"}}), http.StatusOK)
 	apitest.WantStatus(t, "hold a task on the original issue's whole delivery", tour.Serve(w.qualified.Selection(t, uuid.NewString(), 2,
@@ -1759,7 +1759,7 @@ func TestPlanDependencyAnUnchangedPassHoldsAgainWhenItsIssueGainsABlocker(t *tes
 		where id = (select id from events where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1)`,
 		blocker.Issue.Key, uuid.NewString())
 	apitest.WantStatus(t, "hold the producer on it", w.producer.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string][]string{"blocked_by": {blocker.Issue.Key}}), http.StatusOK)
+		map[string][]string{"needs": {blocker.Issue.Key}}), http.StatusOK)
 	w.requireWaiting(t)
 }
 

@@ -299,7 +299,7 @@ func TestMilestoneReplayConcealsAFormerlyVisibleWriter(t *testing.T) {
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "The writer's work", nil)
 	visible := rig.Issue(t, apitest.BrokerTestProject, "The visible blocker", nil)
 	public := rig.Issue(t, apitest.BrokerTestProject, "The public milestone",
-		map[string]any{"blocked_by": []string{hidden, visible}})
+		map[string]any{"needs": []string{hidden, visible}})
 	writer := apitest.LiveNamedToken(rig.Caller.Jkt)
 	writer.Session, writer.Projects = "session-hidden-writer", []string{apitest.PrivateTestProject}
 	rig.Broker.Says(writer.Session, writer)

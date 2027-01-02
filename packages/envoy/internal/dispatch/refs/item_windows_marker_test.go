@@ -27,12 +27,6 @@ var markedItems = []markedItem{{
 	writeText: `update comments set body = 'One paragraph only, rewritten.', edited_at = now() where id = $1::uuid`,
 	writeElse: `update comments set resolved = true where id = $1::uuid`,
 }, {
-	kind: ItemMessage,
-	insert: `insert into messages (issue_key, author, body)
-	         values ('CORE-1', '{"kind":"user","id":"alice"}', 'A message of one paragraph.')
-	         returning id::text`,
-	writeElse: `update messages set target = 'inbox' where id = $1::uuid`,
-}, {
 	kind: ItemAsk,
 	insert: `insert into asks (issue_key, author, question, options)
 	         values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which transport?', '[{"label":"REST"}]')
@@ -84,19 +78,17 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 			}
 			requireWindowsOwed(t, database, item.kind, id, false, "a write of another column of the "+string(item.kind))
 
-			if item.writeText != "" {
-				if _, err := database.Pool.Exec(ctx, item.writeText, id); err != nil {
-					t.Fatalf("write the %s's text again: %v", item.kind, err)
-				}
-				requireWindowsOwed(t, database, item.kind, id, true, "a write of the "+string(item.kind)+"'s text")
-				requireListed(t, database, item.kind, id, true, "the rewritten "+string(item.kind))
-				indexOwedItem(t, database, item.kind, id, "the rewritten text")
-				requireWindowsOwed(t, database, item.kind, id, true, "the index of the rewritten "+string(item.kind))
-				requireListed(t, database, item.kind, id, true, "the reindexed "+string(item.kind))
-				windowItem(t, database, item.kind, id, "the index of the rewritten text")
-				requireWindowsOwed(t, database, item.kind, id, false, "the window arm's write over the rewritten "+string(item.kind))
-				requireListed(t, database, item.kind, id, false, "the rewindowed "+string(item.kind))
+			if _, err := database.Pool.Exec(ctx, item.writeText, id); err != nil {
+				t.Fatalf("write the %s's text again: %v", item.kind, err)
 			}
+			requireWindowsOwed(t, database, item.kind, id, true, "a write of the "+string(item.kind)+"'s text")
+			requireListed(t, database, item.kind, id, true, "the rewritten "+string(item.kind))
+			indexOwedItem(t, database, item.kind, id, "the rewritten text")
+			requireWindowsOwed(t, database, item.kind, id, true, "the index of the rewritten "+string(item.kind))
+			requireListed(t, database, item.kind, id, true, "the reindexed "+string(item.kind))
+			windowItem(t, database, item.kind, id, "the index of the rewritten text")
+			requireWindowsOwed(t, database, item.kind, id, false, "the window arm's write over the rewritten "+string(item.kind))
+			requireListed(t, database, item.kind, id, false, "the rewindowed "+string(item.kind))
 
 			if _, err := database.Pool.Exec(ctx, `
 				delete from embeddings where kind = $1 and split_part(id, '#', 1) = $2

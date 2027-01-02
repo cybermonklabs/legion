@@ -7,7 +7,6 @@ go_test(
     srcs = [
         "schema_fields_test.go",
         "undeclared_kinds_test.go",
-        "work_record_links_test.go",
     ],
     data = [":envoy_go_files"],  # keep
     deps = [

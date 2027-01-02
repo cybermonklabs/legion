@@ -233,7 +233,7 @@ func writeCutWorld(t *testing.T, handler http.Handler, database *store.Store, se
 
 	patch(w.movedSecond, map[string]any{"parent": w.newParent})
 	patch(w.subject, map[string]any{"blocked_by": []string{w.secondBlocker}})
-	w.createdAfter = apitest.CreateAtCutIssue(t, handler, project, "Created after the second cut, blocked by the subject", map[string]any{"blocked_by": []string{w.subject}})
+	w.createdAfter = apitest.CreateAtCutIssue(t, handler, project, "Created after the second cut, blocked by the subject", map[string]any{"needs": []string{w.subject}})
 	w.cuts[2] = apitest.CutAfterSettling(t, database, settle)
 
 	w.late = apitest.CreateAtCutIssue(t, handler, project, "A child added after the last cut", map[string]any{"parent": w.subject})

@@ -162,7 +162,7 @@ func TestIssueTimelineLabelsMultipleGeneratedTasksFromHistoryAndKeys(t *testing.
 func seedTimelinePlanLabel(t *testing.T, tour *testserver.RouteTour, id, label string) {
 	t.Helper()
 	apitest.SeedExec(t, tour.Database, "keep instructions on the earlier plan only", `
-		update workflow_tuples
+		update graph_tuples
 		set to_id = jsonb_set(to_id::jsonb, '{0,text}', to_jsonb($2::text), true)::text
 		where from_kind = 'plan' and from_id = $1 and kind = $3 and asserted`, id, label, workflowstore.AttributeTasks)
 }

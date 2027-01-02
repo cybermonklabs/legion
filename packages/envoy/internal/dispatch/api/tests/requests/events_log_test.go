@@ -531,7 +531,7 @@ func TestTheRunOfAStepEventIsReadOnlyWhileAProjectIsHiddenFromTheReader(t *testi
 			plan := explaintest.ExplainBuffered(t, t.Context(), rig.Database.Pool, explaintest.Statement(sent[0]), mode, "json")
 			runs := 0.0
 			for _, scan := range explaintest.ScanReads(t, plan) {
-				if scan.Relation == "workflow_nodes" {
+				if scan.Relation == "graph_nodes" {
 					runs += scan.RowsRead
 				}
 			}
@@ -633,7 +633,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	public := rig.Issue(t, apitest.BrokerTestProject, "A seen issue", nil)
 	testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Seen notes", "# Seen notes\n")
 	apitest.SeedExec(t, rig.Database, "the run of the step events", `
-		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ('step', 'a-seeded-run', 'step', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)
 	`)
 	first := apitest.EventHead(t, rig.Database) + 1
@@ -678,7 +678,6 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "every session's projects are recorded", `insert into session_projects_filled default values`)
 	direct := apitest.SeedConversationMessage(t, rig.Database, model.Actor{Kind: "user", ID: "bob@example.com"},
 		"A direct conversation with another person's session.", "session:"+directSession)
-	apitest.SeedMessageParties(t, rig.Database, direct, "person:bob@example.com", "session:"+directSession)
 	apitest.SeedExec(t, rig.Database, "the direct conversation's session is of the seen project",
 		`insert into session_projects (session_id, project_key) values ($1, $2)`, directSession, apitest.BrokerTestProject)
 	apitest.SeedExec(t, rig.Database, "the direct conversation's event", `

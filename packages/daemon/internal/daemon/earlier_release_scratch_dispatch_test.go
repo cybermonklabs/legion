@@ -161,7 +161,7 @@ func TestAnAdmissionThatTheEarlierReleaseLandedIsTakenOnceAgainstScratchDispatch
 	granted("after intake took its move", mirrored)
 
 	blocker := r.issue(t, "Buy the chart paper", "todo")
-	dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+landed.Key, map[string]any{"blocked_by": []string{blocker.Key}}, nil, asPerson)
+	dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+landed.Key, map[string]any{"needs": []string{blocker.Key}}, nil, asPerson)
 	granted("after a blocker came to its issue", reservation)
 	for _, status := range []string{"todo", "in_progress"} {
 		dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+landed.Key, map[string]any{"status": status}, nil, asPerson)

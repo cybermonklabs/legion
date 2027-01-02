@@ -119,10 +119,6 @@ A server that records each use registers that in `server_process_session_recordi
 The record of a session's use comes with the release that brings the fill, and the graph's triggers in a later one.
 A session that writes after the fill has read its entries, and before its use is recorded, would stay without a row, and `graph_tuples`, the last table, would stay without its keys.
 
-Do not start the fill between the release that [copies the priorities and the work records into the graph](#the-copy-of-the-priorities-and-the-work-records-into-the-graph) and the moment when `proved_at` of `graph_stores` in `table_copies` holds a time.
-The copied rows come with empty key columns.
-If the fill ran first, run its steps for `graph_nodes` and `graph_tuples` again afterwards.
-
 Begin a rollback with pausing the fill (`update key_fill_control set paused = true;`), before any older server starts.
 A server of the release before this one records no session's use, and one of a later release that has the fill too would go on with it by its own rules.
 
@@ -180,7 +176,8 @@ Raise `refs.BlockIndexMarkingRule` when what a pass or its tick owes changes (wh
 Block-index event reads stop at the safe horizon because event ids are not commit order and an uncapped cursor can pass an event that is still committing.
 Every tick with a proven safe horizon reads its events, also with no other build live, because an earlier build writes rows with no node and sets no mark.
 Events also owe the object pass, because that build can hold every period of the shared lease while it serves.
-The object pass runs in a loop of its own, under the lease `object-nodes`: it reads four tables and every document node to their end, which takes more than a minute at ten times production's rows, and large documents wait for the block index's lease.
+The object pass runs in a loop of its own, under the lease `object-nodes`: it reads three tables (the issues, the documents and the asks) and every document node to their end, which takes more than a minute at ten times production's rows, and large documents wait for the block index's lease.
+For the comments the pass reads no table whole (`graphcensus.writeCommentPass`): it takes the comments naming no node through an index of those alone (`comments_naming_no_node`), and one batch of 200 direct posts a run from a cursor.
 One process of a build runs it ten minutes after the build's last pass ended (`block_index_event_cursors.object_nodes_finished_at`), at each tick while another build serves, and once events owe it.
 It logs `dispatch: object pass` when it wrote something.
 The tick takes document revision rows before nodes, matching the block writers' lock order to avoid a cycle.
@@ -193,6 +190,22 @@ The comment backfill locks the owner and rereads the row, so that a cached batch
 
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
+
+Release 1, which makes every stored message a comment with the same id, gives its block-index loop a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`).
+It marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
+That tick runs in a process whose roles include `worker`, on the lease connection of the job `block index reconciliation`.
+Its lease is its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back.
+A tick that marked any logs `dispatch: moved posts` with `windows_owed`, the copied posts it marked.
+The block-index tick's window arm and the embedding queue then window and embed an old post as they do any comment.
+It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and nobody waits for the old posts.
+They are done at about one group a minute at best, some 25 hours for 49,000, and on a server whose writes keep the queue filled they can take days.
+A group is 32 since a post holds about two windows, so a group's fit in one call of the embedder (96 texts).
+A comment whose windows fail each time stays owed, and 32 of those hold the old posts back until they are repaired.
+A post whose windows were written since the copy, a deleted post and a post with no issue are passed over.
+A deployment with no embedder never empties the queue, so its old posts wait until it has one.
+Before any process of release 1 serves, the release pass that copies the moved posts (`moved-posts-copy`) records, once every step of the copy has ended and before it marks the copy done, the block texts of each post that the release before had indexed (`docs.DrainCopiedBlockTexts`).
+Where the drain fails, the pass fails and leaves the copy not done, and its next run goes on from the posts still queued.
+The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
 
 ### The recipients' catch-up pass
 
@@ -244,7 +257,7 @@ Two settings drive it, each read once at boot:
 
 **The first delta row sets how far back a rollback can go.**
 From it on, also in the middle of a roll, no build before `legion-envoy-v42.0.0` is a rollback target, since it reads a delta row as a file version.
-The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) is above it, so every release that Dispatch may be rolled back to reads delta rows.
+The [rollback floor](/legion/dispatch/server/processes/#running-more-than-one-process) is above it, so every release that Dispatch may be rolled back to reads delta rows.
 A roll from a build before `legion-envoy-v42.0.0` writes that row once every process of that build is replaced.
 A roll from `legion-envoy-v42.0.0` or later writes it while both builds serve, about 30 seconds after the first `worker` process starts, and both builds read it.
 A deployment that must keep a rollback past `legion-envoy-v42.0.0` open starts every process with `DISPATCH_VERSION_PASS=off` until it no longer needs it.
@@ -299,35 +312,21 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 
 ### The copy of the priorities and the work records into the graph
 
-The priorities, and the steps, plans, milestones and attestations of the issues, have tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
-Dispatch reads and writes them there, and keeps a copy of every row in `graph_nodes` and `graph_tuples`, where a later release reads them.
-Triggers named `graph_store_copy` copy each new write in its own transaction, whichever build makes it.
-The job `graph copy` (`graphstore.CopyStores`) of each process with the `worker` role copies the rows from before the triggers.
+Dispatch keeps the priorities, and the steps, plans, milestones and attestations of the issues, in `graph_nodes` and `graph_tuples`.
+In older releases they had tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
+`legion-envoy-v103.0.0` copies the rows of these tables and proves the copy, and this release no longer has the four names.
+So a database whose four tables hold rows has to run that release first, until this query answers `t`:
+
+```sql
+select exists (select from table_copies where copy = 'graph_stores' and proved_at is not null);
+```
+
+Without the proof, the migration of the first of these tables that holds rows stops with `… holds rows that the graph is not proved to hold`, and the tables stay as they are.
+An empty database needs no copy.
 
 A node keeps its kind and id.
 A fact keeps its number with a distance added: 1,000,000,000,000 for the facts of a priority and 1,500,000,000,000 for those of a work record.
 The facts of the graph itself go on from 2,000,000,000,000.
-
-The job works in steps of one short transaction each, and waits while a write waits for a lock that it needs.
-A step that keeps the lock of an issue or a priority for 2 seconds is stopped, and the job goes on there with half as many rows at once until that issue or priority is done.
-Its row of `table_copies`, `graph_stores`, holds its place, so the next step can come from any process.
-It copies the rows by priority and by issue, then the rows that no issue leads to, and compares every row of both sides.
-Then it has Postgres read the statistics of both tables of the graph again if it copied a row, and waits for the end of each transaction that was open before its last step.
-After that it sets `proved_at` and ends.
-Where an old name is a view, as after the release that moves the reads, the job writes nothing and ends.
-
-- `select place, counts, copied_at, compared_at, proved_at from table_copies where copy = 'graph_stores'` shows where it stands.
-  `counts` holds the nodes and facts that the job copied, and the differences of its last comparison.
-
-- `select kind, id, detail from table_copy_open where copy = 'graph_stores'` lists the rows that differ, with the names of their columns, at most 100 for each part that it compares.
-  Dispatch then logs the error `dispatch: the graph differs from the old stores`, sets no `proved_at`, and an hour later copies what is missing and compares again.
-  A row that differs stays as it is until a person or a later build repairs it.
-
-- `dispatch: the copy into the graph goes on` is logged at each part of the work, and `dispatch: a step of the copy into the graph failed` for a step that an error ended, which the job takes again after a minute.
-
-`DISPATCH_TABLE_COPIES=off` starts no such job, and a process with the `worker` role logs `dispatch: table copy deferred`.
-The triggers go on.
-`DISPATCH_TEST_TABLE_COPY_INTERVAL`, a positive Go duration that only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/) takes, replaces each wait of the job.
 
 ### The search words of document versions
 

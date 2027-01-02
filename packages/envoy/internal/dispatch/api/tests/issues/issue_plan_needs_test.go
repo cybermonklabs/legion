@@ -183,7 +183,7 @@ func TestIssueReadsLeaveOutABlockedIssueTheReaderCannotSee(t *testing.T) {
 	blocker, visible, hidden := testserver.NewDependencyPlanIssue(t, tour, "work"), testserver.NewDependencyPlanIssue(t, tour, "work"), testserver.NewDependencyPlanIssue(t, tour, "work")
 	for _, waiter := range []testserver.DependencyPlanIssue{visible, hidden} {
 		apitest.WantStatus(t, "block "+waiter.Issue.Key, waiter.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-			map[string][]string{"blocked_by": {blocker.Issue.Key}}), http.StatusOK)
+			map[string][]string{"needs": {blocker.Issue.Key}}), http.StatusOK)
 	}
 	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden.Issue.Key))
 	v1, v2 := "/api/v1/issues/"+blocker.Issue.Key, "/api/v2/issues/"+blocker.Issue.Key

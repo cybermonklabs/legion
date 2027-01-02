@@ -50,9 +50,9 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 
 func issueReadWithTimelineAndMilestones(drive *apitest.RowDrive) {
 	drive.AlsoStatements = []*regexp.Regexp{
-		apitest.StatementOf(`\bfrom\s+workflow_tuples\s+part,\s*lateral\b`),
+		apitest.StatementOf(`\bfrom\s+graph_tuples\s+part,\s*lateral\b`),
 		apitest.StatementOf(`\btransaction_timestamp\(\) from issues where\b`),
-		apitest.StatementOf(`\bfrom\s+workflow_tuples\s+member\b`),
+		apitest.StatementOf(`\bfrom\s+graph_tuples\s+member\b`),
 	}
 	drive.Volatile = []apitest.VolatileMember{{Path: "timeline.as_of", Reason: "the timeline dates each read at its database snapshot"}}
 }

@@ -86,11 +86,11 @@ func execCensusSeed(t *testing.T, database *store.Store, what, statement string,
 func writeCensusPriority(t *testing.T, database *store.Store, id, advancedBy string) {
 	t.Helper()
 	execCensusSeed(t, database, "write the priority "+id, `
-		insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ('priority', $1, 'priority', 'project', 'live', jsonb_build_object('title', $1::text, 'owner', 'person-0', 'rank', $1::text, 'description', ''),
 		        $2, '{"kind":"user","id":"person-0"}'::jsonb, 0)`, id, issuelistseed.Epoch)
 	execCensusSeed(t, database, "write the state of "+id+" and the issue that advances it", `
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select from_kind, from_id, kind, to_kind, to_id, $2::timestamptz, '{"kind":"user","id":"person-0"}'::jsonb, 0
 		from (
 			select 'priority' as from_kind, $1::text as from_id, 'state' as kind, 'value' as to_kind, 'live' as to_id

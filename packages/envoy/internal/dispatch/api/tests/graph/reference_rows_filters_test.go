@@ -56,28 +56,28 @@ func newReferenceRowsKindsSeed(t *testing.T) (http.Handler, string, string) {
 	apitest.CreateReferenceAPIProject(t, handler, "ACME")
 	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Kinds read"}, "alice").Key
 	child := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Its child", "parent": issue}, "alice").Key
-	return handler, issue, "child_of issue/" + child
+	return handler, issue, "part_of issue/" + child
 }
 
 func TestReferencedByRoutesSkipAKindTheBuildDoesNotRead(t *testing.T) {
 	t.Parallel()
 	handler, issue, row := newReferenceRowsKindsSeed(t)
 	for _, route := range referenceRowsRoutes {
-		status, known := readReferenceRowsKinds(t, handler, route, issue, []string{"child_of"}, []string{"issue"})
+		status, known := readReferenceRowsKinds(t, handler, route, issue, []string{"part_of"}, []string{"issue"})
 		requireReferenceRowsHold(t, route, status, known, row)
-		status, mixed := readReferenceRowsKinds(t, handler, route, issue, []string{"unknown_kind,child_of,other_unknown"}, []string{"issue,unknown_kind"})
+		status, mixed := readReferenceRowsKinds(t, handler, route, issue, []string{"unknown_kind,part_of,other_unknown"}, []string{"issue,unknown_kind"})
 		if status != http.StatusOK || !bytes.Equal(mixed, known) {
-			t.Errorf("GET %s naming unknown kinds beside child_of and issue answers %d\n  %s\nand naming child_of and issue alone\n  %s", route, status, mixed, known)
+			t.Errorf("GET %s naming unknown kinds beside part_of and issue answers %d\n  %s\nand naming part_of and issue alone\n  %s", route, status, mixed, known)
 		}
 		for _, kinds := range [][2][]string{
 			{{"unknown_kind"}, {"issue"}},
-			{{"child_of"}, {"unknown_kind"}},
+			{{"part_of"}, {"unknown_kind"}},
 			{{"unknown_kind", "other_unknown"}, {"unknown_kind"}},
 		} {
 			status, body := readReferenceRowsKinds(t, handler, route, issue, kinds[0], kinds[1])
 			requireReferenceRowsHold(t, route, status, body)
 		}
-		for _, kinds := range [][2][]string{{{" , "}, {"issue"}}, {{"child_of"}, {","}}} {
+		for _, kinds := range [][2][]string{{{" , "}, {"issue"}}, {{"part_of"}, {","}}} {
 			query := apitest.ReferenceRowsQuery("dispatch://"+issue, "header")
 			query["kind"], query["node_kind"] = kinds[0], kinds[1]
 			response := testserver.ListRead(t, handler, route+"?"+query.Encode(), apitest.ListReadOptions{})
@@ -93,10 +93,10 @@ func TestReferencedByRoutesReadTheInstalledSchemasLinkKinds(t *testing.T) {
 	read := func(installed string) {
 		t.Helper()
 		for _, route := range referenceRowsRoutes {
-			status, known := readReferenceRowsKinds(t, handler, route, issue, []string{"child_of"}, []string{"issue"})
+			status, known := readReferenceRowsKinds(t, handler, route, issue, []string{"part_of"}, []string{"issue"})
 			requireReferenceRowsHold(t, route, status, known, row)
-			if status, mixed := readReferenceRowsKinds(t, handler, route, issue, []string{"child_of,supports"}, []string{"issue"}); status != http.StatusOK || !bytes.Equal(mixed, known) {
-				t.Errorf("GET %s naming child_of and supports %s answers %d\n  %s\nand naming child_of alone\n  %s", route, installed, status, mixed, known)
+			if status, mixed := readReferenceRowsKinds(t, handler, route, issue, []string{"part_of,supports"}, []string{"issue"}); status != http.StatusOK || !bytes.Equal(mixed, known) {
+				t.Errorf("GET %s naming part_of and supports %s answers %d\n  %s\nand naming part_of alone\n  %s", route, installed, status, mixed, known)
 			}
 			status, alone := readReferenceRowsKinds(t, handler, route, issue, []string{"supports"}, []string{"issue"})
 			requireReferenceRowsHold(t, route, status, alone)
@@ -113,12 +113,12 @@ func TestReferencedByRoutesReadARepeatedKindAsOneMember(t *testing.T) {
 	t.Parallel()
 	handler, issue, row := newReferenceRowsKindsSeed(t)
 	for _, route := range referenceRowsRoutes {
-		status, once := readReferenceRowsKinds(t, handler, route, issue, []string{"child_of"}, []string{"issue"})
+		status, once := readReferenceRowsKinds(t, handler, route, issue, []string{"part_of"}, []string{"issue"})
 		requireReferenceRowsHold(t, route, status, once, row)
 		status, repeated := readReferenceRowsKinds(t, handler, route, issue,
-			[]string{strings.Repeat("child_of,unknown_kind,", 4096), " child_of "}, []string{strings.Repeat("issue,,", 4096), " issue "})
+			[]string{strings.Repeat("part_of,unknown_kind,", 4096), " part_of "}, []string{strings.Repeat("issue,,", 4096), " issue "})
 		if status != http.StatusOK || !bytes.Equal(repeated, once) {
-			t.Errorf("GET %s naming child_of and issue thousands of times answers %d\n  %s\nand naming each once\n  %s", route, status, repeated, once)
+			t.Errorf("GET %s naming part_of and issue thousands of times answers %d\n  %s\nand naming each once\n  %s", route, status, repeated, once)
 		}
 	}
 }

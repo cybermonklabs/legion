@@ -14,14 +14,14 @@ import {
 import { useNavigate } from "react-router-dom";
 import { whoAmIQuery } from "../../api/queries";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
+import { useMediaQuery } from "../../hooks/useDialog";
+import { focusIsLoose, focusOnDocument, watchPageMainLandings } from "../../lib/roving";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import { focusIsLoose, focusOnDocument, watchPageMainLandings } from "../shell/roving";
-import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";

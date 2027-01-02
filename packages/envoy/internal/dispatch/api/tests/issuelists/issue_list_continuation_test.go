@@ -441,7 +441,7 @@ func newContinuationCorpus(t *testing.T, database *store.Store, profile issuelis
 			select $2, k, true from unnest($1::text[]) as k
 			on conflict (login, issue_key) do update set pinned = true`, []any{pins, seeded.Member}},
 		{"state the priority on the tree's other leaves", `
-			insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select $2, k, $3, $4, $5, now(), jsonb_build_object('kind', 'user', 'id', $6::text), $7, true
 			from unnest($1::text[]) as k`, []any{leaves, prioritystore.KindIssue, prioritystore.RelationAdvances,
 			prioritystore.KindPriority, corpus.advanced, seeded.Owner, prioritystore.NoEvent}},
@@ -507,7 +507,7 @@ func loadStatedAdvances(t testing.TB, database *store.Store) map[string][]string
 	rows, err := database.Pool.Query(context.Background(), `
 		select newest.from_id, newest.to_id
 		from (`+prioritystore.AdvancesTupleRead(`, t.asserted`, ``)+`) newest
-		join priority_nodes n on n.kind = $1 and n.id = newest.to_id and n.state = $2
+		join graph_nodes n on n.kind = $1 and n.id = newest.to_id and n.state = $2
 		where newest.asserted
 		order by newest.from_id, newest.to_id`, prioritystore.KindPriority, prioritystore.StateLive)
 	if err != nil {
@@ -637,7 +637,7 @@ func readKeyStatementPlan(t testing.TB, database *store.Store, text string) map[
 }
 
 var keyStatementFilterReads = []string{
-	"issue_resolved", "priority_members", "priority_tuples",
+	"issue_resolved", "priority_members", "graph_tuples",
 	"advances_above", "advances_spread", "filter_chain", "filter_priority", "priority_descent",
 }
 
@@ -658,7 +658,7 @@ func requireKeyStatementReads(t testing.TB, name string, reads map[string]bool) 
 	needs := map[string]bool{
 		"issue_resolved":   stored,
 		"priority_members": stored,
-		"priority_tuples":  advances,
+		"graph_tuples":     advances,
 		"filter_chain":     priority || advances,
 		"filter_priority":  priority,
 	}

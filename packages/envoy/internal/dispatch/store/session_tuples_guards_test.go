@@ -10,7 +10,7 @@ import (
 
 func TestSessionTuplesAbsentTargetsAgreeInCachedAndPlainGuards(t *testing.T) {
 	database, classes := openSessionTuplesStore(t)
-	for index, source := range []string{"graph_tuples", "refs", "ask_block_refs", "block_refs", "comment_block_refs", "message_block_refs", "workflow_tuples", "write_suggestions", "events"} {
+	for index, source := range []string{"graph_tuples", "refs", "ask_block_refs", "block_refs", "comment_block_refs", "message_block_refs", "write_suggestions", "events"} {
 		t.Run(source, func(t *testing.T) {
 			name := fmt.Sprintf("session_guard_probe_%d", index)
 			probe := cloneRowSecurityClasses(classes)

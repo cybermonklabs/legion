@@ -38,15 +38,6 @@ var lostSources = map[string]struct {
 			{"comment", lostItem, "value", "a word", NobodyTarget}, {"comment", lostItem, "later_kind", "a word", NobodyTarget},
 		},
 	},
-	"priority_tuples": {
-		insert: `insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			values ($1, $2, 'above', $3, $4, now(), '{"kind":"user","id":"carol"}', 0)`,
-		sources: []lostSource{
-			{"issue", "OPEN-1", "issue", "OPEN-900", ""}, {"list", "standing", "value", "a word", ""},
-			{"issue", "OPEN-404", "issue", "OPEN-900", EveryProjectTarget}, {"later_kind", "later", "priority", "later", EveryProjectTarget},
-			{"issue", "OPEN-404", "value", "a word", NobodyTarget}, {"issue", "OPEN-404", "later_kind", "a word", NobodyTarget},
-		},
-	},
 	"refs": {
 		insert: `insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, $3, $4)`,
 		sources: []lostSource{
@@ -83,8 +74,6 @@ func TestARowWhoseSourceNobodyFindsKeepsItsWordsClosed(t *testing.T) {
 					changeRow(t, database, stamp)
 				}
 			}
-			changeRow(t, database, `insert into priority_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-				values ('list', 'standing', 'list', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
 			for table, rows := range lostSources {
 				metadata, err := RowSecurityMetadataFor(classes, table)
 				if err != nil {
@@ -123,12 +112,9 @@ var outdatedMarkerRule = regexp.MustCompile(`(?s)if tg_op = 'UPDATE' and not was
 // then has neither project nor marker, an outsider reads it, and the comparison no longer names it.
 func TestAMarkedRowTakesItsSourcesKeysOnceTheSourceIsThere(t *testing.T) {
 	t.Parallel()
-	const issue = `insert into issues (key, project_key, number, title, rank, created_by)
-		values ($1, 'HIDE', split_part($1, '-', 2)::int, 'Hidden later', 'V', '{"kind":"user","id":"dave"}')`
 	rows := []struct{ table, fromKind, toKind, before, source string }{
 		{"graph_tuples", "comment", "value", hiddenComment, hiddenCommentNode},
 		{"graph_tuples", "comment", "issue", hiddenComment, hiddenCommentNode},
-		{"priority_tuples", "issue", "issue", "", issue},
 		{"refs", "comment", "issue", "", hiddenComment},
 	}
 	stampAgain := func(t *testing.T, database *Store, _ RowSecurityList, table string) {

@@ -45,7 +45,7 @@ func TestTheCensusDrawsEveryKindTheRouteAddresses(t *testing.T) {
 		"lens_block": "dispatch://lens/" + id + "#b-finding", "lens_kind": "dispatch://lens_kind/pre-mortem",
 		"result": "dispatch://result/" + id, "risk": "dispatch://risk/" + id,
 		"person": "dispatch://person/alice@example.com", "session": "dispatch://agent/" + id, "role": "dispatch://role/planner",
-		"page": "", "supertag": "", "attribute": "",
+		"supertag": "", "attribute": "",
 	}
 	addressable := []string{}
 	registry := refs.VisibilityKinds()
@@ -119,11 +119,7 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 	address := func(id string) string { return "dispatch://CENS-1/comment/" + id }
 	zero := address(comment("nothing cites this comment", nil))
 	root := comment("one reply reaches this comment", nil)
-	publicReply := comment("one public reply with two graph rows", &root)
-	var graphRows int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_edges where from_kind = 'comment' and from_id = $1 and to_kind = 'comment' and to_id = $2`, publicReply, root).Scan(&graphRows); err != nil || graphRows != 2 {
-		t.Fatalf("graph replies_to and answers rows: got %d, err %v; want 2", graphRows, err)
-	}
+	comment("one public reply", &root)
 	privateTarget := comment("another root with a private source", nil)
 	const privateSource = "31313131-3131-4131-8131-313131313131"
 	author := model.Actor{Kind: "user", ID: "alice"}
@@ -175,7 +171,7 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 		{"unreferenced", zero, alice, 200, 0},
 		{"refused party", person, alice, 400, 0},
 		{"missing comment", missing, alice, 404, 0},
-		{"folded reply", address(root), alice, 200, 1},
+		{"one reply", address(root), alice, 200, 1},
 		{"author sees private source", address(privateTarget), alice, 200, 1},
 		{"another reader does not see private source", address(privateTarget), bob, 200, 0},
 	} {

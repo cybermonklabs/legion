@@ -19,7 +19,7 @@ const nodeColumns = `kind, id, supertag, visibility, state, attributes, made_at,
 
 func AdvancesTupleRead(columns, narrow string) string {
 	return `select distinct on (t.from_id, t.to_id) t.from_id, t.to_id` + columns + `
-		from priority_tuples t
+		from graph_tuples t
 		where t.from_kind = '` + KindIssue + `' and t.kind = '` + RelationAdvances + `'
 			and t.to_kind = '` + KindPriority + `'
 			` + narrow + `
@@ -36,7 +36,7 @@ func AdvancesMemberWalk(children string, depthCap int) string {
 	)`
 }
 
-const AdvancesLiveJoin = `priority_nodes live on live.kind = '` + KindPriority + `' and live.id = cu.to_id
+const AdvancesLiveJoin = `graph_nodes live on live.kind = '` + KindPriority + `' and live.id = cu.to_id
 			and live.state = '` + StateLive + `'`
 
 func AdvancesChainOf(chain string) string { return advancesChainWhere(chain, "") }
@@ -72,7 +72,7 @@ func AdvancesTermsJoining(chain, live string) string {
 func Read(ctx context.Context, q store.Queryer, id string) (Node, bool, error) {
 	node, err := scanNode(q.QueryRow(ctx, `
 		select `+nodeColumns+`
-		from priority_nodes
+		from graph_nodes
 		where kind = '`+KindPriority+`' and id = $1
 	`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -87,8 +87,8 @@ func Read(ctx context.Context, q store.Queryer, id string) (Node, bool, error) {
 func ReadForWrite(ctx context.Context, tx pgx.Tx, id string) (Node, error) {
 	node, err := scanNode(tx.QueryRow(ctx, `
 		select `+nodeColumns+`
-		from priority_nodes
-		where kind = '`+KindPriority+`' and id = $1`+liveRow+`
+		from graph_nodes
+		where kind = '`+KindPriority+`' and id = $1 and state = '`+StateLive+`'
 		for update
 	`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -103,7 +103,7 @@ func ReadForWrite(ctx context.Context, tx pgx.Tx, id string) (Node, error) {
 func List(ctx context.Context, q store.Queryer) ([]Node, error) {
 	rows, err := q.Query(ctx, `
 		select `+nodeColumns+`
-		from priority_nodes
+		from graph_nodes
 		where kind = '`+KindPriority+`' and state = $1
 		order by `+rankKey+`, id
 	`, StateLive)
@@ -129,15 +129,15 @@ func Timeline(ctx context.Context, q store.Queryer, id string) ([]Tuple, error) 
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			select `+tupleColumns+`
-			from priority_tuples
+			from graph_tuples
 			where from_kind = '`+KindPriority+`' and from_id = $1 and to_kind = '`+KindValue+`'
 			union all
 			select `+tupleColumns+`
-			from priority_tuples
+			from graph_tuples
 			where from_kind = '`+KindPriority+`' and from_id = $1 and to_kind <> '`+KindValue+`'
 			union all
 			select `+tupleColumns+`
-			from priority_tuples
+			from graph_tuples
 			where to_kind = '`+KindPriority+`' and to_id = $1 and kind = '`+RelationAdvances+`'
 		) stated
 		order by seq desc

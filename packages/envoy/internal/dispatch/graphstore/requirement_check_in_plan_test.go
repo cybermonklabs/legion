@@ -179,7 +179,7 @@ func seedAnIssueOfManyTuples(t *testing.T, ctx context.Context, pool *store.Pool
 		t.Fatalf("commit synchronously: %v", err)
 	}
 	testwait.Until(t, "every page of graph_tuples all-visible", func() (int, bool) {
-		if err := testdb.ExecSetupMaintenance(ctx, pool, `vacuum (freeze) graph_tuples`); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, pool, `vacuum (freeze, index_cleanup on) graph_tuples`); err != nil {
 			t.Fatalf("vacuum graph_tuples: %v", err)
 		}
 		var pages, visible int

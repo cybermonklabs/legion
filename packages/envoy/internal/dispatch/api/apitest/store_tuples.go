@@ -72,19 +72,12 @@ func WriteAgentNodes(t *testing.T, database *store.Store, person, role, session 
 	defer tx.Rollback(ctx)
 	at := time.Now().UTC()
 	who := model.Actor{Kind: "system", ID: "store-tuples-test"}
-	page := graphstore.RoleNode(role, who, at, graphstore.NoEvent)
-	page.Type, page.ID = graphstore.TypePage, graphstore.RolePageID(role)
 	nodes := []graphstore.Node{
-		page,
 		graphstore.PersonNode(person, who, at, graphstore.NoEvent),
 		graphstore.RoleNode(role, who, at, graphstore.NoEvent),
 		graphstore.SessionNode(session, who, at, graphstore.NoEvent),
 	}
-	arms, params, err := graphstore.WriteArms(1, nodes, nil, []graphstore.Claim{{
-		FromKind: graphstore.KindPage, FromID: graphstore.RolePageID(role),
-		Kind: graphstore.LinkPartOf, ToKind: graphstore.KindRole, ToID: role,
-		At: at, Who: who, SourceEvent: graphstore.NoEvent,
-	}})
+	arms, params, err := graphstore.WriteArms(1, nodes, nil, nil)
 	if err != nil {
 		t.Fatalf("build the write: %v", err)
 	}

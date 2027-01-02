@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -752,12 +753,15 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 	counted := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		w.rig.Handler.ServeHTTP(rw, r.WithContext(context.WithValue(r.Context(), apitest.CountedRead{}, true)))
 	})
+	namesANode := func(sql string) bool {
+		return strings.Contains(strings.ReplaceAll(sql, prioritystore.AdvancesLiveJoin, ""), "graph_nodes")
+	}
 	// The sign-in's own statements are not counted, so that a change of the sign-in leaves this test alone.
 	sentStatements := func() []apitest.ListReadStatement {
 		t.Helper()
 		testserver.AwaitBackgroundWrites(t, w.rig.Served)
 		return slices.DeleteFunc(trace.Take(), func(statement apitest.ListReadStatement) bool {
-			return !strings.Contains(statement.Sql, "going_") && !strings.Contains(statement.Sql, "graph_nodes") &&
+			return !strings.Contains(statement.Sql, "going_") && !namesANode(statement.Sql) &&
 				!strings.HasPrefix(strings.TrimSpace(statement.Sql), access.Marker+"VisibleProjectsSQL")
 		})
 	}

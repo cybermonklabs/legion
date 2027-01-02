@@ -13,7 +13,7 @@ func workflowRows(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var rows int
 	if err := database.Pool.QueryRow(context.Background(),
-		`select (select count(*) from workflow_nodes) + (select count(*) from workflow_tuples)`).Scan(&rows); err != nil {
+		`select (select count(*) from graph_nodes where kind = any($1)) + (select count(*) from graph_tuples where from_kind = any($1))`, store.WorkRecordKinds[:]).Scan(&rows); err != nil {
 		t.Fatalf("count the workflow rows: %v", err)
 	}
 	return rows

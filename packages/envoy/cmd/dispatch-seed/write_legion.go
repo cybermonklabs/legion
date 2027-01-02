@@ -478,7 +478,7 @@ const legionTask = "work"
 const legionModel = "anthropic/claude-opus-4-5"
 
 var (
-	workflowNodeColumns  = []string{"kind", "id", "supertag", "visibility", "state", "attributes", "made_at", "made_by", "source_event"}
+	workflowNodeColumns  = []string{"kind", "id", "supertag", "visibility", "state", "attributes", "made_at", "made_by", "source_event", "project_key"}
 	workflowTupleColumns = []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event", "asserted"}
 )
 
@@ -512,7 +512,7 @@ type workflowNode struct {
 	tuples [][]any
 }
 
-func newWorkflowNode(kind, id string, writer []byte, writes []workflowWrite) (workflowNode, error) {
+func newWorkflowNode(project, kind, id string, writer []byte, writes []workflowWrite) (workflowNode, error) {
 	attributes := map[string]json.RawMessage{}
 	var tuples [][]any
 	for _, write := range writes {
@@ -532,7 +532,7 @@ func newWorkflowNode(kind, id string, writer []byte, writes []workflowWrite) (wo
 	}
 	return workflowNode{
 		row: []any{kind, id, kind, workflowstore.VisibilityProject, workflowstore.StateLive, string(encoded),
-			writes[0].at, string(writer), workflowstore.NoEvent},
+			writes[0].at, string(writer), workflowstore.NoEvent, project},
 		tuples: tuples,
 	}, nil
 }
@@ -567,10 +567,10 @@ func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) ([]le
 					}
 				}
 			}
-			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"workflow_nodes"}, workflowNodeColumns, pgx.CopyFromRows(nodes)); err != nil {
+			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"graph_nodes"}, workflowNodeColumns, pgx.CopyFromRows(nodes)); err != nil {
 				return err
 			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"workflow_tuples"}, workflowTupleColumns, pgx.CopyFromRows(tuples))
+			_, err := tx.CopyFrom(ctx, pgx.Identifier{"graph_tuples"}, workflowTupleColumns, pgx.CopyFromRows(tuples))
 			return err
 		})
 	return counts, err
@@ -604,7 +604,7 @@ func (r *seedRun) legionNodes(project string, writer []byte, w int) ([]workflowN
 				workflowAttribute{workflowstore.AttributeTasks, json.RawMessage(tasks), string(tasks)})
 			writes = append(writes, write)
 		}
-		node, err := newWorkflowNode(workflowstore.KindPlan, uuidFor("legion plan", w), writer, writes)
+		node, err := newWorkflowNode(project, workflowstore.KindPlan, uuidFor("legion plan", w), writer, writes)
 		if err != nil {
 			return nil, err
 		}
@@ -647,7 +647,7 @@ func (r *seedRun) legionNodes(project string, writer []byte, w int) ([]workflowN
 			finish.relations = [][3]string{{workflowstore.RelationReports, workflowstore.KindHandoff, report}}
 			writes = append(writes, finish)
 		}
-		node, err := newWorkflowNode(workflowstore.KindStep, uuidFor("legion run", n), writer, writes)
+		node, err := newWorkflowNode(project, workflowstore.KindStep, uuidFor("legion run", n), writer, writes)
 		if err != nil {
 			return nil, err
 		}

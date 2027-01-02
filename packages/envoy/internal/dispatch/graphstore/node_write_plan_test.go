@@ -209,7 +209,7 @@ func requireTheClaimArmsProbeEachClaimOnce(t *testing.T, ctx context.Context, da
 		})
 		claims = append(claims,
 			Claim{
-				FromKind: KindPage, FromID: RolePageID(role), Kind: LinkPartOf, ToKind: KindRole, ToID: role,
+				FromKind: KindSession, FromID: "plan-session-now", Kind: LinkPartOf, ToKind: KindRole, ToID: role,
 				At: at, Who: who, SourceEvent: cause,
 			},
 			Claim{

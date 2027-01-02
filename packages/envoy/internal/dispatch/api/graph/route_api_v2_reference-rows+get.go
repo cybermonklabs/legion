@@ -18,12 +18,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"surface=details also leaves out each edge whose citing item (its node, or the ask, comment or message a block of one " +
 			"belongs to) is an ask, a comment or a message of the issue itself; kind=<kind>,<kind>... names the edge kinds and " +
 			"node_kind=<kind>,<kind>... the citing node kinds the page draws, each required (400 INVALID_QUERY), and a member " +
-			"named again counts once; kind takes either name of an edge that has two, as GET /api/v2/references does, and the " +
-			"row holds the name asked for; a member that is no edge kind GET /api/v1/references reads, or no node kind the graph " +
+			"named again counts once; a kind that GET /api/v2/references refuses for its older name is 400 INVALID_REFERENCE here too; " +
+			"a member that is no edge kind GET /api/v1/references reads, or no node kind the graph " +
 			"resolves, names no row, and an edge of any other kind is no row. The list is the edges of " +
 			"GET /api/v1/references?to=<the issue> the surface draws, less " +
 			"each edge whose source belongs to a project or a conversation the caller may not read, or that is a person, a " +
-			"session or a role the caller may not read, or a page of such a role or session, grouped by source (the " +
+			"session or a role the caller may not read, grouped by source (the " +
 			"citing node's document, else the ask, comment or message a block of one belongs to, else the node), each source in " +
 			"the place of its newest edge and its edges in that read's order, newest first; each row is the edge as that read " +
 			"answers it, with each excerpt's text_tree for a caller that sent Dispatch-Trees: 1, carrying the footnotes of the " +

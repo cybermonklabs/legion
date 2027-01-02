@@ -268,7 +268,7 @@ func TestIssueTimelineUsesPullTiedByAnUnreadableRun(t *testing.T) {
 		map[string]any{"repo": repo, "pull_request": 41})
 	tour.WriteStep(t, issue, old, map[string]any{"result": "failed", "ended_at": start.Add(time.Minute)})
 	apitest.SeedExec(t, tour.Database, "the first run was written by a private project", `
-		update workflow_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'private-worker', 'project', $2::text)
+		update graph_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'private-worker', 'project', $2::text)
 		where kind = 'step' and id = $1`, old, privateProject)
 	next := timelineRun(t, tour, issue, "widget", "public-worker", start.Add(2*time.Minute), nil)
 	passed, merged := start.Add(3*time.Minute), start.Add(4*time.Minute)
@@ -450,8 +450,8 @@ func TestIssueTimelineUsesSelectedPlanOverLaterHistoricalVersion(t *testing.T) {
 	}
 	selectedID, historicalID := writePlan("selected-work"), writePlan("historical-work")
 	apitest.SeedExec(t, rig.Database, "retain a later edit to the older plan node", `
-		update workflow_nodes set made_at = (
-			select made_at from workflow_nodes where kind = 'plan' and id = $2
+		update graph_nodes set made_at = (
+			select made_at from graph_nodes where kind = 'plan' and id = $2
 		) - interval '1 minute' where kind = 'plan' and id = $1`, historicalID, selectedID)
 	selected, err := workflowstore.NewestPlan(t.Context(), rig.Database.Pool, rig.Issue.Key)
 	if err != nil || selected == nil || selected.ID != selectedID {

@@ -71,7 +71,7 @@ func TestPlanWritesIgnoreTheRetiredProductionCheckRole(t *testing.T) {
 			}
 			var role *string
 			if err := rig.Database.Pool.QueryRow(t.Context(), `select attributes->>'production_check_role'
-				from workflow_nodes where kind = $1 and id = $2`, workflowstore.KindPlan, plan).Scan(&role); err != nil || role != nil {
+				from graph_nodes where kind = $1 and id = $2`, workflowstore.KindPlan, plan).Scan(&role); err != nil || role != nil {
 				t.Fatalf("the selected plan stored its retired member: %v, %v", role, err)
 			}
 		})

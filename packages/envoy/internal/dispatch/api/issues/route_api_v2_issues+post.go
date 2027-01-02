@@ -43,7 +43,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"meaning and by its rarest words and waits at most 5 seconds; the advice's suggestions say whether it found "+
 			"related items (outcome found, none or not_made with the reason in missing), how it searched, the three items "+
 			"most like the new issue with each ask item's answer state, words to search with by hand (search_query), and "+
-			"under force the near copies forced past (title_matches). A dependency in needs or blocked_by that would make the new issue wait on "+
+			"under force the near copies forced past (title_matches). A dependency in needs that would make the new issue wait on "+
 			"itself through its parent, or whose check would read the issues under more than 1,024 top issues, is 409 ISSUE_CYCLE. "+DependencyConflictText+"A priority of 0 needs the p0 scope or the project's "+
 			"registered controller on its own broker credential; Dispatch binds a controller for P0 only when its "+
 			"project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it. "+
@@ -65,15 +65,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and writes nothing. A parent that does not exist, or one of a private project that the credential "+
 			"does not name, gets the normal parent refusal. A create with no priority needs no p0 scope if it has no "+
 			"parent or its parent does not resolve to P0. A create from a ref that Dispatch already imported "+
-			"answers that issue and sets no priority. needs and blocked_by name the issue keys it waits on; "+
-			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
-			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
-			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
+			"answers that issue and sets no priority. needs names the issue keys it waits on; "+
+			"a null is taken as absent, and an invalid list is 400 NEEDS_INPUT. "+core.BlockedByRefusedText, contracts.IssueTitleMax),
 		Handler:                (&Server{Server: s}).createIssueV2,
 		OwnerRules:             []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 		AuthorizeStoredSuccess: s.AuthorizeStoredIssue,
 		Resource:               "issues", Kind: routing.KindCollection, Key: "{key}",
-		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: issuekit.CreateIssueInput{}},
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: issuekit.CreateIssueV2Input{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: model.Issue{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}},

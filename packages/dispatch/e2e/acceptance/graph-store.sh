@@ -211,7 +211,7 @@ sign_in "$twin"
 
 curl -sS -o "$work/sessions.json" "$envoy/v1/sessions" 2>"$work/curl" ||
   fail setup "read the listener's sessions" "curl: $(<"$work/curl")"
-jq -e 'type == "array" and length > 0' "$work/sessions.json" >/dev/null ||
+jq -e 'type == "array"' "$work/sessions.json" >/dev/null ||
   fail setup "read the listener's sessions" "$(head -c 300 "$work/sessions.json")"
 fixture_saved=1
 jq -c --arg loose "$loose_session" --arg mentioned "$mentioned_session" \
@@ -578,9 +578,9 @@ want_status 201 G10 "post a message on $message_key"
 message="$(jq -er '.id' "$work/body")" || fail G10 "post a message on $message_key" "no message id: $(body)"
 readonly message
 query G10 "read the message's event" \
-  "select coalesce(max(id), 0) from events where type = 'message.created' and payload->>'id' = '$message'"
+  "select coalesce(max(id), 0) from events where type = 'comment.created' and payload->>'id' = '$message'"
 readonly message_event="$answer"
-[[ "$message_event" != 0 ]] || fail G10 "read the message's event" "no message.created event names $message"
+[[ "$message_event" != 0 ]] || fail G10 "read the message's event" "no comment.created event names $message"
 pass G10 "posted message $message (event $message_event) on $message_key, routed by event $route_event"
 role_reached() {
   printf '%s' "($1 && array['notifications.role.' || $2, 'notifications.role._.' || $2])"
@@ -597,23 +597,27 @@ query G10 "count the tuples the route's event caused" \
 [[ "$answer" -gt 0 ]] ||
   fail G10 "the route's event caused the role's tuples" "no tuple names event $route_event as its cause"
 route_caused="$answer"
-want_value G10 "the message is a node of $project, live, made by its own write" 1 \
-  "select count(*) from graph_nodes where kind = 'message' and id = '$message'
-     and project_key = '$project' and parties is null and state = 'live' and source_event = $message_event"
-want_value G10 "the message's event caused its node and the node's visibility, state and project (the route's caused $route_caused tuple(s))" "1|3|3" \
+want_value G10 "the message is one node, a comment of $project, live, made by its own write" \
+  "comment|$project|-|live|$message_event" \
+  "select string_agg(concat_ws('|', kind, project_key, coalesce(array_to_string(parties, ' '), '-'), state, source_event), ' ')
+   from graph_nodes where id = '$message'"
+want_value G10 "the message's event caused its node, the node's visibility, state and project, its author and its delivery, and nothing else (the route's caused $route_caused tuple(s))" \
+  "1|0|authored_by person:$person delivered_to role:$message_role project value:$project state value:live visibility value:project" \
   "select (select count(*) from graph_nodes where source_event = $message_event) || '|'
-          || (select count(*) from graph_tuples where source_event = $message_event) || '|'
           || (select count(*) from graph_tuples where source_event = $message_event
-                and from_kind = 'message' and from_id = '$message' and to_kind = 'value' and asserted
-                and kind in ('visibility', 'state', 'project'))"
-query G10 "count the tuples that stand on the comment G9 delivered" \
-  "select count(*) from graph_tuples where from_id = '$role_comment' or to_id = '$role_comment'"
-[[ "$answer" -gt 0 ]] ||
+                and not (from_kind = 'comment' and from_id = '$message' and asserted)) || '|'
+          || (select coalesce(string_agg(kind || ' ' || to_kind || ':' || to_id, ' ' order by kind, to_kind, to_id), 'none')
+              from graph_tuples where source_event = $message_event
+                and from_kind = 'comment' and from_id = '$message' and asserted)"
+query G10 "read the tuples that stand on the comment G9 delivered" \
+  "select coalesce(string_agg(from_kind || ' ' || kind || ' ' || to_kind, ', ' order by from_kind, kind, to_kind), '')
+   from graph_tuples where from_id = '$role_comment' or to_id = '$role_comment'"
+[[ -n "$answer" ]] ||
   fail G10 "the comment G9 delivered stands in tuples" "no tuple names $role_comment"
 comment_tuples="$answer"
-want_value G10 "no delivered_to, authored_by or other tuple but its base attributes stands on the message (the comment G9 delivered stands in $comment_tuples)" 0 \
-  "select count(*) from graph_tuples where (from_id = '$message' or to_id = '$message')
-     and kind not in ('visibility', 'state', 'project', 'parties')"
+want_value G10 "the message stands in the tuples the comment G9 delivered stands in, and in no other" "$comment_tuples" \
+  "select coalesce(string_agg(from_kind || ' ' || kind || ' ' || to_kind, ', ' order by from_kind, kind, to_kind), '')
+   from graph_tuples where from_id = '$message' or to_id = '$message'"
 
 send POST "/api/v1/issues/$key/asks" "$(jq -cn --arg s "$session" \
   '{question: "Which sessions does the store hold?", actor: {kind: "session", id: $s}}')"
@@ -735,7 +739,6 @@ first_naming() {
      where $(role_reached n.published_destinations "$1")
         or (n.type in ('issue.created', 'issue.updated', 'issue.closed')
             and n.payload->>'route' = 'role:' || $1)
-        or (n.type in ('message.created', 'message.answered') and n.payload->>'target' = 'role:' || $1)
         or (n.type = 'comment.created'
             and n.payload->'mentions' @> jsonb_build_array(jsonb_build_object('target', 'role:' || $1))))"
 }

@@ -408,7 +408,7 @@ func TestAKeptPlanHoldsNoInputThatAHiddenIssueDelivered(t *testing.T) {
 	held := strings.Replace(whole, `"tasks":[{`, `"tasks":[{"dependency_inputs":[`+input+`],`, 1)
 	apitest.SeedExec(t, tour.Database, "the kept plan holds an input that the other project's merge delivered",
 		`update request_keys set response = convert_to($2, 'UTF8') where idempotency_key = $1`, key, held)
-	stored, err := tour.Database.Pool.Exec(t.Context(), `update workflow_nodes
+	stored, err := tour.Database.Pool.Exec(t.Context(), `update graph_nodes
 		set attributes = jsonb_set(attributes, '{tasks,0,dependency_inputs}', jsonb_build_array($2::jsonb))
 		where kind = 'plan' and id = $1`, request.Path["id"], input)
 	if err != nil || stored.RowsAffected() != 1 {

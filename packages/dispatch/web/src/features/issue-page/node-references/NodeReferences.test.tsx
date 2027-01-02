@@ -19,6 +19,7 @@ import { refreshQueries } from "../../../api/query-refresh";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { MarginSlotProvider } from "../margin-slot";
+import { NoTooltips } from "../NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
 import { failRefreshOverHeld } from "../refresh-over-held-fixture";
 import { SHOW_MORE, showMoreName } from "../show-more-fixture";
@@ -149,7 +150,6 @@ function draw(
   const itemReads = [
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
   ];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["comments", "LAY-2"], COMMENTS);
@@ -167,7 +167,8 @@ function draw(
           <NodeReferences node={drawn.node} reference={drawn.reference} />
         </MarginSlotProvider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
   restore = () => {
     getReferences.mockRestore();
@@ -216,7 +217,7 @@ test("the reader opening the list reads it once, and every node that references 
   const list = screen.getByRole("list");
   expect(list.textContent).toContain(NODE_REFERENCES_WORDS.edges.serves);
   expect(list.textContent).toContain(NODE_REFERENCES_WORDS.kinds.comment);
-  expect(itemReads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0]);
+  expect(itemReads.map((read) => read.mock.calls.length)).toEqual([0, 0]);
   await waitFor(() =>
     expect(
       getReferenceTargets.mock.calls,
@@ -541,6 +542,32 @@ test("a node the read gives no words for is drawn by its word alone, with no add
   expect(text.startsWith(NODE_REFERENCES_WORDS.edges.serves)).toBe(true);
   expect(text.split(NODE_REFERENCES_WORDS.edges.serves)).toHaveLength(2);
 });
+
+test.each(["replies_to", "answers"] as const)(
+  "a reply that the read names %s is drawn with the one word of a reply",
+  async (kind) => {
+    const id = "33333333-3333-4333-8333-333333333333";
+    const reply: GraphEdge = {
+      created_at: "2026-11-15T08:00:00Z",
+      direction: "in",
+      kind,
+      node: graphNode({
+        id,
+        issue_key: "LAY-9",
+        kind: "comment",
+        ref: `dispatch://LAY-9/comment/${id}`,
+      }),
+      source_seq: null,
+    };
+    draw(true, STATEMENT_ROW, { ...ANSWER, edges: [reply] });
+    await userEvent.click(
+      await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+    );
+    const link = await screen.findByRole("link", { name: NODE_REFERENCES_WORDS.edges.replies_to });
+    expect(link.getAttribute("href")).toBe(`/issues/LAY-9/comments/${id}`);
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  }
+);
 
 test("two tasks of one plan that serve the row are each named by the first line of its own words", async () => {
   const first = "Draw the history in Details.";

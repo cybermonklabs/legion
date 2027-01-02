@@ -146,8 +146,8 @@ func (r *idleTaskRig) passInTurn(delivery string) store.SavedTaskLaunch {
 	if err := r.machine.Handle(r.t.Context(), supervise.StreamTurnStart{Claim: r.worker, DeliveryID: delivery}); err != nil {
 		r.t.Fatal(err)
 	}
-	if !r.w.taskClaimObservation(r.machine.Claim(), supervise.StateReady) {
-		r.t.Fatal("observation did not recognize the reserved task claim")
+	if exact, err := r.w.taskClaimCustody(r.machine.Claim(), supervise.StateReady); err != nil || !exact {
+		r.t.Fatalf("observation did not recognize the reserved task claim (error %v)", err)
 	}
 	if err := testwait.ReceiveWithin(r.t, time.Second*3, "the task pass during the turn", "the real observation must run the issue queue", r.passes); err != nil {
 		r.t.Fatal(err)
@@ -304,8 +304,8 @@ func TestARestartThatFindsTheAgentTurnEndedBindsAtTheIdleObservation(t *testing.
 func TestAnIdleAgentObservationBindsItsReservedTask(t *testing.T) {
 	t.Parallel()
 	r := newIdleTaskRig(t, false)
-	if !r.w.taskClaimObservation(r.machine.Claim(), supervise.StateIdle) {
-		t.Fatal("idle observation ignored its task claim")
+	if exact, err := r.w.taskClaimCustody(r.machine.Claim(), supervise.StateIdle); err != nil || !exact {
+		t.Fatalf("idle observation ignored its task claim (error %v)", err)
 	}
 	r.wantBoundAfterTurn()
 }

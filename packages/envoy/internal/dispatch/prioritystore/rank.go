@@ -74,7 +74,7 @@ func lockRankAllocation(ctx context.Context, tx pgx.Tx) error {
 func nextRank(ctx context.Context, q store.Queryer, id, previous, next string) (string, error) {
 	var key string
 	err := q.QueryRow(ctx, `
-		select `+rankKey+` from priority_nodes
+		select `+rankKey+` from graph_nodes
 		where kind = '`+KindPriority+`' and id <> $1
 			and `+rankKey+` > $2::text
 			and ($3::text = '' or `+rankKey+` < $3::text)
@@ -93,7 +93,7 @@ func nextRank(ctx context.Context, q store.Queryer, id, previous, next string) (
 func previousRank(ctx context.Context, q store.Queryer, id, next string) (string, error) {
 	var key string
 	err := q.QueryRow(ctx, `
-		select `+rankKey+` from priority_nodes
+		select `+rankKey+` from graph_nodes
 		where kind = '`+KindPriority+`' and id <> $1
 			and `+rankKey+` < $2::text
 		order by `+rankKey+` desc
@@ -111,7 +111,7 @@ func previousRank(ctx context.Context, q store.Queryer, id, next string) (string
 func lastRank(ctx context.Context, q store.Queryer, id string) (string, error) {
 	var key string
 	err := q.QueryRow(ctx, `
-		select `+rankKey+` from priority_nodes
+		select `+rankKey+` from graph_nodes
 		where kind = '`+KindPriority+`' and id <> $1
 			and attributes->>'`+AttributeRank+`' is not null
 		order by `+rankKey+` desc
@@ -132,7 +132,7 @@ func rankBoundary(ctx context.Context, q store.Queryer, id, neighbor string) (st
 	}
 	var key string
 	err := q.QueryRow(ctx, `
-		select coalesce(`+rankKey+`, '') from priority_nodes
+		select coalesce(`+rankKey+`, '') from graph_nodes
 		where kind = '`+KindPriority+`' and id = $1 and state = '`+StateLive+`'
 	`, neighbor).Scan(&key)
 	if errors.Is(err, pgx.ErrNoRows) {

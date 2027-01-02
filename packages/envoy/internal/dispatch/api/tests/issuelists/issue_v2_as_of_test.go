@@ -107,7 +107,7 @@ func TestTheV2IssueReadsAtACutAnswerWhatTheOldReadsAnswerThere(t *testing.T) {
 		"priority": 1, "labels": []string{"kept"}, "spec": "# Spec\n\n- [x] Written\n- [ ] Read\n",
 	})
 	blocker := apitest.CreateAtCutIssue(t, handler, project, "A blocker", nil)
-	child := apitest.CreateAtCutIssue(t, handler, project, "A child", map[string]any{"parent": parent, "blocked_by": []string{blocker}})
+	child := apitest.CreateAtCutIssue(t, handler, project, "A child", map[string]any{"parent": parent, "needs": []string{blocker}})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Before the cut."}, "alice")
 	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+parent+"/asks", map[string]any{"question": "Open at the cut?"}, "alice")).ID
 	cut := apitest.CutAfterSettling(t, database, settle)
@@ -121,7 +121,7 @@ func TestTheV2IssueReadsAtACutAnswerWhatTheOldReadsAnswerThere(t *testing.T) {
 	patch(blocker, map[string]any{"status": "done"})
 	patch(child, map[string]any{"parent": nil, "blocked_by": []string{}, "advances": []string{later}, "status": "in_progress"})
 	spec := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+parent, nil, "alice")).PrimaryArtifactID
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+spec+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "- [x] Written after the cut\n"}}, "summary": "One more task",
 	}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "After the cut."}, "alice")
@@ -646,7 +646,7 @@ func TestAV2IssueReadAtACutHidesAPrivateProjectsIssues(t *testing.T) {
 	goal := apitest.CreateTestPriority(t, rig.Handler, map[string]any{"title": "A goal of the private parent"}, apitest.BrokerTestPerson).ID
 	hiddenParent := rig.Issue(t, apitest.PrivateTestProject, "The concealed parent", map[string]any{"priority": 1, "advances": []string{goal}})
 	hiddenBlocker := rig.Issue(t, apitest.PrivateTestProject, "The concealed blocker", nil)
-	shown := rig.Issue(t, seen, "An issue under a private one", map[string]any{"parent": hiddenParent, "blocked_by": []string{hiddenBlocker}})
+	shown := rig.Issue(t, seen, "An issue under a private one", map[string]any{"parent": hiddenParent, "needs": []string{hiddenBlocker}})
 	rig.Issue(t, apitest.PrivateTestProject, "The concealed child", map[string]any{"parent": shown})
 	whilePublic := apitest.DatabaseCut(t, rig.Database)
 	apitest.AwaitDatabasePast(t, rig.Database, whilePublic.Time())

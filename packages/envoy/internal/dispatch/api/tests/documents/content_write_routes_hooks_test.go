@@ -160,6 +160,17 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		testserver.SettledCommentDeliveries(t, tour.Database, id)
 		return id
 	}
+	directPost := func(t *testing.T) string {
+		t.Helper()
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/"+apitest.TourRecipient+"/comments",
+			map[string]any{"body": "Can the tour ship?", "delivery": "steer"}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("post to %s: status=%d body=%s", apitest.TourRecipient, created.Code, created.Body.String())
+		}
+		id := apitest.DecodeBody[model.Comment](t, created).ID
+		testserver.SettledCommentDeliveries(t, tour.Database, id)
+		return id
+	}
 	reply := map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "attempt": 1, "body": "It can ship."}
 	followedThread := remark(t)
 	const (
@@ -201,6 +212,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		suggest:           suggest,
 		remark:            remark,
 		mentioned:         mentioned,
+		directPost:        directPost,
 		reply:             reply,
 	}
 	// A route can need more than one probe, which apitest.JoinRows refuses.
@@ -308,6 +320,9 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		{"POST /api/v1/comments/{id}/reply", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned(t)+"/reply", reply)
 		}},
+		{"POST /api/v1/comments/{id}/direct-replies", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
+			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+directPost(t)+"/direct-replies", reply)
+		}},
 	}, slices.Concat(apitest.RowsFor(&contentWriteProbesByModule, f)...))
 
 	routes := map[string]core.ApiRouteForTest{}
@@ -384,6 +399,7 @@ type contentProbeFixture struct {
 	suggest           func(t *testing.T, quote, replaceWith string) string
 	remark            func(t *testing.T) string
 	mentioned         func(t *testing.T) string
+	directPost        func(t *testing.T) string
 	reply             map[string]any
 }
 

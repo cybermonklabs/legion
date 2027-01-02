@@ -39,7 +39,7 @@ func TestWorkflowSnapshotReadsIssueStatusLabelsRankAndActiveBlockers(t *testing.
 		t.Fatalf("the admitted issue's snapshot lacks the live status, label, rank or eligibility: %+v / %+v", first, first.Admission)
 	}
 
-	testserver.WriteRule7Issue(t, rig, key, map[string]any{"rank": map[string]string{"after": blocker}, "blocked_by": []string{blocker}})
+	testserver.WriteRule7Issue(t, rig, key, map[string]any{"rank": map[string]string{"after": blocker}, "needs": []string{blocker}})
 	blocked := testserver.ReadRule7(t, rig, key)
 	var rank string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select rank from issues where key = $1`, key).Scan(&rank); err != nil {
@@ -74,7 +74,7 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 	first, second := blockers[0], blockers[1]
 	testserver.WriteRule7Issue(t, rig, first, map[string]any{"status": "done"})
 	testserver.WriteRule7Issue(t, rig, second, map[string]any{"status": "done"})
-	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": blockers})
+	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "needs": blockers})
 	before := testserver.ReadRule7(t, rig, key)
 	if before.Admission == nil || !before.Admission.Eligible {
 		t.Fatalf("fixture must begin eligible with both dependencies closed: %+v", before.Admission)
@@ -132,7 +132,7 @@ func TestACheckedAdmissionAnswersByItsBlocker(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	key, blocker := rig.Issue.Key, testserver.NewRule7Issue(t, rig, "Open, then closed")
 	daemon := rig.Class("the project's daemon", rig.Daemon)
-	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
+	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "needs": []string{blocker}})
 	contract, route := testserver.NewTourContract(t), rig.RequireMounted(t, http.MethodPatch, "/issues/{key}")
 	send := func(state string, want apitest.CallWant) {
 		t.Helper()
@@ -176,7 +176,7 @@ func checkAdmissionStatusReplay(t *testing.T, version string) {
 		testserver.WantClosed(t, dependency.Close(t, rig.Daemon, uuid.NewString(), dependency.Revision(t)), core.CloseOutcomeClosedForTest)
 	}
 	closeBlocker()
-	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
+	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "needs": []string{blocker}})
 	readRevision := func() int64 {
 		t.Helper()
 		var sequence int64

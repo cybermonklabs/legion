@@ -74,10 +74,8 @@ func projectsShadow(cut string) string {
 	where p.created_at <= ` + cut
 }
 
-func priorityTuplesShadow(cut string) string {
-	return "select * from public.priority_tuples where at <= " + cut
-}
+const factOfAPriority = `from_kind = 'priority' or to_kind = 'priority'`
 
 func graphTuplesShadow(cut string) string {
-	return "select * from public.graph_tuples where at <= " + cut + " and (from_kind = 'priority' or to_kind = 'priority')"
+	return "select * from public.graph_tuples where at <= " + cut + " and (" + factOfAPriority + ")"
 }

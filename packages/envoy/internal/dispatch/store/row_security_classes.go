@@ -30,9 +30,13 @@ func noneOf(edges from) string {
 	return "not (" + strings.Join(found, " or ") + ")"
 }
 
+// WorkRecordKinds are the kinds of the work records, the nodes that graphstore.ChangeNode changes. A fact of one follows
+// its node, so this list also decides who may read the fact.
+var WorkRecordKinds = [...]string{"attestation", "attestation_run", "milestone", "plan", "priority", "pull_request_attestation", "step"}
+
+var tupleAsksNode = `(t.to_kind <> 'value' or t.from_kind in (` + QuoteLiterals(WorkRecordKinds[:]) + `))`
+
 const (
-	recordKinds      = `'attestation', 'attestation_run', 'milestone', 'plan', 'priority', 'pull_request_attestation', 'step'`
-	tupleAsksNode    = `(t.to_kind <> 'value' or t.from_kind in (` + recordKinds + `))`
 	tupleOfAPriority = `(t.from_kind = 'priority' or t.from_kind = 'issue' and t.to_kind = 'priority')`
 )
 
@@ -44,15 +48,13 @@ var (
 const (
 	tupleIsLink = `t.to_kind in ('artifact', 'ask', 'ask_block', 'block', 'check', 'comment', 'comment_block', 'component', 'constraint', 'handoff', 'interaction', 'issue', 'lens',
 		'lens_block', 'lens_kind', 'message', 'message_block', 'page', 'person', 'priority', 'requirement', 'result', 'risk', 'role', 'session')`
-	priorityTupleIsLink = `t.to_kind in ('issue', 'priority')`
-	referenceIsLink     = `t.from_kind in ('ask', 'comment', 'message')`
+	referenceIsLink = `t.from_kind in ('ask', 'comment', 'message')`
 )
 
 var (
 	tupleLostSource = unknownSource +
 		noneOf(from{issueOfAdvances}) + " and " + noneOf(from{rowOf("graph_nodes", "p.kind = t.from_kind and p.id = t.from_id")})
-	priorityTupleLostSource = noneOf(from{rowOf("issues", "t.from_kind = 'issue' and p.key = t.from_id"), rowOf("priority_nodes", "p.kind = t.from_kind and p.id = t.from_id")})
-	referenceLostSource     = noneOf(itemNamed("from_kind", "from_id"))
+	referenceLostSource = noneOf(itemNamed("from_kind", "from_id"))
 )
 
 const projectsOwn = "its writer: the row is the project's own and copies no item"
@@ -87,7 +89,10 @@ var unknownSource = fmt.Sprintf("(t.from_kind not in (%s) or t.from_kind = 'sess
 func quotedList(values []string) string { return "'" + strings.Join(values, "', '") + "'" }
 
 // RowSecurityClasses is the class of every table, partition and view of the database, and where
-// each table's rows take their project from. FillKeys and the triggers are made from it.
+// each table's rows take their project from. FillKeys and the triggers are made from it. A carried
+// pass of check_results takes the projects of every earlier pass at the commit that it was carried
+// from, whatever their words: the lists of results compare the words and leave out fewer
+// (SeenResults, api/core).
 // TestEveryTableIsClassedForRowSecurity compares it with the catalog of a migrated database, so a
 // migration that makes a relation adds its entry here.
 //
@@ -249,7 +254,6 @@ var RowSecurityClasses = RowSecurityList{
 	"message_send_request_keys":      {Class: RowSecurityOwned, Parents: from{messageOf("message_id")}, Unkeyed: true},
 	"outbox_role_copy_expiries":      {Class: RowSecurityOwned, Parents: from{requiredRowOf("events", `p.id = t.event_id`, "true")}, Unkeyed: true},
 	"post_body_history":              {Class: RowSecurityOwned, Parents: from{copiedRowOf(commentOf("comment_id")), copiedRowOf(messageOf("message_id"))}, Unkeyed: true},
-	"priority_nodes":                 {Class: RowSecurityOwned, Owner: deploymentOwned, Unkeyed: true, KeyOrder: []string{"kind", "id"}, LockOrder: 2600, GenericPlanStamp: true, GenericPlanPropagation: true},
 	"push_waits":                     {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"question_document_revisions":    {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"question_owner_revisions":       {Class: RowSecurityOwned, Parents: from{lateOf(issueOf("issue_key")), documentOf("artifact_id")}, Unkeyed: true},
@@ -266,8 +270,6 @@ var RowSecurityClasses = RowSecurityList{
 	"user_agent_thread_dismissed":    {Class: RowSecurityOwned, Parents: from{messageOf("message_id")}, Unkeyed: true, MeetsInOneRow: "the statement takes one person's threads, and a message gives its keys to one row of each person"},
 	"user_ask_snooze":                {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"user_document_reads":            {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: `'person:' || t.login`, Writer: true, Unkeyed: true},
-	"workflow_nodes":                 {Class: RowSecurityOwned, Unfound: "the write that makes a node also states its issue, and that tuple's insert stamps the node again", Parents: from{rowOf("issues", `p.key = (select newest.to_id from public.workflow_tuples newest where newest.from_kind = t.kind and newest.from_id = t.id and newest.kind = 'part_of' and newest.to_kind = 'issue' order by newest.seq desc limit 1)`)}, Owner: actorOwner("made_by"), Writer: true, WriterActor: "t.made_by", Unkeyed: true, KeyOrder: []string{"kind", "id"}, LockOrder: 9000, GenericPlanStamp: true, GenericPlanPropagation: true},
-	"workflow_tuples":                {Class: RowSecurityLink, Parents: from{rowOf("workflow_nodes", `p.kind = t.from_kind and p.id = t.from_id`)}, Owner: actorOwner("who"), Targets: append(from{rowOf("workflow_nodes", `p.kind = t.to_kind and p.id = t.to_id`), rowOf("handoffs", `t.to_kind = 'handoff' and `+uuidNamed("id", "t.to_id"))}, withSecondProjects(itemNamed("to_kind", "to_id"))...), Changes: from{rowOf("workflow_nodes", `p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue'`)}, EachTarget: true, Unkeyed: true, KeyOrder: []string{"seq"}, LockOrder: 11000, GenericPlanStamp: true, PlainStamp: true, GenericPlanPropagation: true},
 
 	"agent_sessions":                   {Class: RowSecurityOwned, Owner: `'session:' || t.id`, KeyOrder: []string{"id"}, LockOrder: 100},
 	"ask_block_refs":                   {Class: RowSecurityLink, Parents: from{askOf("ask_id")}, Targets: itemLinked("to_kind", "to_id"), EachTarget: true, Unkeyed: true, LockOrder: 9200, GenericPlanStamp: true, PlainStamp: true},
@@ -276,7 +278,6 @@ var RowSecurityClasses = RowSecurityList{
 	"check_result_retractions":         {Class: RowSecurityLink, Parents: from{requiredRowOf("check_results", `p.id = t.result_id`, "true")}, Targets: from{secondProjectOf(rowOf("check_results", `p.id = t.result_id`))}, EachTarget: true},
 	"check_result_supersessions":       {Class: RowSecurityLink, Parents: from{requiredRowOf("check_results", `p.id = t.later_result_id`, "true")}, Targets: from{secondProjectOf(rowOf("check_results", `p.id = t.later_result_id`)), requiredRowOf("check_results", `p.id = t.earlier_result_id`, "true"), secondProjectOf(rowOf("check_results", `p.id = t.earlier_result_id`))}, EachTarget: true},
 	"check_results":                    {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Targets: append(from{issueOf("check_issue_key"), documentOf("check_artifact_id")}, copiedRowsOf(from{rowOf("check_results", carriedPass), secondProjectOf(rowOf("check_results", carriedPass))})...), EachTarget: true, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a carry is written after the pass that it copies, so an earlier result is taken before the carries that take its keys", LockOrder: 600},
-	"ci_merged_head_runs":              {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("pull_request")}, Unkeyed: true},
 	"comment_block_refs":               {Class: RowSecurityLink, Parents: from{commentOf("comment_id")}, Targets: itemLinked("to_kind", "to_id"), EachTarget: true, Unkeyed: true, LockOrder: 9400, GenericPlanStamp: true, PlainStamp: true},
 	"comment_deliveries":               {Class: RowSecurityLink, Parents: from{copiedRowOf(commentOf("comment_id"))}, EachTarget: true, KeyOrder: []string{"comment_id", "target", "attempt"}, LockOrder: 2100},
 	"comments":                         {Class: RowSecurityProject, NarrowInsert: true, Parents: from{issueOf("issue_key"), postDocumentOf("artifact_id")}, KeyOrder: []string{"id"}, LockOrder: 500, GenericPlanStamp: true, GenericPlanPropagation: true},
@@ -300,7 +301,6 @@ var RowSecurityClasses = RowSecurityList{
 	"message_block_refs":               {Class: RowSecurityLink, Parents: from{messageOf("message_id")}, Targets: append(itemLinked("to_kind", "to_id"), secondProjectOf(messageOf("message_id"))), EachTarget: true, Unkeyed: true, LockOrder: 9500, GenericPlanStamp: true, PlainStamp: true},
 	"message_deliveries":               {Class: RowSecurityLink, Parents: from{copiedRowOf(messageOf("message_id"))}, Targets: from{copiedRowOf(secondProjectOf(messageOf("message_id")))}, EachTarget: true, KeyOrder: []string{"message_id", "attempt"}, LockOrder: 2000},
 	"messages":                         {Class: RowSecurityLink, NarrowInsert: true, Unfound: heldByForeignKey + ", and the insert of a question for a rewrite needs its ask", Parents: from{issueOf("issue_key")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Recipient: "t.target", Answered: rowOf("messages", "p.id = t.in_reply_to"), Targets: copiedRowsOf(from{rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`), secondProjectOf(rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`)), rewrittenAsk}), EachTarget: true, Changes: from{{Table: "broadcasts", On: `p.id = t.broadcast_id`, Late: true, LateWhen: "t.broadcast_id is not null"}}, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a reply is written after the message it answers, so an earlier message is taken before the replies that take its keys", LockOrder: 900},
-	"priority_tuples":                  {Class: RowSecurityLink, EveryProjectWhen: priorityTupleIsLink + " and " + priorityTupleLostSource, NobodyWhen: "not (" + priorityTupleIsLink + ") and " + priorityTupleLostSource, Parents: from{rowOf("issues", `t.from_kind = 'issue' and p.key = t.from_id`), rowOf("priority_nodes", `p.kind = t.from_kind and p.id = t.from_id`)}, Owner: deploymentOwned, Targets: from{rowOf("issues", `t.to_kind = 'issue' and p.key = t.to_id`), rowOf("priority_nodes", `p.kind = t.to_kind and p.id = t.to_id`)}, EachTarget: true, Unkeyed: true, KeyOrder: []string{"seq"}, LockOrder: 10500, GenericPlanStamp: true, PlainStamp: true},
 	"pull_request_event_window_checks": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"pull_request_former_heads":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"pull_request_heads":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{issueOf("issue_key")}, Unkeyed: true, KeyOrder: []string{"repo", "number"}, LockOrder: 2300},
@@ -441,17 +441,17 @@ var RowSecurityClasses = RowSecurityList{
 	"search_upkeep_counts":                 {Class: RowSecurityServer, Holds: "totals over every project"},
 	"search_upkeep_enqueues":               {Class: RowSecurityServer, Holds: "an item whose text was queued for its vector"},
 	"search_upkeep_issues":                 {Class: RowSecurityServer, Holds: "an issue and whether its vector is of its text"},
-	"search_upkeep_mark_texts":             {Class: RowSecurityServer, Holds: "the former text of a document", Requests: true},
-	"search_upkeep_marks":                  {Class: RowSecurityServer, Holds: "a changed issue and its title", Requests: true},
-	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
-	"search_upkeep_window_ages":            {Class: RowSecurityServer, Holds: "a text that has a vector", Requests: true},
+	"search_upkeep_mark_texts":             {Class: RowSecurityServer, Holds: "the former text of a document"},
+	"search_upkeep_marks":                  {Class: RowSecurityServer, Holds: "a changed issue and its title"},
+	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached"},
+	"search_upkeep_window_ages":            {Class: RowSecurityServer, Holds: "a text that has a vector"},
 	"search_item_lengths":                  {Class: RowSecurityServer, Holds: "how many items of a kind there are in every project, and how many words they have", Requests: true},
 	"search_items":                         {Class: RowSecurityServer, Key: "subject_project", Source: true, Parents: searchItemParents(), Targets: secondProjectsOf(searchItemParents()), EachTarget: true, Holds: "the names and the text of every project's items", Requests: true, FillRowLimit: 5 * time.Second},
 	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true},
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
 	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true},
 	"search_items_unwritten":               {Class: RowSecurityServer, Holds: "an item whose text an index of search_items may still hold in its memory", Requests: true},
-	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text", Requests: true},
+	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text"},
 	"search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items"},
 	"search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from"},
 	"search_word_counts":                   {Class: RowSecurityServer, Holds: "how many items of a project hold a word", Surface: "relationships", Activated: true},
@@ -548,17 +548,23 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},
 
 	// Whose rows these hold has to be decided before a project can be private.
+	"comment_acceptances":                    {Class: RowSecurityOpen},
+	"comment_block_texts_owed":               {Class: RowSecurityServer, Holds: "the ids of a copied comment's blocks and a sum of the text of each", Surface: "content", Activated: true},
+	"comment_parties_cursor":                 {Class: RowSecurityServer, Holds: "the conversation and the post that the pass over the direct posts has reached", Surface: "content", Activated: true},
+	"comment_send_request_keys":              {Class: RowSecurityOpen},
 	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
 	"issue_close_requests":                   {Class: RowSecurityOpen},
 	"issue_continuation_keys":                {Class: RowSecurityOpen},
 	"issue_continuations":                    {Class: RowSecurityOpen},
 	"issue_list_times":                       {Class: RowSecurityOpen},
+	"moved_posts_copy":                       {Class: RowSecurityServer, Holds: "the message that the copy of the messages has reached", Surface: "content", Activated: true},
 	"person_answers":                         {Class: RowSecurityOpen},
 	"person_node_hours":                      {Class: RowSecurityOpen},
 	"person_nodes":                           {Class: RowSecurityOpen},
 	"project_repository_ids":                 {Class: RowSecurityOpen},
 	"repository_default_branch_read_retries": {Class: RowSecurityOpen},
 	"repository_default_branches":            {Class: RowSecurityOpen},
+	"user_agent_comment_thread_dismissed":    {Class: RowSecurityOpen},
 	"workflow_launch_task_texts":             {Class: RowSecurityOpen},
 	"workflow_merge_inclusions":              {Class: RowSecurityOpen},
 	"workflow_people_waits":                  {Class: RowSecurityOpen},

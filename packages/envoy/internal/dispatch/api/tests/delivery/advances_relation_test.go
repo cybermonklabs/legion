@@ -166,7 +166,7 @@ func TestAdvancesRelation(t *testing.T) {
 	blocker := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "The blocker", "force": true}, "alice")
 	child := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "The child", "force": true,
-		"parent": parent.Key, "blocked_by": []string{blocker.Key}, "repo": "acme/widgets",
+		"parent": parent.Key, "needs": []string{blocker.Key}, "repo": "acme/widgets",
 		"components": map[string]any{"mode": "none", "reason": "process"},
 	}, "alice")
 	if child.Parent == nil || *child.Parent != parent.Key || !slices.Equal(child.Needs, []string{blocker.Key}) {
@@ -324,7 +324,7 @@ func priorityTupleRows(t *testing.T, database *store.Store) map[int64]string {
 	rows, err := database.Pool.Query(context.Background(), `
 		select seq, from_kind || '/' || from_id || ' ' || kind || ' ' || to_kind || '/' || to_id ||
 			' at ' || at || ' by ' || who::text || ' event ' || source_event || ' asserted ' || asserted
-		from priority_tuples order by seq
+		from graph_tuples where from_kind = 'priority' or to_kind = 'priority' order by seq
 	`)
 	if err != nil {
 		t.Fatalf("read the priority tuples: %v", err)

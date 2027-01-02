@@ -419,7 +419,7 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 			"artifact_id": artifact, "version": version, "tasks": tasks,
 		})
 		return blockerEvidenceTime(t, database, `
-			select at from workflow_tuples where from_kind = 'plan' and from_id = $1 and kind = 'tasks'
+			select at from graph_tuples where from_kind = 'plan' and from_id = $1 and kind = 'tasks'
 			order by seq desc limit 1`, id)
 	}
 	firstMade := writePlan(firstPlan, 1, 1, map[string]any{"id": "old", "steps": apitest.DefaultStepLine})

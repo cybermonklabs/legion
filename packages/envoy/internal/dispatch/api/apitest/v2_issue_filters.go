@@ -170,11 +170,11 @@ func LoadIssueAdvances(t *testing.T, database *store.Store) map[string][]string 
 	rows, err := database.Pool.Query(t.Context(), `
 		select t.from_id, array_agg(t.to_id order by t.to_id collate "C")
 		from (
-			select distinct on (from_id, to_id) from_id, to_id, asserted from priority_tuples
+			select distinct on (from_id, to_id) from_id, to_id, asserted from graph_tuples
 			where from_kind = 'issue' and kind = 'advances' and to_kind = 'priority'
 			order by from_id, to_id, seq desc
 		) t
-		join priority_nodes n on n.kind = 'priority' and n.id = t.to_id and n.state = 'live'
+		join graph_nodes n on n.kind = 'priority' and n.id = t.to_id and n.state = 'live'
 		where t.asserted
 		group by t.from_id`)
 	if err != nil {

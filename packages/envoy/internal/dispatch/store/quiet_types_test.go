@@ -81,7 +81,7 @@ func TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType(t *testing.T) {
 	}
 	for _, migration := range shippedMigrations(t) {
 		if slices.Contains(quietTypeMigrations, migration.Version) {
-			execFixture(t, ctx, announcing, "run the text of "+migration.Name, migration.SQL, pgx.QueryExecModeSimpleProtocol)
+			execScript(t, ctx, announcing, "run the text of "+migration.Name, migration.SQL)
 			if heardFromTheTexts() == 0 {
 				t.Errorf("the text of %s announces no change by itself, so it needs no place in quietTypeMigrations", migration.Name)
 			}

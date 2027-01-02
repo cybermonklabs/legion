@@ -96,7 +96,7 @@ func (p sightPlanter) plantAgentsPriority() {
 		session, apitest.SightHidden) {
 		return
 	}
-	title := "A priority that an agent wrote." + p.f.PlantOf(sightPriorityKind, sightPriorityWord, "the title of a strategic priority that an agent at work in HIDDEN wrote", "priority_nodes")
+	title := "A priority that an agent wrote." + p.f.PlantOf(sightPriorityKind, sightPriorityWord, "the title of a strategic priority that an agent at work in HIDDEN wrote", "graph_nodes")
 	p.wrote("a priority that an agent at work in HIDDEN wrote", p.f.ServeAgent(p.t, testserver.TourCaller{Token: session, Broker: caller}, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "a-priority-an-agent-wrote", "title": title}, uuid.NewString()), http.StatusCreated)
 }
@@ -231,7 +231,7 @@ func (p sightPlanter) plantSuperseded() {
 	check := apitest.ResultBody("dispatch://"+seen+"/artifact/verification-md#b-k1", "pass", apitest.HeadCommit, nil)
 	later := apitest.RecordBranchResultAsPerson(p.t, handler, seen, apitest.SightControl, check).ID
 	earlier := apitest.RecordBranchResultAsPerson(p.t, handler, p.f.HiddenChild, apitest.SightControl, check).ID
-	p.exec("SEEN's result in place of HIDDEN's", hiddenSupersession, later, earlier)
+	p.exec("SEEN's result in place of HIDDEN's", apitest.InsertSupersession, later, earlier)
 	p.f.WalkMarkers = append(p.f.WalkMarkers, earlier)
 }
 

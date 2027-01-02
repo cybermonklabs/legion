@@ -21,7 +21,7 @@ import (
 )
 
 var legionTables = []string{
-	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
+	"legion_settings", "legion_observations", "legion_current",
 	"issue_facts", "issue_facts_computed", "issue_filings", "issue_sessions", "session_titles",
 }
 
@@ -401,8 +401,8 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 			}
 			plan, planned := plans[key]
 			var planTuples int64
-			if err := database.Pool.QueryRow(ctx, `select count(*) from workflow_tuples part
-				join workflow_tuples tuple on tuple.from_kind = part.from_kind and tuple.from_id = part.from_id
+			if err := database.Pool.QueryRow(ctx, `select count(*) from graph_tuples part
+				join graph_tuples tuple on tuple.from_kind = part.from_kind and tuple.from_id = part.from_id
 				where part.to_kind = '`+workflowstore.KindIssue+`' and part.to_id = $1 and part.kind = '`+workflowstore.RelationPartOf+`'
 					and part.from_kind = '`+workflowstore.KindPlan+`' and part.asserted`, key).Scan(&planTuples); err != nil {
 				t.Fatal(err)
@@ -428,7 +428,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 			Observations: count(`select count(*) from legion_observations where project = $1 and issue_key = any($2)`, project, scope),
 		}
 		if err := database.Pool.QueryRow(ctx, `
-			select count(*) filter (where from_kind = $2), count(*) filter (where from_kind = $3) from workflow_tuples
+			select count(*) filter (where from_kind = $2), count(*) filter (where from_kind = $3) from graph_tuples
 			where to_kind = $4 and to_id = any($1) and kind = $5 and asserted
 		`, scope, workflowstore.KindStep, workflowstore.KindPlan, workflowstore.KindIssue, workflowstore.RelationPartOf).
 			Scan(&got.Runs, &got.PlanNodes); err != nil {

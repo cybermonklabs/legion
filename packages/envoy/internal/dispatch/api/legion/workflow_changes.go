@@ -26,10 +26,10 @@ type workflowChangeV2 struct {
 
 var workflowChangesStatement = `
 	select distinct n.id, case n.kind when 'plan' then 'plan' else 'acceptance' end, i.key, t.at
-	from workflow_tuples t
-	join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+	from graph_tuples t
+	join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
 	join issues i on i.key = n.attributes ->> 'issue'
-	where t.at >= $1 and t.at < $2
+	where t.from_kind in ('plan', 'step') and t.at >= $1 and t.at < $2
 	  and (n.kind = 'plan' or n.kind = 'step' and n.attributes ->> 'role' = 'acceptance' and ` + access.WorkflowWriterClause("n.made_by", "$3") + `)
 	  and ` + access.ProjectClause("i.project_key", "$3") + `
 	order by 4, 2, 1`

@@ -68,10 +68,10 @@ const finishedTaskNativeLaunch = `
 const finishedTaskNativeSight = `
 	a.started_at <= $2
 	and ($3 or a.team_project in ('', $1) or a.team_project = any($4::text[]))
-	and not exists (select from workflow_nodes n where n.kind = 'step' and n.id = a.id::text)`
+	and not exists (select from graph_nodes n where n.kind = 'step' and n.id = a.id::text)`
 
 const finishedTaskPositionalSight = `
-	join workflow_nodes n on n.kind = 'step' and n.id = o.id collate "default"
+	join graph_nodes n on n.kind = 'step' and n.id = o.id collate "default"
 	where n.attributes->>'kind' = 'step'
 		and ($3 or coalesce(o.writer_projects, public.unfilled_step_writer_projects(o.id))
 			<@ array_append($4::text[], $1))`

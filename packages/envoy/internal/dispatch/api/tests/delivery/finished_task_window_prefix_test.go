@@ -78,7 +78,7 @@ func TestFinishedTaskWindowStopsAfterEnoughPositionalTasks(t *testing.T) {
 	}
 	seedFinishedWindowProjects(t, q, otherProjects)
 	seedFinishedWindowPositionalHistory(t, q, otherProjects, 1, otherIssuesPerProject, tasksPerIssue, asOf.Add(-24*time.Hour))
-	execFinishedWindowPrefix(t, q, `analyze issues; analyze workflow_step_order; analyze workflow_nodes`)
+	execFinishedWindowPrefix(t, q, `analyze issues; analyze workflow_step_order; analyze graph_nodes`)
 
 	var targetIssues, targetRows, otherProjectsWithRows, otherRows int
 	if err := q.QueryRow(t.Context(), `select
@@ -131,7 +131,7 @@ func TestFinishedTaskWindowStopsAfterEnoughPositionalTasks(t *testing.T) {
 			var rowsRead, probes, nodeRowsRead float64
 			var sawRepeatedLookup bool
 			for _, scan := range explaintest.ScanReads(t, plan) {
-				if scan.Relation == "workflow_nodes" {
+				if scan.Relation == "graph_nodes" {
 					nodeRowsRead += scan.RowsRead
 				}
 				if scan.Relation != "workflow_step_order" || scan.Node.Loops == 0 {
@@ -269,7 +269,7 @@ func seedFinishedWindowProjects(t *testing.T, q *store.Pool, projects []string) 
 func seedFinishedWindowPositionalHistory(t *testing.T, q *store.Pool, projects []string, first, last, tasks int, newestClose time.Time) {
 	t.Helper()
 	seedFinishedWindowIssues(t, q, projects, first, last, newestClose)
-	execFinishedWindowPrefix(t, q, `insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
+	execFinishedWindowPrefix(t, q, `insert into graph_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
 		select 'step', gen_random_uuid()::text, 'step', 'live', 'project',
 			jsonb_build_object('issue', i.key, 'generation', 1, 'task', 't' || lpad(k::text, 3, '0'), 'kind', 'step', 'step', v,
 				'role', case when v % 2 = 1 then 'implementer' else 'tester' end,
@@ -278,10 +278,10 @@ func seedFinishedWindowPositionalHistory(t *testing.T, q *store.Pool, projects [
 			i.closed_at, jsonb_build_object('kind', 'session', 'id', 'legion-daemon:' || i.project_key), 0
 		from issues i cross join generate_series(1, $4::int) k cross join generate_series(1, $5::int) v
 		where i.project_key = any($1::text[]) and i.number between $2 and $3`, projects, first, last, tasks, finishedWindowStepsPerTask)
-	execFinishedWindowPrefix(t, q, `analyze workflow_nodes`)
-	execFinishedWindowPrefix(t, q, `insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+	execFinishedWindowPrefix(t, q, `analyze graph_nodes`)
+	execFinishedWindowPrefix(t, q, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select n.kind, n.id, 'part_of', 'issue', i.key, n.made_at, n.made_by, 0
-		from workflow_nodes n join issues i on i.key = n.attributes->>'issue'
+		from graph_nodes n join issues i on i.key = n.attributes->>'issue'
 		where n.kind = 'step' and i.project_key = any($1::text[]) and i.number between $2 and $3`, projects, first, last)
 }
 

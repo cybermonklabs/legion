@@ -112,7 +112,7 @@ func TestAnArchitectCanRequestBlockedWorkBeforeAPersonStopsTheChild(t *testing.T
 	path := "/api/v2/issues/" + child
 	patch := issuestatetest.ChildStatusRoutes[1]
 	apitest.RequireTaken(t, "the person places the child with an open dependency in backlog", person.Send(t, http.MethodPatch, path,
-		map[string]any{"status": "backlog", "blocked_by": []string{blocker}}), http.StatusOK)
+		map[string]any{"status": "backlog", "needs": []string{blocker}}), http.StatusOK)
 
 	requireHeld := func(status string) {
 		t.Helper()

@@ -142,6 +142,9 @@ func arrangeChangedAfterPages(t textversionstest.Failer, database *store.Store) 
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the changes: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `delete from delivery_rank_order_wakes`); err != nil {
+		t.Fatalf("settle the order wakes of the seed, whose visibility switch owes an event that would follow the changes: %v", err)
+	}
 	for i := 1; i < len(order); i++ {
 		if rows.ids[order[i]] <= rows.ids[order[i-1]] {
 			t.Fatalf("the change of %s drew id %d after %s's %d: the ids do not rise in the order written", order[i], rows.ids[order[i]], order[i-1], rows.ids[order[i-1]])

@@ -39,7 +39,7 @@ func TestThePrioritiesReadAtTenTimesTheMembers(t *testing.T) {
 			var issues, members, pairs int
 			if err := database.Pool.QueryRow(t.Context(), `
 				select (select count(*) from issues), count(distinct m.issue_key), count(*)
-				from priority_members m join priority_nodes p on p.id = m.priority_id
+				from priority_members m join graph_nodes p on p.id = m.priority_id
 				where p.kind = 'priority' and p.state = 'live'`).Scan(&issues, &members, &pairs); err != nil {
 				t.Fatalf("read the tenfold corpus census: %v", err)
 			}
@@ -59,7 +59,7 @@ func TestThePrioritiesReadAtTenTimesTheMembers(t *testing.T) {
 	}{
 		{
 			"the largest priority's members in one hour",
-			`m.priority_id = (select l.priority_id from priority_members l join priority_nodes p on p.id = l.priority_id
+			`m.priority_id = (select l.priority_id from priority_members l join graph_nodes p on p.id = l.priority_id
 				where p.kind = 'priority' and p.state = 'live' group by l.priority_id order by count(*) desc, l.priority_id limit 1)`,
 			tenfold * readCorpusLargestPriority, 60 * time.Millisecond, 30 * time.Millisecond,
 		},

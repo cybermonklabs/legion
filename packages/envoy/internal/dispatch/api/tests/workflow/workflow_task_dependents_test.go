@@ -173,10 +173,10 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 	parent := apitest.CreateAtCutIssue(t, tour.Handler, project, "Parent waiting for its child", nil)
 	child := apitest.CreateAtCutIssue(t, tour.Handler, project, "Child with work", map[string]any{"parent": parent})
 	direct := apitest.CreateAtCutIssue(t, tour.Handler, foreign, "Issue blocked by the child and parent", map[string]any{
-		"blocked_by": []string{child, parent},
+		"needs": []string{child, parent},
 	})
 	throughParent := apitest.CreateAtCutIssue(t, tour.Handler, project, "Issue blocked only by the parent", map[string]any{
-		"blocked_by": []string{parent},
+		"needs": []string{parent},
 	})
 	unrelated := apitest.CreateAtCutIssue(t, tour.Handler, project, "Issue with no dependency", nil)
 	unrelatedTopic := contracts.DispatchIssueSubject(project, unrelated, "issue.created")
@@ -324,7 +324,7 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 	parentRig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: parent}, Daemon: source.Daemon}
 	parentRig.SetPlan(t, delegate)
 	blocker := apitest.CreateAtCutIssue(t, tour.Handler, foreign, "Issue blocked by the child and parent", map[string]any{
-		"blocked_by": []string{source.Issue.Key, parent},
+		"needs": []string{source.Issue.Key, parent},
 	})
 	apitest.WantStatus(t, "select the older consumer", tour.Serve(historical.Selection(t, uuid.NewString(), 2,
 		apitest.GraphTask("wait", source.Need("work")))), http.StatusOK)
@@ -470,20 +470,24 @@ func planEventAfter(t *testing.T, tour *testserver.RouteTour, issue string, afte
 
 func finalizeTaskDependencySource(t *testing.T, tour *testserver.RouteTour, child string) model.Event {
 	t.Helper()
-	var finalization model.Event
+	return commitIssueEvent(t, tour, child, "pull_request.finalized", model.Actor{Kind: "system", ID: "delivery"},
+		model.PullRequestFinalizedEventPayload{
+			Repository: "acme/widgets", Number: 7, Base: "main", State: "merged", Protected: true,
+			Head: apitest.TaskWorkflowHead, Merge: "fedcba9876543210fedcba9876543210fedcba98",
+		})
+}
+
+func commitIssueEvent(t *testing.T, tour *testserver.RouteTour, issue, kind string, actor model.Actor, payload any) model.Event {
+	t.Helper()
+	var event model.Event
 	if err := pgx.BeginFunc(t.Context(), tour.Database.Pool, func(tx pgx.Tx) error {
 		var err error
-		finalization, err = api.ServerDepsForTest(tour.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(child),
-			"pull_request.finalized", model.Actor{Kind: "system", ID: "delivery"},
-			model.PullRequestFinalizedEventPayload{
-				Repository: "acme/widgets", Number: 7, Base: "main", State: "merged", Protected: true,
-				Head: apitest.TaskWorkflowHead, Merge: "fedcba9876543210fedcba9876543210fedcba98",
-			},
-		))
+		event, err = api.ServerDepsForTest(tour.Served).Events.Append(t.Context(), tx,
+			core.OwnerEventForTest(core.IssueOwnerForTest(issue), kind, actor, payload))
 		return err
 	}); err != nil {
-		t.Fatalf("commit the attributed pull request's finalization event: %v", err)
+		t.Fatalf("commit a %s event of %s: %v", kind, issue, err)
 	}
-	api.ServerPublishForTest(tour.Served, t.Context(), finalization)
-	return finalization
+	api.ServerPublishForTest(tour.Served, t.Context(), event)
+	return event
 }

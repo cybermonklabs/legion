@@ -49,7 +49,8 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
 // a row whose node was never written is refused inside the statement that writes it, the real
 // write paths leave every row they insert with its node and its tuples from the transaction that
 // inserted the row, and an update of a column a tuple projects carries the transaction of the
-// tuple it appended. TestNoMigrationWritesAProjectedTable reads the migrations.
+// tuple it appended. The one exception is release 1's bridge (bridgeProjectionWrites). TestNoMigrationWritesAProjectedTable
+// reads the migrations.
 func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -340,14 +341,14 @@ func seededProjectionCatalogue(t *testing.T, database *store.Store) projectionCa
 	if err != nil {
 		t.Fatalf("read the seeded catalogue: %v", err)
 	}
-	if len(catalogue.nodes) != 44 || len(catalogue.tuples) != 176 {
-		t.Fatalf("the migrations seed %d catalogue nodes and %d tuples, want 44 and 176", len(catalogue.nodes), len(catalogue.tuples))
+	if len(catalogue.nodes) != 43 || len(catalogue.tuples) != 174 {
+		t.Fatalf("the migrations seed %d catalogue nodes and %d tuples, want 43 and 174", len(catalogue.nodes), len(catalogue.tuples))
 	}
 	return catalogue
 }
 
 func projectionKindFaults(ctx context.Context, query store.Queryer, expected projectionCatalogue) ([]string, error) {
-	allowed := []string{"block", "block_ref", "comment", "person", "session", "role", "page",
+	allowed := []string{"block", "block_ref", "comment", "person", "session", "role",
 		"supertag", "attribute", "issue", "artifact", "ask", "message", "constraint", "lens_kind"}
 	var faults []string
 	for _, sql := range []string{"select distinct kind from graph_nodes", "select distinct from_kind from graph_tuples"} {
@@ -1006,7 +1007,7 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 	if quote.id == "" || moving.id == "" || moving.parent != quote.id {
 		t.Fatalf("the mover document holds %+v, want the paragraph %q inside a quote", before, moverLine)
 	}
-	moved := apitest.DispatchRequest(t, run.handler, http.MethodPost, "/api/v1/artifacts/"+run.moverID+"/edits", map[string]any{
+	moved := apitest.DispatchRequest(t, run.handler, http.MethodPost, "/api/v2/artifacts/"+run.moverID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "move", "block": moving.id, "after": "block:" + quote.id}},
 	}, "alice")
 	if moved.Code != http.StatusOK || !strings.Contains(moved.Body.String(), `"changed":true`) {

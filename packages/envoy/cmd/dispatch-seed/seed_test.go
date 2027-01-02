@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -230,7 +232,7 @@ func assertSeedWritesEverySearchableKind(t *testing.T, database *store.Store) {
 	}); err != nil {
 		t.Fatalf("read seeded coverage counts: %v", err)
 	}
-	for _, kind := range []string{"issue", "document_block", "comment_block", "message_block", "ask_part"} {
+	for _, kind := range []string{"issue", "document_block", "comment_block", "ask_part"} {
 		if seeded[kind] == 0 {
 			t.Errorf("the fixture wrote no searchable %s rows", kind)
 		}
@@ -240,9 +242,13 @@ func assertSeedWritesEverySearchableKind(t *testing.T, database *store.Store) {
 func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
 	taken := map[string]map[string]bool{}
+	var kinds []string
 	for _, windowed := range windowedKinds {
 		count := windowed.count(run.plan)
-		taken[windowed.kind] = make(map[string]bool, count)
+		if taken[windowed.kind] == nil {
+			taken[windowed.kind] = make(map[string]bool, count)
+			kinds = append(kinds, windowed.kind)
+		}
 		for index := range count {
 			taken[windowed.kind][windowed.owner(run.plan, index)] = index%2 == 0
 		}
@@ -292,8 +298,7 @@ func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 	if len(wrong) > 0 {
 		t.Errorf("%d owners' windows break the rule, the first few: %v", len(wrong), wrong[:min(5, len(wrong))])
 	}
-	for _, windowed := range windowedKinds {
-		kind := windowed.kind
+	for _, kind := range kinds {
 		counted := tallies[kind]
 		if counted == nil || counted.embedded == 0 {
 			t.Errorf("no %s window holds a vector, so meaning search's %s arm reads nothing on a seeded database", kind, kind)
@@ -795,8 +800,8 @@ var checksums = []struct {
 	{"issue_links", `issue_key, kind, target_key, created_at`},
 	{"issue_components", `issue_key, mode, reason, created_at, updated_at`},
 	{"issue_component_members", `issue_key, project_key, component_id`},
-	{"priority_nodes", `kind, id, supertag, visibility, state, attributes::text, made_at, made_by::text, source_event`},
-	{"priority_tuples", `seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted`},
+	{"graph_nodes", `kind, id, supertag, visibility, state, attributes::text, made_at, made_by::text, source_event, project_key`},
+	{"graph_tuples", `row_number() over (order by seq), from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted`},
 	{"components", `project_key, id, title, prose, parent, snapshot_id, source_id`},
 	{"component_depends", `project_key, from_id, to_id`},
 	{"artifacts", `id::text, issue_key, project_key, slug, name, kind, is_primary, created_at, ref_key, last_seq`},
@@ -821,15 +826,10 @@ var checksums = []struct {
 		made_at, changed_revision, changed_at, removed_at`},
 	{"comment_block_texts", `comment_id::text, block_id, revision, md5(text)`},
 	{"comment_block_state", `comment_id::text, revision, next_block, body_sha256, owed_at`},
-	{"messages", `id::text, issue_key, md5(body), created_at, in_reply_to::text, replies_to_block, md5(search::text)`},
-	{"message_blocks", `message_id::text, block_id, node_id, position, type, text_sha256, md5(excerpt),
-		made_at, changed_at, removed_at`},
-	{"message_block_state", `message_id::text, body_sha256, owed_at`},
 	{"refs", `from_kind, from_id, to_kind, to_id, kind, created_at, excerpt_block_id, md5(excerpt_text), excerpt_version`},
 	{"reference_excerpt_freshness", `artifact_id::text, version`},
 	{"block_refs", `artifact_id::text, block_id, from_node, to_kind, to_id, kind, created_at, created_version`},
 	{"comment_block_refs", `comment_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
-	{"message_block_refs", `message_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
 	{"event_delivery", `id, issue_key, artifact_id::text, project_key, seq, type, actor::text, payload::text,
 		notify, published_at, created_at, published_destinations::text`},
 	{"event_recipients", `event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at`},
@@ -841,8 +841,6 @@ var checksums = []struct {
 	{"legion_settings", `project, state_url, created_by::text, updated_at`},
 	{"legion_observations", `id, project, issue_key, field, value::text, observed_at`},
 	{"legion_current", `project, issue_key, field, value::text, observed_at`},
-	{"workflow_nodes", `kind, id, supertag, visibility, state, attributes::text, made_at, made_by::text, source_event`},
-	{"workflow_tuples", `seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted`},
 	{"issue_facts", `project_key, issue_key, opened_at, closed_at, hours_by_phase::text, work_hours, review_rounds,
 		root_key, tree_depth, slot_hours, waiting_reason, work_first_at, work_last_at, updated_at,
 		backlog_or_icebox_hours, queued_hours, started_at, merged_at, bars::text, idle_by_role::text,
@@ -852,6 +850,11 @@ var checksums = []struct {
 	{"issue_filings", `issue_key, project_key, filed_at, filer_role, filer_issue, filer_phase, class, root_key, written_build`},
 	{"session_titles", `session_id, title, titled_at`},
 	{"issue_sessions", `issue_key, session_id, first_at`},
+}
+
+var rowsTheSeedNumbersInOneOrder = map[string]string{
+	"graph_nodes":  "kind in (" + store.QuoteLiterals(store.WorkRecordKinds[:]) + ")",
+	"graph_tuples": "from_kind in (" + store.QuoteLiterals(store.WorkRecordKinds[:]) + ") or to_kind = '" + prioritystore.KindPriority + "'",
 }
 
 func assertSameChecksums(t *testing.T, first, second *store.Store) {
@@ -876,8 +879,8 @@ func checksumsOf(database *store.Store) ([]string, error) {
 		summing.Go(func() error {
 			query := fmt.Sprintf(
 				`select coalesce(md5(string_agg(row_text, '|' order by row_text)), 'empty')
-				 from (select concat_ws(':', %s) as row_text from %s) sample`,
-				item.columns, pgx.Identifier{item.table}.Sanitize())
+				 from (select concat_ws(':', %s) as row_text from %s where %s) sample`,
+				item.columns, pgx.Identifier{item.table}.Sanitize(), cmp.Or(rowsTheSeedNumbersInOneOrder[item.table], "true"))
 			if err := database.Pool.QueryRow(ctx, query).Scan(&sums[index]); err != nil {
 				return fmt.Errorf("checksum %s: %w", item.table, err)
 			}
@@ -970,7 +973,6 @@ func assertKeywordFillReadsTheLog(t *testing.T, database *store.Store) {
 		       count(*) filter (where not case v.kind
 		         when 'issue' then exists (select 1 from issues i where i.key = v.id)
 		         when 'comment' then exists (select 1 from comments c where c.id::text = v.id)
-		         when 'message' then exists (select 1 from messages m where m.id::text = v.id and m.issue_key is not null)
 		         when 'ask' then exists (select 1 from asks k where k.id::text = v.id)
 		         else false end),
 		       (select count(*) from (select v.id from search_text_versions v where v.kind = 'issue'
@@ -1258,7 +1260,8 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 		t.Fatalf("count the deliveries by type: %v", err)
 	}
 	t.Logf("person events delivered to a session, by type: %v", delivered)
-	for _, eventType := range deliveryTypes {
+	for _, turn := range deliveryTurns {
+		eventType := turn.eventType
 		if delivered[eventType] == 0 {
 			t.Errorf("no person's %s event names a session among its destinations", eventType)
 		}
@@ -1288,7 +1291,7 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 			t.Errorf("the seed holds no %s session for the answers read", subject.name)
 			continue
 		}
-		items, err := sessionanswers.List(ctx, database.Pool, *model.ServerViewer, subject.subject.Session, subjects.Since, false)
+		items, err := sessionanswers.List(ctx, database.Pool, *model.ServerViewer, subject.subject.Session, subjects.Since, false, false)
 		if err != nil {
 			t.Fatalf("list the answers of the %s session %s: %v", subject.name, subject.subject.Session, err)
 		}
@@ -1305,7 +1308,7 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 		}
 	}
 	for _, kind := range []string{model.SessionAnswerKindAnswer, model.SessionAnswerKindComment,
-		model.SessionAnswerKindMessage, model.SessionAnswerKindDeclined} {
+		model.SessionAnswerKindDeclined} {
 		if kinds[kind] == 0 {
 			t.Errorf("the answers read lists no %s item for any of the three sessions", kind)
 		}
@@ -1668,6 +1671,8 @@ var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|bloc
 
 var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 
+var armOfAMessage = regexp.MustCompile(`\bFROM (messages|message_blocks|message_block_refs)\b`)
+
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1679,6 +1684,12 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	pairs := map[[2]string]bool{}
 	for index, arm := range arms {
 		rows := armRows(t, database, index, arm)
+		if armOfAMessage.MatchString(arm) {
+			if rows > 0 {
+				t.Errorf("arm %d of graph_edges answers %d rows of a message, and the seed writes none:\n%s", index+1, rows, arm)
+			}
+			continue
+		}
 		switch {
 		case rows > 0:
 		case armEmptyHere.MatchString(arm):
@@ -1720,8 +1731,8 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 			t.Errorf("graph_edges holds no %s edge to a %s", pair[0], pair[1])
 		}
 	}
-	for _, kind := range []string{"issue", "artifact", "ask", "comment", "message", "component",
-		"session", "block", "ask_block", "comment_block", "message_block"} {
+	for _, kind := range []string{"issue", "artifact", "ask", "comment", "component",
+		"session", "block", "ask_block", "comment_block"} {
 		if counted[[2]string{"mentions", kind}] == 0 {
 			t.Errorf("no mention names a %s, so the backlink count of that kind reads nothing", kind)
 		}

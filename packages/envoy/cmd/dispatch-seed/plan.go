@@ -100,6 +100,7 @@ type commentPlan struct {
 	Issue          int
 	Document       int
 	ReplyTo        int
+	WithoutAnswers bool
 	Ask            int
 	RepliesTo      int
 	AskPart        bool
@@ -444,6 +445,7 @@ func (p *seedPlan) planComments() {
 			parent := p.comments[index-1]
 			comment.Issue, comment.Document, comment.Ask = parent.Issue, parent.Document, parent.Ask
 			comment.ReplyTo = index - 1
+			comment.WithoutAnswers = index%20 == 3
 		case 4:
 			comment.Ask = index % len(p.asks)
 			if s.expertPress {

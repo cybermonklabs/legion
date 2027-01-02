@@ -138,7 +138,7 @@ func growFlatCostFixture(t *testing.T, database *store.Store, extra int) {
 
 func vacuumFlatCostFixture(t *testing.T, database *store.Store) {
 	t.Helper()
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze) issues, events, asks, priority_tuples, priority_nodes, priority_members`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze) issues, events, asks, graph_tuples, graph_nodes, priority_members`); err != nil {
 		t.Fatalf("vacuum the tables the priorities read: %v", err)
 	}
 }

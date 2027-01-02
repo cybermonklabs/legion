@@ -94,7 +94,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	priorityAttribute := func(t *testing.T, id, name string) string {
 		t.Helper()
 		return stored(t, "the "+name+" of priority "+id,
-			`select attributes->>$2::text from priority_nodes where kind = $3 and id = $1`, id, name, prioritystore.KindPriority)
+			`select attributes->>$2::text from graph_nodes where kind = $3 and id = $1`, id, name, prioritystore.KindPriority)
 	}
 	daemonOf := func(key string) map[string]any {
 		return apitest.DaemonSessionOf(strings.Split(key, "-")[0])
@@ -102,7 +102,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	stepAttribute := func(t *testing.T, id, name string) string {
 		t.Helper()
 		return stored(t, "the "+name+" of step "+id,
-			`select attributes->>$2::text from workflow_nodes where kind = $3 and id = $1`, id, name, workflowstore.KindStep)
+			`select attributes->>$2::text from graph_nodes where kind = $3 and id = $1`, id, name, workflowstore.KindStep)
 	}
 	rate := func(t *testing.T, prefix, key, id, what string) {
 		t.Helper()
@@ -241,7 +241,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		const held = "Held\rtitle."
 		id := idOf(t, post(t, "/api/v2/priorities", map[string]any{"title": "Expected over a stored CR"}, "create the priority"))
 		apitest.SeedExec(t, database, "the priority's title with a raw CR",
-			`update priority_nodes set attributes = attributes || jsonb_build_object('title', $2::text) where kind = $3 and id = $1`,
+			`update graph_nodes set attributes = attributes || jsonb_build_object('title', $2::text) where kind = $3 and id = $1`,
 			id, held, prioritystore.KindPriority)
 		patch(t, "/api/v1/priorities/"+id, map[string]any{"title": again, "expected": map[string]any{"title": held}},
 			"edit the title over the one stored with a raw CR, named as it was read")
@@ -258,11 +258,11 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		key, retro := issue(t), uuid.NewString()
 		rate(t, "/api/v2", key, retro, "rate the retro")
 		apitest.SeedExec(t, database, "the retro's record with a raw CR in its rating's reason",
-			`update workflow_nodes set attributes = jsonb_set(attributes, '{rating_reason}', to_jsonb($2::text)) where kind = $3 and id = $1`,
+			`update graph_nodes set attributes = jsonb_set(attributes, '{rating_reason}', to_jsonb($2::text)) where kind = $3 and id = $1`,
 			retro, sent, workflowstore.KindStep)
 		tuples := func() int64 {
 			t.Helper()
-			return apitest.CountRows(t, database, `select count(*) from workflow_tuples where from_kind = $1 and from_id = $2`, workflowstore.KindStep, retro)
+			return apitest.CountRows(t, database, `select count(*) from graph_tuples where from_kind = $1 and from_id = $2`, workflowstore.KindStep, retro)
 		}
 		before := tuples()
 		rate(t, "/api/v2", key, retro, "rate the retro again with the same reason, over the one stored with a raw CR")

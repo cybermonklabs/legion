@@ -41,6 +41,11 @@ func StatementTimeoutSetting(d time.Duration) string {
 	return "set local statement_timeout = " + strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10)
 }
 
+// LockTimeoutSetting holds each wait of the transaction for a lock to limit, in whole milliseconds.
+func LockTimeoutSetting(limit time.Duration) string {
+	return "set local lock_timeout = " + strconv.FormatInt(AtLeastMilliseconds(limit), 10)
+}
+
 // StatementTimeoutConfig is StatementTimeoutSetting as set_config writes it, transaction-local as
 // `set local` is. It is the form a pipeline sends: a pipeline that opens no transaction block runs
 // its statements in one implicit transaction, where `set local` takes effect but draws Postgres's
@@ -63,6 +68,19 @@ const ReadOnlyConfig = `select pg_catalog.set_config('transaction_read_only', 'o
 func QueueBoundedRead(b *pgx.Batch, d time.Duration) {
 	b.Queue(ReadOnlyConfig)
 	b.Queue(StatementTimeoutConfig(d))
+}
+
+// ErrLockBound ends a transaction whose locks together took longer than it may wait for them
+// (PastLockBound).
+var ErrLockBound = errors.New("the time for all its locks together has passed")
+
+// PastLockBound is err, an ErrLockBound where the statement_timeout that bounded the locks ended the
+// statement.
+func PastLockBound(ctx context.Context, err error) error {
+	if ReadCancellation(ctx, err) != TimedOut {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrLockBound, err)
 }
 
 const defaultStatementTimeout = advisorystore.DefaultStatementTimeout

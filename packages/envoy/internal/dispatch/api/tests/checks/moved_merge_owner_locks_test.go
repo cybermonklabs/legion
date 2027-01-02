@@ -53,7 +53,7 @@ func newMovedMergeRig(t *testing.T, blockerStatus string) movedMergeRig {
 		testserver.WriteRule7Issue(t, rig.TaskWorkflowRig, rig.blocker, map[string]any{"status": blockerStatus})
 	}
 	testserver.WriteRule7Issue(t, rig.TaskWorkflowRig, rig.waiter,
-		map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{rig.blocker}})
+		map[string]any{"status": "todo", "labels": []string{"legion"}, "needs": []string{rig.blocker}})
 	rig.storeUncreditedMerge(t)
 	return rig
 }

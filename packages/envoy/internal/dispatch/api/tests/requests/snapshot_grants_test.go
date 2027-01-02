@@ -67,7 +67,7 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 				var lender string
 				hook.Act = func() {
 					apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
-					lender = rig.Issue(t, apitest.PrivateTestProject, lenderTitle, map[string]any{"blocked_by": []string{blocked}})
+					lender = rig.Issue(t, apitest.PrivateTestProject, lenderTitle, map[string]any{"needs": []string{blocked}})
 					apitest.SetBoardRank(t, rig.Database, lender, "a")
 				}
 				path, body := "/api/"+version+route.path, route.body(blocked)

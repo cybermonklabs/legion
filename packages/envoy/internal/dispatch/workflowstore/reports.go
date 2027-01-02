@@ -23,7 +23,7 @@ func ReadReportRun(ctx context.Context, q store.Queryer, issue, run string) (Rep
 	var madeAt time.Time
 	err := q.QueryRow(ctx, `
 		select attributes, made_by, made_at
-		from workflow_nodes
+		from graph_nodes
 		where kind = 'step' and id = $2 and attributes->>'issue' = $1 and made_by->>'kind' = 'session'
 	`, issue, run).Scan(&attributes, &madeBy, &madeAt)
 	if err != nil {
@@ -42,8 +42,8 @@ func (run ReportRun) SupersededOrUnresolved(ctx context.Context, q store.Queryer
 	var blocked bool
 	err := q.QueryRow(ctx, `
 		select exists (
-			select from workflow_tuples t
-			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+			select from graph_tuples t
+			join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
 			where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of' and t.asserted
 			  and t.from_kind in ('step', 'plan')
 			  and n.made_by->>'kind' = 'session' and n.made_by->>'id' = $3
@@ -72,6 +72,7 @@ type RunLaunch struct {
 	ReadinessRevision       int64
 	DefaultHead             string
 	WorkerKey               *string `json:"-" dispatch:"private"`
+	RequireWorkerKey        bool
 }
 
 const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0), durable_reports, worker_key_thumbprint`

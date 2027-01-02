@@ -72,6 +72,7 @@ var fieldWrites = map[string]fieldWrite{
 		routes: []Route{{
 			Method: http.MethodPost, Pattern: "/api/v2/issues",
 			Relations: []string{"part_of", "needs", "affects", "mentions"}, UndoRoutes: []string{issuePatch},
+			Members: map[string]Member{"blocked_by": {To: "needs"}},
 		}},
 	},
 	"dispatch_issue_update": {

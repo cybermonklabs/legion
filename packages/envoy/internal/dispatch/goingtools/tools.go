@@ -95,6 +95,18 @@ var commentMembers = map[string]Member{
 	"project":      pathNamed,
 	"ref":          pathNamed,
 	"images":       noPictures,
+	"session":      {Unsent: "only the session's own row posts in its conversation"},
+}
+
+var directPostMembers = map[string]Member{
+	"reply_to_ask": {Unsent: "a direct post is a reply to no ask"},
+	"turn":         {Unsent: "a turn is an ask's, and a direct post is a reply to none"},
+	"project":      {Unsent: "a direct post belongs to no project"},
+	"ref":          {Unsent: "a direct post belongs to no issue and no document"},
+	"under":        {Unsent: "a direct post has no place in an issue's tree"},
+	"after":        {Unsent: "a direct post has no place in an issue's tree"},
+	"responds_to":  {Unsent: "a direct post has no place in an issue's tree"},
+	"images":       noPictures,
 }
 
 var suggestMembers = map[string]Member{
@@ -208,14 +220,20 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments",
 			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
+			Relations: []string{"owned_by", "anchored_to", "replies_to", "mentions"},
 			Members:   commentMembers,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/comments",
 			Path:      map[string]string{"id": "artifact"},
-			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
+			Relations: []string{"owned_by", "anchored_to", "replies_to", "mentions"},
 			Members:   commentMembers,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/comments",
+			Path:      map[string]string{"session_id": "session"},
+			Relations: []string{"answers", "replies_to"},
+			Members:   directPostMembers,
 		},
 	},
 	"dispatch_edit_comment": {{

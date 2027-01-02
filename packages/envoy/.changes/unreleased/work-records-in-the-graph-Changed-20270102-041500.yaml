@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch reads and writes the priorities, and the steps, plans, milestones and attestations of the
+  issues, in `graph_nodes` and `graph_tuples` alone. `priority_nodes`, `priority_tuples`,
+  `workflow_nodes` and `workflow_tuples` are now views of these rows, so a server of the release before
+  works on. No answer changes. Every Dispatch process has to run `legion-envoy-v103.0.0` before this
+  upgrade, until `table_copies` holds a `proved_at` for `graph_stores`. Without it the migration stops
+  and changes nothing. Going back to `legion-envoy-v103.0.0` needs no step. A new server is ready once
+  it has written the order of the steps again.
+time: 2027-01-02T04:15:00Z
+custom:
+  Issue: INFRA-10503

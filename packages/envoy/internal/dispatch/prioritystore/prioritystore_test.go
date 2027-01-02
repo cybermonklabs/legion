@@ -356,7 +356,8 @@ func wholeLog(t *testing.T, pool *store.Pool) []loggedTuple {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `
 		select seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted
-		from priority_tuples
+		from graph_tuples
+		where from_kind = 'priority' or to_kind = 'priority'
 		order by seq
 	`)
 	if err != nil {

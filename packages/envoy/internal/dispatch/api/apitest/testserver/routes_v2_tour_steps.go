@@ -167,7 +167,7 @@ func (tour *RouteTour) AnsweredWhileTheRowIsHeld(t *testing.T, kind, id string, 
 			t.Errorf("release the %s row %s: %v", kind, id, err)
 		}
 	}()
-	if _, err := holding.Exec(t.Context(), `select id from workflow_nodes where kind = $1 and id = $2 for update`, kind, id); err != nil {
+	if _, err := holding.Exec(t.Context(), `select id from graph_nodes where kind = $1 and id = $2 for update`, kind, id); err != nil {
 		t.Fatalf("lock the %s row %s: %v", kind, id, err)
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)

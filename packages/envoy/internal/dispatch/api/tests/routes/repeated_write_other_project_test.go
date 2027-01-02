@@ -729,8 +729,8 @@ func TestARepeatedIssueWriteNamesNoHiddenBlockerThatAFreshReadLeavesOut(t *testi
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	blocker := testserver.SeedProject(t, rig, repeatsHidden, "Hidden").Issue
 	testserver.SeedProject(t, rig, repeatsOpen, "Open")
-	blocked := func(title string) map[string]any {
-		return map[string]any{"project": repeatsOpen, "title": title, "force": true, "blocked_by": []string{blocker}}
+	blocked := func(waits, title string) map[string]any {
+		return map[string]any{"project": repeatsOpen, "title": title, "force": true, waits: []string{blocker}}
 	}
 	keyOf := func(answer *httptest.ResponseRecorder) string {
 		return apitest.DecodeBody[struct {
@@ -743,11 +743,11 @@ func TestARepeatedIssueWriteNamesNoHiddenBlockerThatAFreshReadLeavesOut(t *testi
 		status            int
 	}
 	var writes []write
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		writes = append(writes, write{name: "an issue on " + version, path: version + "/issues", body: blocked("Blocked work on " + version), status: http.StatusCreated})
+	for version, waits := range map[string]string{"/api/v1": "blocked_by", "/api/v2": "needs"} {
+		writes = append(writes, write{name: "an issue on " + version, path: version + "/issues", body: blocked(waits, "Blocked work on "+version), status: http.StatusCreated})
 	}
 	statusIssue := apitest.CreatedIssue(t, "an issue whose status is written",
-		apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", blocked("Blocked status on /api/v2"), apitest.BrokerTestPerson)).Key
+		apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", blocked("blocked_by", "Blocked status on /api/v2"), apitest.BrokerTestPerson)).Key
 	writes = append(writes, write{name: "a status write on /api/v2", path: "/api/v2/issues/" + statusIssue + "/status-writes", issue: statusIssue, body: map[string]any{
 		"status": "todo", "expected_sequence": apitest.ReadMarkedIssueState(t, rig.Database, statusIssue).LastSeq, "write_id": uuid.NewString(),
 	}, status: http.StatusOK})

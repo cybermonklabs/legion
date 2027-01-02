@@ -28,12 +28,12 @@ func BuildFullIssueRead(t *testing.T, handler http.Handler) apitest.FullIssueRea
 
 	blocker := apitest.CreateReferenceAPIIssue(t, handler, "BATCH")
 	apitest.ChangeIssue(t, handler, issue.Key, map[string]any{
-		"blocked_by":     []string{blocker.Key},
+		"needs":          []string{blocker.Key},
 		"external_links": []map[string]string{{"url": "https://example.com/batched-issue-read"}},
 	}, "alice")
 	blocked := apitest.CreateOutcomeIssue(t, handler, "BATCH", "Waits on the batched issue read")
 	apitest.ChangeIssue(t, handler, blocked, map[string]any{
-		"blocked_by": []string{issue.Key},
+		"needs": []string{issue.Key},
 	}, "alice")
 
 	approved := UploadIssueDocument(t, handler, issue.Key, "Design notes.md", "# Design\n\nFirst.\n")

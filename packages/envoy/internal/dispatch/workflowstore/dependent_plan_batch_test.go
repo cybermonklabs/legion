@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -75,7 +76,7 @@ func TestNewestPlansStillDecodesMalformedOlderPlans(t *testing.T) {
 	seedIssues(t, database.Pool, "LEG", seededIssue{"LEG-1", "todo", nil})
 	older := putPlan(t, database.Pool, qualifiedNeedPlan("LEG-1", 1, needingTask("old", "")), minute(0))
 	putPlan(t, database.Pool, qualifiedNeedPlan("LEG-1", 2, needingTask("new", "")), minute(1))
-	if _, err := database.Pool.Exec(t.Context(), `update workflow_nodes set attributes = jsonb_set(attributes, '{tasks}', '"not an array"'::jsonb) where id = $1`, older.ID); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `update graph_nodes set attributes = jsonb_set(attributes, '{tasks}', '"not an array"'::jsonb) where id = $1`, older.ID); err != nil {
 		t.Fatal(err)
 	}
 	if plans, err := NewestPlans(t.Context(), database.Pool, []string{"LEG-1"}); err == nil || plans != nil {
@@ -169,12 +170,12 @@ func TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources(t *testing.T) {
 			select gen_random_uuid()::text as id, 'LEG-' || 1000 + n as issue, 'LEG-' || 100000 + n as needed
 			from generate_series(1, $1::int) n
 		), nodes as (
-			insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 			select $2, id, $2, $3, $4, jsonb_build_object('issue', issue, 'tasks', jsonb_build_array(jsonb_build_object(
 				'id', 'work', 'qualified_needs', jsonb_build_array(jsonb_build_object('issue', needed))))), $5, '{}', $6
 			from other
 		)
-		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select $2, id, $7, $8, issue, $5::timestamptz, '{}'::jsonb, $6::bigint from other
 		union all
 		select $2, id, $9, $10, fact::text, $5, '{}', $6 from other, generate_series(1, $11::int) fact
@@ -182,7 +183,7 @@ func TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources(t *testing.T) {
 		AttributeTasks, KindValue, factsOfPlan); err != nil {
 		t.Fatalf("seed plans that name none of the sources: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `analyze workflow_nodes, workflow_tuples`); err != nil {
+	if _, err := pool.Exec(ctx, `analyze graph_nodes, graph_tuples`); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := pool.Begin(ctx)
@@ -195,21 +196,42 @@ func TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(found, want) {
 		t.Fatalf("dependents of %d sources=%v,%v, want %v", sourceCount, found, err, want)
 	}
-	candidates := recorded.Sent[0]
-	for _, mode := range explaintest.PlanCacheModes {
-		plan := explaintest.ExplainBuffered(t, ctx, pool, candidates, mode, "json")
-		searches, read := 0.0, 0.0
-		for _, scan := range explaintest.ScanReads(t, plan) {
-			switch {
-			case scan.Node.Index == "workflow_nodes_plan_dependencies":
-				searches += scan.Node.Loops
-			case scan.Relation == "workflow_nodes":
-				read += scan.RowsRead
+	for _, read := range []struct {
+		name      string
+		statement explaintest.Statement
+		plans     float64
+	}{
+		{"the issues whose plans name a source", recorded.Sent[0], sourceCount},
+		{"the needs into the sources, from each plan that names one and again from the newest plan of its issue,", explaintest.Statement{SQL: QualifiedNeedsIntoStatement, Args: []any{sources}}, 2 * sourceCount},
+	} {
+		joined := read.statement
+		joined.SQL = strings.ReplaceAll(joined.SQL, "offset 0", "")
+		joinedReads := 0.0
+		for _, mode := range explaintest.PlanCacheModes {
+			searches, plans, outline := plansSearchedAndRead(t, pool, read.statement, mode)
+			if searches == 0 || plans != read.plans {
+				t.Errorf("under %s %s took %.0f searches of graph_nodes_plan_attributes and read %.0f plans, want a search and %.0f plans:\n%s",
+					mode, read.name, searches, plans, read.plans, outline)
 			}
+			_, plans, _ = plansSearchedAndRead(t, pool, joined, mode)
+			joinedReads = max(joinedReads, plans)
 		}
-		if searches == 0 || read != sourceCount {
-			t.Errorf("under %s the candidates of %d sources took %.0f searches of workflow_nodes_plan_dependencies and read %.0f plans, want a search and the %d plans that name a source:\n%s",
-				mode, sourceCount, searches, read, sourceCount, explaintest.Outline(t, plan))
+		if joinedReads <= read.plans {
+			t.Errorf("control: without an offset 0 %s read %.0f plans, so this test does not see what it prevents", read.name, joinedReads)
 		}
 	}
+}
+
+func plansSearchedAndRead(t *testing.T, pool *store.Pool, statement explaintest.Statement, mode string) (searches, plans float64, outline string) {
+	t.Helper()
+	plan := explaintest.ExplainBuffered(t, t.Context(), pool, statement, mode, "json")
+	for _, scan := range explaintest.ScanReads(t, plan) {
+		switch {
+		case scan.Node.Index == "graph_nodes_plan_attributes":
+			searches += scan.Node.Loops
+		case scan.Relation == "graph_nodes":
+			plans += scan.RowsRead
+		}
+	}
+	return searches, plans, explaintest.Outline(t, plan)
 }

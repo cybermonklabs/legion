@@ -57,8 +57,6 @@ var ownerRunFunctions = []string{
 	"going_run_guard",
 	"going_runs_fill",
 	"going_runs_guard",
-	"graph_copy_store_node",
-	"graph_copy_store_tuples",
 	"graph_nodes_interaction_guard",
 	"graph_tuples_interaction_guard",
 	"interaction_guard",

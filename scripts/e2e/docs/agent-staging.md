@@ -11,7 +11,7 @@ Each call first asks the pass-through, and ends when it does not run or does not
 
 ## The faults
 
-`on ISSUE DOOR ACTION` starts a fault, and `off ISSUE` ends every fault of the issue.
+`on ISSUE DOOR ACTION` starts a fault, and `off ISSUE` ends every fault of the issue, or with a `DOOR` those at that door alone.
 An issue can have several faults, and the strongest one that a request meets acts on it.
 A fault that nobody ended goes away after three hours.
 
@@ -58,8 +58,19 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
 
+- `do ISSUE pause-pod` stops each process of the launcher's container with SIGSTOP, the first one too, and prints how many it stopped.
+  It looks again until no process runs, and fails when one still runs after 5 seconds.
+  The first process of a container can be stopped from inside in gVisor alone, so the order fails in a pod on the node's own kernel.
+  Nothing lets the processes go on.
+
 - `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
   It fails when there is none.
+
+- `do ISSUE copy-saved agent|daemon` sends a copy of the oldest saved report through the door `dispatch`, for a control that needs a wrong sender.
+  The copy has the key, the attempt and the launch of the report, and no report.
+  `daemon` sends it from the pod of the daemon, and `agent` from the pod of the issue with the name of the key that the running agent of the implementer has.
+  It has no valid login, so it cannot count.
+  The order prints the status of the answer, or null without one.
 
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
@@ -111,6 +122,12 @@ Times are in Unix seconds.
 
 - `pod`: `name`, `uid`, `node`, `phase`, and `ready` and `restarts` of the launcher's container, or null without a pod.
 
+- `pods`: each pod of the issue, also one that is ending, with what `pod` prints and `probe`, `unready` and `ending`.
+  `probe` has the `period` and the `failures` of the readiness probe of the launcher's container, or is null without one.
+  `unready` is the time since which a container of the pod is not ready, and `ending` is the time of the order to delete the pod, or each is null.
+
+- `claims`: the daemon's record of each agent of the issue, as `agent`, `role`, `state`, `generation`, the UID of its `pod`, and the last reasons why it `died` and why its start `failed`.
+
 - `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
   The reading fails when the owner of one process is hidden from it.
@@ -132,6 +149,13 @@ Times are in Unix seconds.
 
 - `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with the time of its save (`saved_at`) and Dispatch's answer or null.
 
+- `sent`: each request with a report or a declared wait of the issue that came to the door `dispatch` since the pass-through started, also one that a fault met.
+  It has `at`, `kind` (`report` or `wait`), `key`, `attempt`, `launch`, `run`, `from`, `own` and the `status` of the answer.
+  `run` is the start of the public key in the request's proof of its login.
+  Each start of an agent makes such a key, so two values are two starts.
+  `from` is the name of the pod that sent it, also of one that is gone by now, or null for an address that no pod had.
+  `own` says whether that is the pod of the issue.
+
 - `published`: each message about the issue that the daemon sent since the pass-through started, as `at`, `to`, `key`, `text`, `payload` and the `status` of Envoy's answer.
   `to` is a topic or a session.
   A `status` of null means that the daemon got no answer, or that a `late` fault still holds the message.
@@ -142,6 +166,8 @@ Times are in Unix seconds.
 
 - `daemon`: `start`, a name of this start of the daemon, and the `roles` of `acp_roles` that it read at that start.
   `roles` comes from the daemon's log and is null when the log does not have the lines of the start.
+
+- `daemon-pods`: the UID of each pod of the daemon that is not ending, so an empty list while the daemon is down.
 
 - `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
   `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
@@ -155,6 +181,9 @@ Times are in Unix seconds.
 - `reports`: each report that is saved on the disk of the pod, as `attempt`, `launch` and `answer`, or null without a pod.
   `answer` is null while the report waits for Dispatch.
   A report of the older way is a row in the plugin's own store, which has no text of the answer, so its answer is `settled` or `refused`.
+
+- `commit SHA`: whether a repository on the disk of the issue's pod has that commit, as `pod` and `held`.
+  It looks in `/legion/repos` and `/legion/workspaces`, and fails when it finds no repository there.
 
 - `records CLAIM`: what an agent saved about the messages that it got.
   `older` has its conversations and the record file of the older Envoy plugin, and `launcher` has the journal of its launcher.

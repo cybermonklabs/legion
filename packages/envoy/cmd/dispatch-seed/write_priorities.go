@@ -38,7 +38,7 @@ var priorityMemberTerms = `stated as (
 		from (
 			` + prioritystore.AdvancesTupleRead(`, t.asserted`, ``) + `
 		) newest
-		join priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
+		join graph_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
 			and n.state = '` + prioritystore.StateLive + `'
 		where newest.asserted
 	), members_spread as (

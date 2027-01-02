@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -153,7 +153,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 								{"duplicate error first", `"error":"delivery failed","ERROR":null`},
 								{"duplicate error last", `"error":null,"ERROR":"delivery failed"`},
 							}
-							if operation.Kind == "message" {
+							if operation.Name == "message delivery reply" {
 								cases = append(cases, bodyCase{"command outcome", `"command_outcome":"ran"`}, bodyCase{"mixed-case command outcome", `"COMMAND_OUTCOME":"ran"`},
 									bodyCase{"duplicate command outcome first", `"command_outcome":"ran","COMMAND_OUTCOME":null`},
 									bodyCase{"duplicate command outcome last", `"command_outcome":null,"COMMAND_OUTCOME":"ran"`})
@@ -236,7 +236,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewDelegationAPIRig(t)
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegated body parties")
-		ordinaryToken, ordinaryCaller := delegationOrdinarySubjectToken(t, rig)
+		ordinaryToken, ordinaryCaller := rig.SubjectsOwnToken(t)
 		mentionRows := func(t *testing.T, id string) int {
 			t.Helper()
 			var rows int
@@ -306,10 +306,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		listener := apitest.NewRoleRouteListener(t)
 		rig := testserver.NewDelegationAPIRigWithRoles(t, listener)
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegated role reply authorization")
-		holder := delegationSecondSubject(t, rig, "acme-other-role-holder", ciphertest.DelegationAccount)
-		if holder.Person != rig.Person {
-			t.Fatalf("role holder owner = %q; want the subject's owner %q", holder.Person, rig.Person)
-		}
+		holder := rig.ActingFor(cipherfake.Token{Session: "acme-other-role-holder", Person: rig.Person})
 		const role = "acme-delegation-reviewer"
 		listener.Claim(role, holder.Subject, true)
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -334,7 +331,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 					suffix = "/replies"
 				}
 				operation := apitest.DelegationOperation{Name: "authorized role holder reply", Method: http.MethodPost,
-					Path: prefix + "/messages/" + message.ID + suffix, Kind: "message", Event: "message.answered",
+					Path: prefix + "/messages/" + message.ID + suffix, Kind: "comment", Event: "comment.answered",
 					Body: map[string]any{"attempt": 1, "body": "The session holding the role answers."}}
 				before := delegationEffectSnapshot(t, rig)
 				apitest.ReplyRefused(t, "another subject's role delivery", rig.Send(t, operation.Method, operation.Path, operation.Body, ""))
@@ -419,7 +416,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 								control["anchor"] = map[string]any{"artifact": own.Document, "quote": "A project document."}
 							case "message parent":
 								control["in_reply_to"] = ownScene.Message
-								kind, event = "message", "message.answered"
+								kind, event = "message", "comment.created"
 							}
 							operation := apitest.DelegationOperation{Name: "same-project secondary " + reference.name, Method: http.MethodPost,
 								Path: reference.path, Body: control, Kind: kind, Event: event}

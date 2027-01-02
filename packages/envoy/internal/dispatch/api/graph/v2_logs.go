@@ -46,11 +46,15 @@ type referencesV2 struct {
 
 func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 	httpanswer.DeclareReadBound(w, referencesReadBound)
-	actor, human, ok := s.AdmittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	query := core.V2Query[referencesV2Query](r)
+	if err := refuseOlderEdgeNames(query.Kind); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	edgeQuery, ref, unknownKinds, err := referencesQueryFor(query.To, query.From, strings.Join(query.Kind, ","), s.Deps.Origins)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -70,12 +74,12 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	edgeQuery.Since, edgeQuery.DependencyKind = positions.After, query.DependencyKind
-	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
+	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, false)
 	if !ok {
 		return
 	}
 	edges := answer.Edges
-	nameEdgesAsAsked(edges, query.Kind)
+	nameEdgesOnce(edges)
 	if positions.Before != nil {
 		edges = slices.DeleteFunc(edges, func(edge GraphEdgeRead) bool {
 			return edge.SourceSeq == nil || *edge.SourceSeq >= *positions.Before
@@ -98,7 +102,7 @@ func readWithin(edges *refs.Query, query referencesV2Query, ref text.Ref) error 
 			strings.Join(refs.WithinKinds, ","), strings.Join(query.Kind, ","))
 	}
 	if query.DependencyKind != "" {
-		return core.Errorf(apicode.InvalidReference, "within=true reads no depends_on edge, and dependency_kind picks among those: leave out one of the two")
+		return core.Errorf(apicode.InvalidReference, "within=true reads no needs between components, and dependency_kind picks among those: leave out one of the two")
 	}
 	edges.Within = true
 	return nil

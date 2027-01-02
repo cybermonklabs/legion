@@ -146,8 +146,8 @@ func seedNewestEventCorpus(t *testing.T) newestEventCorpus {
 	})
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issues)
 	apitest.CopySeededEvents(t, database, eventRows)
-	apitest.CopySeededRows(t, database, "priority_nodes", apitest.SeededNodeColumns, nodes)
-	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, tuples)
+	apitest.CopySeededRows(t, database, "graph_nodes", apitest.SeededNodeColumns, nodes)
+	apitest.CopySeededRows(t, database, "graph_tuples", apitest.SeededTupleColumns, tuples)
 	return corpus
 }
 
@@ -345,7 +345,7 @@ var newestEventStates = []struct {
 			where key = (
 				select i.key from issues i
 				where i.project_key = '`+newestEventProject+`' and i.last_seq > 0
-					and i.key in (select t.from_id from priority_tuples t)
+					and i.key in (select t.from_id from graph_tuples t where t.from_kind = 'issue' and t.to_kind = 'priority')
 				order by i.key collate "C" limit 1
 			)`); err != nil {
 			t.Fatalf("set one member issue's newest-event pair a seq behind its last_seq: %v", err)
@@ -544,8 +544,8 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 			"alice", fmt.Sprintf("o%02d", index), at))
 		tuples = append(tuples, apitest.SeededAdvancesTuple(seedKeys[index], id, at))
 	}
-	apitest.CopySeededRows(t, database, "priority_nodes", apitest.SeededNodeColumns, nodes)
-	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, tuples)
+	apitest.CopySeededRows(t, database, "graph_nodes", apitest.SeededNodeColumns, nodes)
+	apitest.CopySeededRows(t, database, "graph_tuples", apitest.SeededTupleColumns, tuples)
 
 	t.Run("A begins, B appends and commits, then A appends", func(t *testing.T) {
 		a := beginOverlapWrite(t, database)

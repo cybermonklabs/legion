@@ -102,7 +102,7 @@ func TestVerdictTimeJoinsNoDecisionBeforeItsEvent(t *testing.T) {
 }
 
 // Dispatch journals each write of a workflow node, such as a run's start and its end, with the node
-// as source ID and its own time of the write (merge_window_workflow_rows stamps clock_timestamp()
+// as source ID and its own time of the write (graph_merge_window_rows stamps clock_timestamp()
 // in the write's transaction). So only a row timed within the join slack of the write, before or
 // after, is that write's: the row of a later write, whatever day, is not, and neither is the row of
 // an earlier write, such as the start's, even when its decision came after this write.

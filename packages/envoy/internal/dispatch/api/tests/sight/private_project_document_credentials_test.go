@@ -203,7 +203,7 @@ func TestATokenWritesNothingIntoAPrivateProjectItsPersonDoesNotSee(t *testing.T)
 		ID string `json:"id"`
 	}](t, posted).ID
 	open := rig.Issue(t, apitest.BrokerTestProject, "In a public project", nil)
-	linked := rig.Issue(t, apitest.BrokerTestProject, "Beside the private project", map[string]any{"blocked_by": []string{hidden.Issue}})
+	linked := rig.Issue(t, apitest.BrokerTestProject, "Beside the private project", map[string]any{"needs": []string{hidden.Issue}})
 	child := rig.Issue(t, apitest.PrivateTestProject, title+", below a public issue", map[string]any{"parent": linked})
 	apitest.SeedExec(t, rig.Database, "the private issue heads the public one and gives it its priority",
 		`update issues set parent_key = $2, priority = null where key = $1`, linked, hidden.Issue)

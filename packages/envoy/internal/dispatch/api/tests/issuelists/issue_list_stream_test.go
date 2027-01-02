@@ -1599,7 +1599,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 			for _, key := range keys {
 				tuples = append(tuples, apitest.SeededAdvancesTuple(key, priority, time.Now()))
 			}
-			apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, tuples)
+			apitest.CopySeededRows(t, database, "graph_tuples", apitest.SeededTupleColumns, tuples)
 			setIssueStreamBlocks(served, 2, 2)
 			setIssueStreamRun(served, 4)
 			target := "/api/v1/issues?" + lost.query
@@ -2756,7 +2756,7 @@ func seedSmallPriority(t *testing.T, database *store.Store, id, project string) 
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
 		with priority as (
-			insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 			values ('priority', $1, 'priority', 'project', 'live', jsonb_build_object('title', $1::text, 'owner', 'alice', 'rank', 'a', 'description', ''),
 			        now(), '{"kind":"user","id":"alice"}', 0)
 		)

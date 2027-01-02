@@ -96,7 +96,7 @@ func TestKeptIssueWriteAnswersMaskWhatWasMadePrivate(t *testing.T) {
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 			parent := rig.Issue(t, apitest.PrivateTestProject, "Parent with priority", map[string]any{"priority": 1})
 			blocker := rig.Issue(t, apitest.PrivateTestProject, "Open blocker", nil)
-			child := rig.Issue(t, apitest.BrokerTestProject, "Visible child", map[string]any{"parent": parent, "blocked_by": []string{blocker}})
+			child := rig.Issue(t, apitest.BrokerTestProject, "Visible child", map[string]any{"parent": parent, "needs": []string{blocker}})
 			path := "/api/" + tc.version + "/issues/" + child
 			insideKey, outsideKey := uuid.NewString(), uuid.NewString()
 			inside := func() *httptest.ResponseRecorder {
@@ -284,7 +284,7 @@ func TestARepeatReadsTheNeedsThatAnIssueWriteMovedAsItReadsTheNeeds(t *testing.T
 			addedOther := file(apitest.PrivateTestProject, "A new need of the other project")
 			removed := file(apitest.BrokerTestProject, "An old need of the same project")
 			removedOther := file(apitest.PrivateTestProject, "An old need of the other project")
-			issue := rig.Issue(t, apitest.BrokerTestProject, "An issue with needs", map[string]any{"blocked_by": []string{removed, removedOther}})
+			issue := rig.Issue(t, apitest.BrokerTestProject, "An issue with needs", map[string]any{"needs": []string{removed, removedOther}})
 			write := keyedByTwo{rig, http.MethodPatch, "/api/" + version + "/issues/" + issue, map[string]any{
 				"needs_add": []string{added, addedOther}, "needs_remove": []string{removed, removedOther},
 			}, uuid.NewString()}

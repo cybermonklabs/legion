@@ -36,7 +36,7 @@ func newCheckedAdmissionRig(t *testing.T) checkedAdmissionRig {
 	rig.key = rig.Issue.Key
 	rig.blocker = testserver.NewRule7Issue(t, rig.TaskWorkflowRig, "Blocker of the checked admission")
 	testserver.WriteRule7Issue(t, rig.TaskWorkflowRig, rig.blocker, map[string]any{"status": "done"})
-	testserver.WriteRule7Issue(t, rig.TaskWorkflowRig, rig.key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{rig.blocker}})
+	testserver.WriteRule7Issue(t, rig.TaskWorkflowRig, rig.key, map[string]any{"status": "todo", "labels": []string{"legion"}, "needs": []string{rig.blocker}})
 	rig.sequence = apitest.IssueLastSeq(t, rig.Database, rig.key)
 	return rig
 }

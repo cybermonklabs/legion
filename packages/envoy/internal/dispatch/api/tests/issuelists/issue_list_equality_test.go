@@ -239,7 +239,7 @@ func TestAPriorityPageKeepsNativeEligibilityAndCancelledCloseSequence(t *testing
 	apitest.CloseIssue(t, handler, blocker.Key)
 	issuestest.RecordCloseDisposition(t, database, blocker.Key, model.IssueCloseCancelled)
 	waiter := apitest.AsOfIssue(t, handler, map[string]any{
-		"project": project, "title": "Dependent issue", "advances": []string{priority}, "blocked_by": []string{blocker.Key},
+		"project": project, "title": "Dependent issue", "advances": []string{priority}, "needs": []string{blocker.Key},
 	})
 	var cancelledSeq int64
 	if err := database.Pool.QueryRow(t.Context(), `select max(seq) from events where issue_key = $1 and type = 'issue.closed'`,

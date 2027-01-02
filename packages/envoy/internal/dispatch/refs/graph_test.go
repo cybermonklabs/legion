@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -116,10 +117,9 @@ const mainEdgesInMessage = `select kind, other_kind, other_id, created_at, sourc
 
 // mainEdgesInComment is readEdgeRows' in read of a comment by its uuid, Query{Direction: "in",
 // Kind: "comment", ExcludeKinds: ["part_of"]}: the Query GET /api/v1/references?to=<comment>
-// sends with no ?kind=, which the issue page's Referenced by panel and `dispatch read` read; with
-// replies_to neither asked for nor excluded, it folds a reply's answers edge into its replies_to
-// edge (foldsAnswers). It binds $1 the kind "comment", $2 the comment's id, $3 the same id, which
-// the statement casts to the uuid the comment's blocks are keyed by, and $4 the excluded kinds.
+// sends with no ?kind=, which the issue page's Referenced by panel and `dispatch read` read. It
+// binds $1 the kind "comment", $2 the comment's id, $3 the same id, which the statement casts to
+// the uuid the comment's blocks are keyed by, and $4 the excluded kinds.
 const mainEdgesInComment = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -142,7 +142,7 @@ const mainEdgesInComment = `select kind, other_kind, other_id, created_at, sourc
 		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.ask_id::text = g.from_id)))))
-		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) and not (kind = 'answers' and exists (select 1 from comments c where c.id::text = other_id and (c.reply_to::text = $2 or c.replies_to_block in (select b.node_id from comment_blocks b where b.comment_id = $3::uuid and b.position is not null)))) order by created_at desc, kind, other_kind, other_id, at_block`
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) order by created_at desc, kind, other_kind, other_id, at_block`
 
 // mainEdgesInAsk is readEdgeRows' in read of an ask by its uuid with no Kinds and no
 // ExcludeKinds, Query{Direction: "in", Kind: "ask"}: the read of a caller of refs.Edges that
@@ -276,15 +276,6 @@ const mainLoadAskNodes = `
 		order by t.version limit 1
 	) first on true
 		where k.id::text = any($1)`
-
-// mainLoadMessageNodes is loadMessageNodes' statement, which resolveNodes sends for every message
-// at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the messages'
-// ids, as text.
-const mainLoadMessageNodes = `
-		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.in_reply_to::text, m.replies_to_block
-		from messages m
-		left join issues i on i.key = m.issue_key
-		where m.id::text = any($1)`
 
 // mainLoadBlockNodes is loadBlockNodes' statement, which resolveNodes sends for every block of a
 // document at the other end of an edge, and for the blocks a document's read lists edges at
@@ -454,7 +445,7 @@ const edgesWholeDocumentRead = "whole document"
 var edgesProbeCarryingReads = []string{
 	"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component",
 	graphstore.KindConstraint, graphstore.KindInteraction, "issue", graphstore.KindLens, graphstore.KindLensBlock,
-	graphstore.KindLensKind, "message", "message_block", "page", "person", ResultNodeKind, graphstore.KindRisk, "role", "session",
+	graphstore.KindLensKind, "message", "message_block", "person", ResultNodeKind, graphstore.KindRisk, "role", "session",
 	edgesWholeDocumentRead,
 }
 
@@ -501,8 +492,7 @@ var edgesReplyIndexes = []string{"comments_replies_to_block", "messages_replies_
 // where the plan writes an index's column, alone or under the scan's alias, each comparison in
 // parentheses. namesSourceDocument finds a scan of block_refs that tests the source document at
 // all, in its Index Cond or its Filter: heldByABlock's probe. namesRepliesToBlock finds a scan
-// that tests the block a reply names at all, and condKeysOwnID an Index Cond that keys a row's own
-// id, as text or not.
+// that tests the block a reply names at all.
 var (
 	condKeysToKind         = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_kind = `)
 	condKeysToID           = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_id = `)
@@ -510,7 +500,6 @@ var (
 	namesSourceDocument    = regexp.MustCompile(`\bartifact_id\b`)
 	condKeysRepliesToBlock = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?replies_to_block = `)
 	namesRepliesToBlock    = regexp.MustCompile(`\breplies_to_block\b`)
-	condKeysOwnID          = regexp.MustCompile(`\(\(?(?:[a-z_][a-z0-9_]*\.)?id(?:\)::text)? = `)
 )
 
 // edgeKey is one row of an in statement, comparable: its edge kind, the node at its other end,
@@ -628,9 +617,13 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 }
 
 // requireMainsRows holds read's statement to main's: main's rows list every key of read.listed
-// and none of read.hidden, and the head's rows are main's, in order, compared by main's six
-// fields. The head's statement answers dependency_kind besides, which only a depends_on edge
-// carries: a row of any other kind that carries one fails.
+// and none of read.hidden, and the head's rows are main's as this build reads them, in order,
+// compared by main's six fields. This build lists no edge that starts at a message or at one of
+// its blocks, whose comment with the same id and its blocks hold it (releaseOneEdge), and reads a
+// message, or a block of one, as that comment or its block (MovedPostTarget): main's rows of the
+// comment beside the message's own, an edge at a block of the message listed at the comment's
+// block of the same id. The head's statement answers dependency_kind besides, which only a
+// depends_on edge carries: a row of any other kind that carries one fails.
 func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
 	want, _ := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
@@ -648,6 +641,15 @@ func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 			t.Errorf("main's statement lists %s, which the fixture wrote as a row no read lists", key)
 		}
 	}
+	want = releaseOneRows(want)
+	if twin, args, ok := commentTwinRead(read); ok {
+		for index := range want {
+			want[index].atBlock = commentSpelling(want[index].atBlock)
+		}
+		twinRows, _ := edgeStatementRows(t, q, recordedStatement{sql: twin, args: args})
+		want = append(want, releaseOneRows(twinRows)...)
+		slices.SortFunc(want, inStatementOrder)
+	}
 	got, kinds := edgeStatementRows(t, q, read.statement)
 	if !slices.Equal(got, want) {
 		t.Errorf("the in statement answered %d rows that are not main's %d, in order: %s", len(got), len(want), edgeRowsDifference(got, want))
@@ -660,6 +662,44 @@ func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 			t.Errorf("the in statement answers %s with the dependency kind %q, which only a depends_on edge carries", got[index], *kind)
 		}
 	}
+}
+
+func releaseOneRows(rows []edgeKey) []edgeKey {
+	return slices.DeleteFunc(rows, func(key edgeKey) bool {
+		return key.otherKind == string(ItemMessage) || key.otherKind == ItemMessage.BlockKind()
+	})
+}
+
+func commentTwinRead(read edgesRead) (string, []any, bool) {
+	args := slices.Clone(read.mainArgs)
+	switch read.query.Kind {
+	case string(ItemMessage):
+		args[0] = string(ItemComment)
+		return mainEdgesInComment, args, true
+	case ItemMessage.BlockKind():
+		args[0], args[1] = ItemComment.BlockKind(), commentSpelling(args[1].(string))
+		return read.main, args, true
+	}
+	return "", nil, false
+}
+
+func commentSpelling(id string) string {
+	if rest, ok := strings.CutPrefix(id, string(ItemMessage)+"/"); ok {
+		return string(ItemComment) + "/" + rest
+	}
+	return id
+}
+
+func inStatementOrder(left, right edgeKey) int {
+	nullLast := func(key edgeKey) int {
+		if key.atBlock == "" {
+			return 1
+		}
+		return 0
+	}
+	return cmp.Or(cmp.Compare(right.createdAt, left.createdAt), cmp.Compare(left.kind, right.kind),
+		cmp.Compare(left.otherKind, right.otherKind), cmp.Compare(left.otherID, right.otherID),
+		cmp.Compare(nullLast(left), nullLast(right)), cmp.Compare(left.atBlock, right.atBlock))
 }
 
 // edgeRowsDifference names how got differs from want: the rows only one of them answered, or,
@@ -764,12 +804,6 @@ func requireKeyedReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawM
 			slices.ContainsFunc(indexes, func(index string) bool { return slices.Contains(edgesReplyIndexes, index) })
 		switch {
 		case !tests, condKeysRepliesToBlock.MatchString(cond):
-		case condKeysOwnID.MatchString(cond):
-			// The one exemption: a scan whose Index Cond keys the row's own id reads that one
-			// row each time it runs, and tests replies_to_block on that row alone. That is the
-			// exists foldsAnswers writes into a comment's read, which asks whether one answering
-			// comment replies to the comment or to one of its blocks; it reads no reply arm, so
-			// it has no replies_to_block to key.
 		default:
 			fail("%s (loops %g, rows %g) tests replies_to_block with Index Cond %q, Filter %q and Recheck Cond %q: it does not read by replies_to_block", scan, loops, rows, cond, filter, recheck)
 		}
@@ -957,10 +991,7 @@ func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]in
 	blockKind, blocks := "block", `select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $4`
 	if query.Kind != "artifact" {
 		item := ItemKind(query.Kind)
-		tables, err := item.tables()
-		if err != nil {
-			t.Fatalf("the count case reads no blocks of kind %q: %v", query.Kind, err)
-		}
+		tables := testTables(t, item)
 		blockKind = item.BlockKind()
 		blocks = `select b.node_id from ` + tables.blocks + ` b where b.` + tables.item + ` = $4::uuid and b.position is not null`
 	}
@@ -1337,7 +1368,7 @@ func (w *edgesFixtureWriter) itemBlock(kind ItemKind, itemID, blockID string, po
 	if position == nil {
 		removedAt = at
 	}
-	tables, _ := kind.tables()
+	tables := fixtureTables(kind)
 	if kind == ItemMessage {
 		w.add(tables.blocks, itemID, blockID, node, position, "paragraph", "sha", "excerpt", at, at, removedAt, at)
 	} else {
@@ -1410,7 +1441,7 @@ func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, t
 // itemBlockRef writes a mention from block blockID of an item, and answers its source node id
 // and its time.
 func (w *edgesFixtureWriter) itemBlockRef(kind ItemKind, itemID, blockID string, to Target) (string, time.Time) {
-	tables, _ := kind.tables()
+	tables := fixtureTables(kind)
 	node, at := string(kind)+"/"+itemID+"#"+blockID, w.at()
 	w.add(tables.refs, itemID, blockID, node, to.Kind, to.ID, "mentions", at)
 	return node, at
@@ -1733,10 +1764,10 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 // block a later revision removed and the links of cite into them. Beside them it writes three
 // replies: one to its first block, which is listed under that block and not by its replies_to
 // edge to the item; one to the item alone; and one to the removed block, which is listed by its
-// edge to the item alone. A comment's replies also name it as the comment they answer, which the
-// read folds into their replies_to edges (foldsAnswers). It writes a typed pointer into its second
-// block too, which is listed: block_ref_listed reads document_blocks alone, so it hides no pointer
-// into an item's block.
+// edge to the item alone. A comment's replies name it in both reply_to and answers, which gives
+// each of them one edge to it. It writes a typed pointer into its second block too, which is
+// listed: block_ref_listed reads document_blocks alone, so it hides no pointer into an item's
+// block.
 func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 	id, _ := w.item(kind, edgesItem{issue: new("CORE-1")})
 	subject := edgesSubject{node: Target{Kind: string(kind), ID: id}, blockKind: kind.BlockKind()}
@@ -1750,7 +1781,10 @@ func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 	subject.hidden = append(subject.hidden, edgeAt("part_of", subject.blockKind, gone, "", at))
 	w.cite(&subject, &edgesSubject{})
 
-	replies := repliesFrom(kind)
+	replies := ItemComment
+	if kind == ItemMessage {
+		replies = ItemMessage
+	}
 	for _, block := range []string{subject.blocks[0], "", subject.gone} {
 		row := edgesItem{issue: new("CORE-1")}
 		var named *string
@@ -1776,9 +1810,6 @@ func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 		default:
 			subject.listed = append(subject.listed, toItem)
 			subject.hidden = append(subject.hidden, edgeAt("replies_to", string(replies), reply, block, at))
-		}
-		if kind == ItemComment {
-			subject.hidden = append(subject.hidden, edgeAt("answers", string(replies), reply, "", at))
 		}
 	}
 
@@ -1851,7 +1882,7 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 			node, blocks = Target{Kind: string(kind), ID: id}, []Target{{Kind: kind.BlockKind(), ID: block}}
 		case "component":
 			node = w.kindsComponent()
-		case graphstore.KindSession, graphstore.KindPerson, graphstore.KindRole, graphstore.KindPage,
+		case graphstore.KindSession, graphstore.KindPerson, graphstore.KindRole,
 			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind,
 			ResultNodeKind, graphstore.KindRisk:
 			node = Target{Kind: name, ID: name + "-kinds"}

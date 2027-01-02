@@ -658,6 +658,6 @@ func seedBulkFaults(t *testing.T, database *store.Store, priority string) (unpla
 		[][]any{apitest.SeededProject(bulkFaultProject, 2*bulkFaultRows, base)})
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issues)
 	apitest.CopySeededEvents(t, database, events)
-	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, tuples)
+	apitest.CopySeededRows(t, database, "graph_tuples", apitest.SeededTupleColumns, tuples)
 	return unplaced, parked
 }

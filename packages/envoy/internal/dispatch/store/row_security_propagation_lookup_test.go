@@ -18,8 +18,7 @@ import (
 )
 
 var graphRowSecurityTables = []string{
-	"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples", "message_block_refs",
-	"priority_nodes", "priority_tuples", "refs", "workflow_nodes", "workflow_tuples",
+	"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples", "message_block_refs", "refs",
 }
 
 const graphTuplesBlockOwnerIndex = `create index if not exists graph_tuples_block_owner on public.graph_tuples (split_part(to_id, '#', 1) collate "C")
@@ -27,8 +26,6 @@ const graphTuplesBlockOwnerIndex = `create index if not exists graph_tuples_bloc
 
 const graphLookupIndexes = `create index if not exists refs_from_block_owner on public.refs (split_part(from_id, '#', 1) collate "C")
 	where from_kind in ('block', 'comment_block', 'ask_block', 'message_block');
-create index if not exists workflow_tuples_block_owner on public.workflow_tuples (split_part(to_id, '#', 1) collate "C")
-	where to_kind in ('block', 'comment_block', 'ask_block', 'message_block');
 create index if not exists graph_nodes_role_project on public.graph_nodes (upper(substring(id from '^legion-([a-z][a-z0-9]{1,9})-.')))
 	where kind = 'role'`
 
@@ -85,16 +82,14 @@ end $$`)
 
 func plantTuples(t *testing.T, database *Store) {
 	t.Helper()
-	for _, table := range []string{"graph_tuples", "priority_tuples", "workflow_tuples"} {
-		changeRow(t, database, fmt.Sprintf(`alter table %[1]s disable trigger user;
-			insert into %[1]s (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-				select 'comment', gen_random_uuid()::text, 'mentions', kind, prefix || gen_random_uuid() || suffix, now(), '{"kind":"user","id":"carol"}', 0
-				from generate_series(1, 500), (values ('issue', 'ACME-', ''), ('artifact', 'ACME-1/', ''), ('ask', '', ''), ('comment', '', ''),
-					('message', '', ''), ('value', '', ''), ('block', 'ACME-1/', '#b'), ('ask_block', 'ask/', '#b'),
-					('comment_block', 'comment/', '#b'), ('message_block', 'message/', '#b')) targets(kind, prefix, suffix);
-			alter table %[1]s enable trigger user;
-			analyze %[1]s`, table))
-	}
+	changeRow(t, database, `alter table graph_tuples disable trigger user;
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select 'comment', gen_random_uuid()::text, 'mentions', kind, prefix || gen_random_uuid() || suffix, now(), '{"kind":"user","id":"carol"}', 0
+			from generate_series(1, 500), (values ('issue', 'ACME-', ''), ('artifact', 'ACME-1/', ''), ('ask', '', ''), ('comment', '', ''),
+				('message', '', ''), ('value', '', ''), ('block', 'ACME-1/', '#b'), ('ask_block', 'ask/', '#b'),
+				('comment_block', 'comment/', '#b'), ('message_block', 'message/', '#b')) targets(kind, prefix, suffix);
+		alter table graph_tuples enable trigger user;
+		analyze graph_tuples`)
 }
 
 type propagationLookup struct {
@@ -455,8 +450,6 @@ func TestTheLookupCheckRefusesAnUpdateThatLosesTheHintOfOneEdge(t *testing.T) {
 		{"asks", "graph_tuples", 1},
 		{"comments", "graph_tuples", 1},
 		{"messages", "graph_tuples", 1},
-		{"priority_nodes", "priority_tuples", 2},
-		{"workflow_nodes", "workflow_tuples", 2},
 	} {
 		t.Run(update.source, func(t *testing.T) {
 			problems := func(on string) []string {

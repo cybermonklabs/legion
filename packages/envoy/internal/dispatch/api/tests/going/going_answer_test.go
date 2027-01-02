@@ -299,6 +299,76 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	}
 }
 
+// TestTheEndFrameCountsTheItemsTheModelWasGiven: the end frame's given is the number of items the
+// run gave its model, and its items the number the answer linked, so the card can say what it read
+// also when the answer links only some of those items, or none.
+func TestTheEndFrameCountsTheItemsTheModelWasGiven(t *testing.T) {
+	t.Parallel()
+	const seeded = 12
+	for _, tc := range []struct {
+		name    string
+		project string
+		answer  string
+		items   int
+	}{
+		{"two of the twelve linked", "GVA", "The census counts herons [here](1) and egrets [there](2).", 2},
+		{"none of the twelve linked", "GVB", "The census counts herons and egrets.", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			answerer, model := newGoingModelAnswerer(t, goingtest.Reply{Final: &goingtest.Final{Answer: tc.answer}})
+			rig := newGoingRoutesRig(t, answerer)
+			if created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]any{
+				"key": tc.project, "name": tc.project + " project",
+			}, "alice"); created.Code != http.StatusCreated {
+				t.Fatalf("create project %s: status=%d body=%s", tc.project, created.Code, created.Body.String())
+			}
+			for n := 1; n <= seeded; n++ {
+				issue := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
+					"project": tc.project, "title": fmt.Sprintf("Bird census note %d", n),
+				}, "alice")
+				if issue.Code != http.StatusCreated {
+					t.Fatalf("create issue %d in %s: status=%d body=%s", n, tc.project, issue.Code, issue.Body.String())
+				}
+			}
+			response := rig.Ask(t, "alice", map[string]any{"words": "what does the bird census say?", "project": tc.project})
+			if response.Code != http.StatusCreated {
+				t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
+			}
+			frames := rig.AwaitTerminal(t, apitest.DecodeBody[apitest.AskedRun](t, response).ID)
+			last := frames[len(frames)-1]
+			_, data, ended := strings.Cut(last, " "+contracts.GoingEventEnd+" ")
+			if !ended {
+				t.Fatalf("the run ended with %q, want its end frame: %v", last, frames)
+			}
+			var end struct {
+				Items int  `json:"items"`
+				Given *int `json:"given"`
+			}
+			if err := json.Unmarshal([]byte(data), &end); err != nil {
+				t.Fatalf("decode the end frame %s: %v", data, err)
+			}
+			requests := model.Requests()
+			if len(requests) != 1 {
+				t.Fatalf("the model served %d calls, want the one this answer needed", len(requests))
+			}
+			var asked string
+			for _, message := range requests[0].Messages {
+				if message.Role == "user" {
+					asked = message.Content
+				}
+			}
+			if shown := strings.Count(asked, "\n--- item\n"); shown != seeded {
+				t.Fatalf("the model was given %d items, want the %d seeded issues: %q", shown, seeded, asked)
+			}
+			if end.Given == nil || *end.Given != seeded || end.Items != tc.items {
+				t.Errorf("the end frame is %s, want given %d (the items the model was given) and items %d (the items the answer linked)",
+					data, seeded, tc.items)
+			}
+		})
+	}
+}
+
 func TestShortCardRunsAreOnlyServedOnV2(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, &fakeAnswerer{frames: []going.Event{

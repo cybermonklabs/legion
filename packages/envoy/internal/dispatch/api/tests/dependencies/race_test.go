@@ -347,7 +347,7 @@ func (roles dependencyRoles) outcome(answers []*httptest.ResponseRecorder) strin
 		with held as (select * from issues where project_key like $1 || '%')
 		select 'issue ' || concat_ws(' ', key, status, 'closed', closed_at is not null, 'under', coalesce(parent_key, '-'), 'priority', priority) as line, 1 as part, 0::bigint as place from held
 		union all select 'link ' || concat_ws(' ', issue_key, kind, target_key), 2, 0 from issue_links where issue_key in (select key from held)
-		union all select 'plan ' || concat_ws(' ', attributes->>'issue', attributes->>'tasks'), 3, 0 from workflow_nodes
+		union all select 'plan ' || concat_ws(' ', attributes->>'issue', attributes->>'tasks'), 3, 0 from graph_nodes
 			where kind = 'plan' and attributes->>'issue' in (select key from held)
 		union all select 'event ' || concat_ws(' ', issue_key, type,
 			(select string_agg(field, ',' order by field) from jsonb_array_elements_text(case jsonb_typeof(payload->'changed') when 'array' then payload->'changed' else '[]' end) field),

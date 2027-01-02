@@ -606,7 +606,7 @@ test("the address of Finished opens Done, which shows an issue's plans, failure 
     `update issues set closed_at = '${at("09:50")}' where key = '${newer.key}'`,
     `update projects set owner = 'alice', visibility = 'private' where key = 'HIDDEN'`,
     // Seed a child reference retained on an earlier plan without changing the current plan.
-    `update workflow_nodes set attributes = jsonb_set(
+    `update graph_nodes set attributes = jsonb_set(
        attributes, '{tasks,0,child_issue}', to_jsonb('${hidden.key}'::text)
      ) where kind = 'plan' and id = '${olderPlan}'`
   );

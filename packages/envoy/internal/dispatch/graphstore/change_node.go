@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,7 +24,7 @@ var (
 	ErrNoNode = errors.New("the store holds no such node")
 )
 
-// NodeTarget is the node that ChangeNode changes, one of a work record (workRecordTypes). Make is what
+// NodeTarget is the node that ChangeNode changes, one of a work record (store.WorkRecordKinds). Make is what
 // a node that the store does not hold is made with. Without it, such a node is refused (ErrNoNode). New
 // needs Make, and refuses a node that the store holds (ErrNodeExists).
 type NodeTarget struct {
@@ -67,13 +68,18 @@ type NodeChange struct {
 // changes of one node run one after the other, so judge reads everything that the first one wrote.
 //
 // It states no fact of its own. The writers of work records decide which facts a record has, and
-// readers count them, so one fact more would change an answer. It refuses a field or a state that
-// Tuples does not state too, since the row shows what the facts say. An error of judge ends the change
-// and comes back as it is; the caller then rolls tx back, as it does for any other error.
+// readers count them, so one fact more would change an answer. It refuses a field or a state whose
+// value Tuples does not state too, since the row shows what the facts say. A fact holds a text as it is
+// or as its JSON, as a milestone's times do. It also refuses a fact that names an event, since the old
+// names of these records answer the writer as the fact holds it. An error of judge ends the change and
+// comes back as it is; the caller then rolls tx back, as it does for any other error.
 func ChangeNode(ctx context.Context, tx pgx.Tx, target NodeTarget, judge func(HeldNode) (NodeChange, error)) (HeldNode, int64, error) {
 	named := target.Type.Kind() + " " + target.ID
-	if !slices.Contains(workRecordTypes[:], target.Type) {
+	if !slices.Contains(store.WorkRecordKinds[:], target.Type.Kind()) {
 		return HeldNode{}, 0, fmt.Errorf("change %s: only the nodes of a work record are changed this way, and Write writes every other", named)
+	}
+	if target.New && target.Make == nil {
+		return HeldNode{}, 0, fmt.Errorf("change %s: a new node needs what it is made with", named)
 	}
 	held, err := lockNode(ctx, tx, target)
 	if err != nil {
@@ -137,7 +143,7 @@ func lockNode(ctx context.Context, tx pgx.Tx, target NodeTarget) (HeldNode, erro
 }
 
 func checkNodeChange(target NodeTarget, change NodeChange) error {
-	stated := map[string]bool{}
+	stated := map[string]string{}
 	for index := range change.Tuples {
 		tuple := &change.Tuples[index]
 		if tuple.FromKind != target.Type.Kind() || tuple.FromID != target.ID {
@@ -146,11 +152,14 @@ func checkNodeChange(target NodeTarget, change NodeChange) error {
 		if err := tuple.checkName(); err != nil {
 			return err
 		}
-		if tuple.ToKind == KindValue {
-			stated[tuple.Attribute] = true
+		if tuple.SourceEvent != NoEvent {
+			return fmt.Errorf("the fact %s names event %d, and a fact of a work record names none", tuple.Name(), tuple.SourceEvent)
+		}
+		if tuple.ToKind == KindValue && tuple.Asserted {
+			stated[tuple.Attribute] = tuple.ToID
 		}
 	}
-	var names []string
+	values := map[string][]string{}
 	if len(change.Attributes) > 0 {
 		shape, err := pickStoreShape(target.Type.Supertag())
 		if err != nil {
@@ -163,20 +172,38 @@ func checkNodeChange(target NodeTarget, change NodeChange) error {
 		if err := json.Unmarshal(change.Attributes, &fields); err != nil {
 			return fmt.Errorf("the fields to set: %w", err)
 		}
-		names = slices.Sorted(maps.Keys(fields))
+		for name, value := range fields {
+			text, err := fieldText(value)
+			if err != nil {
+				return fmt.Errorf("the field %s to set: %w", name, err)
+			}
+			values[name] = []string{text, string(value)}
+		}
 	}
 	if change.State != "" {
 		if !slices.Contains(nodeStates[:], change.State) {
 			return fmt.Errorf("the state %q: %w", change.State, ErrInvalidAttributeValue)
 		}
-		names = append(names, "state")
+		values[AttributeState] = []string{change.State}
 	}
-	for _, name := range names {
-		if !stated[name] {
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		switch fact, found := stated[name]; {
+		case !found:
 			return fmt.Errorf("the change sets %s and states no fact of it", name)
+		case utf8.ValidString(fact) && !slices.Contains(values[name], fact):
+			return fmt.Errorf("the change sets %s to %.200q and states the fact %.200q", name, values[name][0], fact)
 		}
 	}
 	return nil
+}
+
+func fieldText(value jsontext.Value) (string, error) {
+	if value.Kind() != '"' {
+		return string(value), nil
+	}
+	var text string
+	err := json.Unmarshal(value, &text)
+	return text, err
 }
 
 func writeNodeChange(ctx context.Context, tx pgx.Tx, target NodeTarget, change NodeChange, held *HeldNode) (int64, error) {

@@ -83,7 +83,7 @@ with recursive changed_candidates as (
 		where cardinality($11::text[]) > 0 or $12::boolean or $13::boolean
 	), filter_advances_current as (
 		select distinct on (t.from_id, t.to_id) t.from_id, t.to_id, t.asserted
-		from priority_tuples t
+		from graph_tuples t
 		where t.from_kind = 'issue' and t.kind = 'advances'
 			and t.to_kind = 'priority'
 			and t.from_id in (select issue_key from filter_advances_chain)
@@ -96,7 +96,7 @@ with recursive changed_candidates as (
 		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited_ids
 		from filter_advances_chain c
 		left join filter_advances_current cu on cu.from_id = c.issue_key
-		left join priority_nodes live on live.kind = 'priority' and live.id = cu.to_id
+		left join graph_nodes live on live.kind = 'priority' and live.id = cu.to_id
 			and live.state = 'live'
 		group by c.start
 	), filtered as (
@@ -148,7 +148,7 @@ with recursive changed_candidates as (
 		from subjects_chain c
 	), advances_current as (
 		select distinct on (t.from_id, t.to_id) t.from_id, t.to_id, t.seq, t.asserted
-		from priority_tuples t
+		from graph_tuples t
 		where t.from_kind = 'issue' and t.kind = 'advances'
 			and t.to_kind = 'priority'
 			and t.from_id in (select issue_key from advances_chain)
@@ -162,7 +162,7 @@ with recursive changed_candidates as (
 		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited
 		from advances_chain c
 		left join advances_current cu on cu.from_id = c.issue_key
-		left join priority_nodes live on live.kind = 'priority' and live.id = cu.to_id
+		left join graph_nodes live on live.kind = 'priority' and live.id = cu.to_id
 			and live.state = 'live'
 		group by c.start
 	), comp_chain as (

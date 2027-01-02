@@ -53,7 +53,7 @@ func TestTaskCutoverCannotIntroduceAnUncertifiedQualifiedNeed(t *testing.T) {
 	}
 	var saved bool
 	if err := rig.Database.Pool.QueryRow(t.Context(), `
-		select exists (select from workflow_nodes where kind = 'plan' and id = $1)
+		select exists (select from graph_nodes where kind = 'plan' and id = $1)
 		    or exists (select from workflow_task_imports where issue_key = $2)
 	`, planID, rig.Issue.Key).Scan(&saved); err != nil || saved {
 		t.Fatalf("refused import left a plan or receipt: %t, %v", saved, err)
@@ -516,11 +516,11 @@ func TestTaskCutoverImportKeepsTheSelectedVersionAndSplitTaskText(t *testing.T) 
 	const original = "Read the pinned input.\n\nInclude the exact revision."
 	document := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", ":::plan_task{#audit}\n"+original+"\n:::\n")
 	apitest.WantStatus(t, "write an unselected revision", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-		"/api/v1/artifacts/"+document.ID+"/edits", map[string]any{"ops": []map[string]string{
+		"/api/v2/artifacts/"+document.ID+"/edits", map[string]any{"ops": []map[string]string{
 			{"op": "replace", "find": "Read the pinned input.", "with": "Read the new input."},
 		}}, "alice"), http.StatusOK)
 	apitest.WantStatus(t, "read the newer artifact version", apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
-		"/api/v1/artifacts/"+document.ID+"/versions/2", nil, "alice"), http.StatusOK)
+		"/api/v2/artifacts/"+document.ID+"/versions/2", nil, "alice"), http.StatusOK)
 	importID, planID := uuid.NewString(), uuid.NewString()
 	blockID := document.RefKey + "#audit@1"
 	body := map[string]any{
@@ -550,11 +550,11 @@ func TestTaskCutoverImportKeepsUnmarkedPlanInOneTask(t *testing.T) {
 	const original = "## Change\nUse the pinned input.\n\n## Proof\nInclude the exact revision."
 	document := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", original+"\n")
 	apitest.WantStatus(t, "write an unselected revision of the old plan", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-		"/api/v1/artifacts/"+document.ID+"/edits", map[string]any{"ops": []map[string]string{
+		"/api/v2/artifacts/"+document.ID+"/edits", map[string]any{"ops": []map[string]string{
 			{"op": "replace", "find": "Use the pinned input.", "with": "Use the new input."},
 		}}, "alice"), http.StatusOK)
 	apitest.WantStatus(t, "read the unselected revision", apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
-		"/api/v1/artifacts/"+document.ID+"/versions/2", nil, "alice"), http.StatusOK)
+		"/api/v2/artifacts/"+document.ID+"/versions/2", nil, "alice"), http.StatusOK)
 	importID, planID, attemptID := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	worker := rig.Worker(t, "session-retained-implementer")
 	input := map[string]any{
@@ -679,7 +679,7 @@ func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testin
 		if uploaded.ID != document.ID {
 			t.Fatalf("upload version %d named a different document %s, want %s", version, uploaded.ID, document.ID)
 		}
-		saved := apitest.ReadVersionBlocks(t, rig.Handler, "/api/v1/artifacts/"+document.ID+"/versions/"+strconv.Itoa(version)+"?blocks=true")
+		saved := apitest.ReadVersionBlocks(t, rig.Handler, "/api/v2/artifacts/"+document.ID+"/versions/"+strconv.Itoa(version)+"?include=blocks")
 		if block := apitest.OnlyBlock(t, saved, "plan_task"); saved.Number != version || block.ID != "build" || strings.TrimSpace(saved.Markdown) != strings.TrimSpace(body) {
 			t.Fatalf("saved version %d = %+v, want the uploaded work block and markdown %q", version, saved, body)
 		}
@@ -803,7 +803,7 @@ func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testin
 
 	hidden := testserver.DefaultDependencyIssue(t, rig.RouteTour)
 	apitest.SeedExec(t, rig.Database, "bind a task of the plan to a child of another project", `
-		update workflow_nodes set attributes = jsonb_set(attributes, '{tasks,1,child_issue}', to_jsonb($2::text)) where id = $1`, planID, hidden.Issue.Key)
+		update graph_nodes set attributes = jsonb_set(attributes, '{tasks,1,child_issue}', to_jsonb($2::text)) where id = $1`, planID, hidden.Issue.Key)
 	makeSightProjectPrivate(t, rig.RouteTour, core.LegionProjectOfForTest(hidden.Issue.Key))
 	for _, edit := range []struct {
 		what     string

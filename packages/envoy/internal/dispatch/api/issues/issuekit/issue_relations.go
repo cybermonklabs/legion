@@ -23,6 +23,12 @@ func (input *CreateIssueInput) FirstJSONFault(body []byte, decodeErr error) erro
 	return core.FirstDependencyFault(input.dependencyMembers(), body, decodeErr)
 }
 
+func (input *CreateIssueV2Input) ValidateJSONBody(body []byte) error {
+	var err error
+	input.waits, err = core.DecodeIssueNeeds(input.dependencyMembers(), body)
+	return err
+}
+
 func resolveIssueWaits(input core.IssueWaitsInput) (core.IssueWaitsInput, error) {
 	targets, err := boundedIssueKeys(input.Code(), input.Field, input.Targets)
 	if err != nil {

@@ -67,11 +67,11 @@ with recursive listed as not materialized (
 	select i.*, i.project_key = :'private_project' as hidden from issues i
 ), stated as (
 	select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id as priority, t.asserted
-	from priority_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
+	from graph_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
 	order by t.from_id, t.to_id, t.seq desc
 ), seeds as (
 	select s.key, s.priority from stated s
-	where s.asserted and exists (select 1 from priority_nodes n where n.kind = 'priority' and n.id = s.priority and n.state = 'live')
+	where s.asserted and exists (select 1 from graph_nodes n where n.kind = 'priority' and n.id = s.priority and n.state = 'live')
 ), below as (
 	select key, priority, 0 as depth from seeds
 	union all

@@ -611,16 +611,14 @@ func agreeAcrossTheMigration(t *testing.T, build previousBuild) {
 	s.requireShown(t, "after a restart on the new schema", older)
 }
 
-func TestAgreementsOfTwoBuildsStandBesideEachOther(t *testing.T) {
+func TestThePreviousReleaseAgreesBesideThisBuild(t *testing.T) {
 	t.Parallel()
-	t.Run("previous-release", func(t *testing.T) {
-		t.Parallel()
-		agreeBesideEachOther(t, openReleaseBeforeBuild(t))
-	})
-	t.Run("rollback-floor", func(t *testing.T) {
-		t.Parallel()
-		agreeBesideEachOther(t, openRollbackFloorBuild(t))
-	})
+	agreeBesideEachOther(t, openReleaseBeforeBuild(t))
+}
+
+func TestTheRollbackFloorAgreesBesideThisBuild(t *testing.T) {
+	t.Parallel()
+	agreeBesideEachOther(t, openRollbackFloorBuild(t))
 }
 
 func agreeBesideEachOther(t *testing.T, build previousBuild) {
