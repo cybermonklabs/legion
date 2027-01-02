@@ -33,6 +33,9 @@ func mergeBotTourSteps() []TourStep {
 	return []TourStep{
 		{Method: http.MethodGet, Pattern: "/merge-bot/first-readiness", Internal: true, Status: http.StatusOK, Setup: readiness},
 		{Method: http.MethodGet, Pattern: "/merge-bot/state", Internal: true, Status: http.StatusOK, Setup: state},
+		{Method: http.MethodGet, Pattern: "/merge-bot/staging", Internal: true, Status: http.StatusOK, Setup: day},
+		{Method: http.MethodGet, Pattern: "/merge-bot/shadow", Internal: true, Name: "configured repository", Status: http.StatusBadGateway, Setup: shadow},
+		{Method: http.MethodGet, Pattern: "/merge-bot/shadow", Internal: true, Name: "unserved repository", Status: http.StatusNotFound, Setup: unserved},
 		{Method: http.MethodGet, Pattern: "/merge-bot/groups", Status: http.StatusOK, Setup: day},
 		{Method: http.MethodGet, Pattern: "/merge-bot/staging", Status: http.StatusOK, Setup: day},
 		{Method: http.MethodGet, Pattern: "/merge-bot/target-reports", Status: http.StatusOK, Setup: func(*testing.T, *RouteTour) TourRequest {
