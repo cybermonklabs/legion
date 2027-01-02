@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import struct
 import subprocess
 import sys
@@ -470,6 +471,24 @@ STAGES = {
         "sys.modules['tables'].kept",
         "None",
     ],
+    "that a module keeps, and more of it from a later stage": [
+        "module('tables', 'tables.py').keeps('table.txt', 'data/one.txt')",
+        "reads('data/two.txt', 'table.txt'); sys.modules['tables'].keeps('data/deep/three.txt')",
+        "reads('data/one.txt', 'link.txt'); sys.modules['tables'].kept",
+        "None",
+    ],
+    "that one module of two keeps": [
+        "module('tables', 'tables.py').keeps('table.txt', 'data/one.txt')",
+        "module('others', 'others.py').keeps('data/two.txt', 'table.txt')",
+        "sys.modules['others'].kept",
+        "sys.modules['tables'].kept; reads('data/two.txt')",
+        "None",
+    ],
+    "that a module keeps, and then written": [
+        "module('tables', 'tables.py').keeps('table.txt', 'data/one.txt')",
+        "sys.modules['tables'].kept; put('data/one.txt', 'new'); reads('table.txt')",
+        "sys.modules['tables'].kept",
+    ],
     "that the stage's own names keep": ["keeps('table.txt')", "kept", "None"],
     "that a library keeps": [
         "reads('data/one.txt')\n"
@@ -576,11 +595,14 @@ def records_of(root: pathlib.Path, library: str | None, stages: list[str], *, ha
 
 
 def without_times(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Without what differs between two projects that are made alike: when each file was changed, and
-    whether the system still had a thread that was over for Python."""
+    """Without what differs between two projects that are made alike: when each file was changed,
+    whether the system still had a thread that was over for Python, and in which order a stage names
+    what earlier ones used."""
+    said = "missed", "earlier_missed", "earlier_unseen"
     return [
         {
             **record,
+            **{what: [sorted(re.split("[ ,;]+", text)) for text in record[what]] for what in said},
             "dated": sorted(record["dated"]),
             "ways": record["ways"].replace(" c-thread-left ", " "),
         }

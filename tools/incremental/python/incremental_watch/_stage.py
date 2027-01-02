@@ -386,7 +386,10 @@ class Seen:
         # runs and until its record is made. What is told of a path here is first taken out of there.
         self.table: Any = None
         self.by_folder: dict[str, tuple[str, bytes]] = {}  # what of that is for `Record.plain`
-        self.plain: list[dict[str, tuple[str, bytes]]] = []  # more of `unseen`, as in `Record`
+        self.plain: list[_Plain] = []  # more of `unseen`
+        # For earlier ones, more of `reads`, for which nobody asked yet: most processes have no later
+        # stage that takes it, and there can be very many.
+        self.unopened: list[_Plain] = []
 
     def as_of_now(self) -> Seen:
         """A copy, for who goes through it. A thread that goes on can still be putting into this one
@@ -420,8 +423,22 @@ class Seen:
             late.since[path] = self.since.get(path, self.began)
         return late
 
+    def opens_plain(self) -> None:
+        """As `_put` does with `reads`. Of such a file there is no more to say than that the stage's own
+        code read it."""
+        while self.unopened:
+            plain = self.unopened.pop()
+            paths = dict.fromkeys(plain.paths())
+            self.reads.update(paths)
+            self.hollow -= paths.keys()
+            for path in self.importers.keys() & paths.keys():
+                del self.importers[path]
+            self.got.update(dict.fromkeys(paths, _hooks.SOMETHING))
+            self.since = {**dict.fromkeys(paths, plain.began), **self.since}
+
     def size(self) -> int:
-        return len(self.reads) + len(self.links) + len(self.lists)
+        known = len(self.reads) + len(self.links) + len(self.lists)
+        return known + sum(plain.size() for plain in self.unopened)
 
     def has(self, what: str) -> bool:
         used = self.reads, self.links, self.lists, self.variables
@@ -438,6 +455,8 @@ class Seen:
 
     def take_over(self, other: Seen) -> None:
         """What that one used counts here too, as that one saw it."""
+        for one in (self, other):
+            one.opens_plain()
         for what in {*other.importers, *filter(other.has, self.importers)}:
             self.comes_from(what, other.importers.get(what, frozenset()))
         both = self, other
@@ -2325,10 +2344,20 @@ def _plain(
     return {_places.short(folder): files for folder, files in table.finish().items()}
 
 
-def _paths_of(plain: dict[str, tuple[str, bytes]]) -> Iterator[str]:
-    for folder, (names, _) in plain.items():
-        inside = os.path.join(_places.root, "" if folder == "." else folder, "")
-        yield from [inside + name for name in names.split("/")]
+class _Plain(NamedTuple):
+    """What a stage had in the `plain` of its record, for later ones."""
+
+    root: str
+    by_folder: dict[str, tuple[str, bytes]]
+    began: int
+
+    def paths(self) -> Iterator[str]:
+        for folder, (names, _) in self.by_folder.items():
+            inside = os.path.join(self.root, "" if folder == "." else folder, "")
+            yield from [inside + name for name in names.split("/")]
+
+    def size(self) -> int:
+        return sum(names.count("/") + 1 for names, _ in self.by_folder.values())
 
 
 def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
@@ -2426,12 +2455,21 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     known = {*own, *before.reads, *before.links, *before.lists, *asked}
     contents = {*seen.reads, *seen.again, *before.reads, *asked, *_files}
     while before.plain:
-        before.unseen.update(dict.fromkeys(_paths_of(before.plain.pop()), True))
-    if before.unseen:
-        for one in (known, contents):
-            one.update(_paths_of(seen.by_folder))
+        before.unseen.update(dict.fromkeys(before.plain.pop().paths(), True))
+
+    @functools.cache
+    def plain_in(folder: str) -> Set[str]:
+        found = seen.by_folder.get(short(folder))
+        return frozenset[str]() if found is None else {*found[0].split("/")}
+
+    def is_plain(path: str) -> bool:
+        folder, _, name = path.rpartition("/")
+        return os.path.isabs(path) and name in plain_in(folder)  # and no variable
+
     others = (
-        one for one, is_read in before.unseen.items() if one not in (contents if is_read else known)
+        one
+        for one, is_read in before.unseen.items()
+        if one not in (contents if is_read else known) and not is_plain(one)
     )
     earlier_unseen = list[str]()
     if unseen := list(itertools.islice(others, _NAMED + 1)):
@@ -2976,11 +3014,13 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> list[Left]:
         for one in seen.takes:
             _earlier.take_over(one.used)
         _kept.left[:] = [one for one in _kept.left if one not in seen.takes]
+    plain = [_Plain(_places.root, seen.by_folder, seen.began)] if seen.by_folder else []
     if by_name is None:
         _put_all(_earlier, seen, used)
+        _earlier.unopened += plain
+        _earlier.opens_plain()
         return []
-    if seen.by_folder:
-        _earlier.plain.append(seen.by_folder)
+    _earlier.plain += plain
     handed, before = list[Left](), len(_kept.left)
     is_unknown_left = is_some or bool(new) or _kept.is_library_other(is_unknown=True)
 
@@ -3004,6 +3044,7 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> list[Left]:
     if any(by_name) or seen.is_between:
         own = Seen()
         _put_all(own, seen, used)
+        own.unopened += plain
         for one in seen.takes:
             own.take_over(one.used)
         if any(by_name):  # such a module can have taken something of that as it was imported
@@ -3070,23 +3111,8 @@ def _put(
                 earlier.unseen[path] = found is seen.reads
 
 
-def _put_plain(earlier: Seen, seen: Seen) -> None:
-    """As `_put` does with `reads`. Of a file of `by_folder` there is no more to say than that the
-    stage's own code read it, and there can be very many."""
-    paths = dict.fromkeys(_paths_of(seen.by_folder))
-    earlier.reads.update(paths)
-    earlier.hollow -= paths.keys()
-    for path in earlier.importers.keys() & paths.keys():
-        del earlier.importers[path]
-    earlier.ways.update(seen.ways)
-    earlier.got.update(dict.fromkeys(paths, _hooks.SOMETHING))
-    earlier.since = {**dict.fromkeys(paths, seen.began), **earlier.since}
-
-
 def _put_all(earlier: Seen, seen: Seen, used: _Used) -> None:
     _put(earlier, seen, used.paths, lambda path: True, _kept.importers)
-    if seen.by_folder:
-        _put_plain(earlier, seen)
     for given, left in ((_files, earlier.reads), (_dirs, earlier.lists)):
         left.update(dict.fromkeys(given))
         for path in given:
