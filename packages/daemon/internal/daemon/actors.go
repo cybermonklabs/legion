@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/sandboxmove"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
@@ -38,6 +39,8 @@ type actorReads struct {
 	verifier  *actortoken.Verifier
 	start     actorstart.Input
 	operators *actorOperators // the operator route's admission and a rescue's; nil when the block names none
+	// move is the old cluster of runtime.actors.move_from; nil when the block names none.
+	move *sandboxmove.Kubernetes
 }
 
 // readActors reads the `runtime: actors:` block into what the runtime needs at its build.
@@ -58,7 +61,11 @@ func readActors(cfg config.Config) (actorReads, error) {
 	if err != nil {
 		return actorReads{}, err
 	}
-	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators}, nil
+	move, err := readActorMove(cfg, block)
+	if err != nil {
+		return actorReads{}, err
+	}
+	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators, move: move}, nil
 }
 
 // actorStartInput is what every role's start in an actor is told, from the daemon's config; the
@@ -140,6 +147,7 @@ type actorFactory struct {
 	launchReads *appauth.LaunchReads
 	github      actors.GitHubCredentials
 	roleApps    appauth.RoleApps
+	move        *actorMove // the move of the project's old Sandboxes; nil when the block names no move_from
 }
 
 type actorGitHub struct {
@@ -190,6 +198,14 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 			repository: appauth.GitHubRepositoryCredential(apps, f.serving),
 		}
 	}
+	if err := refuseUnfinishedMove(ctx, st, f.cfg.Project, f.reads.block); err != nil {
+		return nil, err
+	}
+	if f.reads.move != nil {
+		if f.move, err = newActorMove(f.cfg, f.reads.move, st, f.tokens, f.log); err != nil {
+			return nil, fmt.Errorf("%s: %w", actorMoveKey, err)
+		}
+	}
 	alerts, err := alertRouteFromEnvironment(ctx, f.log, f.cfg.Project)
 	if err != nil {
 		return nil, err
@@ -202,6 +218,9 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	// After the resolver: a resume that an earlier daemon recorded ends once the actor's launcher connects. A
 	// transition left is logged, and the actor's next step finishes it.
 	_ = rt.ReplayTransitions(ctx, actorReplayBound)
+	if f.move != nil {
+		go f.move.sweep(ctx)
+	}
 	return rt, nil
 }
 
@@ -254,6 +273,9 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 	}
 	if f.reads.operators != nil {
 		opts.Rescue = f.reads.operators.rescue
+	}
+	if f.move != nil {
+		opts.MoveIn = f.move
 	}
 	return opts
 }

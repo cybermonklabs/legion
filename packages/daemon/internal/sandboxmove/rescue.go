@@ -28,6 +28,9 @@ type GitSaver struct {
 	Remote func(repository string) string
 	// Token answers a token that may push to the repository, the implement App's; nil sends none.
 	Token func(ctx context.Context, repository string) (string, error)
+	// CAFile is a CA bundle that git trusts for Remote's URLs alone (config git_ca_file); empty
+	// trusts the system's roots.
+	CAFile string
 	// Git is the git executable; empty is git on PATH.
 	Git string
 	// TempDir holds the rebuilt repositories; empty is the system's.
@@ -218,8 +221,12 @@ func (g GitSaver) push(ctx context.Context, git gitRunner, c workingCopy, local 
 		if err != nil {
 			return saved, fmt.Errorf("get a token for %s: %w", c.repository, err)
 		}
-		git = git.withConfig("http.https://github.com/.extraheader",
+		// The header goes to the remote's URL alone, as the daemon's other Git reads scope it.
+		git = git.withConfig("http."+remote+".extraheader",
 			"AUTHORIZATION: basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token)))
+	}
+	if g.CAFile != "" {
+		git = git.withConfig("http."+remote+".sslCAInfo", g.CAFile)
 	}
 	ref := "refs/heads/" + c.branch
 	listed, err := git.out(ctx, c.dir, "ls-remote", "--symref", remote, "HEAD", ref)
