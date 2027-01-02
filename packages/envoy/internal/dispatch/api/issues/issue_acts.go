@@ -91,7 +91,7 @@ func (h issueActs) selectPlan(ctx context.Context, in *issueacts.SelectPlanInput
 	if err := s.RefuseUnseenIssueV2(ctx, in.Key); err != nil {
 		return nil, err
 	}
-	input, err := s.readDocumentTasks(ctx, in.Key, core.SelectedPlan(in.Body))
+	input, err := core.SelectedPlan(in.Body), error(nil)
 	if err != nil {
 		return nil, err
 	}

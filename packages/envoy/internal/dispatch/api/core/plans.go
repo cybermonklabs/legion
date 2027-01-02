@@ -24,7 +24,7 @@ type PlanRecordInput struct {
 func SelectedPlan(selection report.PlanSelection) PlanRecordInput {
 	input := PlanRecordInput{PlanWrite: selection.PlanWrite}
 	if writer := selection.Actor; writer != nil {
-		input.Actor = &model.Actor{Kind: writer.Kind, ID: writer.ID}
+		input.Actor = nil
 	}
 	return input
 }
