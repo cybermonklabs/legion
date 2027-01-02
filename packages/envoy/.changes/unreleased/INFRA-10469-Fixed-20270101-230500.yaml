@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A read of a question at a past time says that it waits on the agent where it did. A question that a
+  person asks under a node of its issue's conversation tree, and of nobody, waits on the agent until
+  somebody hands it to a person. Before, a read at a time before that hand-on said that it waited on a
+  person, and the counts of `GET /api/v2/asks` and `GET /api/v1/asks/open` went with it.
+time: 2027-01-01T23:05:00Z
+custom:
+  Issue: INFRA-10469

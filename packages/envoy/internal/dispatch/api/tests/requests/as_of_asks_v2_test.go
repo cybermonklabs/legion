@@ -384,6 +384,69 @@ func TestAListOfAsksNamesTheTimeToReadItsOtherPagesAt(t *testing.T) {
 	}
 }
 
+// TestAQuestionHandedToAPersonAfterTheCutWaitsOnTheAgentAtIt: a question that a person asked under a
+// node of its issue's conversation tree, and of nobody, waits on the agent until somebody hands it to
+// a person. At a past time before that it still does, in both versions of the API, and the counts of
+// the list go by it. A hand-on changes the turn of no other question. Each goes to the issue's
+// assignee, since such a hand-on leaves asked_of empty, as the opening did.
+func TestAQuestionHandedToAPersonAfterTheCutWaitsOnTheAgentAtIt(t *testing.T) {
+	t.Parallel()
+	w, takeCut := testserver.NewAsOfThreadWorld(t, "ASVTURN")
+	apitest.DispatchRequest(t, w.Handler, http.MethodGet, "/api/v1/projects", nil, "bob")
+	ask := func(body map[string]any) string {
+		t.Helper()
+		body["question"] = "Which way?"
+		return apitest.DecodeBody[model.Ask](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v2/issues/"+w.Issue+"/asks", body, "alice")).ID
+	}
+	handOn := func(id string) {
+		t.Helper()
+		apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v2/asks/"+id, map[string]any{"asked_of": "bob"}, "alice")
+	}
+	apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v2/issues/"+w.Issue, map[string]any{"assignee": "bob"}, "alice")
+	under := "dispatch://" + w.Issue
+	handed, handedBefore, kept := ask(map[string]any{"under": under}), ask(map[string]any{"under": under}), ask(map[string]any{"under": under})
+	ofAPerson, underNothing := ask(map[string]any{"under": under, "asked_of": "alice"}), ask(map[string]any{})
+	ofAnAgent := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, w.Handler, http.MethodPost, "/api/v1/issues/"+w.Issue+"/asks",
+		map[string]any{"question": "Which way?", "under": under})).ID
+	handOn(handedBefore)
+
+	cut := takeCut()
+	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(w.Served).Store, cut.Time().Add(time.Millisecond))
+	for _, id := range []string{handed, ofAPerson, underNothing, ofAnAgent} {
+		handOn(id)
+	}
+	w.Settle(t)
+
+	then := map[string]string{handed: "agent", handedBefore: "human", kept: "agent", ofAPerson: "human", underNothing: "human", ofAnAgent: "human"}
+	now := maps.Clone(then)
+	now[handed] = "human"
+	for _, target := range []string{"/api/v2/asks?state=open&sort=created_at&project=ASVTURN", "/api/v1/asks/open?project=ASVTURN"} {
+		was, _ := w.ReadAt(t, target, cut)
+		for when, read := range map[string]struct {
+			answer any
+			want   map[string]string
+			agents int
+		}{"at the cut": {was, then, 2}, "at the present": {w.ReadNow(t, target), now, 1}} {
+			rows := rowsByID(t, read.answer)
+			for id, turn := range read.want {
+				if rows[id]["waiting_on"] != turn {
+					t.Errorf("GET %s %s: ask %s waits on %v, want %s", target, when, id, rows[id]["waiting_on"], turn)
+				}
+			}
+			counts := read.answer.(map[string]any)
+			if counts["waiting_on_agent"] != number(read.agents) || counts["waiting_on_human"] != number(len(then)-read.agents) {
+				t.Errorf("GET %s %s: %v wait on the agent and %v on a person, want %d and %d",
+					target, when, counts["waiting_on_agent"], counts["waiting_on_human"], read.agents, len(then)-read.agents)
+			}
+		}
+	}
+	for id, turn := range then {
+		if one, _ := w.ReadAt(t, "/api/v2/asks/"+id, cut); one.(map[string]any)["waiting_on"] != turn {
+			t.Errorf("GET /api/v2/asks/%s at the cut waits on %v, want %s", id, one.(map[string]any)["waiting_on"], turn)
+		}
+	}
+}
+
 func number(value int) json.Number { return json.Number(strconv.Itoa(value)) }
 
 // TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers: at a past time the list of asks across

@@ -134,6 +134,10 @@ func asksShadow(cut string) string {
 	question, options := askWordingAt.question, askWordingAt.options
 	answer := jsonValue(`s.payload->'answer'`)
 	state := `coalesce(s.payload->>'state', 'open')`
+	turn := `case when a.turn is null and a.asked_of_at is not null and s.payload->>'asked_of_at' is null
+			and s.payload->>'asked_of' is null and a.author->>'kind' = 'user'
+			and exists (select from (` + askEvents("a.id") + `) o where o.type = 'ask.opened' and o.payload ? 'under')
+			then 'agent' else a.turn end`
 	return `select a.id as id,
 		a.issue_key as issue_key,
 		a.author as author,
@@ -174,7 +178,7 @@ func asksShadow(cut string) string {
 		null::text as node_kind,
 		null::text as node_address,
 		a.project_key,
-		a.turn as turn
+		` + turn + ` as turn
 	from public.asks a
 	cross join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev
