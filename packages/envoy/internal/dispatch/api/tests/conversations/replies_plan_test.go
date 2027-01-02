@@ -30,9 +30,19 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		t.Fatalf("begin explain transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	for _, setting := range []string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"} {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			t.Fatalf("%s: %v", setting, err)
+	for _, statement := range []string{
+		`set local enable_seqscan = off`,
+		`set local enable_bitmapscan = off`,
+		`set local session_replication_role = replica`,
+		`insert into user_threads (login, thread_id, kind, project_key, agent_session_id, read_through, dismissed_at)
+			select case n % 50 when 0 then 'alice' else 'person-' || n % 50 end, gen_random_uuid(), 'comment',
+			       case when thread > 1 then 'TEST' end, case when thread = 1 then 's1' end,
+			       timestamptz '2026-10-01', case when thread <= 2 then timestamptz '2026-10-01' + n * interval '1 hour' end
+			from generate_series(1, 2000) n, generate_series(1, 10) thread`,
+		`analyze user_threads`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
 		}
 	}
 	var everyRow *int
@@ -139,18 +149,6 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		credential, err := access.CredentialArgument(model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: model.Scopes}})
 		if err != nil {
 			t.Fatal(err)
-		}
-		for _, statement := range []string{
-			`set local session_replication_role = replica`,
-			`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
-				select case n % 50 when 0 then 'alice' else 'person-' || n % 50 end, gen_random_uuid(), 'comment', 's1',
-				       timestamptz '2026-10-01', timestamptz '2026-10-01' + n * interval '1 hour'
-				from generate_series(1, 2000) n`,
-			`analyze user_threads`,
-		} {
-			if _, err := tx.Exec(ctx, statement); err != nil {
-				t.Fatalf("seed the dismissal marks: %v", err)
-			}
 		}
 		const replyIndex = "user_threads_dismissed_covering"
 		const agentIndex = "user_threads_conversations"

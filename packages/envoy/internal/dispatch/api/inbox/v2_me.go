@@ -56,7 +56,7 @@ var MarkArms = map[string]reflect.Type{
 const markText = "A mark is the caller's own state on one object, a field that is null left " +
 	"out: issue (id an issue key), pinned_items the markers of the issue's " +
 	"pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, " +
-	"unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; " +
+	"unread_replies the session's replies to the caller's direct messages newer than both marks that the caller has not read; " +
 	"document (id a document); thread (id an ask, or the root of a comment or an issue " +
 	"message thread), a row only for a thread the caller wrote in or was mentioned in; " +
 	"message (id the root of a direct conversation); ask snoozed_until"
@@ -70,8 +70,8 @@ const markWriteText = "issue: each field replaces the stored " +
 	"stored one is 409 STATE_STALE with the stored mark as " +
 	"state; every write appends user_state.updated. agent, " +
 	"at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute " +
-	"ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the " +
-	"caller's sidebar or unpins it. " + hiddenAgentMarkText + " document read_version: replaces, from 0 to 2147483647 (the largest version " +
+	"ahead of the server, read_replies marks the session's own replies read, each where the caller has read the session's " +
+	"replies before it in the conversation, and pinned pins the session to the caller's sidebar or unpins it. " + hiddenAgentMarkText + " document read_version: replaces, from 0 to 2147483647 (the largest version " +
 	"number the store holds). thread, at least one of " +
 	"read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version " +
 	"GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that " +

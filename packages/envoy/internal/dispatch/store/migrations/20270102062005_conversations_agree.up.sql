@@ -13,10 +13,38 @@
 --
 -- A dismissal whose first post is not there stays in the older table alone. No list shows it.
 --
--- Locks: SHARE ROW EXCLUSIVE on both tables, so that no mark comes between the triggers and the copy. The file takes both at
+-- The copy is compared with the older table before a trigger can write to either, and a difference stops the file.
+--
+-- Locks: SHARE ROW EXCLUSIVE on both tables, so that no mark comes between the copy and the triggers. The file takes both at
 -- once or none, and the runner tries it again. The copied rows take ROW EXCLUSIVE on user_threads.
 set local lock_timeout = '500ms';
 lock table public.user_agent_comment_thread_dismissed, public.user_threads in share row exclusive mode nowait;
+
+insert into public.user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
+select marked.login, root.id, 'comment', root.direct_session_id, root.created_at, marked.dismissed_at
+from public.user_agent_comment_thread_dismissed marked
+join public.comments root on root.id = marked.comment_id and root.direct_session_id is not null
+order by root.id, marked.login
+on conflict (login, thread_id) do nothing;
+
+do $$
+declare
+  v_apart bigint;
+begin
+  select count(*) into v_apart
+  from (
+    select marked.login, marked.comment_id, marked.dismissed_at from public.user_agent_comment_thread_dismissed marked
+    join public.comments root on root.id = marked.comment_id and root.direct_session_id is not null
+  ) older
+  full join (
+    select login, thread_id, dismissed_at from public.user_threads where agent_session_id is not null
+  ) held on held.login = older.login and held.thread_id = older.comment_id
+  where held.dismissed_at is distinct from older.dismissed_at;
+  if v_apart > 0 then
+    raise exception '% dismissed conversations differ between user_agent_comment_thread_dismissed and user_threads', v_apart;
+  end if;
+end
+$$;
 
 create function public.user_threads_of_conversation_dismissal() returns trigger language plpgsql
   security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
@@ -108,30 +136,4 @@ begin
   where thread_id = v_root and agent_session_id is not null and read_through >= new.created_at;
   return null;
 end;
-$$;
-
-insert into public.user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
-select marked.login, root.id, 'comment', root.direct_session_id, root.created_at, marked.dismissed_at
-from public.user_agent_comment_thread_dismissed marked
-join public.comments root on root.id = marked.comment_id and root.direct_session_id is not null
-order by root.id, marked.login
-on conflict (login, thread_id) do nothing;
-
-do $$
-declare
-  v_apart bigint;
-begin
-  select count(*) into v_apart
-  from (
-    select marked.login, marked.comment_id, marked.dismissed_at from public.user_agent_comment_thread_dismissed marked
-    join public.comments root on root.id = marked.comment_id and root.direct_session_id is not null
-  ) older
-  full join (
-    select login, thread_id, dismissed_at from public.user_threads where agent_session_id is not null
-  ) held on held.login = older.login and held.thread_id = older.comment_id
-  where held.dismissed_at is distinct from older.dismissed_at;
-  if v_apart > 0 then
-    raise exception '% dismissed conversations differ between user_agent_comment_thread_dismissed and user_threads', v_apart;
-  end if;
-end
 $$;
