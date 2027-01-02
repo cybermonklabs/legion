@@ -131,6 +131,7 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
     restart: { now: () => clock, sleep },
   };
   return {
+    ops,
     sent,
     waits,
     told,
@@ -622,6 +623,57 @@ for (const restart of [false, true]) {
     expect(JSON.parse(session.sent.at(-1)?.body ?? "{}").summary).toBe("The login breaks.");
   });
 }
+
+const tested = (session: ReturnType<typeof reporting>, verdict: "pass" | "fail") =>
+  settled(
+    "the answer to handoff_complete",
+    executePhaseOp(
+      { ...session.ops, claim: { ...session.ops.claim, role: "tester" } },
+      {
+        op: "handoff_complete",
+        summary: `The checks ${verdict}.`,
+        verdict,
+        report: JSON.stringify({ head: commit }),
+        task_report: {
+          run,
+          launch: 1,
+          binding_id: "00000000-0000-4000-8000-000000000302",
+          phase: "testing",
+          report_write_route: "reports",
+        },
+      }
+    )
+  );
+
+test("a pass that a restart gets taken is told, and a later fail learns that the pass stands", async () => {
+  const session = reporting("ses_restart_then_fail");
+  const refusedKeys = new Set<string | null>();
+  let ready = false;
+  let held: string | undefined;
+  session.answers(() => {
+    const { key, body: sentBody } = session.sent.at(-1) ?? { key: null, body: "{}" };
+    if (!ready || refusedKeys.has(key)) {
+      refusedKeys.add(key);
+      return notRecorded();
+    }
+    const { verdict } = JSON.parse(sentBody);
+    held ??= verdict;
+    return held === verdict ? Response.json(session.receipt) : conflict();
+  });
+  await expect(tested(session, "pass")).rejects.toThrow(MERGE_NOT_RECORDED);
+  ready = true;
+  await session.replay();
+  expect(held).toBe("pass");
+  await until("the agent to be told that its report was taken", () => session.told.length === 1);
+  expect(session.told[0]).toContain("pass");
+
+  const answer = await tested(session, "fail").then(
+    () => "taken",
+    (error: Error) => error.message
+  );
+  expect(answer).toContain("pass");
+  expect(answer).not.toContain("No further report is needed");
+});
 
 test("a restart sends only the newest report of a launch", async () => {
   const session = reporting("ses_newest_after_restart");
