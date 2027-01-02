@@ -226,6 +226,9 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
     rows: items,
     columns: PRIORITY_ISSUE_COLUMN_DEFS,
     getRowId: (item) => item.issue.key,
+    // An opened issue draws its milestones as more `<tr>`s of its own row, which the window cannot
+    // measure. The priority list holds tens of issues, so drawing all of them is cheap.
+    everyRow: true,
     layout,
     names: NAMES,
     state: {

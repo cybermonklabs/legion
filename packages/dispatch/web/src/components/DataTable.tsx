@@ -91,6 +91,11 @@ export interface DataTableOptions<Row> {
   readonly search?: { readonly column: string; readonly filterFn: FilterFn<Row> };
   readonly groupOrder?: GroupOrder<Row>;
   readonly serverPage?: { readonly rowCount: number };
+  /**
+   * Draws every row of the page, not only those near the view. For a row whose renderer draws more
+   * than one `<tr>`: the window measures the first only, so its spacers would be too short.
+   */
+  readonly everyRow?: boolean;
 }
 
 export interface DisplayRow<Row> {
@@ -133,6 +138,7 @@ function sortedByGroup<Row>({ compare, heading }: GroupOrder<Row>) {
 export function useDataTable<Row>({
   columns,
   getRowId,
+  everyRow = false,
   groupOrder,
   layout,
   names,
@@ -230,7 +236,7 @@ export function useDataTable<Row>({
     estimateSize: (index) => (displayRows[index]?.row.getIsGrouped() ? 48 : rowHeight),
     getItemKey: (index) =>
       `${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,
-    overscan: WINDOW_OVERSCAN,
+    overscan: everyRow ? displayRows.length : WINDOW_OVERSCAN,
     scroller: layout.scrollRef,
   });
 
