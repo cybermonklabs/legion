@@ -1,0 +1,11 @@
+Fault: the replay fence finds the stop's claim already standing on an issue and still lets the stop through, so a replay stops the child's new run a second time
+Expect: the child LEGION-331 that took the stop at 2 and runs again stands at .* stopped by "LEGION-330"; want its run kept
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d85..40b97c1e9c20 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -1105,3 +1105,3 @@ func (e *Engine) fenceStop(ctx context.Context, tx pgx.Tx, key string, in record
+ 		"issue", key, "named", in.Issue, "by", in.By, "bySeq", in.BySeq, "cause", string(in.Cause))
+-	return false, nil
++	return true, nil
+ }

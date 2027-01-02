@@ -621,41 +621,8 @@ func TestVSessionParkTrial(t *testing.T) {
 		ev.part("isolated-projects", verdict, summary, map[string]any{"projects": projects, "rule_environment": ruleEnv, "dispatch": c.dispatch})
 	}
 
-	rootArchitect := r.worker(claim.RoleArchitect)
-	child := c.createIssue(p1, root, "A child the session's park reaches")
-	tr.watch(child)
-	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
-	planned := "dispatch://" + root + "/artifact/plan-md#b-a"
-	plan := ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the change the issue asks for.\n:::\n\n" +
-		fmt.Sprintf(":::plan_task{#review role=\"reviewer\" needs=%[1]q attests=%[1]q}\nReview the change.\n:::\n\n", planned) +
-		":::plan_task{#child role=\"tester\" merges=\"false\" issue=\"dispatch://" + child + "\"}\nDo the open child's work under its own issue.\n:::\n"
-	if status, body := r.registerPlan(r.document("plan.md", plan), 1); status != http.StatusOK {
-		ev.part("topology", vspVerdictError, fmt.Sprintf("register_plan of %s's task plan = %d %s", root, status, body), nil)
-		t.FailNow()
-	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[r.key]+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	implementer := r.launched(vspTaskLaunch(t, r.rt, root, claim.RoleImplementer), root, claim.RoleImplementer, false)
-	implementer.take()
-	var binding struct {
-		Parent *struct {
-			Issue   string `json:"issue"`
-			TaskKey string `json:"task_key"`
-		} `json:"parent"`
-	}
-	r.person(http.MethodGet, "/api/v2/issues/"+child+"/workflow", nil, http.StatusOK, &binding)
-	if binding.Parent == nil || binding.Parent.Issue != root || binding.Parent.TaskKey == "" {
-		t.Logf("Dispatch's workflow of %s has parent %+v, want it bound to a task of %s's plan", child, binding.Parent, root)
-	}
-	childArchitect := r.workerOf(child, claim.RoleArchitect)
-	grandchild := c.createIssue(p2, child, "An open grandchild in another project")
-	tr.watch(grandchild)
-	r.person(http.MethodPatch, "/api/v1/issues/"+grandchild, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
-	agents := []vspAgent{
-		{Name: "root architect", Issue: root, Token: rootArchitect.token, Waits: true, Worker: rootArchitect},
-		{Name: "root implementer", Issue: root, Token: implementer.token, Worker: implementer},
-		{Name: "child architect", Issue: child, Token: childArchitect.token, Waits: true, Worker: childArchitect},
-	}
-	before := map[string]vspIssue{root: c.issue(root), child: c.issue(child), grandchild: c.issue(grandchild)}
+	tree := vspBuildTree(c, ev, p1, p2)
+	child, grandchild, implementer, agents, before := tree.child, tree.grandchild, tree.implementer, tree.agents, tree.before
 	if wants("topology") {
 		states := []map[string]any{}
 		verdict := vspVerdictOK
@@ -671,7 +638,7 @@ func TestVSessionParkTrial(t *testing.T) {
 		}
 		ev.part("topology", verdict, fmt.Sprintf("root %s (%s) and child %s (%s) in %s, open grandchild %s (%s) in %s; local agents: root architect waiting, root implementer in its turn, child architect waiting",
 			root, before[root].Status, child, before[child].Status, p1, grandchild, before[grandchild].Status, p2),
-			map[string]any{"issues": before, "agents": states, "child_binding": binding.Parent, "root_plan": plan, "dispatch_env": vspDispatchEnv,
+			map[string]any{"issues": before, "agents": states, "child_binding": tree.binding, "root_plan": tree.plan, "dispatch_env": vspDispatchEnv,
 				"daemon_records": map[string]vspStopRow{root: c.stopRow(root), child: c.stopRow(child)}})
 	}
 

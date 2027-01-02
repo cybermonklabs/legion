@@ -16,8 +16,9 @@ env:
   HELD_PARTS: isolated-projects,topology,session-park,descendant-notices,held-child-notice
   MAIN_PARTS: isolated-projects,topology,worker-label-removal,session-park,descendant-notices,held-child-notice,write-cutoff-connected,agents-exit,retitle-parked-move
   CONTROLLER_PARTS: protected-park-refused,controller-event-withheld,former-controller-write
+  TREE_PARTS: architect-deferral,unrelated-child-stop,managing-parent-park-resume,person-stop-undo-refused,reverse-delivery,replay-after-resume
   SURVIVOR: 'fault:held-child-notice:marker with a surviving descendant'
-  BOTH_TESTS: '^TestVSessionParkTrial(Controller)?$'
+  BOTH_TESTS: '^TestVSessionParkTrial(Controller|Trees)?$'
   TRIAL: tests/census/infra-3570/v-session-park/trial.sh
 
 jobs:
@@ -112,7 +113,7 @@ jobs:
           bash "$TRIAL" daemon a-subject "$SUBJECT_COMMIT" "$RT/a-subject" full
           bash "$TRIAL" daemon a-native "$NATIVE_COMMIT" "$RT/a-native" common
       - name: Run the subject's daemon against Dispatch at the Dispatch commit
-        run: bash "$TRIAL" run a-treatment a-subject a-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS" "$BOTH_TESTS"
+        run: bash "$TRIAL" run a-treatment a-subject a-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS,$TREE_PARTS" "$BOTH_TESTS"
       - name: Run the control, the native daemon with the child notice held
         run: bash "$TRIAL" run a-control-native a-native a-dispatch "$SURVIVOR" "$HELD_PARTS" '^TestVSessionParkTrial$'
       - name: Run planted fault 1 on the subject's daemon
@@ -153,7 +154,7 @@ jobs:
           bash "$TRIAL" daemon b-head "$GITHUB_SHA" "$RT/b-head" full
           bash "$TRIAL" dispatch b-dispatch "$GITHUB_SHA" "$RT/b-head"
       - name: Run the job's daemon against the job's Dispatch
-        run: bash "$TRIAL" run b-treatment b-head b-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS" "$BOTH_TESTS"
+        run: bash "$TRIAL" run b-treatment b-head b-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS,$TREE_PARTS" "$BOTH_TESTS"
       - name: Record every failed call of the job's daemon against Dispatch at the Dispatch commit
         run: |
           set -euo pipefail
@@ -169,7 +170,7 @@ jobs:
           bash "$TRIAL" run b-fault-10 b-fault-10 b-dispatch 'fault:controller-event-withheld:rechecked against the new controller' "$CONTROLLER_PARTS" '^TestVSessionParkTrialController$'
           bash "$TRIAL" dispatch b-dispatch-11 "$GITHUB_SHA" "$RT/b-fault-11" "$faults/11.patch"
           bash "$TRIAL" run b-fault-11 b-head b-dispatch-11 'fault:former-controller-write:former controller was taken' "$CONTROLLER_PARTS" '^TestVSessionParkTrialController$'
-      - name: Run planted faults 2, 3, 6 and 7 and the late detached writer at the job's commit
+      - name: Run planted faults 2, 3, 6, 7 and 9 and the late detached writer at the job's commit
         run: |
           set -euo pipefail
           faults=$PWD/tests/census/infra-3570/v-session-park/faults
@@ -183,9 +184,11 @@ jobs:
             bash "$TRIAL" daemon "b-fault-$n" "$GITHUB_SHA" "$RT/b-fault-$n" common "$faults/$n.patch"
             bash "$TRIAL" run "b-fault-$n" "b-fault-$n" b-dispatch 'fault:retitle-parked-move:changed the stop' "$CORE_PARTS,retitle-parked-move" '^TestVSessionParkTrial$'
           done
+          bash "$TRIAL" daemon b-fault-9 "$GITHUB_SHA" "$RT/b-fault-9" common "$faults/9.patch"
+          bash "$TRIAL" run b-fault-9 b-fault-9 b-dispatch 'fault:replay-after-resume:ended the new authorized launch' reverse-delivery,replay-after-resume '^TestVSessionParkTrialTrees$'
       - name: Judge
         if: always()
-        run: bash "$TRIAL" verdict b-treatment c-head-vs-aae4 b-fault-1 b-fault-10 b-fault-11 b-late-writer b-fault-2 b-fault-3 b-fault-6 b-fault-7
+        run: bash "$TRIAL" verdict b-treatment c-head-vs-aae4 b-fault-1 b-fault-10 b-fault-11 b-late-writer b-fault-2 b-fault-3 b-fault-6 b-fault-7 b-fault-9
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
