@@ -334,7 +334,7 @@ test("parseManifest refuses a line with a wrong count of arguments, naming the l
 });
 
 const JUDGMENT = {
-  run: "owner-walk-head-1",
+  run: "controller-p0-claude-head-1",
   items: [
     { item: "choices", verdict: "pass", why: "why-marker-1" },
     { item: "yes", verdict: "fail", why: "why-marker-2" },
@@ -412,8 +412,8 @@ const REACH = [
 
 const SCORED_ROW = {
   outcome: "scored",
-  run: "owner-walk-head-1",
-  scenario: "owner-walk",
+  run: "controller-p0-claude-head-1",
+  scenario: "controller-p0",
   label: "head",
   case: "root-A-claude",
   pass: false,
@@ -441,7 +441,7 @@ test("a row's reach is a list of {session, message, tool, host}, and a host othe
 
 test("a scored row and a score with no reach do not parse, and a reach entry with an unknown field does not", () => {
   const score = {
-    run: "owner-walk-head-1",
+    run: "controller-p0-claude-head-1",
     clauses: [clause("read", true)],
     reported: [],
     reach: REACH,
@@ -493,8 +493,8 @@ test("a scored row's pass is its clauses' verdict: false for a failed clause, pe
 
 const RIG_ERROR_ROW = {
   outcome: "rig-error",
-  run: "owner-walk-head-2",
-  scenario: "owner-walk",
+  run: "controller-p0-claude-head-2",
+  scenario: "controller-p0",
   label: "head",
   case: "root-A-claude",
   error: "error-marker",
@@ -512,9 +512,9 @@ test("a rig error row parses with its error, and one that carries clauses or rea
 });
 
 const CELL = {
-  scenario: "owner-walk",
+  scenario: "controller-p0",
   label: "head",
-  cell: "root-A-claude",
+  cell: "claude",
   count: 3,
   scored: 3,
   passes: 3,
@@ -549,42 +549,6 @@ test("a cell with fewer scored runs than its count is UNKNOWN, and one with a pe
       "three of three, said UNKNOWN": [CellLine, { ...CELL, verdict: "UNKNOWN" }],
       "three of three, said PENDING": [CellLine, { ...CELL, verdict: "PENDING" }],
       "four passes of three scored": [CellLine, { ...CELL, passes: 4 }],
-    })
-  ).toEqual([]);
-});
-
-test("a cell of owner-cases counts its split runs and its runs with no plan, a cell of owner-walk has neither, and no cell counts more runs than it scored", () => {
-  const split = {
-    ...CELL,
-    scenario: "owner-cases",
-    cell: "item:h/choices",
-    passes: 2,
-    splits: 1,
-    noPlan: 0,
-    verdict: "fail",
-  };
-  expect(
-    parsing({
-      "owner-cases, one split": [CellLine, split],
-      "owner-cases, no split": [CellLine, { ...split, passes: 3, splits: 0, verdict: "pass" }],
-      "owner-cases, one run with no plan": [CellLine, { ...split, splits: 0, noPlan: 1 }],
-    })
-  ).toEqual([
-    "owner-cases, one split",
-    "owner-cases, no split",
-    "owner-cases, one run with no plan",
-  ]);
-  expect(
-    parsing({
-      "owner-cases with no splits": [CellLine, without(split, "splits")],
-      "owner-cases with no count of runs with no plan": [CellLine, without(split, "noPlan")],
-      "owner-walk with splits": [CellLine, { ...CELL, splits: 0 }],
-      "owner-walk with runs with no plan": [CellLine, { ...CELL, noPlan: 0 }],
-      "three passes and one split of three scored": [CellLine, { ...split, passes: 3 }],
-      "two passes, one split and one run with no plan of three scored": [
-        CellLine,
-        { ...split, noPlan: 1 },
-      ],
     })
   ).toEqual([]);
 });

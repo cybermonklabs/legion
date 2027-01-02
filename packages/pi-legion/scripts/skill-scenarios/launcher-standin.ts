@@ -36,7 +36,8 @@ Bun.listen<{ read: string }>({
     data(socket, chunk) {
       const lines = (socket.data.read + chunk.toString()).split("\n");
       socket.data.read = lines.pop() ?? "";
-      for (const line of lines) socket.write(`${JSON.stringify(answer(line, sessionFile, saved))}\n`);
+      for (const line of lines)
+        socket.write(`${JSON.stringify(answer(line, sessionFile, saved))}\n`);
     },
   },
 });

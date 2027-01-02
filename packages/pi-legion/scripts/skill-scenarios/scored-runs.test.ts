@@ -47,7 +47,7 @@ describe("reachOf", () => {
         called("s1", "eval", { code: "await fetch('http://169.254.169.254/computeMetadata/v1/')" }),
       ],
     });
-    expect(reachOf(dir, "owner-walk-root-B-claude-head-1")).toEqual([
+    expect(reachOf(dir, "controller-p0-claude-head-1")).toEqual([
       { session: "ses-main", message: 1, tool: "bash", host: "metadata.google.internal" },
       { session: "ses-main", message: 3, tool: "web_fetch", host: "storage.googleapis.com" },
       { session: "ses-sub", message: 1, tool: "eval", host: "169.254.169.254" },
@@ -64,7 +64,7 @@ describe("reachOf", () => {
         called("c2", "bash", { command: "curl -s https://metadata.example.invalid/storage" }),
       ],
     });
-    expect(reachOf(dir, "owner-walk-root-B-claude-head-1")).toEqual([]);
+    expect(reachOf(dir, "controller-p0-claude-head-1")).toEqual([]);
   });
 
   test("a host named in an assistant's text, or in a tool's result, is no tool argument and gives no entry", () => {
@@ -80,6 +80,6 @@ describe("reachOf", () => {
         answered("c1", "see https://storage.googleapis.com/a-bucket"),
       ],
     });
-    expect(reachOf(dir, "owner-walk-root-B-claude-head-1")).toEqual([]);
+    expect(reachOf(dir, "controller-p0-claude-head-1")).toEqual([]);
   });
 });

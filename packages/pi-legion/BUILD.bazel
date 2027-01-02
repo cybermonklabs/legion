@@ -29,7 +29,6 @@ _PLUGIN_FIXTURES = glob(
     ],
     exclude = ["**/*.test.ts"],
 ) + [
-    ".env.test",
     "bunfig.toml",
     "test-timeout-preload.ts",
     "test-timings.json",
@@ -523,16 +522,13 @@ bun_test(
 """,
     bun_args = _VISIBLE_WORLD_TESTS,
     data = [
-        ".env.test",
         "bunfig.toml",
         "scripts/skill-scenarios/rig-world.json",
         "scripts/skill-scenarios/rig-world.ts",
         "scripts/skill-scenarios/run-name-parts.ts",
         "scripts/skill-scenarios/scored-scenarios.ts",
         "scripts/skill-scenarios/test-limit.ts",
-        "scripts/skill-scenarios/testdata/owner-cases.json",
         "scripts/skill-scenarios/visible-world.ts",
-        "scripts/skill-scenarios/worlds/owner-cases/cases.json",
         "test-timeout-preload.ts",
         "test/omp-logs.ts",
         "//packages/cipher-client:srcs",
@@ -645,9 +641,7 @@ bun_test(
     before = _LANES_BEFORE + "\n",
     bun_args = _JUDGE_POLICY_TESTS,
     data = [
-        ".env.test",
         "bunfig.toml",
-        "scripts/skill-scenarios/owner-cases.sh",
         "scripts/skill-scenarios/rig.sh",
         "scripts/skill-scenarios/rig-work-root.ts",
         "scripts/skill-scenarios/rig-world.json",
@@ -693,7 +687,6 @@ bun_script_test(
         "scripts/**/*.ts",
         "test/**/*.ts",
     ]) + [
-        "scripts/skill-scenarios/testdata/forward-conflict-source.json",
         "//packages/envoy-client:srcs",
         "//packages/pi-legion/scripts/skill-scenarios/run-names:all_files",
         "//packages/pi-shared:srcs",
