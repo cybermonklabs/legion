@@ -324,7 +324,8 @@ func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*d
 func requireRemovalPending(t *testing.T, database *store.Store, kind, id, stored, queued string, storedCovers, queuedCovers []string) {
 	t.Helper()
 	if !upkeepSQLBool(t, database, `select exists (select from embeddings e join embedding_queue q using (kind, id)
-		where e.kind = $1 and e.id = $2 and e.embedding is not null and e.model = $3 and e.project_key = $4
+		where e.kind = $1 and e.id = $2 and e.model = $3 and e.project_key = $4
+		  and exists (select from meaning_vectors v where (v.kind, v.id, v.model) = (e.kind, e.id, e.model))
 		  and e.text_snapshot = $5 and e.content_hash = $6 and e.embedded_hash = $6 and e.covers is not distinct from $7::text[]
 		  and q.text_snapshot = $8 and q.content_hash = $9 and q.covers is not distinct from $10::text[]
 		  and q.project_key = $4 and not q.dead)`,
@@ -337,7 +338,8 @@ func requireRemovalPending(t *testing.T, database *store.Store, kind, id, stored
 
 func requireRemovalStoredAndQueued(t *testing.T, database *store.Store, kind, stored, queued string) {
 	t.Helper()
-	if !upkeepSQLBool(t, database, `select exists (select from embeddings where kind = $1 and id = $2 and embedding is not null)
+	if !upkeepSQLBool(t, database, `select exists (select from embeddings e where e.kind = $1 and e.id = $2
+		  and exists (select from meaning_vectors v where (v.kind, v.id, v.model) = (e.kind, e.id, e.model)))
 		and exists (select from embedding_queue where kind = $1 and id = $3)
 		and not exists (select from embeddings where kind = $1 and id = $3)`, kind, stored, queued) {
 		t.Fatalf("before the delete, want a vector of %s %s, and %s waiting in the queue alone", kind, stored, queued)
@@ -682,7 +684,8 @@ func requireRemovalModel(t *testing.T, run *upkeepRemovalBuilds, identity, windo
 		requireSwitchModelWrites(t, run.database, item.kind, item.id, item.text, identity)
 	}
 	upkeepWaitFor(t, run.database, "every item to have a vector of "+identity, `select not exists (select from embedding_queue)
-		and not exists (select from embeddings where embedding is null or model is distinct from $1)`, identity)
+		and not exists (select from embeddings e where e.model is distinct from $1
+		  or not exists (select from meaning_vectors v where (v.kind, v.id, v.model) = (e.kind, e.id, e.model)))`, identity)
 	requireRemovalSettled(t, run, serving...)
 }
 
