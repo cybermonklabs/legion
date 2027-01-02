@@ -291,13 +291,8 @@ type ApprovalRequestV2 struct {
 }
 
 func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
-	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.InvalidInput, "artifact is not a document")
+	artifact, ok := s.changedDocument(w, r, apicode.InvalidInput)
+	if !ok {
 		return
 	}
 	blockID := r.PathValue("block_id")
