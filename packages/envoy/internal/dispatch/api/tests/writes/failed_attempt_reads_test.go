@@ -43,11 +43,15 @@ func (rig *movedAgentRig) posts(t *testing.T, login, delivery string, agents ...
 			comment: write("comments", map[string]any{"mentions": []map[string]any{{"target": target}}})}
 		posted[at].reads = map[string]string{"/messages": issue + "/messages", "/comments": issue + "/comments", "/events": issue + "/events", "/messages/{id}": "/messages/" + posted[at].message}
 	}
+	return posted
+}
+
+func (rig *movedAgentRig) settle(t *testing.T, posted []agentPosts) {
+	t.Helper()
 	for _, post := range posted {
 		rig.awaitTry(t, "the message to "+post.agent, messageTryAt(1), settled, post.message)
 		rig.awaitTry(t, "the mention of "+post.agent, mentionTry, settled, post.comment, "session:"+post.agent)
 	}
-	return posted
 }
 
 func (rig *movedAgentRig) readPosts(t *testing.T, reader string, posted agentPosts) map[string]string {
@@ -128,8 +132,13 @@ func TestWhatALimitedMemberReadsOfAnAttemptGoesByWhoseTheAgentIs(t *testing.T) {
 	apitest.SeedExec(t, rig.database, "the limited member's sign-in of their own agent", `insert into session_owners (session_id, login, first_at) values ($1, $2, now() + interval '1 second')`, attemptsOwn, limited)
 	writeAs(named)
 	writeAs(namedNobody)
+	sent := map[string][]agentPosts{}
+	for delivery := range attemptFailures {
+		sent[delivery] = rig.posts(t, limited, delivery, attemptsNobody, left, gone, named, namedNobody, attemptsOwn)
+	}
 	for delivery, reason := range attemptFailures {
-		posted := rig.posts(t, limited, delivery, attemptsNobody, left, gone, named, namedNobody, attemptsOwn)
+		posted := sent[delivery]
+		rig.settle(t, posted)
 		asNobody := rig.readPosts(t, limited, posted[0])
 		for _, post := range posted[1:5] {
 			for route, shown := range rig.readPosts(t, limited, post) {
@@ -167,6 +176,7 @@ func TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProjectAndNotItsTitle(
 	rig.writes(t, running, rig.tokenFor(running, "MOVED"), issue)
 	arrived, asNobody := rig.posts(t, limited, "btw", running)[0], rig.posts(t, limited, "btw", attemptsNobody)[0]
 	others, refused := rig.posts(t, rigHuman, "btw", running)[0], rig.posts(t, rigHuman, "steer", running, attemptsNobody)
+	rig.settle(t, append([]agentPosts{arrived, asNobody, others}, refused...))
 	requireArrived := func(when string, post agentPosts) {
 		t.Helper()
 		for route, shown := range rig.readPosts(t, limited, post) {
