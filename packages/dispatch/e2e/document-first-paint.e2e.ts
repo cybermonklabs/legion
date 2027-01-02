@@ -147,13 +147,20 @@ async function watchFromLoad(page: Page, emptyState: string): Promise<void> {
         new PerformanceObserver((list) => {
           for (const entry of list.getEntries() as (PerformanceEntry & {
             hadRecentInput: boolean;
-            sources?: { node?: Node | null }[];
+            sources?: {
+              node?: Node | null;
+              previousRect: DOMRectReadOnly;
+              currentRect: DOMRectReadOnly;
+            }[];
             value: number;
           })[]) {
             watch.shifts.push({
               at: entry.startTime,
               hadRecentInput: entry.hadRecentInput,
-              sources: (entry.sources ?? []).map((source) => named(source.node)),
+              sources: (entry.sources ?? []).map(
+                (source) =>
+                  `${named(source.node)} from top ${source.previousRect.top.toFixed(0)} height ${source.previousRect.height.toFixed(0)} to top ${source.currentRect.top.toFixed(0)} height ${source.currentRect.height.toFixed(0)}`
+              ),
               value: entry.value,
             });
           }

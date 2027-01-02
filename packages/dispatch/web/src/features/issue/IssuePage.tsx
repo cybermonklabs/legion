@@ -628,7 +628,9 @@ function IssueDetail({
     (queried === undefined && landing?.kind === "pending" && !bodyShown) ||
     waitsOnThreads
   ) {
-    if (Loading === undefined) return framed(<LoadingLine>Loading issue…</LoadingLine>);
+    if (Loading === undefined) {
+      return framed(null, undefined, <LoadingLine>Loading issue…</LoadingLine>);
+    }
     const contents = activeTab === "conversation" && conversationTree !== false;
     return framed(
       <Loading contents={contents} part="body" />,
