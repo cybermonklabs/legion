@@ -7,7 +7,13 @@ import { formatUtc } from "./present";
 
 use([GridComponent, TooltipComponent, LineChart, SVGRenderer]);
 
-export type CompletionPoint = { at: string; total: number; done: number; unknown: number };
+/** A null count is a 0 that no receipt proves; the chart breaks its line there. */
+export type CompletionPoint = {
+  at: string;
+  total: number | null;
+  done: number | null;
+  unknown: number;
+};
 
 export default function CompletionsPlot({
   points,

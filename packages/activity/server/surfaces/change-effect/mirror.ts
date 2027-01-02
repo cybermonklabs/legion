@@ -102,6 +102,9 @@ export const mirrorDeadlineMs = 15 * 60_000;
 
 // A treeless bare clone holds commits but no trees or files, which is all that ancestry needs.
 // Pull request heads come from refs/pull, so a head stays reachable after its branch is deleted.
+const branches = "+refs/heads/*:refs/heads/*";
+const pullHeads = "+refs/pull/*/head:refs/pull/*/head";
+
 export async function refreshMirror(
   git: Git,
   {
@@ -155,37 +158,59 @@ async function refreshWithin(
 ): Promise<MirrorSnapshot> {
   const directory = mirrorPath(root, repository);
   const at = ["-C", directory];
+  // The clone or fetch reads the remote's refs at some moment after it starts, so each tip it
+  // stores is known to have held up to this moment; a push while it runs may already be in them,
+  // so no later moment is credited.
+  const tipsAt = Date.now();
   if (!existsSync(join(directory, "HEAD"))) {
     await mkdir(dirname(directory), { recursive: true, mode: 0o700 });
-    await must(git, ["clone", "--bare", "--filter=tree:0", "--no-tags", remote, directory], signal);
-  }
-  await must(
-    git,
-    [...at, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"],
-    signal
-  );
-  await must(
-    git,
-    [...at, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/pull/*/head"],
-    signal
-  );
-  // The fetch reads the remote's refs at some moment after it starts, so each tip it stores is
-  // known to have held up to this moment; a push while the fetch runs may already be in them, so
-  // no later moment is credited.
-  const tipsAt = Date.now();
-  await must(git, [...at, "fetch", "--prune", "--no-tags", "--filter=tree:0", "origin"], signal);
-  await must(git, [...at, "commit-graph", "write", "--reachable"], signal);
-  const fetchedAt = Date.now();
-  const branch = (await must(git, [...at, "symbolic-ref", "--short", "HEAD"], signal)).trim();
-  const chain = (
+    // A bare clone reads the branches into refs/heads itself; the configured refspec adds the pull
+    // request heads to that same first fetch, so a new mirror needs no second one.
     await must(
       git,
-      [...at, "rev-list", "--first-parent", "--reverse", `refs/heads/${branch}`],
+      [
+        "clone",
+        "--bare",
+        "--filter=tree:0",
+        "--no-tags",
+        "--config",
+        `remote.origin.fetch=${pullHeads}`,
+        remote,
+        directory,
+      ],
       signal
-    )
-  )
-    .split("\n")
-    .filter((line) => line !== "");
+    );
+  } else {
+    // Refspecs on the command line take the place of the configured ones, so the mirror's
+    // configuration needs no rewrite before each fetch.
+    await must(
+      git,
+      [...at, "fetch", "--prune", "--no-tags", "--filter=tree:0", "origin", branches, pullHeads],
+      signal
+    );
+  }
+  await must(git, [...at, "commit-graph", "write", "--reachable"], signal);
+  const fetchedAt = Date.now();
+  // %(HEAD) marks the branch that HEAD names, the default branch, so one read gives it and every
+  // branch's tip.
+  let branch: string | null = null;
+  let tip: string | null = null;
+  const tips: { branch: string; tip: string }[] = [];
+  const refs = await must(
+    git,
+    [...at, "for-each-ref", "--format=%(HEAD) %(objectname) %(refname)", "refs/heads"],
+    signal
+  );
+  for (const line of refs.split("\n")) {
+    const [, current, commit = "", name = ""] =
+      line.match(/^([* ]) (\S+) refs\/heads\/(.+)$/) ?? [];
+    if (!sha.test(commit)) continue;
+    tips.push({ branch: name, tip: commit });
+    if (current === "*") [branch, tip] = [name, commit];
+  }
+  if (branch === null || tip === null) {
+    throw new Error(`The mirror of ${repository} holds no branch that its HEAD names.`);
+  }
   // A head that no ref names any more, such as an old branch tip, may still be in the mirror's
   // objects; the walk starts from those heads too. rev-list fails on a commit it cannot find,
   // so the heads and changes the mirror lacks are left out first.
@@ -204,29 +229,38 @@ async function refreshWithin(
       .filter((line) => line.endsWith(" commit"))
       .map((line) => line.slice(0, 40))
   );
+  // One walk of every reachable commit with its parents, parents first, gives the default
+  // branch's first-parent history (followed back from its tip) and, for each commit, the deepest
+  // commit of that history it contains.
+  const graph = (
+    await must(
+      git,
+      [...at, "rev-list", "--all", "--stdin", "--topo-order", "--reverse", "--parents"],
+      signal,
+      wanted
+        .filter((head) => held.has(head))
+        .map((head) => `${head}\n`)
+        .join("")
+    )
+  )
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => line.split(" "));
+  const firstParent = new Map(graph.map(([commit = "", parent = ""]) => [commit, parent]));
+  const chain: string[] = [];
+  for (let commit = tip; commit !== ""; commit = firstParent.get(commit) ?? "") chain.push(commit);
+  chain.reverse();
   // The default branch's first-parent commits that a commit contains form a prefix of that
   // history, so one number holds the answer for every change on it: the deepest such commit.
   // A change off that history, such as a merge into a release branch, gets its own bit, and a
-  // commit holds the bits of everything it contains. A walk of every reachable commit with
-  // parents first gives both for each commit.
+  // commit holds the bits of everything it contains.
   const depth = new Map(chain.map((commit, index) => [commit, index + 1]));
   const offChain = [...new Set(targets)].filter((target) => held.has(target) && !depth.has(target));
   const bitOf = new Map(offChain.map((target, index) => [target, index]));
   const words = Math.ceil(offChain.length / word);
   const deepest = new Map<string, number>();
   const bits = new Map<string, Uint32Array>();
-  const graph = await must(
-    git,
-    [...at, "rev-list", "--all", "--stdin", "--topo-order", "--reverse", "--parents"],
-    signal,
-    wanted
-      .filter((head) => held.has(head))
-      .map((head) => `${head}\n`)
-      .join("")
-  );
-  for (const line of graph.split("\n")) {
-    if (line === "") continue;
-    const [commit = "", ...parents] = line.split(" ");
+  for (const [commit = "", ...parents] of graph) {
     let value = depth.get(commit) ?? 0;
     if (value === 0) {
       for (const parent of parents) value = Math.max(value, deepest.get(parent) ?? 0);
@@ -253,21 +287,6 @@ async function refreshWithin(
     }
     bits.set(commit, own);
   }
-  const tip = chain.at(-1) ?? null;
-  const tips = (
-    await must(
-      git,
-      [...at, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"],
-      signal
-    )
-  )
-    .split("\n")
-    .flatMap((line) => {
-      const [commit = "", ref = ""] = line.split(" ");
-      return sha.test(commit) && ref.startsWith("refs/heads/")
-        ? [{ branch: ref.slice("refs/heads/".length), tip: commit }]
-        : [];
-    });
   const results: HeadAncestry[] = wanted.map((head) => {
     const owned = bits.get(head);
     return {

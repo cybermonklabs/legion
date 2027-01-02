@@ -1,5 +1,17 @@
 [
   {
+    "fingerprint": "0576de9f91416d23834cf6405926edefe6075e7135239f983ad7b4508bd581f6",
+    "params": [
+      ["from", "1900000020000"],
+      ["hosts", "['fixture-host']"],
+      ["observedAt", "1900003680000"],
+      ["revisions", "['']"],
+      ["sessions", "['fixture-session']"],
+      ["to", "1900003620000"]
+    ],
+    "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"from\":1900000620000,\"to\":1900001220000,\"state\":\"model\",\"classifier\":\"fixture\",\"revision\":\"9\",\"classifiedFrom\":1900000620000,\"classifiedTo\":1900001220000,\"completeThrough\":1900001820000}],\"rowsRead\":19,\"bytesRead\":358}\n"
+  },
+  {
     "fingerprint": "0f7588c93d549fcfb724d7aa165034119a4bf57f011cdbc85e1ed869eeddad7d",
     "params": [
       ["from", "1900000020000"],
@@ -40,18 +52,6 @@
     "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"from\":null,\"to\":null,\"state\":\"replaced\"}],\"rowsRead\":20,\"bytesRead\":366}\n"
   },
   {
-    "fingerprint": "27f4191982700e1a388393dd178bd13d8a399ff023131235a57dec31919102be",
-    "params": [
-      ["from", "1900000020000"],
-      ["hosts", "['fixture-host']"],
-      ["observedAt", "1900003680000"],
-      ["revisions", "['']"],
-      ["sessions", "['fixture-session']"],
-      ["to", "1900003620000"]
-    ],
-    "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"from\":1900000620000,\"to\":1900001220000,\"state\":\"model\",\"classifier\":\"fixture\",\"revision\":\"9\",\"classifiedFrom\":1900000620000,\"classifiedTo\":1900001220000,\"completeThrough\":1900001820000}],\"rowsRead\":19,\"bytesRead\":358}\n"
-  },
-  {
     "fingerprint": "2be8dd7b645e073bda5120ff88d17d58b9a2018556f5a14fb0946f855934cb01",
     "params": [
       ["from", "1900000020000"],
@@ -63,6 +63,30 @@
       ["to", "1900003620000"]
     ],
     "ndjson": "{\"rows\":[{\"experimentId\":\"older-trial\",\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"title\":null,\"role\":null,\"startedAt\":1900000320000,\"endedAt\":1900001220000,\"evidence\":\"trial_folder\",\"state\":\"approximate\"}],\"rowsRead\":54,\"bytesRead\":786}\n"
+  },
+  {
+    "fingerprint": "30926871ef8078df62ccf57eb231b0f1a209218bd634b8759886c5481329a4f9",
+    "params": [
+      ["from", "1900000020000"],
+      ["hosts", "['fixture-host']"],
+      ["observedAt", "1900003680000"],
+      ["revisions", "['']"],
+      ["sessions", "['fixture-session']"],
+      ["to", "1900003620000"]
+    ],
+    "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"revision\":\"9\",\"completeThrough\":1900001820000}],\"rowsRead\":53,\"bytesRead\":565}\n"
+  },
+  {
+    "fingerprint": "32460f3beea6abfbc4b548ee63b4743e66da7327483c47cdfdf574a77fa8cb78",
+    "params": [
+      ["from", "1900000020000"],
+      ["hosts", "['fixture-host']"],
+      ["observedAt", "1900003680000"],
+      ["revisions", "['']"],
+      ["sessions", "['fixture-session']"],
+      ["to", "1900003620000"]
+    ],
+    "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"from\":1900000620000,\"to\":1900001220000,\"state\":\"model\",\"classifier\":\"fixture\",\"revision\":\"9\",\"classifiedFrom\":1900000620000,\"classifiedTo\":1900001220000,\"completeThrough\":1900001820000}],\"rowsRead\":15,\"bytesRead\":206}\n"
   },
   {
     "fingerprint": "32fc4a13a58b87effb17339fdffca2de9ed8d4e31c656251bea5ea830d5cb6c9",
@@ -150,6 +174,18 @@
     "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"loaded\":1900001820000,\"classified\":1900001820000,\"heldSince\":null,\"aboveCut\":0,\"invalidations\":0}],\"rowsRead\":10,\"bytesRead\":85}\n"
   },
   {
+    "fingerprint": "54b0483f58ff14679e92615e75ebad8bcafae1ac4b880bd65fac456ef4eb0281",
+    "params": [
+      ["from", "1900000020000"],
+      ["hosts", "['fixture-host']"],
+      ["observedAt", "1900003680000"],
+      ["revisions", "['']"],
+      ["sessions", "['fixture-session']"],
+      ["to", "1900003620000"]
+    ],
+    "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"from\":1900000620000,\"to\":1900001220000,\"state\":\"model\",\"classifier\":\"fixture\",\"revision\":\"9\",\"classifiedFrom\":1900000620000,\"classifiedTo\":1900001220000,\"completeThrough\":1900001820000}],\"rowsRead\":55,\"bytesRead\":636}\n"
+  },
+  {
     "fingerprint": "556d367c49282a3114d3d12cf21a233f902c12dc0ea8a904da2f9583d48fcd24",
     "params": [
       ["from", "1900000020000"],
@@ -219,18 +255,6 @@
     "ndjson": "{\"rows\":[],\"rowsRead\":11,\"bytesRead\":145}\n"
   },
   {
-    "fingerprint": "69bb247866390777622707b5fcfb0fc0bedb2693220a4b31818d794c218ae158",
-    "params": [
-      ["from", "1900000020000"],
-      ["hosts", "['fixture-host']"],
-      ["observedAt", "1900003680000"],
-      ["revisions", "['']"],
-      ["sessions", "['fixture-session']"],
-      ["to", "1900003620000"]
-    ],
-    "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"from\":1900000620000,\"to\":1900001220000,\"state\":\"model\",\"classifier\":\"fixture\",\"revision\":\"9\",\"classifiedFrom\":1900000620000,\"classifiedTo\":1900001220000,\"completeThrough\":1900001820000}],\"rowsRead\":15,\"bytesRead\":206}\n"
-  },
-  {
     "fingerprint": "6bd9bee6124c92daa67d0993733daa69167036433b6ce8e7faa8a180412dd5b1",
     "params": [
       ["from", "1900000020000"],
@@ -255,18 +279,6 @@
       ["to", "1900003620000"]
     ],
     "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"revision\":\"9\",\"certified\":1,\"refused\":0}],\"rowsRead\":53,\"bytesRead\":809}\n"
-  },
-  {
-    "fingerprint": "73fe1509c85416403b3ba18830cf7c98f7c4ef3b3d5dda6be42516be6a8173d7",
-    "params": [
-      ["from", "1900000020000"],
-      ["hosts", "['fixture-host']"],
-      ["observedAt", "1900003680000"],
-      ["revisions", "['']"],
-      ["sessions", "['fixture-session']"],
-      ["to", "1900003620000"]
-    ],
-    "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"from\":1900000620000,\"to\":1900001220000,\"state\":\"model\",\"classifier\":\"fixture\",\"revision\":\"9\",\"classifiedFrom\":1900000620000,\"classifiedTo\":1900001220000,\"completeThrough\":1900001820000}],\"rowsRead\":55,\"bytesRead\":636}\n"
   },
   {
     "fingerprint": "8502960fcb75a82ab3e7d57f30205e0a6af82073a185004daae1491fee415d73",
@@ -345,6 +357,18 @@
     "ndjson": "{\"rows\":[],\"rowsRead\":51,\"bytesRead\":712}\n"
   },
   {
+    "fingerprint": "b5561cfca25e4a66b0d6ac789af385d2c3969ebc4278e34fc31c5b904594c5b1",
+    "params": [
+      ["from", "1900000020000"],
+      ["hosts", "['fixture-host']"],
+      ["observedAt", "1900003680000"],
+      ["revisions", "['']"],
+      ["sessions", "['fixture-session']"],
+      ["to", "1900003620000"]
+    ],
+    "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"revision\":\"9\",\"completeThrough\":1900001820000}],\"rowsRead\":13,\"bytesRead\":135}\n"
+  },
+  {
     "fingerprint": "ba93406033362b64bb40465a81c59e1395fb6f8b1c149e2279a287ed77ff725c",
     "params": [["linkHosts", "['fixture-host']"], ["observedAt", "1900003680000"]],
     "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"loaded\":1900001820000,\"classified\":1900001820000,\"heldSince\":null,\"aboveCut\":0,\"invalidations\":0}],\"rowsRead\":10,\"bytesRead\":85}\n"
@@ -389,30 +413,6 @@
       ["to", "1900003620000"]
     ],
     "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"at\":1900000080000,\"count\":1},{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"at\":1900000140000,\"count\":1}],\"rowsRead\":7,\"bytesRead\":124}\n"
-  },
-  {
-    "fingerprint": "f057631871d7b33be024f867579f3d554ac18e54ee185c20a1af86083d83431a",
-    "params": [
-      ["from", "1900000020000"],
-      ["hosts", "['fixture-host']"],
-      ["observedAt", "1900003680000"],
-      ["revisions", "['']"],
-      ["sessions", "['fixture-session']"],
-      ["to", "1900003620000"]
-    ],
-    "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"revision\":\"9\",\"completeThrough\":1900001820000}],\"rowsRead\":53,\"bytesRead\":565}\n"
-  },
-  {
-    "fingerprint": "f23b646d56c8446fc67ef97b332ab8d6c6cc33f159305bcc5a9e0952cd2da7c6",
-    "params": [
-      ["from", "1900000020000"],
-      ["hosts", "['fixture-host']"],
-      ["observedAt", "1900003680000"],
-      ["revisions", "['']"],
-      ["sessions", "['fixture-session']"],
-      ["to", "1900003620000"]
-    ],
-    "ndjson": "{\"rows\":[{\"host\":\"fixture-host\",\"sessionId\":\"fixture-session\",\"revision\":\"9\",\"completeThrough\":1900001820000}],\"rowsRead\":13,\"bytesRead\":135}\n"
   },
   {
     "fingerprint": "f8d1653918c60233a260cde648ee5b0aa594694e0d60ff02e2cd84c39accbcdb",

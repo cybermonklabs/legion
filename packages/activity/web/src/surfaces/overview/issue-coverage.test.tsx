@@ -1,0 +1,440 @@
+import { expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type Checkin, checkinSchema } from "../../../../server/surfaces/overview/checkin/contract";
+import {
+  fixtureCut,
+  fixtureSince,
+  type OverviewFixture,
+  overviewFixture,
+} from "../../../../server/surfaces/overview/claims-fixture";
+import { type Overview, overviewSchema } from "../../../../server/surfaces/overview/contract";
+import type { Selection } from "../../../../shared/contract";
+import { unverifiedIssueSnapshotsReason } from "../../../../shared/issue-coverage";
+import { registerDom } from "../../../test/dom";
+
+/**
+ * What the Overview page shows for each figure that counts the selection's issues: a number only
+ * when the issue-snapshot receipt proves it or when it is a recorded positive count, and otherwise
+ * "Unknown" with the reason beside it, never a 0.
+ */
+
+type Page = { overview: Overview; checkin: Checkin | undefined; selection: Selection };
+const partialReason = "Some issue snapshots could not be read from the store.";
+const missingLinksReason =
+  "3 issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.";
+const loopReason =
+  "2 issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.";
+const selfParentReason =
+  "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown.";
+
+async function read(f: OverviewFixture, root: string): Promise<Page> {
+  const query = { root, since: fixtureSince };
+  const overview = overviewSchema.parse((await f.get("/api/overview", query)).body);
+  const checkin = checkinSchema.parse(
+    (await f.get("/api/overview/checkin", query, { "Activity-Build-Observation": "1" })).body
+  );
+  return {
+    overview,
+    checkin,
+    selection: { scope: overview.receipt.scope, window: overview.receipt.window },
+  };
+}
+
+const pages = await (async () => {
+  const base = await overviewFixture(":memory:", { urgent: ["DEMO-6"] });
+  const missing = await overviewFixture(":memory:", {
+    urgent: ["DEMO-6"],
+    unlinked: ["DEMO-2", "DEMO-3", "DEMO-6"],
+  });
+  // DEMO-2 (blocked) and DEMO-3 (done) name each other as parent; DEMO-6 (should move) names itself.
+  const cycle = await overviewFixture(":memory:", {
+    urgent: ["DEMO-6"],
+    parents: { "DEMO-2": ["DEMO-3", "DEMO-1"], "DEMO-3": ["DEMO-2", "DEMO-1"] },
+  });
+  const selfParent = await overviewFixture(":memory:", {
+    urgent: ["DEMO-6"],
+    parents: { "DEMO-6": ["DEMO-6", "DEMO-1"] },
+  });
+  const receipt = (change: string, ...values: (string | number)[]) => {
+    base.db.run(change, values);
+    return () =>
+      base.db.run(
+        `DELETE FROM coverage WHERE source = 'issue snapshots';
+        INSERT INTO coverage (source, host, through, state, detail, complete_through)
+          VALUES ('issue snapshots', NULL, ${fixtureCut.to}, 'complete', NULL, ${fixtureCut.to})`
+      );
+  };
+  try {
+    const populated = await read(base, "DEMO-1");
+    const provedEmpty = await read(base, "DEMO-99");
+    const provedOpen = await read(base, "DEMO-6");
+    let restore = receipt("DELETE FROM coverage WHERE source = 'issue snapshots'");
+    const absent = await read(base, "DEMO-99");
+    restore();
+    restore = receipt(
+      `UPDATE coverage SET state = 'partial', through = NULL, complete_through = NULL, detail = ?
+        WHERE source = 'issue snapshots'`,
+      partialReason
+    );
+    const partial = await read(base, "DEMO-99");
+    const partialOpen = await read(base, "DEMO-6");
+    restore();
+    // The merge of DEMO-3 loses its credit, so the merge count is unknown beside the issues done.
+    const credit = base.db.query("SELECT * FROM pulls_credit WHERE number = 11").all() as Record<
+      string,
+      string | number | null
+    >[];
+    base.db.run("DELETE FROM pulls_credit WHERE number = 11");
+    const mergeUnknown = await read(base, "DEMO-3");
+    for (const row of credit)
+      base.db.run(
+        `INSERT INTO pulls_credit (${Object.keys(row).join(", ")})
+          VALUES (${Object.keys(row)
+            .map(() => "?")
+            .join(", ")})`,
+        Object.values(row)
+      );
+    // Every snapshot and the receipt stay; the links that place DEMO-2, DEMO-3 and DEMO-6 under
+    // DEMO-1 are gone, so the read finds that the parents disagree with the links.
+    base.db.run(
+      "DELETE FROM issue_ancestors WHERE ancestor = 'DEMO-1' AND issue_key IN ('DEMO-2', 'DEMO-3', 'DEMO-6')"
+    );
+    const detached = await read(base, "DEMO-1");
+    return {
+      populated,
+      provedEmpty,
+      provedOpen,
+      absent,
+      partial,
+      partialOpen,
+      missingLinks: await read(missing, "DEMO-1"),
+      mergeUnknown,
+      detached,
+      cycle: await read(cycle, "DEMO-1"),
+      selfParent: await read(selfParent, "DEMO-1"),
+    };
+  } finally {
+    base.close();
+    missing.close();
+    cycle.close();
+    selfParent.close();
+  }
+})();
+
+const { render, within } = await registerDom("http://activity.test/");
+// React DOM checks for a document when it loads, so the page loads after the registration.
+const { OverviewPage } = await import("./page");
+
+function show({ overview, checkin, selection }: Page) {
+  const { container } = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <OverviewPage
+        overview={overview}
+        checkin={checkin}
+        checkinError={null}
+        selection={selection}
+        since={fixtureSince}
+        observedAt={null}
+        apply={() => undefined}
+        reload={() => undefined}
+      />
+    </QueryClientProvider>
+  );
+  return container;
+}
+
+const kpi = (container: HTMLElement, label: string) =>
+  [...container.querySelectorAll<HTMLElement>(".overview-kpi")].find(
+    (node) => node.querySelector("dt")?.textContent === label
+  ) ?? expect.unreachable();
+const card = (container: HTMLElement, name: string) =>
+  within(container).getByRole("region", { name });
+const text = (node: Element | null | undefined) => node?.textContent ?? "";
+
+/** The text of each issue figure on the page, for one table of expectations per state. */
+function issueFigures(container: HTMLElement) {
+  return {
+    headline: text(container.querySelector('[data-figure="issues"]')),
+    openWork: text(kpi(container, "Open work").querySelector("dd strong")),
+    shouldMove: text(kpi(container, "Should move, does not").querySelector("dd strong")),
+    shouldMoveCard: text(card(container, "Should move, does not")),
+    series: text(card(container, "Scope and completions")),
+    done: text(
+      kpi(container, "Done since the checkpoint").querySelector('[data-figure="finished"]')
+    ),
+    records: text(card(container, "Changes since the checkpoint")),
+  };
+}
+
+const emptyStates =
+  /No completion history|Nothing of these priorities|No open issues|No changes recorded|No decision requests|No earlier summary/;
+
+/**
+ * No figure of the page is a 0 or an empty-state sentence, and the page states `reason`: each
+ * figure is a recorded lower bound or "Unknown" with the reason. The chart's table of earlier
+ * points is left out: a partial series keeps its recorded points, and its claim states the gap.
+ */
+function expectNoBareZero(container: HTMLElement, reason: string) {
+  for (const [figure, whole] of Object.entries(issueFigures(container))) {
+    const shown = whole.split("Read chart values")[0] ?? "";
+    expect([figure, /\b0\b/.test(shown)]).toEqual([figure, false]);
+    expect([figure, emptyStates.test(shown)]).toEqual([figure, false]);
+  }
+  expect(container.textContent).toContain(reason);
+}
+
+for (const [state, reason] of [
+  ["an absent receipt", unverifiedIssueSnapshotsReason],
+  ["a partial receipt", partialReason],
+] as const) {
+  test(`an empty root with ${state} shows each issue figure as unknown with its reason`, () => {
+    const page = state === "an absent receipt" ? pages.absent : pages.partial;
+    const figures = issueFigures(show(page));
+    expect(figures.headline).toBe(`Unknown issue count${reason}`);
+    expect(figures.openWork).toBe(`Unknown${reason}`);
+    expect(figures.shouldMove).toBe(`Unknown${reason}`);
+    expect(figures.series).toBe(`Scope and completionsUnknown${reason}`);
+    expect(figures.done).toBe(`Unknown count of issues done${reason}`);
+    // The card a reader reaches by the summary's link states the reason too.
+    expect(figures.shouldMoveCard).toEndWith(`Unknown${reason}`);
+    expect(figures.records).toEndWith(`Unknown${reason}`);
+    for (const figure of Object.values(figures)) {
+      expect(figure).not.toMatch(/\b0\b/);
+      expect(figure).not.toMatch(emptyStates);
+    }
+  });
+}
+
+test("a missing ancestry link shows each figure that dropped to 0 as unknown with its reason", () => {
+  const container = show(pages.missingLinks);
+  const figures = issueFigures(container);
+  // The recorded counts stay as lower bounds.
+  expect(figures.headline).toMatch(/^2 issues at /);
+  expect(figures.openWork).toBe(
+    `1 open issue with recorded activity, blocked count unknown${missingLinksReason}`
+  );
+  expect(figures.shouldMove).toBe(`Unknown${missingLinksReason}`);
+  expect(figures.shouldMoveCard).not.toMatch(/Nothing of these priorities/);
+  expect(figures.series).toBe(`Scope and completionsUnknown${missingLinksReason}`);
+  expect(figures.done).toBe(`Unknown count of issues done${missingLinksReason}`);
+  // The unknown figures state the reason, so the page's gaps line does not repeat it.
+  expect(text(container.querySelector("[data-gaps]"))).not.toContain(missingLinksReason);
+});
+
+test("a recorded open issue under a partial receipt keeps its count and shows blocked as unknown", () => {
+  const figures = issueFigures(show(pages.partialOpen));
+  expect(figures.headline).toMatch(/^1 issue at /);
+  expect(figures.openWork).toBe(
+    `1 open issue with recorded activity, blocked count unknown${partialReason}`
+  );
+  expect(issueFigures(show(pages.provedOpen)).openWork).toBe(
+    "1 open issue with recorded activity, 0 blocked"
+  );
+});
+
+test("a proved empty root shows each issue figure as 0 and the empty-state text", () => {
+  const figures = issueFigures(show(pages.provedEmpty));
+  expect(figures.headline).toMatch(/^0 issues at /);
+  expect(figures.openWork).toBe("0 open issues with recorded activity, 0 blocked");
+  expect(figures.shouldMove).toBe("0 critical or high issues nobody moves");
+  expect(figures.shouldMoveCard).toContain("Nothing of these priorities is standing still.");
+  expect(figures.series).toContain("No completion history for this selection");
+  expect(figures.done).toBe("0 issues done");
+  expect(figures.records).toContain("Changes 0No changes recorded after this checkpoint");
+  expect(figures.records).toContain("Decisions in comments 0");
+  expect(figures.records).toContain("No earlier summary recorded");
+});
+
+test("a populated root shows each recorded number in the singular where it is 1", () => {
+  const container = show(pages.populated);
+  const figures = issueFigures(container);
+  expect(figures.headline).toMatch(/^5 issues at /);
+  expect(figures.openWork).toBe("3 open issues with recorded activity, 1 blocked");
+  expect(figures.shouldMove).toBe("1 critical or high issue nobody moves");
+  expect(figures.series).toMatch(/^Scope and completions1 done of \d+ in scope at /);
+  expect(figures.done).toBe("1 issue done");
+  expect(figures.records).toContain("Changes 4");
+  expect(figures.records).toContain("Decisions in comments 1");
+  expect(container.querySelector("[data-unknown-states]")?.textContent).toMatch(
+    /^State unknown for 1 issue\. The list leaves out those with no Dispatch record by /
+  );
+  // "State unknown for 1" in the chart is one issue's state, not a figure without a receipt.
+  for (const figure of Object.values(figures)) expect(figure).not.toMatch(/Unknown|count unknown/);
+});
+
+/** The populated page with its unknown-state count and its shown open issues replaced. */
+function withOpenWork(unknown: number, statuses: readonly boolean[]): Page {
+  const { overview } = pages.populated;
+  const { work } = overview;
+  const template = work.issues.rows.find(({ status }) => status !== null) ?? expect.unreachable();
+  const rows = statuses.map((known, n) => ({
+    ...template,
+    key: `DEMO-${100 + n}`,
+    group: "in_progress" as const,
+    status: known ? template.status : null,
+  }));
+  const counts = work.counts ?? expect.unreachable();
+  return {
+    ...pages.populated,
+    overview: {
+      ...overview,
+      work: { ...work, counts: { ...counts, unknown }, issues: { ...work.issues, rows } },
+    },
+  };
+}
+
+for (const [unknown, statuses, unknownNote, statusNote] of [
+  [0, [true, true], null, null],
+  [
+    2,
+    [false, true],
+    "State unknown for 2 issues.",
+    "No status is recorded for 1 of the 2 issues shown.",
+  ],
+  [
+    1000,
+    [false, false, true],
+    "State unknown for 1,000 issues.",
+    "No status is recorded for 2 of the 3 issues shown.",
+  ],
+] as const) {
+  test(`the Open work notes use the plural for ${unknown} unknown states and ${statuses.length} issues shown`, () => {
+    const openWork = card(show(withOpenWork(unknown, statuses)), "Open work");
+    const unknownText = openWork.querySelector("[data-unknown-states]")?.textContent ?? null;
+    if (unknownNote === null) expect(unknownText).toBeNull();
+    else
+      expect(unknownText).toStartWith(
+        `${unknownNote} The list leaves out those with no Dispatch record by `
+      );
+    expect(openWork.querySelector("[data-no-status]")?.textContent ?? null).toBe(statusNote);
+  });
+}
+
+test("an unknown merge count ends its line, so the issues done follow with no stray comma", () => {
+  const done = kpi(show(pages.mergeUnknown), "Done since the checkpoint");
+  const merged = done.querySelector('[data-figure="merged"]');
+  expect(merged?.getAttribute("data-claim")).toBe("unknown");
+  expect(merged?.nextSibling?.nodeName).toBe("BR");
+  expect(text(done.querySelector("dd strong"))).not.toMatch(/,\s*\d+ issues? done/);
+  expect(text(done.querySelector('[data-figure="finished"]'))).toBe("1 issue done");
+  // A known merge count keeps the comma.
+  const known = kpi(show(pages.populated), "Done since the checkpoint");
+  expect(text(known.querySelector("dd strong"))).toMatch(
+    /^\d+ pull requests? merged, 1 issue done$/
+  );
+});
+
+test("issues detached from their root's ancestor links show each figure as unknown or a lower bound with the reason", () => {
+  const reason =
+    "3 issues whose parent is in this selection are not placed under it in the read model. Activity cannot verify which issues belong to this selection.";
+  const container = show(pages.detached);
+  const figures = issueFigures(container);
+  // The headline keeps its recorded count as a lower bound: its claim is partial, and the reason
+  // stands beside the figures below that state it.
+  expect(figures.headline).toMatch(/^2 issues at /);
+  expect(container.querySelector('[data-figure="issues"]')?.getAttribute("data-claim")).toBe(
+    "partial"
+  );
+  expect(figures.openWork).toBe(
+    `1 open issue with recorded activity, blocked count unknown${reason}`
+  );
+  expect(figures.shouldMove).toBe(`Unknown${reason}`);
+  expect(figures.shouldMoveCard).not.toMatch(/Nothing of these priorities/);
+  expect(figures.series).toBe(`Scope and completionsUnknown${reason}`);
+  expect(figures.done).toBe(`Unknown count of issues done${reason}`);
+  expect(figures.records).toEndWith(`Unknown${reason}`);
+  expect(figures.shouldMoveCard).toEndWith(`Unknown${reason}`);
+  expectNoBareZero(container, reason);
+});
+
+for (const [loop, state, reason] of [
+  ["a parent cycle", "cycle", loopReason],
+  ["an issue that names itself as parent", "selfParent", selfParentReason],
+] as const) {
+  test(`${loop} shows each figure that loses its issues as unknown or a lower bound with the reason`, () => {
+    const container = show(pages[state]);
+    expect(text(container.querySelector('[data-figure="issues"]'))).toMatch(/^\d+ issues? at /);
+    expect(container.querySelector('[data-figure="issues"]')?.getAttribute("data-claim")).toBe(
+      "partial"
+    );
+    expectNoBareZero(container, reason);
+  });
+}
+
+test("a completion point no receipt proves reads as unknown with the reason, never 0", () => {
+  const series = show(pages.selfParent).querySelector('[data-figure="series"]');
+  const rows = [...(series?.querySelectorAll("[data-chart-values] li") ?? [])].map(text);
+  expect(rows.length).toBeGreaterThan(1);
+  expect(rows.filter((row) => /: 0 done\b|\bof 0\b/.test(row))).toEqual([]);
+  expect(rows.some((row) => /: done count unknown of \d+/.test(row))).toBe(true);
+  expect(text(series?.querySelector("[data-unproved-points] .overview-gap"))).toBe(
+    selfParentReason
+  );
+  expect(text(series?.querySelector("p"))).toMatch(/^1 done of \d+ in scope at /);
+  // A complete receipt proves the populated root's points, so its 0 points stay, with no reason.
+  const proved = show(pages.populated).querySelector('[data-figure="series"]');
+  const provedRows = [...(proved?.querySelectorAll("[data-chart-values] li") ?? [])].map(text);
+  expect(provedRows.some((row) => /: 0 done of \d+/.test(row))).toBe(true);
+  expect(provedRows.filter((row) => /unknown of/.test(row))).toEqual([]);
+  expect(proved?.querySelector("[data-unproved-points]")).toBeNull();
+});
+
+/** The populated page with the given check-in fields replaced. */
+const withCheckin = (checkin: Partial<Checkin>): Page => ({
+  ...pages.populated,
+  checkin: { ...(pages.populated.checkin ?? expect.unreachable()), ...checkin },
+});
+const complete = pages.populated.overview.claims.issues;
+
+for (const [count, words] of [
+  [1, "1 merge live"],
+  [2, "2 merges live"],
+] as const)
+  test(`the production line uses the plural for ${count} merges live`, () => {
+    const page = withCheckin({
+      claims: { ...(pages.populated.checkin ?? expect.unreachable()).claims, production: complete },
+      production: {
+        inProduction: count,
+        partly: 0,
+        waiting: 1,
+        notKnown: 0,
+        reasons: [],
+        repositories: [],
+        newestDeployAt: null,
+      },
+    });
+    const line = text(show(page).querySelector('[data-figure="production"]'));
+    expect(line).toStartWith(`${words}, 0 partly, 1 waiting for a deploy`);
+  });
+
+for (const [total, words] of [
+  [1, "Show all 1 issue"],
+  [2, "Show all 2 issues"],
+] as const)
+  test(`the issue rows' button uses the plural for ${total} issues`, () => {
+    const done = (pages.populated.checkin ?? expect.unreachable()).doneByIssue;
+    const page = withCheckin({
+      doneByIssue: { ...(done ?? expect.unreachable()), next: "next-page", total },
+    });
+    const rows = card(show(page), "What the agents worked on since the checkpoint");
+    expect(within(rows).getByRole("button", { name: /^Show all/ }).textContent).toBe(words);
+  });
+
+for (const [sessions, words] of [
+  [1, "1 session in the selected experiments"],
+  [2, "2 sessions in the selected experiments"],
+] as const)
+  test(`the experiment session count uses the plural for ${sessions} sessions`, () => {
+    const { overview } = pages.populated;
+    const page: Page = {
+      selection: { ...pages.populated.selection, scope: { kind: "experiments", ids: ["exp-a"] } },
+      checkin: undefined,
+      overview: {
+        ...overview,
+        receipt: { ...overview.receipt, scope: { kind: "experiments", ids: ["exp-a"] } },
+        claims: { ...overview.claims, sessions: complete },
+        activity: { ...overview.activity, linkedSessions: sessions },
+      },
+    };
+    expect(text(show(page).querySelector('[data-figure="sessions"]'))).toStartWith(`${words}, `);
+  });

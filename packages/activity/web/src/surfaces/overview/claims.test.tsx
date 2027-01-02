@@ -14,9 +14,11 @@ import { formatUtc } from "./present";
 const hour = 3_600_000;
 const iso = (at: number) => new Date(at).toISOString();
 type Page = { overview: Overview; checkin: Checkin; selection: Selection; since: string | null };
+const unreadableSnapshots = "Issue snapshots could not be read from the store.";
 
 const pages = await (async () => {
-  const f = await overviewFixture();
+  const f = await overviewFixture(":memory:", { experimentSource: true });
+  const experiment = { root: null, experiment: "case-one" };
   const read = async (
     query: Record<string, string | null> = {},
     since: string | null = fixtureSince
@@ -35,7 +37,11 @@ const pages = await (async () => {
       since,
     };
   };
-  const flipped = async (flip: () => () => void, query = {}, since = fixtureSince) => {
+  const flipped = async (
+    flip: () => () => void,
+    query: Record<string, string | null> = {},
+    since: string | null = fixtureSince
+  ) => {
     const restore = flip();
     try {
       return await read(query, since);
@@ -43,6 +49,20 @@ const pages = await (async () => {
       restore();
     }
   };
+  const issueSnapshotCoverage = (state: "complete" | "partial") => {
+    const through = state === "complete" ? fixtureCut.to : null;
+    const { lastInsertRowid } = f.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+      VALUES ('issue snapshots', NULL, ?1, ?2, ?3, ?1)`,
+      [through, state, state === "partial" ? unreadableSnapshots : null]
+    );
+    // Only the added receipt goes: the refresh's own receipt stays for later pages.
+    return () => {
+      f.db.run("DELETE FROM coverage WHERE rowid = ?", [lastInsertRowid]);
+    };
+  };
+  const issueCountPage = (state: "complete" | "partial", root: string) =>
+    flipped(() => issueSnapshotCoverage(state), { root });
   try {
     return {
       ready: await read(),
@@ -58,8 +78,35 @@ const pages = await (async () => {
         f.flip.pullsLoading(Date.parse("2026-12-23T00:00:00.000Z"))
       ),
       refreshFailed: await flipped(f.flip.refreshFailed),
-      experiments: await read({ root: null, experiment: "case-one" }, null),
+      experiments: await flipped(() => f.flip.experimentMembership("complete"), experiment, null),
+      experimentMembershipUnknown: await read(experiment, null),
+      experimentMembershipMissing: await flipped(
+        () => f.flip.experimentMembership(null),
+        experiment,
+        null
+      ),
       empty: await read({ root: "DEMO-6" }),
+      emptyWithUnknownIssueLinks: await flipped(f.flip.issueLinksUnknown, { root: "DEMO-6" }),
+      noRecordedIssues: await issueCountPage("partial", "DEMO-99"),
+      someRecordedIssues: await issueCountPage("partial", "DEMO-1"),
+      provedNoIssues: await issueCountPage("complete", "DEMO-99"),
+      recordedIssueWithoutStatus: await flipped(
+        () => {
+          const restoreCoverage = issueSnapshotCoverage("partial");
+          expect(
+            f.db.run(
+              "UPDATE overview_work_snapshot SET state = 'unknown', status = NULL WHERE issue_key = 'DEMO-6'"
+            ).changes
+          ).toBe(1);
+          return () => {
+            f.db.run(
+              "UPDATE overview_work_snapshot SET state = 'open', status = 'todo' WHERE issue_key = 'DEMO-6'"
+            );
+            restoreCoverage();
+          };
+        },
+        { root: "DEMO-6" }
+      ),
       hostBeforeWindow: await flipped(
         () => f.flip.hostThrough("beta", fixtureCut.to - 27 * hour),
         {},
@@ -103,11 +150,6 @@ const claimsOf = ({ overview, checkin }: Page): Record<string, Coverage> => ({
   ...checkin.claims,
 });
 
-/**
- * Each figure shows its claim's state. An unknown one says "Unknown" and its reason, with no
- * number and no time; a known one never says "Unknown" and never carries its own gap, which the
- * page states once in the line under its figures.
- */
 function expectClaimed(container: HTMLElement, page: Page) {
   for (const [figure, claim] of Object.entries(claimsOf(page))) {
     for (const node of container.querySelectorAll(`[data-figure="${figure}"]`)) {
@@ -116,9 +158,17 @@ function expectClaimed(container: HTMLElement, page: Page) {
       if (claim.state === "unknown") {
         expect([figure, text.startsWith("Unknown")]).toEqual([figure, true]);
         expect(text).toContain(claim.detail ?? expect.unreachable());
-        const rest = text.replace(claim.detail ?? "", "");
-        expect([figure, rest, /\d/.test(rest)]).toEqual([figure, rest, false]);
-        expect([figure, node.querySelector("time")]).toEqual([figure, null]);
+        const dates = [...node.querySelectorAll("time")];
+        const withoutReason = text.replace(claim.detail ?? "", "");
+        const label = dates.reduce(
+          (rest, date) => rest.replace(date.textContent ?? "", ""),
+          withoutReason
+        );
+        const experimentSessions =
+          figure === "sessions" && page.overview.receipt.scope.kind === "experiments";
+        const { from, to } = page.overview.receipt.window;
+        expect(times(node)).toEqual(experimentSessions ? [from, to] : []);
+        expect([figure, label, /\d/.test(label)]).toEqual([figure, label, false]);
         expect(node.querySelector("[data-empty]")).toBeNull();
       } else {
         expect([figure, text.includes("Unknown")]).toEqual([figure, false]);
@@ -738,6 +788,97 @@ test("a ready cohort with no pull credits renders known session and finished cou
   expect(container.querySelector("#records [data-empty]")).not.toBeNull();
   expect(container.querySelector("#issue-rows [data-empty]")).toBeNull();
   expect(container.querySelector("#not-merged [data-empty]")).toBeNull();
+});
+
+test.each([
+  ["experiments", "0"],
+  ["experimentMembershipUnknown", "unknown"],
+  ["experimentMembershipMissing", "unknown"],
+] as const)("an empty experiment's session figure reads the API claim for %s", (key, expected) => {
+  const page = pages[key];
+  const container = show(page);
+  const marker = container
+    .querySelector("[data-overview-ready]")
+    ?.getAttribute("data-session-count");
+  const sessionFigure = container.querySelector('[data-figure="sessions"]');
+  const figure = sessionFigure?.textContent ?? "";
+  expectClaimed(container, page);
+  expect(figure).toMatch(/\bsessions?\b.*\bexperiments?\b/is);
+  expect(times(sessionFigure)).toEqual([
+    page.overview.receipt.window.from,
+    page.overview.receipt.window.to,
+  ]);
+  expect(marker).toBe(expected);
+  if (expected === "unknown") {
+    expect(figure).not.toMatch(/\b0 sessions\b/i);
+    expect(sessionFigure?.querySelector(".overview-gap")?.textContent?.trim()).toBeTruthy();
+  } else {
+    expect(figure).toMatch(/\b0 sessions\b/i);
+  }
+});
+
+test("a tree's Overview leaves its session count unknown when issue links are incomplete", () => {
+  const page = pages.emptyWithUnknownIssueLinks;
+  expect(page.overview.activity.linkedSessions).toBeNull();
+  expect(page.overview.claims.sessions.state).toBe("unknown");
+  const container = show(page);
+  expect(container.querySelector("[data-overview-ready]")?.getAttribute("data-session-count")).toBe(
+    "unknown"
+  );
+});
+
+test("Overview shows why the issue count is unknown when snapshots were unreadable", () => {
+  const container = show(pages.noRecordedIssues);
+  const issueCount = container.querySelector('[data-figure="issues"]');
+  expect(issueCount?.textContent).not.toMatch(/\b0 issues\b/i);
+  expect(issueCount?.textContent).toMatch(/unknown issue count/i);
+  expect(issueCount?.textContent).toContain(unreadableSnapshots);
+  expect(container.querySelector(".coverage-detail")?.textContent).toContain(unreadableSnapshots);
+  expect(container.querySelector("[data-overview-ready]")?.getAttribute("data-issue-count")).toBe(
+    "unknown"
+  );
+});
+
+test("Overview shows why the open list is unknown when snapshots were unreadable", () => {
+  const container = show(pages.noRecordedIssues);
+  const openWork = within(container).getByRole("region", { name: "Open work" });
+  expect(openWork.textContent).not.toMatch(/no open issues/i);
+  const openFigure = openWork.querySelector('[data-figure="counts"]');
+  expect(openFigure?.textContent).toContain(unreadableSnapshots);
+  expect(openFigure?.textContent).toMatch(/unknown/i);
+  expect(kpi(container, "Open work").textContent).not.toMatch(/\b0 open issues\b/i);
+});
+
+test("Overview renders the recorded issue count and open rows when some snapshots are unreadable", () => {
+  const container = show(pages.someRecordedIssues);
+  expect(container.querySelector('[data-figure="issues"]')?.textContent).toMatch(/\b5 issues\b/i);
+  const openWork = within(container).getByRole("region", { name: "Open work" });
+  expect(within(openWork).getByText("DEMO-2 · Example DEMO-2")).toBeTruthy();
+});
+
+test("Overview can reveal a recorded issue without a status even when the open count is unknown", async () => {
+  const page = pages.recordedIssueWithoutStatus;
+  expect(page.overview.work.counts).toBeNull();
+  expect(page.overview.work.issues.rows).toMatchObject([{ key: "DEMO-6", status: null }]);
+
+  const container = show(page);
+  const openWork = within(container).getByRole("region", { name: "Open work" });
+  expect(openWork.querySelector('[data-figure="counts"]')?.textContent).toContain(
+    unreadableSnapshots
+  );
+  expect(openWork.textContent).not.toMatch(/no open issues/i);
+  fireEvent.click(within(openWork).getByRole("button", { name: /^Show all$/ }));
+  await waitFor(() => expect(openWork.querySelector('[data-work-issue="DEMO-6"]')).not.toBeNull());
+  const statusNote = openWork.querySelector("[data-no-status]");
+  expect(statusNote?.getAttribute("data-no-status")).toBe("1");
+  expect(statusNote?.textContent).toBe("No status is recorded for 1 of the 1 issue shown.");
+});
+
+test("Overview renders a proved zero and an empty open list when snapshots were read", () => {
+  const container = show(pages.provedNoIssues);
+  expect(container.querySelector('[data-figure="issues"]')?.textContent).toMatch(/\b0 issues\b/i);
+  const openWork = within(container).getByRole("region", { name: "Open work" });
+  expect(within(openWork).getAllByText("No open issues").length).toBeGreaterThan(0);
 });
 
 test("a host whose agent records stop between the checkpoint and the window start is listed with the hosts that can hide work since the checkpoint", () => {
