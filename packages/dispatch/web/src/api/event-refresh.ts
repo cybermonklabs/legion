@@ -933,7 +933,7 @@ function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarg
 
 const PRIORITY_ISSUES_LIST = ["priority-issues", "list"];
 
-function listsIssue(key: string): RefreshCheck {
+function listsIssue(key: string): (data: unknown) => boolean {
   return (data) =>
     ((data as { issues?: readonly { key: string }[] } | undefined)?.issues ?? []).some(
       (issue) => issue.key === key
@@ -1073,10 +1073,18 @@ function issueWriteTargets(
   } else if (moved("rank")) {
     targets.push({ queryKey: ["issues", "advances"] });
   }
-  if (created || moved("labels")) {
+  const priority = payloadStrings(event, "labels")?.includes("priority");
+  const shown = closed || moved("rank") || moved("title") || moved("status") || moved("closed_at");
+  if (created ? priority !== false : moved("labels") && priority === undefined) {
     targets.push({ queryKey: PRIORITY_ISSUES_LIST });
-  } else if (closed || moved("rank") || moved("title") || moved("status") || moved("closed_at")) {
-    targets.push({ queryKey: PRIORITY_ISSUES_LIST, when: listsIssue(key) });
+  } else if (moved("labels") || shown) {
+    targets.push({
+      queryKey: PRIORITY_ISSUES_LIST,
+      when: (data) => {
+        const listed = listsIssue(key)(data);
+        return (moved("labels") && listed !== priority) || (shown && listed);
+      },
+    });
   }
 
   if (moved("parent") || moved("blocked_by")) {
@@ -1492,6 +1500,7 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
 
 export const lostConnectionReads: readonly RefreshTarget[] = [
   { queryKey: issueQueryListKey, discardData: true },
+  { queryKey: ["priority-issues"], discardData: true },
   {
     queryKey: ["issues", "project"],
     matchesKey: (key) => key[3] === "done" || key[3] === "count",
@@ -1516,7 +1525,6 @@ export const lostConnectionReads: readonly RefreshTarget[] = [
 
 export const accessChangeReads: readonly RefreshTarget[] = [
   ...lostConnectionReads,
-  { queryKey: ["priority-issues"], discardData: true },
   { queryKey: checkInsKey, discardData: true },
   { queryKey: checkInThreadsKey, discardData: true },
   { queryKey: ["referenced-by"], discardData: true },

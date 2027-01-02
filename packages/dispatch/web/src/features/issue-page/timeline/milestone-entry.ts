@@ -14,7 +14,14 @@ export {
   type WordPiece,
 } from "./milestone-dates";
 export { type MilestoneSign, SignGlyph, signLook } from "./milestone-sign";
-export { countedRuns, forecasts, isChild, type Span, timelineTasks } from "./timeline-arithmetic";
+export {
+  countedRuns,
+  forecasts,
+  instant,
+  isChild,
+  type Span,
+  timelineTasks,
+} from "./timeline-arithmetic";
 export {
   type MilestoneItem,
   type MilestoneMember,

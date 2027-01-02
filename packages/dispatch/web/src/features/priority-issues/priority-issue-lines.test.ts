@@ -294,8 +294,27 @@ test("while the timeline read of a milestone's tasks has failed, its state is no
   const read = { data: [milestone("m1", { tasks: ["t1"] })], error: null, isError: false };
   const now = at("2027-01-05T00:00:00Z");
   const failed = { isError: true, isPending: false };
-  expect(issueMilestonesOf(read, failed, now, TOKYO, "ann", DAY)).toEqual({ kind: "failed" });
-  expect(issueMilestonesOf(read, undefined, now, TOKYO, "ann", DAY).kind).toBe("read");
+  const reading = { clock: TOKYO, closedAt: null, day: DAY, now, reader: "ann" };
+  expect(issueMilestonesOf(read, failed, reading)).toEqual({ kind: "failed" });
+  expect(issueMilestonesOf(read, undefined, reading).kind).toBe("read");
+});
+
+test("a closed issue's milestones are read at its close time, as the Plan tab reads them", () => {
+  const read = { data: [milestone("m1", { due_date: "2027-01-05" })], error: null, isError: false };
+  const reading = {
+    clock: wallClock("UTC"),
+    closedAt: "2027-01-04T10:00:00Z",
+    day: DAY,
+    now: at("2027-01-08T12:00:00Z"),
+    reader: "ann",
+  };
+  const closed = issueMilestonesOf(read, undefined, reading);
+  const open = issueMilestonesOf(read, undefined, { ...reading, closedAt: null });
+  expect(closed.kind === "read" ? closed.lines[0]?.day : undefined).toEqual([
+    { text: "Due 2027-01-05." },
+    { text: " No estimate." },
+  ]);
+  expect(open.kind === "read" ? open.lines[0]?.late : undefined).toBe(true);
 });
 
 test("a milestone names what it needs: issues outside it by key, open milestones by their place in the issue", () => {

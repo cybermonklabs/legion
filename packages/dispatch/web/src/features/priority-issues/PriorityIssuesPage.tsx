@@ -145,12 +145,18 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
   const milestones = useMemo(() => {
     const timelines = new Map(timelineKeys.map((key, at) => [key, timelineReads[at]]));
     return new Map(
-      keys.map((key, at) => [
+      issues.map(({ closed_at, key }, at) => [
         key,
-        issueMilestonesOf(milestoneReads[at], timelines.get(key), now, clock, reader, days.at),
+        issueMilestonesOf(milestoneReads[at], timelines.get(key), {
+          clock,
+          closedAt: closed_at,
+          day: days.at,
+          now,
+          reader,
+        }),
       ])
     );
-  }, [clock, days, keys, milestoneReads, now, reader, timelineKeys, timelineReads]);
+  }, [clock, days, issues, milestoneReads, now, reader, timelineKeys, timelineReads]);
   const ordered = useMemo(() => {
     if (placed === undefined || placed.from !== issues) return issues;
     const byKey = new Map(issues.map((issue) => [issue.key, issue]));

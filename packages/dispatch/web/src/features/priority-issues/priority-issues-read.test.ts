@@ -1,38 +1,31 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { IssueListItemV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient } from "@tanstack/react-query";
 
-import { accessChangeReads, eventRefreshTargets } from "../../api/event-refresh";
+import { api } from "../../api/client";
+import {
+  accessChangeReads,
+  eventRefreshTargets,
+  lostConnectionReads,
+} from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
-import { fewAtOnce, type ListPage, priorityIssuesKey, readAllPages } from "./priority-issues-read";
+import { fewAtOnce, priorityIssuesKey, priorityIssuesQuery } from "./priority-issues-read";
 
 const issue = (key: string) => ({ key }) as IssueListItemV2;
 const keys = (count: number, from = 1) =>
   Array.from({ length: count }, (_, at) => issue(`CORE-${from + at}`));
 
-test("a move between two page reads repeats the read, so no issue comes twice and none is lost", async () => {
-  const before = keys(201);
-  const after = [before[200] as IssueListItemV2, ...before.slice(0, 200)];
-  let reads = 0;
-  const read = await readAllPages(async (offset) => {
-    reads += 1;
-    const rows = reads <= 1 ? before : after;
-    return { items: rows.slice(offset, offset + 200), total: rows.length };
-  });
-  expect(new Set(read.issues.map((row) => row.key)).size).toBe(201);
-  expect(read.issues).toHaveLength(201);
-  expect(read.issues[0]?.key).toBe("CORE-201");
-  expect(reads).toBe(4);
-});
-
-test("a read that stops before the end says how many there are", async () => {
-  const rows = keys(450);
-  const read = await readAllPages(
-    async (offset): Promise<ListPage> => ({ items: rows.slice(offset, offset + 200), total: 450 }),
-    400
-  );
-  expect(read.issues).toHaveLength(400);
-  expect(read.total).toBe(450);
+test("the list is one read of 200 in rank order, with the count of all", async () => {
+  const get = spyOn(api, "get").mockResolvedValue({ items: keys(200), total: 250 } as never);
+  try {
+    const read = await new QueryClient().fetchQuery(priorityIssuesQuery());
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls[0]?.[2]).toMatchObject({ limit: 200, offset: 0, sort: "rank" });
+    expect(read.issues).toHaveLength(200);
+    expect(read.total).toBe(250);
+  } finally {
+    get.mockRestore();
+  }
 });
 
 test("at most four reads run at once, and each one after them starts as one ends", async () => {
@@ -58,14 +51,19 @@ test("at most four reads run at once, and each one after them starts as one ends
   expect(most).toBe(4);
 });
 
-function issueEvent(type: "issue.updated" | "issue.claimed", key: string, changed: string[]) {
+function issueEvent(
+  type: "issue.created" | "issue.updated" | "issue.claimed",
+  key: string,
+  changed: string[],
+  labels?: string[]
+) {
   return {
     actor: { id: "bob", kind: "user" },
     created_at: "2027-01-02T00:00:00Z",
     id: 1,
     issue_key: key,
     notify: true,
-    payload: { ancestors: [], changed, key, project: "CORE" },
+    payload: { ancestors: [], changed, key, project: "CORE", ...(labels ? { labels } : {}) },
     project: "CORE",
     seq: 1,
     type,
@@ -76,7 +74,7 @@ function invalidated(client: QueryClient, queryKey: readonly unknown[]): boolean
   return client.getQueryState(queryKey)?.isInvalidated === true;
 }
 
-test("another person's change of rank, label or claim reaches the open list, and an access change drops it", () => {
+test("another person's change of rank, of the label priority or of a claim reaches the open list; an access change or a gap in the event stream drops it", () => {
   const client = new QueryClient();
   const list = { issues: [issue("CORE-1")], total: 1 };
   const members = ["priority-issues", "members", ["CORE-7"]];
@@ -91,12 +89,28 @@ test("another person's change of rank, label or claim reaches the open list, and
   expect(invalidated(client, priorityIssuesKey)).toBe(true);
   client.clear();
   seed();
+  const labelled = (key: string, labels: string[], type: "issue.created" | "issue.updated") => {
+    client.clear();
+    seed();
+    refreshQueries(client, eventRefreshTargets(issueEvent(type, key, ["labels"], labels)));
+    return invalidated(client, priorityIssuesKey);
+  };
+  expect(labelled("CORE-9", ["bug"], "issue.updated")).toBe(false);
+  expect(labelled("CORE-9", ["bug", "priority"], "issue.updated")).toBe(true);
+  expect(labelled("CORE-1", ["bug"], "issue.updated")).toBe(true);
+  expect(labelled("CORE-9", ["bug"], "issue.created")).toBe(false);
+  expect(labelled("CORE-9", ["priority"], "issue.created")).toBe(true);
+  client.clear();
+  seed();
   refreshQueries(client, eventRefreshTargets(issueEvent("issue.updated", "CORE-9", ["labels"])));
   expect(invalidated(client, priorityIssuesKey)).toBe(true);
   refreshQueries(client, eventRefreshTargets(issueEvent("issue.claimed", "CORE-7", [])));
   expect(invalidated(client, members)).toBe(true);
-  refreshQueries(client, accessChangeReads);
-  expect(client.getQueryData(priorityIssuesKey)).toBeUndefined();
-  expect(client.getQueryData(members)).toBeUndefined();
+  for (const reads of [accessChangeReads, lostConnectionReads]) {
+    seed();
+    refreshQueries(client, reads);
+    expect(client.getQueryData(priorityIssuesKey)).toBeUndefined();
+    expect(client.getQueryData(members)).toBeUndefined();
+  }
   client.clear();
 });

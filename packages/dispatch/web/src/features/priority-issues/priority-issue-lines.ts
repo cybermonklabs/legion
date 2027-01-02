@@ -6,6 +6,7 @@ import {
   countedRuns,
   datePieces,
   forecasts,
+  instant,
   isChild,
   type MilestoneAsk,
   type MilestoneFrame,
@@ -66,11 +67,16 @@ export const READING: IssueMilestones = { kind: "reading" };
 export function issueMilestonesOf(
   milestones: { data?: MilestoneRead[]; error: unknown; isError: boolean } | undefined,
   timeline: { data?: IssueTimeline; isError: boolean; isPending: boolean } | undefined,
-  now: number,
-  clock: WallClock,
-  reader: string | undefined,
-  day: (at: number) => string
+  at: {
+    readonly clock: WallClock;
+    readonly closedAt: string | null | undefined;
+    readonly day: (at: number) => string;
+    readonly now: number;
+    readonly reader: string | undefined;
+  }
 ): IssueMilestones {
+  const { clock, closedAt, day, reader } = at;
+  const now = instant(closedAt ?? null) ?? at.now;
   if (milestones === undefined) return READING;
   if (milestones.isError) {
     return isNotOfferedYet(milestones.error) ? { kind: "unknown" } : { kind: "failed" };
@@ -163,7 +169,8 @@ export function milestoneLines(
     const ratio = timeline.estimate_ratio ?? null;
     const all = timelineTasks(timeline);
     const counted = countedRuns(timeline, all);
-    const planned = forecasts(counted.tasks, now, ratio);
+    const planned =
+      timeline.closed_at == null ? forecasts(counted.tasks, now, ratio) : new Map<string, Span>();
     const own = all.filter((task) => !isChild(task));
     return milestoneItems(
       milestones,
