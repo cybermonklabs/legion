@@ -1,0 +1,25 @@
+Fault: The plan readers replace each hidden reference with the bare private issue key instead of removing it: needs carry the key alone and qualified_needs carry {reference: "", issue: <key>}, so no full URL leaks
+Expect: exposed the private issue key "[^"]+" to the limited reader: .*"needs":\["[A-Z0-9]+-[0-9]+",
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -210,7 +210,15 @@
+ 	}
+-	task.QualifiedNeeds = slices.DeleteFunc(slices.Clone(task.QualifiedNeeds), func(need TaskNeed) bool {
+-		return hidden[need.Reference]
+-	})
++	var needs []string
+ 	if task.Needs != nil {
+-		task.Needs = new(slices.DeleteFunc(slices.Clone(*task.Needs), func(ref string) bool { return hidden[ref] }))
++		needs = slices.Clone(*task.Needs)
++		task.Needs = &needs
++	}
++	task.QualifiedNeeds = slices.Clone(task.QualifiedNeeds)
++	for index, need := range task.QualifiedNeeds {
++		if hidden[need.Reference] {
++			task.QualifiedNeeds[index] = TaskNeed{Issue: need.Issue}
++			if at := slices.Index(needs, need.Reference); at >= 0 {
++				needs[at] = need.Issue
++			}
++		}
+ 	}

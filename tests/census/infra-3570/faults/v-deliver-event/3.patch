@@ -1,0 +1,14 @@
+Fault: when an ordinary role's kept copy ends unheld, the listener also relays that message to the project's controller
+Expect: controller subject .* holds expired-role copies
+diff --git a/packages/envoy/cmd/listener/role_keep.go b/packages/envoy/cmd/listener/role_keep.go
+index 0f5349b981b..5b032dc035f 100644
+--- a/packages/envoy/cmd/listener/role_keep.go
++++ b/packages/envoy/cmd/listener/role_keep.go
+@@ -1870,4 +1870,7 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
+ 		publish = func(ctx context.Context) error { return path.publish(ctx, cfg, letter, msgID) }
+ 	}
++	if parts := strings.SplitN(role, "-", 3); len(parts) == 3 && parts[0] == "legion" {
++		_ = cfg.publishDeadLetter(ctx, contracts.LegionNoticeTopicPrefix+parts[1]+contracts.ControllerNoticeSuffix, item, msgID+"-controller")
++	}
+ 	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyPublish{
+ 		judged:    judged,

@@ -1,0 +1,11 @@
+Fault: the daemon drops the version comparison of the plan Dispatch answers, so registering the old version after a newer selection answers 200 instead of refusing it with 409.
+Expect: status = 200, want 409; body \{"plan":\{"version":2,
+diff --git a/packages/daemon/internal/api/task_plan.go b/packages/daemon/internal/api/task_plan.go
+index eacb33d9701..c987fa3f4d5 100644
+--- a/packages/daemon/internal/api/task_plan.go
++++ b/packages/daemon/internal/api/task_plan.go
+@@ -134,3 +134,3 @@ func (s *server) putRegisteredTaskPlan(w http.ResponseWriter, r *http.Request, c
+ 	}
+-	if selected.ArtifactID == nil || *selected.ArtifactID != write.ArtifactID || selected.Version == nil || *selected.Version != write.Version {
++	if selected.ArtifactID == nil || *selected.ArtifactID != write.ArtifactID || selected.Version == nil {
+ 		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Dispatch selected another document version."}}))

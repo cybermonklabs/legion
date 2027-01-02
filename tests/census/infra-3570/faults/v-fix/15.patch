@@ -1,0 +1,11 @@
+Fault: a plan version that removes a task holding unmerged work without a cancellation is accepted
+Expect: a refused amendment changed the selected version or workflow
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+index d0a119c..588b3cf 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_archives.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+@@ -230,3 +230,3 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed map
+ 		task, dropping := removed[slot.Key]
+-		if !dropping || slot.Cancelled {
++		if !dropping || slot.Cancelled || reasons[task.ID] == "" {
+ 			continue

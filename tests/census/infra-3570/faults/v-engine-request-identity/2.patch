@@ -1,0 +1,16 @@
+Fault: Plan writes use the former outside team as the authority after another team takes custody.
+Expect: select plan with old-holder: status=200
+diff --git a/packages/envoy/internal/dispatch/api/core/sightkit/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/sightkit/task_take_authority.go
+index 5996e24f541..143aec3dce2 100644
+--- a/packages/envoy/internal/dispatch/api/core/sightkit/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/sightkit/task_take_authority.go
+@@ -308,3 +308,8 @@ func ReadTaskPlanHolder(ctx context.Context, q store.Queryer, issue string) (Tas
+ 		(s.closed_at is null and not s.cancelled and a.id is not null and a.task->'revoked_by_fold' is distinct from 'true'::jsonb)
+-		from workflow_task_slots s left join workflow_task_attempts a on a.issue_key = s.issue_key and a.id = s.attempt
++		from workflow_task_slots s
++		left join workflow_task_attempts active on active.issue_key = s.issue_key and active.id = s.attempt
++		left join workflow_task_attempts a on a.issue_key = s.issue_key and a.id = coalesce(
++			(select p.id from workflow_task_attempts p
++			 where p.issue_key = s.issue_key and p.id = active.previous_attempt and p.task ? 'team_issue'),
++			active.id)
+ 		where s.issue_key = $1 and s.task_key = $2`, issue, workflowstore.PlanningTaskKey).

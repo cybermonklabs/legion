@@ -1,0 +1,14 @@
+Fault: Dispatch uses a user with an empty id as a design approval
+Expect: selected task take with a user with an empty id = HTTP 200, want HTTP 409
+diff --git a/packages/envoy/internal/dispatch/docs/approval_review.go b/packages/envoy/internal/dispatch/docs/approval_review.go
+--- a/packages/envoy/internal/dispatch/docs/approval_review.go
++++ b/packages/envoy/internal/dispatch/docs/approval_review.go
+@@ -52,7 +52,7 @@
+ 
+ const designPersonReviewSQL = `(
+ 	(kind = '` + ReviewKindPerson + `' and actor->>'kind' = 'user' and actor->>'id' <> ''
+-		and state in ('approved', 'changes_requested'))`
++		and state in ('approved', 'changes_requested')) or (state = 'approved' and kind = 'person' and actor->>'kind' = 'user' and actor->>'id' = '')`
+ 
+ // StandingDesignVersionSQL selects the highest version whose newest authorized verdict approves it.
+ func StandingDesignVersionSQL(artifactID string) string {

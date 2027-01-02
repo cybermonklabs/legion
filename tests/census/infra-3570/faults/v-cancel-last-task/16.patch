@@ -1,0 +1,18 @@
+Fault: cancelling a task of a plan selected before the upgrade drops the slot's original attempt when the one-time import carried that attempt from the earlier release's step (legacy_task)
+Expect: after the cancellation, want the original slot .* to keep the attempt .* from before the upgrade with its reason and archive
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26..d56ae0583ad 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -695,7 +695,10 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
+ 		}
+ 		_, err = tx.Exec(ctx, `
+ 			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1,
+-				cancel_reason = $3::jsonb->>task_id, cancellation_plan_id = $4::uuid, cancellation_plan_version = $5
++				cancel_reason = $3::jsonb->>task_id, cancellation_plan_id = $4::uuid, cancellation_plan_version = $5,
++				attempt = case when exists (select from workflow_task_imports i, jsonb_array_elements(i.contents->'attempts') a
++					where i.issue_key = workflow_task_slots.issue_key and a->>'id' = workflow_task_slots.attempt::text
++					and a ? 'legacy_task') then null else attempt end
+ 			where issue_key = $1 and not cancelled and task_key = any($2::text[])
+ 		`, issue, removed, given, selected.ID, version)
+ 		if err != nil {

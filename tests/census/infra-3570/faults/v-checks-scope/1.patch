@@ -1,0 +1,22 @@
+Fault: Compare the branchless check with the later merged named branch instead of its own merged head.
+Expect: branchless check after the named branch merged last: .*want only merged pull request #2
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
+index 56d5cf261ef..3f9e5762062 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
+@@ -83,2 +83,9 @@ func (c *ComparisonReader) headBases(ctx context.Context, check displaymodel.Che
+ 	hadHeads := len(heads) != 0
++	var lastIssueMerge *delivery.AttributedHead
++	if len(check.Branches) == 0 && !slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open }) {
++		if newest := newestMergedHead(heads); newest >= 0 {
++			head := heads[newest]
++			lastIssueMerge = &head
++		}
++	}
+ 	if scope == "" {
+@@ -95,2 +102,5 @@ func (c *ComparisonReader) headBases(ctx context.Context, check displaymodel.Che
+ 	}
++	if lastIssueMerge != nil && lastIssueMerge.MergeRank < heads[newestMergedHead(heads)].MergeRank {
++		heads = []delivery.AttributedHead{*lastIssueMerge}
++	}
+ 	issueRepo, _ := c.RepositoryOf(ctx, issueKey)

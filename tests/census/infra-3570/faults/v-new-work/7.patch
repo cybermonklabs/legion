@@ -1,0 +1,31 @@
+Fault: the next change is taken for a closed issue whose work never merged (the merge requirement is dropped where a root or a child starts its next change).
+Expect: whose work never merged, after the todo = next change [0-9]+ of 1, .*want today.s path
+diff --git a/packages/daemon/internal/workflow/engine_children.go b/packages/daemon/internal/workflow/engine_children.go
+index 18ab6ce30d0a..ee813bdf68d5 100644
+--- a/packages/daemon/internal/workflow/engine_children.go
++++ b/packages/daemon/internal/workflow/engine_children.go
+@@ -155,5 +155,5 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
+ 
+ func childChangeRequested(child record.Issue, fact intake.DispatchIssue) bool {
+-	return taskSynchronize && child.Parent != nil && !claim.IsTreeRoot(child.Key, child.Tree) && child.ClosedOnChecksAt != nil &&
++	return taskSynchronize && child.Parent != nil && !claim.IsTreeRoot(child.Key, child.Tree) &&
+ 		child.Phase == phase.Done && child.Status == record.DoneStatus && fact.Status == "todo" && (fact.ActorSession == "" || controllerStatusWrite(fact))
+ }
+diff --git a/packages/daemon/internal/workflow/task_root_reopen.go b/packages/daemon/internal/workflow/task_root_reopen.go
+index cb6c7c41f5fb..680437d51154 100644
+--- a/packages/daemon/internal/workflow/task_root_reopen.go
++++ b/packages/daemon/internal/workflow/task_root_reopen.go
+@@ -17,5 +17,5 @@ import (
+ // NeedsTaskRootReopen reports whether the stored verified close requires an authorized Dispatch reopen.
+ func (e *Engine) NeedsTaskRootReopen(issue record.Issue) bool {
+-	return taskSynchronize && issue.VerifiedClosedRoot()
++	return taskSynchronize && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Parent == nil && issue.Status == record.DoneStatus
+ }
+ 
+@@ -85,5 +85,5 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
+ 		return nil, err
+ 	}
+-	if !taskSynchronize || issue.ClosedOnChecksAt == nil || (issue.Parent == nil) != claim.IsTreeRoot(issue.Key, issue.Tree) {
++	if !taskSynchronize || (issue.Parent == nil) != claim.IsTreeRoot(issue.Key, issue.Tree) {
+ 		return nil, nil
+ 	}

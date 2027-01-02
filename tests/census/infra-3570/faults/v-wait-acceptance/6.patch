@@ -1,0 +1,11 @@
+Fault: the news route ignores which launch sends the news and ends the named wait of another live launch under that launch's proof
+Expect: news from ci for wait "[0-9a-f-]{36}" = 200 \{"ended":true\}
+diff --git a/packages/daemon/internal/api/task_wait.go b/packages/daemon/internal/api/task_wait.go
+--- a/packages/daemon/internal/api/task_wait.go
++++ b/packages/daemon/internal/api/task_wait.go
+@@ -111,3 +111,4 @@
+ 		for _, launch := range launches {
+-			if wait.Attempt == launch.Attempt && wait.Task == launch.Task && wait.Launch == launch.Launch && wait.Session == held.Session && wait.Current {
++			if owner, found, err := store.TaskWaitLaunch(ctx, s.pool, held.Issue, wait.Task, wait.Attempt, wait.Launch); err == nil && found && wait.Current {
++				launch = owner
+ 				reason := report.WaitEndInterrupted

@@ -1,0 +1,11 @@
+Fault: Dispatch also queues an architect notice for the final refusal of a report that the daemon forwarded itself, so the refusal goes out from both services.
+Expect: Dispatch created 1 notice obligations for the daemon's own write
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go b/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
+index 06d14cfbca9..33febf3bb10 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
+@@ -82,3 +82,3 @@ func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, err
+ 	}
+-	if write.directTask {
++	if true {
+ 		if err := write.keepReportNotice(claim, launch, digest, false, code, refusal.Message, &write.at); err != nil {

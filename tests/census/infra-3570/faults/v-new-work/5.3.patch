@@ -1,0 +1,25 @@
+Fault: the controller's todo on merged work goes back to today's path (the root is re-admitted as a new run of its tree, a child re-enters its tree) and starts no next change.
+Expect: (= next change 0 of 0; want one next change|has generation 4, 0 changes and 0 requests; want one change|under "[A-Z]+-[0-9]+"; want generation 4 in tree [A-Z]+-[0-9]+ under)
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84ef..1f8837c4f24a 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -1492,4 +1492,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
+ 		request := workflow.RequestOf(observation)
+ 		request.Recorded = stored.Status == "todo"
++		if request.Requester == claim.RoleController {
++			return a.readmit(ctx, tx, stored, o, false)
++		}
+ 		return a.continueChange(ctx, tx, stored, o, request)
+ 	}
+diff --git a/packages/daemon/internal/workflow/engine_children.go b/packages/daemon/internal/workflow/engine_children.go
+index 18ab6ce30d0a..e967dd3b466c 100644
+--- a/packages/daemon/internal/workflow/engine_children.go
++++ b/packages/daemon/internal/workflow/engine_children.go
+@@ -156,5 +156,5 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
+ func childChangeRequested(child record.Issue, fact intake.DispatchIssue) bool {
+ 	return taskSynchronize && child.Parent != nil && !claim.IsTreeRoot(child.Key, child.Tree) && child.ClosedOnChecksAt != nil &&
+-		child.Phase == phase.Done && child.Status == record.DoneStatus && fact.Status == "todo" && (fact.ActorSession == "" || controllerStatusWrite(fact))
++		child.Phase == phase.Done && child.Status == record.DoneStatus && fact.Status == "todo" && fact.ActorSession == ""
+ }
+ 

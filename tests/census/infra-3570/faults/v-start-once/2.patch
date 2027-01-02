@@ -1,0 +1,11 @@
+Fault: The child's workflow read keeps holding it (not eligible) but drops the open blocker from admission.blocked_by, so the wait the child is held on is no longer visible on its issue
+Expect: reads status .* and admission &\{Eligible:false .*BlockedBy:\[\]\}, want the open blocker
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_snapshot_facts.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_snapshot_facts.go
+index 09ec8e61c7e5..6d2ee5330539 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_snapshot_facts.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_snapshot_facts.go
+@@ -75,3 +75,3 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
+ 	}
+-	facts.Admission.BlockedBy = append(facts.Admission.BlockedBy, visible...)
++	_ = visible
+ 	if err := workflow.ReadTaskRoles(ctx, tx); err != nil {

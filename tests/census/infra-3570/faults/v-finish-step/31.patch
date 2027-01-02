@@ -1,0 +1,11 @@
+Fault: The daemon ends a task launch in Dispatch when its process exits, although the launcher still sends a report of that launch that has no answer yet.
+Expect: Dispatch got \["retire launch 1"\], want \[\]
+diff --git a/packages/daemon/internal/daemon/task_launch_checkout.go b/packages/daemon/internal/daemon/task_launch_checkout.go
+index 3039f1d6e8a..d28cfd665b3 100644
+--- a/packages/daemon/internal/daemon/task_launch_checkout.go
++++ b/packages/daemon/internal/daemon/task_launch_checkout.go
+@@ -99,3 +99,3 @@ func (w *workflowRuntime) awaitsReport(launch store.SavedTaskLaunch, byCommand b
+ 	w.formerWaits.Delete(reportWait{launch.TaskLaunch})
+-	if count > 0 {
++	if count < 0 {
+ 		return fmt.Sprintf("its launcher sends %d reports that have no answer yet", count)

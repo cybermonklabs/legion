@@ -1,0 +1,2 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+1fbe6f07615056ad42991d1c86edffa89e301b7d42f08a06a14ffd5790174671	none	dev box, kind, e2e or a person runs it: scripts/e2e/merger-role/probe.py, case cutover-ci-failure (expect return)	-	-	treatment	-	-

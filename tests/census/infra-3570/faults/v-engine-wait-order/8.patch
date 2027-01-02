@@ -1,0 +1,10 @@
+Fault: a standing ordinary wait no longer holds its attempt, so the next launch of a dead agent starts before the wait ends
+Expect: while the wait stands the task is at launch 3 after 1 starts, 0 ends of the wait and 0 messages, want nothing done
+diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
+index 19c03ce09ae..ded3e1e15ca 100644
+--- a/packages/daemon/internal/daemon/task_wait.go
++++ b/packages/daemon/internal/daemon/task_wait.go
+@@ -171,3 +171,2 @@ func taskWaitStanding(snapshot dispatch.WorkflowSnapshot, team string) (string,
+ 		if taskWait.Current && found && team != "" && attempt.TeamRun == team {
+-			waiting[taskWait.Attempt] = true
+ 			reason = taskWait.WaitingOn

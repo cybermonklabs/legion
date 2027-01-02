@@ -1,0 +1,19 @@
+Fault: the hold of a launcher whose state this daemon has not heard since its restart is removed (the unread claims and the open turn it implies), so a converted worker of unknown state loses the due pod
+Expect: after 72 hours, unknown state after restart: the round's holds are .*want them to name
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index b1efe1a906d2..0be007480bdc 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -447,3 +447,2 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
+ 			case !clock.runs.stateTold(c.Token, c.Generation) && runsInItsPod(c):
+-				holds.unread = append(holds.unread, name)
+ 			case clock.runs.owesTurnEnd(c.Token, c.Generation):
+diff --git a/packages/daemon/internal/daemon/taskway_runs.go b/packages/daemon/internal/daemon/taskway_runs.go
+index 413e9b6a4541..b1a4bd6d313e 100644
+--- a/packages/daemon/internal/daemon/taskway_runs.go
++++ b/packages/daemon/internal/daemon/taskway_runs.go
+@@ -796,3 +796,3 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
+ 	// Read before the started launch, which TurnEnded keeps before it takes the turn's end as told.
+-	turnOpen := c.State == supervise.StateWorking || !t.stateTold(c.Token, c.Generation) || t.owesTurnEnd(c.Token, c.Generation)
++	turnOpen := c.State == supervise.StateWorking || t.owesTurnEnd(c.Token, c.Generation)
+ 	t.mu.RLock()

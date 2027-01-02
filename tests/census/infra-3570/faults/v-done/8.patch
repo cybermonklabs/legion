@@ -1,0 +1,12 @@
+Fault: A late failure of merged work inserts a tester step into the task's plan and starts it, with no act of the architect.
+Expect: the late report ended or started work: \{ID:[0-9]+ Kind:owe_task Owe:\{Claim: Role:tester Task:c
+diff --git a/packages/daemon/internal/core/workflow/step.go b/packages/daemon/internal/core/workflow/step.go
+index dc3bf71f274..38540aa630b 100644
+--- a/packages/daemon/internal/core/workflow/step.go
++++ b/packages/daemon/internal/core/workflow/step.go
+@@ -238,2 +238,5 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
+ 		st.recordDefectsOnMain(t, row, lateFailed)
++		t.Line = slices.Insert(t.Line, int(t.At-1), LineStep{Phase: Testing, Role: Tester})
++		st.s.Tasks = putTask(st.s.Tasks, ti, t)
++		st.enter(t, false, Handoff{}, "", Notice{})
+ 	} else if current && s.Attests {

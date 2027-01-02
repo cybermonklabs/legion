@@ -538,16 +538,24 @@ func (r *podUpdateRig) displacedFor(role claim.Role, pod string) {
 
 func (r *podUpdateRig) registerInto(role claim.Role, pod string) {
 	r.t.Helper()
+	r.helloAndRegister(role)
+	r.readyInPod(role, pod)
+}
+
+func (r *podUpdateRig) helloAndRegister(role claim.Role) {
+	r.t.Helper()
 	token := r.tokens[role]
 	generation := r.claimOf(role).Generation
-	for _, ev := range []supervise.Event{
-		supervise.StreamHello{Claim: token, Generation: generation},
-		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses_" + string(role),
-			SessionFile: "/sessions/" + string(role) + ".jsonl", CapabilityHash: []byte(role), PluginContract: api.DaemonAPIVersion()},
-		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses_" + string(role)},
-	} {
-		r.handle(role, ev)
-	}
+	r.handle(role, supervise.StreamHello{Claim: token, Generation: generation})
+	r.handle(role, supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses_" + string(role),
+		SessionFile: "/sessions/" + string(role) + ".jsonl", CapabilityHash: []byte(role), PluginContract: api.DaemonAPIVersion()})
+}
+
+func (r *podUpdateRig) readyInPod(role claim.Role, pod string) {
+	r.t.Helper()
+	token := r.tokens[role]
+	generation := r.claimOf(role).Generation
+	r.handle(role, supervise.RequestReady{Claim: token, Generation: generation, Session: "ses_" + string(role)})
 	if c := r.claimOf(role); c.State != supervise.StateReady || podOf(c.Locator) != pod {
 		r.t.Fatalf("the %s is %s at %+v, want it ready in pod %s", role, c.State, c.Locator, pod)
 	}

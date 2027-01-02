@@ -1,0 +1,12 @@
+Fault: the reopen of a stopped task drops the result of its finished attempt, so the resume restarts completed implementation
+Expect: the todo launched .* implementer .* again; want its finished task a left alone|finished task a after the todo = slot .* want it not ready, with only its reported attempt
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_release.go b/packages/envoy/internal/dispatch/workflowstore/task_release.go
+index 08a5712d7fd7..19e1c81a571d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_release.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_release.go
+@@ -262,4 +262,3 @@ func (w *TaskWorkflow) clearTaskCustody(ctx context.Context, tx pgx.Tx, slot *Ta
+ 	// that waits only for its checks: SettleReviewChecks decides that exact receipt.
+-	if held := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && held != nil &&
+-		(w.byAttempt[held.ID].decision == report.TaskPass || held.Delivered || w.reviewAwaitsChecks(held)) {
++	if held := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && held != nil && w.reviewAwaitsChecks(held) {
+ 		kept = held.ID

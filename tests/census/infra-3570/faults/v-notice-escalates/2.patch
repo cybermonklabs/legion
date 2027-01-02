@@ -1,0 +1,11 @@
+Fault: The daemon publishes each issue's obligation notice to the project controller's topic instead of the issue architect's
+Expect: while no architect holds its role: delivered \[worker-died to . worker-died to .*\] with 0 rows, want nothing delivered and all four obligations kept
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b59e7b0929d6..6ac11a2bd9ba 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3049,3 +3049,3 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+ 	}
+-	topic := notify.RoleTopicPrefix + string(architect)
++	topic := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))
+ 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {

@@ -1,0 +1,12 @@
+Fault: for a worker on an older plugin the refresh records the relaunch (the claim is queued for its next launch with the relaunch marked) without ending the old process.
+Expect: the lane stopped .* want the older plugin's process .* ended once
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 3d2cc46e69d..77b23a1efae 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -88,5 +88,2 @@ func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger stri
+ 		}
+-		if err := m.endTaskProcessForRecovery(ctx, endStalePlugin); err != nil {
+-			return err
+-		}
+ 		m.claim.PluginRelaunchFor = m.deps.PluginContract

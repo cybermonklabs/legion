@@ -1,0 +1,15 @@
+Fault: the read of a child's verified close takes the child's protected delivery instead, so a parent task that needs the delegated task stops waiting at the child's protected merge while the child's agreed check is still pending
+Expect: the protected merge alone released the verified child dependency
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index 72f0b4f46761..0b73decf3b86 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -824,2 +824,8 @@ func (r *dependencyResultsReader) verifiedClose(ctx context.Context, issue strin
+ 	}
++	r.closed[issue] = nil
++	if delivered, _ := r.issueDelivery(ctx, issue); len(delivered) != 0 {
++		r.closed[issue] = &delivered[0]
++		return &delivered[0], nil
++	}
++	delete(r.closed, issue)
+ 	rows, err := r.q.Query(ctx, `

@@ -1,0 +1,11 @@
+Fault: when the issue worker answers that the snapshot shows the claimed revision and Dispatch stores no event of that ID, the intake returns the notice for retry instead of warning and acknowledging it
+Expect: a notification whose event Dispatch does not store: 0 acks, 0 terms, returns \[[^]]+\]; want it acknowledged once
+diff --git a/packages/daemon/internal/intake/task_issue.go b/packages/daemon/internal/intake/task_issue.go
+index 73c40472394..406e4611446 100644
+--- a/packages/daemon/internal/intake/task_issue.go
++++ b/packages/daemon/internal/intake/task_issue.go
+@@ -1641,3 +1641,3 @@ func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, me
+ 	case *DispatchEventNotStoredError:
+-		return cause != nil && names(cause.Issue, cause.Event, cause.Revision), nil
++		return false, nil
+ 	case *DispatchEventUnconfirmedError:

@@ -1,0 +1,16 @@
+Fault: a worker whose launch budget is spent ends exhausted, but the workflow gives its architect no worker-died notice, so no architect obligation follows
+Expect: the exhausted planner left the notice rows .*, want one architect notice of LEGION-208
+diff --git a/packages/daemon/internal/workflow/engine_claim_failure.go b/packages/daemon/internal/workflow/engine_claim_failure.go
+index e7013c6ffe7..956238caadf 100644
+--- a/packages/daemon/internal/workflow/engine_claim_failure.go
++++ b/packages/daemon/internal/workflow/engine_claim_failure.go
+@@ -133,6 +133,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
+ 		return intake.Result{}, err
+ 	}
+ 	failure := noticeFailure(fact)
++	if failure != nil && failure.LaunchFailures.Limit > 0 && failure.LaunchFailures.Count >= failure.LaunchFailures.Limit {
++		return intake.Result{}, nil
++	}
+ 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(),
+ 		Failure: failure, Reason: deathReason(fact, failure != nil)})
+ }

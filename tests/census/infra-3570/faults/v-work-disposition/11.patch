@@ -1,0 +1,11 @@
+Fault: the daemon keeps an unstarted historical production tester launch-ready, so it launches a tester for a merge that does not exist
+Expect: the upgraded daemon scheduled work for the unstarted automatic tester: \[\{Kind:2 Task:generated/production/
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..9add8e23382 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -1170,3 +1170,3 @@ func taskWorkSlots(snapshot dispatch.WorkflowSnapshot) []dispatch.WorkflowTaskSl
+ 		}
+-		slots[i].Ready, slots[i].LaunchReady = false, false
++		slots[i].Ready = false
+ 	}

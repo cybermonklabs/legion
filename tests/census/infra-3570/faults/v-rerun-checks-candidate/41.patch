@@ -1,0 +1,11 @@
+Fault: After the handoff and a merge of main, the merger gets no task at the merge head to record the missing manual result: the kept carry no longer lets it launch.
+Expect: the merger cannot launch again at the merge of main [0-9a-f]+ to record proof's decision
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be4..c9bf16a78044 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -482,3 +482,3 @@ func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *Ta
+ 	facts := w.pullFacts(pull)
+-	kept := w.forwardMergeManualResults && source.Report != nil && slices.Contains(facts.keptReceipts, source.Report.ID)
++	kept := false
+ 	if source.Report == nil || pull.Head == source.Report.Commit || !slices.Contains(facts.carriedReceipts, source.Report.ID) ||

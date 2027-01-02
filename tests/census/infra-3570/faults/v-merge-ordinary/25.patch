@@ -1,0 +1,10 @@
+Fault: the cancellation of a task closes its obsolete open pull request itself instead of leaving the close to the architect
+Expect: changed the pull request instead of leaving it to its owner: .*State:closed
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_dependent_notices.go b/packages/envoy/internal/dispatch/api/issues/task_dependent_notices.go
+index 1a0b9a51eaf..66e6f50e2ba 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_dependent_notices.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_dependent_notices.go
+@@ -98,2 +98,3 @@ func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys
+ 			task, pull.Repository, pull.Number, reasons[task])})
++		_, _ = tx.Exec(ctx, `update pull_request_heads set state = 'closed' where lower(repo) = $1 and number = $2`, pull.Repository, pull.Number)
+ 	}

@@ -1,0 +1,11 @@
+Fault: after the pod hold is released, only one agent of the issue resumes; the rest stay held
+Expect: got [0-9]+ resumes and [0-9]+ total fresh starts, want two resumes and no new fresh starts
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb32..4bc9aab8a58 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -230,3 +230,3 @@ func (w *workflowRuntime) podTriesStopped(ctx context.Context, c supervise.Claim
+ 		return fmt.Errorf("%w: %w", supervise.ErrLaunchWaits, err)
+-	case stopped:
++	case stopped, !c.ProcessEndedAt().IsZero() && func() bool { one, _ := w.podRounds.LoadOrStore("resume/"+c.Issue, c.Token); return one != c.Token }():
+ 		return wait.Routine(fmt.Errorf("nothing of %s starts, because %w, until the controller or a person lets the tries go on: %w",

@@ -1,0 +1,12 @@
+Fault: Dispatch demands its own write-scoped GitHub credential, which the manager lacks, before it accepts the archival tag the worker pushed
+Expect: cancel the original task: status=400
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+index d0a119cbe31..78ead7f444e 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_archives.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+@@ -157,2 +157,5 @@ func (s *Server) verifyTaskArchives(ctx context.Context, issue string, selected
+ 		}
++		if _, _, err := client.RepositoryChecksToken(ctx, owner, repo); err != nil {
++			return nil, core.Errorf(apicode.PlanInput, "task %s needs the manager's push credential for its archive", archive.Task)
++		}
+ 		verifiedArchive := verifiedTaskArchive{TaskArchive: archive, repositoryID: repositoryID}

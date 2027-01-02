@@ -1,0 +1,12 @@
+Fault: Ignore whole-issue delivery edges: the dependency graph drops a task's need on another issue's whole delivery
+Expect: wanted plan refusal naming "cycle", got 200
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+index bc1076c16698..ff9c664c9c5a 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+@@ -340,2 +340,5 @@ func taskPrerequisites(plan *Plan, task PlanTask) []DependencyNode {
+ 	for _, need := range task.QualifiedNeeds {
++		if need.TaskKey == "" {
++			continue
++		}
+ 		milestone := neededTaskResult

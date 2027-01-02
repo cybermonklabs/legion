@@ -1,0 +1,11 @@
+Fault: A controller notice that finds no registered or live controller is dropped instead of kept for the next holder.
+Expect: the controller is vacant and 0 notices are held, want one
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b59e7b0929d..e68fb252cfd 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3838,3 +3838,3 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
+ 	if err := r.controllerHolds(ctx, row, role); err != nil {
+-		return err
++		return nil
+ 	}

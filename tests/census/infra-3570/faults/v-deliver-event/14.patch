@@ -1,0 +1,11 @@
+Fault: The launcher acknowledges a message as started as soon as it reads the request, before the durable start of its turn, so a message that a stopped launcher refuses is still acknowledged and its turn is lost
+Expect: got the answer .*Proof:turn.*, want refused with stopped
+diff --git a/packages/daemon/internal/agentrun/socket.go b/packages/daemon/internal/agentrun/socket.go
+--- a/packages/daemon/internal/agentrun/socket.go
++++ b/packages/daemon/internal/agentrun/socket.go
+@@ -97,4 +97,5 @@ func (r *runner) serveRequest(ctx context.Context, request launcherwire.Request,
+ 	switch request := request.(type) {
+ 	case launcherwire.TurnRequest:
++		r.send(conn, launcherwire.TurnStarted{ID: request.ID, Proof: launcherwire.ProofTurn})
+ 		if answer, given := r.take(ctx, request); given {
+ 			r.send(conn, answer)

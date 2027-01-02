@@ -1,0 +1,11 @@
+Fault: the gate drops a planned check's valid pass at X when the head is a confirmed merge of main into X
+Expect: Failing:\[[^]]*task_check:review.*want the acceptance carried and failing
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+index 6683512..fc85605 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+@@ -772,3 +772,3 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
+ 		}
+-		if !ok {
++		if !ok || !component && checkedCommit(a) != head {
+ 			expected, found := head, ""

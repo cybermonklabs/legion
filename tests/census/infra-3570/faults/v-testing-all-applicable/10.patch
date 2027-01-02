@@ -1,0 +1,12 @@
+Fault: a CI check, which the words exclude from a tester report, decides the report and is named in its failure
+Expect: the failure names checks \[a-proof build c-proof\], want a-proof and c-proof
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+index d227090afa8..798f37cd28b 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+@@ -425,5 +425,2 @@ func testingCheckVerdicts(set *TaskCheckSet, ids []string) (waiting, failed bool
+ 		switch {
+-		case check.CI != "":
+-			// CI drives repair and delivery, not the tester's verdict.
+-			continue
+ 		case check.Cursor == 0:

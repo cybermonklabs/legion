@@ -1,0 +1,12 @@
+Fault: the recorder turns a tester's failure into a plain pass before its failure handling, so F's failure against integrated K records no defect
+Expect: the failure against integrated K recorded defects \[\], want one naming K
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..c1599aad52f 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -154,2 +154,5 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
+ 	_, production := w.ProductionSource(a)
++	if decision == report.TaskFail {
++		decision = report.TaskPass
++	}
+ 	if decision == report.TaskFail {

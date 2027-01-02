@@ -1,0 +1,14 @@
+Fault: Hold the fully qualified copy after cancellation: a cancelled checker's slot still counts as a missing task check, so a delivery with another independent pass and every other fact passing stays out of the merge.
+Expect: after the cancellation: the Dispatch check at [0-9a-f]+ = \{.*Failing:\[task_check:named\] .*want it read and failing exactly \[\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+index 66835125cf54..0edf3cd19aba 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+@@ -805,2 +805,7 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
+ 	}
++	for _, slot := range w.Tasks {
++		if slot.Cancelled {
++			missing = append(missing, NewMissingTaskCheck(slot.Key, slot.ID, head, ""))
++		}
++	}
+ 	for _, task := range w.Plan.Tasks {

@@ -1,0 +1,13 @@
+Fault: The issue read names a different pull request (the next number in the same repository) for each attempt, at the same commit.
+Expect: the read gives attempt [0-9a-f-]+ as \{task:work kind:step role:implementer .* end:abcdef0123456789abcdef0123456789abcdef01 pull:71 rating:0 reason:\}, want \{task:work 
+diff --git a/packages/envoy/internal/dispatch/workflowstore/native_steps.go b/packages/envoy/internal/dispatch/workflowstore/native_steps.go
+index 30e0fff01260..2f472621518b 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/native_steps.go
++++ b/packages/envoy/internal/dispatch/workflowstore/native_steps.go
+@@ -243,5 +243,5 @@ func (projection nativeStepProjection) step(a *TaskAttempt, launch *AttemptLaunc
+ 	}
+ 	if pull := nativeStepPull(a, launch); pull != nil {
+-		step.Repo, step.PullRequest = textOrNull(pull.Repo), &pull.Number
++		step.Repo, step.PullRequest = textOrNull(pull.Repo), new(pull.Number+1)
+ 	}
+ 	if r := a.Report; r != nil {

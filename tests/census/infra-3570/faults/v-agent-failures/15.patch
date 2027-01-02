@@ -1,0 +1,11 @@
+Fault: a pod failure charges each agent lost with the pod, so the workers lost with the pod whose tries the controller lets go on stand charged for it
+Expect: the pod failure that held the issue for the controller charged the worker of .* lost with its pod
+diff --git a/packages/daemon/internal/supervise/outcome.go b/packages/daemon/internal/supervise/outcome.go
+index f459110830f..243981426ef 100644
+--- a/packages/daemon/internal/supervise/outcome.go
++++ b/packages/daemon/internal/supervise/outcome.go
+@@ -25,3 +25,3 @@ func Charges(o runtime.Outcome) bool {
+ 	case runtime.OutcomePodFailed:
+-		return false
++		return true
+ 	case runtime.OutcomeLaunchFailed:

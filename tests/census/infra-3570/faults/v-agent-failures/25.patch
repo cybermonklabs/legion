@@ -1,0 +1,11 @@
+Fault: a retry of the whole project also lets the tries of a held issue of another project go on
+Expect: \[\] stay stopped, want \[OTHER-7\]
+diff --git a/packages/daemon/internal/record/pod_failures.go b/packages/daemon/internal/record/pod_failures.go
+index 9fa25d81545..00662285fc7 100644
+--- a/packages/daemon/internal/record/pod_failures.go
++++ b/packages/daemon/internal/record/pod_failures.go
+@@ -83,3 +83,3 @@ func PodTroubleTold(ctx context.Context, tx pgx.Tx, issue string, at time.Time,
+ func StoppedPods(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
+-	rows, err := tx.Query(ctx, stoppedPods+` and exists (select 1 from issues where key = stop.event_id and project = $1) order by stop.event_id`, project)
++	rows, err := tx.Query(ctx, stoppedPods+` and exists (select 1 from issues where key = stop.event_id and (project = $1 or true)) order by stop.event_id`, project)
+ 	if err != nil {

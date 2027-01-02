@@ -1,0 +1,13 @@
+Fault: the daemon sends a deployment alert for a held stale-plugin refresh again, beside the issue's own notice
+Expect: held refresh published a deployment alert: .*kind:refresh-held
+diff --git a/packages/daemon/internal/daemon/refresh_held_notice.go b/packages/daemon/internal/daemon/refresh_held_notice.go
+--- a/packages/daemon/internal/daemon/refresh_held_notice.go
++++ b/packages/daemon/internal/daemon/refresh_held_notice.go
+@@ -8,2 +8,3 @@
+ 	"github.com/jackc/pgx/v5"
++	"github.com/sjawhar/legion/daemon/internal/alertline"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+@@ -51,2 +52,3 @@
+ 		w.wakeOutbox(row.Issue, row.Kind)
++		_ = w.alerts.Deliver(ctx, alertline.Alert{Project: w.dispatchProject, Kind: string(notice.Kind), Issue: c.Issue, Role: string(c.Role), Key: event, Text: notice.Reason})
+ 	}

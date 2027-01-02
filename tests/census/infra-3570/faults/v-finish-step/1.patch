@@ -1,0 +1,12 @@
+Fault: Dispatch accepts a worker's report only when the project's own daemon forwards it, so a report sent while the daemon is down is refused
+Expect: report while daemon is down = 403 .*RUN_REPORT_FORBIDDEN
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b7..b31413c09d9 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -531,2 +531,5 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	}
++	if !write.writer.ProvesProjectDaemon(project) {
++		return nil, core.ErrReportSession
++	}
+ 	write.directTask = launch.Placement != nil && !write.writer.ProvesProjectDaemon(project)

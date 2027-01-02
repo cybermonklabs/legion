@@ -1,0 +1,2 @@
+a123456789abaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	go	./example	TestExample	accepts	treatment	-	-
+a123456789abaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	go	./example	TestExample	rejects	control	1	tests/census/infra-3570/faults/v-example/1.patch

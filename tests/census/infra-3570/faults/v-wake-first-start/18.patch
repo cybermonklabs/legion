@@ -1,0 +1,14 @@
+Fault: The task read ignores the report that the worker says is on its way, so it gives that task back
+Expect: the report of the first is on its way: got \{Issue:\S+ TaskKey:default/zebra
+diff --git a/packages/envoy/internal/dispatch/api/issues/agent_task.go b/packages/envoy/internal/dispatch/api/issues/agent_task.go
+index 74b380a5ba88..1fb317690c04 100644
+--- a/packages/envoy/internal/dispatch/api/issues/agent_task.go
++++ b/packages/envoy/internal/dispatch/api/issues/agent_task.go
+@@ -4,3 +4,2 @@ import (
+ 	"errors"
+-	"fmt"
+ 	"net/http"
+@@ -94,3 +93,2 @@ func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task repor
+ 		}
+-		launch.Reported = launch.Reported || slices.Contains(reported, fmt.Sprintf("%s:%d", launch.Attempt, launch.Number))
+ 		if launch.Retired || launch.Reported {

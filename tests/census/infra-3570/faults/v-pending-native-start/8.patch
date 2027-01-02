@@ -1,0 +1,13 @@
+Fault: the daemon takes a repeated delivery of a task whose process already started as handled and acts on nothing, so only the publisher sees the repeat
+Expect: the launch \{TaskLaunch:.* Session: ProcessGeneration:1 .*\} of worker \{.*\} after 1 spawns, want session "[^"]+" of process 1 recorded
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f80423..351e49f59ad1 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -852,5 +852,5 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 	}
+ 	launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, attempt.ID)
+-	if err != nil {
++	if err != nil || found && launch.ProcessGeneration != 0 {
+ 		return err
+ 	}

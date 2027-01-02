@@ -1,0 +1,11 @@
+Fault: The merger is not told to tell the architect which check is missing at the handoff head, so the architect gets no notice of the missing result.
+Expect: the merger's text lacks \"If evidence is missing, tell the architect which task or check is missing and wait for it\.\"
+diff --git a/packages/daemon/internal/prompts/roles/merger.md b/packages/daemon/internal/prompts/roles/merger.md
+index ce96d965c108..8fce3224e00d 100644
+--- a/packages/daemon/internal/prompts/roles/merger.md
++++ b/packages/daemon/internal/prompts/roles/merger.md
+@@ -6,3 +6,3 @@ Merge only the pull requests in your Legion task. Use the assigned pull request
+ Check your own merge work. Do not repeat the review or add a merge gate.
+-Use the current delivery evidence: read Dispatch's standing tests, reviews and required checks for the assigned head, and follow the repository's merge rules. If evidence is missing, tell the architect which task or check is missing and wait for it.
++Use the current delivery evidence: read Dispatch's standing tests, reviews and required checks for the assigned head, and follow the repository's merge rules.
+ After a base merge, use Dispatch's conflict worker classification to decide whether planned attestations and architect acceptance still stand.

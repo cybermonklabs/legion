@@ -1,0 +1,13 @@
+Fault: a reopen of a child under closed parents reopens none of its closed ancestors, so the open child is left under a closed parent.
+Expect: is done under "[A-Z]+-[0-9]+", want in_progress under "[A-Z]+-[0-9]+"
+diff --git a/packages/envoy/internal/dispatch/api/core/parent_status_rule.go b/packages/envoy/internal/dispatch/api/core/parent_status_rule.go
+index b0a2d8308505..3a2ad095df96 100644
+--- a/packages/envoy/internal/dispatch/api/core/parent_status_rule.go
++++ b/packages/envoy/internal/dispatch/api/core/parent_status_rule.go
+@@ -206,5 +206,5 @@ func (conflict *ParentStatusConflict) Body(name string) ParentStatusConflictBody
+ func (rule ParentStatusRule) AncestorsToReopen(chain []string, rows map[string]IssueWriteRow) iter.Seq[IssueWriteRow] {
+ 	return func(yield func(IssueWriteRow) bool) {
+-		for _, key := range chain {
++		for _, key := range chain[:0] {
+ 			if row, found := rows[key]; found && row.Status == "done" && rule.Holds(row.Project) && !yield(row) {
+ 				return

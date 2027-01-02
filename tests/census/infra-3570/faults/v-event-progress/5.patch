@@ -1,0 +1,14 @@
+Fault: when a launch cannot give its model call statistics (the request is refused or fails), the daemon keeps a zero count for that launch instead of leaving its count unknown.
+Expect: generation [0-9]+ after the refusal = .*want its launch with an unknown count
+diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
+index 01566ab5bbd2..5897beb51b46 100644
+--- a/packages/daemon/internal/daemon/workflow_agent_reads.go
++++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
+@@ -433,5 +433,5 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token,
+ 				w.logNoTotals(launch.token, generation, reason, launch.at.Sub(started))
+-				if launch.authenticated && errors.Is(launch.err, stream.ErrNoModelTotals) {
++				if launch.authenticated {
+ 					key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
+-					unavailable := record.LaunchRead{Totals: shimwire.Totals{Unavailable: true}, At: launch.at}
++					unavailable := record.LaunchRead{Totals: shimwire.Totals{}, At: launch.at}
+ 					w.keepObservedTotals(ctx, key, unavailable, sup.dispatchProject, nil, true)

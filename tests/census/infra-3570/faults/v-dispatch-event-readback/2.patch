@@ -1,0 +1,16 @@
+Fault: a notification whose workflow read lags is acknowledged at once, with no age wait and no read of its event
+Expect: a notification the worker could not settle: 1 acks, 0 terms, returns \[\], drop lines .*want one return and no drop
+diff --git a/packages/daemon/internal/intake/task_issue.go b/packages/daemon/internal/intake/task_issue.go
+index 73c40472394..0262db403b9 100644
+--- a/packages/daemon/internal/intake/task_issue.go
++++ b/packages/daemon/internal/intake/task_issue.go
+@@ -1643,8 +1643,3 @@ func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, me
+ 	case *DispatchEventUnconfirmedError:
+-		if cause == nil || !names(cause.Issue, cause.Event, cause.Revision) ||
+-			c.spec.Clock.Now().Sub(metadata.Timestamp) < unconfirmedNotificationAge {
+-			return false, nil
+-		}
+-		_, found, readErr := c.spec.ReadDispatchEvent(ctx, hint.Issue, hint.Event)
+-		return readErr == nil && !found, readErr
++		return cause != nil && names(cause.Issue, cause.Event, cause.Revision), nil
+ 	default:

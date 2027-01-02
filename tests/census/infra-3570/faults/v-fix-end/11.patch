@@ -1,0 +1,13 @@
+Fault: a CI event alone returns Q, the unmerged work that only its checker delivers, before any report names it.
+Expect: the CI result alone returned work: failures=\[\{Source:
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go b/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go
+index 73f67a5524e..09a4dc18e5b 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go
+@@ -87,5 +87,5 @@ func (w *TaskWorkflow) MergerMergeDelivers(merger, source *TaskAttempt, pull *Ta
+ // merges it (checkerDelivers).
+ func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
+-	return w.checkerDelivers(source) || w.heldByMerger(source)
++	return w.heldByMerger(source)
+ }
+ 

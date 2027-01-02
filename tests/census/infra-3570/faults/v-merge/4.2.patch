@@ -1,0 +1,17 @@
+Fault: after B's protected delivery the daemon binds the dependent implementer C to B's reported work-branch revision, so C starts from B's work branch instead of the protected base that contains B's change
+Expect: the [xy] prompt lacks the exact durable binding for .* at .*, pulls \[0\]
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index f6a67093ec4f..186c87625220 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1368,4 +1368,10 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
+ 		}
+ 	}
++	for _, edge := range attempt.Inputs {
++		if source, found := taskAttemptOf(snapshot, edge.Attempt); found && !edge.Attests && source.Delivered && source.Report != nil {
++			b.Revision = source.Report.Commit
++			return b, nil
++		}
++	}
+ 	revision, err := attestedTaskRevision(snapshot, attempt, b.Repository)
+ 	b.Revision = revision

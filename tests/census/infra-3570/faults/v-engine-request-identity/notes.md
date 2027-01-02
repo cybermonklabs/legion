@@ -1,0 +1,1 @@
+2. The approved case changes the holding team. TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect transfers custody before the former holder writes. The keyed replay fixture replaces the architect while its team keeps custody.

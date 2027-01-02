@@ -1,0 +1,11 @@
+Fault: The gate waives a missing result of a check that names no branch even when the newest applicable result at the head or at a former head of the same pull request is a failure.
+Expect: newest is a failure at (a former head|the head): waived=true, want false
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+index b93051dee69f..0e6b85ea5d75 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -556,3 +556,3 @@ func newestResultFailed(check displaymodel.CheckBlock, pullHeads map[string]bool
+ 	}
+-	return newest != nil && newest.Verdict == "fail"
++	return false && newest != nil && newest.Verdict == "fail"
+ }

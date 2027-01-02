@@ -1,0 +1,11 @@
+Fault: The broker-backed GitHub reader accepts a merge window contents profile when no merge window is configured
+Expect: Error:\s+An error is expected but got nil
+diff --git a/packages/envoy/infra/gcp/dispatch_broker.go b/packages/envoy/infra/gcp/dispatch_broker.go
+index 395b2b995f8..7a70d88e99c 100644
+--- a/packages/envoy/infra/gcp/dispatch_broker.go
++++ b/packages/envoy/infra/gcp/dispatch_broker.go
+@@ -109,4 +109,2 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
+ 		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile is required for a broker-backed merge window")
+-	case len(args.MergeWindowRepos) == 0 && args.MergeWindowContentsBrokerProfile != "":
+-		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile needs a configured merge window")
+ 	case read.contentsProfile == read.profile:

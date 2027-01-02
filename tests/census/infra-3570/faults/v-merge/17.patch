@@ -1,0 +1,14 @@
+Fault: a reported retro no longer holds its slot, so the merge's retro becomes ready again when the returned work passes again
+Expect: after the fix passed review: the retro became ready again or lost its attempt
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be..6d9f6f5ba01 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -153,6 +153,5 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
+ 		return true
+ 	}
+-	if !w.Open || slot.ClosedAt != nil || slot.Cancelled || slot.ReleaseRequired ||
+-		duty.role != generatedMerger && attempt != nil && attempt.Report != nil {
++	if !w.Open || slot.ClosedAt != nil || slot.Cancelled || slot.ReleaseRequired {
+ 		return true
+ 	}

@@ -1,0 +1,11 @@
+Fault: Roles resolve only from the deployment settings: the launch never reads the repository role files, so the checker the repository defines is undefined and never starts
+Expect: the checker started 0 processes .*task role .checker. is undefined
+diff --git a/packages/daemon/internal/daemon/task_launch_spec.go b/packages/daemon/internal/daemon/task_launch_spec.go
+index 96212ffbfa3..41365b0caa6 100644
+--- a/packages/daemon/internal/daemon/task_launch_spec.go
++++ b/packages/daemon/internal/daemon/task_launch_spec.go
+@@ -124,3 +124,3 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
+ 			}
+-		case s.repositoryRoles != nil && !repo.IsZero():
++		case false && s.repositoryRoles != nil && !repo.IsZero():
+ 			var err error

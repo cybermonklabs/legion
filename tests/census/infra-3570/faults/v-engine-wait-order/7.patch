@@ -1,0 +1,11 @@
+Fault: Dispatch accepts a task wait whose deadline is more than 24 hours ahead
+Expect: status=200 body=\{.*"current":true.*"task_wait":\{.*"waiting_on":"the benchmark"
+diff --git a/packages/envoy/internal/dispatch/api/legion/workflow_task_waits.go b/packages/envoy/internal/dispatch/api/legion/workflow_task_waits.go
+index 4c15ac340ea8..70befa9484a2 100644
+--- a/packages/envoy/internal/dispatch/api/legion/workflow_task_waits.go
++++ b/packages/envoy/internal/dispatch/api/legion/workflow_task_waits.go
+@@ -102,3 +102,3 @@ func normalizeTaskWait(declaration *report.TaskWaitDeclaration, now time.Time) e
+ 	declaration.WakeAt = declaration.WakeAt.UTC().Truncate(time.Microsecond)
+-	if declaration.WaitingOn == "" || declaration.WakeAt.IsZero() || declaration.WakeAt.Sub(now) > 24*time.Hour {
++	if declaration.WaitingOn == "" || declaration.WakeAt.IsZero() {
+ 		return core.Errorf(apicode.InvalidAsk, "a task wait needs a reason and a deadline at most 24 hours ahead")

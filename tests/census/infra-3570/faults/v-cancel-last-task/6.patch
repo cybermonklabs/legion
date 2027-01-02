@@ -1,0 +1,12 @@
+Fault: the write re-checks neither the current plan architect nor the plan version under the issue lock, so a stale write by an architect replaced during the race is accepted.
+Expect: want 403 RUN_REPORT_FORBIDDEN
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5..ee6ce5d19ee 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -280,5 +280,2 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 		}
+-		if err == nil {
+-			err = core.RequireTaskPlanVersion(ctx, tx, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks))
+-		}
+ 		if err == nil && taskForm {

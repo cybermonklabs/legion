@@ -1,0 +1,12 @@
+Fault: the outbox copies a notice meant for a responsible agent (the issue's architect) to the controller's role topic
+Expect: published 1 times on the controller's role topic; want nothing: the forget is the architect's
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b59e7b0929d..1c82a77ed66 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3083,2 +3083,5 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+ 	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
++	if published == nil {
++		_, _ = r.sendPublication(ctx, row, notify.RoleTopicPrefix+string(claim.ControllerToken(r.project)), first, sent, false, nil)
++	}
+ 	if published == nil && payload.OwnerStep != nil {

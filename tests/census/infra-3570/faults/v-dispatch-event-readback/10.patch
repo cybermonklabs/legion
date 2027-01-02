@@ -1,0 +1,10 @@
+Fault: the listener refuses a send with 404 but still keeps the message, so the next holder of the role would receive it as its first input
+Expect: kept lane holds event [0-9a-f]+, want nothing kept
+diff --git a/packages/envoy/cmd/listener/send_role.go b/packages/envoy/cmd/listener/send_role.go
+index 2ae90596e5a..fdcd50415de 100644
+--- a/packages/envoy/cmd/listener/send_role.go
++++ b/packages/envoy/cmd/listener/send_role.go
+@@ -173,2 +173,3 @@ func handOffOrKeepRoleSend(ctx context.Context, r *http.Request, w http.Response
+ 		if bus.ClassifyKeptCopyFor(*item, keep.For) == bus.KeptCopyUnanswered {
++			_, _ = keepForNextHolder(d.delivery.keepsWhereServed(item.Role), item.Role, *item, keep)
+ 			reportRoleWake(d, d.delivery.logger, item.Role, false)

@@ -1,0 +1,10 @@
+Fault: Admission treats a delegated child like any blocker, so its two protected merges end the parent's wait before the child's verified close
+Expect: with \S+ delegated to \S+: workflow admission of \S+ is &\{Eligible:true .*\}, want eligible false
+diff --git a/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go b/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
+--- a/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
++++ b/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
+@@ -14,3 +14,3 @@
+ 			'close', ` + delivery + `.close_disposition,
+-			'delegated', ` + target + `.parent_key = (` + dependent + `),
++			'delegated', false,
+ 			'integrations', ` + delivery + `.integrations,

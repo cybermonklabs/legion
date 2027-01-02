@@ -1,0 +1,10 @@
+Fault: a person's answer on a root parked in backlog or icebox starts the root's architect at once instead of keeping the answer for the root's next start
+Expect: the answer on the (backlog|icebox) root queued .*Op:"start".*Role:"architect".*want no row: no start
+diff --git a/packages/daemon/internal/workflow/parked_decision.go b/packages/daemon/internal/workflow/parked_decision.go
+index 7b3e8b790d0..0cc146805ca 100644
+--- a/packages/daemon/internal/workflow/parked_decision.go
++++ b/packages/daemon/internal/workflow/parked_decision.go
+@@ -29,2 +29,3 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
+ 		e.logOnCommit(ctx, "workflow: a person's decision on a parked tree is kept for its tree's next start", args...)
++		return e.StartArchitect(ctx, tx, *root)
+ 	case record.RelayKept:

@@ -1,0 +1,14 @@
+Fault: the candidate's plan registration refuses again, as the earlier release did, a task whose role names a model the deployment does not list (model-not-listed), so the earlier client's plan selection is refused
+Expect: register version 1 = 409 .*PLAN_REFUSED.*names the role prober, whose model m-missing the deployment does not list
+diff --git a/packages/daemon/internal/api/task_plan.go b/packages/daemon/internal/api/task_plan.go
+index eacb33d9701a..bebba714c255 100644
+--- a/packages/daemon/internal/api/task_plan.go
++++ b/packages/daemon/internal/api/task_plan.go
+@@ -358,4 +358,7 @@ func (s *server) authoredTask(task plan.Task, roles map[string]plan.RoleDef) (di
+ 		model = definition.Model
+ 	}
++	if !s.deployment.Lists(model) {
++		return dispatch.WorkflowTask{}, errors.New("task " + task.ID + " names the role " + plan.Quoted(input.Role) + ", whose model " + plan.Quoted(model) + " the deployment does not list; " + s.deployment.Listed() + ".")
++	}
+ 	repository, number, err := authoredPullRequest(input.PullRequest)
+ 	if err != nil {

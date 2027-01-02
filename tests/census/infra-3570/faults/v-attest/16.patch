@@ -1,0 +1,12 @@
+Fault: Remove the approved check on cancellation: once a task slot is cancelled, the Dispatch check drops the failing approved Verification check and keeps only the task evidence.
+Expect: after the cancellation: the Dispatch check at [0-9a-f]+ = \{.*Failing:\[\] .*want it read and failing exactly \["proof"\]
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+index b93051dee69f..ee6546a9bcd1 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -172,2 +172,5 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo,
+ 	results.Failing = append(results.Failing, taskResult.failing...)
++	if workflow != nil && slices.ContainsFunc(workflow.Tasks, func(slot workflowstore.TaskSlot) bool { return slot.Cancelled }) {
++		results.Failing = taskResult.failing
++	}
+ 	results.MissingEvidence, results.EvidenceHead = taskResult.missing, taskResult.evidenceHead

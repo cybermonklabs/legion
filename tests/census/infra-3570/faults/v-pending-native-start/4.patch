@@ -1,0 +1,13 @@
+Fault: after a daemon restart the runtime finds the running task process but reports it with its generation cleared to 0
+Expect: recover generation 17 = \{.*Incarnation:[^ ]+/0 .*\}, true, <nil>, want \{.*Incarnation:[^ ]+/17 
+diff --git a/packages/daemon/internal/runtime/sandbox/observe.go b/packages/daemon/internal/runtime/sandbox/observe.go
+index 3ce0a8670487..7651ab0f48ab 100644
+--- a/packages/daemon/internal/runtime/sandbox/observe.go
++++ b/packages/daemon/internal/runtime/sandbox/observe.go
+@@ -74,5 +74,5 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
+ 	}
+ 	slot, _ := token.Slot()
+-	loc := r.locatorFor(token, claim.Role(slot), pod.UID, generation)
++	loc := r.locatorFor(token, claim.Role(slot), pod.UID, 0)
+ 	state, connected := r.launchers.State(token, string(pod.UID))
+ 	switch {

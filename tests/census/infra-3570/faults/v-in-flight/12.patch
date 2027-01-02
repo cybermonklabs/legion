@@ -1,0 +1,11 @@
+Fault: the daemon's read of the open project pause ignores a pause the controller took
+Expect: the paused copy of .* launched .*want nothing while the controller's pause stands
+diff --git a/packages/daemon/internal/store/pause.go b/packages/daemon/internal/store/pause.go
+index 508ec67b71a8..bac85d2da8a1 100644
+--- a/packages/daemon/internal/store/pause.go
++++ b/packages/daemon/internal/store/pause.go
+@@ -321,3 +321,3 @@ func readOpenPause(ctx context.Context, tx pgx.Tx, project, lock string) (Pause,
+ 	return scanOpenPause(tx.QueryRow(ctx, `select `+pauseColumns+` from project_pauses
+-		where project = $1 and ended_at is null`+lock, project), project)
++		where project = $1 and ended_at is null and by_kind <> 'controller'`+lock, project), project)
+ }

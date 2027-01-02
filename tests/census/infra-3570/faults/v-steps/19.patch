@@ -1,0 +1,12 @@
+Fault: Settlement records a checker whose repository role resolves to implementation as review, a different type than its launch recorded
+Expect: settlement lost the checker type "implementation"
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+index ed1a483ebe9..ace7548e702 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+@@ -627,2 +627,5 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error
+ 			a.RoleType = cmp.Or(state.launchRoleTypes[launch], a.Definition.Type)
++			if a.RoleType == "implementation" && a.Definition.Type == "" && len(a.Definition.Attests) != 0 {
++				a.RoleType = "review"
++			}
+ 			state.decision, state.protectedTestEvidence = decision, protectedTest

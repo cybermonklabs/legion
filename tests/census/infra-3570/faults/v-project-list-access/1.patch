@@ -1,0 +1,20 @@
+Fault: both project lists (v1 and the v2 page) pass every project to an open reader, so the private project stays listed after its issue answers 404
+Expect: PROJECT_LIST_VISIBILITY active_after /api/v1/projects returned \[HID OPEN VISIBLE\], want \[OPEN VISIBLE\]
+diff --git a/packages/envoy/internal/dispatch/api/access/projects.go b/packages/envoy/internal/dispatch/api/access/projects.go
+index 11bab156818e..1390f02f7f31 100644
+--- a/packages/envoy/internal/dispatch/api/access/projects.go
++++ b/packages/envoy/internal/dispatch/api/access/projects.go
+@@ -33,3 +33,3 @@ const projectListOrder = `
+ var projectListQuery = projectListSelect + `
+-		where ` + access.ProjectClause("p.key", "$1") + projectListOrder
++		where ` + access.OpenClause("$1") + projectListOrder
+ 
+diff --git a/packages/envoy/internal/dispatch/api/access/v2_projects.go b/packages/envoy/internal/dispatch/api/access/v2_projects.go
+index dd21250c68e3..f5f22f902e1b 100644
+--- a/packages/envoy/internal/dispatch/api/access/v2_projects.go
++++ b/packages/envoy/internal/dispatch/api/access/v2_projects.go
+@@ -66,3 +66,3 @@ var projectV2Query = projectV2Select + `
+ 
+-var projectV2Visibility = ` where ` + access.ProjectClause("p.key", "$1")
++var projectV2Visibility = ` where ` + access.OpenClause("$1")
+ 

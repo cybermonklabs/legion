@@ -1,0 +1,11 @@
+Fault: Dispatch's status-controller match also accepts the last published status session, so a controller replaced while its write waits keeps the controller's status right and its fresh write is taken
+Expect: BRK-[0-9]+ is todo under "BRK-[0-9]+", want done under "BRK-[0-9]+"
+diff --git a/packages/envoy/internal/dispatch/api/core/project_controller.go b/packages/envoy/internal/dispatch/api/core/project_controller.go
+index 4c7d680b344a..4b87c53ab027 100644
+--- a/packages/envoy/internal/dispatch/api/core/project_controller.go
++++ b/packages/envoy/internal/dispatch/api/core/project_controller.go
+@@ -33,3 +33,3 @@ func (writer IssueWriter) ProvesProjectDaemon(project string) bool {
+ const (
+-	ControllerStatusSessionSelect = `select 1 from project_controllers where project_key = $1 and status_session = $2`
++	ControllerStatusSessionSelect = `select 1 from project_controllers where project_key = $1 and (status_session = $2 or published_status_session = $2)`
+ 	ControllerP0SessionSelect     = `select 1 from project_controllers where project_key = $1 and session = $2`

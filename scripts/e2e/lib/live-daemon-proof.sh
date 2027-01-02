@@ -64,6 +64,28 @@ port_nats=''
 check=setup
 started=''
 check_started=''
+live_daemon_selectors=()
+live_daemon_verbose=-test.v
+
+live_daemon_select() {
+  local arg explicit='' verbose=''
+  for arg in "$@"; do
+    case "$arg" in
+      -test.run=?*)
+        [ -z "$explicit" ] || refuse 'duplicate -test.run'
+        explicit=${arg#-test.run=}
+        ;;
+      -test.v)
+        [ -z "$verbose" ] || refuse 'duplicate -test.v'
+        verbose=1
+        ;;
+      *) refuse "unsupported test argument: $arg" ;;
+    esac
+  done
+  live_daemon_verbose=-test.v=test2json
+  if [ -n "$explicit" ]; then live_daemon_selectors+=("$explicit"); fi
+  if [ -n "${LEGION_GO_SHARD_FILTER:-}" ]; then live_daemon_selectors+=("$LEGION_GO_SHARD_FILTER"); fi
+}
 
 begin() { check=$1; check_started=$SECONDS; echo "== $check"; }
 note() { echo "   $*"; }
@@ -72,13 +94,13 @@ refuse() { echo "FAIL $check: $*" >&2; exit 2; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 build_daemon_driver() {
-  local api_package='' stamp=() race=()
+  local api_package='' stamp_flags=() race=()
   if [ -n "${2:-}" ]; then
     api_package=$(go -C "$root/packages/daemon" list -f '{{.ImportPath}}' ./internal/api) || return 1
   fi
-  mapfile -t stamp < <(nats_server_stamp "$root/packages/envoy" ${2:+"-X $api_package.contractOrder=$2"})
+  mapfile -t stamp_flags < <(nats_server_stamp "$root/packages/envoy" ${2:+"-X $api_package.contractOrder=$2"})
   [ "${LEGION_E2E_RACE:-}" != 1 ] || race=(-race)
-  go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${stamp[@]}" -o "$1" ./internal/daemon
+  go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${stamp_flags[@]}" -o "$1" ./internal/daemon
 }
 
 require_test_pg_dsn() {
@@ -182,13 +204,20 @@ live_daemon_proof() {
     timeout=$("$driver" -test.count=1 "$driver_timeout_flag") || fail "the driver did not print its deadline ($driver_timeout_flag)"
     note "the driver's $driver_timeout_flag gives the deadline $timeout"
   fi
+  local pattern listed
+  for pattern in "${live_daemon_selectors[@]}"; do
+    listed=$("$driver" -test.list "$pattern") ||
+      refuse "invalid Go test selection: $pattern"
+    grep -Fxq -- "$test_name" <<<"$listed" ||
+      refuse "$pattern selects no $test_name"
+  done
   pass
 
   begin proof
   LEGION_E2E_NATS_URL="nats://$nats_host:$port_nats" \
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     TMPDIR="$work" \
-    "$driver" -test.count=1 -test.timeout="$timeout" -test.v \
+    "$driver" -test.count=1 -test.timeout="$timeout" "$live_daemon_verbose" \
     -test.run "^$test_name\$" 2>&1 | tee "$evidence/proof.log" ||
     fail "the proof's driver failed; see $evidence/proof.log and $evidence/daemon.log"
   missing=$(go_tests_passed "$evidence/proof.log" "$test_name") ||

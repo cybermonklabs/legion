@@ -1,0 +1,15 @@
+Fault: A replacement-mode launch loses the shared part's Working with Legion section, so the legion operations (report, wait, refusal handling) never reach the agent
+Expect: want the parts \["pod\.md" "common\.md"\], each whole and in that order
+diff --git a/packages/daemon/internal/prompts/prompts.go b/packages/daemon/internal/prompts/prompts.go
+index f18d58c45ff3..f938623ebe62 100644
+--- a/packages/daemon/internal/prompts/prompts.go
++++ b/packages/daemon/internal/prompts/prompts.go
+@@ -228,3 +228,7 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
+ 	for _, parts := range every {
+-		if err := syncPrompt(c.composedPath(parts), joinParts(parts, source)); err != nil {
++		body := joinParts(parts, source)
++		if pod := source[podPart]; slices.Equal(parts, replacedParts()) && bytes.Contains(pod, []byte("### Working with Legion\n")) {
++			body = bytes.Replace(body, pod, pod[:bytes.Index(pod, []byte("### Working with Legion\n"))], 1)
++		}
++		if err := syncPrompt(c.composedPath(parts), body); err != nil {
+ 			return err

@@ -1,0 +1,12 @@
+Fault: the daemon drops every outstanding admission reservation when it boots, so after a restart it asks for a new grant instead of resending the saved reservation's request
+Expect: want one request: the saved reservation's key at revision 2 every time
+diff --git a/packages/daemon/internal/daemon/workflow_boot.go b/packages/daemon/internal/daemon/workflow_boot.go
+index 38770005abd..b7726b88a1a 100644
+--- a/packages/daemon/internal/daemon/workflow_boot.go
++++ b/packages/daemon/internal/daemon/workflow_boot.go
+@@ -35,2 +35,5 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run s
+ 		var err error
++		if _, err := tx.Exec(ctx, `delete from admission_slot_reservations`); err != nil {
++			return err
++		}
+ 		if reset, err = record.ResetGatesAfterEarlierRelease(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, startedAt); err != nil {

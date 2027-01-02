@@ -1,0 +1,12 @@
+Fault: a consumer's input counts once it is ready even when the consumer needs its protected delivery, so the ordinary consumer starts on ready but undelivered work
+Expect: the dependent did not stay waiting on its input pull
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..44234b12a98 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -626,5 +626,2 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 		}
+-		if w.needsTaskDelivery(task, *p) && !a.Delivered {
+-			return false
+-		}
+ 		if i := slices.IndexFunc(inputs, func(in AttemptInput) bool { return in.Attempt == a.ID }); i >= 0 {

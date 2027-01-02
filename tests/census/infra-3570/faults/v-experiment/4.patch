@@ -1,0 +1,11 @@
+Fault: The merge gate asks the owner-alone group for an independent pass of the architect's own work.
+Expect: the gate at the accepted revision lacks .*independent_pass.*want it admitted
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+index 66835125cf54..734e723bdefe 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+@@ -808,3 +808,3 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
+ 		if input := contributors[key]; w.suppliesPullOutput(input, w.Pull(repo, number)) {
+-			if w.Plan.Group != "owner-alone" && !passed[key] {
++			if !passed[key] {
+ 				expected := head

@@ -1,0 +1,10 @@
+Fault: the launch drops the workspace key of the confirmed placement, so every task starts in the issue's shared working copy instead of its own assigned directory at its own revision.
+Expect: native placement used shared directory .*want three distinct directories
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..9e4e817ae0c 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1084,2 +1084,3 @@ func (w *workflowRuntime) verifyTaskPane(ctx context.Context, rt *tmux.Runtime,
+ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue string, placement report.Placement) (taskLaunchSpec, error) {
++	placement.Workspace = ""
+ 	launch := taskLaunchSpec{Definition: taskLaunchDefinition(snapshot, attempt), Placement: placement, Snapshot: snapshot, Outside: issue != snapshot.Issue, WorkerIssue: issue}

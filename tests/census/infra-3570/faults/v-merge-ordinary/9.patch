@@ -1,0 +1,14 @@
+Fault: a task that checks other work and needs a producer makes that producer merge on its own, so a checking consumer selects a merge
+Expect: merge_plan_attests_test.go:[0-9]+: work merges on its own = true, want false
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+index bc1076c16698..cf45ce6ea4c4 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+@@ -125,2 +125,7 @@ func (p *Plan) separatelyMerges(task PlanTask, producesWork func(PlanTask) bool)
+ 	}
++	if slices.ContainsFunc(p.Tasks, func(other PlanTask) bool {
++		return other.Checking() && (slices.Contains(taskNeeds(other), task.ID) || slices.Contains(other.Attests, task.ID))
++	}) {
++		return true
++	}
+ 	return !slices.ContainsFunc(p.Tasks, func(other PlanTask) bool {

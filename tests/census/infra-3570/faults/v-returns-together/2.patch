@@ -1,0 +1,11 @@
+Fault: Each failing check settles its own round alone, so the first report returns the work before its peer check reports (reports applied one by one in either order).
+Expect: the first unnamed failure did not hold one round of both confirmed checks
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86aa..8d912d3d9c99 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -252,3 +252,3 @@ func (w *TaskWorkflow) captureFailureRound(ctx context.Context, tx pgx.Tx, a *Ta
+ 	}
+-	for i := range w.Attempts {
++	for i := range w.Attempts[:0] {
+ 		other := &w.Attempts[i]

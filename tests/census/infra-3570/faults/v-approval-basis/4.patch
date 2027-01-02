@@ -1,0 +1,13 @@
+Fault: After a person approves a newer version, Dispatch holds a task pinned to the earlier approved version on that approval alone, though its cited requirement stays approved
+Expect: take the approved task later: status=409
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
+index cf1b4992cfd..facbfea5eb7 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
+@@ -212,5 +212,5 @@ func (source *taskSourceApproval) documentApproved(ctx context.Context, tx pgx.T
+ 		citesGate = citesGate || named == artifact
+ 		basis, err := source.documentApproval(ctx, tx, named, ref.Pin)
+-		if err != nil || !basis.Approved {
++		if latest, _ := source.documentApproval(ctx, tx, named, 0); err != nil || !basis.Approved || ref.Pin > 0 && ref.Pin < latest.Version {
+ 			return false, err
+ 		}

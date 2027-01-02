@@ -1,0 +1,11 @@
+Fault: Treat a running background job as a wait even when the worker declared no wait
+Expect: the program got 1 prompts, want 2
+diff --git a/packages/daemon/internal/agentrun/open_task.go b/packages/daemon/internal/agentrun/open_task.go
+index 9e674635239..d23c00d5982 100644
+--- a/packages/daemon/internal/agentrun/open_task.go
++++ b/packages/daemon/internal/agentrun/open_task.go
+@@ -211,3 +211,3 @@ func (r *runner) endsItself(t *turn, ending journal.Ending, requests []savedRequ
+ 		return false
+-	case slices.ContainsFunc(r.running, func(job journal.Held) bool { return job.State != journal.HeldRuns }):
++	case len(r.running) != 0:
+ 		return false

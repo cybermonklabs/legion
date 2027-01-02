@@ -1,0 +1,17 @@
+Fault: the idle pass ends the agents of an issue still in the workflow once they are quiet past a 45-minute idle timer (idle shutdown restored)
+Expect: idle passes over the quiet agents of LEGION-[0-9]+, an issue in the workflow, queued .*; want nothing
+diff --git a/packages/daemon/internal/workflow/idle.go b/packages/daemon/internal/workflow/idle.go
+index 70f39e14b5b..536b5206409 100644
+--- a/packages/daemon/internal/workflow/idle.go
++++ b/packages/daemon/internal/workflow/idle.go
+@@ -3,2 +3,5 @@ package workflow
+ import (
++	"slices"
++	"time"
++
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+@@ -112,3 +115,3 @@ func leftToThePodPass(view pods.IdleView) bool {
+ 	if view.Phase != phase.Done || !record.OutOfWorkflow(view.Status) {
+-		return false
++		return !slices.ContainsFunc(view.Claims, func(c pods.IdleClaim) bool { return c.Live() && time.Since(c.ActivityAt) < 45*time.Minute })
+ 	}

@@ -1,0 +1,12 @@
+Fault: At the real start boundary, the daemon ignores the custody refusal of its last confirmation and starts the process of the launch it lost.
+Expect: the refused launch's claim = \{.* Locator:0x[0-9a-f]+ .* State:launching .*want it queued with no process and no launch charged
+diff --git a/packages/daemon/internal/daemon/task_start.go b/packages/daemon/internal/daemon/task_start.go
+index 0692c23aace..8ea718f8501 100644
+--- a/packages/daemon/internal/daemon/task_start.go
++++ b/packages/daemon/internal/daemon/task_start.go
+@@ -847,2 +847,5 @@ func (s *taskStart) confirmAgain(ctx context.Context, roleType string) error {
+ 	current, err := confirmTaskLaunch(ctx, s.client, s.launch.TaskLaunch, actual)
++	if taskCustodyRefusal(err) {
++		current, err = confirmed, nil
++	}
+ 	if err != nil {

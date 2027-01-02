@@ -1,0 +1,13 @@
+Fault: archive validation drops its rule that the Go module archives must hold at least one file, so a set in which no module archive contains a file is accepted.
+Expect: ^directory-only-module: unexpected validation exit 0$
+diff --git a/.github/scripts/dispatch-ci-input-validate.sh b/.github/scripts/dispatch-ci-input-validate.sh
+index 5483518f7b1b..234b3a0a9870 100755
+--- a/.github/scripts/dispatch-ci-input-validate.sh
++++ b/.github/scripts/dispatch-ci-input-validate.sh
+@@ -71,6 +71,4 @@ try:
+                 with contents.open(member) as source, target.open('xb') as output:
+                     shutil.copyfileobj(source, output)
+-    if not (work / 'go-modules').is_dir():
+-        raise ValueError('Go module proxy ZIPs contain no files')
+ except (OSError, ValueError, RuntimeError, tarfile.TarError, zipfile.BadZipFile):
+     sys.exit('Unable to read every Dispatch archive member safely')

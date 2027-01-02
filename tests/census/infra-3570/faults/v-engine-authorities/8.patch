@@ -1,0 +1,11 @@
+Fault: The daemon takes every 403 answer to an eviction as an accepted eviction
+Expect: ReplacePod after a 403 = .+, want kubernetes refused the eviction
+diff --git a/packages/daemon/internal/runtime/sandbox/evict.go b/packages/daemon/internal/runtime/sandbox/evict.go
+index fba0c434a1d..5a2d2796753 100644
+--- a/packages/daemon/internal/runtime/sandbox/evict.go
++++ b/packages/daemon/internal/runtime/sandbox/evict.go
+@@ -29,3 +29,3 @@ func (r *Runtime) evictRoundPod(ctx context.Context, name string, uid types.UID)
+ 	switch {
+-	case err == nil:
++	case err == nil, apierrors.IsForbidden(err):
+ 		return nil

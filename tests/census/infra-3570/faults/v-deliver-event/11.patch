@@ -1,0 +1,14 @@
+Fault: the outbox counts a start row as received once its launch was tried, so a refused launch leaves no retry
+Expect: the refused start left 0 outbox rows, want its one retry
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b59e7b0929d6..6cd9aac6f45a 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -1302,4 +1302,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
+ 	case record.SuperviseRequest:
+ 		done := r.supervise(ctx, row, value)
++		if value.Op == "start" {
++			done = nil
++		}
+ 		var finished *finishedWith
+ 		if done != nil && !errors.As(done, &finished) {

@@ -1,0 +1,13 @@
+Fault: Suppress the eventual decision: settlement never revisits a receipt once its stored decision is waiting, so the task stays stuck in testing
+Expect: has stored decision "waiting" at cursor [0-9]+, want "pass" at a positive cursor
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+index 1996c64cdac7..246e69c98cc1 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+@@ -331,5 +331,5 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
+ 			continue
+ 		}
+-		if decision == report.TaskWaiting || serial < a.CheckSerial || !w.testingInputsMatchPlan(a) {
++		if decision == report.TaskWaiting || saved == report.TaskWaiting || serial < a.CheckSerial || !w.testingInputsMatchPlan(a) {
+ 			continue
+ 		}

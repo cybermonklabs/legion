@@ -1,0 +1,13 @@
+Fault: a plan reference whose task lookup fails (a missing task or planning prose) resolves to another task of the referenced plan instead of being refused
+Expect: wanted plan refusal naming "dispatch://[^"]+", got 200
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+index 24d3c5fbaa8c..2f8c285eb5f1 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+@@ -226,2 +226,6 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
+ 	}
++	if len(plan.Tasks) > 0 {
++		need.TaskKey = plan.Tasks[0].TaskKey()
++		return accept(need)
++	}
+ 	return workflowstore.TaskNeed{}, notFound

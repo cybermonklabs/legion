@@ -1,0 +1,10 @@
+Fault: The pause no longer holds legacy role messages, so work goes to an unconverted role while the project is paused
+Expect: C's role message \(a role_message row of \S+ for \S+\) is not among the rows the pause holds
+diff --git a/packages/daemon/internal/record/outbox.go b/packages/daemon/internal/record/outbox.go
+index 15fb30ef4159..ef112d3e03f4 100644
+--- a/packages/daemon/internal/record/outbox.go
++++ b/packages/daemon/internal/record/outbox.go
+@@ -172,3 +172,2 @@ var pauseHolds = []pauseHold{
+ 	{kind: OutboxKindCapPrompt},
+-	{kind: OutboxKindRoleMessage},
+ 	{kind: OutboxKindUpdateAsk},

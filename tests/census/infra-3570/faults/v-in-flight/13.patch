@@ -1,0 +1,11 @@
+Fault: the import drops the deadline (wake time) of the serving session's open wait
+Expect: the import's waits = .*want the open wait .* waking at 2026-12-31T09:30:00Z
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe222763167..ee7c113e8ca 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -512,3 +512,3 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
+ 			input.Waits = append(input.Waits, dispatch.TaskImportWait{
+-				ID: run.Wait.ID, Attempt: attempt.ID, Session: run.Wait.Session, WakeAt: run.Wait.WakeAt, WaitingOn: run.Wait.WaitingOn,
++				ID: run.Wait.ID, Attempt: attempt.ID, Session: run.Wait.Session, WaitingOn: run.Wait.WaitingOn,
+ 			})

@@ -1,0 +1,24 @@
+Fault: the take no longer fences a slot another team holds, so a queued or racing second taker becomes a second owner of the same task
+Expect: both the .* and the .* took the task
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_custody.go b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+index 99706ff345e..377d1d51287 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_custody.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+@@ -119,8 +119,6 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
+ 		return report.TaskGrant{}, false, err
+ 	}
+-	if previous != nil && (!taskTeamMatches(previous.TeamRun, previous.TeamProject, take.TeamRun, project) ||
+-		!taskAuthorityMatches(previous.Authority, authority)) {
+-		return report.TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
+-	}
++	held := previous != nil && (!taskTeamMatches(previous.TeamRun, previous.TeamProject, take.TeamRun, project) ||
++		!taskAuthorityMatches(previous.Authority, authority))
+ 	if legacyRetry != nil {
+ 		take.Retry = legacyRetry
+@@ -133,5 +131,5 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
+ 		return grant, true, w.recordTaskTake(ctx, tx, project, take, grant)
+ 	}
+-	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
++	if !held && (!slot.Ready || slot.ReadinessRevision != take.ReadinessRevision) {
+ 		return report.TaskGrant{}, false, ErrTaskStale
+ 	}

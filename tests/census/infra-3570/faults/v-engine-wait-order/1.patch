@@ -1,0 +1,12 @@
+Fault: after a wait is registered the daemon runs no person-wait reconciliation, so the wait that an answer before its registration ended gets no resolution, and no live copy of the answer comes after registration
+Expect: missing wait resolution by reconciliation for [0-9a-f-]+ \(ask [0-9a-f-]+ revision [0-9a-f-]+, answer [0-9a-f-]+\)
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..7d6c4ed9374 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -3610,5 +3610,2 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
+ 	}
+-	if err := w.reconcilePersonWaits(ctx, snapshot); err != nil {
+-		return err
+-	}
+ 	local, err := w.readTaskIssueFacts(ctx, snapshot, team)

@@ -1,0 +1,11 @@
+Fault: a task that is already done (its task closed) keeps its old pass after a check names it failed, so its unmerged work is not returned.
+Expect: the failed report still supplies work or the stop changed its accepted receipt
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..0fe332b2219e 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -186,3 +186,3 @@ func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
+ 	slot := w.Slot(a.TaskKey)
+-	if w.TaskResultAttempt(slot) != a || w.byTaskKey[slot.Key].failedWhenClosed || a.Report == nil || a.Decision != report.TaskPass {
++	if w.TaskResultAttempt(slot) != a || w.byTaskKey[slot.Key].failedWhenClosed && slot.ClosedAt == nil || a.Report == nil || a.Decision != report.TaskPass {
+ 		return false

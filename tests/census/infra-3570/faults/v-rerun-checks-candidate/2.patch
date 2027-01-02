@@ -1,0 +1,11 @@
+Fault: With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, the gate still reuses a manual check's pass at the earlier head for a merge of the destination branch, before anyone decides there.
+Expect: before any decision at the merge: the gate at [0-9a-f]{40} = \{Read:true .*AcceptancePassed:true Failing:\[\] .*want the acceptance carried and failing \["proof" "rerun"\]
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+index b93051dee69..3ea02ac7c68 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -155,3 +155,3 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo,
+ 	manualResults := g.S.Deps.ForwardMergeManualResults
+-	if !manualResults && known && taskResult.accepted && len(taskResult.failing) == 0 && taskResult.forwardFrom != "" {
++	if known && taskResult.accepted && len(taskResult.failing) == 0 && taskResult.forwardFrom != "" {
+ 		if err := g.carryManualChecks(ctx, issueKey, repo, base, head, taskResult.forwardFrom, atHead, applicable); err != nil {

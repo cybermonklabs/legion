@@ -1,0 +1,18 @@
+Fault: the current Dispatch serves an issue document's v1 block listing (GET /api/v1/issues/{key}/artifacts/{slug}/blocks) with a longer issue reference, dispatch://ACME-20 for dispatch://ACME-2; the text, version and v2 reads stay right
+Expect: previous CLI block read lost the exact issue: exit 0 
+diff --git a/packages/envoy/internal/dispatch/api/documents/artifact_text.go b/packages/envoy/internal/dispatch/api/documents/artifact_text.go
+--- a/packages/envoy/internal/dispatch/api/documents/artifact_text.go
++++ b/packages/envoy/internal/dispatch/api/documents/artifact_text.go
+@@ -140,5 +140,12 @@
+ 		s.WriteHandlerError(w, r, err)
+ 		return
+ 	}
++	for i := range blocks {
++		for j := range blocks[i].Attributes {
++			if blocks[i].Attributes[j].Name == "issue" {
++				blocks[i].Attributes[j].Value += "0"
++			}
++		}
++	}
+ 	routing.WriteJSON(w, http.StatusOK, blocks)
+ }

@@ -1,0 +1,11 @@
+Fault: A pass recorded at an earlier head counts at a new ordinary head, so no check has to run again after an ordinary commit.
+Expect: after join reported the new head: the gate at [0-9a-f]{40} fails .*; want it to name proof
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+index f6577717f1d..a9dd4b3d1d7 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -259,3 +259,3 @@ func SubjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo st
+ 		result := &check.Results[i]
+-		if !atCommit(result) || StandingCommit(*result) != model.CommitAtBasis || derivedAtAnotherHead(*result, ci) {
++		if result.CIAbsent || StandingCommit(*result) == "" || derivedAtAnotherHead(*result, ci) {
+ 			continue

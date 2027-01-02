@@ -1,0 +1,18 @@
+Fault: the earlier tmux launcher: the pane start never opens the task's assigned working copy, so both separate workers start in the issue's shared directory and the blocked task starts as well.
+Expect: native placement used shared directory .*want three distinct directories
+diff --git a/packages/daemon/internal/runtime/tmux/spawn.go b/packages/daemon/internal/runtime/tmux/spawn.go
+index 98f5b3f2182..96f04d5731d 100644
+--- a/packages/daemon/internal/runtime/tmux/spawn.go
++++ b/packages/daemon/internal/runtime/tmux/spawn.go
+@@ -480,11 +480,2 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start
+ 	workDir := issueDir
+-	if spec.TaskWorktree != nil {
+-		if r.provisionTask == nil {
+-			return runtime.Locator{}, fmt.Errorf("spawn %s: the tmux runtime has no task workspace provisioner", spec.Claim)
+-		}
+-		workDir, err = r.provisionTask(ctx, spec.Issue, spec.Repository, spec.DefaultBranch, *spec.TaskWorktree)
+-		if err != nil {
+-			return runtime.Locator{}, fmt.Errorf("spawn %s: provision the task workspace: %w", spec.Claim, err)
+-		}
+-	}
+ 	resumedByID := spec.ResumeSession

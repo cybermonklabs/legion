@@ -1,0 +1,11 @@
+Fault: The task read skips an open launch confirmed before a newer one, so an older unread task is hidden and the worker gets no task
+Expect: only the older launch has not yet been read: status=404
+diff --git a/packages/envoy/internal/dispatch/api/issues/agent_task.go b/packages/envoy/internal/dispatch/api/issues/agent_task.go
+index 74b380a5ba88..eb4b6974642f 100644
+--- a/packages/envoy/internal/dispatch/api/issues/agent_task.go
++++ b/packages/envoy/internal/dispatch/api/issues/agent_task.go
+@@ -95,3 +95,3 @@ func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task repor
+ 		launch.Reported = launch.Reported || slices.Contains(reported, fmt.Sprintf("%s:%d", launch.Attempt, launch.Number))
+-		if launch.Retired || launch.Reported {
++		if launch.Retired || launch.Reported || newest != launch {
+ 			continue

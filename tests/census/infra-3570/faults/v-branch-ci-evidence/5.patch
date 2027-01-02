@@ -1,0 +1,16 @@
+Fault: another job's success at the head decides a check, so an unrelated pass replaces the recorded CI failure instead of leaving it intact.
+Expect: k3 at H1 is published .*after job B passed, want it as before
+diff --git a/packages/envoy/internal/dispatch/api/delivery/check_states_ci.go b/packages/envoy/internal/dispatch/api/delivery/check_states_ci.go
+index 7485b12ea777..90aa58366543 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/check_states_ci.go
++++ b/packages/envoy/internal/dispatch/api/delivery/check_states_ci.go
+@@ -130,4 +130,9 @@ func (r checkStatesRead) answers(ctx context.Context, head checkkit.CheckStateHe
+ 			answer = checkStatesBridgeAnswer(answer, hasFallback, p.check, p.name, r.at)
+ 		} else {
++			for _, other := range selected {
++				if other.Conclusion == "success" {
++					selection = other
++				}
++			}
+ 			ci, result := checkkit.CiAnswerOfSelection(p.check, p.name, r.at, selection, byID, checkkit.CiCaseReadFailed)
+ 			if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {

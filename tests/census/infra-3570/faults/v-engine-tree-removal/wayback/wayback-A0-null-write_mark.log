@@ -1,0 +1,173 @@
+# run A: kept rows with first_reading = 7; main 973174ffebd8 -> ac7fa22f; 2027-01-02T08:24:32Z
+scratch database: f08wb_run_a
+migrated to main's schema, version 20270101215502
+columns of outbox before the rows: id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, held_by_pause, state_seq, state_at, state_tx, awaits_pod_since, project, first_publish, refusals, send_fault, first_reading, task_check_failure, first_attempt_at
+columns of task_branch_rows_removed before the rows: id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, write_mark, held_by_pause, state_seq, state_at, state_tx, awaits_pod_since, project, first_publish, first_reading, task_check_failure, first_attempt_at
+columns of daemon_task_writes_removed before the rows: id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, write_mark, held_by_pause, state_seq, state_at, state_tx, awaits_pod_since, project, first_publish, first_reading, task_check_failure, first_attempt_at
+columns of task_branch_rows_removed before the way back: id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, write_mark, held_by_pause, state_seq, state_at, state_tx, awaits_pod_since, project, first_publish, first_reading, task_check_failure, first_attempt_at
+kept row in task_branch_rows_removed: {"id": 1001, "kind": "task_branch", "issue": "LEGION-1", "next_at": "2026-12-31T10:00:00+00:00", "payload": {"task": "api", "heads": {"legion/LEGION-1.ui": "1111111111111111111111111111111111111111"}, "attempt": 1, "generation": 2}, "project": "LEGION", "attempts": 2, "state_at": null, "state_tx": null, "state_seq": null, "created_at": "2026-12-31T09:00:00+00:00", "last_error": "boom", "write_mark": null, "lease_token": "", "lease_until": null, "first_publish": null, "first_reading": 7, "held_by_pause": null, "awaits_pod_since": null, "first_attempt_at": null, "task_check_failure": null}
+columns of daemon_task_writes_removed before the way back: id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, write_mark, held_by_pause, state_seq, state_at, state_tx, awaits_pod_since, project, first_publish, first_reading, task_check_failure, first_attempt_at
+kept row in daemon_task_writes_removed: {"id": 1002, "kind": "issue_branch", "issue": "LEGION-2", "next_at": "2026-12-31T10:00:00+00:00", "payload": {"base": "main", "branch": "legion/LEGION-2", "generation": 1}, "project": "LEGION", "attempts": 2, "state_at": null, "state_tx": null, "state_seq": null, "created_at": "2026-12-31T09:00:00+00:00", "last_error": "boom", "write_mark": null, "lease_token": "", "lease_until": null, "first_publish": null, "first_reading": 7, "held_by_pause": null, "awaits_pod_since": null, "first_attempt_at": null, "task_check_failure": null}
+outbox row before the way back: none
+way back chain: 91 migrations, newest first
+first_reading before the way back: outbox.first_reading=true, task_branch_rows_removed.first_reading=true, daemon_task_writes_removed.first_reading=true
+[01] 20270101215502_outbox_first_attempt.up.sql: ran
+[02] 20270101215501_resumed_goal_spec.up.sql: ran
+[03] 20270101215500_step_starts_ended_at.up.sql: ran
+[04] 20270101210706_task_launch_prepared_pod.up.sql: header says it carries no way back; skipped
+[05] 20270101205600_task_return_basis.up.sql: header says it carries no way back; skipped
+[06] 20270101200110_pause_task_starts.up.sql: ran
+[07] 20270101105141_outbox_task_check_failure.up.sql: ran
+[08] 20270101090740_actor_owners.up.sql: ran
+[09] 20270101050546_task_launch_sandbox_worktree.up.sql: ran
+[10] 20270101045300_kept_outbox_rows_first_reading.up.sql: way back text:
+begin;
+alter table if exists task_branch_rows_removed drop column if exists first_reading;
+alter table if exists daemon_task_writes_removed drop column if exists first_reading;
+delete from schema_version where version = 20270101045300;
+commit;
+[10] 20270101045300_kept_outbox_rows_first_reading.up.sql: ran
+     first_reading after it: outbox.first_reading=true, task_branch_rows_removed.first_reading=false, daemon_task_writes_removed.first_reading=false
+[11] 20270101045242_outbox_first_reading.up.sql: way back text:
+begin;
+alter table outbox drop column if exists first_reading;
+delete from schema_version where version = 20270101045242;
+commit;
+[11] 20270101045242_outbox_first_reading.up.sql: ran
+     first_reading after it: outbox.first_reading=false, task_branch_rows_removed.first_reading=false, daemon_task_writes_removed.first_reading=false
+[12] 20270101030455_claims_architect_exit.up.sql: ran
+[13] 20270101030454_claims_operator_tree.up.sql: ran
+[14] 20261231224926_task_launch_settled.up.sql: ran
+[15] 20261231101630_claims_end_cause.up.sql: ran
+[16] 20261231045000_claims_exhausted_at.up.sql: ran
+[17] 20261231044700_task_launch_branch.up.sql: ran
+[18] 20261230232303_issue_versions.up.sql: ran
+[19] 20261230195906_claims_boot_relaunch_owed.up.sql: ran
+[20] 20261230032324_taskway_runs_and_turn_ends.up.sql: ran
+[21] 20261229215009_recover_quiet_tree_notices.up.sql: ran
+[22] 20261229143831_kept_forgotten.up.sql: ran
+[23] 20261229130633_dispatch_recovery_generations.up.sql: ran
+[24] 20261229083200_selected_claim_states.up.sql: ran
+[25] 20261229081038_admission_blockers.up.sql: header says it carries no way back; skipped
+[26] 20261228174929_open_check_claims_over.up.sql: ran
+[27] 20261228153533_task_take_outbox_position.up.sql: header says it carries no way back; skipped
+[28] 20261228153532_issue_stop_actor.up.sql: ran
+[29] 20261228153531_linger_spared.up.sql: ran
+[30] 20261228153530_check_states_dropped.up.sql: ran
+[31] 20261228153529_admission_timer_notices_dropped.up.sql: ran
+[32] 20261228153528_close_request_status_rows.up.sql: ran
+[33] 20261228153527_claims_native_task_start_binding.up.sql: ran
+[34] 20261228153526_engine_timer_notices_dropped.up.sql: ran
+[35] 20261228153525_issue_stop_seq.up.sql: ran
+[36] 20261228153524_closed_check_controller_notices_dropped.up.sql: ran
+[37] 20261228153523_issue_todo_move_seq.up.sql: ran
+[38] 20261228153522_published_notice_key_payload.up.sql: ran
+[39] 20261228153521_task_scope_end.up.sql: header says it carries no way back; skipped
+[40] 20261228153520_round_and_close_read_nothing.up.sql: ran
+[41] 20261228153519_issue_stops_seen.up.sql: ran
+[42] 20261228153518_admission_slot_reservations.up.sql: ran
+[43] 20261228153517_dispatch_cancelled_close_seq.up.sql: ran
+[44] 20261228153516_legacy_prepared_join_inputs.up.sql: ran
+[45] 20261228153515_task_launch_recovery_notice.up.sql: ran
+[46] 20261228153514_outside_task_grant_fence.up.sql: ran
+[47] 20261228153513_production_check_retry_floor.up.sql: ran
+[48] 20261228153512_github_read_rows_removed.up.sql: ran
+[49] 20261228153511_outside_task_release_receipts.up.sql: header says it carries no way back; skipped
+[50] 20261228153510_outside_task_request_history.up.sql: header says it carries no way back; skipped
+[51] 20261228153509_issue_stopped_by.up.sql: ran
+[52] 20261228153508_task_launch_execution.up.sql: header says it carries no way back; skipped
+[53] 20261228153507_task_take_basis.up.sql: header says it carries no way back; skipped
+[54] 20261228153506_merge_head_confirmation.up.sql: ran
+[55] 20261228153505_outside_task_custody.up.sql: header says it carries no way back; skipped
+[56] 20261228153504_retained_task_history.up.sql: ran
+[57] 20261228153503_issue_stopped_by.up.sql: ran
+[58] 20261228153502_task_launch_custody.up.sql: header says it carries no way back; skipped
+[59] 20261228153501_workflow_report_launches.up.sql: ran
+[60] 20261228153500_task_retros.up.sql: ran
+[61] 20261228153459_explicit_non_merging_tasks.up.sql: ran
+[62] 20261228153458_task_workflow_imports.up.sql: header says it carries no way back; skipped
+[63] 20261228153457_outbox_send_fault.up.sql: ran
+[64] 20261228153357_role_epochs.up.sql: header says it carries no way back; skipped
+[65] 20261228073801_obligation_timers_removed.up.sql: ran
+[66] 20261227120818_refusal_keys.up.sql: ran
+[67] 20261226063429_agent_conversations_codex.up.sql: header says it carries no way back; skipped
+[68] 20261225235356_unowned_release_removed.up.sql: ran
+[69] 20261225235355_controller_provider_notices_dropped.up.sql: ran
+[70] 20261225235306_claims_release_stopped.up.sql: ran
+[71] 20261225235305_claims_end_kept_task.up.sql: ran
+[72] 20261225235304_claims_over.up.sql: ran
+[73] 20261225235303_stop_rule_marks_removed.up.sql: ran
+[74] 20261225235302_pause_stops_of_the_controller.up.sql: ran
+[75] 20261225235301_claim_suspension_removed.up.sql: ran
+[76] 20261225235300_backstop_wakes_removed.up.sql: ran
+[77] 20261225235259_suspension_removed.up.sql: ran
+[78] 20261225235258_idle_release_removed.up.sql: ran
+[79] 20261224171038_review_heads_sha256.up.sql: header says it carries no way back; skipped
+[80] 20261224115614_carried_task_attestations.up.sql: ran
+[81] 20261224115613_verifying_over.up.sql: ran
+[82] 20261224115612_ended_unmerged.up.sql: ran
+[83] 20261224110445_delivery_answered_failures.up.sql: ran
+[84] 20261224080503_goal_checks.up.sql: ran
+[85] 20261224055525_worker_message_fences.up.sql: ran
+[86] 20261224053600_agent_conversations_start_estimated.up.sql: ran
+[87] 20261224034600_worker_event_ids.up.sql: header says it carries no way back; skipped
+[88] 20261224031758_task_preparation_removed.up.sql: way back text:
+begin;
+do $$
+declare
+  kept_columns text;
+begin
+  if to_regclass('task_branch_rows_removed') is null then
+    return;
+  end if;
+  select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into kept_columns
+  from information_schema.columns
+  where table_schema = current_schema() and table_name = 'outbox' and is_generated = 'NEVER'
+    and not (is_identity = 'YES' and identity_generation = 'ALWAYS');
+  execute format('insert into outbox (%s) select %s from task_branch_rows_removed', kept_columns, kept_columns);
+end;
+$$;
+drop table if exists task_branch_rows_removed;
+drop index outbox_project_kind_due;
+create index outbox_project_kind_due on outbox (project, kind, next_at)
+  where kind in ('supervise', 'issue_suspend', 'issue_bundle', 'issue_release',
+    'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
+    'task_branch', 'task_attestation_read', 'check_wake', 'check_look', 'check_bound', 'retro_bound',
+    'wait_due', 'core_point');
+delete from schema_version where version = 20261224031758;
+commit;
+[88] 20261224031758_task_preparation_removed.up.sql: FAILED: SQLSTATE 23502: null value in column "write_mark" of relation "outbox" violates not-null constraint (detail="Failing row contains (1001, task_branch, LEGION-1, {\"task\": \"api\", \"heads\": {\"legion/LEGION-1.ui\": \"111111111111111..., 2, 2026-12-31 10:00:00+00, boom, 2026-12-31 09:00:00+00, , null, null, null, null, null, null, LEGION, null, null)." where="SQL statement \"insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, held_by_pause, state_seq, state_at, state_tx, awaits_pod_since, first_publish, write_mark) select id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, held_by_pause, state_seq, state_at, state_tx, awaits_pod_since, first_publish, write_mark from task_branch_rows_removed\"\nPL/pgSQL function inline_code_block line 12 at EXECUTE")
+failing way back text:
+begin;
+do $$
+declare
+  kept_columns text;
+begin
+  if to_regclass('task_branch_rows_removed') is null then
+    return;
+  end if;
+  select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into kept_columns
+  from information_schema.columns
+  where table_schema = current_schema() and table_name = 'outbox' and is_generated = 'NEVER'
+    and not (is_identity = 'YES' and identity_generation = 'ALWAYS');
+  execute format('insert into outbox (%s) select %s from task_branch_rows_removed', kept_columns, kept_columns);
+end;
+$$;
+drop table if exists task_branch_rows_removed;
+drop index outbox_project_kind_due;
+create index outbox_project_kind_due on outbox (project, kind, next_at)
+  where kind in ('supervise', 'issue_suspend', 'issue_bundle', 'issue_release',
+    'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
+    'task_branch', 'task_attestation_read', 'check_wake', 'check_look', 'check_bound', 'retro_bound',
+    'wait_due', 'core_point');
+delete from schema_version where version = 20261224031758;
+commit;
+schema_version after the way back: 20270101210706
+table task_branch_rows_removed: present, columns id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, write_mark, held_by_pause, state_seq, state_at, state_tx, awaits_pod_since, project, first_publish
+still kept in task_branch_rows_removed: {"id": 1001, "kind": "task_branch", "issue": "LEGION-1", "next_at": "2026-12-31T10:00:00+00:00", "payload": {"task": "api", "heads": {"legion/LEGION-1.ui": "1111111111111111111111111111111111111111"}, "attempt": 1, "generation": 2}, "project": "LEGION", "attempts": 2, "state_at": null, "state_tx": null, "state_seq": null, "created_at": "2026-12-31T09:00:00+00:00", "last_error": "boom", "write_mark": null, "lease_token": "", "lease_until": null, "first_publish": null, "held_by_pause": null, "awaits_pod_since": null}
+table daemon_task_writes_removed: present, columns id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, write_mark, held_by_pause, state_seq, state_at, state_tx, awaits_pod_since, project, first_publish
+still kept in daemon_task_writes_removed: {"id": 1002, "kind": "issue_branch", "issue": "LEGION-2", "next_at": "2026-12-31T10:00:00+00:00", "payload": {"base": "main", "branch": "legion/LEGION-2", "generation": 1}, "project": "LEGION", "attempts": 2, "state_at": null, "state_tx": null, "state_seq": null, "created_at": "2026-12-31T09:00:00+00:00", "last_error": "boom", "write_mark": null, "lease_token": "", "lease_until": null, "first_publish": null, "held_by_pause": null, "awaits_pod_since": null}
+columns of outbox after the way back: id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, held_by_pause, state_seq, state_at, state_tx, awaits_pod_since, project, first_publish, write_mark
+outbox row after the way back: none
+FATAL: stopped at the way back of 20261224031758_task_preparation_removed.up.sql
+exit: 1

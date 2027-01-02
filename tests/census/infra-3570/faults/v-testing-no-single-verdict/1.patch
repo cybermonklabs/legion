@@ -1,0 +1,13 @@
+Fault: Dispatch's report write refuses a valid tester report that omits a verdict (the verdict requirement of review tasks also applies to testing tasks)
+Expect: record the tester's report: status=400 body=.*requires its verdict
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index ed5f7e23092a..582adc9bcdb7 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -289,5 +289,5 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
+ 		return core.TaskDecision{}, core.ErrReportStale
+ 	}
+-	if checking && !task.Testing() && facts.Verdict == "" {
++	if checking && facts.Verdict == "" {
+ 		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a review or acceptance task requires its verdict")
+ 	}

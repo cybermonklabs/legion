@@ -1,0 +1,11 @@
+Fault: a 403 on the eviction is treated as success, so a false replacement is claimed when the original pod still stands or the read fails
+Expect: ReplacePod after a 403 = .*want
+diff --git a/packages/daemon/internal/runtime/sandbox/evict.go b/packages/daemon/internal/runtime/sandbox/evict.go
+index fba0c434a1d6..dbf1eb5e9fd3 100644
+--- a/packages/daemon/internal/runtime/sandbox/evict.go
++++ b/packages/daemon/internal/runtime/sandbox/evict.go
+@@ -36,3 +36,3 @@ func (r *Runtime) evictRoundPod(ctx context.Context, name string, uid types.UID)
+ 	case apierrors.IsForbidden(err):
+-		err = r.forbiddenEviction(ctx, name, uid, err)
++		err = nil
+ 	default:

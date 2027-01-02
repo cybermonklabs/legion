@@ -1,0 +1,13 @@
+Fault: Skip the absent state: an applicable check with no published state neither waits nor counts as not passed
+Expect: inconclusive history owed \[\], want one owner message identifying
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+index d227090afa8b..987f50249771 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+@@ -428,5 +428,5 @@ func testingCheckVerdicts(set *TaskCheckSet, ids []string) (waiting, failed bool
+ 			continue
+ 		case check.Cursor == 0:
+-			waiting = true
++			continue
+ 		case check.State == model.PassStandsNo && check.Reason == model.PassSubjectReasonFail:
+ 			failed = true

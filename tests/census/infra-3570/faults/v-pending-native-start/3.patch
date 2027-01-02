@@ -1,0 +1,13 @@
+Fault: boot recovery takes a clean finder miss for an issued generation as proof that no process runs, so it clears the launch the original may still hold
+Expect: the finder miss must hold the unaccounted generation: <nil>
+diff --git a/packages/daemon/internal/daemon/boot_relaunch.go b/packages/daemon/internal/daemon/boot_relaunch.go
+index 9d464acea794..20dd64da54c0 100644
+--- a/packages/daemon/internal/daemon/boot_relaunch.go
++++ b/packages/daemon/internal/daemon/boot_relaunch.go
+@@ -234,5 +234,5 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
+ 	_, readsPreparedPod := finder.(runtime.PreparedTaskPodReader)
+ 	cleanMiss := readErr == nil && !found
+-	unlocatedAbsent := cleanMiss && verifiesAbsence && verifier.TaskProcessMissProvesAbsence()
++	unlocatedAbsent := cleanMiss || verifiesAbsence && verifier.TaskProcessMissProvesAbsence()
+ 	for _, launch := range launches {
+ 		if launch.ProcessGeneration != c.Generation || !isOutsideTaskLaunch(launch) || launch.ProcessLocator == nil {

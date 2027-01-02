@@ -1,0 +1,11 @@
+Fault: after a person stops an issue whose pod was held, the old-protocol architect stays held (the pod check still refuses it) while both workers are released
+Expect: after the person's Todo the old-protocol architect did not resume its conversation
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb325..879daf30f939 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -225,3 +225,3 @@ func (w *workflowRuntime) podTriesStopped(ctx context.Context, c supervise.Claim
+ 		round, err = record.PodRound(ctx, tx, c.Issue)
+-		return false, err
++		return c.Role == claim.RoleArchitect && round > 1, err
+ 	})

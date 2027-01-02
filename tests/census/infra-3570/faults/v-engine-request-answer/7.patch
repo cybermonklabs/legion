@@ -1,0 +1,14 @@
+Fault: a status write whose answer was lost counts as delivered once Dispatch shows the status, so the row ends without the refused reason reaching the architect
+Expect: want the reason attempted again on the run that ends the row
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b59e7b0929d..3468549b1e1 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -1567,4 +1567,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
+ 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
+ 	}
++	if issue.Status == payload.Status {
++		return nil
++	}
+ 	proceed, err := rule.firstAttempt(ctx, r, row, payload, issue)
+ 	if err != nil || !proceed {

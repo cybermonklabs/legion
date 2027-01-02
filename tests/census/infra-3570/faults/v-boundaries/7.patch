@@ -1,0 +1,14 @@
+Fault: plan selection files a new child issue under the parent for a child key that has no Dispatch issue, instead of refusing the selection
+Expect: wanted plan refusal naming "[A-Z0-9]+-9999", got 200
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+index 24d3c5fbaa8c..2db6b95e3cfe 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+@@ -118,5 +118,6 @@ func validatePlanChild(ctx context.Context, tx pgx.Tx, issue string, task workfl
+ 	}
+ 	if !ok {
+-		return core.Errorf(apicode.PlanInput, "task %s names missing or inaccessible child issue %s", task.ID, task.ChildIssue)
++		_, err := tx.Exec(ctx, `insert into issues select (jsonb_populate_record(null::issues, to_jsonb(p) || jsonb_build_object('key', $1::text, 'number', split_part($1::text, '-', 2)::int, 'parent_key', $2::text))).* from issues p where p.key = $2`, task.ChildIssue, issue)
++		return err
+ 	}
+ 	var child bool

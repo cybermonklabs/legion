@@ -1,0 +1,16 @@
+Fault: the candidate's plan registration refuses again, as the earlier release did, a task whose role has no role block anywhere (control-no-role-block), so the earlier client's plan selection is refused
+Expect: register version 1 = 409 .*PLAN_REFUSED.*names the role checker, which neither Legion, the plan nor the repository's \.legion/roles defines
+diff --git a/packages/daemon/internal/api/task_plan.go b/packages/daemon/internal/api/task_plan.go
+index eacb33d9701a..716b3467c5e2 100644
+--- a/packages/daemon/internal/api/task_plan.go
++++ b/packages/daemon/internal/api/task_plan.go
+@@ -349,5 +349,8 @@ func (s *server) authoredTask(task plan.Task, roles map[string]plan.RoleDef) (di
+ 		return dispatch.WorkflowTask{}, errors.New("a task names a prerequisite or parent outside its selected plan")
+ 	}
+-	definition := roles[input.Role]
++	definition, defined := roles[input.Role]
++	if !defined {
++		return dispatch.WorkflowTask{}, errors.New("task " + task.ID + " names the role " + plan.Quoted(input.Role) + ", which neither Legion, the plan nor the repository's .legion/roles defines.")
++	}
+ 	typ := string(definition.Type)
+ 	if input.Role == "joiner" {

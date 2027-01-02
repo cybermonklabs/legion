@@ -1,0 +1,13 @@
+Fault: the daemon drops a Dispatch park event of an issue its own stop already holds: the delivery is marked processed but its change is never applied, so one of the two events has no effect.
+Expect: did not commit [0-9]+ and title "Move the issue to (icebox|backlog) while the reply is held" while the daemon.s statistics read was pending
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f843..731a2074824c 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -2439,2 +2439,6 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
+ 		}
++		if current != nil && current.StoppedBy == hint.Issue {
++			_, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", event, fact)
++			return false, err
++		}
+ 		if !options.fromSnapshot && preparedStop == nil && current != nil && !workflow.ClosedHere(*current) && !fact.ExplicitStop {

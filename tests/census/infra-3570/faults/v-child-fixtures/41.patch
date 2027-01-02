@@ -1,0 +1,12 @@
+Fault: The failure hour ends one hour after the newest retained failure
+Expect: the failed architect waits on .*before restart, want its launch held until
+diff --git a/packages/daemon/internal/supervise/budgets.go b/packages/daemon/internal/supervise/budgets.go
+--- a/packages/daemon/internal/supervise/budgets.go
++++ b/packages/daemon/internal/supervise/budgets.go
+@@ -181,5 +181,5 @@ func launchFailuresFullAt(times []time.Time, limit int, now time.Time) (time.Time, bool) {
+ 	if len(within) < limit {
+ 		return time.Time{}, false
+ 	}
+-	return within[len(within)-limit].Add(launchFailureWindow), true
++	return within[len(within)-1].Add(launchFailureWindow), true
+ }

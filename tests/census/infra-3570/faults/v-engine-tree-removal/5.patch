@@ -1,0 +1,11 @@
+Fault: A person's stop of the root P leaves P's own claims without the shutdown, so P's original agent survives
+Expect: after the launcher took the rows of the stop: the launcher ended LEGION-520's original agent 0 times and it is alive=true, want it ended
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d8..c19b74fe4e9 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -840,3 +840,3 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue,
+ 		}
+-		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) || fenced[member.Key] {
++		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key) || fenced[member.Key] {
+ 			continue

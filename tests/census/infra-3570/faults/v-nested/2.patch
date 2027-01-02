@@ -1,0 +1,20 @@
+Fault: the revised plan's cycle checks are omitted (the task plan's merge-wait check and the plan write's dependency-graph check), so Dispatch selects a plan whose checks wait on the consumers of each other's protected delivery
+Expect: (refuse the plan whose check waits for its own delivery: )?status=200 body=\{"id":"[0-9a-f-]{36}","issue":"[A-Z0-9]+-[0-9]+","generation":[0-9]+
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+index 24d3c5fbaa8c..de7043b7e1eb 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+@@ -325,3 +325,3 @@ func AssertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, holder treelocks.
+ 	cycle, err := workflowstore.NewDependencyGraph(tx, holder).PlanCycle(ctx, plan)
+-	if err != nil || len(cycle) == 0 {
++	if err != nil || len(cycle) >= 0 {
+ 		return err
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..b7a16e0240a5 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -293,3 +293,3 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
+ 	}
+-	return validateTaskMergeWaits(issue, tasks)
++	return nil
+ }

@@ -1,0 +1,12 @@
+Fault: the take-position check no longer holds a stop made after the attempt was taken, so the attempt's first launch lifts the stop and starts the stopped worker
+Expect: pre-stop attempt [0-9a-f-]+ changed the claim: mark=[0-9]+ -> 0, state=launching
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index a35a418bb7d9..5bce642e71b9 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -378,5 +378,2 @@ func (m *Machine) liftStopAt(ctx context.Context, takePosition *int64) error {
+ 	}
+-	if takePosition != nil && m.claim.StopHolds() && *takePosition <= max(m.claim.StoppedStartRow, 0) {
+-		return ErrStopHolds
+-	}
+ 	if m.claim.StoppedStartRow == 0 {

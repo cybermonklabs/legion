@@ -1,0 +1,14 @@
+Fault: The outbox that runs the stop of P closes the outside team's grant of the grandchild's task, which takes the team's active original attempt from it
+Expect: Dispatch received .POST /api/v2/issues/LEGION-562/tasks/build/release/close., want no release of LEGION-562's task from its outside team
+diff --git a/packages/daemon/internal/daemon/task_outside.go b/packages/daemon/internal/daemon/task_outside.go
+index 2a2734791b78..663f7ac3bed5 100644
+--- a/packages/daemon/internal/daemon/task_outside.go
++++ b/packages/daemon/internal/daemon/task_outside.go
+@@ -297,2 +297,7 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row rec
+ 	client := w.taskIssues.client
++	if own, err := readOutsideTaskSnapshot(ctx, client.WorkflowSnapshot, issue); err == nil {
++		for _, slot := range taskSlots(own) {
++			_, _, _ = closeOwnedOutsideTaskGrant(ctx, client, issue, slot, outsideTeamTaskReleaseID(issue, issue, slot))
++		}
++	}
+ 	sources, err := w.bootStore.OutsideTaskSources(ctx, issue)

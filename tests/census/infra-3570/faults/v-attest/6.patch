@@ -1,0 +1,12 @@
+Fault: a task that needs a returned and rechecked input binds that input's original, untested attempt instead of the checked one, so it cannot start on the checked work.
+Expect: confirm launch 1 at [0-9a-f]+: status=409 body=.*the run or launch is not current
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..a8c6eef19acd 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -629,2 +629,5 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 		}
++		for prev := w.Attempt(a.Previous); prev != nil && prev.TaskKey == a.TaskKey && prev.Report != nil; prev = w.Attempt(prev.Previous) {
++			a = prev
++		}
+ 		if i := slices.IndexFunc(inputs, func(in AttemptInput) bool { return in.Attempt == a.ID }); i >= 0 {

@@ -1,0 +1,11 @@
+Fault: A single send commits two rows with distinct message IDs before the receiver wakes.
+Expect: the committed send left 2 messages, want 1
+diff --git a/packages/daemon/internal/engine/pg.go b/packages/daemon/internal/engine/pg.go
+index 82cca3bc20d..2e8166fadaf 100644
+--- a/packages/daemon/internal/engine/pg.go
++++ b/packages/daemon/internal/engine/pg.go
+@@ -33,3 +33,3 @@ func forgetStatement(f *FactMark) pg.Statement {
+ func sendStatement(project string, key Key, kind MessageKind, payload []byte) pg.Statement {
+-	return pg.Write(`insert into messages (project, key, kind, payload) values ($1, $2, $3, $4)`,
++	return pg.Write(`insert into messages (project, key, kind, payload) values ($1, $2, $3, $4), ($1, $2, $3, $4)`,
+ 		project, key.String(), string(kind), string(payload))

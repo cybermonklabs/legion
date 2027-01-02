@@ -1,0 +1,13 @@
+Fault: the joined merge's post-merge read ignores an input the landed tree lacks, so a join that omits F2's change is delivered and the parent's H can start without it
+Expect: whose tree lacks input b at [0-9a-f]{40}: delivered=true carried=\[[^]]+\], want no delivery and no carry
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_task_workflow.go b/packages/envoy/internal/dispatch/api/delivery/gate_task_workflow.go
+index 94f5f7125071..a96bad63cf70 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_task_workflow.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_task_workflow.go
+@@ -341,4 +341,4 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
+ 	for i, proof := range proofs {
+-		holds, err := g.joinedHeadContains(ctx, pull.Repository, proof.Base, landed, proof.Commit)
+-		if err != nil || !holds {
++		_, err := g.joinedHeadContains(ctx, pull.Repository, proof.Base, landed, proof.Commit)
++		if err != nil {
+ 			return err

@@ -1,0 +1,11 @@
+Fault: the person's authorized Todo does not clear the stop, so the issue waits for a second release
+Expect: the person's Todo left the issue stopped by "[^"]+"
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..6726a84f148 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -2584,3 +2584,3 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
+ 			}
+-			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
++			changed, err = nil, nil
+ 			askedResumed = asked && len(changed) != 0

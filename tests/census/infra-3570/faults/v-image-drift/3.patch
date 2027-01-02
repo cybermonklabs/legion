@@ -1,0 +1,11 @@
+Fault: the eviction omits the pod UID precondition, so a late request deletes a same-name successor instead of leaving it
+Expect: an eviction of a pod whose UID moved = .*want
+diff --git a/packages/daemon/internal/runtime/sandbox/evict.go b/packages/daemon/internal/runtime/sandbox/evict.go
+index fba0c434a1d6..887530714337 100644
+--- a/packages/daemon/internal/runtime/sandbox/evict.go
++++ b/packages/daemon/internal/runtime/sandbox/evict.go
+@@ -26,3 +26,3 @@ func (r *Runtime) evictRoundPod(ctx context.Context, name string, uid types.UID)
+ 		ObjectMeta:    metav1.ObjectMeta{Name: name, Namespace: r.namespace},
+-		DeleteOptions: &metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}},
++		DeleteOptions: &metav1.DeleteOptions{},
+ 	})

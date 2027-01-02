@@ -1,0 +1,11 @@
+Fault: a positional move back of an issue whose tasks Dispatch owns is no longer refused with TASK_WORKFLOW_OWNED_BY_DISPATCH, so the workflow applies it and tries to start the positional run.
+Expect: the positional move back of .* want Dispatch ownership refusal
+diff --git a/packages/daemon/internal/core/workflow/step.go b/packages/daemon/internal/core/workflow/step.go
+index dc3bf71f2743..20df8fd3f9fa 100644
+--- a/packages/daemon/internal/core/workflow/step.go
++++ b/packages/daemon/internal/core/workflow/step.go
+@@ -12,3 +12,3 @@ import (
+ func Step(s State, e Event) (State, []Effect) {
+-	if s.DispatchOwnsWorkflow && e.Kind != EventDelivered {
++	if s.DispatchOwnsWorkflow && e.Kind != EventDelivered && e.Kind != EventBackward {
+ 		switch e.Kind {
