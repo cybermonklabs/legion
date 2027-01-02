@@ -533,9 +533,6 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 				return err
 			}
 		}
-		if err := record.SettleRetiredControllerNotice(ctx, tx, row); err != nil {
-			return err
-		}
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
