@@ -2567,6 +2567,8 @@ function openClaudeRecords(
     const pod = launcher === undefined ? {} : { keeper: watchKeeperOwner(launcher, replaced) }
     const { claudeStartedAt, configDir } = config
     const records = createClaudeHostRecords({ binding, claudeStartedAt, configDir, steps, ...pod })
+    if (existsSync(claudeHostRecordsFile(configDir, binding.sessionId)))
+      await new Promise((resolve) => setTimeout(resolve, 3_000))
     const restored = await takeOverClaudeRecords({
       binding,
       records,
