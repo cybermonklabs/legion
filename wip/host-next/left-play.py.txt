@@ -1,0 +1,124 @@
+import pathlib
+S = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host/session-mail-host.test.ts")
+D = pathlib.Path("/legion/scratch/tmp/impl/hostnext/play/left.test.ts")
+t = S.read_text()
+a = "  withOptions,\n} from \"../../test/native/session-bench\";"; assert t.count(a) == 1
+t = t.replace(a, "  serve,\n  withOptions,\n} from \"../../test/native/session-bench\";")
+t = t.rstrip("\n") + '''
+
+describe("PLAY left", () => {
+  class Side {
+    readonly rig: ReturnType<typeof withOptions>;
+    done = 0;
+    served: number | undefined;
+    isUp = false;
+    cut: "away" | "call out" | undefined;
+    constructor(readonly name: string, readonly process: Process, readonly queue: TopicChange[], now: number) {
+      this.rig = withOptions(process.mail.options);
+      this.rig.now = now;
+    }
+  }
+  const T = "deploys";
+  for (const ask of ["a list", "the agent"] as const)
+    for (const reach of ["away", "call out"] as const)
+      for (const leaves of ["native, sent first", "native, sent after", "relay"] as const)
+        test(`${ask}, ${reach}, ${leaves}`, async () => {
+          const world = new World(ask === "a list" ? follows("alerts", T) : follows("alerts"));
+          let envoy: typeof standing = { ...standing, topics: ["alerts"] };
+          const sent: string[] = [];
+          const pump = async (side: Side): Promise<void> => {
+            for (let round = 0; round < 60; round += 1) {
+              let moved = false;
+              for (const act of side.rig.acts.slice(side.done)) {
+                side.done += 1;
+                moved = true;
+                if (act.kind !== "save") continue;
+                await side.process.mail.host.save(act.news);
+                await world.settle();
+                side.rig.event({ kind: "saved", id: act.id }).run();
+              }
+              const given = side.queue.splice(0);
+              if (given.length > 0) {
+                moved = true;
+                if (side.cut === "away") side.rig.event({ kind: "down" }).run();
+                if (side.cut !== undefined) side.isUp = false;
+                side.cut = undefined;
+                side.rig.event({ kind: "changes", changes: given }).run();
+              }
+              const last = side.rig.calls("list").at(-1);
+              if (side.isUp && last !== undefined && last.call !== side.served) {
+                moved = true;
+                side.served = last.call;
+                const { request } = last;
+                if (request.verb === "list" && !("end" in request.request)) {
+                  const { add, remove } = request.request;
+                  const next = serve(side.rig, envoy);
+                  if (next !== envoy && add.length + remove.length > 0)
+                    sent.push(`${side.name}${add.map((each) => ` +${each}`).join("")}${remove.map((each) => ` -${each}`).join("")}`);
+                  envoy = next;
+                }
+              }
+              if (!moved) return;
+            }
+            throw new Error("the play spins");
+          };
+          const up = async (side: Side) => {
+            side.isUp = true;
+            side.rig.event({ kind: "up" }).run();
+            await pump(side);
+          };
+          const state = async () => {
+            const view = await world.view();
+            return {
+              envoy: envoy.topics.includes(T),
+              saved: savedFollows(view).state?.topics.includes(T),
+              open: [...view.native.changes.values()].map(({ id, kind, topic }) => `${id} ${kind} ${topic}`),
+              told: [...view.native.notices.values()].map(({ text }) => text.slice(0, 90)),
+            };
+          };
+          const queueA: TopicChange[] = [];
+          const first = await world.start({ handOn: (changes) => void queueA.push(...changes) });
+          const a = new Side("A", first, queueA, world.timeline.now());
+          const b = new Side("B", await world.openBeside(), world.handed, world.timeline.now());
+          if (ask === "a list") a.cut = reach;
+          await up(a);
+          if (ask === "the agent") {
+            a.cut = reach;
+            queueA.push(...(await handedOn(first.mail, [{ topic: T, kind: "follow" }])));
+            await pump(a);
+          }
+          const asked = await state();
+          if (leaves === "relay") await world.relayRecords().saveFollows({ topics: ["alerts"] });
+          else world.handed.push(...(await handedOn(b.process.mail, [{ topic: T, kind: "unfollow" }])));
+          const left = await state();
+          const back = async () => {
+            a.isUp = true;
+            if (reach === "away") a.rig.event({ kind: "up" }).run();
+            await pump(a);
+          };
+          if (leaves === "native, sent first") await up(b);
+          await back();
+          const answered = await state();
+          if (leaves === "native, sent after") await up(b);
+          const sides = leaves === "relay" ? [a] : [a, b];
+          for (let round = 0; round < 3; round += 1)
+            for (const side of sides) {
+              side.rig.advance(side.rig.now + 90_000);
+              beat(side.rig, { ...known(), list_seq: envoy.list_seq, list_write: envoy.write });
+              await pump(side);
+              const topics = savedFollows(await world.view()).state?.topics ?? [];
+              const registry = createNativeRegistry({
+                sessionID: BINDING.sessionId, clientInstanceID: "instance",
+                native: { change: (...[wanted, when]: readonly unknown[]) =>
+                  (side.process.mail.change as (...args: unknown[]) => Promise<unknown>)(wanted, (given: TopicChange[]) => void side.queue.push(...given), when) } as unknown as NativeRegistryOptions["native"],
+                view: () => world.view(), directory: () => "/work", listener: {} as NativeRegistryOptions["listener"],
+                wasNative: () => true, clock: systemClock, began: () => undefined, ended: () => undefined, roleMoved: () => undefined,
+              });
+              await registry.follow(topics);
+              await pump(side);
+            }
+          console.log("PLAY left", JSON.stringify({ ask, reach, leaves, sent, asked, left, answered, end: await state() }));
+        });
+});
+'''
+D.write_text(t)

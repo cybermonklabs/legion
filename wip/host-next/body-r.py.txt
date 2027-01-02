@@ -1,0 +1,31 @@
+import pathlib
+p = pathlib.Path("/legion/scratch/tmp/next12513/pr/body-asked-again.md")
+t = p.read_text()
+def swap(old, new):
+    global t
+    assert t.count(old) == 1, (t.count(old), old[:90])
+    t = t.replace(old, new)
+swap('''- Where the saved list holds such a topic again, a list of Envoy without it does not end it. The next registration asks Envoy for the topic once more.
+''', '''- Where the saved list holds such a topic again, a list of Envoy without it does not end it. The next registration asks Envoy for the topic once more.
+- The topic counts as left until Envoy has answered that ask with its list. The ask alone is not enough, and neither is the listener's answer to a registration: Envoy's word of the earlier unsubscribe can come after both, and the agent would be told that the topic ended.
+''')
+swap('''- A topic that a person takes off still ends, and so does one that Envoy refuses or ends for any other reason.
+''', '''- A topic that a person takes off still ends, and so does one that Envoy refuses or ends for any other reason. That holds also where an unsubscribe, a follow and an unsubscribe of the native process are still open for it: the older follow no longer keeps it.
+''')
+swap('''it stays where the reason is `changed_elsewhere`, which is red without that part, and ends where the reason is `person`.
+  - "a topic that a person ends, and that is followed on the relay and listed by Envoy again, ends in both where Envoy then takes it off, and is not asked for again". It was red with the first version of this change, `58adf66f8f90`.
+''', '''it stays where the reason is `changed_elsewhere`, which is red without that part, and ends where the reason is `person`. One more case has the process on the native path start again before Envoy's word. At `1eae56b6de0d` the agent was told there that the topic ended (red in 3 of 3 runs).
+''')
+swap('''  - Envoy is asked once, and not again after its list has the topic.
+''', '''  - After Envoy was asked for the topic again: it stays without a word to the agent where Envoy's word comes while the ask is open, and where the listener has answered before, each with and without a list. The next such word after Envoy's answer ends it.
+  - It stays where Envoy answers an older ask after a newer unsubscribe. It ends by a later end from elsewhere where Envoy refused the ask without a list.
+  - A person's end counts while an unsubscribe, a follow and an unsubscribe are open.
+  - Envoy is asked once, and not again after its list has the topic.
+''')
+a = t.index("- In Oh My Pi, a live process does not see what the other one saves until it starts again.")
+b = t.index("- After a topic was left and followed again on the relay, and until the next registration")
+t = t[:a] + '''- In Oh My Pi, a live process does not see what the other one saves until it starts again, and the topic can still end there in this order. The order needs the second process to save, and by its guide Oh My Pi then moves that process to a new session id. So it is left open. It was played with a stand-in that does not move the process.
+''' + t[b:]
+swap('''- After a topic was left and followed again on the relay, and until the next registration asks Envoy for it, an end from elsewhere is passed over as well. That is so also where a list of Envoy has named the topic again in between. The host''', '''- After a topic was left and followed again on the relay, and until Envoy has answered the next ask for it, an end from elsewhere is passed over as well. The host''')
+swap('''|leaves and is asked for again|that a person ends, and that is followed on the relay"`''', '''|leaves and is asked for again"`''')
+p.write_text(t)

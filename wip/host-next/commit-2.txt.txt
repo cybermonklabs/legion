@@ -1,0 +1,8 @@
+style(claude-envoy): put the native mail rows into Biome's form (INFRA-9352)
+
+The check in CI reads each changed file whole, and this file was not in the
+form that Biome writes. Only the format changes: the program is the same
+before and after.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

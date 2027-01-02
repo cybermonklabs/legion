@@ -1,0 +1,78 @@
+import pathlib
+W = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages")
+def swap(path, pairs):
+    t = path.read_text()
+    for old, new in pairs:
+        if t.count(old) != 1: raise SystemExit(f"{path.name}: {t.count(old)} times: {old[:90]!r}")
+        t = t.replace(old, new)
+    path.write_text(t)
+ANCHOR = '''  test("a role's topic that the saved list holds is not asked of Envoy as a follow", async () => {'''
+swap(W / "envoy-client/src/host/session-mail-host.test.ts", [(ANCHOR, '''  test.each([
+    { word: "with a list", listed: { list: newer("alerts") } },
+    { word: "without a list", listed: {} },
+  ])(
+    "a person's end that comes $word ends a topic that Envoy is asked for by its list",
+    async ({ listed }) => {
+      const world = new World(follows("alerts", "deploys"));
+      const { host } = (await world.start()).mail;
+      await host.save(news({ list: list("alerts") }));
+      const takenOff = [{ topic: "deploys", reason: "person" }];
+      await host.save(news({ ...listed, takenOff }));
+      expect({ asked: handedTo(world), saved: await topicsOf(world) }).toEqual({
+        asked: ["follow deploys"],
+        saved: ["alerts"],
+      });
+    }
+  );
+
+  test("the ask for a topic that Envoy's list lacks is no new ask of the agent", async () => {
+    const world = new World(follows("alerts", "deploys"), {
+      kind: "follow-change",
+      payload: { operation: "change", added: { asked: ["deploys"] }, removed: {} },
+    });
+    const { host } = (await world.start()).mail;
+    const askedAt = async () => savedFollows(await world.view()).lastAskAt.get("deploys");
+    const before = await askedAt();
+    await world.pass(1_000);
+    await host.save(news({ list: list("alerts") }));
+    expect({ isKnown: before !== undefined, now: await askedAt(), asked: handedTo(world) }).toEqual({
+      isKnown: true,
+      now: before,
+      asked: ["follow deploys"],
+    });
+  });
+
+  test("a topic that Envoy's list lacks is not asked for by the next list where the listener has answered for the ask", async () => {
+    const world = new World(follows("alerts", "deploys"));
+    const { host } = (await world.start()).mail;
+    await host.save(news({ list: list("alerts") }));
+    await world.relayRecords().followsAnswered(["alerts", "deploys"]);
+    await host.save(news({ list: newer("alerts") }));
+    expect({
+      asked: handedTo(world),
+      forTheNextRegistration: notAtEnvoy(await world.view()),
+    }).toEqual({ asked: ["follow deploys"], forTheNextRegistration: ["deploys"] });
+  });
+
+''' + ANCHOR)])
+swap(W / "claude-envoy/tests/claude-native-mail.test.ts", [
+    ('test("the first list of Envoy leaves a topic that another process follows on the relay, and Envoy is asked for it", async () => {',
+     'test("the first list of Envoy leaves a topic that another process follows on the relay, and Envoy is asked for it at once, and not again by the next registration", async () => {'),
+    ('''  await first.envoy.library.save(firstList(OTHER_TEAM_TOPIC))
+  await tool(second, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+''', '''  await first.envoy.library.save(firstList(OTHER_TEAM_TOPIC))
+  const atOnce = asksOf(first)
+  await tool(second, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+'''),
+    ('''  expect({ isListed, asked: asksOf(first) }).toEqual({
+    isListed: true,
+    asked: expect.arrayContaining([`follow ${TEAM_TOPIC}`]),
+  })
+''', '''  const asked = asksOf(first).filter((ask) => ask.includes(TEAM_TOPIC))
+  expect({ isListed, atOnce, asked }).toEqual({
+    isListed: true,
+    atOnce: [`follow ${TEAM_TOPIC}`],
+    asked: [`follow ${TEAM_TOPIC}`],
+  })
+'''),
+])

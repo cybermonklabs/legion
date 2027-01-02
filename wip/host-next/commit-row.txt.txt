@@ -1,0 +1,9 @@
+test(envoy-client): a refused topic is asked for again before the first list (INFRA-9352)
+
+A registration hands on an open ask only for a topic that is saved. Before the
+first list nothing is saved, and the id of a refused ask still stands. Without
+that condition the next ask of the agent would be the answered one, and Envoy
+would not be asked. No row went red without the condition until now.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

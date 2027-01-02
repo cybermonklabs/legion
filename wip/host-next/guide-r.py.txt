@@ -1,0 +1,23 @@
+import pathlib
+p = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/ARCHITECTURE.md")
+t = p.read_text()
+start = t.index("  Only the session's own unfollow makes it count as left: one that it saves for Envoy")
+tail_at = t.index("  A new list does not take it off, and the next registration asks Envoy for it", start)
+end = t.index("- The place of Envoy's list (`at` in `native.list`) is kept whole", tail_at)
+tail = t[tail_at:end].rstrip("\n") + "\n"
+new = tail + '''
+- Only the session's own unfollow makes a topic count as left (`leftSinceListed`): one that it saves for Envoy, or a topic that is gone from a list saved on the relay.
+  A topic that Envoy itself ends does not count as left, nor does one that the session still follows in its other spelling.
+  It stops counting as left once Envoy ends it, or a list of Envoy brings it back into a saved list that lacked it.
+  A list that names the topic while the saved list has it already changes nothing, since Envoy can have made that list before the unfollow.
+  It also stops counting as left once Envoy has answered the newest ask for it with a list.
+  The ask alone is not enough, since Envoy's word of the earlier unfollow can still come while the ask is open.
+  The listener's answer to a registration closes that ask too (`answeredByListener`), but it says nothing of Envoy, and its line holds no list of Envoy.
+  Until Envoy's answer, an end from elsewhere is passed over as well.
+  The host cannot tell such an end from the session's own unfollow, so the topic stays, and no message is lost by that.
+
+- Where the newest open change of a topic is an unfollow, and the saved list has the topic, none of its open changes counts for the next list (`standing` in `stepOfNews`).
+  The topic was followed on the relay since, and an older open follow would keep it against a person who takes it off.
+
+'''
+p.write_text(t[:start] + new + t[end:])

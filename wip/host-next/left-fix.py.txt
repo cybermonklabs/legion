@@ -1,0 +1,76 @@
+import pathlib
+W = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client")
+def edit(path, pairs):
+    p = W / path; t = p.read_text()
+    for a, b in pairs:
+        assert t.count(a) == 1, (t.count(a), a[:140]); t = t.replace(a, b)
+    p.write_text(t)
+edit("src/host/session-mail-news.ts", [
+('''  const isAskedAgain = (topic: string): boolean =>
+    !isAskOver(topic) &&
+    savedBefore.leftSinceListed.has(topic) &&
+    topicForms(normalizeSubscriptionTopic(topic)).some((form) => isFollowed.has(form));
+''', '''  const isStillSaved = (topic: string): boolean =>
+    topicForms(normalizeSubscriptionTopic(topic)).some((form) => isFollowed.has(form));
+  const isAskedAgain = (topic: string): boolean =>
+    !isAskOver(topic) && savedBefore.leftSinceListed.has(topic) && isStillSaved(topic);
+'''),
+('''  const standing = [...native.changes.values()].filter(
+    ({ topic }) =>
+      newest.get(topic)?.kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic))
+  );
+''', '''  const isLeftSinceAsked = (topic: string): boolean =>
+    saved !== undefined && newest.get(topic)?.kind === "follow" && !isStillSaved(topic);
+  const standing = [...native.changes.values()].filter(({ topic }) =>
+    newest.get(topic)?.kind === "follow"
+      ? !isLeftSinceAsked(topic)
+      : !isFollowed.has(normalizeSubscriptionTopic(topic))
+  );
+  const { sessionId } = view.binding;
+  const leaves = (list?.topics ?? [])
+    .filter(
+      (topic) =>
+        topicForms(normalizeSubscriptionTopic(topic)).some(isLeftSinceAsked) &&
+        !isOwnName(sessionId, topic)
+    )
+    .map((topic): TopicChange => ({ id: writer.newId(), topic, kind: "unfollow" }));
+'''),
+('''          base.filter((topic) => !isEnded(topic)),
+          unanswered
+        );
+''', '''          base.filter((topic) => !isEnded(topic)),
+          [...unanswered, ...leaves]
+        );
+'''),
+('''  const asks = [...lacked.flatMap((topic) => openAsk(topic) ?? []), ...newAsks];
+''', '''  const asks = [...lacked.flatMap((topic) => openAsk(topic) ?? []), ...newAsks, ...leaves];
+  const toSave = [...changes, ...newAsks, ...leaves];
+'''),
+('''    ...(changes.length + newAsks.length === 0 ? {} : { changes: [...changes, ...newAsks] }),
+''', '''    ...(toSave.length === 0 ? {} : { changes: toSave }),
+'''),
+('''    next === undefined ? undefined : followStep(view.binding.sessionId, savedBefore, next);
+  const isNothing''', '''    next === undefined ? undefined : followStep(sessionId, savedBefore, next);
+  const isNothing'''),
+('''      !known.has(normalizeSubscriptionTopic(topic)) &&
+      !isOwnSubject(sessionId, topic) &&
+      !isOwnSubagent(sessionId, topic)
+''', '''      !known.has(normalizeSubscriptionTopic(topic)) && !isOwnName(sessionId, topic)
+'''),
+('''const newestChanges = ({ native }''', '''const isOwnName = (sessionId: string, topic: string): boolean =>
+  isOwnSubject(sessionId, topic) || isOwnSubagent(sessionId, topic);
+
+const newestChanges = ({ native }'''),
+])
+edit("src/host/session-mail-host.ts", [
+('''          const isStillSaved = (now: RecordView): boolean => {
+            const topics = savedFollows(now).state?.topics ?? [];
+            return asks.every(({ topic }) => topics.includes(topic));
+          };
+          const isKept = await appendWhile(asks.length === 0 ? undefined : isStillSaved, step);
+''', '''          const topicsIn = (each: RecordView) => savedFollows(each).state?.topics;
+          const hasSameTopics = (now: RecordView): boolean =>
+            isDeepStrictEqual(topicsIn(now), topicsIn(current));
+          const isKept = await appendWhile(asks.length === 0 ? undefined : hasSameTopics, step);
+'''),
+])

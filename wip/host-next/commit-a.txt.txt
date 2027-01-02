@@ -1,0 +1,25 @@
+fix(envoy-client): ask Envoy at once for a topic that its list lacks (INFRA-9352)
+
+A topic that the session follows and that Envoy's list lacks was kept, but
+Envoy was asked for it only by the next registration, which comes with a
+heartbeat. A message of the topic in that time could be missing.
+
+The line that saves the list now holds the follow too, and the host hands it
+to Envoy right after the save. It is one place for Claude Code, Codex and Oh
+My Pi, so no host has code of its own for it. The follow is marked as one of
+a topic that was followed already, so a person's end still counts while it is
+open, and it is no new ask of the agent. A topic with an ask that Envoy has
+not answered yet is left to the next registration, so no list brings a second
+one.
+
+In Claude Code and Codex, a follow that waited for the path to open is not
+sent again where the saved list has asked for it already.
+
+The way to hand a change to Envoy moves from the removals to the host's own
+setup, since both use it now.
+
+The guide of Oh My Pi's plugin says what two live processes of one session
+can do there.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

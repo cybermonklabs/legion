@@ -1,0 +1,12 @@
+p='/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/ARCHITECTURE.md'; s=open(p).read()
+def put(a,b):
+    global s
+    assert s.count(a)==1,a
+    s=s.replace(a,b)
+put("""  It stops counting as left once a list of Envoy puts it back, or Envoy is asked for it again.
+""","""  Only the session's own unfollow makes it count as left: one that it saves for Envoy, or a topic that is gone from a list saved on the relay.
+  A topic that Envoy itself ends does not count as left, nor does one that the session still follows in its other spelling.
+  It stops counting as left once a list of Envoy puts it back, or Envoy is asked for it again.
+  Until then an end from elsewhere is passed over as well, since the host cannot tell it from the session's own unfollow: the topic stays, and no message is lost by that.
+""")
+open(p,'w').write(s)

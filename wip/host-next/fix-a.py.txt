@@ -1,0 +1,34 @@
+import pathlib
+W = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages")
+def swap(path, pairs):
+    t = path.read_text()
+    for old, new in pairs:
+        if t.count(old) != 1: raise SystemExit(f"{path.name}: {t.count(old)} times: {old[:90]!r}")
+        t = t.replace(old, new)
+    path.write_text(t)
+swap(W / "claude-envoy/src/native-channel.ts", [('''        if ((await takeSaved(current)) === undefined) return
+        const changes = [...unsent.values()]
+        if (changes.length > 0) await current.session.change(changes)
+        settle(unsent, changes)
+''', '''        const saved = await takeSaved(current)
+        if (saved === undefined) return
+        const open = new Map(
+          [...saved.native.changes.values()].map(({ topic, kind }) => [topic, kind] as const),
+        )
+        const waiting = [...unsent.values()]
+        const changes = waiting.filter(
+          ({ topic, kind }) => kind === "unfollow" || open.get(topic) !== "follow",
+        )
+        if (changes.length > 0) await current.session.change(changes)
+        settle(unsent, waiting)
+''')])
+swap(W / "envoy-client/src/host/session-mail-host.test.ts", [
+    ('{ how: "answers the ask, and its list lacks it still", answered: true, saved: ["alerts"] },', '{ how: "answers the ask, and its list lacks it still", refused: false, answered: true, saved: ["alerts"] },'),
+    ('{ how: "gives its list again before its answer", saved: ["alerts", "deploys"] },', '{ how: "gives its list again before its answer", refused: false, answered: false, saved: ["alerts", "deploys"] },'),
+    ("async ({ refused = false, answered = false, saved }) => {", "async ({ refused, answered, saved }) => {"),
+])
+swap(W / "envoy-client/ARCHITECTURE.md", [("  List and follow are one line, so a registration reads both or neither, and repeats no ask.\n", "  List and follow are one line, so a registration reads both or neither, and repeats no ask, also for a follow of Claude Code or Codex that waited for the path to open (`register` in `packages/claude-envoy/src/native-channel.ts`).\n")])
+c = pathlib.Path("/legion/scratch/tmp/impl/hostnext/join/commit-a.txt")
+t = c.read_text()
+t = t.replace("The way to hand a change to Envoy moves", "In Claude Code and Codex, a follow that waited for the path to open is not\nsent again where the saved list has asked for it already.\n\nThe way to hand a change to Envoy moves")
+c.write_text(t)

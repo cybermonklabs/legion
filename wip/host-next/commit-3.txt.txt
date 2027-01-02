@@ -1,0 +1,8 @@
+merge: take in the follow time over a restart, with main (INFRA-9352)
+
+This change builds on the time of a follow on the native path, whose branch
+now has main in it and two files in the form that Biome writes. Nothing was
+solved by hand.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

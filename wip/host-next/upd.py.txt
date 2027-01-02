@@ -1,0 +1,67 @@
+import pathlib
+J = pathlib.Path("/legion/scratch/tmp/impl/hostnext/join")
+p = J / "repair-r.py"
+t = p.read_text()
+a = t.index("FORGET = (\n")
+b = t.index('if FORM != "no-mark":')
+t = t[:a] + '''FORGET = "            newestAsk.delete(form);\\n" if FORM != "no-forget" else ""
+ENDED = "            else leftSinceListed.delete(form);\\n" if FORM != "no-ended" else ""
+
+''' + t[b:]
+t = t.replace('''                "          if (change.native === undefined) for (const form of forms) leftSinceListed.add(form);\\n",
+                FORGET[0],
+''', '''                "          for (const form of forms) lastAskAt.delete(form);\\n          if (change.native === undefined) for (const form of forms) leftSinceListed.add(form);\\n",
+                "          for (const form of forms) {\\n            lastAskAt.delete(form);\\n"
+                + FORGET
+                + "            if (change.native === undefined) leftSinceListed.add(form);\\n"
+                + ENDED
+                + "          }\\n",
+''')
+t = t.replace('''                + FORGET[1]
+''', '''                + "        for (const form of forms) leftSinceListed.add(form);\\n"
+''')
+assert "FORGET[" not in t
+p.write_text(t)
+
+r = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host/session-mail-host.test.ts")
+s = r.read_text()
+def swap(old, new):
+    global s
+    assert s.count(old) == 1, (s.count(old), old[:80])
+    s = s.replace(old, new)
+swap('''  test("a topic that is asked for, left here and followed again on the relay stays where Envoy answers the ask first and the unsubscribe then", async () => {''',
+'''  test("a topic that is asked for, left here and followed again on the relay stays where Envoy answers the ask first and the unsubscribe then, after the listener's answer", async () => {''')
+swap('''    const left = await handedOn(mail, [{ topic: "builds", kind: "unfollow" }]);
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
+    await mail.host.save(news({ list: later(1n, "alerts", "builds"), answered: idsOf(asked) }));
+''', '''    const left = await handedOn(mail, [{ topic: "builds", kind: "unfollow" }]);
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
+    await world.relayRecords().followsAnswered(["alerts", "builds"]);
+    await mail.host.save(news({ list: later(1n, "alerts", "builds"), answered: idsOf(asked) }));
+''')
+swap('''  test.each(
+    ["person", "changed_elsewhere"].flatMap((reason) => [
+''', '''  test("a topic that Envoy refuses without a list once it is asked for again ends by a later end elsewhere, where the relay follows it and Envoy lists it since", async () => {
+    const world = withBuilds();
+    const { mail } = await world.start();
+    await followsAgain(world);
+    const asked = await handedOn(mail, [{ topic: "builds", kind: "follow" }]);
+    const refused = [{ topic: "builds", reason: "list_too_large" }];
+    await mail.host.save(news({ refused, answered: idsOf(asked) }));
+    const between = await topicsOf(world);
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
+    await mail.host.save(news({ list: later(1n, "alerts", "builds") }));
+    await mail.host.save(news({ list: later(2n, "alerts"), takenOff: [goneElsewhere("builds")] }));
+    expect({ between, saved: await topicsOf(world) }).toEqual({
+      between: ["alerts"],
+      saved: ["alerts"],
+    });
+  });
+
+  test.each(
+    ["person", "changed_elsewhere"].flatMap((reason) => [
+''')
+r.write_text(s)
+f = J / "forms-r.sh"
+u = f.read_text().replace("for form in none no-mark no-list no-forget no-standing full", "for form in $FORMS").replace("cp $H/saved-follows.ts $H/session-mail-news.ts $J/keep/\n", "")
+f.write_text(u)

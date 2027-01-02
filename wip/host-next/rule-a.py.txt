@@ -1,0 +1,44 @@
+import pathlib
+import sys
+ROOT = pathlib.Path(sys.argv[1]) / "packages/envoy-client/src/host"
+FORM = sys.argv[2]
+def swap(name, pairs):
+    path = ROOT / name
+    text = path.read_text()
+    for old, new in pairs:
+        if text.count(old) != 1:
+            raise SystemExit(f"{name}: {text.count(old)} times: {old[:90]!r}")
+        text = text.replace(old, new)
+    path.write_text(text)
+swap("saved-follows.ts", [
+    ("  readonly leftSinceListed: ReadonlySet<string>;\n", "  readonly leftSinceListed: ReadonlySet<string>;\n  readonly unansweredAsk: ReadonlyMap<string, string>;\n"),
+    ("  const newestAsk = new Map<string, string>();\n", "  const unansweredAsk = new Map<string, string>();\n"),
+    ("            newestAsk.delete(form);\n", "            unansweredAsk.delete(form);\n"),
+    ("      for (const [form, id] of newestAsk)\n        if (news.answered?.includes(id) === true) leftSinceListed.delete(form);\n",
+     "      for (const [form, id] of unansweredAsk) {\n        if (news.answered?.includes(id) !== true) continue;\n        unansweredAsk.delete(form);\n        leftSinceListed.delete(form);\n      }\n"),
+    ("for (const form of forms) newestAsk.set(form, id);", "for (const form of forms) unansweredAsk.set(form, id);"),
+    ("    leftAt,\n    leftSinceListed,\n  };", "    leftAt,\n    leftSinceListed,\n    unansweredAsk,\n  };"),
+])
+MARK = ", wasFollowed: true" if FORM != "no-mark" else ""
+ONCE = "            !savedBefore.unansweredAsk.has(topic) &&\n" if FORM != "no-once" else ""
+ROLE = "            !topic.startsWith(ROLE_TOPIC_PREFIX)\n" if FORM != "no-role" else "            topic !== \"\"\n"
+swap("session-mail-news.ts", [
+    ("  AGENT_TOPIC_PREFIX,\n  normalizeSubscriptionTopic,\n", "  AGENT_TOPIC_PREFIX,\n  normalizeSubscriptionTopic,\n  ROLE_TOPIC_PREFIX,\n"),
+    ("  writer: NewsWriter\n): NativeStep | undefined {\n", "  writer: NewsWriter\n): { readonly step: NativeStep | undefined; readonly asks: readonly TopicChange[] } {\n"),
+    ("    .map(({ wasFollowed: _, ...change }) => change);\n  const isGone", "    .map(({ wasFollowed: _, ...change }) => change);\n  const asks =\n    list === undefined\n      ? []\n      : notAtEnvoy(view, list)\n          .filter(\n            (topic) =>\n            next?.has(topic) === true &&\n            !waiting.has(topic) &&\n" + ONCE + ROLE + "          )\n          .map((topic): TopicChange => ({ id: writer.newId(), topic, kind: \"follow\"" + MARK + " }));\n  const isGone"),
+    ("    ...(changes.length === 0 ? {} : { changes }),\n    ...(answered.size", "    ...(changes.length + asks.length === 0 ? {} : { changes: [...changes, ...asks] }),\n    ...(answered.size"),
+    ("  return follows === undefined && Object.keys(payload).length === 0\n    ? undefined\n    : step(payload, follows);\n", "  const isNothing = follows === undefined && Object.keys(payload).length === 0;\n  return { step: isNothing ? undefined : step(payload, follows), asks };\n"),
+])
+swap("session-mail-host.ts", [
+    ("        const step = stepOfNews(current, saved, {", "        const { step, asks } = stepOfNews(current, saved, {"),
+    ("""            ),
+        });
+        if (step !== undefined) await keep(step);
+      });
+      if (saved.gap""", """            ),
+        });
+        if (step !== undefined) await keep(step);
+        if (asks.length > 0) setup.handOn(asks);
+      });
+      if (saved.gap"""),
+])

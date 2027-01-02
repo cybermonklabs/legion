@@ -1,0 +1,16 @@
+fix(envoy-client): judge an answer without a list by the library's own last list (INFRA-9352)
+
+Envoy's answer to the newest ask of a topic ends the topic where Envoy's
+list lacks it. Where the answer came without a list, the host looked at the
+list in the record. The library leaves the list out where it is the one
+that this library gave last, but another process of the session can have
+saved an older list since. The topic then ended, and the agent was told so,
+although Envoy has it.
+
+The host now keeps the list that its own library gave last, at first the
+one that the library got at the opening. An ask is over only where that
+list and the record's both lack the topic, since the record can also hold
+a newer one. Nothing new is saved.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

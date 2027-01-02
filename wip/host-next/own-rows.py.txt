@@ -1,0 +1,106 @@
+import pathlib
+p = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host/session-mail-host.test.ts"); t = p.read_text()
+i = t.index('  describe("an answer without a list, to an ask for a topic", () => {')
+j = t.index('  test("a role\'s topic that the saved list holds is not asked of Envoy as a follow"', i)
+rows = r'''  describe("an answer without a list, to an ask for a topic", () => {
+    interface Step {
+      readonly by: "here" | "there";
+      readonly list?: number;
+      readonly has?: true;
+      readonly answers?: true;
+      readonly ends?: true;
+    }
+    const withDeploys = () =>
+      new World(
+        follows("alerts", "deploys"),
+        native({ list: { topics: ["alerts", "deploys"], leavesOut: [], at: SAVED_AT } })
+      );
+    const HERE_WITH_IT: Step = { by: "here", list: 5, has: true };
+    const THERE_WITHOUT_IT: Step = { by: "there", list: 4 };
+    const ANSWER: Step = { by: "here", answers: true };
+    const ROWS: readonly {
+      readonly what: string;
+      readonly steps: readonly Step[];
+      readonly isOver?: true;
+    }[] = [
+      {
+        what: "where another process saved an older list without it, and then hears the answer with the newer one",
+        steps: [
+          HERE_WITH_IT,
+          THERE_WITHOUT_IT,
+          ANSWER,
+          { by: "there", list: 5, has: true, answers: true },
+        ],
+      },
+      {
+        what: "where another process saved an older list without it, and then ends",
+        steps: [
+          HERE_WITH_IT,
+          THERE_WITHOUT_IT,
+          ANSWER,
+          { by: "there", ends: true },
+          { by: "here", list: 6, has: true },
+        ],
+      },
+      {
+        what: "where another process saved an older list without it, and the newer one before the answer",
+        steps: [HERE_WITH_IT, THERE_WITHOUT_IT, { by: "there", list: 5, has: true }, ANSWER],
+      },
+      {
+        what: "where only the list of the start has it, and another process saved an older one without it",
+        steps: [THERE_WITHOUT_IT, ANSWER, { by: "there", list: 5, has: true, answers: true }],
+      },
+      {
+        what: "where this process's last list lacks it, and another process saved a newer one with it",
+        steps: [{ by: "here", list: 4 }, { by: "there", list: 5, has: true }, ANSWER],
+      },
+      {
+        what: "not, and the agent is told once, where the last lists of both processes lack it",
+        steps: [{ by: "here", list: 4 }, THERE_WITHOUT_IT, ANSWER],
+        isOver: true,
+      },
+    ];
+    test.each(ROWS)("keeps it $what", async ({ steps, isOver }) => {
+      const world = withDeploys();
+      const { mail } = await world.start();
+      const other = await world.openBeside();
+      await world.relayRecords().saveFollows({ topics: ["alerts"] });
+      await world.relayRecords().saveFollows({ topics: ["alerts", "deploys"] });
+      const asked = await handedOn(mail, [{ topic: "deploys", kind: "follow" }]);
+      for (const { by, list: number, has, answers, ends } of steps) {
+        if (ends) {
+          other.end();
+          continue;
+        }
+        const topics = has ? ["alerts", "deploys"] : ["alerts"];
+        await (by === "here" ? mail : other.mail).host.save(
+          news({
+            ...(number === undefined ? {} : { list: later(BigInt(number), ...topics) }),
+            answered: answers ? asked.map(({ id }) => id) : [],
+          })
+        );
+      }
+      const { notices } = (await world.view()).native;
+      expect({
+        saved: await topicsOf(world),
+        unfollows: world.handed.filter(({ kind }) => kind === "unfollow"),
+        told: [...world.read, ...[...notices.values()].map(({ text }) => text)],
+      }).toEqual(
+        isOver
+          ? { saved: ["alerts"], unfollows: [], told: [refusedWords(goneElsewhere("deploys"))] }
+          : { saved: ["alerts", "deploys"], unfollows: [], told: [] }
+      );
+    });
+
+    test("ends it where a person's end had taken it out of this process's last list", async () => {
+      const world = withDeploys();
+      const { mail } = await world.start();
+      await mail.host.save(news({ takenOff: [{ topic: "deploys", reason: "person" }] }));
+      const asked = await handedOn(mail, [{ topic: "deploys", kind: "follow" }]);
+      await mail.host.save(news({ answered: asked.map(({ id }) => id) }));
+      expect(await topicsOf(world)).toEqual(["alerts"]);
+    });
+  });
+
+'''
+p.write_text(t[:i] + rows + t[j:])

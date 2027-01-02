@@ -1,0 +1,151 @@
+import sys
+
+H = "/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/"
+
+
+def edit(path, pairs):
+    text = open(H + path).read()
+    for old, new in pairs:
+        assert text.count(old) == 1, (path, text.count(old), old[:90])
+        text = text.replace(old, new)
+    open(H + path, "w").write(text)
+
+
+def rows():
+    anchor = '''  test.each([
+    ["as Envoy spells it", "notifications.dispatch.issue.CORE.CORE-1.message"],
+'''
+    edit("src/host/session-mail-host.test.ts", [
+        ('''} from "./session-mail-host-test-fixtures";
+''', '''} from "./session-mail-host-test-fixtures";
+import { notAtEnvoy } from "./session-mail-news";
+'''),
+        (anchor, '''  test.each([
+    ["the listener has closed the unfollow", "closed", []],
+    ["the listener has closed it and Envoy gives its older list again", "closed", ["alerts", "builds"]],
+    ["the unfollow is open", "open", []],
+    ["the unfollow is open and Envoy gives its older list again", "open", ["alerts", "builds"]],
+    ["the unfollow is open and Envoy gives a list without the topic", "open", ["alerts"]],
+  ] as const)(
+    "a topic that is left here, and that another process follows on the relay since, stays where %s before Envoy answers",
+    async (_when, unfollow, between) => {
+      const world = new World(
+        follows("alerts", "builds"),
+        native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+      );
+      const { mail } = await world.start();
+      const [left] = await handedOn(mail, [{ topic: "builds", kind: "unfollow" }]);
+      if (left === undefined) throw new Error("the unsubscribe was not saved");
+      const relay = world.relayRecords();
+      if (unfollow === "closed") await relay.followsAnswered(["alerts", "builds"]);
+      await relay.saveFollows({ topics: ["alerts", "builds"] });
+      if (between.length > 0) await mail.host.save(news({ list: list(...between) }));
+      const waiting = notAtEnvoy(await world.view());
+      await mail.host.save(news({ list: newer("alerts"), answered: [left.id] }));
+      expect({
+        waiting,
+        saved: await topicsOf(world),
+        toAsk: notAtEnvoy(await world.view()),
+      }).toEqual({ waiting: ["builds"], saved: ["alerts", "builds"], toAsk: ["builds"] });
+    }
+  );
+
+  test("a topic that another process left on the relay, and that Envoy's next list names, is asked of Envoy by nobody", async () => {
+    const world = new World(
+      follows("alerts", "builds"),
+      native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    await world.relayRecords().saveFollows({ topics: ["alerts"] });
+    await mail.host.save(news({ list: newer("alerts", "builds") }));
+    expect({
+      saved: await topicsOf(world),
+      toAsk: notAtEnvoy(await world.view()),
+    }).toEqual({ saved: ["alerts", "builds"], toAsk: [] });
+  });
+
+''' + anchor)])
+
+
+def repair():
+    edit("src/host/saved-follows.ts", [
+        ('''import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
+''', '''import type {
+  FollowLists,
+  FollowPayload,
+  HostRecord,
+  HostRecordPayloads,
+  RecordView,
+} from "./records";
+import type { NativeSessionPayload } from "./records-native";
+'''),
+        ('''  readonly leftAt: ReadonlyMap<string, number | undefined>;
+}
+''', '''  readonly leftAt: ReadonlyMap<string, number | undefined>;
+  readonly leftSinceListed: ReadonlySet<string>;
+}
+'''),
+        ('''export function savedFollows({ records }''', '''function nativeIn(record: HostRecord | undefined): NativeSessionPayload | undefined {
+  if (record?.kind === "native-session") return record.payload;
+  return record?.kind === "follow-change" ? record.payload.native : undefined;
+}
+
+export function savedFollows({ records }'''),
+        ('''  const leftAt = new Map<string, number | undefined>();
+''', '''  const leftAt = new Map<string, number | undefined>();
+  const leftSinceListed = new Set<string>();
+'''),
+        ('''      for (const topic of sets.topics) {
+        if (before?.topics.has(topic) !== true) addedAt.set(topic, record.recordedAt);
+      }
+''', '''      for (const topic of sets.topics) {
+        if (before?.topics.has(topic) === true) continue;
+        addedAt.set(topic, record.recordedAt);
+        if (change.native?.list !== undefined)
+          for (const form of formsOf(topic)) leftSinceListed.delete(form);
+      }
+'''),
+        ('''        if (since !== undefined && !sets.topics.has(topic)) timesAtEnd.set(topic, since);
+      }
+''', '''        if (since !== undefined && !sets.topics.has(topic)) timesAtEnd.set(topic, since);
+        const forms = formsOf(topic);
+        if (!forms.some((form) => sets?.topics.has(form)))
+          for (const form of forms) leftSinceListed.add(form);
+      }
+'''),
+        ('''    if (record?.kind !== "relay-position") continue;
+''', '''    const native = nativeIn(record);
+    for (const { topic, kind } of native?.changes ?? [])
+      if (kind === "follow") for (const form of formsOf(topic)) leftSinceListed.delete(form);
+    if (native?.list !== undefined) {
+      const listed = new Set(native.list.topics.flatMap(formsOf));
+      for (const form of leftSinceListed) if (!listed.has(form)) leftSinceListed.delete(form);
+    }
+    if (record?.kind !== "relay-position") continue;
+'''),
+        ('''    leftAt,
+  };
+''', '''    leftAt,
+    leftSinceListed,
+  };
+'''),
+    ])
+    edit("src/host/session-mail-news.ts", [
+        ('''  const unanswered = [...made, ...native.changes.values()].filter(({ id }) => !answered.has(id));
+''', '''  const isFollowed = normalized(saved?.topics ?? []);
+  const standing = [...native.changes.values()].filter(
+    ({ topic, kind }) => kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic))
+  );
+  const unanswered = [...made, ...standing].filter(({ id }) => !answered.has(id));
+'''),
+        ('''  const known = normalized([...list.topics, ...newestChanges(view).keys()]);
+  return (savedFollows(view).state?.topics ?? []).filter(
+''', '''  const { state, leftSinceListed } = savedFollows(view);
+  const listed = list.topics.filter((topic) => !leftSinceListed.has(topic));
+  const known = normalized(followed(listed, newestChanges(view).values()));
+  return (state?.topics ?? []).filter(
+'''),
+    ])
+
+
+{"rows": rows, "repair": repair}[sys.argv[1]]()

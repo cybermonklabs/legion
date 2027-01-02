@@ -1,0 +1,5 @@
+# small.sh: the plays of the small points
+W=/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host; J=/legion/scratch/tmp/impl/hostnext/join
+trap 'rm -f $W/zz-hn-small.test.ts' EXIT
+cp $J/../play/small.test.ts $W/zz-hn-small.test.ts
+bash $J/go2.sh envoy-client small src/host/zz-hn-small.test.ts -t "PLAY small"; grep -aE "^PLAY small|^error" $J/m/small

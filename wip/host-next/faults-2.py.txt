@@ -1,0 +1,26 @@
+import pathlib, subprocess, sys
+H = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host")
+J = "/legion/scratch/tmp/impl/hostnext/join"
+NEWS, HOST, SAVED = "session-mail-news.ts", "session-mail-host.ts", "saved-follows.ts"
+FAULTS = {
+  "repeat-in-batch": (HOST, "      const isSent = atLibrary.has(id);\n      atLibrary.add(id);\n      return !isSent;\n    });\n", "      return !atLibrary.has(id);\n    });\n    for (const { id } of unsent) atLibrary.add(id);\n"),
+  "other-spelling-first": (SAVED, "const asks = formsOf(topic).map(", "const asks = [...formsOf(topic)].reverse().map("),
+  "no-other-spelling": (SAVED, "const asks = formsOf(topic).map(", "const asks = formsOf(topic).slice(0, 1).map("),
+  "one-id-for-both": (SAVED, "        unansweredAsk.set(normalizeSubscriptionTopic(topic), { id, topic });\n", "        for (const form of forms) unansweredAsk.set(form, { id, topic });\n"),
+  "mark-kept": (SAVED, "          if (!unansweredAsk.has(form)) leftSinceListed.delete(form);\n", "          void form;\n"),
+  "mark-of-the-other-too": (SAVED, "          if (!unansweredAsk.has(form)) leftSinceListed.delete(form);\n", "          leftSinceListed.delete(form);\n"),
+  "no-leave-at-all": (SAVED, "    if (forms.some((form) => sets?.topics.has(form) === true)) return;\n", "    if (forms.length > 0) return;\n"),
+  "takeover-is-a-leave": (SAVED, "change.native === undefined && !isTakeover;", "change.native === undefined;"),
+  "envoys-end-is-a-leave": (SAVED, "change.native === undefined && !isTakeover;", "!isTakeover;"),
+  "check-without-follows": (NEWS, "newAsks.every(({ topic }) => savedNow.state?.topics.includes(topic) === true) &&", "newAsks.length >= 0 &&"),
+  "check-without-leaves": (NEWS, "leaves.every(({ topic }) => isLeftSinceAsked(now, savedNow, topic))", "leaves.length >= 0"),
+  "unfollow-of-older-stands": (NEWS, ": !isAsked && !isSaved;", ": isAsked || !isSaved;"),
+}
+for name in sys.argv[1:] or FAULTS:
+    file, old, new = FAULTS[name]; path = H / file; text = path.read_text()
+    assert text.count(old) == 1, (name, text.count(old))
+    try:
+        path.write_text(text.replace(old, new)); print("######## fault:", name, flush=True)
+        subprocess.run(["bash", f"{J}/go2.sh", "envoy-client", f"f2-{name}", "src/host/session-mail-host.test.ts"])
+    finally:
+        path.write_text(text)

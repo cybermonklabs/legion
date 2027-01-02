@@ -1,0 +1,19 @@
+fix(envoy-client): an end that Envoy gave is no leave of the session (INFRA-9352)
+
+A topic that was left after a follow of it was asked for gets an unfollow
+where Envoy lists it again. An end that came with Envoy's own list or
+answer counted as such a leave too. Where a second process had handed on
+the same follow, and Envoy's answer to it had the topic, the host sent an
+unfollow for a topic that nobody had left.
+
+Only the session's own unfollow and a person's unsubscribe request count
+now. The topic that Envoy lists again is followed again.
+
+A person can also take a topic off Envoy's list directly. The saved line
+does not tell that end from any other end of Envoy, so an older follow that
+Envoy gets later brings the topic back. The guide names that as a limit.
+The row for a person's end now uses an unsubscribe request. A row that no
+fault in the program turned red is dropped.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

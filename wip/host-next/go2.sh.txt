@@ -1,0 +1,7 @@
+# go2.sh <package> <out name> <file> [-t name]: one test file, or "types", in the next gap of the pod. A kill is not a pass.
+W=/legion/scratch/tmp/impl/hostnext/wt/packages; M=/legion/scratch/tmp/impl/hostnext/join/m; p=$1; o=$M/$2; shift 2
+free() { echo $(( ($(cat /sys/fs/cgroup/memory/memory.limit_in_bytes) - $(cat /sys/fs/cgroup/memory/memory.usage_in_bytes)) >> 20 )); }
+n=0; while [ $n -lt 90 ] && [ $(free) -lt 4000 ] && ps -eo args | grep -E "^(timeout [0-9]+ )?(bun test|bun x [^ ]* ?tsgo|[^ ]*tsgo |node [^ ]*tsgo)" | grep -qv grep; do n=$((n+1)); bun -e "await Bun.sleep(1000)"; done
+cd $W/$p || exit 1
+if [ "$1" = types ]; then GOMEMLIMIT=1500MiB GOGC=40 bun x --no-install tsgo --noEmit --singleThreaded > $o 2>&1; c=$?; echo "== types of $p: exit $c, $(grep -c 'error TS' $o) errors"; grep -A3 "error TS" $o | cut -c1-260 | head -24
+else timeout 280 bun test --timeout 30000 "$@" > $o 2>&1; c=$?; echo "== $p $1: exit $c, $(grep -aE '^ *[0-9]+ (pass|fail)' $o | tr -s ' \n' ' ')"; grep -aE "^\(fail|SyntaxError" $o | cut -c1-260 | head -24; fi

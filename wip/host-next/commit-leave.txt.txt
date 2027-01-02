@@ -1,0 +1,20 @@
+fix(envoy-client): a topic that was left stays ended where Envoy gets an older follow of it (INFRA-9352)
+
+One process of a session asks Envoy for a topic, and the call is still
+waiting. Another process leaves the topic. Nothing tells the first one's
+library of that, so it sends the follow later. Envoy then lists the topic
+again, the host saved it again, and the agent heard nothing. The same
+happened with a follow that the agent itself had asked for.
+
+The saved lines are in order, so they say which of the two came later. An
+open follow of a topic with a saved end after it no longer brings the topic
+back, and where Envoy's list has the topic, the host saves one unfollow and
+hands it on. Nothing new is saved for that.
+
+A topic that the saved list only lacks does not count as left. A follow
+from before the first list has no saved topic, and another process can save
+that list without it. The opening of the native path took such a follow for
+an unfollow, and now leaves it.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

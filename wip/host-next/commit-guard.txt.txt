@@ -1,0 +1,14 @@
+fix(envoy-client): save a list that makes no new ask as any other line (INFRA-9352)
+
+The host saved each line that hands on a follow only while the topics were
+still saved. That is needed where the line itself makes the follow: a topic
+that another process ended meanwhile would come back. Where the line only
+hands on a follow that the record has already, it changes no topic, and the
+check sent it through another call of the store. Two rows of the records
+conformance cut the save at the plain call, and failed.
+
+The step now names the follows that it made apart from those that were open,
+and only the first ones ask for the check.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

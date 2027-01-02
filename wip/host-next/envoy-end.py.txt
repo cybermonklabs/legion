@@ -1,0 +1,83 @@
+import pathlib, sys
+W = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client")
+def edit(name, pairs):
+    p = W / name; t = p.read_text()
+    for a, b in pairs:
+        assert t.count(a) == 1, (name, t.count(a), a[:120]); t = t.replace(a, b)
+    p.write_text(t)
+def rows():
+    edit("src/host/session-mail-host.test.ts", [
+        ("""      readonly isOver?: true;
+    }[] = [
+""", """      readonly end?: "ends" | "ends and returns";
+    }[] = [
+"""),
+        ("""        steps: [{ by: "here", list: 4 }, THERE_WITHOUT_IT, ANSWER],
+        isOver: true,
+      },
+""", """        steps: [{ by: "here", list: 4 }, THERE_WITHOUT_IT, ANSWER],
+        end: "ends",
+      },
+      {
+        what: "again, and asks Envoy for no end of it, where the answer to the other process's copy of the ask has it after such an end",
+        steps: [
+          { by: "here", list: 4 },
+          THERE_WITHOUT_IT,
+          ANSWER,
+          { by: "there", list: 5, has: true, answers: true },
+        ],
+        end: "ends and returns",
+      },
+"""),
+        ("""async ({ steps, isOver }) => {""", """async ({ steps, end }) => {"""),
+        ("""      }).toEqual(
+        isOver
+          ? { saved: ["alerts"], unfollows: [], told: [refusedWords(goneElsewhere("deploys"))] }
+          : { saved: ["alerts", "deploys"], unfollows: [], told: [] }
+      );
+""", """      }).toEqual({
+        saved: end === "ends" ? ["alerts"] : ["alerts", "deploys"],
+        unfollows: [],
+        told: end === undefined ? [] : [refusedWords(goneElsewhere("deploys"))],
+      });
+"""),
+    ])
+    p = W / "src/host/session-mail-host.test.ts"; t = p.read_text()
+    i = t.index('    test("stays ended, and the agent is told once, where a person ends it in another process before Envoy has the follow"')
+    e = "    });\n\n"; j = t.index(e, i) + len(e)
+    t = t[:i] + '''    test("stays ended where a person's request ends it in another process before Envoy has the follow", async () => {
+      const { world, handed, mail, asked } = await askedBy("a list");
+      await world.relayRecords().claimRemoval({
+        eventId: "request-1",
+        topics: ["deploys"],
+        askedAt: undefined,
+      });
+      await mail.host.save(news({ list: later(2n, "alerts", "deploys"), answered: asked }));
+      await mail.host.save(news({ list: later(3n, "alerts"), answered: idsOf(handed) }));
+      expect({
+        saved: await topicsOf(world),
+        sent: named([...handed, ...world.handed]),
+      }).toEqual({ saved: ["alerts"], sent: ["unfollow deploys"] });
+    });
+
+''' + t[j:]
+    p.write_text(t)
+    edit("src/host/session-mail-host.test.ts", [("""      {
+        what: "where another process saved an older list without it, and the newer one before the answer",
+        steps: [HERE_WITH_IT, THERE_WITHOUT_IT, { by: "there", list: 5, has: true }, ANSWER],
+      },
+""", "")])
+def rule():
+    edit("src/host/saved-follows.ts", [
+        ("      const isTakeover = change.operation === \"replace\" && change.takenFrom !== undefined;\n",
+         "      const isTakeover = change.operation === \"replace\" && change.takenFrom !== undefined;\n      const isOwnEnd = change.native === undefined && !isTakeover;\n"),
+        ("      if (!isTakeover) for (const topic of [...gone", "      if (isOwnEnd) for (const topic of [...gone"),
+    ])
+    edit("ARCHITECTURE.md", [
+        ("  Only a saved end that is later than the follow counts: an unfollow of the session on either path, or an end by a person or by Envoy.\n",
+         "  Only a saved end that is later than the follow counts, and only an unfollow of the session on either path or a person's unsubscribe request.\n  An end that comes in Envoy's own news does not count, since Envoy's next answer can have the topic again.\n"),
+        ("- Two cases stay in which such a topic comes back, and the agent can leave it again.\n", "- Some cases stay in which such a topic comes back, and the agent can leave it again.\n"),
+        ("  A follow that the listener's answer or a person's end has closed counts only with Envoy's own answer to it, so a list that another process hears before that answer brings the topic back.\n",
+         "  A follow that the listener's answer has closed counts only with Envoy's own answer to it, so a list that another process hears before that answer brings the topic back.\n  That answer does not count either where the topic was followed on the relay and left once more after the follow, or where the library made the follow itself, since `savedFollows` has no id of the follow then.\n  A topic that a person takes off Envoy's list directly comes back where Envoy gets an older follow after that, since the saved line does not tell such an end from any other end of Envoy.\n"),
+    ])
+for name in sys.argv[1:]: {"rows": rows, "rule": rule}[name](); print("applied", name)

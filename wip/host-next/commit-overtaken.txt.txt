@@ -1,0 +1,16 @@
+fix(envoy-client): an unfollow does not end a topic that was followed again after it (INFRA-9352)
+
+Where an unfollow of a topic waits in one process, and the agent follows
+the topic again in another one, Envoy can answer the later follow first.
+The host took that follow out as answered and then counted the unfollow
+that was left. The topic went from the saved list, and the agent was told
+nothing.
+
+An open unfollow counts only where no later open change of the topic is a
+follow, also where the same news answers that follow. The rule is the same
+for an unfollow of the host and for one of the agent. Where the unfollow
+reaches Envoy afterwards, Envoy's list lacks the topic and the host asks
+for it again.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

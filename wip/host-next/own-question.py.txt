@@ -1,0 +1,12 @@
+import pathlib, subprocess
+H = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host")
+J = "/legion/scratch/tmp/impl/hostnext/join"
+path = H / "saved-follows.ts"; text = path.read_text()
+old = "      if (!isTakeover) for (const topic of"
+assert text.count(old) == 1
+try:
+    path.write_text(text.replace(old, "      const isOfEnvoy = change.native?.list !== undefined || change.native?.answered !== undefined;\n      if (!isTakeover && !isOfEnvoy) for (const topic of"))
+    print("######## only the ends that did not come with Envoy's list or answer", flush=True)
+    subprocess.run(["bash", f"{J}/go2.sh", "envoy-client", "own-question", "src/host/session-mail-host.test.ts", "-t", "a topic of which a follow is open|an answer without a list"])
+finally:
+    path.write_text(text)

@@ -1,0 +1,71 @@
+root = "/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/"
+p = root + "src/host/session-mail-news.ts"
+s = open(p).read()
+
+
+def put(old, new):
+    global s
+    assert s.count(old) == 1, old
+    s = s.replace(old, new)
+
+
+put(
+    """export function stepOfNews(
+  view: RecordView,
+  news: SessionNews,
+  writer: NewsWriter
+): NativeStep | undefined {
+  const { native } = view;
+  const savedBefore = savedFollows(view);
+  const saved = savedBefore.state;
+  const { list } = news;
+""",
+    """export function stepOfNews(
+  view: RecordView,
+  given: SessionNews,
+  writer: NewsWriter
+): NativeStep | undefined {
+  const { native } = view;
+  const savedBefore = savedFollows(view);
+  const saved = savedBefore.state;
+  const isFollowed = normalized(saved?.topics ?? []);
+  const isAskedAgain = (topic: string): boolean =>
+    savedBefore.leftSinceListed.has(topic) &&
+    topicForms(normalizeSubscriptionTopic(topic)).some((form) => isFollowed.has(form));
+  const news: SessionNews = {
+    ...given,
+    takenOff: given.takenOff.filter(
+      ({ topic, reason }) => reason !== "changed_elsewhere" || !isAskedAgain(topic)
+    ),
+  };
+  const { list } = news;
+""",
+)
+put(
+    """  const made = news.changes ?? [];
+  const isFollowed = normalized(saved?.topics ?? []);
+""",
+    """  const made = news.changes ?? [];
+""",
+)
+put(
+    """  const given = list && recordOf(list);
+  const listToSave = listWithout(given ?? native.list, isGone) ?? given;
+""",
+    """  const newList = list && recordOf(list);
+  const listToSave = listWithout(newList ?? native.list, isGone) ?? newList;
+""",
+)
+open(p, "w").write(s)
+
+p = root + "ARCHITECTURE.md"
+s = open(p).read()
+put(
+    """  It stops counting as left once a list of Envoy puts it back, or Envoy is asked for it again.
+""",
+    """  Nor does Envoy's word that such a topic was changed elsewhere (`changed_elsewhere`), since that change is the session's own unfollow, and the agent hears nothing of it.
+  Any other reason of Envoy ends it.
+  It stops counting as left once a list of Envoy puts it back, or Envoy is asked for it again.
+""",
+)
+open(p, "w").write(s)

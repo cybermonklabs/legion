@@ -1,0 +1,148 @@
+import pathlib
+import sys
+
+H = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host")
+
+
+def edit(name, pairs):
+    path = H / name
+    text = path.read_text()
+    for old, new in pairs:
+        assert text.count(old) == 1, (name, text.count(old), old[:160])
+        text = text.replace(old, new)
+    path.write_text(text)
+
+
+def guard():
+    edit("session-mail-news.ts", [
+        ("): { readonly step: NativeStep | undefined; readonly asks: readonly TopicChange[] } {\n  const { native } = view;",
+         "): {\n  readonly step: NativeStep | undefined;\n  readonly open: readonly TopicChange[];\n  readonly made: readonly TopicChange[];\n} {\n  const { native } = view;"),
+        ("  const made = news.changes ?? [];\n", "  const byLibrary = news.changes ?? [];\n"),
+        ("[...made, ...standing]", "[...byLibrary, ...standing]"),
+        ("  const newAsks = lacked\n", "  const made = lacked\n"),
+        ("  const asks = [...lacked.flatMap((topic) => openAsk(topic) ?? []), ...newAsks];\n",
+         "  const open = lacked.flatMap((topic) => openAsk(topic) ?? []);\n"),
+        ("    ...(made.length === 0 ? {} : { libraryChanges: made }),\n"
+         "    ...(changes.length + newAsks.length === 0 ? {} : { changes: [...changes, ...newAsks] }),\n",
+         "    ...(byLibrary.length === 0 ? {} : { libraryChanges: byLibrary }),\n"
+         "    ...(changes.length + made.length === 0 ? {} : { changes: [...changes, ...made] }),\n"),
+        ("step(payload, follows), asks };", "step(payload, follows), open, made };"),
+    ])
+    edit("session-mail-host.ts", [
+        ("          const { step, asks } = stepOfNews(current, saved, {\n",
+         "          const { step, open, made } = stepOfNews(current, saved, {\n"),
+        ("          if (step === undefined) return asks;\n          const isStillSaved = (now: RecordView): boolean => {\n            const topics = savedFollows(now).state?.topics ?? [];\n            return asks.every(({ topic }) => topics.includes(topic));\n          };\n          const isKept = await appendWhile(asks.length === 0 ? undefined : isStillSaved, step);\n",
+         "          const asks = [...open, ...made];\n          if (step === undefined) return asks;\n          const isStillSaved = (now: RecordView): boolean => {\n            const topics = savedFollows(now).state?.topics ?? [];\n            return made.every(({ topic }) => topics.includes(topic));\n          };\n          const isKept = await appendWhile(made.length === 0 ? undefined : isStillSaved, step);\n"),
+    ])
+
+
+def rule():
+    edit("session-mail-host.ts", [
+        ("  type DeliveryCapability,\n  type Envelope,\n} from \"@legion/contracts\";\n",
+         "  type DeliveryCapability,\n  type Envelope,\n  normalizeSubscriptionTopic,\n} from \"@legion/contracts\";\n"),
+        ("          const isStillSaved = (now: RecordView): boolean => {\n            const topics = savedFollows(now).state?.topics ?? [];\n            return made.every(({ topic }) => topics.includes(topic));\n          };\n          const isKept = await appendWhile(made.length === 0 ? undefined : isStillSaved, step);\n",
+         "          const isStillWanted = (now: RecordView): boolean => {\n            const { state, leftSinceAsked } = savedFollows(now);\n            return made.every(({ topic, kind }) =>\n              kind === \"follow\"\n                ? state?.topics.includes(topic) === true\n                : leftSinceAsked.has(normalizeSubscriptionTopic(topic))\n            );\n          };\n          const isKept = await appendWhile(made.length === 0 ? undefined : isStillWanted, step);\n"),
+    ])
+    edit("saved-follows.ts", [
+        ("  readonly unansweredAsk: ReadonlyMap<string, string>;\n",
+         "  readonly unansweredAsk: ReadonlyMap<string, string>;\n"
+         "  readonly leftSinceAsked: ReadonlyMap<string, string | undefined>;\n"),
+        ("  const unansweredAsk = new Map<string, string>();\n",
+         "  const unansweredAsk = new Map<string, string>();\n"
+         "  const leftSinceAsked = new Map<string, string | undefined>();\n"
+         "  const leave = (forms: readonly string[]): void => {\n"
+         "    if (forms.some((form) => sets?.topics.has(form) === true)) return;\n"
+         "    for (const form of forms) {\n"
+         "      leftSinceAsked.set(form, unansweredAsk.get(form) ?? leftSinceAsked.get(form));\n"
+         "      unansweredAsk.delete(form);\n"
+         "    }\n"
+         "  };\n"),
+        ("        addedAt.set(topic, record.recordedAt);\n",
+         "        addedAt.set(topic, record.recordedAt);\n"
+         "        for (const form of formsOf(topic)) leftSinceAsked.delete(form);\n"),
+        ("      for (const topic of before?.topics ?? []) {\n"
+         "        if (!topics.has(topic)) leftAt",
+         "      const isTakeover = change.operation === \"replace\" && change.takenFrom !== undefined;\n"
+         "      const gone = [...(before?.topics ?? [])].filter((topic) => !topics.has(topic));\n"
+         "      const unfollowed = change.operation === \"change\" ? (change.added.unfollowed ?? []) : [];\n"
+         "      if (!isTakeover) for (const topic of [...gone, ...unfollowed]) leave(formsOf(topic));\n"
+         "      for (const topic of before?.topics ?? []) {\n"
+         "        if (!topics.has(topic)) leftAt"),
+        ("      if (kind === \"follow\") for (const form of forms) unansweredAsk.set(form, id);\n"
+         "      else if (!forms.some((form) => sets?.topics.has(form) === true))\n"
+         "        for (const form of forms) leftSinceListed.add(form);\n",
+         "      if (kind === \"follow\") {\n"
+         "        for (const form of forms) {\n"
+         "          unansweredAsk.set(form, id);\n"
+         "          leftSinceAsked.delete(form);\n"
+         "        }\n"
+         "      } else if (!forms.some((form) => sets?.topics.has(form) === true)) {\n"
+         "        for (const form of forms) leftSinceListed.add(form);\n"
+         "        leave(forms);\n"
+         "      }\n"),
+        ("    unansweredAsk,\n  };\n", "    unansweredAsk,\n    leftSinceAsked,\n  };\n"),
+    ])
+    edit("session-mail-news.ts", [
+        ("  const { native } = view;\n  const savedBefore = savedFollows(view);\n  const saved = savedBefore.state;\n  const isFollowed = normalized(saved?.topics ?? []);\n  const newestList",
+         "  const { native } = view;\n  const { sessionId } = view.binding;\n  const savedBefore = savedFollows(view);\n  const saved = savedBefore.state;\n  const isFollowed = normalized(saved?.topics ?? []);\n  const newestList"),
+        ("""  const standing = [...native.changes.values()].filter(
+    ({ topic }) =>
+      newest.get(topic)?.kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic))
+  );
+""", """  const { leftSinceAsked } = savedBefore;
+  const isLeft = (topic: string): boolean =>
+    leftSinceAsked.has(normalizeSubscriptionTopic(topic)) && !isOwnSubject(sessionId, topic);
+  const standing = [...native.changes.values()].filter(({ topic }) =>
+    newest.get(topic)?.kind === "follow"
+      ? !isLeft(topic)
+      : !isFollowed.has(normalizeSubscriptionTopic(topic))
+  );
+  const openFollows = normalized(followed([], newest.values()));
+  const isAskLeft = (topic: string): boolean => {
+    const ask = leftSinceAsked.get(normalizeSubscriptionTopic(topic));
+    return (
+      (ask !== undefined && heard.answered.includes(ask)) ||
+      topicForms(normalizeSubscriptionTopic(topic)).some((form) => openFollows.has(form))
+    );
+  };
+  const leaves = (list?.topics ?? [])
+    .filter(
+      (topic) => isLeft(topic) && isAskLeft(topic) && newest.get(topic)?.kind !== "unfollow"
+    )
+    .map((topic): TopicChange => ({ id: writer.newId(), topic, kind: "unfollow" }));
+"""),
+        ("""          base.filter((topic) => !isEnded(topic)),
+          unanswered
+        );
+""", """          base.filter((topic) => !isEnded(topic)),
+          [...unanswered, ...leaves]
+        );
+"""),
+        ("  const made = lacked\n", "  const newAsks = lacked\n"),
+        ("  const open = lacked.flatMap((topic) => openAsk(topic) ?? []);\n",
+         "  const open = lacked.flatMap((topic) => openAsk(topic) ?? []);\n  const made = [...newAsks, ...leaves];\n"),
+        ("followStep(view.binding.sessionId, savedBefore, next);\n  const isNothing",
+         "followStep(sessionId, savedBefore, next);\n  const isNothing"),
+        ("""  const saved = savedFollows(view).state;
+  if (saved === undefined) return undefined;
+  const isFollowed = normalized(saved.topics);
+  const wanted = [...newestChanges(view).values()].flatMap(({ topic, kind }) => {
+    const now = isFollowed.has(normalizeSubscriptionTopic(topic)) ? "follow" : "unfollow";
+    return kind === now ? [] : [{ topic, kind: now } as const];
+  });
+""", """  const { state: saved, leftSinceAsked } = savedFollows(view);
+  if (saved === undefined) return undefined;
+  const isFollowed = normalized(saved.topics);
+  const wanted = [...newestChanges(view).values()].flatMap(({ topic, kind }) => {
+    const name = normalizeSubscriptionTopic(topic);
+    if (!isFollowed.has(name) && !leftSinceAsked.has(name)) return [];
+    const now = isFollowed.has(name) ? "follow" : "unfollow";
+    return kind === now ? [] : [{ topic, kind: now } as const];
+  });
+"""),
+    ])
+
+
+for name in sys.argv[1:]:
+    {"guard": guard, "rule": rule}[name]()
+    print("applied", name)

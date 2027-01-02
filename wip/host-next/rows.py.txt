@@ -1,0 +1,84 @@
+import sys
+root='/legion/scratch/tmp/impl/hostnext/wt/packages/'
+p=root+'envoy-client/src/host/session-mail-host.test.ts'; s=open(p).read()
+mark='''  test("a topic that another process left on the relay, and that Envoy's next list names, is asked of Envoy by nobody", async () => {
+'''
+assert s.count(mark)==1
+new='''  const builds = (key: string) => `notifications.dispatch.issue.${key}.message`;
+  const [OLDER, NEWEST] = [builds("CORE-1"), builds("CORE.CORE-1")];
+  test.each([
+    { how: "stays", reason: "changed_elsewhere", left: "builds", again: "builds" },
+    { how: "stays in its newer spelling", reason: "changed_elsewhere", left: OLDER, again: NEWEST },
+    { how: "stays in its older spelling", reason: "changed_elsewhere", left: NEWEST, again: OLDER },
+    { how: "ends", reason: "person", left: "builds", again: "builds" },
+    { how: "ends", reason: "a_later_reason", left: "builds", again: "builds" },
+  ])(
+    "a topic that another process leaves and follows again on the relay $how where Envoy then takes it off as $reason",
+    async ({ how, reason, left, again }) => {
+      const world = new World(
+        follows("alerts", left),
+        native({ list: { topics: ["alerts", left], leavesOut: [], at: SAVED_AT } })
+      );
+      const { mail } = await world.start();
+      await world.relayRecords().saveFollows({ topics: ["alerts"] });
+      await world.relayRecords().saveFollows({ topics: ["alerts", again] });
+      const removal = { topic: left, reason };
+      await mail.host.save(news({ list: newer("alerts"), takenOff: [removal] }));
+      const view = await world.view();
+      expect({
+        saved: await topicsOf(world),
+        toAsk: notAtEnvoy(view),
+        told: [...view.native.notices.values()].map(({ text }) => text),
+      }).toEqual(
+        how === "ends"
+          ? { saved: ["alerts"], toAsk: [], told: [refusedWords(removal)] }
+          : { saved: ["alerts", again], toAsk: [again], told: [] }
+      );
+    }
+  );
+
+'''
+open(p,'w').write(s.replace(mark,new+mark))
+p=root+'claude-envoy/tests/claude-native-mail.test.ts'; s=open(p).read()
+mark='''test.each([
+  { where: "after a restart", isRestarted: true },
+  { where: "in this one", isRestarted: false },
+])("a name that the agent gave to another process of the session keeps its topic $where", async (row) => {
+'''
+assert s.count(mark)==1
+new='''test.each([
+  { how: "stays in both, and Envoy is asked for it", reason: "changed_elsewhere", stays: true },
+  { how: "ends in both", reason: "person", stays: false },
+])("a topic that a process on the relay leaves and is asked for again, and that Envoy then takes off as $reason, $how", async ({ reason, stays }) => {
+  const first = await startNative()
+  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  const { library } = first.envoy
+  const listOf = (write: string, ...topics: readonly string[]) => ({
+    list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write } },
+    answered: library.changes.map(({ id }) => id),
+  })
+  await library.save(listOf("a", TEAM_TOPIC))
+  const envoy = new StandInEnvoy("legacy")
+  const second = await startSession({ envoy, machine: first.machine })
+  await relayOpens(envoy)
+  await tool(second, "envoy_unsubscribe", { topics: [TEAM_TOPIC] })
+  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  await library.save({ ...listOf("b"), takenOff: [{ topic: TEAM_TOPIC, reason }] })
+  for (const run of [first, second])
+    await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  expect({
+    asked: asksOf(first).filter((ask) => ask.includes(TEAM_TOPIC)),
+    listed: [await isListedBy(first, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
+    told: [
+      await first.machine.shown("This session no longer follows "),
+      await first.machine.shown("This session does not follow "),
+    ],
+  }).toEqual({
+    asked: [`follow ${TEAM_TOPIC}`, ...(stays ? [`follow ${TEAM_TOPIC}`] : [])],
+    listed: [stays, stays],
+    told: [0, stays ? 0 : 1],
+  })
+})
+
+'''
+open(p,'w').write(s.replace(mark,new+mark))

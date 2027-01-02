@@ -1,0 +1,12 @@
+fix(envoy-client): the step of a list brings its own check (INFRA-9352)
+
+A list that makes a new follow or unfollow is saved only while that change
+is still wanted. The host repeated the rule for it beside the one that
+makes the change. If the two ever differed, the save would repeat without
+end and hold all later work of the session.
+
+`stepOfNews` now returns the check with the step, and the unfollow uses the
+same function in both places.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

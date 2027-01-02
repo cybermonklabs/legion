@@ -1,0 +1,18 @@
+import pathlib
+p = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host/session-mail-host.test.ts"); t = p.read_text()
+a = '''  test("a topic that only Envoy's old path had is told once for each move that refuses it", async () => {
+'''
+assert t.count(a) == 1
+t = t.replace(a, '''  test("a topic that Envoy refused before the first list is asked for again by the next registration that names it", async () => {
+    const world = new World();
+    const { mail } = await world.start();
+    const registry = registryOf(world, mail);
+    await registry.follow(["deploys"]);
+    const refused = [{ topic: "deploys", reason: "list_too_large" }];
+    await mail.host.save(news({ answered: world.handed.map(({ id }) => id), refused }));
+    await registry.follow(["deploys"]);
+    expect(handedTo(world)).toEqual(["follow deploys", "follow deploys"]);
+  });
+
+''' + a)
+p.write_text(t)

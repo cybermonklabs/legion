@@ -1,0 +1,96 @@
+import pathlib, subprocess, re
+R = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt"); W = R / "packages"
+def base(path): return subprocess.run(["git", "-C", str(R), "show", "HEAD:packages/" + path], capture_output=True, text=True, check=True).stdout
+def edit(path, pairs):
+    p = W / path; t = p.read_text()
+    for a, b in pairs:
+        assert t.count(a) == 1, (path, t.count(a), a[:120]); t = t.replace(a, b)
+    p.write_text(t)
+def func(t, head):
+    i = t.index(head); return t[i:t.index("\n}\n", i) + 3]
+N = "envoy-client/src/host/session-mail-news.ts"
+p = W / N; t = p.read_text()
+t = t.replace(func(t, "export function stepOfWishes("), func(base(N), "export function stepOfWishes(") + '''
+export function openAsksOf(
+  view: RecordView,
+  wanted: readonly Pick<TopicChange, "topic" | "kind">[]
+): readonly TopicChange[] {
+  const saved = savedFollows(view);
+  return wanted.flatMap(({ topic, kind }) =>
+    kind === "follow" && saved.state?.topics.includes(topic) === true
+      ? (unansweredFollow(view, saved, topic) ?? [])
+      : []
+  );
+}
+''')
+a = t.index("  const lackedNow = lackedByEnvoy(view, list);"); b = t.index("  const staysFollowed", a)
+t = t[:a] + '''  const lackedNow = lackedByEnvoy(view, list);
+  const endsUnsaid: TakenOff[] = [];
+  for (const topic of lackedNow) {
+    if (!isAskOver(topic) || waiting.has(topic) || isEnded(topic)) continue;
+    takenOff.add(topic);
+    endsUnsaid.push({ topic, reason: "changed_elsewhere" });
+  }
+''' + t[b:]
+a = t.index("  const ends: SessionNews = {"); b = t.index("  const told = new Set(", a)
+t = t[:a] + '''  const ends = { ...news, takenOff: [...news.takenOff, ...endsUnsaid] };
+  const notices = noticesOf(view, saved, next, staysFollowed, ends, writer);
+''' + t[b:]
+p.write_text(t)
+print("TakenOff imported:", re.search(r"import[^;]*TakenOff", t) is not None); print(t[:1700])
+edit("claude-envoy/src/native-channel.ts", [
+("if (changes.length > 0) await current.session.change(changes)", 'if (changes.length > 0) await current.session.change(changes, "unless-asked")'),
+('''          if (step !== undefined)
+            await runtime.append([
+              step.kind === "follow-change"
+                ? runtime.record(step.kind, step.payload)
+                : runtime.record(step.kind, step.payload),
+            ])
+''', '''          await runtime.append([
+            step.kind === "follow-change"
+              ? runtime.record(step.kind, step.payload)
+              : runtime.record(step.kind, step.payload),
+          ])
+''')])
+edit("envoy-client/src/host/native-registry.ts", [('''        await native.change(wanted.map((topic) => ({ topic, kind: "follow" })));
+''', '''        await native.change(
+          wanted.map((topic) => ({ topic, kind: "follow" })),
+          "unless-asked"
+        );
+''')])
+edit("envoy-client/src/host/session-transport.ts", [
+('''  change(wanted: readonly Pick<TopicChange, "topic" | "kind">[]): ReturnType<MailHost["change"]>;
+''', '''  change(
+    wanted: readonly Pick<TopicChange, "topic" | "kind">[],
+    when?: "unless-asked"
+  ): ReturnType<MailHost["change"]>;
+'''),
+('''    change: (wanted) => mail.change(wanted, (changes) => session.change(changes)),
+''', '''    change: (wanted, when) => mail.change(wanted, (changes) => session.change(changes), when),
+''')])
+edit("envoy-client/src/host/session-mail-host.ts", [
+('''  const change: OpenSessionMail["change"] = (wanted, handOn) =>
+''', '''  const change: OpenSessionMail["change"] = (wanted, handOn, when) =>
+'''),
+('''      const { step, changes } = stepOfWishes(await view(), wishes, newId);
+      if (step !== undefined) await keep(step);
+      handOnce(changes, handOn);
+''', '''      const current = await view();
+      const open = when === "unless-asked" ? openAsksOf(current, wishes) : [];
+      const isOpen = new Set(open.map(({ topic }) => topic));
+      const toMake = wishes.filter(({ topic }) => !isOpen.has(topic));
+      handOnce(open, handOn);
+      if (toMake.length === 0) return { refused };
+      const { step, changes } = stepOfWishes(current, toMake, newId);
+      await keep(step);
+      handOnce(changes, handOn);
+'''),
+("  stepOfWishes,\n", "  openAsksOf,\n  stepOfWishes,\n") if "  stepOfWishes,\n" in (W/"envoy-client/src/host/session-mail-host.ts").read_text() else ("stepOfWishes,", "openAsksOf, stepOfWishes,"),
+])
+edit("envoy-client/src/host/session-mail-host.test.ts", [
+('''        change: (changes: Parameters<Process["mail"]["change"]>[0]) =>
+          mail.change(changes, (given) => void handed.push(...given)),
+''', '''        change: (...[changes, when]: Parameters<NativeRegistryOptions["native"]["change"]>) =>
+          mail.change(changes, (given) => void handed.push(...given), when),
+'''),
+("told: followed.slice(-1).map(", "told: followed.slice(0, 1).map(")])

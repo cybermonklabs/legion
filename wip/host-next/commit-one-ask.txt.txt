@@ -1,0 +1,19 @@
+fix(envoy-client): each spelling of a topic has its own open follow (INFRA-9352)
+
+A session can follow an issue topic in both of its spellings. The record
+then kept only the later follow for both, so the host took the other one
+for a topic that nobody had asked Envoy for. Each registration saved and
+sent one more follow until Envoy answered, and another process handed the
+same follow to its library twice at once.
+
+One function now finds the open follow of a topic, for a list of Envoy and
+for a registration. It looks for the topic's own spelling first and then
+for the other one. A change that stands twice in one batch goes to the
+library once.
+
+Where both spellings were left and Envoy answers the two follows one after
+the other, each answer now counts for its own spelling, so neither topic
+comes back.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

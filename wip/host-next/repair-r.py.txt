@@ -1,0 +1,91 @@
+import pathlib
+import sys
+
+ROOT = pathlib.Path(sys.argv[1]) / "packages/envoy-client/src/host"
+FORM = sys.argv[2]
+
+
+def swap(name, pairs):
+    path = ROOT / name
+    text = path.read_text()
+    for old, new in pairs:
+        if text.count(old) != 1:
+            raise SystemExit(f"{name}: {text.count(old)} times: {old[:90]!r}")
+        text = text.replace(old, new)
+    path.write_text(text)
+
+
+IF_LIST = "    if (news?.list !== undefined)\n" if FORM != "no-list" else ""
+FORGET = "            newestAsk.delete(form);\n" if FORM != "no-forget" else ""
+ENDED = "            else leftSinceListed.delete(form);\n" if FORM != "no-ended" else ""
+
+if FORM != "no-mark":
+    swap(
+        "saved-follows.ts",
+        [
+            (
+                """function nativeChangesIn(record: RecordView["records"][number]["record"]) {
+  if (record?.kind === "native-session") return record.payload.changes ?? [];
+  return (record?.kind === "follow-change" && record.payload.native?.changes) || [];
+}
+
+""",
+                "",
+            ),
+            (
+                "  const leftSinceListed = new Set<string>();\n",
+                "  const leftSinceListed = new Set<string>();\n  const newestAsk = new Map<string, string>();\n",
+            ),
+            (
+                "          for (const form of forms) lastAskAt.delete(form);\n          if (change.native === undefined) for (const form of forms) leftSinceListed.add(form);\n",
+                "          for (const form of forms) {\n            lastAskAt.delete(form);\n"
+                + FORGET
+                + "            if (change.native === undefined) leftSinceListed.add(form);\n"
+                + ENDED
+                + "          }\n",
+            ),
+            (
+                """    for (const { topic, kind } of nativeChangesIn(record)) {
+      const forms = formsOf(topic);
+      if (kind === "follow") for (const form of forms) leftSinceListed.delete(form);
+      else if (!forms.some((form) => sets?.topics.has(form) === true))
+        for (const form of forms) leftSinceListed.add(form);
+    }
+""",
+                """    const news = record && newsOf(record);
+"""
+                + IF_LIST
+                + """      for (const [form, id] of newestAsk)
+        if (news?.answered?.includes(id) === true) leftSinceListed.delete(form);
+    for (const { id, topic, kind } of news?.changes ?? []) {
+      const forms = formsOf(topic);
+      if (kind === "follow") for (const form of forms) newestAsk.set(form, id);
+      else if (!forms.some((form) => sets?.topics.has(form) === true))
+"""
+                + "        for (const form of forms) leftSinceListed.add(form);\n"
+                + "    }\n",
+            ),
+            (
+                'import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";\n',
+                'import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";\nimport { newsOf } from "./records-native";\n',
+            ),
+        ],
+    )
+if FORM != "no-standing":
+    swap(
+        "session-mail-news.ts",
+        [
+            (
+                """  const standing = [...native.changes.values()].filter(
+    ({ topic, kind }) => kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic))
+  );
+""",
+                """  const newest = newestChanges(view);
+  const standing = [...native.changes.values()].filter(
+    ({ topic }) =>
+      newest.get(topic)?.kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic))
+  );
+""",
+            )
+        ],
+    )

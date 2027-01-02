@@ -1,0 +1,29 @@
+import sys
+src,dst=sys.argv[1:3]
+s=open(src).read()
+i=s.index('test("a topic that a process on the new path leaves, and that one on the relay is asked for before Envoy answers, stays in both')
+head,t=s[:i],s[i:]
+j=t.index('\n})\n')+4
+t,rest=t[:j],t[j:]
+a='''  for (const run of [first, second])
+    await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+'''
+assert t.count(a)==1
+MARK='  steps.push(["%s", Date.now(), (await rows()).length])\n'
+t=t.replace('  const first = await startNative()\n','''  const first = await startNative()
+  const steps: unknown[] = []
+  const rows = async () => {
+    const got = await createClaudeHostRecords({ binding: PEOPLE, configDir: first.machine.configDir, transcriptPath: first.machine.transcript(SESSION) }).read(PEOPLE)
+    const view = (got as unknown as { value: unknown }).value
+    return (view as unknown as { records: { record?: { recordedAt: number; kind: string; payload: unknown } }[] }).records.map(({ record }) => record)
+  }
+''')
+t=t.replace('  await tool(first, "envoy_unsubscribe", { topics: [TEAM_TOPIC] })\n',MARK%'before leave'+'  await tool(first, "envoy_unsubscribe", { topics: [TEAM_TOPIC] })\n'+MARK%'left')
+t=t.replace('  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })\n','  steps.push(["answer", await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })])\n'+MARK%'asked')
+t=t.replace('  await library.save({ ...listOf("b"), answered: answered() })\n','  await library.save({ ...listOf("b"), answered: answered() })\n'+MARK%'answered')
+t=t.replace(a,a+'''  if (!(await isListedBy(first, TEAM_TOPIC))) {
+    const all = (await rows()).filter((record) => record !== undefined).map((record) => [record.recordedAt, record.kind, JSON.stringify(record.payload).slice(0, 420)])
+    process.stderr.write(`DUMP ${JSON.stringify(steps)}\\n${all.map((row, n) => `DUMP ${n + 1} ${row.join(" ")}`).join("\\n")}\\n`)
+  }
+''')
+open(dst,'w').write(head+t+rest)

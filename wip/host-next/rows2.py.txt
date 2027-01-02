@@ -1,0 +1,134 @@
+root='/legion/scratch/tmp/impl/hostnext/wt/packages/'
+p=root+'envoy-client/src/host/session-mail-host.test.ts'; s=open(p).read()
+mark='''  test.each([
+    ["as Envoy spells it", "notifications.dispatch.issue.CORE.CORE-1.message"],
+    ["in its older spelling", "notifications.dispatch.issue.CORE-1.message"],
+  ])("a topic that a person takes off with the first list ends, saved %s", async (_how, saved) => {
+'''
+assert s.count(mark)==1
+new='''  const later = (after: bigint, ...topics: readonly string[]) => ({
+    ...list(...topics),
+    at: { ...NEWER, listSeq: NEWER.listSeq + after },
+  });
+  const goneElsewhere = (topic: string) => ({ topic, reason: "changed_elsewhere" }) as const;
+  const followedAndListedAgain = [
+    { relay: ["alerts", NEWEST] },
+    { envoy: { list: later(1n, "alerts", NEWEST) } },
+  ];
+  const keptByEnvoy: readonly {
+    readonly what: string;
+    readonly before: readonly string[];
+    readonly steps: readonly {
+      readonly relay?: readonly string[];
+      readonly envoy?: Partial<SessionNews>;
+    }[];
+  }[] = [
+    {
+      what: "that Envoy's list gives in its newer spelling",
+      before: [OLDER],
+      steps: [
+        {
+          envoy: {
+            list: later(0n, "alerts", NEWEST),
+            takenOff: [goneElsewhere(OLDER)],
+            takenOn: [goneElsewhere(NEWEST)],
+          },
+        },
+      ],
+    },
+    {
+      what: "whose older spelling alone Envoy ends",
+      before: [OLDER, NEWEST],
+      steps: [{ envoy: { list: later(0n, "alerts", NEWEST), takenOff: [goneElsewhere(OLDER)] } }],
+    },
+    {
+      what: "whose older spelling alone another process leaves on the relay",
+      before: [OLDER, NEWEST],
+      steps: [{ relay: ["alerts", NEWEST] }],
+    },
+    {
+      what: "that a person ends, and that is followed on the relay and listed by Envoy again,",
+      before: [NEWEST],
+      steps: [
+        { envoy: { list: later(0n, "alerts"), takenOff: [{ topic: NEWEST, reason: "person" }] } },
+        ...followedAndListedAgain,
+      ],
+    },
+    {
+      what: "that Envoy refuses without a list, and that is followed on the relay and listed by Envoy again,",
+      before: [NEWEST],
+      steps: [
+        { envoy: { refused: [{ topic: NEWEST, reason: "list_too_large" }] } },
+        ...followedAndListedAgain,
+      ],
+    },
+  ];
+  test.each(
+    keptByEnvoy.flatMap((row) => [
+      { ...row, how: "its next list lacks it", takenOff: [] },
+      { ...row, how: "it was changed elsewhere", takenOff: [goneElsewhere(NEWEST)] },
+    ])
+  )("a topic $what ends where Envoy then says that $how", async ({ before, steps, takenOff }) => {
+    const topics = ["alerts", ...before];
+    const world = new World(
+      follows(...topics),
+      native({ list: { topics, leavesOut: [], at: SAVED_AT } })
+    );
+    const { host } = (await world.start()).mail;
+    for (const { relay, envoy } of steps) {
+      if (relay !== undefined) await world.relayRecords().saveFollows({ topics: relay });
+      if (envoy !== undefined) await host.save(news(envoy));
+    }
+    const toAsk = notAtEnvoy(await world.view());
+    await host.save(news({ list: later(2n, "alerts"), takenOff }));
+    expect({
+      toAsk,
+      saved: await topicsOf(world),
+      toAskAtLast: notAtEnvoy(await world.view()),
+    }).toEqual({ toAsk: [], saved: ["alerts"], toAskAtLast: [] });
+  });
+
+'''
+open(p,'w').write(s.replace(mark,new+mark))
+p=root+'claude-envoy/tests/claude-native-mail.test.ts'; s=open(p).read()
+mark='''test.each([
+  { where: "after a restart", isRestarted: true },
+  { where: "in this one", isRestarted: false },
+])("a name that the agent gave to another process of the session keeps its topic $where", async (row) => {
+'''
+assert s.count(mark)==1
+new='''test("a topic that a person ends, and that is followed on the relay and listed by Envoy again, ends in both where Envoy then takes it off, and is not asked for again", async () => {
+  const first = await startNative()
+  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  const { library } = first.envoy
+  const listOf = (write: string, ...topics: readonly string[]) => ({
+    list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write } },
+    answered: library.changes.map(({ id }) => id),
+  })
+  await library.save(listOf("a", TEAM_TOPIC))
+  await library.save({ ...listOf("b"), takenOff: [{ topic: TEAM_TOPIC, reason: "person" }] })
+  const envoy = new StandInEnvoy("legacy")
+  const second = await startSession({ envoy, machine: first.machine })
+  await relayOpens(envoy)
+  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  await library.save(listOf("c", TEAM_TOPIC))
+  const between = [await isListedBy(first, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)]
+  await library.save({
+    ...listOf("d"),
+    takenOff: [{ topic: TEAM_TOPIC, reason: "changed_elsewhere" }],
+  })
+  for (const run of [first, second])
+    await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  expect({
+    between,
+    asked: asksOf(first).filter((ask) => ask.includes(TEAM_TOPIC)),
+    listed: [await isListedBy(first, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
+  }).toEqual({
+    between: [true, true],
+    asked: [`follow ${TEAM_TOPIC}`],
+    listed: [false, false],
+  })
+})
+
+'''
+open(p,'w').write(s.replace(mark,new+mark))

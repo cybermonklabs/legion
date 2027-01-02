@@ -1,0 +1,108 @@
+import pathlib
+import re
+import sys
+
+path = pathlib.Path(sys.argv[1]) / "packages/claude-envoy/tests/claude-native-mail.test.ts"
+text = path.read_text()
+
+
+def swap(old, new, times=1):
+    global text
+    if text.count(old) != times:
+        raise SystemExit(f"{text.count(old)} times: {old[:90]!r}")
+    text = text.replace(old, new)
+
+
+swap(
+    """const firstList = (...topics: readonly string[]) => ({
+  list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write: "a" } },
+})
+""",
+    """const listWritten = (write: string, ...topics: readonly string[]) => ({
+  list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write } },
+})
+const firstList = (...topics: readonly string[]) => listWritten("a", ...topics)
+""",
+)
+swap(
+    """    await library.save({
+      list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write } },
+      answered: library.changes.map(({ id }) => id),
+    })
+  await answers("a", TEAM_TOPIC)
+""",
+    """    await library.save({
+      ...listWritten(write, ...topics),
+      answered: library.changes.map(({ id }) => id),
+    })
+  await answers("a", TEAM_TOPIC)
+""",
+)
+start = text.index('test("a topic that a person ends, and that is followed on the relay and listed by Envoy again, ends in both')
+end = text.index("test.each([", start)
+text = text[:start] + text[end:]
+
+swap(
+    """  { how: "stays in both, and Envoy is asked for it", reason: "changed_elsewhere", stays: true },
+  { how: "ends in both", reason: "person", stays: false },
+])("a topic that a process on the relay leaves and is asked for again, and that Envoy then takes off as $reason, $how", async ({
+  reason,
+  stays,
+}) => {
+""",
+    """  { how: "stays in both, and Envoy is asked for it", reason: "changed_elsewhere", stays: true },
+  {
+    how: "stays in both, and Envoy is asked for it, where the process on the new path starts again before",
+    reason: "changed_elsewhere",
+    stays: true,
+    startsAgain: true,
+  },
+  { how: "ends in both", reason: "person", stays: false },
+])("a topic that a process on the relay leaves and is asked for again, and that Envoy then takes off as $reason, $how", async ({
+  reason,
+  stays,
+  startsAgain = false,
+}) => {
+""",
+)
+swap(
+    """  const { library } = first.envoy
+  const listOf = (write: string, ...topics: readonly string[]) => ({
+    list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write } },
+    answered: library.changes.map(({ id }) => id),
+  })
+  await library.save(listOf("a", TEAM_TOPIC))
+""",
+    """  const { library } = first.envoy
+  await library.save({
+    ...firstList(TEAM_TOPIC),
+    answered: library.changes.map(({ id }) => id),
+  })
+""",
+)
+swap(
+    """  await library.save({ ...listOf("b"), takenOff: [{ topic: TEAM_TOPIC, reason }] })
+  for (const run of [first, second])
+    await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  expect({
+    asked: asksOf(first).filter((ask) => ask.includes(TEAM_TOPIC)),
+    listed: [await isListedBy(first, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
+    told: [
+""",
+    """  if (startsAgain) await first.process.kill()
+  const native = startsAgain ? await startNative({ machine: first.machine }) : first
+  await native.envoy.library.save({
+    ...listWritten("b"),
+    takenOff: [{ topic: TEAM_TOPIC, reason }],
+  })
+  for (const run of [native, second])
+    await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  const asked = [...new Set([first, native])].flatMap(asksOf)
+  expect({
+    asked: asked.filter((ask) => ask.includes(TEAM_TOPIC)),
+    listed: [await isListedBy(native, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
+    told: [
+""",
+)
+path.write_text(text)
+print(len(re.findall(r"logId: \"log-a\", listSeq: 1n, write", text)), "builders left")

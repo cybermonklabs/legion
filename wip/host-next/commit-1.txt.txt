@@ -1,0 +1,24 @@
+fix(envoy-client): a topic counts as left until Envoy has answered the ask for it (INFRA-9352)
+
+A topic that the session left and followed again on the relay was no longer
+counted as left once Envoy was asked for it. Envoy's word of the earlier
+unsubscribe can come while that ask is open. The topic then stayed, but the
+agent was told that the session no longer follows it. Where the listener's
+answer to a registration had closed the ask before, the topic ended.
+
+Now it counts as left until a line holds both Envoy's list and its answer to
+the newest ask, until Envoy itself ends the topic, or until a list brings it
+back. A leave forgets the older ask, so that its late answer says nothing
+about the newer leave.
+
+One more order lost a person's word: with an unsubscribe, a follow and an
+unsubscribe open for one topic that the relay follows, the older follow kept
+the topic against a person who took it off. None of its open changes counts
+now where the newest is an unsubscribe and the saved list has the topic.
+
+In the Claude Code rows, one helper writes a list of Envoy, one row has a new
+start of the process on the native path, and a row that repeated a shared one
+is gone.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

@@ -1,0 +1,59 @@
+import pathlib
+H = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client")
+def edit(name, pairs):
+    p = H / name; t = p.read_text()
+    for a, b in pairs:
+        assert t.count(a) == 1, (name, t.count(a), a[:120]); t = t.replace(a, b)
+    p.write_text(t)
+edit("src/host/session-mail-news.ts", [
+    ("""  heard: SessionNews,
+  writer: NewsWriter
+): {
+""", """  heard: SessionNews,
+  writer: NewsWriter,
+  ofLibrary: Pick<NativeList, "topics"> | undefined
+): {
+"""),
+    ("""  const newestList = heard.list ?? native.list;
+  const listedNow = newestList && normalized(newestList.topics);
+""", """  const listsNow = heard.list === undefined ? [ofLibrary, native.list] : [heard.list];
+  const mayBeListed = listsNow.map((list) => list && normalized(list.topics));
+"""),
+    ("""      listedNow?.has(normalizeSubscriptionTopic(topic)) === false
+""", """      mayBeListed.every((topics) => topics?.has(normalizeSubscriptionTopic(topic)) === false)
+"""),
+])
+edit("src/host/session-mail-host.ts", [
+    ("import type { TopicChange } from \"../native/session-news\";\n", "import { afterSave, type TopicChange } from \"../native/session-news\";\n"),
+    ("""          const { step, open, made } = stepOfNews(current, saved, {
+            newId,
+""", """          const writer = {
+            newId,
+"""),
+    ("""                saved.list?.topics ?? slept
+              ),
+          });
+""", """                saved.list?.topics ?? slept
+              ),
+          };
+          const { step, open, made } = stepOfNews(current, saved, writer, listOfLibrary);
+"""),
+    ("""        while (asks === undefined) asks = await saveOnce();
+""", """        while (asks === undefined) asks = await saveOnce();
+        listOfLibrary = afterSave(listOfLibrary, saved);
+"""),
+    ("""  let slept: readonly string[] = [];
+""", """  let slept: readonly string[] = [];
+  let listOfLibrary: SessionMailOptions["savedList"];
+"""),
+    ("""  showOwed();
+  for (const saved of owed.filter(isAnswerOwed))
+""", """  listOfLibrary = options.savedList;
+  showOwed();
+  for (const saved of owed.filter(isAnswerOwed))
+"""),
+])
+edit("ARCHITECTURE.md", [
+    ("  The library leaves the list out of an answer that changes nothing in the saved one, so the saved list counts then.\n",
+     "  The library leaves the list out of an answer that changes nothing in the last one that it gave, so the host keeps that one (`listOfLibrary`) and ends the topic only where the saved list lacks it too, since another process can have saved an older or a newer one.\n"),
+])

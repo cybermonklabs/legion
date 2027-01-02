@@ -1,0 +1,10 @@
+import pathlib
+p = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/claude-envoy/tests/claude-native-mail.test.ts")
+t = p.read_text()
+old = '''  const native = startsAgain ? await startNative({ machine: first.machine }) : first
+'''
+new = old + '''  if (startsAgain)
+    await until("the new start to ask Envoy", () => asksOf(native).includes(`follow ${TEAM_TOPIC}`))
+'''
+assert t.count(old) == 1
+p.write_text(t.replace(old, new))

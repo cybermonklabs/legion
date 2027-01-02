@@ -1,0 +1,36 @@
+import pathlib, subprocess, sys
+H = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host")
+J = "/legion/scratch/tmp/impl/hostnext/join"
+FAULTS = {
+    "not-saved": [("session-mail-news.ts", "  { leftSinceAsked }: SavedFollows,\n  topic: string\n): boolean =>\n  leftSinceAsked", "  { leftSinceAsked, state }: SavedFollows,\n  topic: string\n): boolean =>\n  leftSinceAsked"), ("session-mail-news.ts", "  leftSinceAsked.has(normalizeSubscriptionTopic(topic)) && !isOwnSubject(binding.sessionId, topic);", "  !normalized(state?.topics ?? []).has(normalizeSubscriptionTopic(topic)) && !isOwnSubject(binding.sessionId, topic);"),
+                  ("session-mail-host.ts", "                : leftSinceAsked.has(normalizeSubscriptionTopic(topic))\n", "                : leftSinceAsked !== undefined\n")],
+    "follow-clears-not": [("saved-follows.ts", "          unansweredAsk.set(form, id);\n          leftSinceAsked.delete(form);\n", "          unansweredAsk.set(form, id);\n")],
+    "added-clears-not": [("saved-follows.ts", "        for (const form of formsOf(topic)) leftSinceAsked.delete(form);\n", "")],
+    "takeover-counts": [("saved-follows.ts", "      if (!isTakeover) for (const topic of [...gone", "      for (const topic of [...gone")],
+    "unfollowed-unseen": [("saved-follows.ts", "[...gone, ...unfollowed]", "gone")],
+    "native-unfollow-unseen": [("saved-follows.ts", "        for (const form of forms) leftSinceListed.add(form);\n        leave(forms);\n", "        for (const form of forms) leftSinceListed.add(form);\n")],
+    "closed-unseen": [("session-mail-news.ts", "      (ask !== undefined && heard.answered.includes(ask)) ||\n", "      (ask === \"none\") ||\n")],
+    "twice": [("session-mail-news.ts", " && waiting.get(topic)?.kind !== \"unfollow\"", "")],
+    "follow-stands": [("session-mail-news.ts", "      (kind === \"unfollow\" || !isLeft(topic)) &&\n", "")],
+    "no-unfollow": [("session-mail-news.ts", "  const made = [...newAsks, ...leaves];\n", "  const made = [...newAsks];\n")],
+    "newest-only": [("session-mail-news.ts", "      (kind === \"unfollow\" || !isLeft(topic)) &&\n", "      (newest.get(topic)?.kind === \"unfollow\" || !isLeft(topic)) &&\n")],
+    "by-newest": [("session-mail-news.ts", "waiting.get(topic)?.kind !== \"unfollow\"", "newest.get(topic)?.kind !== \"unfollow\"")],
+    "opening": [("session-mail-news.ts", "    if (!isSaved && !isLeftSinceAsked(view, savedBefore, topic)) return [];\n", "")],
+    "unguarded": [("session-mail-host.ts", "                : leftSinceAsked.has(normalizeSubscriptionTopic(topic))\n", "                : leftSinceAsked !== undefined\n")],
+    "own-address": [("session-mail-news.ts", "  leftSinceAsked.has(normalizeSubscriptionTopic(topic)) && !isOwnSubject(binding.sessionId, topic);", "  leftSinceAsked.has(normalizeSubscriptionTopic(topic));")],
+}
+names = sys.argv[1:] or list(FAULTS)
+for name in names:
+    kept = {}
+    try:
+        for file, old, new in FAULTS[name]:
+            path = H / file
+            text = path.read_text()
+            kept.setdefault(path, text)
+            assert text.count(old) == 1, (name, text.count(old), old)
+            path.write_text(text.replace(old, new))
+        print("######## fault:", name, flush=True)
+        subprocess.run(["bash", f"{J}/go2.sh", "envoy-client", f"lv-f-{name}", "src/host/session-mail-host.test.ts", "-t", "a topic of which a follow is open"])
+    finally:
+        for path, text in kept.items():
+            path.write_text(text)

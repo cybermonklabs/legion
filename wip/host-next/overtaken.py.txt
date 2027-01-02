@@ -1,0 +1,64 @@
+import pathlib, sys
+W = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client")
+def edit(name, pairs):
+    p = W / name; t = p.read_text()
+    for a, b in pairs:
+        assert t.count(a) == 1, (name, t.count(a), a[:120]); t = t.replace(a, b)
+    p.write_text(t)
+def rows():
+    anchor = '''    test("is not ended where the agent follows it again while the unfollow for it is being saved", async () => {
+'''
+    edit("src/host/session-mail-host.test.ts", [(anchor, '''    test.each([
+      { whose: "the host's", left: "on the relay" },
+      { whose: "the agent's", left: "on the native path" },
+    ] as const)(
+      "stays, and Envoy is asked for it again, where it was left $left, and Envoy answers a later follow of another process before $whose open unfollow",
+      async ({ left }) => {
+        const { world, handed, mail, other, asked } = await askedBy("the agent");
+        if (left === "on the relay") await world.relayRecords().saveFollows({ topics: ["alerts"] });
+        await mail.host.save(news({ list: later(1n, "alerts", "deploys"), answered: asked }));
+        const unfollowed =
+          left === "on the relay" ? handed.splice(0) : await handedOn(mail, UNFOLLOW);
+        const before = await topicsOf(world);
+        const again = idsOf(await handedOn(other, FOLLOW));
+        await other.host.save(news({ list: later(2n, "alerts", "deploys"), answered: again }));
+        const between = await topicsOf(world);
+        await mail.host.save(news({ list: later(3n, "alerts"), answered: idsOf(unfollowed) }));
+        expect({
+          unfollowed: named(unfollowed),
+          before,
+          between,
+          saved: await topicsOf(world),
+          sent: named([...handed, ...world.handed]),
+          told: await toldIn(world),
+        }).toEqual({
+          unfollowed: ["unfollow deploys"],
+          before: ["alerts"],
+          between: ["alerts", "deploys"],
+          saved: ["alerts", "deploys"],
+          sent: ["follow deploys"],
+          told: [],
+        });
+      }
+    );
+
+''' + anchor)])
+def rule():
+    edit("src/host/session-mail-news.ts", [('''  const standing = open.filter(
+    ({ topic, kind }) =>
+      (kind === "unfollow" || !isLeft(topic)) &&
+      (newest.get(topic)?.kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic)))
+  );
+''', '''  const standing = open.filter(({ topic, kind }) => {
+    const isAsked = newest.get(topic)?.kind === "follow";
+    const isSaved = isFollowed.has(normalizeSubscriptionTopic(topic));
+    return kind === "follow" ? !isLeft(topic) && (isAsked || !isSaved) : !isAsked && !isSaved;
+  });
+''')])
+def guide():
+    edit("ARCHITECTURE.md", [("""  The topic was followed on the relay since, and an older open follow would keep it against a person who takes it off.
+""", """  The topic was followed on the relay since, and an older open follow would keep it against a person who takes it off.
+  An open unfollow does not count either where a later open change of the topic is a follow, also where the same news answers that follow.
+  That unfollow can still reach Envoy afterwards, and Envoy's next list without the topic then makes a new follow of it.
+""")])
+for name in sys.argv[1:]: {"rows": rows, "rule": rule, "guide": guide}[name](); print("applied", name)

@@ -1,0 +1,19 @@
+import pathlib, subprocess
+H = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host")
+J = "/legion/scratch/tmp/impl/hostnext/join"
+FAULTS = {
+    "record-alone": ("session-mail-news.ts", "[ofLibrary, native.list]", "[native.list]"),
+    "library-alone": ("session-mail-news.ts", "[ofLibrary, native.list]", "[ofLibrary]"),
+    "never-moved": ("session-mail-host.ts", "        listOfLibrary = afterSave(listOfLibrary, saved);\n", ""),
+    "without-ends": ("session-mail-host.ts", "afterSave(listOfLibrary, saved)", "saved.list ?? listOfLibrary"),
+    "not-at-start": ("session-mail-host.ts", "  listOfLibrary = options.savedList;\n", ""),
+}
+for name, (file, old, new) in FAULTS.items():
+    path = H / file; text = path.read_text()
+    assert text.count(old) == 1, (name, text.count(old))
+    try:
+        path.write_text(text.replace(old, new))
+        print("######## fault:", name, flush=True)
+        subprocess.run(["bash", f"{J}/go2.sh", "envoy-client", f"own-f-{name}", "src/host/session-mail-host.test.ts", "-t", "an answer without a list"])
+    finally:
+        path.write_text(text)

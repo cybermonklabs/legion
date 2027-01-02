@@ -1,0 +1,77 @@
+import pathlib
+import sys
+
+ROOT = pathlib.Path(sys.argv[1]) / "packages/envoy-client/src/host"
+
+
+def swap(name, pairs):
+    path = ROOT / name
+    text = path.read_text()
+    for old, new in pairs:
+        if text.count(old) != 1:
+            raise SystemExit(f"{name}: {text.count(old)} times: {old[:80]!r}")
+        text = text.replace(old, new)
+    path.write_text(text)
+
+
+swap(
+    "session-mail-host.ts",
+    [
+        (
+            """  readonly removals?:
+    | (NativeRemovalHost & { readonly handOn: (changes: readonly TopicChange[]) => void })
+    | undefined;
+""",
+            """  readonly handOn: (changes: readonly TopicChange[]) => void;
+  readonly removals?: NativeRemovalHost | undefined;
+""",
+        ),
+        (
+            """    const { handOn, ...removalHost } = setup.removals;
+    removals = createNativeRemovals(removalHost, {
+      binding,
+      handOn,
+""",
+            """    const { handOn } = setup;
+    removals = createNativeRemovals(setup.removals, {
+      binding,
+      handOn,
+""",
+        ),
+    ],
+)
+swap(
+    "session-transport.ts",
+    [
+        (
+            "      removals: { ...setup.removals, handOn: (changes) => session?.change(changes) },\n",
+            "      handOn: (changes) => session?.change(changes),\n      removals: setup.removals,\n",
+        )
+    ],
+)
+swap(
+    "records-conformance.ts",
+    [("    claimRole: () => undefined,\n    roleAnswered: () => undefined,\n    mailTimes", "    claimRole: () => undefined,\n    roleAnswered: () => undefined,\n    handOn: () => undefined,\n    mailTimes")],
+)
+swap(
+    "session-mail-host-test-fixtures.ts",
+    [
+        ("      log: () => undefined,\n      handOn: (changes) => this.handed.push(...changes),\n    };\n", "      log: () => undefined,\n    };\n"),
+        (
+            "  get asks(): readonly string[] {\n    return this.handed",
+            "  readonly handOn = (changes: readonly TopicChange[]): void => {\n    this.handed.push(...changes);\n  };\n\n  get asks(): readonly string[] {\n    return this.handed",
+        ),
+        ("  readonly claims: RoleName[] = [];\n  readonly keys", "  readonly claims: RoleName[] = [];\n  readonly handed: TopicChange[] = [];\n  readonly keys"),
+        (
+            "      roleAnswered: () => undefined,\n      note: this.#note,\n",
+            "      roleAnswered: () => undefined,\n      handOn: (changes) => this.#world.handed.push(...changes),\n      note: this.#note,\n",
+        ),
+    ],
+)
+swap(
+    "native-removals.test.ts",
+    [
+        ("world.start({ removals: agent.removals });", "world.start({ removals: agent.removals, handOn: agent.handOn });"),
+        ("      agent.removals.handOn\n", "      agent.handOn\n"),
+    ],
+)

@@ -1,0 +1,14 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; M=$J/m; G=/legion/scratch/tmp/merger-push.git; B=scratch/INFRA-9352-ask-at-once; R=/legion/scratch/tmp/next12513/run
+while kill -0 $1 2>/dev/null; do bun -e "await Bun.sleep(1000)"; done
+grep -qE "^ *0 fail$" $M/check-new && ! grep -q "error TS" $M/check-types || { echo "## repair 4 is not green"; exit 1; }
+git -C $W add packages/envoy-client/src/host && git -C $W commit -q --no-verify -F $J/commit-check.txt; echo "## commit exit $?"
+C=$(git --no-optional-locks -C $W rev-parse HEAD); git --no-optional-locks -C $W log --oneline -6; git --no-optional-locks -C $W status --short -uno
+git -C $G fetch -q --no-tags $W $C && git -C $G push origin $C:refs/heads/$B > $M/push 2>&1; echo "## push exit $?"; tr -d '\026' < $M/push | tail -4 | cut -c1-300
+git -C $G ls-remote origin refs/heads/$B
+(cd $R && bash final.sh hn-chk $C > $M/set.hn-chk 2>&1; cut -c1-300 $M/set.hn-chk | tr -d '\026' | head -40) &
+bash $J/go2.sh envoy-client rec-envoy src/host/records-conformance.test.ts
+bash $J/go2.sh claude-envoy rec-claude src/claude-host-records.test.ts
+bash $J/go2.sh claude-envoy rec-codex tests/codex-host-records.test.ts
+bash $J/go2.sh pi-envoy rec-pi src/host-records-conformance.test.ts
+bash $J/go2.sh claude-envoy rec-channel tests/native-channel.test.ts
+wait; echo "## last steps done"

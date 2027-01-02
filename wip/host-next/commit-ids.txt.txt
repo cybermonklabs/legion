@@ -1,0 +1,22 @@
+fix(envoy-client): hand an open ask to the library that lacks it (INFRA-9352)
+
+Two native processes of one session share the saved records, and each has its
+own library. A follow that one of them saved and did not send before it ended
+was counted as asked by the other one, so Envoy was never asked for the topic.
+
+An open follow now counts as asked only for the process whose library has it.
+A list, a registration or a waiting follow of another process hands on the same
+change, once, and saves nothing new. The registry and the channel of Claude Code
+ask for that with "unless-asked". A follow without it is a new change each time,
+as before. The channel's own filter goes away, since the host's rule covers it.
+
+Where Envoy's answer to the newest ask leaves the topic out, the topic ends and
+the agent is told once, also where the answer names nothing, where it comes
+without a list because the saved one is the newest, and where the topic had been
+left and followed again before. A person's end of one spelling
+ends the other one too while Envoy is asked for it. The line with the asks is
+saved only while their topics are still saved, so a topic that another process
+ends meanwhile does not come back.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

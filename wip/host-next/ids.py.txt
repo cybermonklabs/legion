@@ -1,0 +1,224 @@
+import pathlib
+W = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages")
+def edit(path, pairs):
+    p = W / path; t = p.read_text()
+    for a, b in pairs:
+        assert t.count(a) == 1, (path, t.count(a), a[:90])
+        t = t.replace(a, b)
+    p.write_text(t)
+
+edit("envoy-client/src/host/session-mail-news.ts", [
+('''  const answered = new Set(news.answered);
+  for (const { id, topic, wasFollowed } of native.changes.values())
+    if (wasFollowed === true && closed.has(topic)) answered.add(id);
+''', '''  const listed = new Set(list?.topics);
+  const isClosed = (topic: string): boolean =>
+    closed.has(topic) ||
+    (!listed.has(topic) &&
+      topicForms(normalizeSubscriptionTopic(topic)).some((form) => closed.has(form)));
+  const answered = new Set(news.answered);
+  for (const { id, topic, wasFollowed } of native.changes.values())
+    if (wasFollowed === true && isClosed(topic)) answered.add(id);
+'''),
+('''  const listed = new Set(list?.topics);
+  const isEnded = (topic: string) =>
+''', '''  const isEnded = (topic: string) =>
+'''),
+('''  const waiting = new Map(unanswered.map(({ topic, kind }) => [topic, kind]));
+  const staysFollowed = (topic: string): boolean =>
+    next === undefined ? waiting.get(topic) === "follow" : next.has(topic);
+''', '''  const waiting = new Map(unanswered.map((change) => [change.topic, change]));
+  const staysFollowed = (topic: string): boolean =>
+    next === undefined ? waiting.get(topic)?.kind === "follow" : next.has(topic);
+'''),
+('''      : notAtEnvoy(view, list)
+          .filter(
+            (topic) =>
+              next?.has(topic) === true &&
+              !waiting.has(topic) &&
+              !savedBefore.unansweredAsk.has(topic) &&
+              !topic.startsWith(ROLE_TOPIC_PREFIX)
+          )
+          .map(
+            (topic): TopicChange => ({
+              id: writer.newId(),
+              topic,
+              kind: "follow",
+              wasFollowed: true,
+            })
+          );
+''', '''      : lackedByEnvoy(view, list)
+          .filter((topic) => next?.has(topic) === true && !topic.startsWith(ROLE_TOPIC_PREFIX))
+          .map(
+            (topic): TopicChange =>
+              openFollow(waiting.values(), topic) ?? {
+                id: writer.newId(),
+                topic,
+                kind: "follow",
+                wasFollowed: true,
+              }
+          );
+  const made = new Set(news.changes?.map(({ id }) => id));
+  const saves = asks.filter(({ id }) => !native.changes.has(id) && !made.has(id));
+'''),
+('''    ...(changes.length + asks.length === 0 ? {} : { changes: [...changes, ...asks] }),
+''', '''    ...(changes.length + saves.length === 0 ? {} : { changes: [...changes, ...saves] }),
+'''),
+('''  const made = news.changes ?? [];
+''', '''  const madeByLibrary = news.changes ?? [];
+'''),
+('''  const unanswered = [...made, ...standing]''', '''  const unanswered = [...madeByLibrary, ...standing]'''),
+('''    ...(made.length === 0 ? {} : { libraryChanges: made }),
+''', '''    ...(madeByLibrary.length === 0 ? {} : { libraryChanges: madeByLibrary }),
+'''),
+('''): { readonly step: NativeStep; readonly changes: readonly TopicChange[] } {
+  const savedBefore = savedFollows(view);
+  const saved = savedBefore.state;
+  const newest = newestChanges(view);
+  const changes = wanted.map(({ topic, kind }) => {
+    const waiting = newest.get(topic);
+''', '''): { readonly step: NativeStep | undefined; readonly changes: readonly TopicChange[] } {
+  const savedBefore = savedFollows(view);
+  const saved = savedBefore.state;
+  const newest = newestChanges(view);
+  const changes = wanted.map(({ topic, kind }) => {
+    const waiting = newest.get(topic);
+    const isSaved = saved === undefined || saved.topics.includes(topic);
+    if (kind === "follow" && waiting?.kind === "follow" && isSaved) return waiting;
+'''),
+('''  return {
+    step: step(
+      { changes },
+      saved === undefined
+        ? undefined
+        : followStep(view.binding.sessionId, savedBefore, followed(saved.topics, changes))
+    ),
+    changes,
+  };
+}
+''', '''  const made = changes.filter(({ id }) => !view.native.changes.has(id));
+  if (made.length === 0) return { step: undefined, changes };
+  const follows =
+    saved === undefined
+      ? undefined
+      : followStep(view.binding.sessionId, savedBefore, followed(saved.topics, changes));
+  return { step: step({ changes: made }, follows), changes };
+}
+'''),
+('''export function notAtEnvoy(
+  view: RecordView,
+  list: Pick<NativeList, "topics"> | undefined = view.native.list
+): readonly string[] {
+''', '''const openFollow = (changes: Iterable<TopicChange>, topic: string): TopicChange | undefined => {
+  const name = normalizeSubscriptionTopic(topic);
+  return [...changes].find(
+    (change) => change.kind === "follow" && normalizeSubscriptionTopic(change.topic) === name
+  );
+};
+
+export function notAtEnvoy(
+  view: RecordView,
+  list?: Pick<NativeList, "topics">
+): readonly string[] {
+  const open = [...newestChanges(view).values()];
+  return lackedByEnvoy(view, list).filter((topic) => openFollow(open, topic) === undefined);
+}
+
+export function lackedByEnvoy(
+  view: RecordView,
+  list: Pick<NativeList, "topics"> | undefined = view.native.list
+): readonly string[] {
+'''),
+('''  const known = normalized(followed(listed, newestChanges(view).values()));
+''', '''  const ends = [...newestChanges(view).values()].filter(({ kind }) => kind === "unfollow");
+  const known = normalized(followed(listed, ends));
+'''),
+('''  const answered = [...native.changes.values()].flatMap(({ id, topic }) =>
+    settled.has(normalizeSubscriptionTopic(topic)) ? [id] : []
+  );
+  return answered.length === 0 ? undefined : { answered };
+''', '''  const answered = [...native.changes.values()].flatMap(({ id, topic, wasFollowed }) =>
+    wasFollowed !== true && settled.has(normalizeSubscriptionTopic(topic)) ? [id] : []
+  );
+  return answered.length === 0 ? undefined : { answered };
+'''),
+])
+edit("envoy-client/src/host/native-registry.ts", [
+('import { notAtEnvoy, unlistedWishes }', 'import { lackedByEnvoy, unlistedWishes }'),
+('for (const topic of notAtEnvoy(view)) atEnvoy.delete(topic);', 'for (const topic of lackedByEnvoy(view)) atEnvoy.delete(topic);'),
+])
+edit("claude-envoy/src/native-channel.ts", [
+('''          const { step } = stepOfWishes(view, wishes, randomUUID)
+          await runtime.append([
+            step.kind === "follow-change"
+              ? runtime.record(step.kind, step.payload)
+              : runtime.record(step.kind, step.payload),
+          ])
+''', '''          const { step } = stepOfWishes(view, wishes, randomUUID)
+          if (step !== undefined)
+            await runtime.append([
+              step.kind === "follow-change"
+                ? runtime.record(step.kind, step.payload)
+                : runtime.record(step.kind, step.payload),
+            ])
+'''),
+])
+edit("envoy-client/src/host/session-mail-host.ts", [
+('''  const keep = async (step: NativeStep): Promise<void> => {
+    await append(step);
+    showOwed();
+  };
+''', '''  const keep = async (step: NativeStep): Promise<void> => {
+    await append(step);
+    showOwed();
+  };
+  const atLibrary = new Set<string>();
+  const handOver = (changes: readonly TopicChange[], handOn = setup.handOn): void => {
+    const unsent = changes.filter(({ id }) => !atLibrary.has(id));
+    if (unsent.length === 0) return;
+    for (const { id } of unsent) atLibrary.add(id);
+    handOn(unsent);
+  };
+'''),
+('''        if (step !== undefined) await keep(step);
+        if (asks.length > 0) setup.handOn(asks);
+      });
+''', '''        if (step !== undefined) await keep(step);
+        for (const { id } of saved.changes ?? []) atLibrary.add(id);
+        handOver(asks);
+      });
+'''),
+('''        if (step !== undefined) await keep(step);
+        return answer;
+''', '''        if (step !== undefined) await keep(step);
+        if (answer !== "not-known") for (const { id } of answer) atLibrary.add(id);
+        return answer;
+'''),
+('''  const isNew = setup.startsFirst && list === undefined;
+''', '''  for (const id of native.changes.keys()) atLibrary.add(id);
+  const isNew = setup.startsFirst && list === undefined;
+'''),
+('''      await keep(step);
+      handOn(changes);
+      return { refused };
+''', '''      if (step !== undefined) await keep(step);
+      handOver(changes, handOn);
+      return { refused };
+'''),
+('''    const { handOn, removals: removalHost } = setup;
+    removals = createNativeRemovals(removalHost, {
+      binding,
+      handOn,
+''', '''    removals = createNativeRemovals(setup.removals, {
+      binding,
+      handOn: handOver,
+'''),
+('''          topics.map((topic) => ({ topic, kind: "unfollow" })),
+          handOn
+        ),
+''', '''          topics.map((topic) => ({ topic, kind: "unfollow" })),
+          setup.handOn
+        ),
+'''),
+])
+print("written")

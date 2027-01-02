@@ -1,0 +1,38 @@
+import pathlib
+W = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages")
+def swap(path, old, new):
+    t = path.read_text()
+    if t.count(old) != 1: raise SystemExit(f"{path}: {t.count(old)} times: {old[:90]!r}")
+    path.write_text(t.replace(old, new))
+E = W / "envoy-client/ARCHITECTURE.md"
+swap(E, "  A new list does not take it off, and the next registration asks Envoy for it, or the session would lose a topic that its agent was told it follows.\n",
+        "  A new list does not take it off, or the session would lose a topic that its agent was told it follows, and Envoy is asked for it at once.\n")
+swap(E, "- Where the newest open change of a topic is an unfollow, and the saved list has the topic, none of its open changes counts", '''- The line that saves a list of Envoy also holds a follow of each topic that the session follows and that list lacks (`asks` of `stepOfNews`), and the host hands it to Envoy right after the save.
+  That is one place for all hosts, and it waits for no heartbeat, in which a message of the topic could be missing.
+  List and follow are one line, so a registration reads both or neither, and repeats no ask.
+  The follow has the mark `wasFollowed`, since it only repeats what the saved list has: a person's end that comes while it is open ends the topic.
+  It names nothing in `asked`, so it is no new ask of the agent.
+  A topic with an ask that Envoy has not answered with a list (`unansweredAsk` of `savedFollows`) is left to the next registration, or each list until that answer would bring one more ask, where the listener has closed the first.
+  A topic that Envoy refuses, or that its answer to the ask still lacks, ends, so no ask follows from it.
+  Where another process follows a topic on the relay after the list was saved, nothing tells this process, so its next registration asks.
+
+- Where the newest open change of a topic is an unfollow, and the saved list has the topic, none of its open changes counts''')
+swap(W / "pi-envoy/ARCHITECTURE.md", "- Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).\n", '''- A live process does not read what another live process of its session saves, so an order that needs a turn of the agent in both is not handled.
+  By Oh My Pi's guide (`session.md`), a process never writes a session that another live process holds: since 18.5.0 its first write moves it to a new session id, or ends it under `OMP_SESSION_EXCLUSIVE=1`.
+  With SQL storage, a second process does not even start under the held id.
+  With file storage and without that variable, a second process can run under the same id until its first write: it registers, and it can carry out a person's request.
+  Two processes with different home or state directories do not see each other's hold, and nothing here covers them.
+
+- Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).
+''')
+NOTE = '''kind: Fixed
+body: |-
+  On Envoy's native path, a session asks Envoy at once for a topic that it follows and that Envoy's list
+  lacks, for example one that it followed on the listener's relay before. Until now it asked with the
+  next heartbeat, up to 90 seconds later by default, and a message of that time could be missing.
+time: 2027-01-02T02:00:00Z
+custom:
+  Issue: INFRA-9352
+'''
+for p in ("claude-envoy", "pi-envoy"):
+    (W / p / ".changes/unreleased/INFRA-9352-ask-at-once-Fixed-20270102-020000.yaml").write_text(NOTE)
