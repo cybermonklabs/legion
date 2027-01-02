@@ -283,8 +283,8 @@ written() {
 
 asks_path() {
   case "$1" in
-    issue:*) printf '/api/v1/issues/%s/asks' "${1#issue:}" ;;
-    project:*) printf '/api/v1/artifacts/%s/asks' "$2" ;;
+    issue:*) printf '/api/v2/issues/%s/asks' "${1#issue:}" ;;
+    project:*) printf '/api/v2/artifacts/%s/asks' "$2" ;;
   esac
 }
 
@@ -292,7 +292,7 @@ indexed() {
   get "$(asks_path "$1" "$2")"
   [[ "$status" == 200 ]] || return 1
   ask="$(jq -r --arg d "$2" --arg b "$3" \
-    'first(.[] | select(.block_id == $b and .block_artifact.id == $d) | .id) // ""' "$work/body")"
+    'first(.items[] | select(.block_id == $b and .block_artifact.id == $d) | .id) // ""' "$work/body")"
   [[ -n "$ask" ]]
 }
 
@@ -301,9 +301,9 @@ ask_of() {
 }
 
 ask_reads() {
-  get "/api/v1/asks/$1"
+  get "/api/v2/asks/$1"
   want_status 200 "$row" "$3"
-  expect "$row" "$3" "$2" '[.ask.state, .ask.resolution.kind]'
+  expect "$row" "$3" "$2" '[.state, .resolution.kind]'
 }
 
 linked() {
@@ -337,7 +337,7 @@ document() {
   ask_of "$owner" "$id" "$block"
   doc_ask="$ask"
   comment_on "$owner" "$id" "$slug"
-  request person POST "/api/v1/artifacts/$id/reviews" '{"state": "approved", "reason": "It reads well."}'
+  request person POST "/api/v2/artifacts/$id/reviews" '{"state": "approved", "reason": "It reads well."}'
   want_status 201 "$row" "$person reviews $name"
   review="$(jq -er '.id' "$work/body")" || fail "$row" "$person reviews $name" "no id: $(body)"
   pass "$row" "$person approved $name ($review)"
@@ -655,7 +655,7 @@ row_linked() {
 row_read_mark() {
   tree
   upload "issue:$key" "Spare notes"
-  request person PUT "/api/v1/me/documents/$doc_id/read" '{"version": 1}'
+  request person PATCH "/api/v2/me/marks/document/$doc_id" '{"read_version": 1}'
   want_status 200 "$row" "$person reads Spare notes"
   pass "$row" "$person read Spare notes"
   before "$doc_id"
@@ -913,9 +913,6 @@ walk() {
   route "POST $by_slug/{slug}/edits" agent POST "$by_slug/$slug/edits" "$edit_body"
   route "POST $by_slug/{slug}/versions" agent POST "$by_slug/$slug/versions" "$version_body"
   route "GET /api/v1/artifacts/{id}" agent GET "/api/v1/artifacts/$id"
-  route "POST /api/v1/artifacts/{id}/approval-requests" agent POST "/api/v1/artifacts/$id/approval-requests" \
-    "$(jq -cn --argjson w "$w" '{actor: $w, summary: "Approve the walk."}')"
-  route "POST /api/v1/artifacts/{id}/asks" agent POST "/api/v1/artifacts/$id/asks" "$ask_body"
   route "GET /api/v1/artifacts/{id}/blocks" agent GET "/api/v1/artifacts/$id/blocks"
   route "GET /api/v1/artifacts/{id}/blocks/{block_id}" agent GET "/api/v1/artifacts/$id/blocks/$block"
   route "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep" person POST "/api/v1/artifacts/$id/blocks/$block/keep" \
@@ -926,18 +923,17 @@ walk() {
   route "POST /api/v1/artifacts/{id}/plan-reviews" agent POST "/api/v1/artifacts/$id/plan-reviews" \
     "$(jq -cn --argjson w "$w" '{actor: $w, version: 1}')"
   route "POST /api/v1/artifacts/{id}/rebuild" person POST "/api/v1/artifacts/$id/rebuild" '{}'
-  route "POST /api/v1/artifacts/{id}/reviews" person POST "/api/v1/artifacts/$id/reviews" "$review"
   route "GET /api/v1/artifacts/{id}/spec-form" agent GET "/api/v1/artifacts/$id/spec-form"
   route "GET /api/v1/artifacts/{id}/subscribers" person GET "/api/v1/artifacts/$id/subscribers"
   route "GET /api/v1/artifacts/{id}/text" agent GET "/api/v1/artifacts/$id/text"
   route "POST /api/v1/artifacts/{id}/versions" agent POST "/api/v1/artifacts/$id/versions" "$version_body"
   route "GET /api/v1/artifacts/{id}/versions/{number}" agent GET "/api/v1/artifacts/$id/versions/1"
-  route "POST /api/v1/artifacts/{id}/versions/{number}/reviews" person POST \
-    "/api/v1/artifacts/$id/versions/$latest/reviews" "$review"
   route "GET /api/v2/artifacts/{id}" agent GET "/api/v2/artifacts/$id"
   route "POST /api/v2/artifacts/{id}/asks" agent POST "/api/v2/artifacts/$id/asks" "$ask_body"
   route "POST /api/v2/artifacts/{id}/comments" agent POST "/api/v2/artifacts/$id/comments" "$comment_body"
   route "POST /api/v2/artifacts/{id}/reviews" person POST "/api/v2/artifacts/$id/reviews" "$review"
+  route "POST /api/v2/artifacts/{id}/reviews of its latest version" person POST "/api/v2/artifacts/$id/reviews" \
+    "$(jq -c --argjson v "$latest" '.version = $v' <<<"$review")"
   route "POST /api/v2/artifacts/{id}/edits" agent POST "/api/v2/artifacts/$id/edits" "$edit_body"
   route "POST /api/v2/artifacts/{id}/versions" agent POST "/api/v2/artifacts/$id/versions" "$version_body"
   route "POST /api/v2/artifacts/{id}/approval-requests" agent POST "/api/v2/artifacts/$id/approval-requests" \
@@ -972,7 +968,7 @@ walk_reaching() {
   route "POST /api/v1/issues/{key}/comments anchored to the document" agent POST "/api/v1/issues/$key/comments" \
     "$(jq -cn --arg s "$slug" --argjson w "$w" \
       '{body: "A comment the walk anchors.", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
-  route "PATCH /api/v1/asks/{id} of its block ask" agent PATCH "/api/v1/asks/$ask" \
+  route "PATCH /api/v2/asks/{id} of its block ask" agent PATCH "/api/v2/asks/$ask" \
     "$(jq -cn --argjson w "$w" '{question: "Which store keeps the walk'"'"'s records, reworded?", actor: $w}')"
   route "PUT /api/v2/asks/{id}/rewrite of its block ask" person PUT "/api/v2/asks/$ask/rewrite" \
     '{"instructions": "Make it shorter."}'
@@ -989,8 +985,6 @@ walk_reaching() {
     "$(jq -cn --arg d "$id" '{document: $d, words: ["design"]}')"
   route "POST /api/v2/definitions of its block ask" person POST "/api/v2/definitions" \
     "$(jq -cn --arg a "$ask" '{ask_id: $a, words: ["store"]}')"
-  route "GET /api/v1/me/documents/{id}/read" person GET "/api/v1/me/documents/$id/read"
-  route "PUT /api/v1/me/documents/{id}/read" person PUT "/api/v1/me/documents/$id/read" '{"version": 1}'
   route "GET /api/v2/me/marks/document/{id}" person GET "/api/v2/me/marks/document/$id"
   route "PATCH /api/v2/me/marks/document/{id}" person PATCH "/api/v2/me/marks/document/$id" '{"read_version": 1}'
   route "PATCH /api/v2/me/marks naming it" person PATCH "/api/v2/me/marks" \
@@ -1083,12 +1077,10 @@ live_reads() {
   local id="$2" owner="$3" key="$4" name label mode as path
   local -a reads
   reads=(
-    "reviews|same|agent|/api/v1/artifacts/$id/reviews"
     "v2-reviews|same|agent|/api/v2/artifacts/$id/reviews"
   )
   if [[ "$owner" == project:* ]]; then
     reads+=(
-      "asks|same|agent|/api/v1/artifacts/$id/asks"
       "comments|same|agent|/api/v1/artifacts/$id/comments"
       "events|kept|agent|/api/v1/artifacts/$id/events?limit=200"
       "v2-asks|same|agent|/api/v2/artifacts/$id/asks"
@@ -1100,7 +1092,6 @@ live_reads() {
     each live_lenses "$1" "$doc_ref" "$doc_lens"
     reads+=(
       "issue-comments|same|agent|/api/v1/issues/$key/comments"
-      "issue-asks|same|agent|/api/v1/issues/$key/asks"
       "issue-results|same|agent|/api/v1/issues/$key/results"
       "v2-issue-comments|same|agent|/api/v2/issues/$key/comments"
       "v2-issue-asks|same|agent|/api/v2/issues/$key/asks"
@@ -1145,7 +1136,7 @@ marks_leave_out() {
 }
 
 anchor_ask() {
-  send POST "/api/v1/issues/$1/asks" "$(jq -cn --arg s "$2" --argjson w "$(writer)" \
+  send POST "/api/v2/issues/$1/asks" "$(jq -cn --arg s "$2" --argjson w "$(writer)" \
     '{question: "Which store keeps the records?", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
   want_status 201 "$row" "ask anchored to $2"
   anchored_ask="$(jq -er '.id' "$work/body")" || fail "$row" "ask anchored to $2" "no id: $(body)"
@@ -1341,7 +1332,7 @@ row_ask_block() {
 row_approval() {
   tree
   upload "issue:$key" "Spare notes"
-  send POST "/api/v1/artifacts/$doc_id/approval-requests" "$(jq -cn --argjson w "$(writer)" \
+  send POST "/api/v2/artifacts/$doc_id/approval-requests" "$(jq -cn --argjson w "$(writer)" \
     '{actor: $w, summary: "Approve the notes."}')"
   want_status 201 "$row" "open an approval request of Spare notes"
   local request_ask
