@@ -37,17 +37,33 @@ type written struct {
 	At       time.Time `json:"at,omitzero"`
 }
 
-func (r *runner) writersFile() string {
+func (r *runner) writersFile(conversation string) string {
+	if r.settings.Writers != nil && conversation != "" {
+		return r.settings.Writers(conversation)
+	}
 	return filepath.Join(filepath.Dir(r.settings.Journal), "writers.jsonl")
 }
 
+func (r *runner) heldConversation() string {
+	held, _ := r.journal.Conversation()
+	return held.ID
+}
+
 func (r *runner) readWriters() {
-	_, err := rows.Read(r.writersFile(), 0, []string{`"delivery"`}, func(line written) bool {
-		r.remember(line)
-		return true
-	})
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		r.log.Error("the clients do not see who wrote the earlier messages", "error", err)
+	var files []string
+	for _, conversation := range []string{"", r.heldConversation(), r.settings.Conversation} {
+		if file := r.writersFile(conversation); !slices.Contains(files, file) {
+			files = append(files, file)
+		}
+	}
+	for _, file := range files {
+		_, err := rows.Read(file, 0, []string{`"delivery"`}, func(line written) bool {
+			r.remember(line)
+			return true
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			r.log.Error("the clients do not see who wrote the earlier messages", "file", file, "error", err)
+		}
 	}
 }
 
@@ -62,12 +78,18 @@ func (r *runner) remember(line written) {
 	}
 }
 
-func (r *runner) claim(line written) error {
+func (r *runner) claim(conversation string, line written) error {
 	data, err := json.Marshal(line)
 	if err != nil {
 		return err
 	}
-	file, err := rolefile.OpenFile(r.writersFile(), unix.O_APPEND|unix.O_CREAT|unix.O_WRONLY, 0o600)
+	path := r.writersFile(conversation)
+	if path != r.writersFile("") {
+		if err := rolefile.MakeDirectories(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+	}
+	file, err := rolefile.OpenFile(path, unix.O_APPEND|unix.O_CREAT|unix.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -86,7 +108,7 @@ func (r *runner) sends(id string, note, blocks []acp.ContentBlock) {
 	if len(note) > 0 {
 		line.Ahead = len(Joined(note))
 	}
-	if err := r.claim(line); err != nil {
+	if err := r.claim(r.heldConversation(), line); err != nil {
 		r.log.Error("after a new start the clients do not see who wrote a message", "sent", id, "error", err)
 	}
 }

@@ -188,6 +188,39 @@ func TestKeeperBindsSourcesBeforeTheTranscriptInOneTransaction(t *testing.T) {
 	}
 }
 
+func TestKeeperOwnsTheWritersFileAlsoAfterTheClaimOfAnOlderLauncher(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, _ := connectWithTables(t)
+	files := keeperFiles
+	files.Writers = "/claude/legion-writers-session.ndjson"
+	const line = "{\"delivery\":\"m-1\",\"actor\":\"user:ana\"}\n"
+	acquire(t, conn, opening(1, "older launcher"), keeperFiles)
+	second := opening(2, "second")
+	if state := acquire(t, conn, second, files); state.Files.Writers != files.Writers {
+		t.Fatalf("the opening after the claim of an older launcher keeps the files %+v, want the writers' file %s", state.Files, files.Writers)
+	}
+	row, ok, err := ReadKeeper(ctx, conn, second, files.Writers)
+	if err != nil || !ok || string(row) != "\n" {
+		t.Fatalf("the writers' file after its first claim = %q, %t, %v; want its reserved row", row, ok, err)
+	}
+	if _, err := WriteKeeper(ctx, conn, second, files.Writers, 1, Absent, []byte(line), time.Now(), true); err != nil {
+		t.Fatalf("the save of the writers' file = %v", err)
+	}
+	wantMoved(t, "an unfenced write of the writers' file", Replace(ctx, conn, files.Writers, Absent, []byte(line), time.Now()))
+	if state := acquire(t, conn, opening(3, "third"), keeperFiles); state.Files.Writers != files.Writers {
+		t.Errorf("an opening that names no writers' file keeps the files %+v, want the held %s", state.Files, files.Writers)
+	}
+	other := files
+	other.Writers = "/claude/legion-writers-other.ndjson"
+	if _, err := AcquireKeeper(ctx, conn, opening(4, "fourth"), other, nil, nil, anyFiles); !errors.Is(err, ErrKeeperFiles) {
+		t.Errorf("an opening with another writers' file = %v, want ErrKeeperFiles", err)
+	}
+	if row, _, err := Read(ctx, conn, files.Writers); err != nil || !bytes.Contains(row, []byte(line)) {
+		t.Errorf("the writers' file after two more openings = %q, %v; want the saved line %q", row, err, line)
+	}
+}
+
 func TestKeeperTakeoverKeepsKnownSourcesBeforeACutOrInvalidEntry(t *testing.T) {
 	t.Parallel()
 	const known = "{\"session\":\"first\",\"complete\":true,\"sources\":[\"known-source\"]}\n"

@@ -154,7 +154,8 @@ func (k *claudeKeeper) acquire(ctx context.Context, conn *ompsessions.Conn) erro
 		}
 	}
 	opening, err := ompsessions.AcquireKeeper(ctx, conn, *k.fence,
-		ompsessions.KeeperFiles{Transcript: k.transcript.path, Phase: k.record.path, Records: k.hostRecords.path, Sources: k.sources.path},
+		ompsessions.KeeperFiles{Transcript: k.transcript.path, Phase: k.record.path, Records: k.hostRecords.path, Sources: k.sources.path,
+			Writers: k.writers.path},
 		k.unsaved, k.captureSources, k.kept(k.session))
 	if err != nil {
 		return err

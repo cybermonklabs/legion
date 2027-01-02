@@ -234,8 +234,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
   After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
   A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
-  The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID by which the launcher knows the message again, because `session/load` sends the conversation again without the writer.
-  For Claude Code and Codex that is the ID that the program gives the message.
+  The writer of each message is in the journal while the message is in flight, and then in a file of writers, under the ID by which the launcher knows the message again, because `session/load` sends the conversation again without the writer.
+  For Claude Code and Codex that is the ID that the program gives the message, and each conversation has its file of writers beside it in the program's directory (`legion-writers-<session>.ndjson`).
+  The launcher saves that file with the conversation in the session database, so an agent that the launcher starts in a new pod still shows who wrote each earlier message.
+  For Oh My Pi, which keeps its own conversations, the file lies beside the journal (`writers.jsonl`).
   Oh My Pi gives each message a new ID each time it sends the conversation, and an Oh My Pi that can do so names beside it the ID under which the launcher sent the message, and gives each line its own time.
   Where it names only the cursor behind a message, the launcher finds its ID in the row that this cursor names, with one look into the conversation for each start, and a message without a cursor has no writer.
   It also makes one text of a note of the launcher and the message that the note went with, and it can keep other words than it got, such as the text of a skill in the place of its command.
@@ -981,7 +983,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - A Claude Code launch that names its claim takes ownership of its session before the launcher reads the session's saved files: claim, session, launch generation and an id of that one opening, in a row of the session table.
   Each of its saves reads that row in the transaction of the write, and is refused where another opening owns the session.
-  Ownership covers four files: the transcript, its source-session list, the phase reminder and the handled-message record.
+  Ownership covers five files: the transcript, its source-session list, the phase reminder, the handled-message record and the writers of the messages.
   A new opening adds an empty line to the row of each of its files, or makes the row, so a launcher that compares only a row's byte length with the one it last saved finds that the row moved.
   For the same reason each of its saves leaves the row longer than it was.
   After a shorter rewrite of the file that takes one empty line for each byte that is missing, about 60,000 after a rewrite that cut out 60 kB: fewer and longer lines would do only if every reader of the row, Claude Code's own included, skipped them too.
@@ -1001,7 +1003,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   At a start the time of a row never goes back: a row that takes lines from a file, or takes the place of one that is only its beginning or is cut inside a line, gets that file's time where that is later.
   Where a file begins with exactly the bytes of its row, empty lines included, and holds no further line that the table can take, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
-  A bound file's name is part of ownership and cannot change; an older three-file opening can add the source-list path without weakening the other bindings.
+  A bound file's name is part of ownership and cannot change; where an older launcher bound no source list or no writers' file, a later opening adds its path.
 
 - A Claude Code launch that names no claim takes no ownership, and its session confirms a host record once the record is on local disk, which can be before the keeper's next save.
   So before the agent starts, its keeper syncs the directories on the path of each file that it restores or keeps, up to the session's root, the file's own directory included, after the rename where it writes the file; a restore with a claim syncs none, since that launch confirms each record against the session database.
@@ -1012,13 +1014,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A restore that writes the saved transcript first removes the transcript's local source list, so such a restore that fails after the removal leaves the list removed.
   It syncs a kept file's directories, not its bytes: its own restores sync the bytes that they write, and the host-record writer syncs the records that it reads, and each append, before it confirms them.
 
-- The keeper saves only whole lines of a transcript and of the handled-message record; it saves the phase reminder as it stands, with or without a newline at its end.
+- The keeper saves only whole lines of a transcript, of the handled-message record and of the writers' file; it saves the phase reminder as it stands, with or without a newline at its end.
   The first unstorable line and every line after it stay in the local file; later saves do not skip that line to save its suffix.
   A record's last line without its newline stays there too.
   Where a resume rewrites the transcript file, a transcript's last line without its newline goes from the file as well, since nobody was told that it was saved: cut inside a character, it would be a line that the table cannot take.
   A resume restores the saved transcript and the whole lines of the matching local suffix, including those that the table cannot take.
 
-- The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
+- The host-record file and the writers' file end in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
+  The keeper keeps the writers' file as it keeps the host-record file: its row is replaced only while it holds no line, and a start writes its saved lines back where the local file is missing or does not begin with them.
   The row of the host-record file is replaced only while it holds no record, because each record says that something was handled.
   A start writes the saved records back where the local file is missing or does not begin with them.
   A running keeper neither saves nor confirms a file that is shorter than the saved records or differs from their last 4096 bytes.

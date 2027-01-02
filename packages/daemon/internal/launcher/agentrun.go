@@ -706,6 +706,10 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		Work:      func(line string) { m.logf("%s", line) },
 	}
 	kept := []string{settings.Journal, settings.Saved}
+	if held, keeps := keptPrograms[order.Program]; keeps {
+		dir := held.dir(command, env)
+		settings.Writers = func(conversation string) string { return keptWriters(dir, conversation) }
+	}
 	if clients != "" {
 		kept = append(kept, filepath.Dir(clients), besideStateOf(settings))
 	}

@@ -25,7 +25,7 @@ const (
 	keeperOrderStates    = 20_000
 	keeperOrderStatesEnv = "LEGION_TEST_KEEPER_ORDER_STATES"
 	keeperOrderWorkers   = 4
-	keeperOrderFiles     = 4
+	keeperOrderFiles     = 5
 )
 
 type keeperOrderRow struct {
