@@ -26,32 +26,30 @@ import (
 // the value there (WithRequest), where RequestOf reads it.
 //
 // PathValue is the request's own PathValue. ReadInput is the input reader a module declares for a
-// request the decoder does not read. ErrorWriter answers an error as the server's error writer
-// does, for WriteError. Problem is the server's refusal for an error that a typed handler returned,
-// for ProblemFor; its error line names operation as its site. Refused is told the refusal that a
-// typed handler or its body's own check returned ready-made, which Huma writes itself, so that the
+// request the decoder does not read. Problem is the server's refusal for an error that a typed handler
+// returned, for ProblemFor; its error line names operation as its site. Refused is told the refusal that
+// a typed handler or its body's own check returned ready-made, which Huma writes itself, so that the
 // server keeps the same record of it as of one that its own writers write. DropAnswer lets go of the
 // request's Idempotency-Key, with no answer kept under it, where the request was refused before its
 // handler began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
 // LeaveOut.
 type Request struct {
-	Query       any
-	Values      map[string][]string
-	Body        any
-	Members     map[string]json.RawMessage
-	Raw         []byte
-	File        *UploadFile
-	MediaType   string
-	PathValue   func(name string) string
-	Headers     http.Header
-	Version     int
-	Callers     Callers
-	ReadInput   func() (any, error)
-	ErrorWriter func(w http.ResponseWriter, r *http.Request, err error)
-	Problem     func(ctx context.Context, operation string, err error) *Problem
-	Refused     func(refusal *Problem)
-	DropAnswer  func()
-	LeaveOut    func(members ...string)
+	Query      any
+	Values     map[string][]string
+	Body       any
+	Members    map[string]json.RawMessage
+	Raw        []byte
+	File       *UploadFile
+	MediaType  string
+	PathValue  func(name string) string
+	Headers    http.Header
+	Version    int
+	Callers    Callers
+	ReadInput  func() (any, error)
+	Problem    func(ctx context.Context, operation string, err error) *Problem
+	Refused    func(refusal *Problem)
+	DropAnswer func()
+	LeaveOut   func(members ...string)
 
 	writer            http.ResponseWriter
 	address           *url.URL

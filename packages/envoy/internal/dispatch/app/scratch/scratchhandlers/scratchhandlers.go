@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -18,11 +19,12 @@ import (
 
 // Form is one scratch operation in the two forms in which a server can serve it, which answer
 // alike: both call one function for what they answer. Binding serves it on Huma, and Row is the
-// handler it would have as a row of package api's table, which is nil for an operation at an address
-// that no row served.
+// handler it would have as a row of package api's table: it writes an error with its server's own writer,
+// and reads a request that the caller gave its request value (routing.WithRequest). Row is nil for an
+// operation at an address that no row served.
 type Form struct {
 	Binding routing.Binding
-	Row     http.HandlerFunc
+	Row     func(server *core.Server, w http.ResponseWriter, r *http.Request)
 }
 
 // Forms is each scratch operation, with hooks.
@@ -55,10 +57,10 @@ func readPaint(_ context.Context, in *scratchops.ReadPaintInput) (*scratchops.Pa
 	return output(find(in.Callers(), in.Version(), in.Name, in.Shade))
 }
 
-func readPaintRow(w http.ResponseWriter, r *http.Request) {
+func readPaintRow(server *core.Server, w http.ResponseWriter, r *http.Request) {
 	request, _ := routing.RequestOf(r.Context())
 	paint, err := find(request.Callers, request.Version, r.PathValue("name"), queryField[string](request, "Shade"))
-	write(w, r, http.StatusOK, paint, err)
+	write(server, w, r, http.StatusOK, paint, err)
 }
 
 func createPaint(_ context.Context, in *scratchops.CreatePaintInput) (*scratchops.PaintOutput, error) {
@@ -69,13 +71,13 @@ func createPaint(_ context.Context, in *scratchops.CreatePaintInput) (*scratchop
 	return output(paint, nil)
 }
 
-func createPaintRow(w http.ResponseWriter, r *http.Request) {
+func createPaintRow(server *core.Server, w http.ResponseWriter, r *http.Request) {
 	request, _ := routing.RequestOf(r.Context())
 	paint, err := mix(request.Callers, request.Version, request.Body.(scratchops.NewPaint))
 	if err != nil {
 		w.Header().Set("Cache-Control", "no-store")
 	}
-	write(w, r, http.StatusCreated, paint, err)
+	write(server, w, r, http.StatusCreated, paint, err)
 }
 
 func createTint(_ context.Context, in *scratchops.CreateTintInput) (*scratchops.PaintOutput, error) {
@@ -90,9 +92,9 @@ func output(paint scratchops.Paint, err error) (*scratchops.PaintOutput, error) 
 	return &scratchops.PaintOutput{Body: paint}, nil
 }
 
-func write(w http.ResponseWriter, r *http.Request, status int, answer any, err error) {
+func write(server *core.Server, w http.ResponseWriter, r *http.Request, status int, answer any, err error) {
 	if err != nil {
-		routing.WriteError(w, r, err)
+		server.WriteHandlerError(w, r, err)
 		return
 	}
 	routing.WriteJSON(w, status, answer)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -15,7 +16,7 @@ func recallPaint(ctx context.Context, in *scratchops.RecallPaintInput) (*scratch
 	return &scratchops.RecallOutput{Body: recall(ctx, in.Project)}, nil
 }
 
-func recallPaintRow(w http.ResponseWriter, r *http.Request) {
+func recallPaintRow(_ *core.Server, w http.ResponseWriter, r *http.Request) {
 	request, _ := routing.RequestOf(r.Context())
 	routing.WriteJSON(w, http.StatusOK, recall(r.Context(), request.PathValue("key")))
 }

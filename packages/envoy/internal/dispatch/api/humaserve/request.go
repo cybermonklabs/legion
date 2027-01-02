@@ -25,7 +25,7 @@ func NewRequest(server *core.Server, r *http.Request, own ...OwnWriter) *routing
 	writers := &errorWriters{server: server, own: own}
 	value := &routing.Request{
 		PathValue: r.PathValue, Headers: r.Header, Version: int(core.RequestAPIVersion(r)),
-		Callers: callersOf(server, r), ErrorWriter: writers.write,
+		Callers:    callersOf(server, r),
 		DropAnswer: func() { core.DropKeyedAnswer(r.Context()) },
 		LeaveOut:   func(members ...string) { asof.LeaveOut(r.Context(), members...) },
 	}

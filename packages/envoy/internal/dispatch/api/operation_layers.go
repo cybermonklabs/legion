@@ -20,7 +20,6 @@ func (s *server) operationChain(facts routing.OperationFacts) func(http.Handler)
 	}
 	return func(next http.Handler) http.Handler {
 		route.Handler = humaserve.Handler(route, next)
-		s.operations[name] = route
 		if slices.Contains(referenceReadRoutes(), route.Method+" "+route.Pattern) {
 			s.mountReferenceRead(s.ReferenceReads, route)
 		}
@@ -59,12 +58,6 @@ func (s *server) requestValue(r *http.Request) *routing.Request {
 
 func (s *server) answersBrokerLookup(w http.ResponseWriter, r *http.Request, err error) bool {
 	return (&apiaccess.Server{Server: s.Server}).AnswersBrokerLookup(w, r, err)
-}
-
-func (s *server) withRequestValue(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(routing.WithRequest(r.Context(), s.requestValue(r))))
-	}
 }
 
 func operationsByName(routes []core.ApiRoute) map[string]core.ApiRoute {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -19,7 +20,7 @@ import (
 // TestAnOperationsErrorAfterItsClientClosedIsAFaultOnlyUnderAKey: a write that fails because its
 // client closed the request writes no error line, and the request's line reads 499. Under a key,
 // whose answer is kept whoever waits for it, the same error is a fault like any other. A typed
-// handler's returned error and a row's own call of routing.WriteError are logged the same.
+// handler's returned error and a row's own call of the server's writer are logged the same.
 func TestAnOperationsErrorAfterItsClientClosedIsAFaultOnlyUnderAKey(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOperationRig(t)
@@ -33,9 +34,9 @@ func TestAnOperationsErrorAfterItsClientClosedIsAFaultOnlyUnderAKey(t *testing.T
 		closeClient()
 		return nil, closed
 	}, hooks)
-	server := servedBesideARow(t, deps, typed, func(w http.ResponseWriter, r *http.Request) {
+	server := servedBesideARow(t, deps, typed, func(server *core.Server, w http.ResponseWriter, r *http.Request) {
 		closeClient()
-		routing.WriteError(w, r, closed)
+		server.WriteHandlerError(w, r, closed)
 	})
 	for _, sent := range []struct {
 		why, key string

@@ -4,77 +4,14 @@ package routing
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
-
-func TestAHandlersErrorIsAnsweredByTheServersErrorWriter(t *testing.T) {
-	refused := errors.New("the store is gone")
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/things", nil)
-	request = request.WithContext(WithRequest(request.Context(), &Request{
-		ErrorWriter: func(w http.ResponseWriter, r *http.Request, err error) {
-			if !errors.Is(err, refused) || r.URL.Path != "/api/v1/things" {
-				t.Errorf("the writer was given %v for %s, want the handler's error and request", err, r.URL.Path)
-			}
-			w.WriteHeader(http.StatusTeapot)
-		},
-	}))
-	answer := httptest.NewRecorder()
-	WriteError(answer, request, refused)
-	if answer.Code != http.StatusTeapot {
-		t.Errorf("WriteError answered %d, want the status the server's writer wrote", answer.Code)
-	}
-}
-
-// A mount that skips the server's chain leaves a handler no mapping to answer an error with. The
-// answer is then the server's plain 500, which both versions name alike, and the log says where it
-// was written and what kind of error it hides, not its text, which can hold a document's.
-func TestAnErrorWithNoMappingAnswersAPlain500(t *testing.T) {
-	for name, held := range map[string]func(context.Context) context.Context{
-		"no request value":                         func(ctx context.Context) context.Context { return ctx },
-		"a request value that has no error writer": func(ctx context.Context) context.Context { return WithRequest(ctx, &Request{Version: 1}) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			defer func() {
-				if panicked := recover(); panicked != nil {
-					t.Errorf("WriteError panicked: %v", panicked)
-				}
-			}()
-			logged := &logtest.Buffer{}
-			logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
-			request := httptest.NewRequest(http.MethodGet, "/api/v1/things", nil)
-			answer := httptest.NewRecorder()
-			_, file, line, _ := runtime.Caller(0)
-			WriteError(answer, request.WithContext(held(request.Context())), &http.MaxBytesError{Limit: 7})
-			if answer.Code != http.StatusInternalServerError || answer.Header().Get("Content-Type") != "application/json" ||
-				answer.Body.String() != `{"code":"INTERNAL","error":"internal server error"}`+"\n" {
-				t.Errorf("WriteError answered %d %v %q, want the server's plain 500", answer.Code, answer.Header(), answer.Body)
-			}
-			lines := logtest.JSONLines(t, logged.String())
-			if len(lines) != 1 {
-				t.Fatalf("WriteError logged %q, want one line", logged)
-			}
-			site, _ := lines[0]["site"].(string)
-			if want := fmt.Sprintf("%s:%d", filepath.Base(file), line+1); lines[0]["level"] != "ERROR" ||
-				filepath.Base(site) != want || lines[0]["error_type"] != "*http.MaxBytesError" {
-				t.Errorf("WriteError logged %v, want an ERROR line at %s of a *http.MaxBytesError", lines[0], want)
-			}
-			if strings.Contains(logged.String(), "too large") {
-				t.Errorf("WriteError logged the error's text: %s", logged)
-			}
-		})
-	}
-}
 
 func TestATypedHandlersErrorWithNoMappingIsAPlain500(t *testing.T) {
 	for name, ctx := range map[string]context.Context{

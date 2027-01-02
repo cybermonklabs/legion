@@ -58,7 +58,6 @@ func composedOperations(composed []core.Route) []core.ApiRoute {
 			continue
 		}
 		operation, _ := operationRoute(*route.Binding, route.Route.Version)
-		operation.Handler = route.Route.Handler
 		operations = append(operations, operation)
 	}
 	return operations

@@ -756,12 +756,6 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	for _, route := range rows {
 		served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
-	for _, route := range routes {
-		if route.Ref.NamesOperation() && route.Handler != nil {
-			route.Handler = s.withRequestValue(route.Handler)
-			served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
-		}
-	}
 }
 
 func (s *server) mountDocumentSocket(mux RouteMux) {

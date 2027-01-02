@@ -207,7 +207,7 @@ func TestEachFormAnswersAsItsRowDoes(t *testing.T) {
 				t.Fatalf("%s %s is not served at version %d", facts.Ref.Method, facts.Ref.Path, version)
 			}
 			rows.Handle(registered.Method+" "+registered.Path, atVersion(version, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				form.Row(w, r.WithContext(routing.WithRequest(r.Context(), humaserve.NewRequest(server, r))))
+				form.Row(server, w, r.WithContext(routing.WithRequest(r.Context(), humaserve.NewRequest(server, r))))
 			})))
 			for _, sent := range each[facts.Ref] {
 				answer := func(handler http.Handler) *httptest.ResponseRecorder {

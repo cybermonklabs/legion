@@ -48,11 +48,17 @@ func typedThings(failure func() error) []routing.Binding {
 	}, routing.Hooks{}).AtServedAddress()}
 }
 
-func rowThings(server *core.Server, layers layersOf, handler http.HandlerFunc) http.Handler {
-	return layers(routing.OperationFacts{Huma: huma.Operation{Method: http.MethodGet, Path: "/api/v2/things"}},
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			handler(w, r.WithContext(routing.WithRequest(r.Context(), humaserve.NewRequest(server, r))))
-		}))
+func rowThings(layers layersOf, handler http.HandlerFunc) http.Handler {
+	return layers(routing.OperationFacts{Huma: huma.Operation{Method: http.MethodGet, Path: "/api/v2/things"}}, handler)
+}
+
+func checkedThings(t *testing.T, server *core.Server, layers layersOf, refusal error) http.Handler {
+	t.Helper()
+	return rowThings(layers, func(w http.ResponseWriter, r *http.Request) {
+		if humaserve.Authorize(server, w, r, func(context.Context, *routing.Request) error { return refusal }) {
+			t.Error("the request goes on past the check that refused it")
+		}
+	})
 }
 
 type depotError struct{ page string }
@@ -141,9 +147,9 @@ func TestATypedHandlersErrorAnswersAsItsOwnWriterDoes(t *testing.T) {
 	}
 }
 
-// TestAProblemKeepsItsFormFromEachKindOfHandler answers a refusal that states its body whole. The
+// TestAProblemKeepsItsFormFromAHandlerAndFromACheck answers a refusal that states its body whole. The
 // request's line names its code, as it does the code of a refusal that the server's writers write.
-func TestAProblemKeepsItsFormFromEachKindOfHandler(t *testing.T) {
+func TestAProblemKeepsItsFormFromAHandlerAndFromACheck(t *testing.T) {
 	t.Parallel()
 	const body = `{"type":"about:blank","title":"Conflict","status":409,"detail":"taken","code":"TAKEN","error":"taken"}` + "\n"
 	taken := routing.NewProblem(http.StatusConflict, "TAKEN", "taken", json.RawMessage(body), http.Header{"Retry-After": {"3"}}).In(refusalform.V2Problem)
@@ -151,8 +157,8 @@ func TestAProblemKeepsItsFormFromEachKindOfHandler(t *testing.T) {
 		"a typed handler": func(server *core.Server, layers layersOf) http.Handler {
 			return mount(t, server, layers, typedThings(func() error { return taken }))
 		},
-		"a row's handler": func(server *core.Server, layers layersOf) http.Handler {
-			return rowThings(server, layers, func(w http.ResponseWriter, r *http.Request) { routing.WriteError(w, r, taken) })
+		"a check before the handler": func(server *core.Server, layers layersOf) http.Handler {
+			return checkedThings(t, server, layers, taken)
 		},
 	} {
 		answer, logs := httptest.NewRecorder(), &logtest.Buffer{}
@@ -192,19 +198,19 @@ func TestATypedFaultIsLoggedAtItsOperation(t *testing.T) {
 }
 
 // TestAHandlersOwnFaultIsLoggedAtItsCall answers a fault from a handler that writes its own answers:
-// the error line names the line of the handler that called routing.WriteError, and none of the
+// the error line names the line of the handler that called the server's writer, and none of the
 // writers between that call and the log.
 func TestAHandlersOwnFaultIsLoggedAtItsCall(t *testing.T) {
 	t.Parallel()
 	logs := &logtest.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	site := ""
-	response := httptest.NewRecorder()
-	rowThings(&core.Server{Deps: core.Deps{Logger: logger}}, logged(logger), func(w http.ResponseWriter, r *http.Request) {
+	server, response := &core.Server{Deps: core.Deps{Logger: logger}}, httptest.NewRecorder()
+	rowThings(logged(logger), func(w http.ResponseWriter, r *http.Request) {
 		pc, _, line, _ := runtime.Caller(0)
 		name := runtime.FuncForPC(pc).Name()
 		site = fmt.Sprintf("%s:%d", name[strings.LastIndexByte(name, '/')+1:], line+3)
-		routing.WriteError(w, r, errors.New("the store is gone"))
+		server.WriteHandlerError(w, r, errors.New("the store is gone"))
 	}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/things", nil))
 	if response.Code != http.StatusInternalServerError {
 		t.Errorf("the handler's fault answered %d %s, want 500", response.Code, response.Body)
@@ -254,9 +260,9 @@ func TestAnErrorAfterTheClientClosedIsNoFault(t *testing.T) {
 			}))
 		},
 		"row": func(_ *testing.T, server *core.Server, layers layersOf, closeClient func()) http.Handler {
-			return rowThings(server, layers, func(w http.ResponseWriter, r *http.Request) {
+			return rowThings(layers, func(w http.ResponseWriter, r *http.Request) {
 				closeClient()
-				routing.WriteError(w, r, closed)
+				server.WriteHandlerError(w, r, closed)
 			})
 		},
 	} {

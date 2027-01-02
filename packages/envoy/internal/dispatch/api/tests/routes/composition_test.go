@@ -462,17 +462,21 @@ func served(t *testing.T, deps core.Deps, bindings ...routing.Binding) http.Hand
 	return mux
 }
 
-func servedBesideARow(t *testing.T, deps core.Deps, typed routing.Binding, written http.HandlerFunc) http.Handler {
+func servedBesideARow(t *testing.T, deps core.Deps, typed routing.Binding, written func(server *core.Server, w http.ResponseWriter, r *http.Request)) http.Handler {
 	t.Helper()
-	varnishes := api.OperationRoutes(routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+	varnishes := routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 		operation.Huma.Path = "/projects/{key}/varnishes"
-	}), testserver.Paints, typed.Hooks()).AtServedAddress())
-	for index := range varnishes {
-		varnishes[index].Route.Handler = written
+	}), testserver.Paints, typed.Hooks())
+	operations, mux := http.NewServeMux(), http.NewServeMux()
+	server := app.Build(append(app.Modules(), apptest.Serving("scratch", typed, varnishes)), deps).MountForTest(operations, t.Context())
+	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, server) })
+	mux.Handle("/", operations)
+	for _, route := range api.ServerRoutesForTest(server) {
+		if route.Ref == core.OperationRouteRef(varnishes.Facts()) {
+			route.Handler = func(w http.ResponseWriter, r *http.Request) { written(server.Server, w, r) }
+			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(server, route))
+		}
 	}
-	rows := app.Module{Name: "scratch", Build: func(core.Deps) app.Built { return app.Built{Rows: varnishes} }}
-	mux := http.NewServeMux()
-	testcleanup.Add(t, app.Build(append(app.Modules(), apptest.Serving("scratch", typed), rows), deps).Mount(mux, t.Context()).Wait)
 	return mux
 }
 
@@ -671,7 +675,9 @@ func TestATypedWriteNamesItsRecipientsAsARowDoes(t *testing.T) {
 	typed := routing.Bind(testserver.PaintOperation(nil), func(context.Context, *testserver.PaintInput) (*testserver.PaintOutput, error) {
 		return &testserver.PaintOutput{Status: http.StatusCreated, Body: answer}, nil
 	}, hooks)
-	server := servedBesideARow(t, rig.Deps(), typed, func(w http.ResponseWriter, _ *http.Request) { routing.WriteJSON(w, http.StatusCreated, answer) })
+	server := servedBesideARow(t, rig.Deps(), typed, func(_ *core.Server, w http.ResponseWriter, _ *http.Request) {
+		routing.WriteJSON(w, http.StatusCreated, answer)
+	})
 	for _, sent := range []struct{ why, key string }{{"alone", ""}, {"with a key", "a-key"}, {"replayed", "a-key"}} {
 		answers := map[string]*httptest.ResponseRecorder{}
 		for _, noun := range []string{"paints", "varnishes"} {
