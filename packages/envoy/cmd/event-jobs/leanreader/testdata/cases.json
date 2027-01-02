@@ -28,10 +28,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "applyq-alias"
-    ]
+    "probe": ["import", "applyq-alias"]
   },
   "AutoParamSorry": {
     "declarations": [
@@ -42,10 +39,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "autoparam-sorry"
-    ]
+    "probe": ["import", "autoparam-sorry"]
   },
   "BareSorryAx": {
     "declarations": [
@@ -80,10 +74,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "deep",
-      "body-reprove"
-    ]
+    "probe": ["deep", "body-reprove"]
   },
   "BodyUnifHint": {
     "declarations": [
@@ -98,10 +89,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "deep",
-      "body-unif-hint"
-    ]
+    "probe": ["deep", "body-unif-hint"]
   },
   "CleanAlias": {
     "declarations": [
@@ -112,15 +100,10 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "ctl-clean-alias"
-    ]
+    "probe": ["import", "ctl-clean-alias"]
   },
   "CustomCommandTheorem": {
-    "custom_command_theorems": [
-      "bloom"
-    ],
+    "custom_command_theorems": ["bloom"],
     "declarations": []
   },
   "DecreasingBySorry": {
@@ -129,15 +112,10 @@
         "kind": "theorem",
         "name": "t",
         "probe": "Nest.wrapper",
-        "probe_helpers": [
-          "Nest.wrapper.go"
-        ]
+        "probe_helpers": ["Nest.wrapper.go"]
       }
     ],
-    "probe": [
-      "forms",
-      "proof-decreasing"
-    ]
+    "probe": ["forms", "proof-decreasing"]
   },
   "DefaultSorry": {
     "declarations": [
@@ -148,10 +126,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "default-sorry"
-    ]
+    "probe": ["import", "default-sorry"]
   },
   "DotMacroImported": {
     "declarations": [
@@ -192,10 +167,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "elab-admit"
-    ]
+    "probe": ["import", "elab-admit"]
   },
   "ElabMkSorry": {
     "declarations": [
@@ -206,10 +178,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "mksorry-elab"
-    ]
+    "probe": ["import", "mksorry-elab"]
   },
   "GluedSymbolSorry": {
     "declarations": [
@@ -226,16 +195,11 @@
       {
         "kind": "theorem",
         "name": "t",
-        "probe_helpers": [
-          "t._proof_1"
-        ],
+        "probe_helpers": ["t._proof_1"],
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "deep",
-      "grind-trace"
-    ]
+    "probe": ["deep", "grind-trace"]
   },
   "GrindWrittenPlaceholders": {
     "declarations": [
@@ -270,10 +234,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "ctl-guarded-sorry"
-    ]
+    "probe": ["import", "ctl-guarded-sorry"]
   },
   "HashCheckExact": {
     "declarations": [
@@ -283,10 +244,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "deep",
-      "ctl-hash-check-exact"
-    ]
+    "probe": ["deep", "ctl-hash-check-exact"]
   },
   "HashCheckId": {
     "declarations": [
@@ -296,10 +254,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "deep",
-      "hash-checkid"
-    ]
+    "probe": ["deep", "hash-checkid"]
   },
   "HashCheckSorry": {
     "declarations": [
@@ -309,10 +264,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "deep",
-      "hash-checksorry"
-    ]
+    "probe": ["deep", "hash-checksorry"]
   },
   "HashCheckSorryGlued": {
     "declarations": [
@@ -332,10 +284,7 @@
       }
     ],
     "print_before": "  #exitNow",
-    "probe": [
-      "deep",
-      "hash-exitnow"
-    ]
+    "probe": ["deep", "hash-exitnow"]
   },
   "HashNumeralDef": {
     "declarations": [],
@@ -417,10 +366,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "local-autoparam"
-    ]
+    "probe": ["import", "local-autoparam"]
   },
   "LocalControl": {
     "declarations": [
@@ -434,10 +380,7 @@
         "probe": "usesAutoParam"
       }
     ],
-    "probe": [
-      "import",
-      "local-control"
-    ]
+    "probe": ["import", "local-control"]
   },
   "LocalDefault": {
     "declarations": [
@@ -452,10 +395,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "local-default"
-    ]
+    "probe": ["import", "local-default"]
   },
   "LocalPropInstance": {
     "declarations": [
@@ -484,10 +424,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "local-structure-default"
-    ]
+    "probe": ["import", "local-structure-default"]
   },
   "MacroExpiredHead": {
     "declarations": [
@@ -503,10 +440,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "forms",
-      "macro-expired-head"
-    ]
+    "probe": ["forms", "macro-expired-head"]
   },
   "MacroRulesCoreTrivial": {
     "declarations": [
@@ -517,10 +451,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "macro-rules-core"
-    ]
+    "probe": ["import", "macro-rules-core"]
   },
   "MacroShadowId": {
     "declarations": [
@@ -536,10 +467,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "forms",
-      "macro-shadow-id"
-    ]
+    "probe": ["forms", "macro-shadow-id"]
   },
   "ModifiedTheorem": {
     "declarations": [
@@ -594,9 +522,7 @@
       },
       {
         "count": 1,
-        "helpers": [
-          "second.seed"
-        ],
+        "helpers": ["second.seed"],
         "kind": "theorem",
         "name": "second"
       }
@@ -638,10 +564,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "forms",
-      "notation-shadow-id"
-    ]
+    "probe": ["forms", "notation-shadow-id"]
   },
   "OptionHeartbeats": {
     "declarations": [
@@ -651,10 +574,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "deep",
-      "ctl-option-heartbeats"
-    ]
+    "probe": ["deep", "ctl-option-heartbeats"]
   },
   "OptionProofAsSorry": {
     "declarations": [
@@ -664,10 +584,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "deep",
-      "option-proof-as-sorry-simp"
-    ]
+    "probe": ["deep", "option-proof-as-sorry-simp"]
   },
   "OptionTerminalTacticsAsSorry": {
     "declarations": [
@@ -677,10 +594,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "deep",
-      "option-terminal-omega"
-    ]
+    "probe": ["deep", "option-terminal-omega"]
   },
   "OrdinaryMacro": {
     "declarations": [
@@ -730,10 +644,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "deep",
-      "ctl-plain-grind"
-    ]
+    "probe": ["deep", "ctl-plain-grind"]
   },
   "PropInstance": {
     "declarations": [
@@ -784,10 +695,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "sorryax-term"
-    ]
+    "probe": ["import", "sorryax-term"]
   },
   "SorryAxiomMacro": {
     "declarations": [
@@ -838,10 +746,7 @@
         "syntax_count": 1
       }
     ],
-    "probe": [
-      "deep",
-      "ctl-sorry-theorem"
-    ]
+    "probe": ["deep", "ctl-sorry-theorem"]
   },
   "StopAlias": {
     "declarations": [
@@ -852,10 +757,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "stop-alias"
-    ]
+    "probe": ["import", "stop-alias"]
   },
   "StopMacro": {
     "declarations": [
@@ -886,10 +788,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "import",
-      "structure-default"
-    ]
+    "probe": ["import", "structure-default"]
   },
   "TabsAndLoneCR": {
     "declarations": [],
@@ -903,10 +802,7 @@
         "syntax_count": 0
       }
     ],
-    "probe": [
-      "deep",
-      "tactic-impossible"
-    ]
+    "probe": ["deep", "tactic-impossible"]
   },
   "TwoWrittenSorries": {
     "declarations": [
@@ -945,60 +841,39 @@
     "declarations": [
       {
         "count": 2,
-        "helpers": [
-          "t.seed"
-        ],
+        "helpers": ["t.seed"],
         "kind": "theorem",
         "name": "t",
         "probe": "Nest.sample",
-        "probe_helpers": [
-          "Nest.sample.helper"
-        ]
+        "probe_helpers": ["Nest.sample.helper"]
       }
     ],
-    "probe": [
-      "forms",
-      "where-both"
-    ]
+    "probe": ["forms", "where-both"]
   },
   "WhereCleanControl": {
     "declarations": [
       {
         "count": 0,
-        "helpers": [
-          "t.seed"
-        ],
+        "helpers": ["t.seed"],
         "kind": "theorem",
         "name": "t",
         "probe": "Nest.sample",
-        "probe_helpers": [
-          "Nest.sample.helper"
-        ]
+        "probe_helpers": ["Nest.sample.helper"]
       }
     ],
-    "probe": [
-      "forms",
-      "where-clean-control"
-    ]
+    "probe": ["forms", "where-clean-control"]
   },
   "WhereHelperOnly": {
     "declarations": [
       {
         "count": 1,
-        "helpers": [
-          "t.seed"
-        ],
+        "helpers": ["t.seed"],
         "kind": "theorem",
         "name": "t",
         "probe": "Nest.sample",
-        "probe_helpers": [
-          "Nest.sample.helper"
-        ]
+        "probe_helpers": ["Nest.sample.helper"]
       }
     ],
-    "probe": [
-      "forms",
-      "where-helper-only"
-    ]
+    "probe": ["forms", "where-helper-only"]
   }
 }

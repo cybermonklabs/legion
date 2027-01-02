@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-const CallerHeader = "Dispatch-Caller"
-
 func CallerAllowsNotModified(r *http.Request) bool {
 	if r.Header.Get("Authorization") == "" && r.Header.Get("Cookie") == "" &&
 		r.Header.Get(identity.UserHeader) == "" && r.Header.Get(identity.IAPAssertionHeader) == "" {

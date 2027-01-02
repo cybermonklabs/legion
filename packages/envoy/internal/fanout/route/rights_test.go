@@ -146,6 +146,25 @@ func TestMailUnderANameOfTheOldDelivery(t *testing.T) {
 	}
 }
 
+func TestALimitedMembersCopyNamesItsSenderByTheIDAlone(t *testing.T) {
+	t.Parallel()
+	sender := map[string]any{"session_id": "ses_x", "title": "a title", "directory": "/work/priv", "machine": "host-7", "roles": []string{"legion-priv-priv-7-implementer"}}
+	for context, shown := range map[string]map[string]any{"full": sender, limitedTo: {"session_id": "ses_x"}} {
+		t.Run(context, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, withList(privates))
+			w.entry(entryText{Session: "ses_a", Kind: EntryList, Context: context, Projects: []string{"ACME"}})
+			v := w.apply(w.message(agentA, envelope(agentA, "sender", sender)))
+			if got := copied(v); !slices.Equal(got, []string{"ses_a"}) {
+				t.Fatalf("copies for %v, want ses_a", got)
+			}
+			if got, want := bodyOf(t, v.Copies[0]).Body, string(envelope(agentA, "sender", shown)); got != want {
+				t.Errorf("the copy holds %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 func TestAMessageOfNoKnownProjectArrivesOnlyForWhoSeesEveryProject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

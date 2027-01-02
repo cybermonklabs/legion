@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "resttest",
+    testonly = True,  # keep
+    srcs = [
+        "doc.go",
+        "moved_posts_inbox.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/resttest",
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/store"],
+)
