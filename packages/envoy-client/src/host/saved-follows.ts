@@ -31,6 +31,7 @@ export interface SavedFollows {
   readonly lastAskAt: ReadonlyMap<string, number>;
   readonly leftAt: ReadonlyMap<string, number | undefined>;
   readonly leftSinceListed: ReadonlySet<string>;
+  readonly unansweredAsk: ReadonlyMap<string, string>;
 }
 
 function setsOf(
@@ -120,7 +121,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   const lastAskAt = new Map<string, number>();
   const leftAt = new Map<string, number | undefined>();
   const leftSinceListed = new Set<string>();
-  const newestAsk = new Map<string, string>();
+  const unansweredAsk = new Map<string, string>();
   const takenFrom = new Set<string>();
   for (const { record } of records) {
     if (record?.kind === "follow-change") {
@@ -150,7 +151,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         if (!forms.some((form) => topics.has(form))) {
           for (const form of forms) {
             lastAskAt.delete(form);
-            newestAsk.delete(form);
+            unansweredAsk.delete(form);
             if (change.native === undefined) leftSinceListed.add(form);
             else leftSinceListed.delete(form);
           }
@@ -169,11 +170,14 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     }
     const news = record && newsOf(record);
     if (news?.list !== undefined)
-      for (const [form, id] of newestAsk)
-        if (news.answered?.includes(id) === true) leftSinceListed.delete(form);
+      for (const [form, id] of unansweredAsk) {
+        if (news.answered?.includes(id) !== true) continue;
+        unansweredAsk.delete(form);
+        leftSinceListed.delete(form);
+      }
     for (const { id, topic, kind } of news?.changes ?? []) {
       const forms = formsOf(topic);
-      if (kind === "follow") for (const form of forms) newestAsk.set(form, id);
+      if (kind === "follow") for (const form of forms) unansweredAsk.set(form, id);
       else if (!forms.some((form) => sets?.topics.has(form) === true))
         for (const form of forms) leftSinceListed.add(form);
     }
@@ -208,6 +212,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     lastAskAt,
     leftAt,
     leftSinceListed,
+    unansweredAsk,
   };
 }
 

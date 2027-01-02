@@ -19,7 +19,7 @@ const UNFOLLOWS = topics.map((topic) => `unfollow ${topic}`);
 const REPORT = `report ${eventId}`;
 
 async function opened(world: World, agent: RemovalAgent): Promise<Process> {
-  const process = await world.start({ removals: agent.removals });
+  const process = await world.start({ removals: agent.removals, handOn: agent.handOn });
   process.mail.removals?.start();
   await world.settle();
   return process;
@@ -58,7 +58,7 @@ describe("a person's end of a subscription on native", () => {
     agent.follow(...topics);
     await process.mail.change(
       topics.map((topic) => ({ topic, kind: "follow" })),
-      agent.removals.handOn
+      agent.handOn
     );
     await world.pass(MINUTE);
     expect(agent.steps).toEqual(["list", REPORT]);

@@ -239,9 +239,8 @@ export interface SessionMailHostSetup extends OpenRecord {
   readonly handledBefore?: HandledBefore | Promise<HandledBefore> | undefined;
   readonly earlierHere?: readonly string[] | undefined;
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>;
-  readonly removals?:
-    | (NativeRemovalHost & { readonly handOn: (changes: readonly TopicChange[]) => void })
-    | undefined;
+  readonly handOn: (changes: readonly TopicChange[]) => void;
+  readonly removals?: NativeRemovalHost | undefined;
   readonly mailTimes: () => MailTimes | undefined;
   readonly takes: () => readonly DeliveryCapability[];
   readonly opening: AbortSignal;
@@ -2070,7 +2069,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       await inOrder(async () => {
         const current = await view();
         if (saved.listWasAsked === true) slept = listGivenBack(current);
-        const step = stepOfNews(current, saved, {
+        const { step, asks } = stepOfNews(current, saved, {
           newId,
           wordsOfGap: (gap) =>
             sessionGapText(
@@ -2081,6 +2080,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
             ),
         });
         if (step !== undefined) await keep(step);
+        if (asks.length > 0) setup.handOn(asks);
       });
       if (saved.gap !== undefined || saved.followsGone === true) removals?.ask();
       nextOldSaveBy = clock.now() + NEXT_SAVE_WITHIN_MS;
@@ -2182,7 +2182,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       return { refused };
     });
   if (setup.removals !== undefined) {
-    const { handOn, ...removalHost } = setup.removals;
+    const { handOn, removals: removalHost } = setup;
     removals = createNativeRemovals(removalHost, {
       binding,
       handOn,
