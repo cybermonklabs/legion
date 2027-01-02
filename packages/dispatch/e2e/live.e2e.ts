@@ -19,6 +19,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
 import { expectView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { listRead } from "./pick-writes";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
 
@@ -596,21 +597,21 @@ test("live: an event during a project list's first load fetches it again once th
   try {
     const page = await alice.newPage();
     const { promise: inFlight, resolve: reachedServer } = Promise.withResolvers<void>();
-    const listUrl = /\/api\/v2\/issues\?(?:.*&)?project=CORE/;
+    const isList = listRead("project", "CORE");
     let listRequests = 0;
     let listsInFlight = 0;
     let mostInFlight = 0;
     page.on("request", (request) => {
-      if (!listUrl.test(request.url())) return;
+      if (!isList(new URL(request.url()))) return;
       listsInFlight += 1;
       mostInFlight = Math.max(mostInFlight, listsInFlight);
     });
     const settle = (request: { url(): string }) => {
-      if (listUrl.test(request.url())) listsInFlight -= 1;
+      if (isList(new URL(request.url()))) listsInFlight -= 1;
     };
     page.on("requestfinished", settle);
     page.on("requestfailed", settle);
-    await page.route(listUrl, async (route) => {
+    await page.route(isList, async (route) => {
       listRequests += 1;
       if (listRequests > 1) {
         await route.continue();

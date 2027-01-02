@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -431,11 +432,17 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
     offset: 0,
   });
   expect(
-    listing.mock.calls
-      .filter(([options]) => options?.advances?.includes("none"))
+    pages.mock.calls
       .map(([options]) => options)
+      .filter(({ advances, limit }) => advances?.includes("none") && limit === MAX_ISSUE_PAGE_LIMIT)
   ).toEqual([
-    { advances: ["none"], status: ["in_progress", "testing", "needs_review", "retro"], open: true },
+    {
+      advances: ["none"],
+      status: ["in_progress", "testing", "needs_review", "retro"],
+      open: true,
+      limit: MAX_ISSUE_PAGE_LIMIT,
+      offset: 0,
+    },
   ]);
 
   const cellsOf = async (table: HTMLElement, name: string) => {
@@ -495,12 +502,14 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   for (const name of ["Updated", ...OTHER_COLUMNS])
     expect(within(backlogMenu).getByRole("checkbox", { name })).not.toBeChecked();
   await user.keyboard("{Escape}");
-  expect(listing).toHaveBeenCalledWith({
+  expect(pages).toHaveBeenCalledWith({
     advances: ["any"],
     own: true,
     status: ["backlog", "icebox"],
     moved: true,
     open: true,
+    limit: MAX_ISSUE_PAGE_LIMIT,
+    offset: 0,
   });
 
   const moved = await cellsOf(backlog, "CORE-9 Work CORE-9");
@@ -542,7 +551,7 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   expect(unrecorded("Moved there").textContent).toBe("");
   expect(within(unrecorded("Moved there")).queryByRole("time")).toBeNull();
 
-  const faultReads = listing.mock.calls.filter(([options]) =>
+  const faultReads = [...listing.mock.calls, ...pages.mock.calls].filter(([options]) =>
     ["none", "any"].includes(options?.advances?.[0] ?? "")
   );
   expect(faultReads.length).toBeGreaterThan(0);

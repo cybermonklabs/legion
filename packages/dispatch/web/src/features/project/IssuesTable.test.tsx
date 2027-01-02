@@ -1,6 +1,9 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn } from "bun:test";
 import type { Agent, Issue, IssueSummary } from "@legion/contracts";
-import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
+import {
+  ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
+  MAX_ISSUE_PAGE_LIMIT,
+} from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
@@ -2867,18 +2870,22 @@ test("a priority's work table given no titles offers no Advances column", async 
 });
 
 test("a listing that names its statuses is read with them alone, never with every closed issue", async () => {
-  const { listing } = table([issue("CORE-1")], "?k.status=done", undefined, {
+  const { listing, pages } = table([issue("CORE-1")], "?k.status=done", undefined, {
     listing: { advances: "any", statuses: ["backlog", "icebox"], moved: true },
     stateKey: "k",
   });
   await screen.findByRole("table", { name: "Priority issues table" });
-  expect(listing).toHaveBeenCalledWith({
+  expect(pages).toHaveBeenCalledWith({
     advances: ["any"],
     status: ["backlog", "icebox"],
     moved: true,
     open: true,
+    limit: MAX_ISSUE_PAGE_LIMIT,
+    offset: 0,
   });
-  expect(listing.mock.calls.every(([options]) => options?.status !== undefined)).toBe(true);
+  expect(
+    [...listing.mock.calls, ...pages.mock.calls].every(([options]) => options?.status !== undefined)
+  ).toBe(true);
   expect(screen.queryByText("Loading closed issues…")).toBeNull();
 });
 
