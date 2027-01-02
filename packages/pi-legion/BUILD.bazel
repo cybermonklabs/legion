@@ -731,9 +731,9 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_claude_envoy",
+    name = "agents",
     srcs = glob(["agents/**"]),
-    visibility = ["//packages/claude-envoy:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 exports_files(

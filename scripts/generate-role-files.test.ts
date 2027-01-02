@@ -76,11 +76,13 @@ function createCommunityFixtures(parent: string, table?: Record<string, RoleSkil
   };
 }
 
-// stageTaskAgents does what the image's build does for Claude Code, which has the agents of every role.
+// stageTaskAgents does what the image's build does for the programs that read a role's agents as files.
 function stageTaskAgents(stagedRoot: string, role: string) {
-  const staged = join(stagedRoot, role, "claude", "agents");
-  mkdirSync(staged, { recursive: true });
-  writeFileSync(join(staged, "fresh-reader.md"), "---\nname: fresh-reader\n---\n");
+  for (const host of ["omp", "claude"]) {
+    const staged = join(stagedRoot, role, host, "agents");
+    mkdirSync(staged, { recursive: true });
+    writeFileSync(join(staged, "fresh-reader.md"), "---\nname: fresh-reader\n---\n");
+  }
 }
 
 describe("per-role equivalence", () => {
@@ -1470,7 +1472,7 @@ describe("launch-time activation", () => {
       const stderr = await new Response(proc.stderr).text();
       throw new Error(`stageOneRole failed for ${role}/${host}: ${stderr}`);
     }
-    if (host === "claude") stageTaskAgents(stagedRoot, role);
+    stageTaskAgents(stagedRoot, role);
     return { stagedRoot };
   }
 
@@ -1695,75 +1697,78 @@ describe("launch-time activation", () => {
     expect(readlinkSync(join(target, "legion-fast-feedback"))).toBe(extTarget);
   });
 
-  test("on Claude Code a role's task agents are linked beside its skills", async () => {
-    const base = join(work, "act-agents");
-    mkdirSync(base, { recursive: true });
-    const { stagedRoot } = await stageOneRole(base, "tester", "claude");
-    const staged = join(stagedRoot, "tester", "claude", "agents");
+  test.each(["omp", "claude"])(
+    "on %s a role's task agents are linked beside its skills",
+    async (host) => {
+      const base = join(work, `act-agents-${host}`);
+      mkdirSync(base, { recursive: true });
+      const { stagedRoot } = await stageOneRole(base, "tester", host);
+      const staged = join(stagedRoot, "tester", host, "agents");
 
-    const config = join(base, "config");
-    const agents = join(config, "agents");
-    mkdirSync(agents, { recursive: true });
-    writeFileSync(join(agents, "own.md"), "the user's own agent");
-    symlinkSync(
-      join(stagedRoot, "reviewer", "claude", "agents", "gone.md"),
-      join(agents, "gone.md")
-    );
-    const args = ["--role", "tester", "--host", "claude", "--staged-root", stagedRoot];
-    args.push("--target", join(config, "skills"));
+      const config = join(base, "config");
+      const agents = join(config, "agents");
+      mkdirSync(agents, { recursive: true });
+      writeFileSync(join(agents, "own.md"), "the user's own agent");
+      symlinkSync(join(stagedRoot, "reviewer", host, "agents", "gone.md"), join(agents, "gone.md"));
+      const args = ["--role", "tester", "--host", host, "--staged-root", stagedRoot];
+      args.push("--target", join(config, "skills"));
 
-    for (const start of ["the first start", "a later start"]) {
-      expect(await activate(args).exited, start).toBe(0);
-      expect(readdirSync(agents).sort(), start).toEqual(["fresh-reader.md", "own.md"]);
-      expect(readlinkSync(join(agents, "fresh-reader.md")), start).toBe(
-        join(staged, "fresh-reader.md")
-      );
-      expect(existsSync(join(config, "skills", "legion-fast-feedback")), start).toBe(true);
-    }
+      for (const start of ["the first start", "a later start"]) {
+        expect(await activate(args).exited, start).toBe(0);
+        expect(readdirSync(agents).sort(), start).toEqual(["fresh-reader.md", "own.md"]);
+        expect(readlinkSync(join(agents, "fresh-reader.md")), start).toBe(
+          join(staged, "fresh-reader.md")
+        );
+        expect(existsSync(join(config, "skills", "legion-fast-feedback")), start).toBe(true);
+      }
 
-    rmSync(join(config, "skills"), { recursive: true });
-    rmSync(join(agents, "fresh-reader.md"));
-    writeFileSync(join(agents, "fresh-reader.md"), "the user's own reader");
-    const refused = activate(args);
-    expect(await refused.exited).not.toBe(0);
-    expect(await new Response(refused.stderr).text()).toContain(
-      `conflict: ${join(agents, "fresh-reader.md")}`
-    );
-    expect(readFileSync(join(agents, "fresh-reader.md"), "utf8")).toBe("the user's own reader");
-    expect(existsSync(join(config, "skills"))).toBe(false);
-  });
-
-  test("nothing changes where a role's task agents cannot be linked", async () => {
-    const base = join(work, "act-agents-refused");
-    mkdirSync(base, { recursive: true });
-    const { stagedRoot } = await stageOneRole(base, "tester", "claude");
-    const config = join(base, "config");
-    const agents = join(config, "agents");
-    mkdirSync(config);
-    const args = ["--role", "tester", "--host", "claude", "--staged-root", stagedRoot];
-    args.push("--target", join(config, "skills"));
-
-    let refused: ReturnType<typeof activate>;
-    for (const taken of [
-      () => writeFileSync(agents, "a file of the user's"),
-      () => symlinkSync(join(base, "nothing-is-here"), agents),
-    ]) {
-      taken();
-      refused = activate(args);
+      rmSync(join(config, "skills"), { recursive: true });
+      rmSync(join(agents, "fresh-reader.md"));
+      writeFileSync(join(agents, "fresh-reader.md"), "the user's own reader");
+      const refused = activate(args);
       expect(await refused.exited).not.toBe(0);
       expect(await new Response(refused.stderr).text()).toContain(
-        `conflict: ${agents} exists and is not a directory`
+        `conflict: ${join(agents, "fresh-reader.md")}`
       );
-      expect(readdirSync(config)).toEqual(["agents"]);
-      rmSync(agents);
+      expect(readFileSync(join(agents, "fresh-reader.md"), "utf8")).toBe("the user's own reader");
+      expect(existsSync(join(config, "skills"))).toBe(false);
     }
+  );
 
-    rmSync(join(stagedRoot, "tester", "claude", "agents", "fresh-reader.md"));
-    refused = activate(args);
-    expect(await refused.exited).not.toBe(0);
-    expect(await new Response(refused.stderr).text()).toContain("no task agents found in");
-    expect(readdirSync(config)).toEqual([]);
-  });
+  test.each(["omp", "claude"])(
+    "on %s nothing changes where a role's task agents cannot be linked",
+    async (host) => {
+      const base = join(work, `act-agents-refused-${host}`);
+      mkdirSync(base, { recursive: true });
+      const { stagedRoot } = await stageOneRole(base, "tester", host);
+      const config = join(base, "config");
+      const agents = join(config, "agents");
+      mkdirSync(config);
+      const args = ["--role", "tester", "--host", host, "--staged-root", stagedRoot];
+      args.push("--target", join(config, "skills"));
+
+      let refused: ReturnType<typeof activate>;
+      for (const taken of [
+        () => writeFileSync(agents, "a file of the user's"),
+        () => symlinkSync(join(base, "nothing-is-here"), agents),
+      ]) {
+        taken();
+        refused = activate(args);
+        expect(await refused.exited).not.toBe(0);
+        expect(await new Response(refused.stderr).text()).toContain(
+          `conflict: ${agents} exists and is not a directory`
+        );
+        expect(readdirSync(config)).toEqual(["agents"]);
+        rmSync(agents);
+      }
+
+      rmSync(join(stagedRoot, "tester", host, "agents", "fresh-reader.md"));
+      refused = activate(args);
+      expect(await refused.exited).not.toBe(0);
+      expect(await new Response(refused.stderr).text()).toContain("no task agents found in");
+      expect(readdirSync(config)).toEqual([]);
+    }
+  );
 
   test("the model may load the skill that a role's text tells it to load", async () => {
     const base = join(work, "act-model-invoked");
@@ -2029,8 +2034,8 @@ describe("launch-time activation", () => {
     mkdirSync(base, { recursive: true });
     const stagedRoot = sharedStagedRoot;
 
-    const pane1Target = join(base, "shared-home", "pane1-skills");
-    const pane2Target = join(base, "shared-home", "pane2-skills");
+    const pane1Target = join(base, "shared-home", "pane1", "skills");
+    const pane2Target = join(base, "shared-home", "pane2", "skills");
 
     const [exit1, exit2] = await Promise.all([
       activate([
@@ -2503,7 +2508,7 @@ describe("worker staging acceptance probe", () => {
       const stderr = await new Response(proc.stderr).text();
       throw new Error(`stageRole ${role}/${host}: ${stderr}`);
     }
-    if (host === "claude") stageTaskAgents(stagedRoot, role);
+    stageTaskAgents(stagedRoot, role);
   }
 
   function stagedSkillNames(stagedRoot: string, role: string, host: string): string[] {
@@ -3593,7 +3598,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
       const stderr = await new Response(proc.stderr).text();
       throw new Error(`stageRole ${role}/${host}: ${stderr}`);
     }
-    if (host === "claude") stageTaskAgents(stagedRoot, role);
+    stageTaskAgents(stagedRoot, role);
   }
 
   function activate(args: string[]) {
