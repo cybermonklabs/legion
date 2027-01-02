@@ -814,6 +814,27 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "release_plan_envoy_infra_test",
+    size = "small",
+    src = ".github/scripts/release-plan-envoy-infra.test.sh",
+    data = [
+        ".github/envoy-infra-targets.json",
+        ".github/release-version-args.json",
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-plan.sh",
+        ".github/scripts/release-plan-envoy-infra.sh",
+        ".github/scripts/release-push.sh",
+        ".github/scripts/release-version-args.jq",
+    ],
+    tools = [
+        "changie",
+        "git",
+        "jq",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "release_check_daemon_rollback_test",
     size = "small",
     src = ".github/scripts/release-check-daemon-rollback.test.sh",
