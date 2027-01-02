@@ -338,7 +338,12 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 	if passes {
 		answer.Cursor = change.Next.Cursor()
 	}
-	answer.Changed, answer.Removed = displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
+	for _, item := range displaymodel.SessionAnswersWithTrees(change.Changed) {
+		if item.Kind != model.SessionAnswerKindMessage {
+			answer.Changed = append(answer.Changed, item)
+		}
+	}
+	answer.Removed = change.Removed
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Changed)
 	reader.Resolve()
