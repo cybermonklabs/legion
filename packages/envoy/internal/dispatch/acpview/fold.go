@@ -321,7 +321,7 @@ func (f *fold) userMessage(l line, saved bool) {
 			text := wordsOf(readBlocks(u.Content))
 			if jobs := endedJobs(text); jobs != nil {
 				r = f.jobsEnded(l, text, jobs)
-				r.message, f.writing = u.MessageID, r
+				r.sent, f.writing = u.sending(), r
 				return
 			}
 		}
