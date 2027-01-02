@@ -155,6 +155,11 @@ func TestTheCensusPassStatesEachNodelessCommentsGraphFacts(t *testing.T) {
 		t.Fatalf("before the pass the census reads %+v, want 4 moved comment rows naming no node and no row difference", comments)
 	}
 
+	incomplete, err := ProjectIncomplete(ctx, database.Pool, nil)
+	if want := "comment " + partyless.id + ": unscoped" + tickCure; err != nil || !slices.Contains(incomplete, want) {
+		t.Errorf("before the pass ProjectIncomplete answers %q (%v), which lacks %q", incomplete, err, want)
+	}
+
 	if rows, more, err := WriteOwedCommentNodes(ctx, database, 1); err != nil || rows != 5 || more {
 		t.Fatalf("the pass of one batch answered %d row(s), more %t (%v), want the four moved posts' nodes, the partyless one's parties and none left", rows, more, err)
 	}

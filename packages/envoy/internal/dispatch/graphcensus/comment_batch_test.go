@@ -2,6 +2,8 @@ package graphcensus
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
@@ -31,7 +34,7 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("read the unmarked comment: %d row(s), %v; want 1", len(ids), err)
 	}
-	first, err := writeCommentBatch(ctx, database, ids, causes)
+	first, err := writeCommentBatch(ctx, database, ids, causes, store.MovedPostsLockBound)
 	if err != nil {
 		t.Fatalf("write the first run's batch: %v", err)
 	}
@@ -53,7 +56,7 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("take the first run's comment away: %v", err)
 	}
-	written, err := writeCommentBatch(ctx, database, ids, causes)
+	written, err := writeCommentBatch(ctx, database, ids, causes, store.MovedPostsLockBound)
 	if err != nil {
 		t.Fatalf("write the second run's cached batch: %v", err)
 	}
@@ -87,7 +90,7 @@ func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `delete from comments where id = $1`, removed); err != nil {
 		t.Fatal(err)
 	}
-	written, err := writeCommentBatch(ctx, database, ids, causes)
+	written, err := writeCommentBatch(ctx, database, ids, causes, store.MovedPostsLockBound)
 	if err != nil || written != 1 {
 		t.Fatalf("the batch counts %d row(s) written (%v), want the standing comment alone", written, err)
 	}
@@ -122,6 +125,15 @@ func TestTheCommentPassSkipsACommentBetweenARefusedPartyAndWritesTheRest(t *test
 	`, refused, standing, file); err != nil {
 		t.Fatalf("write the comments on the file and on the issue: %v", err)
 	}
+	incomplete, err := ProjectIncomplete(ctx, database.Pool, nil)
+	if err != nil {
+		t.Fatalf("read the incomplete rows: %v", err)
+	}
+	for _, want := range []string{"comment " + refused + ": missing" + refusedCure, "comment " + standing + ": missing" + tickCure} {
+		if !slices.Contains(incomplete, want) {
+			t.Errorf("before the pass ProjectIncomplete answers %q, which lacks %q", incomplete, want)
+		}
+	}
 	for run, want := range []int64{1, 0} {
 		if rows, more, err := WriteOwedCommentNodes(ctx, database, 1); err != nil || rows != want || more {
 			t.Fatalf("pass %d answered %d row(s), more %t (%v), want %d and none that it can write left", run+1, rows, more, err, want)
@@ -131,5 +143,65 @@ func TestTheCommentPassSkipsACommentBetweenARefusedPartyAndWritesTheRest(t *test
 		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, id); err != nil || held != want {
 			t.Errorf("comment %s holds a node %t (%v), want %t", id, held, err, want)
 		}
+	}
+}
+
+func TestTheCommentPassGoesOnPastACommentItCannotWrite(t *testing.T) {
+	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
+	ctx := context.Background()
+	seedIdentityIssue(t, database, time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC), model.Actor{Kind: "user", ID: "alice"})
+	const unwritable = "11111111-1111-4111-8111-111111111111"
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (id, issue_key, author, body) values
+			($1, 'IDEN-1', '{"kind":"user","id":7}', 'An author no build can read.'),
+			('22222222-2222-4222-8222-222222222222', 'IDEN-1', '{"kind":"user","id":"alice"}', 'One.'),
+			('33333333-3333-4333-8333-333333333333', 'IDEN-1', '{"kind":"user","id":"alice"}', 'Two.')
+	`, unwritable); err != nil {
+		t.Fatalf("write the comments: %v", err)
+	}
+	for run, want := range []int64{2, 0} {
+		rows, more, err := WriteOwedCommentNodes(ctx, database, 1)
+		if rows != want || more || err == nil || !strings.Contains(err.Error(), unwritable) {
+			t.Fatalf("pass %d answered %d row(s), more %t (%v), want %d, no more, and an error that names %s", run+1, rows, more, err, want, unwritable)
+		}
+	}
+}
+
+func TestTheCommentPassLeavesABatchWhoseIssueIsHeldToTheNext(t *testing.T) {
+	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
+	ctx := testwait.Context(t)
+	seedIdentityIssue(t, database, time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC), model.Actor{Kind: "user", ID: "alice"})
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('IDEN-2', 'IDEN', 2, 'Two', '{"kind":"user","id":"alice"}', 'V')
+	`); err != nil {
+		t.Fatalf("write the issue no one holds: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (id, issue_key, author, body)
+		select ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, case when n <= $1::int then 'IDEN-1' else 'IDEN-2' end,
+		       '{"kind":"user","id":"alice"}', 'Remark ' || n
+		from generate_series(1, $1::int + 1) n
+	`, commentBatch); err != nil {
+		t.Fatalf("write a batch of comments on the held issue and one on the other: %v", err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := store.LockOwner(ctx, holder, store.IssueOwner("IDEN-1")); err != nil {
+		t.Fatalf("hold the issue: %v", err)
+	}
+	if rows, more, err := WriteOwedCommentNodes(ctx, database, 2); err != nil || rows != 1 || !more {
+		t.Fatalf("with the issue held the pass answered %d row(s), more %t (%v), want the other issue's comment and more", rows, more, err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let go of the issue: %v", err)
+	}
+	if rows, more, err := WriteOwedCommentNodes(ctx, database, 2); err != nil || rows != commentBatch || more {
+		t.Fatalf("with the issue free the pass answered %d row(s), more %t (%v), want %d and no more", rows, more, err, commentBatch)
 	}
 }

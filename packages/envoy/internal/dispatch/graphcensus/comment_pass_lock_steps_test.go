@@ -124,7 +124,7 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 	var written int64
 	followTheRun(t, database, "writeCommentBatch", func(ctx context.Context, database *store.Store) error {
 		var err error
-		written, _, err = writeCommentRows(ctx, database, 0)
+		written, _, err = writeCommentRows(ctx, database, 0, time.Minute)
 		return err
 	}, []*lockstep.Hold{owner, project, firstComment, secondComment, amyNode, zedNode, sessionNode, state, amyAuthored, row})
 

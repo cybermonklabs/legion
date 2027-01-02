@@ -15,9 +15,11 @@ import (
 
 // WriteOwedCommentNodes gives the comments that name no node their nodes, in at most batches
 // batches (zero and below is no bound), and one batch of the direct posts their parties. rows is
-// how many rows it wrote, and more is true where the bound left a comment that it can write.
+// how many rows it wrote, and more is true where the next pass can write a comment that this one
+// left: past its batches, or behind a lock held past store.MovedPostsLockBound. A comment that it
+// cannot write holds back no other: it logs each, and err has the first.
 func WriteOwedCommentNodes(ctx context.Context, database *store.Store, batches int) (rows int64, more bool, err error) {
-	written, more, commentsErr := writeCommentRows(ctx, database, batches)
+	written, more, commentsErr := writeCommentRows(ctx, database, batches, store.MovedPostsLockBound)
 	filled, fillErr := fillDirectPostParties(ctx, database)
 	return written + filled, more, errors.Join(commentsErr, fillErr)
 }

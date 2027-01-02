@@ -1,9 +1,13 @@
 package graphcensus
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -14,15 +18,16 @@ const commentBatch = 200
 
 const zeroUUID = "00000000-0000-0000-0000-000000000000"
 
-func writeCommentRows(ctx context.Context, database *store.Store, batches int) (written int64, more bool, err error) {
+func writeCommentRows(ctx context.Context, database *store.Store, batches int, bound time.Duration) (written int64, more bool, err error) {
+	var failed error
 	after := zeroUUID
-	for wrote := 0; batches <= 0 || wrote < batches; {
+	for tried := 0; batches <= 0 || tried < batches; {
 		ids, causes, refused, err := readCommentRows(ctx, database, after)
 		if err != nil {
-			return written, false, err
+			return written, more, errors.Join(failed, err)
 		}
 		if len(ids) == 0 {
-			return written, false, nil
+			return written, more, failed
 		}
 		after = ids[len(ids)-1]
 		writable := make([]string, 0, len(ids))
@@ -33,21 +38,47 @@ func writeCommentRows(ctx context.Context, database *store.Store, batches int) (
 			}
 		}
 		if len(writable) > 0 {
-			rows, err := writeCommentBatch(ctx, database, writable, writableCauses)
-			if err != nil {
-				return written, false, err
+			rows, held, err := writeComments(ctx, database, writable, writableCauses, bound)
+			written, more, failed = written+rows, more || held, cmp.Or(failed, err)
+			if ctx.Err() != nil {
+				return written, more, failed
 			}
-			written += rows
-			if rows > 0 {
-				wrote++
+			if rows > 0 || held || err != nil {
+				tried++
 			}
 		}
 		if len(ids) < commentBatch {
-			return written, false, nil
+			return written, more, failed
 		}
 	}
+	if more || written == 0 {
+		return written, more, failed
+	}
 	more, err = writableCommentLeft(ctx, database, after)
-	return written, more, err
+	return written, more, errors.Join(failed, err)
+}
+
+// writeComments halves a batch that fails until the comment that fails it stands alone, so that one
+// comment holds back no other. held is true where a lock stayed held past bound: the comments that
+// wait for it are left to the next pass.
+func writeComments(ctx context.Context, database *store.Store, ids []string, causes []int64, bound time.Duration) (written int64, held bool, err error) {
+	written, err = writeCommentBatch(ctx, database, ids, causes, bound)
+	switch {
+	case err == nil || ctx.Err() != nil:
+		return written, false, err
+	case errors.Is(err, store.ErrLockBound):
+		return 0, true, nil
+	case len(ids) == 1:
+		slog.Error("dispatch: the comment pass could not give a comment its node", "id", ids[0], "error", err)
+		return 0, false, fmt.Errorf("give comment %s its node: %w", ids[0], err)
+	}
+	half := len(ids) / 2
+	written, held, err = writeComments(ctx, database, ids[:half], causes[:half], bound)
+	if held || ctx.Err() != nil {
+		return written, held, err
+	}
+	rest, held, restErr := writeComments(ctx, database, ids[half:], causes[half:], bound)
+	return written + rest, held, cmp.Or(err, restErr)
 }
 
 func writableCommentLeft(ctx context.Context, database *store.Store, after string) (bool, error) {
@@ -79,11 +110,9 @@ func readCommentRows(ctx context.Context, database *store.Store, after string) (
 		if err := rows.Scan(append([]any{&id, &cause}, scope.Targets()...)...); err != nil {
 			return nil, nil, nil, fmt.Errorf("read a comment naming no node: %w", err)
 		}
-		_, parties, err := scope.Scope()
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("read the scope of comment %s: %w", id, err)
-		}
-		ids, causes, refused = append(ids, id), append(causes, cause), append(refused, partiesRefused(parties))
+		// A scope that cannot be read is left to the write, which fails for that comment alone.
+		_, parties, scopeErr := scope.Scope()
+		ids, causes, refused = append(ids, id), append(causes, cause), append(refused, scopeErr == nil && partiesRefused(parties))
 	}
 	return ids, causes, refused, rows.Err()
 }
@@ -110,13 +139,13 @@ var CommentRowsStatement = `
 		limit $2
 	`
 
-func writeCommentBatch(ctx context.Context, database *store.Store, ids []string, causes []int64) (int64, error) {
+func writeCommentBatch(ctx context.Context, database *store.Store, ids []string, causes []int64, bound time.Duration) (int64, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin the comment batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := refs.LockCommentOwners(ctx, tx, ids); err != nil {
+	if err := refs.LockCommentOwnersWithin(ctx, tx, ids, bound); err != nil {
 		return 0, err
 	}
 	write, err := refs.CommentsNamingNoNode(ctx, tx, ids, causes)
