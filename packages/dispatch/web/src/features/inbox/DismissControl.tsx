@@ -5,7 +5,7 @@ import type { MoreRowProps } from "../../components/BarAction";
 import { heldPress } from "../../components/held-press";
 import type { InboxShow } from "../refs/routes";
 import { RowsLeftContext } from "./rows-left";
-import { ThreadLine } from "./ThreadTitle";
+import { ThreadLine, useThreadLine } from "./ThreadTitle";
 import {
   dismissThreadRow,
   type InboxDismissRow,
@@ -65,19 +65,26 @@ export function useMutedInDone(thread: MyReplyRow | undefined): boolean {
   return thread?.muted === true && dismiss?.show === "done";
 }
 
-export function useMuteRow(thread: MyReplyRow | undefined): MoreRowProps | undefined {
+export function useMuteRow(thread: MyReplyRow | undefined): {
+  reads: ReactNode;
+  row: MoreRowProps | undefined;
+} {
   const dismiss = useContext(RowDismissContext);
   const offered = useMuteOffered(thread);
-  if (thread === undefined || dismiss === undefined || !offered) return undefined;
+  const { line, reads } = useThreadLine(offered ? thread : undefined);
+  if (thread === undefined || dismiss === undefined || !offered) return { reads, row: undefined };
   const named = dismissThreadRow(thread);
   const pending = dismiss.pending.get(named.id);
   const label = pending?.action === "mute" ? "Muting…" : "Mute";
   return {
-    held: pending !== undefined,
-    id: "mute",
-    label,
-    name: `${label}: ${thread.subject}`,
-    onPress: () => dismiss.dismiss(named, true),
+    reads,
+    row: {
+      held: pending !== undefined,
+      id: "mute",
+      label,
+      name: `${label}: ${line ?? ""}`,
+      onPress: () => dismiss.dismiss(named, true),
+    },
   };
 }
 

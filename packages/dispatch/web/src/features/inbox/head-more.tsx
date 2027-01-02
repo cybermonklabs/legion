@@ -100,7 +100,7 @@ export function AskMoreMenu({
   }, [open]);
   const section = sectionOf === undefined ? null : menuSection(sectionOf, close);
   const assignRow = useAssignRow(assign, open ? close : undefined);
-  const muteRow = useMuteRow(mute);
+  const { reads: muteReads, row: muteRow } = useMuteRow(mute);
   const copyRow = (words: string, what: string, text: string): MoreRowProps => {
     const name = `Copy ${what} ${text}`;
     return {
@@ -168,6 +168,7 @@ export function AskMoreMenu({
       className="relative inline-flex [&>button]:h-7 [&>button]:w-8 pointer-coarse:[&>button]:h-9 ask-tight:[&>button]:w-7 @max-[14rem]/askhead:pointer-fine:[&>button]:w-6"
       ref={box}
     >
+      {muteReads}
       <MoreMenu
         actions={rows}
         name={name}

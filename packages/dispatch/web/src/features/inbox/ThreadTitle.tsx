@@ -5,8 +5,9 @@ import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
+import { plainHeadlineText } from "../refs/markdown-engine";
 import { EditedMark } from "../refs/PostMarks";
-import { PlainText } from "../refs/plain-text";
+import { usePlainHeadline } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT } from "../refs/task-comments";
@@ -22,6 +23,23 @@ export function threadSubjectSource(thread: MyReplyRow): TextSource | undefined 
   );
 }
 
+export function useThreadLine(thread: MyReplyRow | undefined): {
+  line: string | undefined;
+  reads: ReactNode;
+} {
+  const agent = useAgentText(thread?.deleted_at, thread?.deleted_by);
+  const deleted = thread === undefined ? null : postDeletion(thread);
+  const shown = deleted === null ? thread : undefined;
+  const { reads, text } = usePlainHeadline(shown?.subject_tree, shown?.subject, {
+    source: shown === undefined ? undefined : threadSubjectSource(shown),
+    surface: "inbox-thread-title",
+    taskComments: EMPTY_CUT,
+  });
+  return deleted === null
+    ? { line: plainHeadlineText(text), reads }
+    : { line: deletedLineText(deleted, agent), reads: null };
+}
+
 export function ThreadLine({
   children,
   thread,
@@ -29,20 +47,12 @@ export function ThreadLine({
   children: (line: string | undefined) => ReactNode;
   thread: MyReplyRow;
 }): ReactNode {
-  const text = useAgentText(thread.deleted_at, thread.deleted_by);
-  const deleted = postDeletion(thread);
-  return deleted === null ? (
-    <PlainText
-      taskComments={EMPTY_CUT}
-      markdown={thread.subject}
-      source={threadSubjectSource(thread)}
-      surface="inbox-thread-title"
-      tree={thread.subject_tree}
-    >
-      {(_, label) => children(label)}
-    </PlainText>
-  ) : (
-    children(deletedLineText(deleted, text))
+  const { line, reads } = useThreadLine(thread);
+  return (
+    <>
+      {reads}
+      {children(line)}
+    </>
   );
 }
 
