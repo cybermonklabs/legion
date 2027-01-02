@@ -820,21 +820,33 @@ for (const { author, localizes } of [
   });
 }
 
-test("an agent conversation whose read does not hold the opened message keeps the row's subject", async () => {
-  const read = holdRead("agent");
-  const { view } = drawSubject(subjectRow("agent", { thread_id: "root-2" }));
+test("an agent conversation that its session's list does not hold is read by its first message's id, under the error and Retry while that read fails", async () => {
+  const list = spyOn(api, "listAgentComments").mockResolvedValue([
+    directRow(posted("root-0", "Another message.", "2026-10-11T00:00:00Z"), []),
+  ]);
+  const read = holdRead("comment");
+  const { view } = drawSubject(subjectRow("agent"));
   try {
     const pane = await screen.findByTestId("inbox-pane");
-    await read.answer("Another message.");
-    await waitFor(() =>
-      expect(within(pane).queryByRole("status", { name: /^Opening the/ })).toBeNull()
-    );
+    await waitFor(() => expect(read.calls()).toBe(1));
+    expect(getComment.mock.calls.map(([id]) => id)).toEqual(["root-1"]);
+    expect(within(pane).getByRole("status", { name: "Opening the conversation" })).toBeVisible();
+
+    await read.refuse();
+    const failure = await within(pane).findByRole("alert");
+    expect(failure).toHaveTextContent(FAILED.agent);
+    await userEvent.setup().click(within(failure).getByRole("button", { name: "Retry" }));
+    expect(read.calls()).toBe(2);
+
+    await read.answer(SUBJECT);
+    expect(await within(pane).findByText(REPLY)).toBeVisible();
+    expect(within(pane).queryByRole("alert")).toBeNull();
     expect(timesShown(pane, SUBJECT)).toBe(1);
     expect(headings(pane)).toEqual([SUBJECT]);
-    expect(within(pane).queryByRole("alert")).toBeNull();
   } finally {
     view.unmount();
     read.restore();
+    list.mockRestore();
   }
 });
 
