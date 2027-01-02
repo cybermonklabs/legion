@@ -1226,6 +1226,9 @@ func execute(cfg runConfig, sf seedFile) error {
 		if err := st.openAttempts(a); err != nil {
 			return err
 		}
+		if err := st.primeAgentSessions(ctx, a, st.greatestMultiple()); err != nil {
+			return err
+		}
 	}
 	if cfg.replay != nil {
 		if err := st.prepareReplay(ctx, a); err != nil {
@@ -1525,6 +1528,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	if sum.SetAside != nil {
 		lg.Printf("step %s SET ASIDE, neither a pass nor a failure: %s (summary.json set_aside, arrivals.json)", cfg.name, sum.SetAside.Why)
 	}
+	st.reportAgentSessions()
 	if err := errors.Join(a.closeAttempts(), <-stalled); err != nil {
 		lg.Print(err)
 		return err

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,6 +144,13 @@ func (s *stubBroker) introspect(r *http.Request) (int, any) {
 	}
 	if answer, ok := s.introspections[r.PostForm.Get("token")]; ok {
 		return http.StatusOK, answer
+	}
+	if token, session, person, ok := splitAuthorBrokerToken(r.PostForm.Get("token")); ok {
+		var answer brokerIntrospection
+		if held := s.introspections[token]; held != nil && json.Unmarshal(held, &answer) == nil && answer.Active {
+			answer.Session, answer.Person = session, cmp.Or(person, answer.Person)
+			return http.StatusOK, answer
+		}
 	}
 	return http.StatusOK, json.RawMessage(`{"active":false}`)
 }

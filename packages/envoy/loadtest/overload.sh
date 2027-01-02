@@ -539,6 +539,12 @@ look() {
   python3 -I "$here/job/overload_lab.py" statements "$OVERLOAD_OUT" "$from" "$to" || true
 }
 
+# session_rows: the rows that Dispatch keeps for sessions, and the writes of them since Postgres counts.
+session_rows() {
+  pg dispatch -At -F ' ' -c "select to_char(now() at time zone 'UTC', 'HH24:MI:SS'), relname, 'rows', n_live_tup, 'inserted', n_tup_ins, 'updated', n_tup_upd from pg_stat_user_tables where relname in ('agent_sessions', 'session_owners') order by 2" \
+    -c "select to_char(now() at time zone 'UTC', 'HH24:MI:SS'), 'sessions of the load with an owner', count(distinct session_id) from session_owners where session_id like 'ses\\_loadgen\\_replay%'" | sed 's/^/  | /' >&2
+}
+
 # stacks_after SECONDS: the goroutines of the first server, that many seconds from now.
 stacks_after() {
   sleep "$1"
@@ -583,7 +589,7 @@ cmd_run() {
     -mix "$MIX" -copy "$OV/copy.json" -mix-hour "$MIX_HOUR" -rate-multiple "$rate" -session-multiple 1 -warmup "$warmup" -grace 20s -rng-seed 1 \
     -build-commit "$(state ".builds.$build.commit")" -personal-token-file "$OV/secrets/personal-token" -service-token-file "$OV/secrets/personal-token" -broker-token-file "$OV/secrets/broker-token" \
     -broker-key-file "$OV/secrets/broker-key.pem" -daemon-broker-tokens-file "$OV/secrets/daemon-broker-tokens.json" \
-    -steps "$steps" ${searches[@]+"${searches[@]}"} -repeats clients -inflight-cap "${OVERLOAD_INFLIGHT:-25000}" -proxy-control "http://127.0.0.1:$(port proxy_stats)" "$@" >"$dir/loadgen.log" 2>&1 || rc=$?
+    -steps "$steps" -agent-sessions "${OVERLOAD_AGENT_SESSIONS:-$here/testdata/agent-sessions.json}" ${searches[@]+"${searches[@]}"} -repeats clients -inflight-cap "${OVERLOAD_INFLIGHT:-25000}" -proxy-control "http://127.0.0.1:$(port proxy_stats)" "$@" >"$dir/loadgen.log" 2>&1 || rc=$?
   if ((rc != 0)); then
     tail -n 15 "$dir/loadgen.log" >&2
     die "$name: loadgen run ended with exit $rc; log $dir/loadgen.log"
@@ -600,6 +606,7 @@ cmd_run() {
     *) tail -n 15 "$dir/judge.log" >&2; die "$name: the judge ended with exit $rc" ;;
   esac
   [ ! -s "$OV/mix.json" ] || "$LOADGEN" overload-texts -pg-file "$OV/secrets/pg" -from "$sent_from" -to "$(date -u +%FT%TZ)" >>"$dir/overload-judge.md"
+  jq -r '"\nSessions: \(.sessions) sent the agents\u2019 \(.requests) requests, \(.new) of them new ones; the busiest sent \(.busiest_share * 1000 | round / 10) % and the ten busiest \(.ten_busiest_share * 1000 | round / 10) %."' "$dir/agent-sessions.json" >>"$dir/overload-judge.md"
   jq --arg b "$build" --arg r "$rate" '. + {build: $b, rate: ($r | tonumber)}' "$dir/overload-judge.json" >"$dir/verdict.json"
   note "$name: $(jq -r 'if (.void | length) > 0 then "void: " + .void[0] elif .pass then "holds" else "fails: " + ([.lines[] | select(.pass | not) | "(\(.line)) \(.step)"] | join(", ")) end' "$dir/verdict.json")"
   sed 's/^/  | /' "$dir/overload-judge.md" >&2

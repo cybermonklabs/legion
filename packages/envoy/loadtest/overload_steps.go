@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -147,10 +149,32 @@ func (st *step) openAttempts(a *api) error {
 	return nil
 }
 
+// greatestMultiple is the load of the run's fullest step as a multiple of production's.
+func (st *step) greatestMultiple() float64 {
+	most := 1.0
+	if o := st.cfg.overload; o != nil && len(o.steps) > 0 {
+		most = slices.MaxFunc(o.steps, func(a, b overloadStep) int { return cmp.Compare(a.Factor, b.Factor) }).Factor
+	}
+	return most * st.cfg.mixReplay.opt.multiple()
+}
+
+func stepFactor(steps []overloadStep, now time.Time) float64 {
+	for _, s := range steps {
+		if !now.Before(s.From) && now.Before(s.To) {
+			return s.Factor
+		}
+	}
+	return 1
+}
+
 func (st *step) placeSteps(a *api) {
 	o := st.cfg.overload
 	if o == nil {
 		return
+	}
+	if st.mix != nil {
+		steps, rate := placeOverloadSteps(o.steps, st.winStart), st.cfg.mixReplay.opt.multiple()
+		st.mix.sessions.measure(func(now time.Time) float64 { return rate * stepFactor(steps, now) })
 	}
 	if a.attempts != nil {
 		a.attempts.until.Store(st.winEnd.UnixNano())
