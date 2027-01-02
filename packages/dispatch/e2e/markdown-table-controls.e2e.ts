@@ -1118,6 +1118,56 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
   ).toHaveAttribute("aria-sort", "ascending");
 });
 
+// SLOW(>=2s): opens an earlier document version and holds its lazy table frame chunk.
+test("keyboard focus stays on Columns when a paged table loads @phone", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `[Before the table](https://example.invalid/before)\n\n${numberedTable(51)}\n`,
+    title: "A paged checkpoint list",
+  });
+  await editArtifact(issue.primary_artifact_id, {
+    ops: [{ after: "end", markdown: "A later version.", op: "insert" }],
+  });
+
+  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  let chunkHeld = false;
+  await page.route(/\/assets\/MarkdownTableFrame-[\w-]+\.js$/, async (route) => {
+    chunkHeld = true;
+    await released;
+    await route.continue();
+  });
+
+  try {
+    await page.goto(`/issues/${issue.key}/artifacts/spec?v=1`, { waitUntil: "commit" });
+    const editor = documentEditor(page);
+    const frame = editor.locator("[data-markdown-table-frame]");
+    const resting = frame.locator("[data-markdown-table-resting]");
+    const columns = resting.getByRole("button", { exact: true, name: "Columns" });
+    const builder = resting.locator("[data-markdown-table-columns-button]");
+    const replacement = columns.and(resting.locator('[data-control="columns-menu"]'));
+
+    await expect(frame.locator("tr:visible:has(> td)")).toHaveCount(50);
+    await expect.poll(() => chunkHeld, { message: "the frame chunk is held" }).toBe(true);
+    await expect(builder).toBeVisible();
+    await expect(replacement).toHaveCount(0);
+    const beforeTable = editor.getByRole("link", { exact: true, name: "Before the table" });
+    await beforeTable.focus();
+    await expect(beforeTable).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(builder).toBeFocused();
+
+    release();
+    await expect(builder).toBeHidden();
+    await expect(replacement).toBeVisible();
+    await expect(columns).toHaveCount(1);
+    await expect(replacement, "focus follows the original Columns button").toBeFocused();
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 // SLOW(>=2s): navigates to the Inbox and back, then reloads the live document.
 test("a live document table keeps its state through remount and resets on a reload", async ({
   page,
