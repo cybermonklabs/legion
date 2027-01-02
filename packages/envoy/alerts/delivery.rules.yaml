@@ -101,6 +101,15 @@ rules:
         value: 80
         reason: The rule fires at most 80 s, and one 30-second evaluation, after the first heartbeat with no answer, so within 110 s and inside 2 minutes. The 10-second scrape that first carries the send time comes inside the 80 s. The read service has about 70 s to answer one of the session's next tries, which are at most 40 s apart, before the alert, since the last scrape can be 10 s old. The 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker.
 
+  - name: envoy_probe_login_failed
+    summary: Two test logins in a row failed at one NATS server.
+    expr: sum by (server, kind, reason) (increase(envoy_probe_login_repeated_failures_total[2m])) > ${failures}
+    for: 0s
+    params:
+      failures:
+        value: 0
+        reason: The probe signs in anew every 30 seconds at each server, as a session and as a service, and counts a failure here only where the login of the same kind right before it at the same server failed too. So one lost login says nothing, and the first count is the second failure in a row. The probe serves the counter at 0 from its start for each server, kind and reason, so that first count is an increase. A failure that lasts is counted every 30 seconds, and the 2 minutes join the counts.
+
   - name: envoy_role_group_listeners_differ
     summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
     expr: max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > ${differ}

@@ -7,8 +7,10 @@
 // direct message too. The probe holds it on the mail path that the broker names for it: on the
 // listener as the first one, or on the native path with nativeclient, as an agent's session with no
 // role, and then serves since when the read service has not said that its presence stands (native.go,
-// nativemail.go). cmd/envoy-probe runs it; README.md there has its settings, its standard output and
-// the observation build's control routes, whose operations are control.go's.
+// nativemail.go). Where its settings name servers for it, the probe also tries a new login at each of
+// them every LoginInterval and counts what becomes of it (logins.go). cmd/envoy-probe runs it;
+// README.md there has its settings, its standard output and the observation build's control routes,
+// whose operations are control.go's.
 package probe
 
 import (
@@ -94,6 +96,7 @@ type Probe struct {
 	holder, sender, third *listenerSession
 	session               *cipherclient.Client
 	native                *nativeSession
+	logins                *logins
 	ctx                   context.Context
 
 	passes     sync.Mutex
@@ -179,6 +182,9 @@ func New(settings Settings, deps Deps) (*Probe, error) {
 		p.native = p.newNativeSession(client, nativePresence(deps.Getenv))
 		p.third = p.native.onListener(listenerClient(cipherclient.NewTokenTransport(client, nil)))
 	}
+	if len(settings.LoginNATSURLs)+len(settings.NativeLoginNATSURLs) != 0 {
+		p.logins = p.newLogins()
+	}
 	return p, nil
 }
 
@@ -248,14 +254,18 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // each retry that does not land, until one lands; a claim the listener refuses or does not answer
 // is made again the same way, at the session's retry, until one lands. Once ctx ends no retry
 // registers or claims. A hub it cannot dial or an address it cannot serve on ends it with the
-// error, and so does a server of NativeNATSURLsSetting that bus.Dial would refuse, before anything
-// else. The session of NativeSessionSetting runs beside all this from the subscription on. On the
-// native path it says its goodbye once ctx ends, for requestTimeout at most; what becomes of it ends
-// nothing here.
+// error, and so does a server of NativeNATSURLsSetting or of the test logins' two settings that
+// bus.Dial would refuse, before anything else. The test logins run from before the first dial of the
+// hub on, so that a hub which admits nobody is counted too. The session of NativeSessionSetting runs
+// beside all this from the subscription on. On the native path it says its goodbye once ctx ends,
+// for requestTimeout at most; what becomes of it ends nothing here.
 func (p *Probe) Run(ctx context.Context) error {
 	p.ctx = ctx
 	nativeServers, err := p.nativeServers()
 	if err != nil {
+		return err
+	}
+	if err := p.loginServersAllowed(); err != nil {
 		return err
 	}
 	listener, err := net.Listen("tcp", p.settings.MetricsAddr)
@@ -269,6 +279,9 @@ func (p *Probe) Run(ctx context.Context) error {
 	defer server.Close()
 	p.out.write(line{Event: "listening", Server: "metrics", Addr: listener.Addr().String()})
 
+	if p.logins != nil {
+		go p.logins.run(ctx)
+	}
 	var options []bus.DialOption
 	if p.session != nil {
 		option, keeper := natscred.Session(p.session)
@@ -562,6 +575,7 @@ func pathIndex(name string) (int, error) {
 type line struct {
 	Event         string     `json:"event"`
 	Server        string     `json:"server,omitempty"`
+	Kind          string     `json:"kind,omitempty"`
 	Addr          string     `json:"addr,omitempty"`
 	Session       string     `json:"session,omitempty"`
 	Sender        string     `json:"sender,omitempty"`

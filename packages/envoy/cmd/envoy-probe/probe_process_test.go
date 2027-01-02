@@ -489,7 +489,8 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 	}
 	served := servedBy(probeOptions{
 		session: "ses_probe_series_all", sender: "ses_probe_series_all_sender", role: "probe-series-all",
-		env: append(tradesWith(t, ciphertokentest.NewTradeBroker(t, clock.Real()).Server.URL), probe.NativeSessionSetting+"=ses_probe_series_native"),
+		env: append(tradesWith(t, ciphertokentest.NewTradeBroker(t, clock.Real()).Server.URL), probe.NativeSessionSetting+"=ses_probe_series_native",
+			bus.AllowRemoteEnvVar+"=1", probe.LoginNATSURLsSetting+"=nats://hub-0.example.invalid:4222", probe.NativeLoginNATSURLsSetting+"=nats://native-0.example.invalid:4222"),
 	})
 	if *update {
 		if err := os.WriteFile(servedSeriesFile, []byte(strings.Join(served, "\n")+"\n"), 0o644); err != nil {
@@ -512,10 +513,11 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 			servedSeriesFile, strings.Join(listed, "\n"), strings.Join(served, "\n"))
 	}
 	less := slices.DeleteFunc(slices.Clone(listed), func(line string) bool {
-		return strings.HasPrefix(strings.TrimPrefix(line, "# TYPE "), "envoy_probe_native_") || strings.Contains(line, `path="`+probe.PathNativeSession+`"`)
+		name := strings.TrimPrefix(line, "# TYPE ")
+		return strings.HasPrefix(name, "envoy_probe_native_") || strings.HasPrefix(name, "envoy_probe_login") || strings.Contains(line, `path="`+probe.PathNativeSession+`"`)
 	})
 	if len(less) == len(listed) {
-		t.Errorf("%s lists no series of the session on the native path", servedSeriesFile)
+		t.Errorf("%s lists no series of the session on the native path or of the test logins", servedSeriesFile)
 	}
 	for credential, options := range map[string]probeOptions{
 		"a bearer file":      {session: "ses_probe_series", sender: "ses_probe_series_sender", role: "probe-series", tokenFile: writeToken(t)},

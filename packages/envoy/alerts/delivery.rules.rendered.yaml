@@ -46,6 +46,11 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
+      - alert: envoy_probe_login_failed
+        expr: sum by (server, kind, reason) (increase(envoy_probe_login_repeated_failures_total[2m])) > 0
+        for: 0s
+        annotations:
+          summary: Two test logins in a row failed at one NATS server.
       - alert: envoy_role_group_listeners_differ
         expr: max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > 0
         for: 1m

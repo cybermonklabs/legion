@@ -56,6 +56,7 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_probe_delivery_overdue` | `sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}` | `0s` | `messages`: 0 | One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery; the counter keeps a message whose receipt came at 62 s, which the gauge `envoy_probe_overdue_messages` would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase |
 | `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role\|native_session"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too; a probe without a third session serves no `native_session` series, so that path neither fires nor counts as absent; with one, that path's gauge starts at the time at which the probe started, so the first deploy of the session does not fire |
 | `envoy_probe_native_heartbeat_unanswered` | `time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > ${standing}) > ${seconds}` | `0s` | `standing`: 0; `seconds`: 80 | The gauge is 0 while the session's last heartbeat stands, and otherwise the send time of its first heartbeat with no answer, or the moment from which it could send none; 80 s and one evaluation of 30 s end 110 s after that heartbeat, inside 2 minutes, and leave the read service about 70 s to answer one of the session's next tries, which are at most 40 s apart; the 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker |
+| `envoy_probe_login_failed` | `sum by (server, kind, reason) (increase(envoy_probe_login_repeated_failures_total[2m])) > ${failures}` | `0s` | `failures`: 0 | The probe signs in anew every 30 seconds at each server, as a session and as a service, and counts a failure here only where the one right before it at the same server and of the same kind failed too; the counter is there at 0 from the start of the probe for each server, kind and reason, so its first count is an increase; a failure that lasts is counted every 30 seconds, and the 2 minutes join the counts |
 | `envoy_role_group_listeners_differ` | `max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > ${differ}` | `1m` | `differ`: 0 | Each listener reads the record about every two seconds, so within a scrape or two all of them show one number; one that stays behind follows an old value |
 | `envoy_role_group_stopped` | `max by (group) (envoy_listener_role_group_stopped) > ${stopped}` | `1m` | `stopped`: 0 | The gauge is 1 while no record of the group counts for the listener; one scrape can meet a listener before its first read, and the minute passes over it |
 | `envoy_catchup_away` | `time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}` | `0s` | `seconds`: 90; `replicas`: 0 | A record that is older than 90 seconds counts as a break (`presence.ServiceRecord`), and each replica writes one every 15 seconds; with a scrape every 30 seconds it looks at most about 60 seconds old in good times, that is 15 until the next write, 30 until the scrape that shows it, and the rest for a slow write and the next evaluation; after a restart of the NATS server that all replicas are on it looks at most about 90 seconds old, since a replica attends for 41 seconds before it writes again; the 10-minute range keeps the samples from before a failed scrape, and without any sample in it, a Deployment that is meant to run counts as one whose last record is from the epoch, so the rule fires for as long as the service is away; a Deployment that asks for no replica, or none at all, is no fault |
@@ -170,6 +171,25 @@ The rule's silence is no proof that the read service answers:
 
 A heartbeat that stands says nothing of mail.
 `envoy_probe_delivery_overdue` with the `path` `native_session` watches the messages to this session.
+
+### envoy_probe_login_failed
+
+The probe signs in anew every 30 seconds at each NATS server that its settings name, once as a session and, where it has a service token, once as a service, and closes each connection at once.
+The alert says at which `server` two of these logins in a row failed, of which `kind` (`session` or `service`), and the `reason` of the second one.
+Programs that are signed in already do not notice such a fault before their login ends, after at most ten minutes, so the alert can be the first sign of it.
+It fires within about 70 seconds of the first failed login, and closes 2 minutes after the last failed one.
+
+Look first at the probe's last line with `"event":"login"` for that server and kind on its standard output: `detail` gives the error.
+
+| `reason` | Where to look |
+| --- | --- |
+| `refused` | The log of the auth service, which names why it refused the login. At one server alone: what that server itself has, such as its tag and its configuration |
+| `timed_out` | The server took the connection and did not admit the login within 10 seconds. At each server: whether the auth service answers. At one server alone: that server and its link to the others |
+| `not_connected` | The server itself: whether it runs, and whether the probe may reach it. A server that restarts for longer than 30 seconds fires the alert too |
+| `no_token` | For `session` the secrets broker, which gave the probe no token. For `service` the probe's file with the service token |
+
+The rule's silence is no proof that logins work: a probe without these settings serves no such series, and `envoy_probe_stopped` reports a probe that has ended.
+A session of the new servers that the broker does not offer the native path, or to which it gives another list of projects than its login has, is not tried, and its `envoy_probe_logins_total` stands still.
 
 ## The read service's rules
 

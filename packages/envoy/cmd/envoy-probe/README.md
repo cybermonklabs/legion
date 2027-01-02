@@ -23,6 +23,9 @@ The probe starts with no command-line argument, and refuses any but its one comm
 | `ENVOY_PROBE_TOKEN_FILE` | The file holding a bearer the listener admits (its `ENVOY_API_TOKEN`), presented by both sessions and read again for each request. Unset, each session presents a broker session credential instead. |
 | `ENVOY_PROBE_NATIVE_SESSION_ID` | The third session, which takes its mail on the path that the broker names: over the listener, or on the native path. Unset, the probe holds none, and serves, writes and logs nothing of it. It needs broker credentials, so it is refused beside `ENVOY_PROBE_TOKEN_FILE`. |
 | `NATIVE_NATS_URLS` | The NATS servers that the session of `ENVOY_PROBE_NATIVE_SESSION_ID` dials on the native path, in the form of `NATS_URLS`. Empty, that session dials `NATS_URLS` there too. Over the listener it dials `NATS_URLS`, as the other two sessions and `role-send` always do. Refused without `ENVOY_PROBE_NATIVE_SESSION_ID`, and where it is not empty and names no server. |
+| `ENVOY_PROBE_LOGIN_NATS_URLS` | The NATS servers at each of which the probe tries a new login every 30 seconds, comma separated, each by its own address. Unset, it tries none and serves no series of them. Refused beside `ENVOY_PROBE_TOKEN_FILE`. |
+| `ENVOY_PROBE_NATIVE_LOGIN_NATS_URLS` | More such servers, where the session of `ENVOY_PROBE_NATIVE_SESSION_ID` signs in on the native path instead of the session of `ENVOY_PROBE_SESSION_ID`. Refused without `ENVOY_PROBE_NATIVE_SESSION_ID`, and where it names a server that the setting above names. |
+| `ENVOY_PROBE_SERVICE_TOKEN_FILE` | The file with the platform's identity token for the hub's audience, read again at each login. With it the probe also tries a login as a service at each of these servers. Refused where neither list names a server. |
 | `ENVOY_MACHINE_ID`, `AGENTBOX_HOST`, `ENVOY_MACHINE_LABEL` | The machine and its label in that session's presence, as an agent's plugin reads them. The machine is `ENVOY_MACHINE_ID`, else `AGENTBOX_HOST`, else the host's name. The label is left out by default. |
 | `ENVOY_PROBE_CONTROL_ADDR` | The observation build's control server, a loopback address; every other build refuses it at the start. |
 
@@ -57,7 +60,7 @@ The probe dials the hub with `bus.Dial` (`internal/bus`), so the hub's rules are
 
 - A NATS URL the bus would read other than as written is refused before any dial; the connection reconnects for ever once it has connected.
 
-The rules on other machines, the proxy and the form of a URL hold for `NATIVE_NATS_URLS` too, and the probe checks them before it dials any server.
+The rules on other machines, the proxy and the form of a URL hold for `NATIVE_NATS_URLS` and for the servers of the test logins too, and the probe checks them before it dials any server.
 
 A hub it cannot connect to within the bus's ten first tries ends the probe, exit 1.
 
@@ -116,6 +119,30 @@ There the session begins with the path `legacy` and gets `native` in this order 
 Until the last step the session is `not_offered`, which raises no alert.
 While a move is open nobody serves the session, so a move that takes longer than the receipt bound raises `envoy_probe_delivery_overdue` for `native_session`.
 
+### The test logins
+
+A client that is signed in does not notice that its server admits nobody any more: its own login lasts for up to ten minutes.
+So the probe signs in anew every 30 seconds at each server of `ENVOY_PROBE_LOGIN_NATS_URLS` and `ENVOY_PROBE_NATIVE_LOGIN_NATS_URLS`, and closes the connection at once.
+It sends nothing and subscribes to nothing on it.
+
+- **As a session,** with the broker's token for the session of `ENVOY_PROBE_SESSION_ID`, or at the servers of the second list for the one of `ENVOY_PROBE_NATIVE_SESSION_ID`.
+
+- **As a service,** where `ENVOY_PROBE_SERVICE_TOKEN_FILE` is set, with the identity token in that file.
+
+Each login goes to the one server that the setting names, never to another one that this server names, and ends after 10 seconds without an answer.
+The logins of a round run beside each other, so a server that does not answer delays none at another server.
+They begin before the probe dials the hub for its own work, so a hub that admits nobody at the probe's start is counted too.
+
+Two states are no failure, and the probe tries no session's login in them: the session at the second list is not on the native path, or the broker says `another_list`, which the hub refuses on purpose until the last login with the older list is over.
+
+Before a deployment sets these:
+
+- the probe reaches each server at the address that the list gives it, so a name that leads to any one of several servers does not do;
+
+- for the service, the auth service knows the account of the token as the kind `probe`: an entry `probe/-/*=<account>` of `BROKER_NATS_SERVICES`. This kind may send and hear nothing;
+
+- for the service at servers of the layout `native`, the auth service runs a release in which that kind has a place there. An older one refuses it with `no_account`.
+
 ## Series
 
 Every series of the sends is by `path`: `direct`, a message to the probe's session, `role`, a message to its role, `native_session`, a message to the third session, or `other`, which the probe never writes.
@@ -142,7 +169,14 @@ A probe with a third session serves three more, with no `path`:
 
 A fleet reading adds each of the two counters.
 
-`testdata/served-series.txt` lists each series' `# TYPE` line and the name and labels of each sample that carries labels, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves from its start and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less the series of these three and of `native_session`.
+A probe with test logins serves two more, each at 0 from the start for each `server`, its host and port in the setting, and each `kind`, `session` or `service`:
+
+| Series | Type | Meaning |
+| --- | --- | --- |
+| `envoy_probe_logins_total` | counter | Each test login, by `result`: `admitted`; `refused`, the server refused the credential; `timed_out`, no answer came within 10 seconds; `not_connected`, no connection was made, or it broke; `no_token`, the probe had no credential to present; or `other`, which the probe never writes. |
+| `envoy_probe_login_repeated_failures_total` | counter | Each test login that failed right after another failure of the same kind at the same server, by `reason`, one of the results above except `admitted`. Its first count is the second failure in a row. |
+
+`testdata/served-series.txt` lists each series' `# TYPE` line and the name and labels of each sample that carries labels, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves from its start and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less the series of these three, of `native_session` and of the test logins.
 The alert rules' check (`packages/envoy/alerts/check`) reads each label matcher of `packages/envoy/alerts/delivery.rules.yaml` against the file.
 
 ## Standard output
@@ -163,6 +197,7 @@ Each object has `event`; times are RFC 3339 on the probe's clock.
 | `gap` | `session`, `mail_path`, `code`, `project`, `since`, `until`, `at` | mail of the third session can be missing since `since`. `code` is the kind of the gap in the read service's word, or `project` for a time in which the session had no right to a project. Then `project` is that project, if anyone can name it, and `until` the end of that time, if it has ended. A `project` line with no `since` means the last 72 hours, since the read service lost its record of the session's projects |
 | `unreadable` | `session`, `mail_path`, `id`, `at` | the third session's library could not read a message |
 | `topics` | `session`, `topic`, `topics`, `mail_path`, `result` (`followed`, `missing`, `refused`), `code`, `at` | the third session's topics on the side that it is on, after each change of its path and each change of the list; `topic` is its own, and `result` says whether the list has it. `refused` says that the read service does not let the session follow it, with its reason as `code` |
+| `login` | `server`, `kind`, `result`, `at`, `detail` | the result of a test login is another one than that of the login before it at the same server and of the same kind, and for the first one; `detail` is the error |
 | `native` | `session`, `result` (`stands`, `lost`, `refused`, `not_offered`), `code`, `since`, `at`, `detail` | the session on the native path changed, once for each change of `result` or `code`; `since` is the gauge's time, for `lost` and `refused` while the gauge has a sample |
 
 `mail_path` is the way that a message came: `legacy` over the listener, `native` on the native path.
@@ -176,7 +211,7 @@ The `code` of `refused` is the broker's or the read service's own word, or `auth
 Where the hub refuses a token that the broker gave with a problem, the `code` is that problem, such as `another_list`.
 The `code` of `not_offered` is what the broker named instead, such as `legacy`, and is left out where it named nothing.
 A word of the broker's that is not 1 to 64 letters and underscores could hold a credential, so the `code` is `not_printed` in its place.
-The log on standard error has one line for each of these changes.
+The log on standard error has one line for each of these changes, and for each `login` line.
 A login that the hub ends shows as `lost` with the code `connection` and `stands` right after it, every ten minutes or so.
 
 The probe exits 0 at SIGTERM or an interrupt.
@@ -240,7 +275,7 @@ The control routes, each taking and answering JSON:
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `GET /test/clock` | | `{"now", "armed"}`: the clock's present and every deadline armed on it, earliest first: always the next overdue scan, a second on, and the next send, besides each held receipt's release and what the session on the native path waits for |
+| `GET /test/clock` | | `{"now", "armed"}`: the clock's present and every deadline armed on it, earliest first: always the next overdue scan, a second on, and the next send, besides each held receipt's release, what the session on the native path waits for and the next round of test logins |
 | `POST /test/clock` | `{"advance": "15s"}` or `{"set": "<time>"}` | moves the clock, firing each timer due by then in deadline order, each second's overdue scan among them, and waiting for what each does, a send and its answer, an overdue count or a held receipt's release; then answers as `GET` does |
 | `POST /test/sends` | `{"paused": true}` | pauses the sends, or resumes them with `false`: each interval passes with no send while paused; 204 |
 | `POST /test/holds` | `{"paths": ["direct", "role"]}` | holds each path's frames of awaited messages unanswered and unrecorded, the newest copy of each kept; 204 |

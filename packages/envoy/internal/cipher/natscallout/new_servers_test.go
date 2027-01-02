@@ -141,7 +141,7 @@ func TestASessionsCallIsItsServicesAlone(t *testing.T) {
 			require.Empty(t, answers, "%+v sends to the address of a session's answer", occupant)
 		}
 	}
-	require.Equal(t, map[string]bool{"role-service": true, "catchup-answer": true, "fanout-answer": true, "dispatch": true, "operator": true, "audit-read": true}, stood)
+	require.Equal(t, map[string]bool{"role-service": true, "catchup-answer": true, "fanout-answer": true, "dispatch": true, "operator": true, "audit-read": true, "probe": true}, stood)
 }
 
 // TestTheOperatorInAStoresAccount holds the login of each store account on the new servers to a right that is

@@ -1559,7 +1559,7 @@ A copy sent back returns after 30 s (`durableRetryDelay`), until the handler's l
 These series count what each delivery to a session came to, from the frame the listener sends to the session's receipt, and the registrations the listener refused.
 The listener (`cmd/listener`) serves its series on `/metrics`, and the delivery probe (`cmd/envoy-probe`) serves its own on the address `ENVOY_PROBE_METRICS_ADDR` names.
 Each outcome `envoy_session_delivery_outcomes_total` counts also writes an `envoy.delivery` line at the same place ("Event lines", below), so a reading compares the counter's growth with those lines for each replica and minute, where a line with `messages` counts as that many.
-No label holds a session id, a role name or a topic: each label below, except `envoy_listener_durable_outcomes_total`'s `delivery_status`, takes its values from a fixed list in code, which holds `other` for a value outside it, and a counter with such a label serves each value of its list at 0 from the program's start.
+No label holds a session id, a role name or a topic: each label below, except `envoy_listener_durable_outcomes_total`'s `delivery_status` and the `server` of the probe's test logins, which its settings list, takes its values from a fixed list in code, which holds `other` for a value outside it, and a counter with such a label serves each value of its list at 0 from the program's start.
 A fleet reading adds the listeners' counters and each gauge the table reads by "sum", and takes the largest of each gauge it reads by "maximum".
 
 | Series | Program | Type | Labels and values | What it counts | Fleet reading |
@@ -1606,11 +1606,14 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_probe_native_heartbeat_missing_since_timestamp_seconds` | probe | gauge | none | since when the probe's session on the native path has no standing heartbeat, 0 while the last one stands; no sample while the session is not offered the path | the smallest above 0 |
 | `envoy_probe_native_heartbeats_total` | probe | counter | `result`: `stands`, `refused`, `unanswered`, `other` | each heartbeat of that session, by what became of it | sum |
 | `envoy_probe_native_changes_total` | probe | counter | `state`: `stands`, `lost`, `refused`, `not_offered`, `other` | each change of what the probe says of that session | sum |
+| `envoy_probe_logins_total` | probe | counter | `server`: each server that the settings name for the test logins; `kind`: `session`, `service`; `result`: `admitted`, `refused`, `timed_out`, `not_connected`, `no_token`, `other` | each test login, by its result | sum |
+| `envoy_probe_login_repeated_failures_total` | probe | counter | `server`; `kind`; `reason`: each `result` but `admitted` | each test login that failed right after another failure of the same kind at the same server | sum |
 
 The probe registers its own test session, holds its own role, and sends that session a direct message and a role message every 15 seconds each, both from a second session of its own; `cmd/envoy-probe/README.md` has its settings.
 With the setting `ENVOY_PROBE_NATIVE_SESSION_ID` it also holds a third session, to which the first one sends a direct message every 15 seconds.
 That session is on the mail path that the sign-in service names for it: over the listener, or on the native path, where its presence and its mail come from the read service.
 Only a probe with that session serves `native_session` and the three `envoy_probe_native_` series.
+With the settings `ENVOY_PROBE_LOGIN_NATS_URLS` and `ENVOY_PROBE_NATIVE_LOGIN_NATS_URLS` it also signs in anew every 30 seconds at each server that they name, and only then it serves the two series of its test logins.
 The rules of the alerts on these series are in `alerts/README.md`.
 
 ### Outcomes

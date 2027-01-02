@@ -262,6 +262,7 @@ func startProbe(t *testing.T, options probeOptions) *probeProcess {
 
 type probeLine struct {
 	Event         string     `json:"event"`
+	Kind          string     `json:"kind"`
 	Server        string     `json:"server"`
 	Addr          string     `json:"addr"`
 	Session       string     `json:"session"`

@@ -105,7 +105,7 @@ var nativeAbsent = []string{
 	natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindEdgeListener,
 	natsgrant.KindDaemon, natsgrant.KindClickHouse, natsgrant.KindIntakeReceiver, natsgrant.KindBrokerWake, natsgrant.KindCatchupCensus,
 	natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
-	natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
+	natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
 	natsgrant.KindCaptureRead, natsgrant.KindSessionWatch, natsgrant.KindWakeAdvisories,
 }
 
@@ -209,6 +209,7 @@ func nativePlacements() []Placement {
 		place(natsgrant.KindDispatch, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindOperator, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),
+		place(natsgrant.KindProbe, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, CatchupStoreAccount),
 		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
 		place(natsgrant.KindFanout, natscred.FanoutUser, FanoutAccount),

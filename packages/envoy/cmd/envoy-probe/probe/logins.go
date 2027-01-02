@@ -1,0 +1,222 @@
+package probe
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsdial"
+	"github.com/sjawhar/envoy/natsurl"
+)
+
+// LoginInterval is how far apart two rounds of test logins begin.
+const LoginInterval = 30 * time.Second
+
+var errMailPathUnknown = errors.New("the broker cannot tell this session's mail path now")
+
+type loginTry struct {
+	server, kind string
+	login        func(context.Context) (result string, err error)
+
+	failing bool
+	last    string
+}
+
+type logins struct {
+	clock  clock.Clock
+	log    *slog.Logger
+	out    *output
+	series *loginSeries
+	tries  []*loginTry
+}
+
+func (p *Probe) newLogins() *logins {
+	l := &logins{clock: p.clock, log: p.log, out: p.out}
+	var service natscred.TokenReader
+	if p.settings.ServiceTokenFile != "" {
+		service = natscred.ServiceFile(p.settings.ServiceTokenFile, ServiceTokenFileSetting)
+	}
+	add := func(urls []string, client *cipherclient.Client, mailPath string) {
+		names := serverNames(urls)
+		for i, connect := range p.loginConnects(urls) {
+			l.tries = append(l.tries, &loginTry{server: names[i], kind: LoginSession, login: sessionLogin(client, mailPath, connect)})
+			if service != nil {
+				l.tries = append(l.tries, &loginTry{server: names[i], kind: LoginService, login: serviceLogin(service, connect)})
+			}
+		}
+	}
+	add(p.settings.LoginNATSURLs, p.session, "")
+	if p.native != nil {
+		add(p.settings.NativeLoginNATSURLs, p.native.client, MailPathNative)
+	}
+	var servers []string
+	for _, try := range l.tries {
+		if !slices.Contains(servers, try.server) {
+			servers = append(servers, try.server)
+		}
+	}
+	l.series = newLoginSeries(p.registry, servers)
+	return l
+}
+
+func (p *Probe) loginServersAllowed() error {
+	for _, list := range []struct {
+		setting string
+		urls    []string
+	}{{LoginNATSURLsSetting, p.settings.LoginNATSURLs}, {NativeLoginNATSURLsSetting, p.settings.NativeLoginNATSURLs}} {
+		if len(list.urls) == 0 {
+			continue
+		}
+		option, keeper := natscred.Session(p.session)
+		if _, err := bus.PrepareDial(pluginName, list.urls, p.lookup, bus.WithCredential(option, keeper)); err != nil {
+			return fmt.Errorf("the servers %s names: %w", list.setting, err)
+		}
+	}
+	return nil
+}
+
+func serverNames(urls []string) []string {
+	names := make([]string, len(urls))
+	for i, named := range natsurl.Named(urls) {
+		if parsed, err := url.Parse(named); err == nil {
+			names[i] = parsed.Host
+		}
+	}
+	return names
+}
+
+type loginConnect func(ctx context.Context, credential nats.Option) error
+
+func (p *Probe) loginConnects(urls []string) []loginConnect {
+	asListed, through := dialAsListed(urls, p.lookup)
+	connects := make([]loginConnect, len(urls))
+	for i, server := range natsurl.Named(urls) {
+		connects[i] = func(ctx context.Context, credential nats.Option) error {
+			options := natsdial.Options{NATS: slices.Concat([]nats.Option{nats.Name(pluginName + "-login"), credential}, asListed)}
+			if through != "" {
+				options.Resolver, options.Dialer = through, through
+			}
+			conn, err := natsdial.Connect(ctx, []string{server}, options)
+			if err != nil {
+				return err
+			}
+			conn.Close()
+			return nil
+		}
+	}
+	return connects
+}
+
+func sessionLogin(client *cipherclient.Client, mailPath string, connect loginConnect) func(context.Context) (string, error) {
+	credential, keeper := natscred.Session(client)
+	return func(ctx context.Context) (string, error) {
+		token, err := client.Token(ctx)
+		switch {
+		case err != nil:
+			return LoginNoToken, err
+		case token.PathProblem == cipherclient.PathAnotherList:
+			return "", nil
+		case mailPath == "" || token.Path == mailPath:
+		case token.Path == "" && token.PathProblem != "":
+			return LoginNoToken, errMailPathUnknown
+		default:
+			return "", nil
+		}
+		if err := connect(ctx, credential); err != nil {
+			keeper.Failed(err)
+			return loginFailure(err), err
+		}
+		return LoginAdmitted, nil
+	}
+}
+
+func serviceLogin(reader natscred.TokenReader, connect loginConnect) func(context.Context) (string, error) {
+	credential, _ := natscred.Service(reader)
+	return func(ctx context.Context) (string, error) {
+		if _, err := reader.Read(); err != nil {
+			return LoginNoToken, err
+		}
+		if err := connect(ctx, credential); err != nil {
+			return loginFailure(err), err
+		}
+		return LoginAdmitted, nil
+	}
+}
+
+func loginFailure(err error) string {
+	var timeout interface{ Timeout() bool }
+	switch {
+	case errors.Is(err, nats.ErrAuthorization), errors.Is(err, nats.ErrAuthExpired), errors.Is(err, nats.ErrAuthRevoked), errors.Is(err, nats.ErrAccountAuthExpired):
+		return LoginRefused
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded), errors.Is(err, nats.ErrTimeout), errors.As(err, &timeout) && timeout.Timeout():
+		return LoginTimedOut
+	}
+	return LoginNotConnected
+}
+
+func (l *logins) run(ctx context.Context) {
+	for ctx.Err() == nil {
+		next := l.clock.Now().Add(LoginInterval)
+		var round sync.WaitGroup
+		for _, try := range l.tries {
+			round.Go(func() { l.once(ctx, try) })
+		}
+		round.Wait()
+		_ = l.clock.Sleep(ctx, next.Sub(l.clock.Now()))
+	}
+}
+
+func (l *logins) once(ctx context.Context, try *loginTry) {
+	attempt, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	result, err := try.login(attempt)
+	if ctx.Err() != nil || result == "" {
+		return
+	}
+	l.series.logins.Inc(try.server, try.kind, result)
+	failed := result != LoginAdmitted
+	if failed && try.failing {
+		l.series.repeated.Inc(try.server, try.kind, result)
+	}
+	try.failing = failed
+	if result == try.last {
+		return
+	}
+	try.last = result
+	said, level := line{Event: "login", Server: try.server, Kind: try.kind, Result: result, At: new(l.clock.Now())}, slog.LevelInfo
+	if failed {
+		said.Detail, level = err.Error(), slog.LevelWarn
+	}
+	l.out.write(said)
+	l.log.Log(context.Background(), level, "envoy-probe: a test login changed", "server", try.server, "kind", try.kind, "result", result, "detail", said.Detail)
+}
+
+var loginFailures = []string{LoginRefused, LoginTimedOut, LoginNotConnected, LoginNoToken}
+
+type loginSeries struct{ logins, repeated *metrics.FixedCounter }
+
+func newLoginSeries(registry *metrics.Registry, servers []string) *loginSeries {
+	server := metrics.Label{Name: "server", Values: servers}
+	kind := metrics.Label{Name: "kind", Values: []string{LoginSession, LoginService}}
+	return &loginSeries{
+		logins: registry.NewFixedCounter(LoginsMetric,
+			"The probe's test logins, by server, by kind of login and by result", server, kind,
+			metrics.Label{Name: "result", Values: append([]string{LoginAdmitted}, loginFailures...)}),
+		repeated: registry.NewFixedCounter(LoginRepeatedFailuresMetric,
+			"The test logins that failed right after another failure of the same kind at the same server, by reason", server, kind,
+			metrics.Label{Name: "reason", Values: loginFailures}),
+	}
+}

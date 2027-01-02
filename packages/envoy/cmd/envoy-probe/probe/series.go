@@ -12,7 +12,7 @@ import (
 // LastSendMetric of PathNativeSession, so the overdue counter is an increase from its first overdue
 // message on and the rules read a path that never sent as 0 rather than as absent. PathNativeSession,
 // and the three series of that session's heartbeats, which take no path, are served only by a probe
-// with that session.
+// with that session. The two of the test logins are served only by a probe that makes them.
 const (
 	// LastSendMetric is the probe-clock time of the path's last send the listener accepted, in
 	// Unix seconds. Before the first it is 0, and for PathNativeSession the time at which the probe
@@ -45,6 +45,12 @@ const (
 	NativeHeartbeatsMetric = "envoy_probe_native_heartbeats_total"
 	// NativeChangesMetric counts each change of that session's state, as its standard output says it.
 	NativeChangesMetric = "envoy_probe_native_changes_total"
+	// LoginsMetric counts each test login by its server, its kind and its result.
+	LoginsMetric = "envoy_probe_logins_total"
+	// LoginRepeatedFailuresMetric counts each test login that failed right after another failure of
+	// the same kind at the same server, by its reason. So its first count is the second failure in a
+	// row, and one failure between two admitted logins counts none.
+	LoginRepeatedFailuresMetric = "envoy_probe_login_repeated_failures_total"
 )
 
 // The probe's paths, as its series' path label and its standard output name them: a direct message to
@@ -57,6 +63,24 @@ const (
 )
 
 var paths = [...]string{PathDirect, PathRole, PathNativeSession}
+
+// The kinds of a test login: as a session, with a broker credential, and as a service, with the
+// platform's identity token.
+const (
+	LoginSession = "session"
+	LoginService = "service"
+)
+
+// The results of a test login: the server admitted it, or why it failed. The server refused the
+// credential, no answer came in time, no connection was made or it broke, or there was no token to
+// present.
+const (
+	LoginAdmitted     = "admitted"
+	LoginRefused      = "refused"
+	LoginTimedOut     = "timed_out"
+	LoginNotConnected = "not_connected"
+	LoginNoToken      = "no_token"
+)
 
 // The mail paths, as the broker names them and as the probe's standard output says over which one a
 // message came: the listener's, and the one of the read service.

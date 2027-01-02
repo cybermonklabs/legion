@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // The settings the probe reads from its environment (README.md). The hub's NATS credential and
@@ -31,6 +32,16 @@ const (
 	// NativeNATSURLsSetting names the NATS servers that this session alone dials, on the native path;
 	// empty, it dials those of NATSURLsSetting there.
 	NativeNATSURLsSetting = "NATIVE_NATS_URLS"
+	// LoginNATSURLsSetting names each NATS server at which the probe tries a new login every
+	// LoginInterval, as its own session and, with ServiceTokenFileSetting, as a service; unset, it
+	// tries none.
+	LoginNATSURLsSetting = "ENVOY_PROBE_LOGIN_NATS_URLS"
+	// NativeLoginNATSURLsSetting names more such servers, where the session of NativeSessionSetting
+	// signs in on the native path instead of the probe's own.
+	NativeLoginNATSURLsSetting = "ENVOY_PROBE_NATIVE_LOGIN_NATS_URLS"
+	// ServiceTokenFileSetting names the file with the platform's identity token, for the hub's
+	// audience, that the test logins of a service present.
+	ServiceTokenFileSetting = "ENVOY_PROBE_SERVICE_TOKEN_FILE"
 	// ControlAddrSetting is the observation build's control server's loopback address; every
 	// other build refuses it at its start (cmd/envoy-probe).
 	ControlAddrSetting = "ENVOY_PROBE_CONTROL_ADDR"
@@ -57,6 +68,10 @@ type Settings struct {
 
 	NativeSessionID string
 	NativeNATSURLs  []string
+
+	LoginNATSURLs       []string
+	NativeLoginNATSURLs []string
+	ServiceTokenFile    string
 }
 
 // LoadSettings reads the probe's settings from getenv, refusing each one that is missing or
@@ -125,7 +140,47 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 	case s.TokenFile != "":
 		return Settings{}, fmt.Errorf("%s and %s are both set: the hub admits a session to the native path by a broker credential of its own, which a probe with a bearer file does not trade for, so unset one of them", NativeSessionSetting, TokenFileSetting)
 	}
+	if err := s.loadLogins(value); err != nil {
+		return Settings{}, err
+	}
 	return s, nil
+}
+
+func (s *Settings) loadLogins(value func(string) string) error {
+	named := map[string]bool{}
+	for _, list := range []struct {
+		setting string
+		urls    *[]string
+	}{{LoginNATSURLsSetting, &s.LoginNATSURLs}, {NativeLoginNATSURLsSetting, &s.NativeLoginNATSURLs}} {
+		raw := value(list.setting)
+		if raw == "" {
+			continue
+		}
+		urls, position, why := natsurl.CheckEntries(natsURLs(raw))
+		if why != "" {
+			return fmt.Errorf("%s: URL %d cannot be read: %s", list.setting, position, why)
+		}
+		if len(urls) == 0 {
+			return fmt.Errorf("%s is set and names no server: give the NATS URL of each server, comma separated, or leave it empty", list.setting)
+		}
+		for _, name := range serverNames(urls) {
+			if named[name] {
+				return fmt.Errorf("%s names a server that is named already: the test logins of a server are counted under its name, so name each server once in %s and %s", list.setting, LoginNATSURLsSetting, NativeLoginNATSURLsSetting)
+			}
+			named[name] = true
+		}
+		*list.urls = urls
+	}
+	s.ServiceTokenFile = value(ServiceTokenFileSetting)
+	switch {
+	case len(named) == 0 && s.ServiceTokenFile != "":
+		return fmt.Errorf("%s is set, and neither %s nor %s names a server at which a service could sign in", ServiceTokenFileSetting, LoginNATSURLsSetting, NativeLoginNATSURLsSetting)
+	case len(named) != 0 && s.TokenFile != "":
+		return fmt.Errorf("%s or %s is set beside %s: a test login signs in as a session with a broker credential, which a probe with a bearer file does not trade for", LoginNATSURLsSetting, NativeLoginNATSURLsSetting, TokenFileSetting)
+	case len(s.NativeLoginNATSURLs) != 0 && s.NativeSessionID == "":
+		return fmt.Errorf("%s is set and %s is not: the session that signs in at those servers is the one on the native path", NativeLoginNATSURLsSetting, NativeSessionSetting)
+	}
+	return nil
 }
 
 func natsURLs(raw string) []string {

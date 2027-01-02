@@ -108,16 +108,21 @@ func (p *Probe) nativeServers() ([]string, error) {
 	return p.settings.NativeNATSURLs, nil
 }
 
-func nativeDials(urls []string, session string, lookup func(string) (string, bool)) []nativeclient.Dial {
-	asListed := []nats.Option{nats.IgnoreDiscoveredServers()}
+func dialAsListed(urls []string, lookup func(string) (string, bool)) ([]nats.Option, throughProxy) {
+	options := []nats.Option{nats.IgnoreDiscoveredServers()}
 	if slices.ContainsFunc(urls, natsurl.AsksForTLS) {
-		asListed = append(asListed, nats.Secure())
+		options = append(options, nats.Secure())
 	}
+	address, _ := lookup(natscred.SOCKS5ProxyEnvVar)
+	return options, throughProxy(address)
+}
+
+func nativeDials(urls []string, session string, lookup func(string) (string, bool)) []nativeclient.Dial {
+	asListed, through := dialAsListed(urls, lookup)
 	dials := make([]nativeclient.Dial, len(urls))
 	for i, url := range natsurl.Named(urls) {
 		config := nativeclient.NATSConfig{Servers: []string{url}, Session: session, Name: pluginName + "-native"}
-		if address, set := lookup(natscred.SOCKS5ProxyEnvVar); set {
-			through := throughProxy(address)
+		if through != "" {
 			config.Resolver, config.Dialer = through, through
 		}
 		dial := nativeclient.NATS(config)

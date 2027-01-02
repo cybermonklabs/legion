@@ -7114,3 +7114,93 @@ tests:
       - {eval_time: 10m30s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
       - {eval_time: 11m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
       - {eval_time: 12m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+
+  # The session's login at one server is refused from 1m05s on, every 30 seconds. The probe counts the second
+  # refusal, at 1m35s, which the scrape at 1m40s serves, and the alert fires at 2m, 55 s after the first refusal.
+  - name: 'envoy_probe_login_failed: one kind of login is refused at one of two servers'
+    interval: 10s
+    input_series:
+      - series: 'envoy_probe_login_repeated_failures_total{server="hub-0.example:4222",kind="session",reason="refused",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '0x9 1 1 1 2 2 2'
+      - series: 'envoy_probe_login_repeated_failures_total{server="hub-0.example:4222",kind="session",reason="timed_out",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '0x15'
+      - series: 'envoy_probe_login_repeated_failures_total{server="hub-0.example:4222",kind="service",reason="refused",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '0x15'
+      - series: 'envoy_probe_login_repeated_failures_total{server="hub-1.example:4222",kind="session",reason="refused",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '0x15'
+    promql_expr_test:
+      - expr: sum by (server, kind, reason) (increase(envoy_probe_login_repeated_failures_total[2m]))
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{server="hub-0.example:4222",kind="session",reason="refused"}'
+            value: 0
+          - labels: '{server="hub-0.example:4222",kind="session",reason="timed_out"}'
+            value: 0
+          - labels: '{server="hub-0.example:4222",kind="service",reason="refused"}'
+            value: 0
+          - labels: '{server="hub-1.example:4222",kind="session",reason="refused"}'
+            value: 0
+      - expr: sum by (server, kind, reason) (increase(envoy_probe_login_repeated_failures_total[2m]))
+        eval_time: 2m
+        exp_samples:
+          - labels: '{server="hub-0.example:4222",kind="session",reason="refused"}'
+            value: 1
+          - labels: '{server="hub-0.example:4222",kind="session",reason="timed_out"}'
+            value: 0
+          - labels: '{server="hub-0.example:4222",kind="service",reason="refused"}'
+            value: 0
+          - labels: '{server="hub-1.example:4222",kind="session",reason="refused"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - eval_time: 2m
+        alertname: envoy_probe_login_failed
+        exp_alerts:
+          - exp_labels: {server: 'hub-0.example:4222', kind: session, reason: refused}
+            exp_annotations:
+              summary: Two test logins in a row failed at one NATS server.
+      - eval_time: 2m30s
+        alertname: envoy_probe_login_failed
+        exp_alerts:
+          - exp_labels: {server: 'hub-0.example:4222', kind: session, reason: refused}
+            exp_annotations:
+              summary: Two test logins in a row failed at one NATS server.
+
+  # Two failures in a row, and then every login is admitted again: the alert closes 2 minutes after the count.
+  - name: 'envoy_probe_login_failed: a server that is away for two logins'
+    interval: 10s
+    input_series:
+      - series: 'envoy_probe_login_repeated_failures_total{server="hub-0.example:4222",kind="service",reason="not_connected",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '0x12 1x15'
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - eval_time: 2m30s
+        alertname: envoy_probe_login_failed
+        exp_alerts:
+          - exp_labels: {server: 'hub-0.example:4222', kind: service, reason: not_connected}
+            exp_annotations:
+              summary: Two test logins in a row failed at one NATS server.
+      - {eval_time: 4m30s, alertname: envoy_probe_login_failed, exp_alerts: []}
+
+  # Every second login fails, and the probe counts none of them as a repeated failure.
+  - name: 'envoy_probe_login_failed: every second login fails'
+    interval: 10s
+    input_series:
+      - series: 'envoy_probe_logins_total{server="hub-0.example:4222",kind="session",result="refused",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '0 0 0 1 1 1 1 1 1 2 2 2 2 2 2 3 3 3 3 3 3 4 4 4 4 4 4 5 5 5'
+      - series: 'envoy_probe_login_repeated_failures_total{server="hub-0.example:4222",kind="session",reason="refused",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+        values: '0x29'
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_probe_login_failed, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_probe_login_failed, exp_alerts: []}

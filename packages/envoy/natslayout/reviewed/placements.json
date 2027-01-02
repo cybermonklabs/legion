@@ -191,6 +191,7 @@
   { "step": "native", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
   { "step": "native", "kind": "operator", "user": "service", "account": "CLIENTS" },
   { "step": "native", "kind": "audit-read", "user": "service", "account": "CLIENTS" },
+  { "step": "native", "kind": "probe", "user": "service", "account": "CLIENTS" },
   {
     "step": "native",
     "kind": "catchup-store",

@@ -2934,7 +2934,7 @@ The logins stand in eight accounts without stores:
 | Account | Who stands there |
 | --- | --- |
 | `SESSION` | every session |
-| `CLIENTS` | `catchup-answer`, `role-service`, `fanout-answer`, Dispatch, the operator's `service`, the audit reader |
+| `CLIENTS` | `catchup-answer`, `role-service`, `fanout-answer`, Dispatch, the operator's `service`, the audit reader, the delivery probe's `service` |
 | `CATCHUP_STORE` | `catchup-store` |
 | `ROLE` | `role-storage` |
 | `FANOUT` | `fanout`, the login with which fan-out stores |
