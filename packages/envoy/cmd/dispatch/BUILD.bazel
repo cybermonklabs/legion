@@ -2375,12 +2375,26 @@ _RELEASE_ONE_MOVED = [
 
 # keep
 _TWOBUILD_SAME_DEDICATED = [
-    ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
-    ["TestTwoBuildsRoomWritersExcludeEachOther"],
-    ["TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt"],
+    [
+        "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
+        "TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks",
+        "TestTwoBuildsRereadALostSignalAndAnIssueChangedBySQLAlone",
+    ],
+    [
+        "TestTwoBuildsRoomWritersExcludeEachOther",
+        "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
+        "TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike",
+    ],
+    [
+        "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
+        "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
+        "TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain",
+    ],
     [
         "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
         "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
+        "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
+        "TestTwoBuildsAnswerBlocksThatJoinTheirDocumentLateAlike",
     ],
 ]
 
