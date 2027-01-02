@@ -578,7 +578,7 @@ test("a recorded row without labels is refused, unless it stands in no issue", a
       capturedAnswer("/api/v1/issues/DEMO-1", issue),
       capturedAnswer(recordedAt, { rows, total: rows.length }),
     ]);
-    return server.get(address);
+    return await server.get(address);
   };
   const refused = { status: 404, body: { code: "REBUILD_NOT_CAPTURED" } };
   for (const [address, recordedAt, rowIn] of [
