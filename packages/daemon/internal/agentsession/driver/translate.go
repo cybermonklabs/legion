@@ -313,7 +313,7 @@ func (l *liveCallIDs) id(own string) string {
 		l.ids, l.used = map[string]string{}, map[string]bool{}
 	}
 	id := nextSessionCallID(l.turn, l.step, own, l.used)
-	l.ids[own] = id
+	l.ids[own], l.used[id] = id, true
 	return id
 }
 
