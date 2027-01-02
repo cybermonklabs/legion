@@ -11,11 +11,14 @@ package driver
 // rollover of the transaction IDs. The shipping assertion is reported beside it, unchanged.
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"net/url"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +28,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/agentloop"
 
@@ -43,21 +47,57 @@ func (w *startWindow) current() string {
 }
 
 // diagInjected is what the injected faults read, by the window they fell in, measured with the
-// proxy's own counter around each injected call. It also keeps each driver Range inside a window.
+// proxy's own counter around each injected call. It also keeps each driver Range inside a window,
+// and the Go call stack of the first one.
 type diagInjected struct {
 	mu     sync.Mutex
 	bytes  map[string]int64
 	what   map[string][]string
 	ranges map[string][]diagRange
+	stacks map[string][]string
 }
 
 // diagRange is one driver Range inside a window: the from the driver asked for, its response bytes
-// by the proxy's own counter around the call, and the sequence numbers the widened Range dropped
-// before the result returned to the driver.
+// by the proxy's own counter around the call, the sequence numbers the widened Range dropped
+// before the result returned to the driver, and the sequence numbers it returned.
 type diagRange struct {
 	from    int64
 	bytes   int64
 	dropped []int64
+	seqs    []int64
+}
+
+func (d *diagInjected) stacked(call string, stack []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.stacks[call]; !ok {
+		d.stacks[call] = stack
+	}
+}
+
+func (d *diagInjected) stackOf(call string) []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.stacks[call])
+}
+
+// diagStack is the caller's Go call stack, skip frames up, as function and file:line.
+func diagStack(skip int) []string {
+	pcs := make([]uintptr, 24)
+	n := runtime.Callers(skip+1, pcs)
+	frames := runtime.CallersFrames(pcs[:n])
+	var out []string
+	for {
+		f, more := frames.Next()
+		file := f.File
+		if i := strings.Index(file, "internal/"); i >= 0 {
+			file = file[i:]
+		}
+		out = append(out, fmt.Sprintf("%s %s:%d", f.Function, file, f.Line))
+		if !more {
+			return out
+		}
+	}
 }
 
 func (d *diagInjected) ranged(call string, r diagRange) {
@@ -119,7 +159,11 @@ func (l diagDriverLog) Range(ctx context.Context, sid uuid.UUID, from, to int64)
 		}
 		evs = kept
 	}
+	for _, ev := range evs {
+		seen.seqs = append(seen.seqs, ev.Seq)
+	}
 	l.injected.ranged(call, seen)
+	l.injected.stacked(call, diagStack(1))
 	return evs, err
 }
 
@@ -262,6 +306,448 @@ type diagResult struct {
 	rows []int64
 }
 
+// diagMsgName names a protocol message by its type byte, as the server or the client sends it.
+func diagMsgName(typ byte, fromServer bool) string {
+	if fromServer {
+		switch typ {
+		case '1':
+			return "ParseComplete"
+		case '2':
+			return "BindComplete"
+		case '3':
+			return "CloseComplete"
+		case 'A':
+			return "NotificationResponse"
+		case 'C':
+			return "CommandComplete"
+		case 'D':
+			return "DataRow"
+		case 'E':
+			return "ErrorResponse"
+		case 'I':
+			return "EmptyQueryResponse"
+		case 'N':
+			return "NoticeResponse"
+		case 'T':
+			return "RowDescription"
+		case 'Z':
+			return "ReadyForQuery"
+		case 'n':
+			return "NoData"
+		case 's':
+			return "PortalSuspended"
+		case 't':
+			return "ParameterDescription"
+		}
+	} else {
+		switch typ {
+		case 'B':
+			return "Bind"
+		case 'C':
+			return "Close"
+		case 'D':
+			return "Describe"
+		case 'E':
+			return "Execute"
+		case 'H':
+			return "Flush"
+		case 'P':
+			return "Parse"
+		case 'Q':
+			return "Query"
+		case 'S':
+			return "Sync"
+		}
+	}
+	return fmt.Sprintf("message %q", typ)
+}
+
+// diagOwner names what a request does, from the statements its Parse, Bind and Query messages name.
+func diagOwner(sqls []string) string {
+	all := strings.Join(sqls, "\n")
+	switch {
+	case strings.Contains(all, "from events where session_id"):
+		return "driver Range"
+	case strings.Contains(all, "agentsession_reserve_tool_attempt"):
+		return "executor reserve call"
+	case strings.Contains(all, "agentsession_consume_launch_ticket"):
+		return "executor consume call"
+	case strings.Contains(all, "with locked as materialized"):
+		return "executor Write (tool_started)"
+	case strings.Contains(all, "pg_current_xact_id"):
+		return "write transaction open: BEGIN and its xid"
+	case all == "commit":
+		return "write transaction COMMIT"
+	}
+	return "other: " + wireClip([]byte(all), 80)
+}
+
+// diagBreakdown lists each request with a server message in [from, to): its owner, the bytes of
+// each server message inside the window, and the client messages that sent it, which the proxy
+// does not count. It ends with the window's bytes by owner and by message type.
+func (w *wireTape) diagBreakdown(from, to int64) []string {
+	type request struct {
+		sqls   []string
+		client []string
+		bytes  int64
+	}
+	var out, owners []string
+	byOwner := map[string]int64{}
+	byType := map[string]int64{}
+	add := func(owner string, n int64) {
+		if _, seen := byOwner[owner]; !seen {
+			owners = append(owners, owner)
+		}
+		byOwner[owner] += n
+	}
+	for _, conn := range w.conns() {
+		clientMsgs, _ := w.stream(conn, false)
+		serverMsgs, _ := w.stream(conn, true)
+		stmts := map[string]string{}
+		var requests []request
+		var cur request
+		for _, m := range clientMsgs {
+			if m.typ == 'p' {
+				continue
+			}
+			switch m.typ {
+			case 'P':
+				name, rest := wireCString(m.body)
+				q, _ := wireCString(rest)
+				stmts[name] = q
+				cur.sqls = append(cur.sqls, q)
+			case 'B':
+				_, rest := wireCString(m.body)
+				stmt, _ := wireCString(rest)
+				cur.sqls = append(cur.sqls, stmts[stmt])
+			case 'Q':
+				q, _ := wireCString(m.body)
+				cur.sqls = append(cur.sqls, q)
+			}
+			cur.client = append(cur.client, fmt.Sprintf("%s %d", diagMsgName(m.typ, false), wireSize(m)))
+			cur.bytes += wireSize(m)
+			if m.typ == 'S' || m.typ == 'Q' || (m.typ == 0 && len(m.body) >= 4 && binary.BigEndian.Uint32(m.body)>>16 == 3) {
+				requests = append(requests, cur)
+				cur = request{}
+			}
+		}
+		k := 0
+		var cycle []wireMsg
+		for _, m := range serverMsgs {
+			if m.typ == 'A' {
+				if m.at >= from && m.at < to {
+					out = append(out, fmt.Sprintf("conn %d: asynchronous %s, %d bytes in the window", conn, diagMsgName(m.typ, true), wireSize(m)))
+					byType[diagMsgName(m.typ, true)] += wireSize(m)
+					add("asynchronous", wireSize(m))
+				}
+				continue
+			}
+			cycle = append(cycle, m)
+			if m.typ != 'Z' {
+				continue
+			}
+			var req request
+			if k < len(requests) {
+				req = requests[k]
+			}
+			k++
+			var parts []string
+			var n int64
+			for _, c := range cycle {
+				if c.at >= from && c.at < to {
+					parts = append(parts, fmt.Sprintf("%s %d", diagMsgName(c.typ, true), wireSize(c)))
+					n += wireSize(c)
+					byType[diagMsgName(c.typ, true)] += wireSize(c)
+				}
+			}
+			cycle = nil
+			if n == 0 {
+				continue
+			}
+			owner := diagOwner(req.sqls)
+			add(owner, n)
+			out = append(out, fmt.Sprintf("conn %d request %d (%s): %d bytes in the window: %s; client messages, not counted: %s (%d bytes)",
+				conn, k, owner, n, strings.Join(parts, ", "), strings.Join(req.client, ", "), req.bytes))
+		}
+	}
+	var total int64
+	for _, owner := range owners {
+		out = append(out, fmt.Sprintf("by owner: %s: %d bytes", owner, byOwner[owner]))
+		total += byOwner[owner]
+	}
+	var types []string
+	for typ := range byType {
+		types = append(types, typ)
+	}
+	slices.Sort(types)
+	for _, typ := range types {
+		out = append(out, fmt.Sprintf("by message type: %s: %d bytes", typ, byType[typ]))
+	}
+	return append(out, fmt.Sprintf("total: %d bytes", total))
+}
+
+// diagField is one field of a RowDescription.
+type diagField struct {
+	name     string
+	table    uint32
+	column   uint16
+	typ      uint32
+	size     int16
+	modifier int32
+	format   int16
+}
+
+func diagRowDescription(b []byte) []diagField {
+	if len(b) < 2 {
+		return nil
+	}
+	n := int(binary.BigEndian.Uint16(b))
+	rest := b[2:]
+	var out []diagField
+	for range n {
+		name, r := wireCString(rest)
+		if len(r) < 18 {
+			return nil
+		}
+		out = append(out, diagField{
+			name:     name,
+			table:    binary.BigEndian.Uint32(r),
+			column:   binary.BigEndian.Uint16(r[4:]),
+			typ:      binary.BigEndian.Uint32(r[6:]),
+			size:     int16(binary.BigEndian.Uint16(r[10:])),
+			modifier: int32(binary.BigEndian.Uint32(r[12:])),
+			format:   int16(binary.BigEndian.Uint16(r[16:])),
+		})
+		rest = r[18:]
+	}
+	return out
+}
+
+// diagRangeColumns describes the events rows in [from, to), per connection: the RowDescription of
+// the events columns the connection got when it prepared the statement (sent once per prepared
+// statement, so before the window), the count of RowDescriptions inside the window, and each
+// events DataRow inside the window with the bytes of each column.
+func (w *wireTape) diagRangeColumns(from, to int64) []string {
+	var out []string
+	for _, conn := range w.conns() {
+		msgs, _ := w.stream(conn, true)
+		var fields []diagField
+		var described string
+		var rowLines []string
+		inside := 0
+		for _, m := range msgs {
+			in := m.at >= from && m.at < to
+			if m.typ == 'T' {
+				if in {
+					inside++
+				}
+				f := diagRowDescription(m.body)
+				if len(f) != 10 || f[0].name != "seq" || f[5].name != "body" {
+					continue
+				}
+				fields = f
+				parts := make([]string, 0, len(f))
+				for _, x := range f {
+					parts = append(parts, fmt.Sprintf("%s (table %d column %d type %d size %d modifier %d format %d) %d bytes",
+						x.name, x.table, x.column, x.typ, x.size, x.modifier, x.format, len(x.name)+1+18))
+				}
+				described = fmt.Sprintf("conn %d RowDescription of the events columns, %d bytes at server byte %d (window [%d, %d)): header 7 (type 1, length 4, field count 2); %s",
+					conn, wireSize(m), m.at, from, to, strings.Join(parts, "; "))
+				continue
+			}
+			if !in || m.typ != 'D' || fields == nil {
+				continue
+			}
+			b := m.body
+			if len(b) < 2 || int(binary.BigEndian.Uint16(b)) != len(fields) {
+				continue
+			}
+			rest := b[2:]
+			cols := make([]string, 0, len(fields))
+			for _, f := range fields {
+				if len(rest) < 4 {
+					break
+				}
+				l := int(int32(binary.BigEndian.Uint32(rest)))
+				rest = rest[4:]
+				if l < 0 {
+					cols = append(cols, fmt.Sprintf("%s NULL 4", f.name))
+					continue
+				}
+				if l > len(rest) {
+					break
+				}
+				shown := ""
+				if f.typ == 25 && l <= 32 {
+					shown = fmt.Sprintf(" %q", rest[:l])
+				}
+				cols = append(cols, fmt.Sprintf("%s 4+%d=%d%s", f.name, l, 4+l, shown))
+				rest = rest[l:]
+			}
+			rowLines = append(rowLines, fmt.Sprintf("conn %d DataRow %d bytes = header 7 (type 1, length 4, column count 2) + %s",
+				conn, wireSize(m), strings.Join(cols, ", ")))
+		}
+		if described != "" {
+			out = append(out, described)
+		}
+		out = append(out, rowLines...)
+		out = append(out, fmt.Sprintf("conn %d: %d RowDescriptions inside the window", conn, inside))
+	}
+	return out
+}
+
+// diagProjection is a select list for the driver's Range, read again on the same rows.
+type diagProjection struct {
+	name, list, semantics string
+	binaryJSONB           bool
+}
+
+// diagProjections reads the rows the window's driver Range returned again with each select list,
+// through a second counting proxy on one connection. Each list runs twice and the second run is
+// measured, so its statement is prepared already, as the driver's was. The shipped list is the
+// control: it must read the bytes the driver's Range read inside the window. window is the clean
+// window's bytes and budget the shipping test's want.
+func diagProjections(t *testing.T, ctx context.Context, dsn string, sid uuid.UUID, r diagRange, window, budget int64) []string {
+	t.Helper()
+	if len(r.seqs) == 0 {
+		t.Errorf("projections: the window's driver Range returned no rows")
+		return nil
+	}
+	lo, hi := r.seqs[0], r.seqs[len(r.seqs)-1]
+	proxy, received := testdb.Counted(t, dsn)
+	conn, err := pgx.Connect(ctx, proxy)
+	if err != nil {
+		t.Errorf("projections: connect: %v", err)
+		return nil
+	}
+	defer conn.Close(context.Background())
+	kinds := []event.Kind{event.KindInput, event.KindTurnStarted, event.KindModelReply, event.KindModelCharge, event.KindToolPlanned,
+		event.KindLaunchReserved, event.KindToolStarted, event.KindToolResult, event.KindCancelRequested, event.KindCompactRequested,
+		event.KindWorkspaceSet, event.KindCancelApplied, event.KindCompactionFailed, event.KindTurnEnded, event.KindCheckpoint,
+		event.KindDocRevision, event.KindStopRequested, event.KindStopChildren, event.KindStopComplete, event.KindChildStopped,
+		event.KindHoldSet, event.KindHoldReleased, event.KindProcessesEnded, event.KindProcessesLost, event.KindCgroupRetired,
+		event.KindEvidenceAsked, event.KindCallsFenced, event.KindEvidenceSettled, event.KindUseBegun, event.KindMigrated}
+	quoted := make([]string, len(kinds))
+	for i, k := range kinds {
+		quoted[i] = "'" + string(k) + "'"
+	}
+	kindCode := "array_position(array[" + strings.Join(quoted, ", ") + "]::text[], kind)::int2"
+	shipped := "seq, kind, at, author, epoch, body, coalesce(octet_length(raw), 0), coalesce(actor, ''), coalesce(actor_via, ''), body_version"
+	projections := []diagProjection{
+		{name: "shipped", list: shipped, semantics: "as shipped: sessionlog/read.go:354 eventColumns, scanned at read.go:383"},
+		{name: "nulls for zero defaults", list: "seq, kind, at, author, epoch, body, nullif(octet_length(raw), 0), actor, actor_via, nullif(body_version, 0)",
+			semantics: "full, if the scan reads NULL as 0 or the empty string; every Range caller gets the same Event"},
+		{name: "driver columns only", list: "seq, kind, author, epoch, body, body_version",
+			semantics: "full for the driver's catchUp and feed, which read no At, RawSize or Actor; other Range callers need the shipped list, so a second read method"},
+		{name: "driver columns, coded", list: "seq, " + kindCode + ", left(author, 1)::\"char\", epoch, body, nullif(body_version, 0)",
+			semantics: "as driver columns only, plus a kind code table and an author letter the reader maps back; a new kind needs a new code"},
+		{name: "seq and body", list: "seq, body", semantics: "not enough for the driver, which reads kind, author, epoch and version; the floor of any list that keeps seq and body"},
+		{name: "body only", list: "body", semantics: "the floor of any list that keeps the bodies"},
+		{name: "shipped, jsonb in binary", list: shipped, binaryJSONB: true, semantics: "full; binary jsonb adds a version byte per body"},
+		{name: "shipped without body", list: "seq, kind, at, author, epoch, coalesce(octet_length(raw), 0), coalesce(actor, ''), coalesce(actor_via, ''), body_version",
+			semantics: "not full: the driver feeds each body (replay.go:99 window.Append, :106 index, :107 decoded)"},
+		{name: "driver-written bodies as md5", list: "seq, kind, at, author, epoch, case when author = 'driver' then decode(md5(body::text), 'hex') else convert_to(body::text, 'UTF8') end, coalesce(octet_length(raw), 0), coalesce(actor, ''), coalesce(actor_via, ''), body_version",
+			semantics: "not full: the driver would feed its own copy of each body it wrote, a catchUp change"},
+	}
+	type measured struct {
+		bytes  int64
+		lens   [][]int
+		values [][][]byte
+		names  []string
+	}
+	run := func(p diagProjection) (measured, error) {
+		var m measured
+		sql := "select " + p.list + " from events where session_id = $1 and seq >= $2 and seq <= $3 order by seq"
+		var args []any
+		if p.binaryJSONB {
+			// A type the map does not name is read as text, so name each type of the shipped list: int8,
+			// int4 and timestamptz in binary, as pgx reads them by default, and jsonb in binary too.
+			args = append(args, pgx.QueryResultFormatsByOID{20: 1, 23: 1, 25: 0, 1184: 1, 3802: 1})
+		}
+		args = append(args, sid, lo, hi)
+		before := received.Load()
+		rows, err := conn.Query(ctx, sql, args...)
+		if err != nil {
+			return m, err
+		}
+		for rows.Next() {
+			var lens []int
+			var values [][]byte
+			for _, v := range rows.RawValues() {
+				if v == nil {
+					lens = append(lens, -1)
+				} else {
+					lens = append(lens, len(v))
+				}
+				values = append(values, bytes.Clone(v))
+			}
+			m.lens = append(m.lens, lens)
+			m.values = append(m.values, values)
+		}
+		for _, f := range rows.FieldDescriptions() {
+			m.names = append(m.names, f.Name)
+		}
+		rows.Close()
+		m.bytes = received.Load() - before
+		return m, rows.Err()
+	}
+	var out []string
+	var shippedBytes int64 = -1
+	var shippedValues [][][]byte
+	for _, p := range projections {
+		if _, err := run(p); err != nil {
+			t.Errorf("projections: %s: prepare run: %v", p.name, err)
+			continue
+		}
+		m, err := run(p)
+		if err != nil {
+			t.Errorf("projections: %s: measured run: %v", p.name, err)
+			continue
+		}
+		computed := int64(5 + 6 + 5 + len(fmt.Sprintf("SELECT %d", len(m.lens))) + 1)
+		var rowBytes []int64
+		for _, lens := range m.lens {
+			row := int64(7)
+			for _, l := range lens {
+				row += 4 + int64(max(l, 0))
+			}
+			rowBytes = append(rowBytes, row)
+			computed += row
+		}
+		describe := int64(7)
+		for _, name := range m.names {
+			describe += int64(len(name) + 1 + 18)
+		}
+		if p.name == "shipped" {
+			shippedBytes, shippedValues = m.bytes, m.values
+			if m.bytes != r.bytes {
+				t.Errorf("projections: control: the shipped list read %d bytes on rows %d to %d; the driver's Range read %d inside the window", m.bytes, lo, hi, r.bytes)
+			}
+		}
+		if shippedBytes < 0 {
+			t.Errorf("projections: the shipped list must run first")
+			return out
+		}
+		projected := window - shippedBytes + m.bytes
+		out = append(out, fmt.Sprintf("%q: Range answer %d bytes by the proxy (%d computed: BindComplete 5, DataRows %v, CommandComplete, ReadyForQuery 6); saves %d against shipped; clean window %d against the budget %d (at or under: %v); columns %v with value lengths %v (-1 is NULL); RowDescription %d bytes if sent; semantics: %s",
+			p.name, m.bytes, computed, rowBytes, shippedBytes-m.bytes, projected, budget, projected <= budget, m.names, m.lens, describe, p.semantics))
+	}
+	for i, values := range shippedValues {
+		if len(values) < 6 {
+			continue
+		}
+		body := values[5]
+		var buf bytes.Buffer
+		compact := -1
+		if err := json.Compact(&buf, body); err == nil {
+			compact = buf.Len()
+		}
+		out = append(out, fmt.Sprintf("shipped row %d (seq %d): body %d bytes; %d as compact JSON, %d fewer (PostgreSQL prints jsonb with a space after each colon and comma and has no compact form): %s",
+			i, r.seqs[min(i, len(r.seqs)-1)], len(body), compact, len(body)-compact, body))
+	}
+	return out
+}
+
 // TestToolStartWireDiagnostic runs the injected faults first and the clean run last, with the
 // widened Range just before the clean run. After all cases it compares the widened Range with the
 // clean run: the same requests and statements, exactly one more DataRow, and a window that moved by
@@ -330,7 +816,7 @@ func wireDiag(t *testing.T, mode string) diagResult {
 	}
 	t.Cleanup(direct.Close)
 	w := &startWindow{received: received}
-	injected := &diagInjected{bytes: map[string]int64{}, what: map[string][]string{}, ranges: map[string][]diagRange{}}
+	injected := &diagInjected{bytes: map[string]int64{}, what: map[string][]string{}, ranges: map[string][]diagRange{}, stacks: map[string][]string{}}
 	var burnedFrom, burnedTo string
 	var burn func(context.Context) error
 	if mode == "rollover" {
@@ -463,6 +949,24 @@ func wireDiag(t *testing.T, mode string) diagResult {
 		}
 		if mode == "rollover" && len(xids[0]) == len(xids[1]) && len(xids[1]) == len(xids[2]) {
 			t.Errorf("rollover: the window's transaction IDs %v did not cross a power of ten (burned from %q to %q)", xids, burnedFrom, burnedTo)
+		}
+	}
+	if mode == "clean" {
+		for _, line := range tape.diagBreakdown(got.from, got.from+got.bytes) {
+			t.Logf("clean: breakdown: %s", line)
+		}
+		for _, line := range tape.diagRangeColumns(got.from, got.from+got.bytes) {
+			t.Logf("clean: columns: %s", line)
+		}
+		for _, line := range injected.stackOf(got.call) {
+			t.Logf("clean: driver Range stack: %s", line)
+		}
+		if len(ranges) == 1 {
+			for _, line := range diagProjections(t, ctx, r.dsn, sid, ranges[0], got.bytes, shipping) {
+				t.Logf("clean: projection: %s", line)
+			}
+		} else {
+			t.Errorf("clean: want one driver Range in the window for the projections, got %+v", ranges)
 		}
 	}
 	return diagResult{bytes: got.bytes, want: want, calls: got.calls, counts: counts, ranges: ranges, rows: rows}
