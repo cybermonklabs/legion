@@ -952,7 +952,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     entry: OpenMail,
     person: DispatchDelivery,
     signal: AbortSignal
-  ): Promise<Acceptance> => {
+  ): Promise<Acceptance | typeof LATE> => {
     const { identity } = entry;
     const key = attemptKey(identity);
     const attempt =
@@ -964,8 +964,18 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         entry,
         append({ kind: "acceptance-attempt", payload: { identity, acceptedAt: askedAt } })
       );
-    signal.throwIfAborted();
-    return harness.accept(person, signal, entry.rendered, () => isNewAttempt(entry));
+    const isNew = (): Promise<boolean> => isNewAttempt(entry);
+    for (let tries = 0; ; tries += 1) {
+      signal.throwIfAborted();
+      try {
+        const word = await harness.accept(person, signal, entry.rendered, isNew);
+        return tries > 0 && word.kind === "card" ? LATE : word;
+      } catch (error) {
+        signal.throwIfAborted();
+        failed("a person's message waits for Dispatch", error);
+      }
+      await pause(AGAIN_MS, signal);
+    }
   };
   const askDispatch = (
     entry: OpenMail,

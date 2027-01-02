@@ -1860,6 +1860,31 @@ describe("a move from the relay to the native path", () => {
     })
   );
 
+  test(
+    "a person's command that Dispatch does not take is a card after the wait, and its person hears that it did not run",
+    inRow(async () => {
+      const cwd = workDirectory();
+      const { host, envoy } = await start("take-refused", new StandInEnvoy(), { cwd });
+      const raw = personMail({ body: "!echo run >> runs" });
+      host.dispatch.stores(raw);
+      host.dispatch.refusesTakes = { status: 401, code: "UNAUTHENTICATED" };
+      const word = await onPassClock((clock) =>
+        clock.stepping("the wait for Dispatch", envoy.library.give("m-1", raw), 75_000, 1_000)
+      );
+      expect(word).toBe("handled");
+      await until(
+        "its person to be answered",
+        rowProbe(() => host.dispatch.replies.length > 0)
+      );
+      expect(host.dispatch.replies.map(({ body }) => body.body)).toEqual([
+        expect.stringContaining("did not run"),
+      ]);
+      expect(host.dispatch.accepts.length).toBeGreaterThan(1);
+      expect(host.shown("!echo run")).toHaveLength(1);
+      expect(existsSync(join(cwd, "runs"))).toBe(false);
+    })
+  );
+
   test.each([
     { state: "has not read the first line", since: "nothing", lines: 1 },
     { state: "has read the first line", since: "an answer", lines: 2 },

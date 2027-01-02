@@ -130,6 +130,9 @@ const CLOSED = new DispatchServiceError("REPLY_FORBIDDEN", 403, "the thread is c
 const AWAY = new DispatchServiceError("UNAVAILABLE", 503, "starting");
 const NOT_SIGNED_IN = new DispatchServiceError("UNAUTHENTICATED", 401, "the token is not accepted");
 
+const NOT_RUN = { body: COMMAND_NOT_RUN, followUp: true };
+const RAN_DEPLOY = { body: "ran !deploy", command_outcome: "ran" } as const;
+
 const LATE_ONES = "Some that reached your mailbox late can be from up to 72 hours before that.";
 const LAST_DAYS =
   "Messages of the last three days may be missing, if this session could not see a project for a time.";
@@ -1435,9 +1438,7 @@ describe("since when mail may be missing", () => {
     ["a message of a project that is gone is not open any more", "secret", ONE],
   ])("%s", async (_which, gone, time) => {
     const world = new World();
-    world.accept = async () => {
-      throw new Error("Dispatch gave no word");
-    };
+    world.rejects.add("turn: for later");
     const process = await world.start();
     world.mailTimes = { listConfirmedAt: T0 + 4 * HOUR };
     const mail = { first_at: T0 + 5 * MINUTE, origin_project: "secret" };
@@ -2601,20 +2602,83 @@ describe("a person's message", () => {
     expect(answers).toEqual([isNew]);
   });
 
-  test("without Dispatch's word it is a card after one minute, and late ones do not add up", async () => {
+  test.each([
+    { does: "says nothing", endsAfter: undefined },
+    { does: "ends each question after half a minute", endsAfter: MINUTE / 2 },
+    { does: "refuses each question at once", endsAfter: 0 },
+  ])(
+    "while Dispatch $does it is a card after one minute, late ones do not add up, and its person hears of a command once Dispatch is back",
+    async ({ endsAfter }) => {
+      const world = new World();
+      const process = await world.start();
+      const { accept } = world;
+      world.accept = async () => {
+        if (endsAfter !== undefined)
+          await new Promise<void>((resolve) => world.timeline.setTimer(endsAfter, resolve));
+        else await noWord();
+        throw AWAY;
+      };
+      world.refusePost = () => AWAY;
+      process.give(personsMessage("m-1", "!deploy"));
+      process.give(personsMessage("m-2", "look", {}, { post: OTHER_POST }));
+      const behind = process.give(message("m-3", "behind"));
+      await world.pass(MINUTE - 1);
+      expect(world.read).toEqual([]);
+      await world.pass(1);
+      expect(world.read).toEqual(["!deploy", "look", "behind"]);
+      expect(process.answerTo(behind)).toBe("handled");
+      expect(world.posts).toEqual([]);
+      world.accept = accept;
+      world.refusePost = () => undefined;
+      await world.pass(MINUTE);
+      expect(world.commands).toEqual([]);
+      expect(world.posts).toEqual([{ id: POST, result: NOT_RUN }]);
+    }
+  );
+
+  test.each([
+    { word: "taken", read: ["behind"], commands: ["!deploy"], result: RAN_DEPLOY },
+    { word: "card", read: ["!deploy", "behind"], commands: [], result: NOT_RUN },
+  ] as const)(
+    "a command whose question failed once ends as Dispatch's next word says, within the minute: $word",
+    async ({ word, read, commands, result }) => {
+      const world = new World();
+      const process = await world.start();
+      let asks = 0;
+      world.accept = async (delivery) => {
+        asks += 1;
+        if (asks === 1) throw AWAY;
+        return word === "taken" ? { kind: "taken", delivery } : { kind: "card" };
+      };
+      process.give(personsMessage("m-1", "!deploy"));
+      process.give(message("m-2", "behind"));
+      await world.pass(MINUTE / 2);
+      expect({ asks, read: world.read, commands: world.commands }).toEqual({
+        asks: 2,
+        read: [...read],
+        commands: [...commands],
+      });
+      expect(world.posts).toEqual([{ id: POST, result }]);
+    }
+  );
+
+  test("a Stop ends the wait for Dispatch between two questions at once", async () => {
     const world = new World();
     const process = await world.start();
-    world.accept = noWord;
-    process.give(personsMessage("m-1", "!deploy"));
-    process.give(personsMessage("m-2", "look", {}, { post: OTHER_POST }));
-    const behind = process.give(message("m-3", "behind"));
-    await world.pass(MINUTE - 1);
-    expect(world.read).toEqual([]);
-    await world.pass(1);
-    expect(world.read).toEqual(["!deploy", "look", "behind"]);
-    expect(process.answerTo(behind)).toBe("handled");
-    expect(world.commands).toEqual([]);
-    expect(world.posts).toEqual([{ id: POST, result: { body: COMMAND_NOT_RUN, followUp: true } }]);
+    let asks = 0;
+    world.accept = async () => {
+      asks += 1;
+      throw AWAY;
+    };
+    const command = process.give(personsMessage("m-1", "!deploy"));
+    process.give(message("m-2", "behind"));
+    await world.pass(1_000);
+    const stopping = process.mail.stop();
+    await world.settle();
+    expect((await stopping).map(({ end }) => end)).toEqual(["not-run"]);
+    expect(process.answerTo(command)).toMatch(/^handled/);
+    await world.pass(MINUTE);
+    expect({ asks, read: world.read }).toEqual({ asks: 1, read: ["behind"] });
   });
 
   test("a command that waits only for the running turn still runs", async () => {
