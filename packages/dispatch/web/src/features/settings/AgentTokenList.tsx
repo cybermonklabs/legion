@@ -1,7 +1,6 @@
+import type { AgentToken } from "@legion/contracts/dispatch-api-v2";
 import { Button, CONTROL_ROW, DisclosureButton, TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
-
-import type { AgentToken } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { FixedTimestamp, Timestamp } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";

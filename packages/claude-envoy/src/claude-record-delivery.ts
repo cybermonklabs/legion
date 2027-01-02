@@ -183,6 +183,7 @@ export interface ClaudeRecordRuntime {
   readonly records: ConfirmedHostRecords
   readonly now: () => number
   readonly hold: StoreHold
+  readonly held: HeldMessages | undefined
   read(forMessage?: HandledIdentity): Promise<RecordView>
   append(records: readonly HostRecord[]): Promise<DurableReceipt>
   appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>
@@ -589,6 +590,7 @@ export function createClaudeRecordRuntime(
     records,
     now,
     hold,
+    held: options.held,
     read,
     append,
     appendIf,
