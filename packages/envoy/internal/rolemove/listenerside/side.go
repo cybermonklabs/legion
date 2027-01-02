@@ -80,18 +80,26 @@ func newSide(of listeners, ask atleader.Request, sessions registrations, options
 	case options.Public == nil || options.Now == nil:
 		return nil, errors.New("listenerside: the public projects and a clock are needed")
 	}
-	return &Side{
+	s := &Side{
 		group: options.Group, request: ask, bus: of, sessions: sessions, public: options.Public, dispatch: options.Dispatch, now: options.Now,
-		log:    newLogRead(leader{request: ask, stream: bus.Stream}, options.Group),
 		claims: newClaimsRead(leader{request: ask, stream: "KV_" + bus.RoleClaimBucket}),
 		known:  knownRead{from: leader{request: ask, stream: "KV_" + bus.KnownSessionBucket}},
-	}, nil
+	}
+	s.log = newLogRead(leader{request: ask, stream: bus.Stream}, options.Group, s.nameOf)
+	return s, nil
 }
 
 // Read says what the log and the holder records hold of the group. The first reading reads the whole log, and one that
 // its time cuts off goes on in the next. A mark of a lane counts only if it lies before the cutoff that the request
 // names for it. The person of a holder is the one in the newest registration of its session: where the request names no
 // cutoff, as before a first stop, each registration is read again, and else those of new holders and those that changed.
+//
+// Ended has each ID of the request of which the log holds a copy that the place does not cover, if no copy of this message
+// waits. In a lane a copy waits until a mark says that it is done or that its end has begun, and on the subject of a
+// session until the session has confirmed it. A mark that nobody can read leaves the copy waiting.
+//
+// A listener hands a mover's copy on to a session without its name. The reading gives this message the name of the copy
+// that it came from, as long as the log still holds the copy.
 //
 // Each question has the limit atleader.AnswerLimit. The records of the takeovers take a question each, so there the
 // client's own limit for a question counts, which it keeps only under a context without a deadline.
@@ -150,6 +158,7 @@ func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rol
 		s.log.takeovers = false
 	}
 	q.takeovers = s.takeovers
+	s.log.nameForwards()
 	waiting := s.log.waiting(q)
 	if err := s.confirmations(ctx, waiting); err != nil {
 		return read, err
@@ -166,7 +175,7 @@ func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rol
 	}
 	read.Cutoffs = append(read.Cutoffs, cutoffRead(rolemove.Store{Kind: rolemove.StoreClaims}, holders))
 	read.Lanes, read.Gaps = s.log.lanes(q)
-	owed, unknown := s.log.unread(q, waiting)
+	owed, unknown, open := s.log.unread(q, waiting)
 	if err := s.log.hold(ctx, owed); err != nil {
 		return read, err
 	}
@@ -177,6 +186,7 @@ func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rol
 		read.Messages = append(read.Messages, s.message(m))
 		read.Positions[numberOf(m.role)].Read++
 	}
+	read.Ended = ended(request.Sent, waiting, open)
 	for i := range read.Positions {
 		read.Positions[i].Listed = read.Positions[i].Read
 	}

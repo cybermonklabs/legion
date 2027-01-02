@@ -67,11 +67,17 @@ func (s *Side) record(m *mail) rolelease.CopyRecord {
 	return record
 }
 
+func (s *Side) nameOf(m *mail) string { return rolelease.CopyID(s.record(m).From, m.id, m.role) }
+
 func (s *Side) message(m judged) rolemove.Message {
-	return rolemove.Message{
+	said := rolemove.Message{
 		Role: m.role, ID: m.id, First: m.first, Record: s.record(m.mail), Store: rolemove.Store{Kind: rolemove.StoreLog, Number: numberOf(m.role)},
 		StoredID: m.stored.MsgID, Subject: m.subject, Sequence: m.seq, At: m.at, End: m.end, Frame: m.frame,
 	}
+	if m.move > 0 || m.carried {
+		said.Name = m.name
+	}
+	return said
 }
 
 // WriteNotice tells the sender of a message how it ended. Where a listener had begun the end, the notice has the subject,

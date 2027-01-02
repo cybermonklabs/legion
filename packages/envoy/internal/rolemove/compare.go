@@ -1,6 +1,7 @@
 package rolemove
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -197,7 +198,7 @@ func (m *mover) missing(side rolelease.Side) string {
 }
 
 // nameOf names a message on both sides: by its sender, the sender's id and the role.
-func nameOf(e Message) string { return rolelease.CopyID(e.Record.From, e.ID, e.Role) }
+func nameOf(e Message) string { return cmp.Or(e.Name, rolelease.CopyID(e.Record.From, e.ID, e.Role)) }
 
 // copyIDOf is the id of a copy. Without the key a session could guess it, and each try has ids of its own.
 func copyIDOf(key []byte, move uint64, name string) string {
@@ -218,7 +219,7 @@ func (m *mover) copiesOf(messages []Message, there rolelease.Side) []Action {
 		plan = append(plan, Action{Kind: ActionCopy, Side: there, Copy: CopyWrite{
 			Cutoff: m.Cuts[storeOf(there, e.Role)],
 			Message: Message{
-				Role: e.Role, ID: e.ID, First: e.First, Record: record, Store: storeOf(there, e.Role),
+				Role: e.Role, ID: e.ID, Name: nameOf(e), First: e.First, Record: record, Store: storeOf(there, e.Role),
 				StoredID: copyIDOf(m.Key, m.Number, nameOf(e)), Frame: e.Frame,
 			},
 		}})

@@ -39,6 +39,8 @@ type mail struct {
 	sender  string
 	event   string
 	move    uint64
+	name    string
+	carried bool
 	read    bool
 	*text
 }
@@ -132,7 +134,7 @@ func readMail(f found) (*mail, *rolemove.Gap) {
 	}
 	if lane {
 		mark, _ := markOf(f.subject)
-		m.mark = shared(mark)
+		m.mark, m.name = shared(mark), f.header.Get(native.RoleMoveNameHeader)
 	}
 	m.move, _ = native.ParseRoleGroupNumber(f.header.Get(native.RoleMoveHeader))
 	t.notice = bus.NoticeIdentity{Nonce: id.New(), EventID: id.New()}
@@ -182,6 +184,20 @@ func (m *mail) carriedBy(records []bus.StoredTakeoverRecord) bool {
 	})
 }
 
+func (l *logRead) nameForwards() {
+	copies := map[twin]string{}
+	for _, m := range l.mail {
+		if m.move > 0 && m.mark != "" && m.event != "" {
+			copies[twin{m.role, m.sender, m.event}] = m.name
+		}
+	}
+	for _, m := range l.mail {
+		if name := copies[twin{m.role, m.sender, m.event}]; m.session != "" && name != "" {
+			m.name, m.carried = name, true
+		}
+	}
+}
+
 type question struct {
 	group     contracts.CutoffGroup
 	small     map[string]bool
@@ -216,8 +232,9 @@ type judged struct {
 	notice bus.NoticeIdentity
 }
 
-func (l *logRead) unread(q question, waiting []*mail) (owed []judged, unknown []string) {
+func (l *logRead) unread(q question, waiting []*mail) (owed []judged, unknown []string, open map[*mail]bool) {
 	byID, byEvent := map[string][]*mail{}, map[string][]*mail{}
+	open = map[*mail]bool{}
 	for _, m := range waiting {
 		if m.read {
 			continue
@@ -227,7 +244,7 @@ func (l *logRead) unread(q question, waiting []*mail) (owed []judged, unknown []
 		case bus.KeptDone:
 			continue
 		case bus.KeptUnknown:
-			unknown = append(unknown, m.subject)
+			unknown, open[m] = append(unknown, m.subject), true
 			continue
 		}
 		owed = append(owed, judged{m, end, notice})
@@ -245,10 +262,15 @@ func (l *logRead) unread(q question, waiting []*mail) (owed []judged, unknown []
 		}
 	}
 	owed = slices.DeleteFunc(owed, func(m judged) bool { return done[m.mail] })
+	for _, m := range owed {
+		if m.end == nil {
+			open[m.mail] = true
+		}
+	}
 	slices.SortFunc(owed, func(a, b judged) int { return cmp.Compare(a.seq, b.seq) })
 	owed = once(owed)
 	slices.SortStableFunc(owed, func(a, b judged) int { return a.first.Compare(b.first) })
-	return owed, unknown
+	return owed, unknown, open
 }
 
 func once(owed []judged) []judged {

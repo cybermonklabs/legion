@@ -195,9 +195,13 @@ type End struct {
 // Record says who sent it. Its Move is the number of the mover that wrote this copy, and 0 for a message of a sender.
 // Outcome is what the role service noted of its send, and Mailbox the identity of its stream there. Frame is the message
 // itself, which only the sides read.
+//
+// Name is the name under which a mover wrote this copy, and empty for a message of a sender. Each side keeps it with the
+// copy and gives it back.
 type Message struct {
 	Role     rolelease.Role
 	ID       string
+	Name     string
 	First    time.Time
 	Record   rolelease.CopyRecord
 	Store    Store
@@ -253,6 +257,9 @@ type Lane struct {
 // what they stored for the role service. Holders has each record of a holder, also one that names none. Positions has one
 // for each list that the reading made: one for each stream of role mail, and in the log one for each number of a cutoff.
 // Those are made one after the other, so their sequences can differ. Lanes and Gaps are the listeners', and Unreadable is the role service's.
+//
+// Ended has each ID of ReadRequest.Sent whose message has ended on this side. A side looks for them after it has listed
+// Messages, since a message that is read in between would stand in neither.
 type SideRead struct {
 	State      ReadState
 	Cutoffs    []CutoffRead
@@ -262,16 +269,25 @@ type SideRead struct {
 	Lanes      []Lane
 	Gaps       []Gap
 	Unreadable []Unreadable
+	Ended      []string
 	Cause      string
+}
+
+// Sent names a message for which a mover asks whether it has ended. ID is the Name or the StoredID of a mover's copy, or the
+// rolelease.CopyID of a message of a sender.
+type Sent struct {
+	Role rolelease.Role
+	ID   string
 }
 
 // ReadRequest asks for a side. Small is the list of the small group's roles, which says what belongs to either group.
 // Place lets the listener's side leave out the messages that are done by it. The reading comes from a point of each store
-// that already holds the cutoffs After.
+// that already holds the cutoffs After. Sent are the messages that SideRead.Ended answers for.
 type ReadRequest struct {
 	Small []string
 	Place rolelease.Place
 	After []OwnCutoff
+	Sent  []Sent
 }
 
 // CopyWrite stores a copy of a message under Message.StoredID, on the mover's own cutoff. Message.Record.Move is the move

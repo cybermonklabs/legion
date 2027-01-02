@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolemove"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -65,20 +66,25 @@ func (s *Side) WriteCutoff(ctx context.Context, write rolemove.CutoffWrite) role
 	return s.request.Write(ctx, on(&nats.Msg{Subject: subject, Data: value}, bus.LastOn{Subject: subject, Sequence: write.Over}))
 }
 
-// WriteCopy stores a copy in the default lane of its role.
+// WriteCopy stores a copy in the default lane of its role. The copy of a daemon's message asks for a receipt as the
+// message did: without that the listeners would tell the daemon neither that it was read nor how it ended.
 func (s *Side) WriteCopy(ctx context.Context, write rolemove.CopyWrite) rolemove.WriteResult {
 	m := write.Message
 	condition, ours := s.own(write.Cutoff, rolemove.StoreLog, numberOf(m.Role))
 	switch {
 	case !ours:
 		return refused("the copy names no cutoff of its own in the log")
-	case m.StoredID == "" || m.Record.Move == 0 || m.First.IsZero():
-		return refused("the copy needs an id, the number of its move and its first time")
+	case m.StoredID == "" || m.Name == "" || m.Record.Move == 0 || m.First.IsZero():
+		return refused("the copy needs an id, the name of its message, the number of its move and its first time")
 	}
 	header := nats.Header{}
 	header.Set(nats.MsgIdHdr, m.StoredID)
 	header.Set(bus.KeptSinceHeader, strconv.FormatInt(m.First.UnixMilli(), 10))
 	header.Set(native.RoleMoveHeader, strconv.FormatUint(m.Record.Move, 10))
+	header.Set(native.RoleMoveNameHeader, m.Name)
+	if m.Record.From.Kind == rolelease.CallerDaemon {
+		header.Set(bus.KeptReceiptsHeader, "true")
+	}
 	if m.Record.Origin != "" {
 		header.Set(native.HeaderOriginSubject, m.Record.Origin)
 	}

@@ -130,7 +130,7 @@ func (f *fixture) keep(item contracts.Envelope) uint64 {
 func (f *fixture) copied(cutoff rolemove.OwnCutoff, item contracts.Envelope, move uint64) {
 	f.Helper()
 	wrote := f.side.WriteCopy(f.Context(), rolemove.CopyWrite{Cutoff: cutoff, Message: rolemove.Message{
-		Role: reviewer, ID: item.DedupeKey, StoredID: fmt.Sprintf("move-copy-%d", move), First: noon.Add(-time.Hour),
+		Role: reviewer, ID: item.DedupeKey, Name: sentBy(sessionSends, item.DedupeKey).ID, StoredID: fmt.Sprintf("move-copy-%d", move), First: noon.Add(-time.Hour),
 		Record: rolelease.CopyRecord{Move: move}, Frame: must(json.Marshal(item)),
 	}})
 	if wrote.State != rolemove.WriteDone {
@@ -237,7 +237,7 @@ func TestACopyAndAHolderGoOnTheMoversOwnCutoffAlone(t *testing.T) {
 	f := start(t)
 	mine, holders := f.cut(logAt, 7, 0), f.cut(claimsAt, 7, 0)
 	sent := rolemove.Message{
-		Role: reviewer, ID: "publish.a", StoredID: "move-copy-a", First: noon.Add(-time.Hour), Record: rolelease.CopyRecord{Origin: "notifications.role.ACME.reviewer", Move: 7},
+		Role: reviewer, ID: "publish.a", Name: "name-a", StoredID: "move-copy-a", First: noon.Add(-time.Hour), Record: rolelease.CopyRecord{Origin: "notifications.role.ACME.reviewer", Move: 7},
 		Frame: must(json.Marshal(envelope("publish.a", "event-a"))),
 	}
 	held := rolemove.Holder{
@@ -861,7 +861,7 @@ func TestWhatBecomesOfAWrite(t *testing.T) {
 		t.Errorf("a write that was never sent gives %+v", got)
 	}
 	large := rolemove.CopyWrite{Cutoff: f.cut(logAt, 7, stored.Revision), Message: rolemove.Message{
-		Role: reviewer, StoredID: "large", First: noon, Record: rolelease.CopyRecord{Move: 7}, Frame: make([]byte, f.client.Connection().MaxPayload()+1),
+		Role: reviewer, Name: "name-large", StoredID: "large", First: noon, Record: rolelease.CopyRecord{Move: 7}, Frame: make([]byte, f.client.Connection().MaxPayload()+1),
 	}}
 	if got := f.side.WriteCopy(t.Context(), large); got.State != rolemove.WriteRefused || got.Cause == "" {
 		t.Errorf("a copy that is larger than the server takes gives %+v, and it was never sent", got)
