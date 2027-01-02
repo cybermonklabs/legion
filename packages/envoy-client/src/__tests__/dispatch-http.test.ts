@@ -3,6 +3,8 @@ import { type AddressInfo, createServer, type Socket } from "node:net";
 import {
   CHECK_STATES_UNSETTLED,
   DISPATCH_ASKS_HEADER,
+  type GraphEdge,
+  type GraphNode,
   type IssueSummary,
   type ItemBlocks,
   type Sleep,
@@ -11,6 +13,7 @@ import {
   TRANSACTION_TIMEOUT,
   WRITE_CONFLICT,
 } from "@legion/contracts";
+import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
@@ -623,7 +626,10 @@ describe("DispatchClient", () => {
       jsonResponse(
         routeAnswer("POST /api/v2/artifacts/{id}/comments", { artifact_id: "artifact-1" })
       ),
-      ...Array.from({ length: 5 }, read),
+      read(),
+      ...Array.from({ length: 3 }, () =>
+        jsonResponse({ node: { kind: "issue" }, items: [], total: 0 })
+      ),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -647,12 +653,10 @@ describe("DispatchClient", () => {
       actor,
     });
     await client.getArtifactEvents("artifact-1");
-    await client.getIssueReferences("CORE-1");
     await client.getReferences({ to: "dispatch://CORE-1/ask/ask-1" });
     await client.getReferences({
       from: "dispatch://CORE/artifact/runbook-md",
       kind: ["mentions", "attached_to"],
-      since: 918,
     });
     await client.getReferences({ to: "dispatch://CORE-1", kind: [] });
 
@@ -668,10 +672,9 @@ describe("DispatchClient", () => {
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v1/artifacts/artifact-1/events?after=0&limit=200",
-      "/api/v1/issues/CORE-1/references?versions=latest",
-      "/api/v1/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1",
-      "/api/v1/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&since=918",
-      "/api/v1/references?to=dispatch%3A%2F%2FCORE-1",
+      "/api/v2/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1&limit=200",
+      "/api/v2/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&limit=200",
+      "/api/v2/references?to=dispatch%3A%2F%2FCORE-1&limit=200",
     ]);
     expect(requestBody(requests[1] as RecordedRequest)).toEqual({
       name: "runbook.md",
@@ -687,7 +690,9 @@ describe("DispatchClient", () => {
 
   test("getReferences writes dependency_kind only when the query names a dependency kind", async () => {
     const { fetchImpl, requests } = fakeFetch(
-      Array.from({ length: 3 }, () => jsonResponse({ node: { kind: "component" }, edges: [] }))
+      Array.from({ length: 3 }, () =>
+        jsonResponse({ node: { kind: "component" }, items: [], total: 0 })
+      )
     );
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -706,10 +711,121 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime",
-      "/api/v1/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build",
-      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on",
+      "/api/v2/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime&limit=200",
+      "/api/v2/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build&limit=200",
+      "/api/v2/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&limit=200",
     ]);
+  });
+
+  describe("getReferences reads a list of links to its end", () => {
+    const nodeOf = (kind: GraphNode["kind"], ref: string): GraphNode => ({
+      kind,
+      id: ref,
+      ref,
+      made_by: [],
+      made_at: "2026-09-01T00:00:00Z",
+      changed_by: [],
+      changed_at: "2026-09-01T00:00:00Z",
+      parent: null,
+      parent_version: null,
+    });
+    const issue = nodeOf("issue", "dispatch://DSP-1");
+    const linked = (index: number, direction: GraphEdge["direction"] = "in"): GraphEdge => ({
+      kind: "mentions",
+      direction,
+      node: nodeOf("issue", `dispatch://DSP-${index + 2}`),
+      excerpt: { text: `Issue ${index}` },
+      created_at: new Date(Date.UTC(2026, 8, 1, 0, 0, 1000 - index)).toISOString(),
+      source_seq: index,
+    });
+    const reader = (answer: (query: URLSearchParams) => object) => {
+      const asked: string[] = [];
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        asked.push(target.pathname + target.search);
+        return jsonResponse(answer(target.searchParams));
+      };
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl as typeof fetch
+      );
+      return { asked, client };
+    };
+    const first = "/api/v2/references?to=dispatch%3A%2F%2FDSP-1&limit=200";
+
+    test("page by page, where the server lists links", async () => {
+      const edges = Array.from({ length: 401 }, (_, index) => linked(index));
+      const { asked, client } = reader((query) => {
+        const offset = Number(query.get("offset"));
+        return { node: issue, items: edges.slice(offset, offset + 200), total: edges.length };
+      });
+
+      expect(await client.getReferences({ to: "dispatch://DSP-1" })).toEqual({
+        node: issue,
+        edges,
+      });
+      expect(asked).toEqual([first, `${first}&offset=199`, `${first}&offset=398`]);
+    });
+
+    test("again from its start when it changed between two pages, and refuses a list that keeps changing", async () => {
+      const edges = Array.from({ length: 201 }, (_, index) => linked(index));
+      let moves = 0;
+      const issueAfter = (count: number) => ({ ...issue, parent_version: count });
+      const listed = (movesAtMost: number) =>
+        reader((query) => {
+          const offset = Number(query.get("offset"));
+          if (offset > 0 && moves < movesAtMost) {
+            moves += 1;
+            edges.unshift(linked(1000 + moves));
+          }
+          return {
+            node: issueAfter(moves),
+            items: edges.slice(offset, offset + 200),
+            total: edges.length,
+          };
+        }).client.getReferences({ to: "dispatch://DSP-1" });
+
+      expect(await listed(1)).toEqual({ node: issueAfter(1), edges });
+      expect(edges).toHaveLength(202);
+      moves = 0;
+      await expect(listed(Number.POSITIVE_INFINITY)).rejects.toThrow(
+        "The list /api/v2/references changed during each of 3 readings"
+      );
+    });
+
+    test.each([
+      ["to", "in"],
+      ["from", "out"],
+    ] as const)(
+      "by its next address, newest link first, where the server lists the things that hold the links (%s)",
+      async (key, direction) => {
+        const block = nodeOf("block", "dispatch://DSP-1/spec#b-2");
+        const [twice, once] = [linked(1, direction), linked(2, direction)];
+        const older = { ...linked(3, direction), node: twice.node };
+        const linkOf = ({ direction: _, node: __, ...link }: GraphEdge) => link;
+        const head = { to: null, from: null, [key]: issue, total: null };
+        const next = `/api/v2/references?${key}=dispatch%3A%2F%2FDSP-1&limit=200&page=second`;
+        const { asked, client } = reader((query) =>
+          query.has("page")
+            ? { ...head, items: [{ node: once.node, links: [linkOf(once)] }], next: null }
+            : {
+                ...head,
+                items: [
+                  { node: twice.node, links: [linkOf(twice), { ...linkOf(older), at: block }] },
+                ],
+                next,
+              }
+        );
+        const ref = "dispatch://DSP-1";
+
+        expect(await client.getReferences(key === "to" ? { to: ref } : { from: ref })).toEqual({
+          node: issue,
+          edges: [twice, once, { ...older, block }],
+        });
+        expect(asked).toEqual([next.replace("&page=second", ""), next]);
+      }
+    );
   });
   // If this test fails because it is brittle, delete it.
   test("reads the live text under Dispatch-Asks and a version without it, and refuses a stored file as a version", async () => {
@@ -837,7 +953,7 @@ describe("DispatchClient", () => {
       read(),
       read(),
       read(),
-      jsonResponse(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 0 })),
+      jsonResponse(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 0 })),
       read(),
       read(),
       jsonResponse({ last_seq: 4 }),
@@ -889,7 +1005,7 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1",
       "/api/v1/artifacts/artifact-1/text",
       "/api/v1/artifacts/artifact-1/versions/2",
-      "/api/v1/artifacts/artifact-1/edits",
+      "/api/v2/artifacts/artifact-1/edits",
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1?exclude=artifacts",
@@ -3819,6 +3935,15 @@ describe("milestone writes", () => {
     name: "First evaluation",
     order: Number.MAX_SAFE_INTEGER + 1,
     tasks: [] as string[],
+    issues: [],
+    issue_details: [],
+    ask_details: [],
+    omitted_issues: 0,
+    waits_for: { milestones: [], issues: [], asks: [], omitted_issues: 0, omitted_asks: 0 },
+    expected_at: null,
+    expected_first_at: null,
+    expected_set_at: null,
+    expected_set_by: null,
     missing_tasks: [],
     done_at: null,
     due_date: null,
@@ -3826,7 +3951,7 @@ describe("milestone writes", () => {
     due_date_set_at: null,
     updated_at: "2026-12-01T00:00:00Z",
     updated_by: actor,
-  };
+  } satisfies MilestoneRead;
 
   function listen(reply: (attempt: number, key: string) => Response | Promise<Response>) {
     const requests: {

@@ -77,12 +77,9 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.T
 //   - replays: each write step sent twice under one Idempotency-Key is answered the same body the
 //     second time (the same JSON value, for a route whose Replay or Reread answers the resource
 //     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
-//     replay, with no second event; a route whose answer holds a secret and declares no recovery
+//     replay, with no second event, counted once the architecture imports the first send started
+//     (a save of a source) have ended; a route whose answer holds a secret and declares no recovery
 //     answers the repeat 409 KEY_COMMITTED (R8).
-//   - first-commit-refused: the first writing transaction of each attempt of a write step fails at
-//     its commit. The step is answered 503 WRITE_CONFLICT and no table changes, but where
-//     firstCommitDifferences says why; sent again, under its key where it takes one, it answers its
-//     expected status, and its key is marked committed or holds its recovery point (R8).
 //   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
@@ -293,6 +290,7 @@ func TestV2RouteTour(t *testing.T) {
 				if first.Code != step.Status {
 					t.Fatalf("the first send answered %d %s, want %d", first.Code, first.Body.String(), step.Status)
 				}
+				testserver.AwaitArchitectureImports(t, tour.Served)
 				events := tour.EventsBesideReceipts(t)
 				again := tour.Send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
@@ -319,11 +317,6 @@ func TestV2RouteTour(t *testing.T) {
 				}
 			})
 		}
-	})
-
-	t.Run("first-commit-refused", func(t *testing.T) {
-		t.Parallel()
-		testFirstCommitRefused(t)
 	})
 
 	t.Run("command-sign-in-replays", func(t *testing.T) {

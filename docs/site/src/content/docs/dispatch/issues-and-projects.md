@@ -647,6 +647,8 @@ Each of these tabs has an address of its own: `/issues/<key>/conversation`, `/is
   result. A task with no runs says so. Open **Other task runs** to see records that do not match
   a card in the current plan. A saved Steps address opens Plan at the task it names or at the
   task of the newest run.
+  The new issue page opens Plan on the issue's timeline
+  ([The Plan timeline](#the-plan-timeline)).
 - **Decisions** lists the issue's decisions as Dispatch stores them, in order: the open questions
   its spec asks, the agent decisions waiting for your review, each with **Keep** and **Change**,
   your own decisions, and the ones since replaced. An agent's decision is a `decision` block in a
@@ -655,16 +657,178 @@ Each of these tabs has an address of its own: `/issues/<key>/conversation`, `/is
 
 The issue's own address, `/issues/<key>`, opens the Spec tab. Where the Conversation draws the
 issue's conversation tree and neither the spec nor the Verification document holds words yet, it
-opens Conversation instead. A link to a comment, an ask or a block of the spec still opens the Spec
-tab.
+opens Conversation instead. A link to a block of the spec opens the Spec tab, and so does a link to
+a comment or an ask of the spec on an issue that has no **Threads** tab.
 
 Where the Conversation draws the conversation tree, **Spec**, **Verification** and **Decisions**
 list the requirements, checks and answered questions of the tree first. A written document stands
 below them, and the open questions stand below the answered ones.
+The link of a question, a comment or a message that stands in the tree opens the Conversation at
+its row; the link of any other opens its thread in **Threads**, and so does **Open the whole
+thread** on the **Dashboard**. A second at the end of the tree marks the issue read, as the newest
+thread on screen in **Threads** does. A thread, a question or an issue behind an open dialog is not
+marked.
 
 An issue with no Verification document, or no plan document, shows on that tab the
 `dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the
 Verification tab shows the tree instead: the checks are written there, under their requirements.
+
+### The Plan timeline
+
+The timeline shows the issue's work over time: its tasks, the issues under it, and its pull requests and documents.
+An issue with no task, no child issue, and no pull request or document beyond its own spec, plan and verification has no timeline.
+Its rows follow the order of the plan's steps.
+A task outside the plan, or one the plan marks overtaken, has a row only if it ran or wrote something, and stands after the plan's tasks.
+
+The timeline is on the new issue page (**New issue page** under **Preview** in Settings),
+which opens **Plan** on it.
+**Tasks**, beside **Timeline**, lists the plan's tasks as rows of the outline, each after the tasks it needs.
+Under **Tasks**, each task also names the requirement it serves, the other statements it serves under **Also under**,
+and every task it needs.
+The timeline names no requirement or statement.
+Press a task's row, or press `Enter` or `Space` on it, to open its details under its name, and again to close them.
+A drag along the row opens nothing.
+The details list every task it waits for, and each run of its steps with its agent.
+**Open in the plan document** opens the task's words.
+The focused row also shows its task in **Details**.
+An address that names a plan task opens the timeline with that task's row focused and its details open.
+If the timeline leaves that task out, or cannot be read and holds no earlier answer, the address opens the task's **Steps and runs** under the timeline instead.
+An issue with no plan task says so, and shows the timeline under that message.
+
+Above the rows, one line counts the issue's tasks, such as **3 finished, 5 started, 15 not started.**
+With issues under it, it counts them too:
+**Tasks: 3 finished, 5 started, 15 not started.
+All issues under it: 103 finished, 13 started, 10 not started.**
+The next line says when the issue is expected to finish, such as **Expected to finish about 11 Jan (5 – 28 Jan).**
+If the issue's due date falls inside that range, the line adds **It may be late: due 8 Jan.**
+If the due date comes before the range starts, it adds **Late: due 1 Jan.**
+After it, the line says how many tasks have no estimate, and how many have no date and are not counted,
+such as **1 task has no estimate, and 1 task has no date and is not counted.**
+While a step other than a plan step has a result and no end time, in the issue or in an issue under it, or the timeline leaves out runs of the issues under it, the timeline does not know how long the steps ran or how many ran at once, so the finish may come sooner:
+the line says **Expected to finish about 11 Jan or sooner.** with no range, and adds **It may be late: due 8 Jan.** only when that day is after the due day.
+Once the due day has passed, an open issue says **Late: due 1 Jan.** in red, with or without a finish date, and also when it has no timeline.
+When the timeline leaves tasks or issues under it out, the issue has no finish date, and the line says why, such as **No finish date: 12 tasks are not shown.**
+Press the line to see where its hours come from and how many tasks it lets run at once.
+Red means worse than planned: late, more hours than expected, or sent back.
+Dates and times are written in the browser's language, as on the rest of the page; the examples here are in British English.
+
+#### A task's row
+
+The row shows whether the task is done, under way or not started, its name,
+the day it was done or is expected by, and its hours.
+**6h of 10h expected**, over a small bar, means the task's steps have run for 6 hours and 10 hours are expected.
+When a step it counts has a result and no end time, the hours say **at least 6h**, or **hours not known** when no hour is known.
+A finished task says **took 17h, 33h expected** instead.
+A step is the work of one role: plan, implement, test, review, accept or merge.
+Two steps that run at once for an hour count one hour, and plan and retrospective steps count none.
+The row also says how many times a test or a review sent the work back, whether no step has run for more than a day,
+and which task it waits for.
+Its details also give the agent's estimate of the work and how many agents worked on it,
+such as **The agent's estimate of the work: 12h. With reviews, repairs and waits, OSSV tasks take 3.3 times that.**
+`j`/`k` or the arrow keys move to the next row and open its details; the row they leave closes its details.
+More than five tasks in a row that have not started and have no estimate fold into one row.
+A press on a fold opens it, and another press closes it.
+
+A task is done when Legion records that it passed,
+or when every step planned for it passed the last time it ran, no step of it is running,
+and each of its pull requests is merged or closed, with at least one merged.
+A merged pull request alone does not make a task done.
+
+On the right, each time a step of the task ran is a bar marked with its role, as the key above the rows shows,
+and a thin line shows the time when no step of the task ran.
+A test or a review that sent the work back has a line under its bar.
+Each pull request of the task is a line under its bars: an outline until its first approving or change-requesting review,
+then a filled line while it is open, and a dot when it merges.
+Dispatch knows the first review only in a repository the merge window watches.
+Elsewhere, where the merge window holds no record of the pull request, or where Dispatch has seen a review but not when the first one was,
+the line is filled from the start, as it is for a draft that nobody has reviewed.
+A document that a step of the task wrote is a small square.
+Pull requests and documents that belong to no task are in the last row, **Not tied to a task**.
+
+#### Expected hours and days
+
+A task's expected hours are the plan's estimate for it, multiplied by the median of how long the project's finished tasks took against their estimates.
+Those are the finished tasks of the project's newest finished issues: up to 200 tasks, from up to 800 issues.
+Each one counts its hours as a row does, against its estimate when its work began.
+The range of the finish comes from the middle half of those tasks.
+While the project has fewer than 5 finished tasks, the expected hours are the plan's estimates, a row's details give only the agent's estimate, and the finish has no range.
+The same holds when Dispatch cannot read that history in time, and the finish's details then say the history could not be read, or, when the runs of the issues under it could not be read either, only that the hours are as the agents wrote them.
+
+A task that is not done is expected to start now if a step of it is running.
+Otherwise it starts when the tasks it needs are expected to end,
+and when no more tasks would run at once than have run at once so far, or one at a time while none has run.
+The steps of the issues under it count among the tasks that ran at once, each step as one.
+It then takes what is left of its expected hours, which an outlined bar shows.
+On a wide window, an arrow runs right from the end of the unfinished task it needs that is expected to end last, and turns down to that bar;
+point at the row or focus it to see an arrow from each task it needs.
+A task with no estimate, or in a circle of tasks that need each other, has no expected day,
+and neither has any task that waits for it, directly or through other tasks; each such row says why.
+No arrow runs to or from a task with no expected day.
+A running task with no expected day keeps its place among the tasks at once until it ends, and so does a running step of an issue that is under it and started.
+While such tasks take every place, the tasks that wait for a place have no expected day,
+and the line above the rows says **No finish date** and why.
+Lines through the rows mark now, the due date (dashed) and the expected finish.
+Above the rows, each has its words on a line of its own that ends at its line, such as **Now**, **Due 8 Jan** and **Finish 11 Jan**;
+on a closed issue, **Closed** stands for **Now**.
+Between them, the dates and hours stand 1, 3, 6 or 12 hours apart, 1, 2 or 7 days apart, or a whole number of 4 weeks apart.
+
+#### Milestones
+
+A plan can group the issue's tasks into milestones.
+Each milestone is a row on top, with its tasks a step in under it; **Tasks in no milestone** heads the rest.
+Its sign says whether it is done, under way or not started, and its words give its due day and its owner's estimate,
+such as **Due 8 Jan. Expected 6 Jan.**, **Expected 9 Jan, first said 6 Jan.**, or **No estimate.**
+**Late: due 5 Jan.** is red once the due day has passed or when the estimate comes after it, and **Expected 1 Jan, not done.** is red once that day has passed.
+A diamond marks the due day; a filled bar spans its tasks' work so far, an outline runs on to the estimate, and the part after the due day is red.
+The first milestone that is under way is open. Press a milestone to open or close it:
+it gives how many of its tasks finished, their hours, the day they point to, what it waits for, who set its estimate and due day, its issues,
+and the questions it waits for, each with whether it is answered; an answered or closed question no longer holds it.
+While a milestone is still to deliver and waits for an open question asked of you, its words start with **needs you**, which opens the question.
+On an open issue, whoever may set the issue's due date can set or clear a milestone's due day there, under **Due day**.
+An arrow runs from a milestone to one that waits for it, unless the waiting one has started or tasks wait in both directions.
+With milestones, the finish is the latest estimate of those not done; where one of them has none, the line says **No finish date: 1 milestone has no estimate.**
+
+#### Issues under it
+
+Below the issue's own tasks stand the issues under it: its child issues, their children, and so on, up to 1,000 of them.
+Each started one has a row: one in **In progress**, **Testing**, **Needs review** or **Retro**, or in a status the page does not know.
+The row shows its title, which opens the issue, its status, its key, and, from two on, its number of tasks.
+In **In progress**, **Testing** and **Needs review**, it also says how long the issue has stood in that status, such as **Needs review for 12 days**.
+Two stretches in the same status less than an hour apart count as one.
+Its row draws as a task's does: each run of its steps is a bar marked with its role,
+and a thin line shows the time since it first stood in one of those three statuses when no step ran.
+The issue that has stood longest in its status comes first.
+After more than 4 days in one status, that time stands on a line of its own,
+and the line of counts adds how many of the started ones have stood that long.
+If Dispatch cannot read those times in time, the line of counts says so, and the rows have no bars or times.
+If it cannot read their runs in time, the line of counts says so, and the rows have no bars and no thin line.
+An issue with more runs than Dispatch reads shows its newest ones and has no thin line.
+The open ones in **Triage**, **Icebox**, **Backlog** or **Todo** fold into one row, such as **10 issues not started**.
+The done or closed ones fold into another, such as **103 issues finished, 19 Nov – 29 Dec**,
+with a mark for each day that is as high as the number of issues that closed on it, up to 10.
+Press an issue's row, or press `Enter` or `Space` on it, to see its tasks, each with its estimate and what it waits for.
+Its title opens the issue.
+Their tasks count neither in the line of counts nor in the finish.
+The timeline reads again when an issue under it is added, removed or closed, changes its status, title or plan,
+or when a run of it records its end or its result.
+A task of the issue that needs a task of an issue under it has no expected day until that issue is closed as done.
+
+#### Time shown
+
+The **Legion's agents** strip on top shows how many of Legion's agents worked at once.
+If Dispatch could not read the runs of the issues under it, the strip says **not known**;
+if it read only some of them, or left some tasks or issues out, it says **at least**, such as **at least 3 at once**.
+If the issue's work began more than 4 days ago and a step ran in the last 4 days, the timeline opens on those days;
+otherwise it opens on the last 2 weeks by the same rule, or else on all of the issue's time.
+**Time shown** changes how much time it shows.
+When the finish or the due date falls outside that time, its day stands at the edge, and pressing it shows all of the time.
+**Only what changed in the last** dims each task that did not change in the time it names, and **Show all** dims none.
+On a narrow screen it reads **Changed in the last**, or **Changed** on the narrowest phones, and **Show all** reads **All**.
+On a closed issue, the timeline ends where the issue closed and expects nothing more.
+
+For an issue that Legion does not run, the rows are the plan document's tasks, none of them with steps.
+So there is no **Legion's agents** strip, and the tasks are expected one at a time, starting now.
+The issue's pull requests and documents are all in **Not tied to a task**.
 
 ### What references the issue
 

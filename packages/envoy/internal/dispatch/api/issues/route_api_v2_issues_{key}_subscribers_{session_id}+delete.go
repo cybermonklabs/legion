@@ -37,6 +37,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: conversationkit.UnsubscribeAnswer{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, SessionPath: "session_id",
-		Refusals: core.UnsubscribeRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, conversationkit.UnsubscribeUnprovenRefusal),
+		Refusals: core.UnsubscribeRefusals(core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, conversationkit.UnsubscribeUnprovenRefusal),
 	}
 })

@@ -1,10 +1,16 @@
+import type {
+  Artifact,
+  ExternalLink,
+  IssueDetails,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { countOfAgents } from "@legion/contracts/whole-list";
 import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-
 import { issueCheckInQuery } from "../../api/check-ins";
 import {
   AGENT_LIST_REFILLING,
@@ -19,13 +25,6 @@ import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
-import type {
-  Artifact,
-  ExternalLink,
-  IssueDetails,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
 import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
@@ -44,6 +43,7 @@ import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { issueStatuses, openIssueStatuses, statusText } from "../../lib/issue-status";
 import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
 import {
   borderTransparent,
@@ -59,7 +59,6 @@ import {
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
@@ -502,7 +501,6 @@ export function IssueHeader({
               {(label) => (
                 <MultiSelect
                   ariaDisabled={statusHeld}
-                  chevron={false}
                   emptyMessage="No status matches that."
                   menuKeys
                   label="Status"
@@ -517,8 +515,8 @@ export function IssueHeader({
                   options={selectableStatuses}
                   restoreFocusTo={statusMenu.restoreFocusTo}
                   searchLabel="Search statuses"
-                  triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
                   triggerDescribedBy={statusSaving ? statusSavingId : undefined}
+                  triggerLook="bare"
                   value={shownStatus}
                 >
                   {label}

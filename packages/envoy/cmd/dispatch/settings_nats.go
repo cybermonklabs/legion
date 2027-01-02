@@ -4,9 +4,9 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 var natsSettings = declareSettingGroup(settingGroup{
@@ -94,16 +94,16 @@ var natsSettings = declareSettingGroup(settingGroup{
 				" While NATS has not given it the answers of fan-out, `fanout_replies` stands in `missing` of `/readyz`. `/healthz` reports the setting as `native_followers`." +
 				" Turn it on for a stack only once fan-out and the read service serve there, and each of its brokers runs `legion-envoy` 83.1.0 or later: without fan-out every list of followers answers 503 and a write's answer says `known: false`, and without the read service no stopped agent's claim gets free." +
 				" The read service writes the presence of native sessions. While it is away, and for 5 minutes after it is back, Dispatch takes no session for stopped because of an old or missing presence:" +
-				" another agent's claim of that session's issue answers 503, and the issue, the lists and the route read `unknown`." +
+				" another agent's claim of that session's issue answers 503, or the 409 of a running holder where that agent may not see the session, and the issue, the lists and the route read `unknown`." +
 				" At `off` or unset, an old presence frees a claim whatever the read service does. Any other value refuses startup, `config check` and `migrate`, and so does `on` without `" + sessionDeliverySetting + "=" + sessionDeliveryEnvoy + "`."},
 	},
 })
 
 const (
 	machineIDSetting       = "ENVOY_MACHINE_ID"
-	deliveryListener       = envconf.DeliveryListener
-	roleDeliverySetting    = envconf.RoleDeliverySetting
-	roleDeliveryService    = envconf.RoleDeliveryService
+	deliveryListener       = roleresolution.DeliveryListener
+	roleDeliverySetting    = roleresolution.RoleDeliverySetting
+	roleDeliveryService    = roleresolution.RoleDeliveryService
 	sessionDeliverySetting = "DISPATCH_SESSION_DELIVERY"
 	sessionDeliveryEnvoy   = "envoy"
 	nativeFollowersSetting = "DISPATCH_NATIVE_FOLLOWERS"

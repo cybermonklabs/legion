@@ -1,8 +1,7 @@
+import type { Subscriber } from "@legion/contracts";
 import { AGENT_MAY_BE_MISSING, WholeListUnread } from "@legion/contracts/whole-list";
 import { type ReactNode, useId, useState } from "react";
-
 import { isEnvoyUnavailable } from "../../api/client";
-import type { Subscriber } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";

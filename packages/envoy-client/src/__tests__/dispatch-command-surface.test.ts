@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
 import { partsAskedIn } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
+import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -34,9 +35,9 @@ import {
   prioritiesBody,
   projectBody,
   reviewBody,
+  runsBody,
   SESSION,
   specSourceBody,
-  stepsBody,
   UUID,
   versionBody,
 } from "./dispatch-command-surface-responses";
@@ -166,21 +167,23 @@ function answerFor(
         failures: [],
         diagnostics: [],
       });
-    case "GET /api/v2/limit-set":
-      return response({
-        block_units: 32000,
-        item_blocks: 32768,
-        ask_options: 8,
-        ask_units: 32000,
-        ask_question_units: 1000,
-        approval_summary_units: 1000,
-        event_body_units: 32000,
-        request_bytes: 1048576,
-        document_bytes: 1048576,
-        handoff_bytes: 262144,
-      });
-    case "GET /api/v1/references":
-      return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
+    case "GET /api/v2/schema":
+      return response(
+        routeAnswer("GET /api/v2/schema", {
+          limits: {
+            block_units: 32000,
+            item_blocks: 32768,
+            ask_options: 8,
+            ask_units: 32000,
+            ask_question_units: 1000,
+            approval_summary_units: 1000,
+            event_body_units: 32000,
+            request_bytes: 1048576,
+            document_bytes: 1048576,
+            handoff_bytes: 262144,
+          },
+        })
+      );
     case "GET /api/v2/references":
       return response({ node: { kind: "issue", id: ISSUE }, items: [], total: 0 });
     case "GET /api/v2/me/inbox":
@@ -219,6 +222,10 @@ function answerFor(
       due_date: null,
       due_date_by: null,
       due_date_set_at: null,
+      expected_at: "2030-04-05T12:00:00Z",
+      expected_first_at: "2030-04-05T12:00:00Z",
+      expected_set_at: AT,
+      expected_set_by: actor,
       updated_at: AT,
       updated_by: actor,
     };
@@ -338,10 +345,7 @@ function answerFor(
       return response({ items: [handoffBody()], total: 1, limit: 1, offset: 0 });
     }
     if (rest === "handoffs") return response({ items: [], total: 0, limit: 200, offset: 0 });
-    if (rest === "step-tasks") {
-      const items = stepsBody().tasks;
-      return response({ items, limit: 200, offset: 0, total: items.length });
-    }
+    if (rest === "runs") return response(runsBody());
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "" && method === "GET")

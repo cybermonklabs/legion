@@ -366,6 +366,11 @@ Each concern goes through one module (paths under `web/src/`):
   Use `text-xl`, `text-sm` and `text-xs` (20, 14 and 12 px) for type, and space elements in 4px steps.
   Use colour to indicate state.
 
+- A mark that only its colour draws, such as a bar, a line or a dot, also names a system colour for forced colours, in its class list in `web/src/theme/classes.ts`.
+  Use `CanvasText` for an ordinary mark, `Highlight` for one that must stand out, such as a late bar, and `LinkText` for a link.
+  Forced colours replace every colour that is not a system colour, so without one the mark vanishes or looks like the others.
+  `e2e/timeline.e2e.ts` checks the timeline's marks under forced colours.
+
 - Explain how to use the app on a help page, with those explanations kept out of text below controls, placeholders and tooltips.
   When an icon or a control's position communicates its purpose, omit visible text and keep an accessible name (`aria-label`).
 

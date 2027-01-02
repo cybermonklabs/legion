@@ -1,16 +1,17 @@
+import type {
+  ArchitectureComponentRead,
+  ArchitectureTree,
+  ArchitectureTreeIssue,
+} from "@legion/contracts/dispatch-api-v2";
 import { Badge, DisclosureButton, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type Ref, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { issueQuery } from "../../api/queries";
-import type {
-  ArchitectureComponentRead,
-  ArchitectureTree,
-  ArchitectureTreeIssue,
-} from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
+import { statusText } from "../../lib/issue-status";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -25,7 +26,6 @@ import {
 import { classifyIssueQueryParagraph } from "../doc/document-paragraphs";
 import { placeInView } from "../doc/readers-place";
 import { GitHubLink } from "../issue/GitHubLink";
-import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
@@ -149,11 +149,11 @@ export function ComponentDetails({
           )}
           {done.length === 0 ? null : (
             <div className="mt-2">
-              <div className={`flex min-h-9 text-sm md:min-h-7 ${textSecondaryOnSurface}`}>
+              <div className={`flex text-sm ${textSecondaryOnSurface}`}>
                 <DisclosureButton
-                  dense
                   onClick={() => setShowDone((current) => !current)}
                   open={showDone}
+                  size="page"
                 >
                   {`${showDone ? "Hide" : "Show"} ${done.length} done`}
                 </DisclosureButton>

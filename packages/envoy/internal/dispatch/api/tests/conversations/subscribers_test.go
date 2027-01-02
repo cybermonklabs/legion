@@ -488,6 +488,7 @@ type unsubscribeRig struct {
 	handler  http.Handler
 	database *store.Store
 	deps     core.Deps
+	served   *api.ServerForTest
 	listener *apitest.FakeListener
 	contract *testserver.TourContract
 	places   []unsubscribePlace
@@ -498,7 +499,7 @@ func newUnsubscribeRig(t *testing.T, options testserver.TestServerOptions) unsub
 	t.Helper()
 	var rig unsubscribeRig
 	options.EnvoyURL, rig.listener = testserver.NewFakeListener(t, nil, nil)
-	rig.handler, rig.database, rig.deps = testserver.NewTestServer(t, options)
+	rig.handler, rig.database, rig.deps, rig.served = testserver.NewRegisteredTestServer(t, options)
 	key := testserver.CreateTestIssue(t, rig.handler, "TEST", "Issue")
 	rig.contract = testserver.NewTourContract(t)
 	rig.places = unsubscribePlaces(t, key, testserver.CreateProjectDocument(t, rig.handler, "TEST", "Design notes", "# Design notes\n"))
@@ -1773,7 +1774,7 @@ func TestTheRemovalNamesAndRemovesTopicsInTheListenersStoredOrder(t *testing.T) 
 
 func TestTwoUnsubscribesAtOnceAreTwoRequests(t *testing.T) {
 	t.Parallel()
-	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
 	ctx := context.Background()
 	for index, place := range rig.removals {
 		t.Run(place.name, func(t *testing.T) {
@@ -1796,7 +1797,7 @@ func TestTwoUnsubscribesAtOnceAreTwoRequests(t *testing.T) {
 					answered <- response
 				}()
 			}
-			storetest.WaitForLockWaiters(t, holder, 2)
+			apitest.AwaitMarkTurnPlaces(t, rig.database, holder, 1, 1, answered)
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("release the owner's lock: %v", err)
 			}

@@ -185,16 +185,6 @@ func (change IssueNeedsChange) Moved() bool {
 	return len(change.Added) > 0 || len(change.Removed) > 0
 }
 
-func RemoveBlockers(ctx context.Context, tx pgx.Tx, issue string, removed []string) error {
-	if len(removed) == 0 {
-		return nil
-	}
-	_, err := tx.Exec(ctx, `
-		delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key = any($2::text[])
-	`, issue, removed)
-	return err
-}
-
 func StringPointersEqual(left, right *string) bool {
 	if left == nil || right == nil {
 		return left == right
