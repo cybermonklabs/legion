@@ -131,7 +131,14 @@ func threadOf(f *elf.File, symbols []elf.Symbol) int64 {
 		}
 		return int64(s.Value) - int64((size+align-1)/align*align)
 	}
-	return 0
+	// Go's own linker puts nothing else there, and leaves out the name (cmd/link/internal/ld, genelfsym).
+	switch {
+	case size != 8:
+		return 0
+	case f.Machine == elf.EM_AARCH64:
+		return 16
+	}
+	return -8
 }
 
 // sectionData reads a part of the program with one read into a buffer of its size. debug/elf reads it in pieces and copies all of it again each time its
