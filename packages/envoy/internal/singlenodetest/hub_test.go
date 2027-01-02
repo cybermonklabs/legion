@@ -128,6 +128,7 @@ func (m machine) init(t *testing.T) {
 	args := m.command(t, "init")
 	require.Equal(t, "single-node", args[0])
 	if own := os.Getuid(); own != 0 {
+		args = slices.DeleteFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "--directory=") })
 		for i, arg := range args {
 			if strings.HasPrefix(arg, "--user=stores:") {
 				args[i] = fmt.Sprintf("--user=stores:%d", own)
