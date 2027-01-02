@@ -71,7 +71,6 @@ _ONE_SOURCE = [
 
 # keep
 _GENERATED_SQL = [
-    "TestContentRowSecurityMigrationMatchesRegistry",
     "TestEveryFixedKeyTableHasNoMutableProtectionSource",
     "TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey",
     "TestFunctionsThatHoldOneTextHaveItsClass",
@@ -87,11 +86,16 @@ _GENERATED_SQL = [
     "TestStampAndQueryKeepRetainedSourceProtection",
     "TestStampAndQueryKeepWriterPlacement",
     "TestStampAndQueryPreferEveryProjectInScalarTargets",
-    "TestTheDatabaseHoldsWhatTheGeneratorRenders",
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
     "TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes",
 ]
+
+# keep: the two that take longest, each with a binary of its own, so that a slow machine ends them before the deadline
+_GENERATED_SQL_ALONE = {
+    "store_generated_content_sql_test": "TestContentRowSecurityMigrationMatchesRegistry",
+    "store_generated_database_sql_test": "TestTheDatabaseHoldsWhatTheGeneratorRenders",
+}
 
 # keep
 _DELIVERY_COLUMNS = [
@@ -170,7 +174,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(_DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + _MIGRATION_FILES + _ONE_SOURCE + [
+        anchored(_DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _GENERATED_SQL_ALONE.values() + _CALIBRATION + _MIGRATION_FILES + _ONE_SOURCE + [
             test
             for _, tests in _BY_SERVICE.values()
             for test in tests
@@ -411,21 +415,30 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "store_generated_sql_test",
-    size = "small",
-    timeout = "short",
-    # keep: runs the plain binary of store_builtin_ranker_test, which comes first and keeps shared_inner
-    of = "store_builtin_ranker_test",
-    args = [
-        "-test.run",
-        anchored(_GENERATED_SQL),
-    ],
-    deadline = 60,
-    services = ["postgres"],
-    shared = True,
-    tags = ["cpu:3"],
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        # keep: runs the plain binary of store_builtin_ranker_test, which comes first and keeps shared_inner
+        of = "store_builtin_ranker_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = ["cpu:3"],
+    )
+    for name, tests in [("store_generated_sql_test", _GENERATED_SQL)] + [
+        (
+            name,
+            [test],
+        )
+        for name, test in _GENERATED_SQL_ALONE.items()
+    ]
+]
 
 # keep
 filegroup(
