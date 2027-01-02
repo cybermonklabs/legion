@@ -78,11 +78,11 @@ type ConsumerSpec struct {
 
 	DispatchGivenUp func(issue string)
 
-	DispatchGap  func()
-	HandoffIssue func(context.Context, IssueHint, func(error)) bool
+	DispatchGap    func()
+	HandoffIssue   func(context.Context, IssueHint, func(error)) bool
 	OweIssueNotice func(context.Context, IssueHint, string) error
-	ReplayIssue  func(context.Context, IssueHint, func() error, func(error)) bool
-	OutsideIssue func(string) bool
+	ReplayIssue    func(context.Context, IssueHint, func() error, func(error)) bool
+	OutsideIssue   func(string) bool
 
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
