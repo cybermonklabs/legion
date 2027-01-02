@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +65,57 @@ func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	}
 	if !liveTree(t, service, artifactID).EqualWithBlockIDs(before) {
 		t.Fatal("a refused rewrite changed the document")
+	}
+}
+
+func TestSetAskBlockTextRefusesABlockThatAsksOtherThanTheEditRead(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, flipDecision)
+	settleCurrentGeneration(t, service, artifactID)
+	stands, err := AskBlockWording(liveMarkdownOf(t, service, artifactID), "flip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten := strings.Replace(stands.Markdown, "Should the audit run first?", "Run the audit first?", 1)
+	rewrite := func(read AskBlockWords) error {
+		return sendAskBlockEdit(service, artifactID, "flip", AskBlockEdit{Question: &rewritten, QuestionMarkdown: true, Read: &read})
+	}
+
+	before := liveTree(t, service, artifactID)
+	for _, test := range []struct {
+		name   string
+		differ func(read *AskBlockWords)
+	}{
+		{"the question", func(read *AskBlockWords) {
+			read.Markdown = strings.Replace(read.Markdown, "run first", "run last", 1)
+		}},
+		{"the address of its link", func(read *AskBlockWords) {
+			read.Markdown = strings.Replace(read.Markdown, "runs/7", "runs/8", 1)
+		}},
+		{"the choice of several options", func(read *AskBlockWords) { read.Multiple = !read.Multiple }},
+		{"the label of an option", func(read *AskBlockWords) { read.Options[0].Label = "Send" }},
+		{"the description of an option", func(read *AskBlockWords) { read.Options[1].Description = "Wait for the audit" }},
+		{"the order of the options", func(read *AskBlockWords) { slices.Reverse(read.Options) }},
+		{"the number of options", func(read *AskBlockWords) { read.Options = read.Options[:1] }},
+	} {
+		read := stands
+		read.Options = slices.Clone(stands.Options)
+		test.differ(&read)
+		if err := rewrite(read); !errors.Is(err, ErrAskBlockChanged) {
+			t.Errorf("a rewrite that read another form of %s: %v, want %v", test.name, err, ErrAskBlockChanged)
+		}
+	}
+	if !liveTree(t, service, artifactID).EqualWithBlockIDs(before) {
+		t.Fatal("a refused rewrite changed the document")
+	}
+
+	if err := rewrite(stands); err != nil {
+		t.Fatalf("a rewrite that read the block as it stands: %v", err)
+	}
+	if markdown := liveMarkdownOf(t, service, artifactID); !strings.Contains(markdown, "Run the audit first?") {
+		t.Fatalf("the document holds no rewritten question:\n%s", markdown)
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -276,6 +277,46 @@ func TestConvertPremortemNamesAnElementOfANewerBuild(t *testing.T) {
 		t.Errorf("the refusal %q advises an upload, which would lose the element", refusal.Error)
 	}
 	rig.requireStanding(t)
+}
+
+func TestConvertPremortemNamesWhyItsDocumentCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		spoil func(ctx context.Context, database *store.Store, document string) error
+	}{
+		{"a stored edit is broken", func(ctx context.Context, database *store.Store, document string) error {
+			_, err := database.Pool.Exec(ctx, `insert into doc_updates (artifact_id, version, update, content_changed)
+				select $1, max(version) + 1, '\xff'::bytea, true from doc_updates where artifact_id = $1`, document)
+			return err
+		}},
+		{"its content is outside the schema", docs.OutsideSchemaCorruptionsForTest[0].Corrupt},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTypedPremortem(t, nil)
+			rig.peer.CloseAndWait(t)
+			if err := rig.service.Evict(t.Context(), rig.DocumentID); err != nil {
+				t.Fatalf("close the document's room: %v", err)
+			}
+			if err := test.spoil(t.Context(), rig.Database, rig.DocumentID); err != nil {
+				t.Fatalf("spoil the stored document: %v", err)
+			}
+			apitest.SeedExec(t, rig.Database, "the settlement that the edit owes",
+				`insert into doc_settlements_pending (artifact_id) values ($1) on conflict do nothing`, rig.DocumentID)
+			_, err := rig.service.TextWithSchemaVersion(t.Context(), rig.DocumentID)
+			cause := core.UnreadableDocumentWords(err)
+			if cause == "" {
+				t.Fatalf("a read of the document answers %v, want a refusal that Dispatch has words for", err)
+			}
+
+			refusal := apitest.RequireRefused(t, rig.convertAs(t, "alice"), http.StatusConflict, "STATE_STALE")
+			if !strings.Contains(refusal.Error, cause) || strings.Contains(refusal.Error, "upload its text again") {
+				t.Errorf("the refusal reads %q, want the cause %q and no advice to upload the text", refusal.Error, cause)
+			}
+			rig.requireStanding(t)
+		})
+	}
 }
 
 func TestConvertPremortemKeepsTypingOutUntilItCommits(t *testing.T) {
