@@ -288,7 +288,7 @@ select l.lexeme, l.tf, quote_literal(l.lexeme), coalesce(sf.word, '')
   left join surfaces sf on sf.lexeme = l.lexeme`
 
 var relatedTermRowReadable = searchBM25OwnerFilter(searchOneProject, "$6") + `
-       and ` + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, "$5")
+       and ` + refs.VisibleEndGated(SearchRowKinds, "s.node_kind", "s.node_id", true, "$5")
 
 var relatedTermRowOwn = `(coalesce(s.issue_key = $3, false)
          or ($4::uuid is not null and (

@@ -260,9 +260,8 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 }
 
 func searchSnippetLaterals(texts string, seen int) string {
-	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
-		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
-		true, searchParam(seen))
+	visibleBlock := `case when r.kind = 'document' then ` + refs.VisibleKindGated(refs.BlockNodeKind, `ar.ref_key || '#' || covered.block_id`, searchParam(seen)) +
+		` else ` + refs.VisibleEndGated(searchItemBlockKinds, `r.kind || '_block'`, `r.kind || '/' || r.id || '#' || covered.block_id`, true, searchParam(seen)) + ` end`
 	return fmt.Sprintf(`%[1]s  -- The window is selected beside the headline as well, so the scan has the very text
   -- ts_headline read and can set the headline back into it (pmdoc.SearchSnippet).
   left join lateral (
@@ -421,8 +420,12 @@ func searchLabelReadable(label string, unlabelledPasses bool) string {
 	return `(` + label + ` is not null and ` + searchPlanNeutral(access.ProjectClause(label, searchViewer)) + `)`
 }
 
-func searchKindsCTE(arms, exclude string, seen int) string {
-	visible := refs.VisibleEnd(SearchRowKinds, `case arms.kind when 'document' then 'artifact' else arms.kind end`, `arms.id::text`, false, searchParam(seen))
+func searchKindsCTE(arms, exclude, shown string, seen int) string {
+	visibleEnd := refs.VisibleEndGated
+	if shown != "" {
+		visibleEnd = refs.VisibleEnd
+	}
+	visible := visibleEnd(SearchRowKinds, `case arms.kind when 'document' then 'artifact' else arms.kind end`, `arms.id::text`, false, searchParam(seen))
 	if exclude != "" {
 		visible = `not (` + exclude + `) and ` + visible
 	}
@@ -718,8 +721,8 @@ func searchParam(number int) string {
 var (
 	SearchRowNodeKinds = []string{"issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment), string(refs.ItemMessage)}
 
-	SearchRowKinds   = refs.KindsOf(SearchRowNodeKinds...)
-	searchBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
+	SearchRowKinds       = refs.KindsOf(SearchRowNodeKinds...)
+	searchItemBlockKinds = refs.KindsOf(refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
 )
 
 func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
@@ -727,7 +730,7 @@ func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
 }
 
 func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown string, seen int) string {
-	return searchKindsCTE(keywordLegs, exclude, seen) + `ranked as (
+	return searchKindsCTE(keywordLegs, exclude, shown, seen) + `ranked as (
   select *, row_number() over (partition by kind order by own desc, r desc, updated_at desc, id) as pos,
          count(*) over (partition by kind) as matches
     from kinds
@@ -1188,7 +1191,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
    where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and ` + searchJoinedReadable("p.key") + `
-     and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) +
+     and ` + refs.VisibleKindGated("artifact", "a.ref_key", searchParam(seen)) +
 		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
    order by distance
    ` + searchWindowLimit + `
@@ -1264,7 +1267,7 @@ func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown strin
 			arms.WriteString(kind)
 		}
 	}
-	return searchKindsCTE(arms.String(), exclude, seen) + `ranked as (
+	return searchKindsCTE(arms.String(), exclude, shown, seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
 ),
@@ -1311,10 +1314,7 @@ var searchOwnWindowComment = searchOwnWindowKind{kind: searchCommentKind, window
 	project: "coalesce((select ci.project_key from issues ci where ci.key = l.issue_key), l.owner_project)"}
 
 func (own searchOwnWindowKind) blocksSeen(window, owner, seen string) string {
-	return `not exists (
-           select from unnest(` + window + `.covers) covered(block_id)
-            where (` + refs.VisibleEnd(searchBlockKinds, "'"+own.blockKind+"'", own.blockOwner(owner)+" || '#' || covered.block_id", true, seen) + `) is not true
-         )`
+	return refs.VisibleBlocksGated(own.blockKind, window+".covers", own.blockOwner(owner), seen)
 }
 
 func searchOwnWindowLegs(kinds SearchKinds, seen, vectorParams int, lists searchKeywordLists, extra ...string) string {
@@ -1443,7 +1443,7 @@ func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, see
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
      and ` + searchLabelReadable("e.project_key", true) + `
-     and ` + refs.VisibleKind("comment", windowItemUUID+`::text`, searchParam(seen)) + `
+     and ` + refs.VisibleKindGated("comment", windowItemUUID+`::text`, searchParam(seen)) + `
    order by distance
    ` + searchWindowLimit + `
 ),
@@ -1479,7 +1479,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
      and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
-     and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) +
+     and ` + refs.VisibleKindGated("comment", "c.id::text", searchParam(seen)) +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by distance
    ` + searchWindowLimit + `
