@@ -125,8 +125,27 @@ func requireNoPlanNeedMembers(t *testing.T, what string, read map[string]any) {
 
 func readV1Issue(t *testing.T, tour *testserver.RouteTour, target, login string) map[string]any {
 	t.Helper()
-	return apitest.DecodeBody[map[string]any](t, apitest.WantStatus(t, "GET "+target+" as "+login,
-		apitest.DispatchRequest(t, tour.Handler, http.MethodGet, target, nil, login), http.StatusOK))
+	read, _ := readV1IssueBody(t, tour, target, login)
+	return read
+}
+
+func readV1IssueBody(t *testing.T, tour *testserver.RouteTour, target, login string) (map[string]any, string) {
+	t.Helper()
+	response := apitest.WantStatus(t, "GET "+target+" as "+login,
+		apitest.DispatchRequest(t, tour.Handler, http.MethodGet, target, nil, login), http.StatusOK)
+	return apitest.DecodeBody[map[string]any](t, response), response.Body.String()
+}
+
+func requireSoleChild(t *testing.T, what string, read map[string]any, key string) {
+	t.Helper()
+	rows, _ := read["children"].([]any)
+	var child map[string]any
+	if len(rows) == 1 {
+		child, _ = rows[0].(map[string]any)
+	}
+	if child["key"] != key {
+		t.Fatalf("%s: children = %+v, want sole child %s", what, read["children"], key)
+	}
 }
 
 // The v1 issue answer carries no plan need, now or at a cut, and its Dispatch-As-Of-Absent header
@@ -156,23 +175,31 @@ func TestTheV1IssueReadCarriesNoPlanNeedsNowOrAtACut(t *testing.T) {
 	v2 := "/api/v2/issues/" + waiter.Issue.Key + "?exclude=artifacts&include="
 	wantPlanNeeds(t, "the owner's v2 outgoing needs", readPlanNeeds(t, tour, v2+"plan_needs", "alice").PlanNeeds, outgoing)
 	wantPlanNeeds(t, "the owner's v2 incoming needs", readPlanNeeds(t, tour, v2+"blocks", "alice").PlanNeededBy, incoming)
+	publicOutgoing, outgoingBody := readPlanNeedsBody(t, tour, v2+"plan_needs", "bob")
+	wantPlanNeeds(t, "the public reader's v2 outgoing needs", publicOutgoing.PlanNeeds, outgoing)
+	publicIncoming, incomingBody := readPlanNeedsBody(t, tour, v2+"blocks", "bob")
+	wantPlanNeeds(t, "the public reader's v2 incoming needs", publicIncoming.PlanNeededBy)
+	for _, body := range []string{outgoingBody, incomingBody} {
+		if namesIssue(body, private.Issue.Key) {
+			t.Fatalf("the public v2 read identifies the private waiter: %s", body)
+		}
+	}
 	children := readPlanNeeds(t, tour, "/api/v2/issues/"+parent.Key+"?exclude=artifacts&include=children", "alice").Children
 	if len(children) != 1 || children[0].Key != waiter.Issue.Key || !slices.Equal(children[0].PlanNeeds, []servedPlanNeed{outgoing}) {
 		t.Fatalf("v2 children = %+v, want %s with plan_needs [%+v]", children, waiter.Issue.Key, outgoing)
 	}
 
 	path, parentPath := "/api/v1/issues/"+waiter.Issue.Key, "/api/v1/issues/"+parent.Key
-	for _, login := range []string{"alice", "bob"} {
-		requireNoPlanNeedMembers(t, "GET "+path+" as "+login, readV1Issue(t, tour, path, login))
-		present := readV1Issue(t, tour, parentPath, login)
-		requireNoPlanNeedMembers(t, "GET "+parentPath+" as "+login, present)
-		if rows, _ := present["children"].([]any); len(rows) != 1 {
-			t.Fatalf("GET %s as %s: children = %+v, want sole child %s", parentPath, login, present["children"], waiter.Issue.Key)
-		}
-	}
-	_, body := readPlanNeedsBody(t, tour, path, "bob")
+	requireNoPlanNeedMembers(t, "GET "+path+" as alice", readV1Issue(t, tour, path, "alice"))
+	bob, body := readV1IssueBody(t, tour, path, "bob")
+	requireNoPlanNeedMembers(t, "GET "+path+" as bob", bob)
 	if namesIssue(body, private.Issue.Key) {
 		t.Fatalf("the public current read identifies the private waiter: %s", body)
+	}
+	for _, login := range []string{"alice", "bob"} {
+		present := readV1Issue(t, tour, parentPath, login)
+		requireNoPlanNeedMembers(t, "GET "+parentPath+" as "+login, present)
+		requireSoleChild(t, "GET "+parentPath+" as "+login, present, waiter.Issue.Key)
 	}
 
 	cut := apitest.DatabaseCut(t, tour.Database)
@@ -196,6 +223,9 @@ func TestTheV1IssueReadCarriesNoPlanNeedsNowOrAtACut(t *testing.T) {
 				if apitest.NamedAbsent(absent, pointer) {
 					t.Errorf("GET %s at the cut as %s names %s absent in %v, a member the v1 issue answer does not have", target, login, pointer, absent)
 				}
+			}
+			if target == parentPath {
+				requireSoleChild(t, "GET "+target+" at the cut as "+login, past, waiter.Issue.Key)
 			}
 		}
 	}
@@ -249,7 +279,11 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 	t.Run("the v1 issue GETs carry none of the members", func(t *testing.T) {
 		for _, key := range []string{waiter.Issue.Key, target.Issue.Key, parent.Key} {
 			path := "/api/v1/issues/" + key
-			requireNoPlanNeedMembers(t, "GET "+path, readV1Issue(t, tour, path, "alice"))
+			read := readV1Issue(t, tour, path, "alice")
+			requireNoPlanNeedMembers(t, "GET "+path, read)
+			if key == parent.Key {
+				requireSoleChild(t, "GET "+path, read, waiter.Issue.Key)
+			}
 		}
 	})
 	t.Run("include=plan_needs on the waiter lists the plan need", func(t *testing.T) {
@@ -279,6 +313,10 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 	t.Run("a caller who cannot see the target is not told of it", func(t *testing.T) {
 		waiter, target, need := storedQualifiedNeed(t, tour)
 		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(target.Issue.Key))
+		v1 := "/api/v1/issues/" + waiter.Issue.Key
+		for _, login := range []string{"alice", "bob"} {
+			requireNoPlanNeedMembers(t, "GET "+v1+" as "+login, readV1Issue(t, tour, v1, login))
+		}
 		path := "/api/v2/issues/" + waiter.Issue.Key + "?exclude=artifacts&include=plan_needs"
 		wantPlanNeeds(t, "GET "+path+" plan_needs as alice, who sees "+target.Issue.Key, readPlanNeeds(t, tour, path, "alice").PlanNeeds, need)
 		wantPlanNeeds(t, "GET "+path+" plan_needs as bob, who cannot see "+target.Issue.Key, readPlanNeeds(t, tour, path, "bob").PlanNeeds)
@@ -287,6 +325,10 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 		waiter, target, need := storedQualifiedNeed(t, tour)
 		neededBy := servedPlanNeed{Issue: waiter.Issue.Key, Task: need.Task, Reference: need.Reference}
 		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(waiter.Issue.Key))
+		v1 := "/api/v1/issues/" + target.Issue.Key
+		for _, login := range []string{"alice", "bob"} {
+			requireNoPlanNeedMembers(t, "GET "+v1+" as "+login, readV1Issue(t, tour, v1, login))
+		}
 		path := "/api/v2/issues/" + target.Issue.Key + "?exclude=artifacts&include=blocks"
 		wantPlanNeeds(t, "GET "+path+" plan_needed_by as alice, who sees "+waiter.Issue.Key, readPlanNeeds(t, tour, path, "alice").PlanNeededBy, neededBy)
 		wantPlanNeeds(t, "GET "+path+" plan_needed_by as bob, who cannot see "+waiter.Issue.Key, readPlanNeeds(t, tour, path, "bob").PlanNeededBy)
@@ -334,14 +376,7 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 		v1 := "/api/v1/issues/" + parent.Key
 		viaV1 := readV1Issue(t, tour, v1, "bob")
 		requireNoPlanNeedMembers(t, "GET "+v1+" as bob, who cannot see "+hidden, viaV1)
-		rows, _ := viaV1["children"].([]any)
-		var child map[string]any
-		if len(rows) == 1 {
-			child, _ = rows[0].(map[string]any)
-		}
-		if child["key"] != waiter.Issue.Key {
-			t.Fatalf("GET %s as bob, who cannot see %s: children = %+v, want sole child %s", v1, hidden, viaV1["children"], waiter.Issue.Key)
-		}
+		requireSoleChild(t, "GET "+v1+" as bob, who cannot see "+hidden, viaV1, waiter.Issue.Key)
 		v2 := "/api/v2/issues/" + parent.Key + "?exclude=artifacts&include=children"
 		read, body := readPlanNeedsBody(t, tour, v2, "bob")
 		if len(read.Children) != 1 || read.Children[0].Key != waiter.Issue.Key || len(read.Children[0].PlanNeeds) != 0 {
@@ -359,6 +394,14 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 			map[string]string{"parent": parent.Key}), http.StatusOK)
 		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(target.Issue.Key))
 		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(waiter.Issue.Key))
+		for _, key := range []string{waiter.Issue.Key, target.Issue.Key, parent.Key} {
+			v1 := "/api/v1/issues/" + key
+			read := readV1Issue(t, tour, v1, "alice")
+			requireNoPlanNeedMembers(t, "GET "+v1+" as alice", read)
+			if key == parent.Key {
+				requireSoleChild(t, "GET "+v1+" as alice", read, waiter.Issue.Key)
+			}
+		}
 		v2 := "/api/v2/issues/" + waiter.Issue.Key + "?exclude=artifacts&include=plan_needs"
 		read, body := readPlanNeedsBody(t, tour, v2, "alice")
 		wantPlanNeeds(t, "GET "+v2+" plan_needs as alice, who sees "+target.Issue.Key, read.PlanNeeds, need)
@@ -424,11 +467,11 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 		v1 := "/api/v1/issues/" + target.Issue.Key
 		v2 := "/api/v2/issues/" + target.Issue.Key + "?exclude=artifacts&include="
 		want := servedPlanNeed{Issue: waiter.Issue.Key, Task: original.Task, Reference: reference}
-		for _, login := range []string{"alice", "bob"} {
-			requireNoPlanNeedMembers(t, "GET "+v1+" as "+login, readV1Issue(t, tour, v1, login))
-		}
-		if _, body := readPlanNeedsBody(t, tour, v1, "bob"); namesIssue(body, waiter.Issue.Key) {
-			t.Errorf("GET %s as bob names the private waiter %s: %s", v1, waiter.Issue.Key, body)
+		requireNoPlanNeedMembers(t, "GET "+v1+" as alice", readV1Issue(t, tour, v1, "alice"))
+		limitedV1, limitedV1Body := readV1IssueBody(t, tour, v1, "bob")
+		requireNoPlanNeedMembers(t, "GET "+v1+" as bob", limitedV1)
+		if namesIssue(limitedV1Body, waiter.Issue.Key) {
+			t.Errorf("GET %s as bob names the private waiter %s: %s", v1, waiter.Issue.Key, limitedV1Body)
 		}
 		blocks := v2 + "blocks"
 		wantPlanNeeds(t, "authorized reverse read "+blocks, readPlanNeeds(t, tour, blocks, "alice").PlanNeededBy, want)

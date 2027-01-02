@@ -251,6 +251,10 @@ func comparableTrips(t *testing.T, trips []RoundTrip) []byte {
 	trips = slices.Clone(trips)
 	for i := range trips {
 		trips[i].Connection = 0
+		trips[i].Statements = slices.Clone(trips[i].Statements)
+		for j := range trips[i].Statements {
+			trips[i].Statements[j].Connection = 0
+		}
 	}
 	data, err := json.Marshal(trips)
 	if err != nil {

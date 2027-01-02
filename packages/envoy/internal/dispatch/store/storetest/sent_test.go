@@ -674,6 +674,57 @@ func TestSentStatementsNamesEachConnectionsApplication(t *testing.T) {
 	}
 }
 
+func TestSentStatementsNumberEachStatementWithTheConnectionThatSentIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	sent := &SentStatements{}
+	recorded := SentStore(t, Open(t), sent, SentStoreWithMaxConns(2))
+	sentOn := map[string]int{}
+	for _, sql := range []string{"select 1 as first_held", "select 2 as second_held"} {
+		conn, err := recorded.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testcleanup.Add(t, conn.Release)
+		number, known := sent.ConnectionOf(conn.Conn())
+		if !known {
+			t.Fatalf("the recorder gave no number to the connection that sends %q", sql)
+		}
+		if _, other := (&SentStatements{}).ConnectionOf(conn.Conn()); other {
+			t.Fatalf("another recorder gave a number to the connection that sends %q", sql)
+		}
+		if _, err := conn.Exec(ctx, sql, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatal(err)
+		}
+		sentOn[sql] = number
+	}
+	if first, second := sentOn["select 1 as first_held"], sentOn["select 2 as second_held"]; first == second {
+		t.Fatalf("two connections held at once have the one number %d", first)
+	}
+	seen := 0
+	for _, statement := range sent.Statements() {
+		if want, ours := sentOn[statement.SQL]; ours {
+			seen++
+			if statement.Connection != want {
+				t.Errorf("%q records connection %d, want %d, the number of the connection that sent it", statement.SQL, statement.Connection, want)
+			}
+		}
+	}
+	if seen != len(sentOn) {
+		t.Errorf("recorded %d of the %d statements the test sent", seen, len(sentOn))
+	}
+	for _, trip := range sent.RoundTrips() {
+		for _, statement := range trip.Statements {
+			if statement.Connection != trip.Connection {
+				t.Errorf("%q records connection %d in a round trip on connection %d", statement.SQL, statement.Connection, trip.Connection)
+			}
+		}
+	}
+	if _, known := sent.ConnectionOf(new(pgx.Conn)); known {
+		t.Error("the recorder gave a number to a connection that never opened")
+	}
+}
+
 func TestSentStatementsCountsTheRowsAndTheLongestColumnOfEachStatement(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

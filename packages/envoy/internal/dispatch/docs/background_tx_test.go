@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +27,7 @@ func TestEveryBackgroundRoomStatementIsBounded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	cases := backgroundCensusCases()
+	excused := 0
 	for _, lane := range backgroundLanes(newRoomSync(newTestServiceOn(t, database)).handlers()) {
 		handler := lane.handler
 		for _, channel := range handler.channels {
@@ -35,24 +35,25 @@ func TestEveryBackgroundRoomStatementIsBounded(t *testing.T) {
 				t.Errorf("%s: missing notification callback", channel.name)
 				continue
 			}
-			runBackgroundCase(t, database, cases, channel.name)
+			excused += runBackgroundCase(t, database, cases, channel.name)
 		}
 		if handler.overflowed != nil {
-			runBackgroundCase(t, database, cases, lane.name+"/overflowed")
+			excused += runBackgroundCase(t, database, cases, lane.name+"/overflowed")
 		}
 		if (handler.nextWake == nil) != (handler.woke == nil) {
 			t.Errorf("%s: nextWake and woke must be supplied together", lane.name)
 		}
 		if handler.woke != nil {
-			runBackgroundCase(t, database, cases, lane.name+"/woke")
+			excused += runBackgroundCase(t, database, cases, lane.name+"/woke")
 		}
 	}
 	for _, name := range backgroundBusCallbacks {
-		runBackgroundCase(t, database, cases, name)
+		excused += runBackgroundCase(t, database, cases, name)
 	}
 	for name := range cases {
 		t.Errorf("%s: fixture did not match a background callback", name)
 	}
+	t.Logf("the census excused %d reads of the server's clock, each directly before a BEGIN of its own call on its wire connection", excused)
 }
 
 type backgroundLane struct {
@@ -103,15 +104,16 @@ type backgroundCensusFixture struct {
 	unloaded map[string]chan struct{}
 }
 
-func runBackgroundCase(t *testing.T, database *store.Store, cases map[string]backgroundCensusCase, name string) {
+func runBackgroundCase(t *testing.T, database *store.Store, cases map[string]backgroundCensusCase, name string) int {
 	t.Helper()
 	prepare, ok := cases[name]
 	if !ok {
 		t.Errorf("%s: supplied callback has no census fixture", name)
-		return
+		return 0
 	}
 	number := len(cases)
 	delete(cases, name)
+	excused := 0
 	t.Run(name, func(t *testing.T) {
 		recorded, trace := newBackgroundTraceStore(t, database)
 		deps := testServiceDeps(recorded)
@@ -146,6 +148,7 @@ func runBackgroundCase(t *testing.T, database *store.Store, cases map[string]bac
 			t.Errorf("PostgreSQL wire recording lost coverage: %q", gaps)
 		}
 		connections, beforeBegin := trace.connections(t, statements, first)
+		excused = len(beforeBegin)
 		checkBackgroundStatements(t, statements[first:], connections, beforeBegin, first)
 		succeeded := func(sql string, pid uint32) bool {
 			for i := first; i < len(statements); i++ {
@@ -170,22 +173,19 @@ func runBackgroundCase(t *testing.T, database *store.Store, cases map[string]bac
 			trace.log(t, statements, connections, first)
 		}
 	})
+	return excused
 }
 
 func (r *backgroundWireTrace) log(t *testing.T, statements []storetest.SentStatement, connections map[int]*pgx.Conn, first int) {
 	t.Helper()
 	for i := first; i < len(statements); i++ {
-		var pid uint32
-		if conn := connections[i]; conn != nil {
-			pid = conn.PgConn().PID()
-		}
-		t.Logf("wire %d: backend %d, failed %t %s: %.160s", i, pid, statements[i].Failed, statements[i].Code, backgroundSQL(statements[i].SQL))
+		t.Logf("wire %d on %s, failed %t %s: %.160s", i, backgroundConnection(connections[i], statements[i].Connection), statements[i].Failed, statements[i].Code, backgroundSQL(statements[i].SQL))
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, call := range r.calls {
 		if call.end >= first {
-			t.Logf("pgx call [%d, %d) on backend %d, failed %t: %.160q", call.first, call.end, call.conn.PgConn().PID(), call.failed, call.sql)
+			t.Logf("pgx call [%d, %d) on %s, failed %t: %.160q", call.first, call.end, backgroundConnection(call.conn, call.wire), call.failed, call.sql)
 		}
 	}
 }
@@ -665,6 +665,7 @@ type backgroundTraceKey struct{}
 
 type backgroundTraceCall struct {
 	conn       *pgx.Conn
+	wire       int
 	first, end int
 	sql        []string
 	failed     bool
@@ -708,8 +709,9 @@ func (r *backgroundWireTrace) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, da
 }
 
 func (r *backgroundWireTrace) start(ctx context.Context, conn *pgx.Conn, sql []string) context.Context {
+	wire, _ := r.sent.ConnectionOf(conn)
 	return context.WithValue(ctx, backgroundTraceKey{}, backgroundTraceCall{
-		conn: conn, first: len(r.sent.Statements()), sql: sql,
+		conn: conn, wire: wire, first: len(r.sent.Statements()), sql: sql,
 	})
 }
 
@@ -733,7 +735,7 @@ func backgroundSQL(sql string) string {
 	return strings.ToLower(strings.Join(strings.Fields(sql), " "))
 }
 
-func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.SentStatement, first int) (map[int]*pgx.Conn, map[int]bool) {
+func (r *backgroundWireTrace) connections(t testing.TB, statements []storetest.SentStatement, first int) (map[int]*pgx.Conn, map[int]bool) {
 	t.Helper()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -748,13 +750,21 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 			t.Errorf("PostgreSQL call crossed the census boundary: %q", call.sql)
 			continue
 		}
+		if call.wire == 0 {
+			t.Errorf("a pgx call on %s has no wire connection number: %q", backgroundConnection(call.conn, 0), call.sql)
+			continue
+		}
 		counts := make(map[string]int)
 		for _, sql := range call.sql {
 			counts[sql]++
 		}
 		matches := make(map[string][]int)
-		var observed []int
+		var observed, wired []int
 		for i := call.first; i < call.end; i++ {
+			if statements[i].Connection != call.wire {
+				continue
+			}
+			wired = append(wired, i)
 			if sql := statements[i].SQL; counts[sql] != 0 {
 				matches[sql] = append(matches[sql], i)
 				observed = append(observed, i)
@@ -766,7 +776,7 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 			}
 		}
 		stopped := call.failed && skippedAfterFailure(statements, observed, call.sql)
-		for _, i := range clockReadsBeforeBegin(statements, observed) {
+		for _, i := range clockReadsBeforeBegin(statements, wired, counts) {
 			beforeBegin[i] = true
 		}
 		for sql, count := range counts {
@@ -794,15 +804,24 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 	return connections, beforeBegin
 }
 
-func clockReadsBeforeBegin(statements []storetest.SentStatement, observed []int) []int {
+func clockReadsBeforeBegin(statements []storetest.SentStatement, wired []int, queued map[string]int) []int {
 	var reads []int
-	for k := 0; k+1 < len(observed); k++ {
-		next := backgroundSQL(statements[observed[k+1]].SQL)
-		if backgroundSQL(statements[observed[k]].SQL) == backgroundBatchClock && (next == "begin" || strings.HasPrefix(next, "begin ")) {
-			reads = append(reads, observed[k])
+	for k := 0; k+1 < len(wired); k++ {
+		read, next := statements[wired[k]], statements[wired[k+1]]
+		begins := backgroundSQL(next.SQL)
+		if backgroundSQL(read.SQL) == backgroundBatchClock && queued[read.SQL] != 0 && queued[next.SQL] != 0 &&
+			(begins == "begin" || strings.HasPrefix(begins, "begin ")) {
+			reads = append(reads, wired[k])
 		}
 	}
 	return reads
+}
+
+func backgroundConnection(conn *pgx.Conn, wire int) string {
+	if conn == nil || conn.PgConn() == nil {
+		return fmt.Sprintf("wire connection %d", wire)
+	}
+	return fmt.Sprintf("pool %q (backend %d, wire connection %d)", conn.Config().RuntimeParams["application_name"], conn.PgConn().PID(), wire)
 }
 
 func skippedAfterFailure(statements []storetest.SentStatement, observed []int, queued []string) bool {
@@ -842,30 +861,90 @@ func TestTheCensusExcusesOnlyTheStatementsAFailedPipelineSkips(t *testing.T) {
 	}
 }
 
-func TestTheCensusExcusesAClockReadOnlyDirectlyBeforeABeginOfItsOwnCall(t *testing.T) {
+type backgroundCensusRecorder struct {
+	*testing.T
+	mu       sync.Mutex
+	messages []string
+}
+
+func (r *backgroundCensusRecorder) Errorf(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.messages = append(r.messages, fmt.Sprintf(format, args...))
+}
+
+func (r *backgroundCensusRecorder) Fatalf(format string, args ...any) {
+	r.Errorf(format, args...)
+	r.T.Fatalf(format, args...)
+}
+
+func TestTheCensusExcusesAClockReadOnlyWhereItsConnectionsNextStatementIsABeginOfItsCall(t *testing.T) {
 	t.Parallel()
-	wire := []storetest.SentStatement{
-		{SQL: backgroundBatchClock}, {SQL: "begin"},
-		{SQL: backgroundBatchClock}, {SQL: storetest.PoolPing}, {SQL: "begin"},
-		{SQL: backgroundBatchClock}, {SQL: "select 1"}, {SQL: "begin"},
+	on := func(wire int, sql string) storetest.SentStatement {
+		return storetest.SentStatement{SQL: sql, Connection: wire}
 	}
+	conn := new(pgx.Conn)
+	queued := []string{backgroundBatchClock, "begin"}
 	for _, c := range []struct {
-		name     string
-		observed []int
-		want     []int
+		name    string
+		wire    []storetest.SentStatement
+		calls   []backgroundTraceCall
+		refused bool
 	}{
-		{"the BEGIN follows the read in its call", []int{0, 1}, []int{0}},
-		{"the call ends with the read, and a pool ping comes before the next call's BEGIN", []int{2}, nil},
-		{"the next call begins after the pool ping", []int{4}, nil},
-		{"another statement of the call comes between the read and the BEGIN", []int{5, 6, 7}, nil},
+		{
+			"a pool ping on the read's connection comes between the read and the BEGIN of its call",
+			[]storetest.SentStatement{on(1, backgroundBatchClock), on(1, storetest.PoolPing), on(1, "begin")},
+			[]backgroundTraceCall{{conn: conn, wire: 1, first: 0, end: 3, sql: queued}},
+			true,
+		},
+		{
+			"a pool ping on another connection comes between the read and the BEGIN of its call",
+			[]storetest.SentStatement{on(1, backgroundBatchClock), on(2, storetest.PoolPing), on(1, "begin")},
+			[]backgroundTraceCall{{conn: conn, wire: 1, first: 0, end: 3, sql: queued}},
+			false,
+		},
+		{
+			"the read ends one call and the BEGIN starts the next call on its connection",
+			[]storetest.SentStatement{on(1, backgroundBatchClock), on(1, "begin")},
+			[]backgroundTraceCall{
+				{conn: conn, wire: 1, first: 0, end: 1, sql: []string{backgroundBatchClock}},
+				{conn: conn, wire: 1, first: 1, end: 2, sql: []string{"begin"}},
+			},
+			true,
+		},
+		{
+			"the BEGIN of its call follows the read on its connection",
+			[]storetest.SentStatement{on(1, backgroundBatchClock), on(1, "begin")},
+			[]backgroundTraceCall{{conn: conn, wire: 1, first: 0, end: 2, sql: queued}},
+			false,
+		},
+		{
+			"another statement of its call comes between the read and the BEGIN",
+			[]storetest.SentStatement{on(1, backgroundBatchClock), on(1, "select 1"), on(1, "begin")},
+			[]backgroundTraceCall{{conn: conn, wire: 1, first: 0, end: 3, sql: []string{backgroundBatchClock, "select 1", "begin"}}},
+			true,
+		},
 	} {
-		if got := clockReadsBeforeBegin(wire, c.observed); !slices.Equal(got, c.want) {
-			t.Errorf("%s: excused reads = %v, want %v", c.name, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			recorder := &backgroundCensusRecorder{T: t}
+			trace := &backgroundWireTrace{calls: c.calls}
+			connections, beforeBegin := trace.connections(recorder, c.wire, 0)
+			checkBackgroundStatements(recorder, c.wire, connections, beforeBegin, 0)
+			var clock []string
+			for _, message := range recorder.messages {
+				if strings.Contains(message, backgroundBatchClock) {
+					clock = append(clock, message)
+				}
+			}
+			if refused := len(clock) != 0; refused != c.refused {
+				t.Errorf("the census refused the read of the server's clock: %t (%q), want %t; all its errors: %q", refused, clock, c.refused, recorder.messages)
+			}
+		})
 	}
 }
 
-func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatement, connections map[int]*pgx.Conn, beforeBegin map[int]bool, offset int) {
+func checkBackgroundStatements(t testing.TB, statements []storetest.SentStatement, connections map[int]*pgx.Conn, beforeBegin map[int]bool, offset int) {
 	t.Helper()
 	type phase int
 	const (
@@ -881,9 +960,16 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 		left int
 	}
 	parts := make(map[*pgx.Conn]owed)
-	clocked := make(map[*pgx.Conn]bool)
+	clocked := make(map[int]bool)
 	for i, statement := range statements {
 		sql := backgroundSQL(statement.SQL)
+		opens := sql == "begin" || strings.HasPrefix(sql, "begin ")
+		if clocked[statement.Connection] {
+			delete(clocked, statement.Connection)
+			if !opens {
+				t.Errorf("SQL outside a bounded transaction on wire connection %d: %q, and %q after it, not a BEGIN", statement.Connection, backgroundBatchClock, sql)
+			}
+		}
 		if sql == storetest.PoolPing ||
 			(statement.ConnectionFirst && sql == store.RecordDefaultStatementTimeoutQuery) {
 			continue
@@ -893,46 +979,39 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 			t.Errorf("cannot identify the PostgreSQL connection for %q", sql)
 			continue
 		}
-		pool := conn.Config().RuntimeParams["application_name"]
+		who := backgroundConnection(conn, statement.Connection)
 		if rest := parts[conn]; rest.left > 0 {
 			parts[conn] = owed{rest.sql, rest.left - 1}
 			if sql == rest.sql {
 				continue
 			}
-			t.Errorf("a simple query on pool %q (backend %d) recorded fewer statements than its text holds: %q", pool, conn.PgConn().PID(), rest.sql)
+			t.Errorf("a simple query on %s recorded fewer statements than its text holds: %q", who, rest.sql)
 			delete(parts, conn)
-		}
-		opens := sql == "begin" || strings.HasPrefix(sql, "begin ")
-		if clocked[conn] {
-			delete(clocked, conn)
-			if !opens {
-				t.Errorf("SQL outside a bounded transaction on pool %q (backend %d): %q, and no BEGIN after it", pool, conn.PgConn().PID(), backgroundBatchClock)
-			}
 		}
 		switch {
 		case sql == backgroundLiftIn:
 			if statement.Failed || open[conn] != bounded || lifted[conn] {
-				t.Errorf("a lifted prepare on pool %q (backend %d) outside a bounded transaction", pool, conn.PgConn().PID())
+				t.Errorf("a lifted prepare on %s outside a bounded transaction", who)
 			}
 			lifted[conn] = true
 			parts[conn] = owed{sql, strings.Count(sql, ";")}
 			continue
 		case sql == backgroundLiftOut:
 			if statement.Failed || !lifted[conn] {
-				t.Errorf("the end of a lifted prepare on pool %q (backend %d) without its start", pool, conn.PgConn().PID())
+				t.Errorf("the end of a lifted prepare on %s without its start", who)
 			}
 			delete(lifted, conn)
 			parts[conn] = owed{sql, strings.Count(sql, ";")}
 			continue
 		case lifted[conn]:
-			t.Errorf("a statement on pool %q (backend %d) ran under a lifted statement timeout: %q", pool, conn.PgConn().PID(), sql)
+			t.Errorf("a statement on %s ran under a lifted statement timeout: %q", who, sql)
 		}
 		if open[conn] == needsLimits {
 			limit, _ := statement.Text(0)
 			span, err := time.ParseDuration(limit)
 			if statement.SQL != store.LimitTransactionToDeadlineQuery || statement.Failed || err != nil || span <= 0 || span > 5*time.Second {
-				t.Errorf("first statement after BEGIN on pool %q (backend %d) did not set server transaction limits of at most 5s: %q (limit %q)",
-					pool, conn.PgConn().PID(), sql, limit)
+				t.Errorf("first statement after BEGIN on %s did not set server transaction limits of at most 5s: %q (limit %q)",
+					who, sql, limit)
 				open[conn] = unbounded
 			} else {
 				open[conn] = bounded
@@ -951,9 +1030,9 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 			}
 			delete(open, conn)
 		case open[conn] == outside && sql == backgroundBatchClock && !statement.Failed && beforeBegin[offset+i]:
-			clocked[conn] = true
+			clocked[statement.Connection] = true
 		case open[conn] == outside:
-			t.Errorf("SQL outside a bounded transaction on pool %q (backend %d): %q", pool, conn.PgConn().PID(), sql)
+			t.Errorf("SQL outside a bounded transaction on %s: %q", who, sql)
 		}
 	}
 	if len(open) != 0 {
@@ -963,6 +1042,6 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 		t.Errorf("%d lifted prepares have no recorded end", len(lifted))
 	}
 	if len(clocked) != 0 {
-		t.Errorf("%d reads of the server's clock outside a transaction have no BEGIN after them", len(clocked))
+		t.Errorf("%d reads of the server's clock (%q) outside a transaction have no BEGIN after them", len(clocked), backgroundBatchClock)
 	}
 }

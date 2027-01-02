@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -70,6 +71,7 @@ type RefusedStatement struct {
 // SentStatement records a completed or failed execution. Rows counts its DataRow messages,
 // MaxColumnBytes is the largest non-null column in bytes, and ResultBytes includes each
 // DataRow's framing and column lengths. These counters exclude other backend messages.
+// Connection is the number of the connection that sent it, its round trip's Connection.
 type SentStatement struct {
 	SQL             string
 	Failed          bool
@@ -81,6 +83,7 @@ type SentStatement struct {
 	formats         []int16
 	values          [][]byte
 	ConnectionFirst bool
+	Connection      int
 }
 
 // ConnectHook reports whether s is the connect hook's record of the session's default
@@ -254,6 +257,26 @@ func (r *SentStatements) Blind() []string {
 	return append([]string(nil), r.blind...)
 }
 
+// ConnectionOf answers the number r gave the connection conn sends on, the Connection of each
+// statement and round trip it sent, and false for a connection r does not record.
+func (r *SentStatements) ConnectionOf(conn *pgx.Conn) (int, bool) {
+	if conn == nil || conn.PgConn() == nil {
+		return 0, false
+	}
+	raw := conn.PgConn().Conn()
+	for raw != nil {
+		if sending, ok := raw.(*sendingConn); ok && sending.recorder == r {
+			return sending.number, true
+		}
+		wrapped, ok := raw.(interface{ NetConn() net.Conn })
+		if !ok || wrapped.NetConn() == raw {
+			return 0, false
+		}
+		raw = wrapped.NetConn()
+	}
+	return 0, false
+}
+
 func (r *SentStatements) record(statement SentStatement) {
 	r.mu.Lock()
 	r.sent = append(r.sent, statement)
@@ -349,6 +372,7 @@ type sendingConn struct {
 	listedPrepared []uint64
 	ran            bool
 	unlisted       bool
+	number         int
 }
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
@@ -358,7 +382,7 @@ func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
 	recorder.mu.Unlock()
 	return &sendingConn{
 		Conn: conn, recorder: recorder, prepared: map[string]sentPrepared{}, portals: map[string]sentPortal{},
-		trip: RoundTrip{Connection: number},
+		trip: RoundTrip{Connection: number}, number: number,
 	}
 }
 
@@ -697,6 +721,7 @@ func (c *sendingConn) dataRow(body []byte) {
 
 func (c *sendingConn) record(statement SentStatement) {
 	statement.ConnectionFirst = !c.ran
+	statement.Connection = c.number
 	c.ran = true
 	statement.Rows, statement.MaxColumnBytes, statement.ResultBytes = c.rows, c.maxColumn, c.resultBytes
 	c.rows, c.maxColumn, c.resultBytes = 0, 0, 0
