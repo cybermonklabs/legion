@@ -20,6 +20,7 @@ import {
 } from "./broker-request";
 import type { DpopKey } from "./dpop";
 import { messageOf } from "./error-text";
+import { SIGNIN_COMMAND } from "./signins";
 import type { SubjectToken, TokenSource } from "./source";
 import {
   BrokerRefusedError,
@@ -34,6 +35,8 @@ import {
 } from "./token-errors";
 import {
   ACTOR_TOKEN_TYPE_MACHINE,
+  ANSWER_ISSUED_PROJECTS,
+  ANSWER_PROJECTS,
   ANSWER_PROJECTS_REQUIRED,
   EXCHANGE_CLIENT_ID,
   FORM_APPROVE,
@@ -224,6 +227,7 @@ export class BrokerTokenClient {
   readonly #approveRequest: boolean;
   readonly #paths: string;
   #replaces: string;
+  #leftOut = "";
   readonly #now: () => number;
   readonly #attemptMs: number;
   readonly #sleep: (ms: number, signal?: AbortSignal, holdsProcess?: boolean) => Promise<void>;
@@ -611,7 +615,23 @@ export class BrokerTokenClient {
       },
       progress
     );
-    return this.#read(endpoint, answered, raw);
+    const token = this.#read(endpoint, answered, raw);
+    this.#sayLeftOut(answered);
+    return token;
+  }
+
+  #sayLeftOut(answered: TokenEndpointResponse): void {
+    const named = answered[ANSWER_PROJECTS];
+    const leftOut =
+      Array.isArray(answered[ANSWER_ISSUED_PROJECTS]) && Array.isArray(named)
+        ? this.#projects.filter((project) => !named.includes(project)).join(", ")
+        : "";
+    if (leftOut !== "" && leftOut !== this.#leftOut) {
+      this.#log(
+        `the token of ${this.describe()} does not name ${leftOut}: a login that a machine gets by itself names only projects that Dispatch says are public and that its person sees. To work on a private project, sign in on this machine with \`${SIGNIN_COMMAND}\``
+      );
+    }
+    this.#leftOut = leftOut;
   }
 
   async proxyPlaceholder(signal?: AbortSignal): Promise<ProxyPlaceholder> {
