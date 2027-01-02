@@ -31,16 +31,21 @@ func (r *Registry) TakeReturn(ctx context.Context, sessionID string, stay uint64
 		case err != nil && !none:
 			return err
 		}
-		had, err := before()
-		if err != nil || had && none {
-			return err
+		had := false
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			if had, err = before(); err != nil {
+				return err
+			}
+		}
+		if had {
+			topics = nil
 		}
 		row := cur.Interest
 		if none {
 			row = Interest{Stopped: true}
 		}
 		row.SessionID, row.Stay = sessionID, stay
-		if !had {
+		{
 			row.UpdatedAt = r.now().UnixMilli()
 			lanes := slices.DeleteFunc(slices.Clone(cur.Topics), func(topic string) bool {
 				_, lane := bus.ControllerNoticeRole(topic)
