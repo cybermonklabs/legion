@@ -29,7 +29,7 @@ func turnsOnState(t *testing.T, process *turnProcess) turnScene {
 	}
 }
 
-func TestAStateWriteOfAnIssueWhoseBlockerHasAnotherWaiterIsTaken(t *testing.T) {
+func TestAStateWriteDoesNotWaitForTheProjectOfAnotherWaiterOfItsBlocker(t *testing.T) {
 	t.Parallel()
 	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
 	turnProject(t, process.handler, "TEST")
@@ -38,7 +38,9 @@ func TestAStateWriteOfAnIssueWhoseBlockerHasAnotherWaiterIsTaken(t *testing.T) {
 	issue, other := turnIssue(t, process.handler, "TEST", "It waits", "").Key, turnIssue(t, process.handler, "OTHER", "It waits too", "").Key
 	waits := map[string]any{"blocked_by": []string{blocker}}
 	requireTurnsSucceed(t, process.send(t, turnPatch(issue, "the issue's blocker", waits)), process.send(t, turnPatch(other, "the other issue's blocker", waits)))
-	requireTurnsSucceed(t, process.send(t, turnState(issue, "the state of the issue", map[string]any{"status": "in_progress"})))
+	release := storetest.HoldInTurn(t, process.seen, store.ProjectOwner("OTHER"))
+	process.requireAnswered(t, process.send(t, turnState(issue, "the state of the issue", map[string]any{"status": "in_progress"})), "while another write holds the project of the other waiter")
+	release()
 }
 
 func TestAStateWriteClosesPastADocumentWhoseFailedRoomIsStillClosing(t *testing.T) {

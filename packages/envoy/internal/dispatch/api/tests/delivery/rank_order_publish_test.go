@@ -646,12 +646,12 @@ func TestAnOrderThatWaitedForAProcessIsPublishedWithNoNotice(t *testing.T) {
 
 func TestAnOrderIsPublishedWithinTenSecondsOfItsSave(t *testing.T) {
 	t.Parallel()
-	const ordered, oneByOne, atOnce, limit = 600, 20, 10, 10
+	const ordered, oneByOne, atOnce, limit = 11_160, 20, 10, 10
 	tour := testserver.NewRouteTour(t)
 	keys := apitest.CreateListedIssues(t, tour.Handler, "CORE", oneByOne+atOnce)
 	apitest.SeedExec(t, tour.Database, "the order of CORE", `
 		insert into issues (key, project_key, number, title, status, created_by, rank)
-		select 'CORE-' || n, 'CORE', n, 'In the order', 'todo', '{"kind":"user","id":"alice"}', 'm' || lpad(n::text, 4, '0')
+		select 'CORE-' || n, 'CORE', n, 'In the order', 'todo', '{"kind":"user","id":"alice"}', 'm' || lpad(n::text, 5, '0')
 		  from generate_series(1001, 1000 + $1::int) n`, ordered)
 	apitest.SeedExec(t, tour.Database, "the issues to close", `update issues set status = 'in_progress' where key = any($1)`, keys)
 	testserver.RunTaskDependencyOutbox(t, tour)
