@@ -172,7 +172,7 @@ func TestTaskDependencyKeepsAcceptedLegacyPassUntilBlockersChange(t *testing.T) 
 	apitest.WantStatus(t, "finish an earlier blocker under the legacy board rules", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch,
 		"/api/v2/issues/"+legacyBlocker.Key, map[string]string{"status": "done"}, "alice"), http.StatusOK)
 	apitest.WantStatus(t, "declare the legacy prerequisite", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string][]string{"blocked_by": {legacyBlocker.Key}}), http.StatusOK)
+		map[string][]string{"needs": {legacyBlocker.Key}}), http.StatusOK)
 	issue, attempt, binding := rig.Issue.Key, uuid.NewString(), uuid.NewString()
 	worker := rig.Worker(t, "session-legacy-blocked-work")
 	rig.WriteStep(t, rig.Issue, attempt, apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))))
@@ -222,10 +222,10 @@ func TestTaskDependencyKeepsAcceptedLegacyPassUntilBlockersChange(t *testing.T) 
 	check(true, false)
 	newBlocker := rig.RouteTour.Issue(t)
 	apitest.WantStatus(t, "change the declared blocker after the accepted result", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string][]string{"blocked_by": {newBlocker.Key}}), http.StatusOK)
+		map[string][]string{"needs": {newBlocker.Key}}), http.StatusOK)
 	check(false, false)
 	apitest.WantStatus(t, "remove the changed blocker", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string][]string{"blocked_by": {}}), http.StatusOK)
+		map[string][]string{"needs": {}}), http.StatusOK)
 	check(false, true)
 }
 

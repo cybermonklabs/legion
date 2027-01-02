@@ -175,7 +175,7 @@ func TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission(t *testing.
 	// A person's done records an ordinary close, which meets no waiter (issue_unmet_blockers, R22,
 	// R40); the blocker is met by the verified close a close request records.
 	issuestest.RecordCloseDisposition(t, rig.Database, blocker, model.IssueCloseVerified)
-	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
+	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "needs": []string{blocker}})
 	sequence := readIssueSequence(t, rig.Database, key)
 	admitter, admitterPID := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(rig.Served)))
 	reopener, reopenerPID := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(rig.Served)))

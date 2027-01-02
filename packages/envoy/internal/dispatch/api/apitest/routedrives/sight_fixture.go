@@ -147,7 +147,7 @@ func sightFixtureOn(t *testing.T, rig *testserver.BrokerTokenRig, seed func(*Sig
 	fixture.HiddenChild = apitest.CreatedIssue(t, "file HIDDEN's child of SEEN's issue", rig.AsPerson(t, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": apitest.SightHidden, "title": "A HIDDEN child" + plant("planted11child", "the title of a hidden child of a visible issue", "a HIDDEN issue under SEEN's first issue"), "parent": fixture.Seen.Issue, "force": true})).Key
 	fixture.SeenWaiting = apitest.CreatedIssue(t, "file SEEN's issue blocked by HIDDEN's", rig.AsPerson(t, http.MethodPost, "/api/v2/issues",
-		map[string]any{"project": apitest.SightSeen, "title": "Waiting on another", "blocked_by": []string{fixture.Hidden.Issue}, "force": true})).Key
+		map[string]any{"project": apitest.SightSeen, "title": "Waiting on another", "needs": []string{fixture.Hidden.Issue}, "force": true})).Key
 	apitest.SeedExec(t, rig.Database, "label HIDDEN's issue", `update issues set labels = array['HIDDEN''s label'] where key = $1`, fixture.Hidden.Issue)
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		insert into artifacts (session_id, slug, name, kind, created_by)

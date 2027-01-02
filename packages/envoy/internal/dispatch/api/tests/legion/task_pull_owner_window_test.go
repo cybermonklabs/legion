@@ -31,7 +31,7 @@ func TestAPlanOfAMergedPullRequestWaitsForEachIssueThatItTellsBeforeItChangesARo
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	landed := testserver.NewRule7Issue(t, rig, "Its pull request landed through the one that the plan names")
 	waiting := testserver.NewRule7Issue(t, rig, "Waits for the issue that landed")
-	testserver.WriteRule7Issue(t, rig, waiting, map[string]any{"blocked_by": []string{landed}})
+	testserver.WriteRule7Issue(t, rig, waiting, map[string]any{"needs": []string{landed}})
 	at := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
 	named := delivery.PullRequestHead{
 		Repo: repo, Number: 73, HeadSHA: apitest.TaskWorkflowHead, HeadRef: "deps/x", VerifiedHeadRepository: repo, BaseRef: "main",

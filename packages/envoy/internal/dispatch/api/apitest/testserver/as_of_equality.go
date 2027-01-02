@@ -74,7 +74,7 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 	w.parentOwner = model.SearchOwner{Kind: "issue", Key: parent.Key, Title: "Read the past as it was", Status: "triage"}
 	w.child = apitest.AsOfIssue(t, handler, map[string]any{
 		"project": apitest.AsOfProject, "title": "A child that waits on the blocker", "parent": w.Parent,
-		"blocked_by": []string{w.other}, "labels": []string{"child"},
+		"needs": []string{w.other}, "labels": []string{"child"},
 	}).Key
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.Parent,
 		map[string]any{"external_links": []map[string]string{{"url": apitest.AsOfExternalURL}}}, "alice")

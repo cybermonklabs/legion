@@ -498,7 +498,7 @@ func TestTheLimitOfBlockersCountsTheOnesItsWriterSees(t *testing.T) {
 		map[string]any{"project": apitest.SightHidden, "title": secondTitle, "force": true}, apitest.SightControl)).Key
 	hidden := []string{reads.Hidden.Issue, second}
 	apitest.RequireTaken(t, "a member of HIDDEN adds a second hidden blocker", patch(apitest.SightControl, map[string]any{"needs_add": []string{second}}), http.StatusOK)
-	apitest.RequireTaken(t, "an outsider writes one blocker less than the limit", patch(apitest.SightOutsider, map[string]any{"blocked_by": public[:limit-1]}), http.StatusOK)
+	apitest.RequireTaken(t, "an outsider writes one blocker less than the limit", patch(apitest.SightOutsider, map[string]any{"needs": public[:limit-1]}), http.StatusOK)
 	apitest.RequireTaken(t, "an outsider adds the last blocker that the limit leaves them",
 		patch(apitest.SightOutsider, map[string]any{"needs_add": public[limit-1 : limit]}), http.StatusOK)
 	requireHeld := func(what string, want int) {
@@ -542,7 +542,7 @@ func TestAWriteOfTheBlockersKeepsTheOnesItsWriterDoesNotSee(t *testing.T) {
 			fields func(seen []string) map[string]any
 			seen   []string
 		}{
-			{"the list it read, sent back", func(seen []string) map[string]any { return map[string]any{"blocked_by": seen} }, []string{reads.belowHidden}},
+			{"the list it read, sent back", func(seen []string) map[string]any { return map[string]any{"needs": seen} }, []string{reads.belowHidden}},
 			{"one more in the list it read", func(seen []string) map[string]any {
 				return map[string]any{"needs": append(slices.Clone(seen), reads.belowHiddenLeaf)}
 			}, []string{reads.belowHidden, reads.belowHiddenLeaf}},
@@ -552,7 +552,7 @@ func TestAWriteOfTheBlockersKeepsTheOnesItsWriterDoesNotSee(t *testing.T) {
 			{"the hidden one taken away by name", func([]string) map[string]any {
 				return map[string]any{"needs_remove": []string{reads.Hidden.Issue}}
 			}, []string{reads.belowHidden}},
-			{"an empty list", func([]string) map[string]any { return map[string]any{"blocked_by": []string{}} }, []string{}},
+			{"an empty list", func([]string) map[string]any { return map[string]any{"needs": []string{}} }, []string{}},
 			{"one added to a list that reads empty", func([]string) map[string]any {
 				return map[string]any{"needs_add": []string{reads.belowHidden}}
 			}, []string{reads.belowHidden}},

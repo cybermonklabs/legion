@@ -191,7 +191,7 @@ func TestIssueCreateWarnsOfLabelsOnlyWhenTheirValidationIsReached(t *testing.T) 
 				code   string
 				warn   bool
 			}{
-				{"too many blockers", map[string]any{"blocked_by": strings.Fields(strings.Repeat("WARN-1 ", 21))}, "BLOCKED_BY_INPUT", false},
+				{"too many blockers", map[string]any{"needs": strings.Fields(strings.Repeat("WARN-1 ", 21))}, "NEEDS_INPUT", false},
 				{"invalid project", map[string]any{"project": "not/a/project"}, "INVALID_ISSUE", false},
 				{"missing title", map[string]any{"title": ""}, "INVALID_ISSUE", false},
 				{"long title", map[string]any{"title": strings.Repeat("x", 1001)}, "CAP_EXCEEDED", false},

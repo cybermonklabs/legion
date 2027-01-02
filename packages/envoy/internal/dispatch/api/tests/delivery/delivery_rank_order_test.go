@@ -34,13 +34,13 @@ func TestDeliveryRankOrderRanksIssuesOfAnyProjects(t *testing.T) {
 	a2 := rig.Issue(t, a, "a2", nil)
 	b3 := rig.Issue(t, b, "b3", nil)
 	x3 := rig.Issue(t, a, "Three links down", nil)
-	x2 := rig.Issue(t, b, "Two links down", map[string]any{"blocked_by": []string{x3}})
-	x1 := rig.Issue(t, a, "One link down", map[string]any{"blocked_by": []string{x2}})
-	top := rig.Issue(t, b, "Top of the board", map[string]any{"blocked_by": []string{x1}})
-	nonWinning := rig.Issue(t, a, "Non-winning dependent", map[string]any{"blocked_by": []string{x2}})
+	x2 := rig.Issue(t, b, "Two links down", map[string]any{"needs": []string{x3}})
+	x1 := rig.Issue(t, a, "One link down", map[string]any{"needs": []string{x2}})
+	top := rig.Issue(t, b, "Top of the board", map[string]any{"needs": []string{x1}})
+	nonWinning := rig.Issue(t, a, "Non-winning dependent", map[string]any{"needs": []string{x2}})
 	foot := rig.Issue(t, b, "Beyond the done link end", nil)
-	mid := rig.Issue(t, a, "Done link end", map[string]any{"blocked_by": []string{foot}})
-	broken := rig.Issue(t, b, "Top of a broken chain", map[string]any{"blocked_by": []string{mid}})
+	mid := rig.Issue(t, a, "Done link end", map[string]any{"needs": []string{foot}})
+	broken := rig.Issue(t, b, "Top of a broken chain", map[string]any{"needs": []string{mid}})
 	for issue, rank := range map[string]string{
 		top: "a", broken: "b", b1: "f", a1: "m", a2: "q", b3: "q", b2: "t", foot: "w", x1: "x", x2: "y", x3: "z", nonWinning: "zz",
 	} {
@@ -144,9 +144,9 @@ func TestDeliveryRankOrderReadsNoIssueTheCallerCannotRead(t *testing.T) {
 	b2 := rig.Issue(t, apitest.BrokerTestProject, "b2", nil)
 	foot := rig.Issue(t, apitest.BrokerTestProject, "Foot of a chain through a private issue", nil)
 	const title, middle = "Hidden dependent lending its rank", "Hidden middle of a chain"
-	hidden := rig.Issue(t, apitest.PrivateTestProject, title, map[string]any{"blocked_by": []string{b2}})
-	mid := rig.Issue(t, apitest.PrivateTestProject, middle, map[string]any{"blocked_by": []string{foot}})
-	top := rig.Issue(t, apitest.BrokerTestProject, "Top of a chain through a private issue", map[string]any{"blocked_by": []string{mid}})
+	hidden := rig.Issue(t, apitest.PrivateTestProject, title, map[string]any{"needs": []string{b2}})
+	mid := rig.Issue(t, apitest.PrivateTestProject, middle, map[string]any{"needs": []string{foot}})
+	top := rig.Issue(t, apitest.BrokerTestProject, "Top of a chain through a private issue", map[string]any{"needs": []string{mid}})
 	for issue, rank := range map[string]string{hidden: "a", top: "b", b1: "f", a1: "m", mid: "n", b2: "t", foot: "w"} {
 		apitest.SetBoardRank(t, rig.Database, issue, rank)
 	}

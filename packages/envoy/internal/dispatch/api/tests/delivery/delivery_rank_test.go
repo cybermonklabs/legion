@@ -118,7 +118,7 @@ func TestDeliveryRankRouteComparesHoldersWithoutUnreadableInputs(t *testing.T) {
 	waiter := rig.Issue(t, key, "Waiting issue", nil)
 	low := rig.Issue(t, key, "Lower holder", nil)
 	borrower := rig.Issue(t, key, "Holder with higher inherited rank", nil)
-	hidden := rig.Issue(t, apitest.PrivateTestProject, "Hidden holder lender", map[string]any{"blocked_by": []string{borrower}})
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Hidden holder lender", map[string]any{"needs": []string{borrower}})
 	for issue, rank := range map[string]string{hidden: "a", waiter: "m", borrower: "y", low: "z"} {
 		apitest.SetBoardRank(t, rig.Database, issue, rank)
 	}
@@ -153,7 +153,7 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	candidate := rig.Issue(t, project, "Prerequisite", nil)
 	middle := rig.Issue(t, project, "Issue at the middle of the board", nil)
 	const links = 33
-	first := rig.Issue(t, project, "Dependent 1", map[string]any{"blocked_by": []string{candidate}})
+	first := rig.Issue(t, project, "Dependent 1", map[string]any{"needs": []string{candidate}})
 	apitest.SetBoardRank(t, rig.Database, first, "y01")
 	var previous string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `
@@ -183,7 +183,7 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 		where first.key = $1 and terminal.key = $2 and dependent.project_key = first.project_key
 		  and dependent.number between first.number + 1 and terminal.number
 	`, first, previous)
-	last := rig.Issue(t, project, fmt.Sprintf("Dependent %d", links), map[string]any{"blocked_by": []string{previous}})
+	last := rig.Issue(t, project, fmt.Sprintf("Dependent %d", links), map[string]any{"needs": []string{previous}})
 	apitest.SetBoardRank(t, rig.Database, last, fmt.Sprintf("y%02d", links))
 	apitest.SetBoardRank(t, rig.Database, last, "a")
 	apitest.SetBoardRank(t, rig.Database, middle, "m")
@@ -207,7 +207,7 @@ func TestDeliveryRankRouteReadsOnlyReadableInputs(t *testing.T) {
 	path := "/api/v2/projects/" + key + "/delivery-rank"
 	candidate := rig.Issue(t, key, "Prerequisite", nil)
 	middle := rig.Issue(t, key, "Issue at the middle of the board", nil)
-	lender := rig.Issue(t, apitest.PrivateTestProject, "Dependency lending its rank", map[string]any{"blocked_by": []string{candidate}})
+	lender := rig.Issue(t, apitest.PrivateTestProject, "Dependency lending its rank", map[string]any{"needs": []string{candidate}})
 	for issue, rank := range map[string]string{lender: "a", middle: "m", candidate: "z"} {
 		apitest.SetBoardRank(t, rig.Database, issue, rank)
 	}

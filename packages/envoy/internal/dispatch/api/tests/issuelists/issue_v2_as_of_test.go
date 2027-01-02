@@ -646,7 +646,7 @@ func TestAV2IssueReadAtACutHidesAPrivateProjectsIssues(t *testing.T) {
 	goal := apitest.CreateTestPriority(t, rig.Handler, map[string]any{"title": "A goal of the private parent"}, apitest.BrokerTestPerson).ID
 	hiddenParent := rig.Issue(t, apitest.PrivateTestProject, "The concealed parent", map[string]any{"priority": 1, "advances": []string{goal}})
 	hiddenBlocker := rig.Issue(t, apitest.PrivateTestProject, "The concealed blocker", nil)
-	shown := rig.Issue(t, seen, "An issue under a private one", map[string]any{"parent": hiddenParent, "blocked_by": []string{hiddenBlocker}})
+	shown := rig.Issue(t, seen, "An issue under a private one", map[string]any{"parent": hiddenParent, "needs": []string{hiddenBlocker}})
 	rig.Issue(t, apitest.PrivateTestProject, "The concealed child", map[string]any{"parent": shown})
 	whilePublic := apitest.DatabaseCut(t, rig.Database)
 	apitest.AwaitDatabasePast(t, rig.Database, whilePublic.Time())

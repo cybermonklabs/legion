@@ -71,11 +71,11 @@ func TestALimitedMemberWhileNoProjectIsPrivate(t *testing.T) {
 	seenBlocker := rig.Issue(t, seen, "A blocker that is seen", nil)
 	otherBlocker := rig.Issue(t, seen, "Another blocker that is seen", nil)
 	newWork := func(title string) string {
-		return rig.Issue(t, seen, title, map[string]any{"parent": above, "blocked_by": []string{blocker, seenBlocker}})
+		return rig.Issue(t, seen, title, map[string]any{"parent": above, "needs": []string{blocker, seenBlocker}})
 	}
 	work := newWork("The work")
 	child := rig.Issue(t, unseen, "A child of the unseen project", map[string]any{"parent": work})
-	seenChild := rig.Issue(t, seen, "A child that is seen", map[string]any{"parent": work, "blocked_by": []string{blocker}})
+	seenChild := rig.Issue(t, seen, "A child that is seen", map[string]any{"parent": work, "needs": []string{blocker}})
 
 	send := func(t *testing.T, login, method, path string, body any, status int) string {
 		t.Helper()
@@ -132,7 +132,7 @@ func TestALimitedMemberWhileNoProjectIsPrivate(t *testing.T) {
 		}{
 			{"a title", map[string]any{"title": "Another title"}, func() string { return above + " | " + seenBlocker + "," + blocker }},
 			{"needs []", map[string]any{"needs": []string{}}, func() string { return above + " | " + blocker }},
-			{"blocked_by []", map[string]any{"blocked_by": []string{}}, func() string { return above + " | " + blocker }},
+			{"needs [] and blocked_by []", map[string]any{"needs": []string{}, "blocked_by": []string{}}, func() string { return above + " | " + blocker }},
 			{"needs of another seen issue", map[string]any{"needs": []string{otherBlocker}}, func() string { return above + " | " + otherBlocker + "," + blocker }},
 			{"parent null", map[string]any{"parent": nil}, func() string { return above + " | " + seenBlocker + "," + blocker }},
 		} {

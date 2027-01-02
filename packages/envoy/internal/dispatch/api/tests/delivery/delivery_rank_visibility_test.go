@@ -101,8 +101,8 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 		absent[route.name] = deliveryRankBodyWithoutTime(t, response)
 	}
 	const hiddenTitle, doneTitle = "Unreadable rank lender", "Unreadable done boundary"
-	h := rig.Issue(t, apitest.PrivateTestProject, hiddenTitle, map[string]any{"blocked_by": []string{b2}})
-	q := rig.Issue(t, apitest.PrivateTestProject, doneTitle, map[string]any{"blocked_by": []string{b2}})
+	h := rig.Issue(t, apitest.PrivateTestProject, hiddenTitle, map[string]any{"needs": []string{b2}})
+	q := rig.Issue(t, apitest.PrivateTestProject, doneTitle, map[string]any{"needs": []string{b2}})
 	apitest.SetBoardRank(t, rig.Database, h, "a")
 	apitest.SeedExec(t, rig.Database, "the private boundary", `update issues set status = 'done', closed_at = now() where key = $1`, q)
 	apitest.SeedExec(t, rig.Database, "private issue sequences", `update issues set last_seq = 800008123 where key = any($1)`, []string{h, q})
@@ -201,7 +201,7 @@ func TestDeliveryRankRoutesRestrictPublicInputsToTheCredentialList(t *testing.T)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	b1 := rig.Issue(t, apitest.BrokerTestProject, "b1", nil)
 	b2 := rig.Issue(t, apitest.BrokerTestProject, "b2", nil)
-	h := rig.Issue(t, apitest.PrivateTestProject, "Public lender outside the credential list", map[string]any{"blocked_by": []string{b2}})
+	h := rig.Issue(t, apitest.PrivateTestProject, "Public lender outside the credential list", map[string]any{"needs": []string{b2}})
 	for key, rank := range map[string]string{h: "a", b1: "m", b2: "z"} {
 		apitest.SetBoardRank(t, rig.Database, key, rank)
 	}

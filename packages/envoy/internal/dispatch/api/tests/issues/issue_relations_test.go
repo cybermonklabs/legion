@@ -82,13 +82,19 @@ func TestIssueDependencySpellingsShareAnswersAndEvents(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	keys := apitest.CreateListedIssues(t, handler, "DUALS", 3)
-	for _, version := range []string{"v1", "v2"} {
-		for _, spelling := range []string{"blocked_by", "needs", "both", "ignored malformed blocked_by"} {
+	for version, spellings := range map[string][]string{
+		"v1": {"blocked_by", "needs", "the same in both", "both", "ignored malformed blocked_by"},
+		"v2": {"needs", "the same in both"},
+	} {
+		for _, spelling := range spellings {
 			body := func(target string) map[string]any {
 				fields := map[string]any{}
 				switch spelling {
 				case "blocked_by":
 					fields["blocked_by"] = []string{target}
+				case "the same in both":
+					fields["needs"] = []string{target}
+					fields["blocked_by"] = []string{target, target}
 				case "both":
 					fields["needs"] = []string{target}
 					fields["blocked_by"] = []string{keys[2]}
@@ -193,8 +199,8 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		{http.MethodPatch, "/api/v2/issues/" + keys[0], "needs", "NEEDS_INPUT", "needs must be an array of issue keys"},
 		{http.MethodPost, "/api/v1/issues", "blocked_by", "INVALID_JSON", "blocked_by takes a list, not a string"},
 		{http.MethodPatch, "/api/v1/issues/" + keys[0], "blocked_by", "INVALID_JSON", "blocked_by takes a list, not a string"},
-		{http.MethodPost, "/api/v2/issues", "blocked_by", "INVALID_JSON", "blocked_by takes a list, not a string"},
-		{http.MethodPatch, "/api/v2/issues/" + keys[0], "blocked_by", "INVALID_JSON", "blocked_by takes a list, not a string"},
+		{http.MethodPost, "/api/v2/issues", "blocked_by", "NEEDS_INPUT", "blocked_by is named needs here"},
+		{http.MethodPatch, "/api/v2/issues/" + keys[0], "blocked_by", "NEEDS_INPUT", "blocked_by is named needs here"},
 	} {
 		before := apitest.ReadIssue(t, handler, keys[0], "alice")
 		body := map[string]any{"project": "SPELL", "title": "Refused relation write", "force": true, row.field: "not an array"}
@@ -206,8 +212,6 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 	for _, row := range []struct{ method, path string }{
 		{http.MethodPost, "/api/v1/issues"},
 		{http.MethodPatch, "/api/v1/issues/" + keys[0]},
-		{http.MethodPost, "/api/v2/issues"},
-		{http.MethodPatch, "/api/v2/issues/" + keys[0]},
 	} {
 		before := apitest.ReadIssue(t, handler, keys[0], "alice")
 		body := map[string]any{"project": "SPELL", "title": "Refused relation write", "force": true, "needs": nil, "blocked_by": "not an array"}
@@ -223,6 +227,7 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		{http.MethodPatch, "/api/v2/issues/" + keys[0]},
 	} {
 		const head = `{"project":"SPELL","title":"Refused relation write`
+		namedNeeds := strings.HasPrefix(route.path, "/api/v2/")
 		for _, row := range []struct {
 			name, raw, code, text string
 		}{
@@ -240,6 +245,9 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 			{"malformed duplicate before labels", head + `","blocked_by":"bad","labels":42,"blocked_by":[]}`, "INVALID_JSON", "blocked_by takes a list, not a string"},
 			{"labels before malformed duplicate", head + `","blocked_by":[],"labels":42,"blocked_by":"bad"}`, "INVALID_JSON", "labels takes a list, not a number"},
 		} {
+			if namedNeeds && (row.name == "an element of blocked_by" || row.name == "blocked_by beside a NUL") {
+				row.code, row.text = "NEEDS_INPUT", "blocked_by is named needs here"
+			}
 			before := apitest.ReadIssue(t, handler, keys[0], "alice")
 			request := apitest.RawJSONRequest(route.method, route.path, row.raw)
 			request.Header.Set("X-Dispatch-User", "alice")
@@ -254,7 +262,7 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 	for _, row := range []struct {
 		field, code, key string
 	}{
-		{"blocked_by", "INVALID_JSON", "bad-blocked-by-idem"},
+		{"blocked_by", "NEEDS_INPUT", "bad-blocked-by-idem"},
 		{"needs", "NEEDS_INPUT", "bad-needs-idem"},
 	} {
 		body := map[string]any{"project": "SPELL", "title": "Refused relation write", row.field: "bad"}
@@ -311,15 +319,15 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		}
 	}
 	arrayOpt := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], map[string]any{
-		"status": "todo", "blocked_by": []string{}, "dry_run": true,
+		"status": "todo", "needs": []string{}, "dry_run": true,
 	}, "alice")
-	apitest.RequireRefusal(t, "v2 status-change with a blocked_by array", arrayOpt, "STATUS_CHANGE_INPUT", "")
+	apitest.RequireRefusal(t, "v2 status-change with a needs array", arrayOpt, "STATUS_CHANGE_INPUT", "")
 	for _, row := range []struct {
 		name, path string
 		body       map[string]any
 		want       []string
 	}{
-		{"needs:null beside blocked_by [X]", "/api/v2/issues/" + keys[0], map[string]any{"needs": nil, "blocked_by": []string{keys[2]}}, []string{keys[2]}},
+		{"needs:null beside blocked_by [X]", "/api/v1/issues/" + keys[0], map[string]any{"needs": nil, "blocked_by": []string{keys[2]}}, []string{keys[2]}},
 		{"needs [] beside blocked_by [X]", "/api/v1/issues/" + keys[0], map[string]any{"needs": []string{}, "blocked_by": []string{keys[1]}}, []string{}},
 	} {
 		written := apitest.DispatchRequest(t, handler, http.MethodPatch, row.path, row.body, "alice")
@@ -354,13 +362,13 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		code, text         string
 	}{
 		{"unknown target", http.MethodPost, "/api/v1/issues", []string{"SPELL-999"}, "BLOCKED_BY_INPUT", "blocked_by issue SPELL-999 not found"},
-		{"unknown target", http.MethodPost, "/api/v2/issues", []string{"SPELL-999"}, "BLOCKED_BY_INPUT", "blocked_by issue SPELL-999 not found"},
+		{"unknown target", http.MethodPost, "/api/v2/issues", []string{"SPELL-999"}, "NEEDS_INPUT", "needs issue SPELL-999 not found"},
 		{"unknown target", http.MethodPatch, "/api/v1/issues/" + keys[0], []string{"SPELL-999"}, "BLOCKED_BY_INPUT", "blocked_by issue SPELL-999 not found"},
 		{"self", http.MethodPatch, "/api/v1/issues/" + keys[0], []string{keys[0]}, "BLOCKED_BY_INPUT", keys[0] + " cannot be blocked by itself"},
-		{"self", http.MethodPatch, "/api/v2/issues/" + keys[0], []string{keys[0]}, "BLOCKED_BY_INPUT", keys[0] + " cannot be blocked by itself"},
+		{"self", http.MethodPatch, "/api/v2/issues/" + keys[0], []string{keys[0]}, "NEEDS_INPUT", "needs cannot name " + keys[0] + " itself"},
 		{"over the cap", http.MethodPost, "/api/v1/issues", tooMany, "BLOCKED_BY_INPUT", "blocked_by is 1 over the"},
-		{"over the cap", http.MethodPatch, "/api/v2/issues/" + keys[0], tooMany, "BLOCKED_BY_INPUT", "blocked_by is 1 over the"},
-		{"no array", http.MethodPost, "/api/v2/issues", "bad", "INVALID_JSON", "blocked_by takes a list, not a string"},
+		{"over the cap", http.MethodPatch, "/api/v2/issues/" + keys[0], tooMany, "NEEDS_INPUT", "needs is 1 over the"},
+		{"no array", http.MethodPost, "/api/v2/issues", "bad", "NEEDS_INPUT", "needs must be an array of issue keys"},
 		{"no array", http.MethodPatch, "/api/v1/issues/" + keys[0], "bad", "INVALID_JSON", "blocked_by takes a list, not a string"},
 	} {
 		before := apitest.ReadIssue(t, handler, keys[0], "alice")
@@ -393,6 +401,52 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 	var refused int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from issues where title = 'Refused relation write'`).Scan(&refused); err != nil || refused != 0 {
 		t.Fatalf("refused writes stored %d issues, err %v", refused, err)
+	}
+}
+
+// TestV2TakesBlockedByOnlyBesideTheSameNeeds holds /api/v2 to the dispatch commands of earlier
+// releases, which send the issues that an issue needs under both names, and to the refusal of each
+// other body with blocked_by, whose dependency would be lost if the server passed over it.
+func TestV2TakesBlockedByOnlyBesideTheSameNeeds(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	keys := apitest.CreateListedIssues(t, handler, "BESIDE", 3)
+	one, other := keys[1], keys[2]
+	for _, tc := range []struct {
+		name             string
+		needs, blockedBy any
+		want             []string
+	}{
+		{name: "one issue under both names", needs: []string{one}, blockedBy: []string{one}, want: []string{one}},
+		{name: "two issues in another order, one of them twice", needs: []string{one, other}, blockedBy: []string{other, one, other}, want: []string{one, other}},
+		{name: "two empty lists", needs: []string{}, blockedBy: []string{}, want: []string{}},
+		{name: "two different lists", needs: []string{one}, blockedBy: []string{other}},
+		{name: "a longer blocked_by", needs: []string{one}, blockedBy: []string{one, other}},
+		{name: "blocked_by beside an empty needs", needs: []string{}, blockedBy: []string{one}},
+		{name: "blocked_by beside a null needs", blockedBy: []string{one}},
+	} {
+		title := "Sent with " + tc.name
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
+			map[string]any{"project": "BESIDE", "title": title, "force": true, "needs": tc.needs, "blocked_by": tc.blockedBy}, "alice")
+		patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0],
+			map[string]any{"needs": tc.needs, "blocked_by": tc.blockedBy}, "alice")
+		if tc.want != nil {
+			if created.Code != http.StatusCreated || patched.Code != http.StatusOK {
+				t.Fatalf("%s: the create answers %d %s and the patch %d %s", tc.name, created.Code, created.Body.String(), patched.Code, patched.Body.String())
+			}
+			requireIssueWaits(t, "the create with "+tc.name, apitest.DecodeBody[map[string]json.RawMessage](t, created), tc.want)
+			requireIssueWaits(t, "the patch with "+tc.name, apitest.DecodeBody[map[string]json.RawMessage](t, patched), tc.want)
+			continue
+		}
+		apitest.RequireRefusal(t, "the create with "+tc.name, created, "NEEDS_INPUT", "send the issues that this one needs as needs")
+		apitest.RequireRefusal(t, "the patch with "+tc.name, patched, "NEEDS_INPUT", "send the issues that this one needs as needs")
+		var stored int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from issues where title = $1`, title).Scan(&stored); err != nil || stored != 0 {
+			t.Errorf("the refused create with %s stored %d issues, err %v", tc.name, stored, err)
+		}
+		if kept := apitest.ReadIssue(t, handler, keys[0], "alice"); len(kept.BlockedBy) != 0 {
+			t.Errorf("after the refused patch with %s %s needs %v, want nothing, as before it", tc.name, keys[0], kept.BlockedBy)
+		}
 	}
 }
 

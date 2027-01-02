@@ -62,7 +62,7 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 	a := rig.Issue(t, apitest.BrokerTestProject, "First on the board", nil)
 	b := rig.Issue(t, apitest.BrokerTestProject, "Second on the board", nil)
 	c := rig.Issue(t, apitest.BrokerTestProject, "Last on the board", nil)
-	hidden := rig.Issue(t, apitest.PrivateTestProject, "Hidden and first of all", map[string]any{"blocked_by": []string{c}})
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Hidden and first of all", map[string]any{"needs": []string{c}})
 	for key, rank := range map[string]string{a: "m", b: "n", c: "o", hidden: "a"} {
 		apitest.SetBoardRank(t, rig.Database, key, rank)
 	}
@@ -303,7 +303,7 @@ func TestARequestsMergePublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 			rig := newRankRig(t)
 			apitest.EnablePlannedBlockerDelivery(t, rig.Database)
 			blocker := rig.Issue(t, apitest.BrokerTestProject, "Blocks a hidden issue", nil)
-			first := rig.Issue(t, apitest.PrivateTestProject, "Hidden and waiting", map[string]any{"blocked_by": []string{blocker}})
+			first := rig.Issue(t, apitest.PrivateTestProject, "Hidden and waiting", map[string]any{"needs": []string{blocker}})
 			second := rig.Issue(t, apitest.PrivateTestProject, "Hidden and behind it", nil)
 			for key, rank := range map[string]string{blocker: "c", first: "a", second: "b"} {
 				apitest.SetBoardRank(t, rig.Database, key, rank)

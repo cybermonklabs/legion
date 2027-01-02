@@ -86,7 +86,7 @@ func newDeliveryWaiter(t *testing.T, rig testserver.TaskWorkflowRig, blocker str
 	t.Helper()
 	dependent := testserver.NewRule7Issue(t, rig, "Dependent of "+blocker)
 	testserver.WriteRule7Issue(t, rig, dependent, map[string]any{"status": "todo", "labels": []string{"legion"}})
-	testserver.WriteRule7Issue(t, rig, dependent, map[string]any{"blocked_by": []string{blocker}})
+	testserver.WriteRule7Issue(t, rig, dependent, map[string]any{"needs": []string{blocker}})
 	return dependent
 }
 
@@ -177,7 +177,7 @@ func TestABlockerIsMetByItsPlannedProtectedIntegrationsWhileItsIssueIsOpen(t *te
 
 	dependent := testserver.NewRule7Issue(t, rig, "Dependent of the delivered blocker")
 	testserver.WriteRule7Issue(t, rig, dependent, map[string]any{"status": "todo", "labels": []string{"legion"}})
-	testserver.WriteRule7Issue(t, rig, dependent, map[string]any{"blocked_by": []string{blocker}})
+	testserver.WriteRule7Issue(t, rig, dependent, map[string]any{"needs": []string{blocker}})
 
 	requireEligibility := func(what string, eligible bool, unmet []string) {
 		t.Helper()

@@ -76,6 +76,6 @@ func TestV2Refusals(t *testing.T) {
 		refusesTheLoop("a parent loop", root, map[string]any{"parent": child})
 		blocker := create("A loop's blocker", nil)
 		waiter := create("A loop's waiter", map[string]any{"blocked_by": []string{blocker}})
-		refusesTheLoop("a dependency loop", blocker, map[string]any{"blocked_by": []string{waiter}})
+		refusesTheLoop("a dependency loop", blocker, map[string]any{"needs": []string{waiter}})
 	})
 }

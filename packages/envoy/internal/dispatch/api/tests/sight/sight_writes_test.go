@@ -224,7 +224,7 @@ func (w *sightWalk) statuses(writer sightCaller) {
 	}
 	other := w.cited()
 	for pattern, path := range map[string]string{key1: one, key2: two} {
-		waits := w.try(writer, "", sightWrite{step: "it waits for a hidden issue", method: http.MethodPatch, pattern: pattern, path: path, body: map[string]any{"blocked_by": []string{other}}, sent: []string{other}, pair: true})
+		waits := w.try(writer, "", sightWrite{step: "it waits for a hidden issue", method: http.MethodPatch, pattern: pattern, path: path, body: map[string]any{"needs": []string{other}}, sent: []string{other}, pair: true})
 		if taken(waits) {
 			w.alice("the visible issue without its blocker", http.MethodPatch, one, map[string]any{"blocked_by": []string{}})
 		}

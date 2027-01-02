@@ -26,8 +26,8 @@ func TestDeliveryRankOrderExplainsLinkRemovalAndDoneReopening(t *testing.T) {
 			}
 			n := rig.Issue(t, otherTestProject, "N", nil)
 			u := rig.Issue(t, otherTestProject, "U", nil)
-			m := rig.Issue(t, apitest.BrokerTestProject, "M", map[string]any{"blocked_by": []string{n}})
-			h := rig.Issue(t, apitest.BrokerTestProject, "H", map[string]any{"blocked_by": []string{m}})
+			m := rig.Issue(t, apitest.BrokerTestProject, "M", map[string]any{"needs": []string{n}})
+			h := rig.Issue(t, apitest.BrokerTestProject, "H", map[string]any{"needs": []string{m}})
 			for key, rank := range map[string]string{h: "a", u: "m", m: "x", n: "z"} {
 				apitest.SetBoardRank(t, rig.Database, key, rank)
 			}
@@ -93,8 +93,8 @@ func TestDeliveryRankOrderHidesPrivateDoneBoundaries(t *testing.T) {
 				return out
 			}
 			absent := body()
-			q := rig.Issue(t, apitest.PrivateTestProject, "Private done boundary", map[string]any{"blocked_by": []string{n}})
-			behind := rig.Issue(t, apitest.PrivateTestProject, "Behind the private done boundary", map[string]any{"blocked_by": []string{q}})
+			q := rig.Issue(t, apitest.PrivateTestProject, "Private done boundary", map[string]any{"needs": []string{n}})
+			behind := rig.Issue(t, apitest.PrivateTestProject, "Behind the private done boundary", map[string]any{"needs": []string{q}})
 			for _, key := range []string{q, behind} {
 				response := rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": "done"})
 				if response.Code != http.StatusOK {
