@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -192,18 +193,73 @@ func nodeToken(node *pmdoc.Node) (string, error) { return writtenToken(node.Writ
 
 type reviewedDocumentKey struct{}
 
+type reviewedDocument struct {
+	token   string
+	written atomic.Pointer[WrittenDocument]
+}
+
+// WrittenDocument is what a write under WithReviewedDocument stored of its document: the markdown
+// that a read of the document serves, and the version the write made, 0 where it made none.
+type WrittenDocument struct {
+	Markdown string
+	Version  int
+}
+
 // WithReviewedDocument is ctx for a write of a command run's row that read the document as token:
 // ApplyOps and MarkQuote refuse it as a failed precondition where the document reads otherwise on
-// their own write fork.
+// their own write fork. Each write of a document under it hands over what it stored (Written).
 func WithReviewedDocument(ctx context.Context, token string) context.Context {
-	return context.WithValue(ctx, reviewedDocumentKey{}, token)
+	return context.WithValue(ctx, reviewedDocumentKey{}, &reviewedDocument{token: token})
+}
+
+// Written is what the last write of a document under ctx stored of it (WithReviewedDocument), or
+// nil where none wrote.
+func Written(ctx context.Context) *WrittenDocument {
+	if reviewed, _ := ctx.Value(reviewedDocumentKey{}).(*reviewedDocument); reviewed != nil {
+		return reviewed.written.Load()
+	}
+	return nil
+}
+
+// keepWritten is what the write under ctx stored, rendered as a read of the document serves it,
+// for Written: a document that holds an ask block is read without its server's attributes.
+func keepWritten(ctx context.Context, rendered *pmdoc.RenderedDocument) error {
+	reviewed, _ := ctx.Value(reviewedDocumentKey{}).(*reviewedDocument)
+	if reviewed == nil || rendered == nil {
+		return nil
+	}
+	markdown := rendered.Markdown
+	if pmdoc.HoldsAskBlock(rendered.Tree) {
+		if served, took := servedAskTree(rendered.Tree, false); took {
+			var err error
+			if markdown, _, err = renderTokenTree(served); err != nil {
+				return err
+			}
+		}
+	}
+	reviewed.written.Store(&WrittenDocument{Markdown: markdown})
+	return nil
+}
+
+// keepWrittenVersion is the version the write under ctx made of the document it stored, for Written.
+func keepWrittenVersion(ctx context.Context, version int) {
+	reviewed, _ := ctx.Value(reviewedDocumentKey{}).(*reviewedDocument)
+	if reviewed == nil {
+		return
+	}
+	if written := reviewed.written.Load(); written != nil {
+		versioned := *written
+		versioned.Version = version
+		reviewed.written.Store(&versioned)
+	}
 }
 
 func checkReviewedDocument(ctx context.Context, tree *pmdoc.Node, current string) error {
-	expected, _ := ctx.Value(reviewedDocumentKey{}).(string)
-	if expected == "" {
+	reviewed, _ := ctx.Value(reviewedDocumentKey{}).(*reviewedDocument)
+	if reviewed == nil || reviewed.token == "" {
 		return nil
 	}
+	expected := reviewed.token
 	if current == "" {
 		var err error
 		if current, err = nodeToken(tree); err != nil {
