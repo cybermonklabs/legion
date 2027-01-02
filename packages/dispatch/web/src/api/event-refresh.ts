@@ -2242,8 +2242,16 @@ function milestoneMemberTargets(event: DispatchEvent): RefreshTarget[] {
   ];
 }
 
+const MILESTONE_ASK_EVENTS: ReadonlySet<string> = new Set([
+  "ask.answered",
+  "ask.asked_of",
+  "ask.edited",
+  "ask.opened",
+  "ask.resolved",
+]);
+
 function milestoneAskTargets(event: DispatchEvent): RefreshTarget[] {
-  if (event.type !== "ask.answered" && event.type !== "ask.resolved") return [];
+  if (!MILESTONE_ASK_EVENTS.has(event.type)) return [];
   const id = payloadString(event, "id");
   if (id === undefined) return [];
   return [

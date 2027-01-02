@@ -2565,7 +2565,7 @@ test.each(["issue.updated", "issue.closed"] as const)(
   }
 );
 
-test.each(["ask.answered", "ask.resolved"] as const)(
+test.each(["ask.answered", "ask.resolved", "ask.opened", "ask.edited", "ask.asked_of"] as const)(
   "%s of a question a milestone waits for reads that milestone list again, on another issue too, and leaves other lists alone",
   (type) => {
     const client = new QueryClient();

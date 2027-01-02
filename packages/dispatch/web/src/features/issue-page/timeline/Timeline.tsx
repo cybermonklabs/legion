@@ -243,7 +243,7 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
               place={place}
               placing={placing}
               milestones={milestones.data}
-              milestonesFailed={milestonesFailed}
+              milestonesHere={milestones.data !== undefined}
               read={read.data}
               section={section}
               {...shown}
@@ -450,7 +450,7 @@ function TimelineChart({
   holdsEscape = false,
   land,
   milestones,
-  milestonesFailed,
+  milestonesHere,
   onFocusRow,
   onLand,
   only,
@@ -462,7 +462,7 @@ function TimelineChart({
   taskText,
 }: Omit<TimelineProps, "issueKey"> & {
   readonly milestones: readonly MilestoneRead[] | undefined;
-  readonly milestonesFailed: boolean;
+  readonly milestonesHere: boolean;
   readonly place: RefObject<ChartPlace | undefined>;
   readonly placing: RefObject<boolean>;
   readonly read: IssueTimeline;
@@ -589,7 +589,7 @@ function TimelineChart({
   );
   const ending = useMemo(
     () =>
-      closed !== undefined || milestonesFailed
+      closed !== undefined || (only === undefined && !milestonesHere)
         ? undefined
         : milestoneRows.length === 0
           ? taskEnding
@@ -605,7 +605,19 @@ function TimelineChart({
                 expectedAt: item.estimate?.at,
               }))
             ),
-    [closed, counted, due, milestoneRows, milestonesFailed, now, planned, ratio, read, taskEnding]
+    [
+      closed,
+      counted,
+      due,
+      milestoneRows,
+      milestonesHere,
+      now,
+      only,
+      planned,
+      ratio,
+      read,
+      taskEnding,
+    ]
   );
   const finish = ending === undefined || "reason" in ending ? undefined : ending;
   const noFinish = ending !== undefined && "reason" in ending ? ending : undefined;

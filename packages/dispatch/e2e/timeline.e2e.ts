@@ -1958,3 +1958,141 @@ test("on a phone End on the focused last card and ArrowUp on the focused first c
     await context.close();
   }
 });
+
+function milestoneRead(fields: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ask_details: [],
+    done_at: null,
+    due_date: null,
+    due_date_by: null,
+    due_date_set_at: null,
+    expected_at: null,
+    expected_first_at: null,
+    expected_set_at: null,
+    expected_set_by: null,
+    id: "one",
+    issue_details: [],
+    issues: [],
+    missing_tasks: [],
+    name: "First part",
+    omitted_issues: 0,
+    order: 0,
+    tasks: [],
+    updated_at: at(-48),
+    updated_by: { id: "architect", kind: "session" },
+    waits_for: { asks: [], issues: [], milestones: [], omitted_asks: 0, omitted_issues: 0 },
+    ...fields,
+  };
+}
+
+async function withMilestones(
+  context: BrowserContext,
+  key: string,
+  milestones: readonly Record<string, unknown>[]
+): Promise<void> {
+  await context.route(
+    (url) => url.pathname === `/api/v2/issues/${key}` && url.search.includes("milestones"),
+    async (route) => {
+      const response = await route.fetch();
+      const read = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({ json: { ...read, milestones }, response });
+    }
+  );
+}
+
+// SLOW(>=2s): seeds three tasks, draws one milestone over them, and walks its row by Tab.
+test("in the focused milestone row Tab walks the due-day box, Clear, the question and the issue, Shift+Tab walks back, and Escape gives the row back", async ({
+  browser,
+}) => {
+  await createProject({ key: "TMS", name: "Timeline milestones" });
+  const { key } = await createIssue({ project: "TMS", title: "Walk the milestone" });
+  await seedPlan(key, "plan-tasks-a-sized-chain-of-three");
+  const { context, page } = await readerOn(browser, "alice");
+  try {
+    await withMilestones(context, key, [
+      milestoneRead({
+        ask_details: [
+          {
+            id: "q1",
+            issue_key: key,
+            recipient: "bob@example.test",
+            state: "open",
+            title: "Pick the host",
+          },
+        ],
+        due_date: RUN_DAY,
+        issue_details: [
+          {
+            closed_at: null,
+            due_date: null,
+            key: "TMS-9",
+            status: "in_progress",
+            title: "Sign the build",
+          },
+        ],
+        issues: ["TMS-9"],
+        tasks: ["t1"],
+        waits_for: { asks: ["q1"], issues: [], milestones: [], omitted_asks: 0, omitted_issues: 0 },
+      }),
+    ]);
+    await openTimeline(page, key);
+    const group = row(page, "milestone:one");
+    await group.locator("[data-timeline-milestone-name] button").click();
+    await expect(group).toHaveAttribute("aria-expanded", "true");
+    await group.focus();
+    const stops = [
+      group.getByLabel("Due day of First part"),
+      group.getByRole("button", { name: "Clear the due day of First part" }),
+      group.getByRole("link", { name: "Pick the host" }),
+      group.getByRole("link", { name: "TMS-9" }),
+    ];
+    const reach = async (stop: Locator, press: string, name: string) => {
+      for (let pressed = 0; pressed < 4; pressed += 1) {
+        await page.keyboard.press(press);
+        if (await stop.evaluate((element) => element === document.activeElement)) return;
+      }
+      await expect(stop, `${press} does not reach ${name}`).toBeFocused();
+    };
+    const names = ["the due-day box", "Clear", "the question", "the issue"];
+    for (const [index, stop] of stops.entries()) {
+      await reach(stop, "Tab", names[index] ?? "");
+    }
+    for (const index of [2, 1, 0]) {
+      await reach(stops[index] ?? group, "Shift+Tab", names[index] ?? "");
+    }
+    await page.keyboard.press("Escape");
+    await expect(group, "Escape in the due-day box does not give the row back").toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds three tasks and draws one late milestone at two phone widths.
+test("a milestone row with all three red phrases breaks between them and keeps the page as wide as the phone at 390 and 320 px", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLW", name: "Timeline widths" });
+  const { key } = await createIssue({ project: "TLW", title: "Fit the milestone" });
+  await seedPlan(key, "plan-tasks-a-sized-chain-of-three");
+  const { context, page } = await readerOn(browser, "alice", { height: 844, width: 390 });
+  try {
+    await withMilestones(context, key, [
+      milestoneRead({
+        due_date: new Date(NOW - 366 * 24 * HOUR).toISOString().slice(0, 10),
+        expected_at: new Date(NOW - 365 * 24 * HOUR).toISOString(),
+        tasks: ["t1", "t2", "t3"],
+      }),
+    ]);
+    await openTimeline(page, key);
+    const facts = row(page, "milestone:one").locator("[data-timeline-milestone-facts]");
+    await expect(facts).toHaveText(
+      /^Late: due [^.]+\. Expected [^.]+, not done\. Its tasks point to [^.]+\.$/u
+    );
+    await expect(facts.locator(".text-page-failed")).toHaveCount(3);
+    await assertPageFits(page);
+    await page.setViewportSize({ height: 844, width: 320 });
+    await assertPageFits(page);
+  } finally {
+    await context.close();
+  }
+});

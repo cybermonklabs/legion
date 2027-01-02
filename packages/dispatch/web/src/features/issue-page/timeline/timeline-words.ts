@@ -13,6 +13,10 @@ function cut(name: string): string {
   return `${title.slice(0, space > 0 ? space : TITLE_LENGTH).trimEnd()}…`;
 }
 
+function orSooner(day: string, sooner: boolean): string {
+  return sooner ? `${day} or sooner` : day;
+}
+
 export const TIMELINE_WORDS = {
   agents: "Legion's agents",
   agents_most: (most: number, atLeast = false) =>
@@ -89,8 +93,7 @@ export const TIMELINE_WORDS = {
       ...(underWay === 0 ? [] : [`${underWay} started`]),
       ...(notStarted === 0 ? [] : [`${notStarted} not started`]),
     ].join(", ")}.`,
-  finish: (day: string, sooner = false) =>
-    `Expected to finish about ${day}${sooner ? " or sooner" : ""}`,
+  finish: (day: string, sooner = false) => `Expected to finish about ${orSooner(day, sooner)}`,
   finish_at_once: (most: number, atLeast = false) =>
     atLeast
       ? `At least ${most} ${most === 1 ? "task" : "tasks"} at once so far; the forecast takes ${most}.`
@@ -103,7 +106,7 @@ export const TIMELINE_WORDS = {
       ? "A running task with no expected day holds one of them."
       : `${held} running tasks with no expected day hold ${held} of them.`,
   finish_between: (days: string) => `(${days})`,
-  finish_edge: (day: string, sooner = false) => `Finish ${day}${sooner ? " or sooner" : ""}`,
+  finish_edge: (day: string, sooner = false) => `Finish ${orSooner(day, sooner)}`,
   finish_late: (due: string) => `Late: due ${due}.`,
   milestone_late: (due: string) => `Late: due ${due}.`,
   milestone_may_be_late: (due: string) => `May be late: due ${due}.`,
@@ -124,11 +127,12 @@ export const TIMELINE_WORDS = {
   milestone_first_said: (day: string) => ` first said ${day}.`,
   milestone_expected_passed: (day: string) => ` Expected ${day}, not done.`,
   milestone_no_estimate: " No estimate.",
-  milestone_tasks_point: (day: string, none: number) =>
+  milestone_tasks_point: (day: string, none: number, sooner = false) =>
     none === 0
-      ? `Its tasks point to ${day}.`
-      : `Its tasks point to ${day}; ${none} ${none === 1 ? "task has" : "tasks have"} no date.`,
-  milestone_forecast_late: (day: string) => ` Its tasks point to ${day}.`,
+      ? `Its tasks point to ${orSooner(day, sooner)}.`
+      : `Its tasks point to ${orSooner(day, sooner)}; ${none} ${none === 1 ? "task has" : "tasks have"} no date.`,
+  milestone_forecast_late: (day: string, sooner = false) =>
+    ` Its tasks point to ${orSooner(day, sooner)}.`,
   milestone_estimate_set_by: (who: string, day: string) => `Estimate set by ${who} on ${day}.`,
   milestone_waits_more: (names: readonly string[], more: number) =>
     names.length === 0

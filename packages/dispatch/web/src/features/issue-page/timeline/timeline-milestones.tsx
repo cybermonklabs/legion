@@ -1,5 +1,6 @@
 import { issueRing } from "@legion/design/forms";
 import { DisclosureButton } from "@legion/design/ui";
+import { Fragment } from "react";
 import { Link } from "react-router-dom";
 import { statusText } from "../../../lib/issue-status";
 import { pageMarkBg, pageTimelineLate } from "../../../theme/classes";
@@ -42,9 +43,11 @@ interface WordPiece {
   readonly tone?: "failed" | "quiet";
 }
 
-function certainForecast(item: MilestoneItem): number | undefined {
+function certainForecast(
+  item: MilestoneItem
+): { readonly at: number; readonly sooner: boolean } | undefined {
   const state = item.standing.state;
-  return state.kind === "open" && state.finish?.lateness === "late" ? state.finish.at : undefined;
+  return state.kind === "open" && state.finish?.lateness === "late" ? state.finish : undefined;
 }
 
 function pastDue(item: MilestoneItem, now: number): boolean {
@@ -102,7 +105,10 @@ export function milestonePieces(item: MilestoneItem, frame: Frame): readonly Wor
     ? pieces
     : [
         ...pieces,
-        { text: TIMELINE_WORDS.milestone_forecast_late(frame.day(forecast)), tone: "failed" },
+        {
+          text: TIMELINE_WORDS.milestone_forecast_late(frame.day(forecast.at), forecast.sooner),
+          tone: "failed",
+        },
       ];
 }
 
@@ -130,15 +136,16 @@ function Facts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
           {" · "}
         </>
       )}
-      {milestonePieces(item, frame).map((piece) =>
-        piece.tone === undefined ? (
-          piece.text
-        ) : (
-          <span className={TONES[piece.tone]} key={piece.text}>
-            {piece.text}
-          </span>
-        )
-      )}
+      {milestonePieces(item, frame).map((piece) => {
+        if (piece.tone === undefined) return piece.text;
+        const words = piece.text.trimStart();
+        return (
+          <Fragment key={piece.text}>
+            {piece.text.slice(0, piece.text.length - words.length)}
+            <span className={TONES[piece.tone]}>{words}</span>
+          </Fragment>
+        );
+      })}
     </span>
   );
 }
@@ -221,7 +228,8 @@ function Details({
         <span className="block">
           {TIMELINE_WORDS.milestone_tasks_point(
             frame.day(state.finish.at),
-            state.finish.unestimated + state.finish.undated
+            state.finish.unestimated + state.finish.undated,
+            state.finish.sooner
           )}
         </span>
       ) : null}
