@@ -12,9 +12,10 @@ import (
 var timelineNoWriteTypes = slices.Concat(
 	// Dispatch adds these to a write, under its writer's actor, later than the write's transaction or
 	// on another issue than the write's: a document edit moves anchors and checks ask blocks, a
-	// child's write tells its parent, a stop tells the descendants, a deploy tells its issues.
+	// child's write tells its parent, a stop tells the descendants, a deploy tells its issues, and a
+	// CI run's test report, which names no issue, tells each issue whose evidence it changed.
 	[]string{"ask.anchor_refreshed", "comment.anchor_refreshed", "block.invalid", "block.repaired", contracts.DispatchIssueStopped,
-		"deploy.recorded"},
+		"deploy.recorded", "test_report.recorded"},
 	contracts.DispatchChildEventTypes(),
 	// A receipt tells what became of another's post.
 	contracts.DispatchReceiptEventTypes(), []string{model.RoleUndeliveredEventType},
