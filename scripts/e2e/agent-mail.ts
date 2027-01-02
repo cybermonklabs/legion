@@ -216,8 +216,7 @@ class Agent {
   }
 
   async pod(): Promise<{ name: string; uid: string }> {
-    const label =
-      this.role === "controller" ? "legion.dev/role=controller" : `legion.dev/issue=${this.issue}`;
+    const label = `legion.dev/issue=${this.issue}`;
     const { items } = JSON.parse(
       await run(this.kubectl("get", "pods", "--selector", label, "--output", "json"))
     );
@@ -236,7 +235,7 @@ class Agent {
 
   async read(): Promise<Talk> {
     const client = join(here, "agent-roles-client.ts");
-    const said = await this.inPod(["bun", "run", "-", "read", this.role], client);
+    const said = await this.inPod(["bun", "run", "-", "read", await this.place()], client);
     writeFileSync(join(this.dir, `conversation-${this.role}.json`), said);
     return JSON.parse(said);
   }
@@ -248,10 +247,18 @@ class Agent {
       .filter(([, , words]) => words?.includes(text) && !words.startsWith("sh -c"))
       .map(([pid, began, words]) => ({ pid: Number(pid), began: Number(began), words }));
   }
+  /** The `envoy-agent` beside this agent: the pod has one for each role. */
   async programs(): Promise<Process[]> {
-    return (await this.processes("envoy-agent")).filter(({ words }) =>
+    const { token } = await this.claim();
+    return (await this.processes(`-role ${token} `)).filter(({ words }) =>
       /^\S*envoy-agent /.test(words)
     );
+  }
+
+  /** The name of the agent's place in the pod, which ends the token of its claim. */
+  private async place(): Promise<string> {
+    const { token } = await this.claim();
+    return token.slice(token.indexOf(`-${this.issue.toLowerCase()}-`) + this.issue.length + 2);
   }
 
   async claim(): Promise<Claim> {
@@ -265,9 +272,7 @@ class Agent {
     if (!answer.ok) throw new Error(`the daemon's claims: HTTP ${answer.status}`);
     const { claims } = (await answer.json()) as { claims: (Claim & { issue?: string })[] };
     const own = claims.findLast(
-      (each) =>
-        each.role === this.role &&
-        (this.role === "controller" || each.token.includes(this.issue.toLowerCase()))
+      (each) => each.role === this.role && each.token.includes(`-${this.issue.toLowerCase()}-`)
     );
     if (!own?.session) throw new Error(`the ${this.role} has no session`);
     return own;
@@ -688,6 +693,7 @@ async function playCases(program: Program, mail: string, out: string, only?: str
   mkdirSync(out, { recursive: true });
   const runner = (...words: string[]) =>
     run([process.execPath, join(here, "staging-run.ts"), ...words, "--run-dir", join(out, "run")]);
+  process.env.STAGING_RUN_MANIFEST = join(out, "run/manifest.json");
   const staging = (...words: string[]) =>
     run([process.execPath, join(here, "agent-staging.ts"), ...words]);
   const names = casesFor(mail, only);
@@ -723,7 +729,7 @@ async function playCases(program: Program, mail: string, out: string, only?: str
         idle: () => idle(own),
         busy: () => busy(own),
         stop: () => stop(own, system, dir),
-        send: () => send(own, new Agent(system, own.issue, "controller", dir)),
+        send: () => send(own, new Agent(system, own.issue, "planner", dir)),
         killed: () => killed(own),
         pod: () => pod(own, staging),
         move: () => move(own, system, dir),
@@ -759,7 +765,7 @@ async function playAll(
       const settings = {
         controller: "daemon",
         acp_roles: roles,
-        worker_backends: { architect: program, controller: program },
+        worker_backends: { architect: program },
       };
       writeFileSync(join(dir, "settings.yaml"), Bun.YAML.stringify(settings, null, 2));
       const only = options.only ? ["--only", options.only] : [];
