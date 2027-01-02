@@ -443,9 +443,6 @@ func followTriggersThatPassOver(t *testing.T, s *Store) []string {
 	return idle
 }
 
-// linkTriggersThatPassOver is for the two directions between text_links and the four old tables of links. A follow writes
-// text_links under dispatch.copy_mirrors, and text_links_back_decided names its document in dispatch.text_links_queued, so
-// neither starts the other one.
 func linkTriggersThatPassOver(t *testing.T, s *Store) map[string][]string {
 	t.Helper()
 	tx, _ := beginTitlesWrite(t, s, "a copy of a link")

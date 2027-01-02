@@ -242,14 +242,12 @@ func (d parentDocument) storedRows(t *testing.T) map[string]batchedBlock {
 	return stored
 }
 
-// batchedLink is a stored link with its position, 0 for none, and its date. xmin is the transaction that wrote its row.
 type batchedLink struct {
 	position   int64
 	at         time.Time
 	xmin, xmax string
 }
 
-// storedLinks is the links of the document's blocks, by the block that holds each and the id of its target.
 func (d parentDocument) storedLinks(t *testing.T) map[string]batchedLink {
 	t.Helper()
 	rows, err := d.database.Pool.Query(context.Background(), `
@@ -276,7 +274,6 @@ func (d parentDocument) storedLinks(t *testing.T) map[string]batchedLink {
 	return stored
 }
 
-// referenceTo is the earliest date and position, 0 for none, at which the document holds a target.
 func (d parentDocument) referenceTo(t *testing.T, targetID string) (at time.Time, position int64) {
 	t.Helper()
 	if err := d.database.Pool.QueryRow(context.Background(), `
@@ -870,7 +867,6 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 					}
 					statement := statements[0]
 					if operation.name != "insert" {
-						// unnest pads the shorter array, so the last link named has a null target.
 						targets := statement.Args[5].([]string)
 						statement.Args[5] = targets[:len(targets)-1]
 					}

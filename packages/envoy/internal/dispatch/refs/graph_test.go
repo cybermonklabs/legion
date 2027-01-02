@@ -856,10 +856,6 @@ func bitmapIndexScans(node edgesPlanTree, indexes []edgesPlanTree) []edgesPlanTr
 	return indexes
 }
 
-// requireCountedReads holds plan to the count case: the scans of each link table that ran read at most
-// counts[table] rows in all, the rows that end at the node read or at one of its current blocks. Actual
-// Rows is an average for each loop, rounded to two decimals, so the bound allows 0.005 times the loops
-// beyond it.
 func requireCountedReads(t *testing.T, plan json.RawMessage, counts map[string]int) {
 	t.Helper()
 	for _, table := range edgesLinkTables {
@@ -1604,8 +1600,6 @@ func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 	return subject
 }
 
-// citedIssue writes the issue CORE-3 and edgesCitingDocuments documents that mention it in their own
-// text and in two of their blocks each: the in read lists each block's mention, and no document's own.
 func (w *edgesFixtureWriter) citedIssue() edgesRead {
 	issue := Target{Kind: "issue", ID: "CORE-3"}
 	read := edgesRead{
