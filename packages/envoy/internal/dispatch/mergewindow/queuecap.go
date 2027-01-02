@@ -89,10 +89,18 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 	for m := range h.judged {
 		switch h.at(m).kind {
 		case Held, NotJudged:
+			w.omitShared(h, m)
 			return capCandidate{}, false
 		case Free:
 			i := h.members[m]
-			if w.draft(i) || !w.mayLandOnDefault(i) {
+			if w.draft(i) {
+				w.omit(i, h.head, w.draftOmission(i))
+				continue
+			}
+			if !w.mayLandOnDefault(i) {
+				if w.omitting() {
+					w.omit(i, h.head, w.otherTrunk(i))
+				}
 				continue
 			}
 			c.subjects = append(c.subjects, i)
@@ -163,6 +171,7 @@ func headKind(h headJudgement) VerdictKind {
 // gives one to every member of its head, so no other member's entry moves, and no list offers it
 // to the merge bot, whose own run is not established.
 func (w *window) admit(heads []headJudgement) []Admission {
+	w.omitted = nil
 	admissions := w.admitHeads(heads)
 	var owned []headJudgement
 	for _, h := range heads {
@@ -180,6 +189,9 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			}
 			for m, i := range h.members {
 				if w.prs[i].Number == a.Number {
+					if h.ownRun[m] {
+						w.omit(i, h.head, omission{reason: "a fact of its own run is not read, so it keeps its own verdict and no list offers it"})
+					}
 					return h.ownRun[m]
 				}
 			}
@@ -254,6 +266,7 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 		if w.kept(h) {
 			heads[k].kept = true
 			for m, i := range h.members {
+				w.omit(i, h.head, omission{reason: "its head keeps its published check as it is: the recorded merge queue names a pull request at it whose place is not read", contingent: true})
 				switch {
 				case w.keptAsRecorded(i):
 					freed[i] = true
@@ -293,7 +306,19 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 			continue
 		}
 		for m, i := range h.members {
-			if h.at(m).kind == Queued || w.onItsWayIn(i) || h.queued < 0 && h.at(m).kind != Free || w.draft(i) {
+			switch {
+			case h.at(m).kind == Queued:
+				w.omit(i, h.head, omission{reason: "it is in the merge queue", refused: true})
+				continue
+			case w.onItsWayIn(i):
+				if w.omitting() {
+					w.omit(i, h.head, omission{reason: "it may already be in the merge queue: a move of it waits for a read of the queue" + fails})
+				}
+				continue
+			case h.queued < 0 && h.at(m).kind != Free:
+				continue
+			case w.draft(i):
+				w.omit(i, h.head, w.draftOmission(i))
 				continue
 			}
 			taken = append(taken, w.prs[i].Number)
@@ -466,6 +491,9 @@ func (w *window) admitted(admissions []Admission, h headJudgement, c capCandidat
 func (w *window) appendAdmission(out []Admission, i int, head string, kind VerdictKind, reason string) []Admission {
 	r := w.readiness[i]
 	if w.s.Bot != nil && !r.Ready && r.Unread == "" {
+		if w.omitting() {
+			w.omit(i, head, omission{reason: basisText(r), refused: true})
+		}
 		return out
 	}
 	return append(out, w.admission(i, head, kind, reason))

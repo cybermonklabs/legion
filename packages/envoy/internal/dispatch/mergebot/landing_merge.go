@@ -33,7 +33,11 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		}
 		pull := pulls[i]
 		if pull.Closed || pull.Merged || pull.Head != m.Head || (pull.Base != "" && pull.Base != base) {
-			return false, "", l.failFor(ctx, m, pull.Head, "member head, state or base changed", nil, []int{})
+			reason := "member head, state or base changed"
+			if pull.Head != m.Head {
+				reason += ": " + headMoved(m.Head, pull.Head)
+			}
+			return false, "", l.failFor(ctx, m, pull.Head, reason, nil, []int{})
 		}
 		if i > 0 && (pull.BaseSHA == "" || pull.BaseSHA != unit[i-1].Head) {
 			return false, "", nil
@@ -52,9 +56,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	for _, m := range rest {
 		pr := prs[m.Number]
-		if err := l.b.landingRefusal(l.s, seen, m, pr, bases[pr.BaseRef], l.dbNow); err != nil {
+		if named, err := l.b.landingRefusal(l.s, seen, m, pr, bases[pr.BaseRef], l.dbNow); err != nil {
 			fact, cause := unreadyFact(m, err)
-			return false, "", l.failFor(ctx, m, pr.Head, fact, cause, []int{})
+			return false, "", l.failFor(ctx, m, pr.Head, fact, cause, named)
 		}
 	}
 	guard, err := l.captureLandingGuard(ctx, &seen, rest, prs)

@@ -9,6 +9,7 @@ import (
 
 func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, rankValues []DeliveryRank, stacks [][]StackPlace, a Answers) (*window, Answers) {
 	v := *w
+	v.replaying, v.omitted = true, nil
 	v.readiness = slices.Clone(w.readiness)
 	// The world shares w's pull requests until a fact changes one (pr), so a world of answers,
 	// offers or readiness alone copies none, unless a reading makes a pull request a draft or no draft.
