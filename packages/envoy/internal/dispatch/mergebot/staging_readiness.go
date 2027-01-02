@@ -111,7 +111,7 @@ func (b *Bot) journalsAsSeen(ctx context.Context, s Staging, seen evaluated) (bo
 	}
 	recorded, err := b.Stagings.WindowDecisions(ctx, s.Repo, numbers)
 	if err != nil {
-		return false, err
+		return false, nil
 	}
 	judged := mergewindow.JournalDecisions(seen.snapshot, seen.evaluation)
 	return !slices.ContainsFunc(numbers, func(number int) bool { return recorded[number] != judged[number] }), nil
