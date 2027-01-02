@@ -83,6 +83,18 @@ func (s *laneScene) serveAnEmptyLane(t *testing.T) {
 	waitFor(t, "the first process to read an empty lane under the hold", func() bool { return s.outbox.claims.Load() > 0 })
 }
 
+func (s *laneScene) serveWithNoWake(t *testing.T, turn *duty.Hold) {
+	t.Helper()
+	serving, stopped := poolguard.WithTransactionTracking(t.Context()), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for hold := turn; hold != nil; hold = s.outbox.standby(serving) {
+			s.outbox.publish(serving, hold)
+		}
+	}()
+	t.Cleanup(func() { testwait.Receive(t, "the first process to stop once the test's context ended", stopped) })
+}
+
 func (s *laneScene) publishAsTheNextHolder(t *testing.T, hold *duty.Hold, written []model.Event) {
 	t.Helper()
 	if end := s.outbox.scan(t.Context(), hold); end != (scanEnd{}) {
@@ -198,28 +210,24 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 		}},
 		{"fenced: the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene, holds *clocktest.Fake, _ bool) []model.Event {
 			scene.outbox.holdClock = holds
-			atRest := restReading(t, scene.outbox)
-			scene.serveAnEmptyLane(t)
+			turn := takeHold(t, scene.outbox)
 			stagePublisherHold(t, scene.database, scene.outbox.instance)
-			atRest("the first process to rest on the empty lane, listening")
-			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {})
+			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { scene.serveWithNoWake(t, turn) })
 			scene.takeTheRouteAway(t)
-			turn := scene.outbox.hold.Load()
 			renewals, _ := openTransaction(t, scene.database, `select from duty_holds where name = '`+publisherHold+`' for update`)
 			holds.Set(turn.Deadline())
 			testwait.Receive(t, "the first process to lose its hold at the hold's own deadline", turn.Lost())
 			if err := renewals.Rollback(t.Context()); err != nil {
 				t.Fatalf("let the hold's row go: %v", err)
 			}
-			batches := scene.outbox.claims.Load()
 			lapseHold(t, scene.database, scene.outbox.instance)
 			next, hold := scene.successorOffTheProxy(t)
 			for range 2 {
 				scene.outbox.signal()
 				waitFor(t, "the first process's pass to take a wake while it waits for the answer", func() bool { return len(scene.outbox.wake) == 0 })
 			}
-			if started := scene.outbox.claims.Load() - batches; started != 0 {
-				t.Fatalf("the first process started %d batches after its hold's own deadline, want none: each ends the one that waits for its answer", started)
+			if started := scene.outbox.claims.Load(); started != 1 {
+				t.Fatalf("the first process started %d batches, want only the one that waits for its answer: another one that finds the hold gone ends it", started)
 			}
 			answer()
 			waitFor(t, "the first process's turn to end", func() bool { return scene.outbox.hold.Load() == nil })
