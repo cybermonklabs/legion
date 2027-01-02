@@ -304,28 +304,27 @@ func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBot
 		failedCause = failedCause || (mergeBotRunFailed(run.Conclusion) && run.Cause != nil && run.Cause.Known)
 	}
 	if !nonempty {
-		failures = append(failures, mergeBotShadowFailureV2{shadowNoGroup, fmt.Sprintf("the merge bot recorded no group with members of %s on %s", repo, date)})
+		failures = append(failures, mergeBotShadowFailureV2{Kind: shadowNoGroup, Detail: fmt.Sprintf("the merge bot recorded no group with members of %s on %s", repo, date)})
 	}
 	if slices.ContainsFunc(groups, func(group mergeBotGroupV2) bool {
 		return group.Mode == mergebot.ModeStage || group.Mode == mergebot.ModeLand
 	}) {
-		failures = append(failures, mergeBotShadowFailureV2{shadowStageDay,
-			fmt.Sprintf("the merge bot recorded a stage or land group of %s on %s", repo, date)})
+		failures = append(failures, mergeBotShadowFailureV2{Kind: shadowStageDay, Detail: fmt.Sprintf("the merge bot recorded a stage or land group of %s on %s", repo, date)})
 	}
 	switch {
 	case len(runs) == 0:
-		failures = append(failures, mergeBotShadowFailureV2{shadowNoRun, fmt.Sprintf(
+		failures = append(failures, mergeBotShadowFailureV2{Kind: shadowNoRun, Detail: fmt.Sprintf(
 			"GitHub holds no merge-group run of %s created on %s, so no group of GitHub's is compared", repo, date)})
 	case !known:
-		failures = append(failures, mergeBotShadowFailureV2{shadowMembershipsUnknown, fmt.Sprintf(
+		failures = append(failures, mergeBotShadowFailureV2{Kind: shadowMembershipsUnknown, Detail: fmt.Sprintf(
 			"no queue read identifies every pull request and head in a nonempty membership for any of the %d merge-group runs of %s on %s", len(runs), repo, date)})
 	}
 	if len(runs) > 0 && !tested {
-		diagnostics = append(diagnostics, mergeBotShadowDiagnosticV2{shadowGroupsNotTested, fmt.Sprintf(
+		diagnostics = append(diagnostics, mergeBotShadowDiagnosticV2{Kind: shadowGroupsNotTested, Detail: fmt.Sprintf(
 			"none of the %d merge-group runs of %s on %s tested the proposed bot group", len(runs), repo, date)})
 	}
 	if !failedCause {
-		diagnostics = append(diagnostics, mergeBotShadowDiagnosticV2{shadowNoKnownCause, fmt.Sprintf(
+		diagnostics = append(diagnostics, mergeBotShadowDiagnosticV2{Kind: shadowNoKnownCause, Detail: fmt.Sprintf(
 			"no failed merge-group run of %s on %s has a known recorded cause", repo, date)})
 	}
 	if len(botRuns) > 0 {
@@ -333,11 +332,11 @@ func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBot
 		for i, run := range botRuns {
 			ids[i] = fmt.Sprint(run.ID)
 		}
-		failures = append(failures, mergeBotShadowFailureV2{shadowBotRanCI, fmt.Sprintf(
+		failures = append(failures, mergeBotShadowFailureV2{Kind: shadowBotRanCI, Detail: fmt.Sprintf(
 			"the merge bot started %d CI runs on its staging branches (%s*) on %s: %s", len(botRuns), conflicts.GitHubStagingRefs, date, strings.Join(ids, ", "))})
 	}
 	if end := day.Add(24 * time.Hour); now.Before(end) {
-		failures = append(failures, mergeBotShadowFailureV2{shadowDayNotOver, fmt.Sprintf(
+		failures = append(failures, mergeBotShadowFailureV2{Kind: shadowDayNotOver, Detail: fmt.Sprintf(
 			"%s ends at %s and was read at %s: its runs are read through %s", date, end.Format(time.RFC3339), now.UTC().Format(time.RFC3339), through.Format(time.RFC3339))})
 	}
 	return failures, diagnostics
