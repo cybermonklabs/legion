@@ -8,9 +8,9 @@
 - A test that reads a list decodes the page through a type in the new file `dispatch_lists_test.go`. `wholeList` fails the test when the page is not the whole list. `pageRows` takes one page.
 - Some calls have another address or form on `/api/v2`: `/whoami` is `/me`, `/results/{id}/retract` is `/results/{id}/state`, `/artifacts/{id}/text` is `/artifacts/{id}?include=text`, `GET /issues/{key}/results` is `/issues/{key}/checks`, and `GET /issues/{key}/steps` is `/issues/{key}/step-tasks`.
 - `/api/v2` refuses an edit that deletes a block when the edit does not name the version that the caller read (`428 PRECONDITION_REQUIRED`, since #20911). `carrier_authored_cancellation_live_test.go` and `plan_task_size_helpers_test.go` now read the document's token first and send it.
-- One test created each issue on `/api/v1` and then on `/api/v2` (`issue_create_scope_live_test.go`). It keeps the `/api/v2` half, with the same assertions.
+- Three tests made the same call on `/api/v1` and on `/api/v2`: `issue_create_scope_live_test.go`, `check_states_live_ci_from_events_reads_test.go` and `plan_task_size_helpers_test.go`. Each keeps the `/api/v2` call with its assertions. The comparison of the two answers goes, because only one of them is left.
 - The stand-in for GitHub in `check_states_live_github_test.go` answers the read of a workflow's state, which Dispatch now makes before it lists the workflow's runs.
-- No test is new or switched off, and no assertion is gone.
+- No test is new or switched off, and no other assertion is gone.
 
 **What is new to read:** INFRA-10463's reviewer read most of this on the branch `INFRA-10463/scratch-g9`, as the range `116232992d..3b431b2eba`. `main` has moved since then. All files below are in `packages/daemon/internal/daemon`.
 
