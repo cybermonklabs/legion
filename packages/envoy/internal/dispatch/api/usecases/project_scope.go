@@ -138,6 +138,9 @@ func (s *Server) projectScopeRefusal(
 	reader := reads
 	reader.Restricted = reads.Restricted || HeldToItsProject(token, route) || route.OwnProjectOnly
 	credential := callerProject.Credential(reader, token)
+	if route.ProjectOf == routing.ProjectPathResult {
+		ctx = core.WithHeldViewer(ctx, reads)
+	}
 	stop := core.AuthTimeOf(ctx).Span()
 	belongsTo, private, err := resolve(ctx, q, path)
 	stop()

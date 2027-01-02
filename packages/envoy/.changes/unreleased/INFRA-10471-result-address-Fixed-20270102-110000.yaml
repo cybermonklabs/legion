@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A result repeated from another is found, and written, only by a caller who sees both. For every other
+  caller `PUT /api/v2/results/{id}/state`, `PUT /api/v2/results/{id}/supersession` and
+  `POST /api/v1/results/{id}/retract` answer as for an id that no result has, and so does the result that
+  a `supersession` names.
+time: 2027-01-02T11:00:00Z
+custom:
+  Issue: INFRA-10471
