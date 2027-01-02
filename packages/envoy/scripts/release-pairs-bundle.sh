@@ -8,11 +8,16 @@ test_setting='is a setting of dispatchd-test, the build with -tags testhooks, an
 digest_pattern='^sha256:[0-9a-f]{64}$'
 commit_pattern='^[0-9a-f]{40}$'
 release_pattern='^legion-envoy-v[0-9]+\.[0-9]+\.[0-9]+$'
+image_executable=usr/local/bin/envoy-dispatch
+image_web=srv/dispatch-web
+fixture_source=packages/envoy/internal/dispatch
+fixture_parts=(pmdoc/testdata/corpus pmdoc/schema/blocks.json text/testdata)
 
 usage() {
   cat >&2 << 'EOF'
 usage: release-pairs-bundle.sh prepare <role> <image>@sha256:<digest> <os>/<arch> <directory>
        release-pairs-bundle.sh run <set> <direction> <candidate directory> <previous directory> <record file>
+       release-pairs-bundle.sh fixtures <git directory> <directory> <commit>...
        release-pairs-bundle.sh driver-for <release> <drivers file>
        release-pairs-bundle.sh manifest [<set>]
 
@@ -25,9 +30,13 @@ prepare     copies the image of one role (candidate or previous) for one platfor
             and writes there ROLE, INDEX_DIGEST (the digest asked for), MANIFEST_DIGEST (the digest
             of the platform manifest it took), COMMIT (the org.opencontainers.image.revision label),
             RELEASE (the org.opencontainers.image.version label, or empty), PLATFORM and build/ (the
-            files of the image). It reads the registry, so it runs before the test run, outside the
-            network-free container. It refuses a reference that is not <image>@sha256:<64 hex>, and
-            an image whose configuration gives another platform than the one asked for.
+            files of the image). A published Envoy image holds the server at
+            /usr/local/bin/envoy-dispatch and the web app at /srv/dispatch-web: prepare links them
+            as envoy-dispatch and web, and writes EXECUTABLE_SHA256, the digest of the server file.
+            It reads the registry, so it runs before the test run, outside the network-free
+            container. It refuses a reference that is not <image>@sha256:<64 hex>, an image whose
+            configuration gives another platform than the one asked for, and an image with no server
+            or no web app.
 run         runs the cases of <set> (full or transition) that the manifest marks `bundle`, in one
             <direction>: forward (the previous build serves first and the candidate steps in) or
             rollback (the candidate serves first and the previous build serves after it). It makes
@@ -36,11 +45,19 @@ run         runs the cases of <set> (full or transition) that the manifest marks
             - a directory that prepare wrote for the other role;
             - an image of another platform than this run's (RELEASE_PAIRS_PLATFORM, else the host's);
             - a candidate that is not the build and the digest this bundle was built for;
-            - a previous build of a release the manifest does not list as compatible.
-            Each case writes its name (contract.Ran), and a case whose log holds no name fails the
-            run. A case that the published executable refuses a test setting for fails the run and
-            is named for the manifest's `source-only` list. It is never skipped in silence. The log
-            of each case goes to <record file without .json>.logs/<case>.log.
+            - a previous build of a release the manifest does not list as compatible;
+            - a build whose commit has no fixtures in the bundle.
+            Each case runs its binary with -test.run '^<case>$' and DISPATCH_CANDIDATE_BUILD,
+            DISPATCH_PREVIOUS_BUILD (the two prepared directories), DISPATCH_PAIR_FIXTURES and
+            DISPATCH_PAIR_DIRECTION. Each case writes its name (contract.Ran), and a case whose log
+            holds no name fails the run, as does a case that skipped a part. A case that the
+            published executable refuses a test setting for fails the run and is named for the
+            manifest's `source-only` list. The log of each case goes to
+            <record file without .json>.logs/<case>.log.
+fixtures    writes, for each <commit>, the test fixtures of that commit's tree into
+            <directory>/<commit>: pmdoc/testdata/corpus, pmdoc/schema/blocks.json and text/testdata
+            of packages/envoy/internal/dispatch. A released image holds none, so the bundle carries
+            them in fixtures/ for its own commit and each compatible release's.
 driver-for  prints the one driver of <drivers file> (one JSON object a line, {driver, releases})
             that names <release>. A release that no driver names has no compatible driver, and a
             build of its source does not stand in for it.
@@ -125,9 +142,16 @@ prepare() {
     tar -C "$directory/build" -xf "$directory/image/${layer#sha256:}" ||
       fail "the layer $layer of $reference did not unpack into $directory/build"
   done < <(jq -r '.layers[].digest' "$directory/image/manifest.json")
+  [[ -f $directory/build/$image_executable && -x $directory/build/$image_executable ]] ||
+    fail "$reference holds no executable /$image_executable, so it is no Dispatch image"
+  [[ -f $directory/build/$image_web/index.html ]] ||
+    fail "$reference holds no /$image_web/index.html, so it is no Dispatch image"
+  ln -sfn "build/$image_executable" "$directory/envoy-dispatch"
+  ln -sfn "build/$image_web" "$directory/web"
   printf '%s\n' "$role" > "$directory/ROLE"
   printf '%s\n' "$index" > "$directory/INDEX_DIGEST"
   digest_of "$directory/image/manifest.json" > "$directory/MANIFEST_DIGEST"
+  sha256sum "$directory/build/$image_executable" | cut -d' ' -f1 > "$directory/EXECUTABLE_SHA256"
   printf '%s\n' "$label" > "$directory/COMMIT"
   if [[ -e $directory/build/COMMIT ]]; then
     [[ $(tr -d '[:space:]' < "$directory/build/COMMIT") == "$label" ]] ||
@@ -173,7 +197,7 @@ field() {
 
 run_set() {
   local set=$1 direction=$2 candidate_dir=$3 previous_dir=$4 record=$5
-  local candidate previous platform role role_digest listed work logs case kind binary reason log status
+  local candidate previous platform role role_digest listed work logs case kind binary reason log status fixtures part
   local -a failed=()
   read_manifest
   [[ $set == full || $set == transition ]] || usage
@@ -201,6 +225,15 @@ run_set() {
   [[ $(field '.release // ""' "$previous") == "" || $(field .release "$previous") == "$listed" ]] ||
     fail "the previous image says it is $(field .release "$previous"), and this driver knows commit $(field .commit "$previous") as $listed"
   previous=$(jq -c --arg release "$listed" '.release = $release' <<< "$previous")
+  fixtures=$(cd -- "$root" && pwd -P)/fixtures
+  for role in "$candidate" "$previous"; do
+    for part in "${fixture_parts[@]}"; do
+      [[ -e $fixtures/$(field .commit "$role")/$part ]] ||
+        fail "this bundle holds no $part of commit $(field .commit "$role"), the $(field .role "$role") build's. A released image holds no test fixtures, so the bundle carries those of each commit it can run (release-pairs-bundle.sh fixtures)"
+    done
+  done
+  candidate_dir=$(cd -- "$candidate_dir" && pwd -P)
+  previous_dir=$(cd -- "$previous_dir" && pwd -P)
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' RETURN
   logs=${record%.json}.logs
@@ -222,14 +255,17 @@ run_set() {
       continue
     fi
     status=passed
-    DISPATCH_PREVIOUS_BUILD=$previous_dir/build DISPATCH_CANDIDATE_BUILD=$candidate_dir/build \
-      DISPATCH_PAIR_DIRECTION=$direction "$root/$binary" -test.v > "$log" 2>&1 || status=failed
+    DISPATCH_PREVIOUS_BUILD=$previous_dir DISPATCH_CANDIDATE_BUILD=$candidate_dir DISPATCH_PAIR_FIXTURES=$fixtures \
+      DISPATCH_PAIR_DIRECTION=$direction "$root/$binary" -test.v -test.run "^$case\$" > "$log" 2>&1 || status=failed
     if grep -qF -- "$test_setting" "$log"; then
       failed+=("$case needs a test setting that the published executable refuses, so the manifest lists it source-only, not bundle")
       status=refused
     elif ! grep -qF -- "$contract_prefix$case" "$log"; then
       failed+=("$case (its log holds no case line, so the case did not run)")
       status=absent
+    elif grep -qE -- "--- SKIP: $case( |/)" "$log"; then
+      failed+=("$case (it skipped a part, so it is no pass: $(grep -m1 -E -- "--- SKIP: $case( |/)" "$log" | sed 's/^ *//'))")
+      status=skipped
     elif [[ $status == failed ]]; then
       failed+=("$case (the test failed)")
     fi
@@ -263,6 +299,28 @@ run_set() {
   echo "release-pairs-bundle: the $set set passed $direction beside $(field .commit "$previous") ($(field .index_digest "$previous"))"
 }
 
+write_fixtures() {
+  local repository=$1 directory=$2 commit part depth
+  shift 2
+  IFS=/ read -ra depth <<< "$fixture_source"
+  for commit in "$@"; do
+    [[ $commit =~ $commit_pattern ]] || fail "give each commit as 40 lower-case hex characters, not '$commit'"
+    for part in "${fixture_parts[@]}"; do
+      git -C "$repository" cat-file -e "$commit:$fixture_source/$part" 2> /dev/null ||
+        fail "commit $commit holds no $fixture_source/$part"
+    done
+    rm -rf -- "${directory:?}/$commit"
+    mkdir -p "$directory/$commit"
+    git -C "$repository" archive "$commit" "${fixture_parts[@]/#/$fixture_source/}" |
+      tar -x -C "$directory/$commit" --strip-components="${#depth[@]}" ||
+      fail "git could not write the fixtures of commit $commit from $repository"
+    for part in "${fixture_parts[@]}"; do
+      [[ -e $directory/$commit/$part ]] || fail "the fixtures of commit $commit hold no $part after git wrote them"
+    done
+    echo "release-pairs-bundle: the fixtures of commit $commit are in $directory/$commit"
+  done
+}
+
 driver_for() {
   local release=$1 drivers=$2 found
   [[ $release =~ $release_pattern ]] || fail "give a release tag, legion-envoy-v<major>.<minor>.<patch>, not '$release'"
@@ -281,6 +339,7 @@ driver_for() {
 case ${1-} in
   prepare) (($# == 5)) || usage; prepare "$2" "$3" "$4" "$5" ;;
   run) (($# == 6)) || usage; run_set "$2" "$3" "$4" "$5" "$6" ;;
+  fixtures) (($# >= 4)) || usage; write_fixtures "$2" "$3" "${@:4}" ;;
   driver-for) (($# == 3)) || usage; driver_for "$2" "$3" ;;
   manifest)
     read_manifest

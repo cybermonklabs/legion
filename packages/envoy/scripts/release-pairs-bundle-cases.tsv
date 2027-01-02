@@ -1,0 +1,9 @@
+transition	TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe	bundle	tests/dispatch_twobuild
+transition	TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated	bundle	tests/dispatch_twobuild
+transition	TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair	source-only	it builds a candidate from this tree's source with a planted migration (candidateWithLaneMigration), and no published image holds one; the runner's bad fixture image is the released form of this control
+transition	TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep	source-only	it checks the harness's own order witness over a build of this tree's source (cmdtest.BuildStamped) and pairs no two releases
+transition	TestForwardRepairTransitionThroughBrokerCallout	source-only	it builds the failed build, the repair build and envoy-broker from this tree's source unless DISPATCH_FAILED_BUILD, DISPATCH_REPAIR_BUILD and DISPATCH_BROKER_BUILD name them, and the runner gives no such inputs
+transition	TestForwardRepairDeniesDispatchPublishWithListenerGrant	source-only	it tests the callout grant of envoy-broker, built from this tree's source unless DISPATCH_BROKER_BUILD names it, and starts no build of Dispatch; the runner gives no broker input
+transition	TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile	source-only	it builds release N+1 from this tree's source with a replaced migration file (nextRelease, go build -overlay), and no published image is that build
+transition	TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration	source-only	it builds release N+1 from this tree's source with edited migrations (nextRelease, go build -overlay), and no published image is that build
+transition	TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement	source-only	it tests the harness's table census over SQL alone and starts no build of Dispatch

@@ -998,7 +998,10 @@ tool_harness_test(
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
-    tools = ["jq"],
+    tools = [
+        "git",
+        "jq",
+    ],
 )
 
 tool_harness_test(
@@ -1006,6 +1009,7 @@ tool_harness_test(
     size = "small",
     src = "release-pairs-bundle-manifest.test.sh",
     data = [
+        "release-pairs-bundle-cases.tsv",
         "release-pairs-bundle-manifest.sh",
         "//bazel/sh:test-lib.sh",
     ],

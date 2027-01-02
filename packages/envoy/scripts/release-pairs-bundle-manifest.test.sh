@@ -84,4 +84,16 @@ check "a short commit is refused" "$(is "$(generate "$one" legion-envoy-v9.9.9 a
 check "a candidate by tag is refused" "$(is "$(generate "$one" legion-envoy-v9.9.9 "$release" latest)" "exit 1")"
 check "it names the candidate digest" "$(contains "$(< "$work/err")" "give the candidate digest as sha256:<64 hex>")"
 
+echo "Case: the committed case list of the Dispatch bundle"
+cases_file=$script_dir/release-pairs-bundle-cases.tsv
+check "it makes a manifest" "$(is "$(generate "$(< "$cases_file")
+")" "")"
+check "the two converted cases are the bundle cases, and both run from the two-build binary" \
+  "$(is "$(jq -c '[.sets[][] | select(.kind == "bundle") | [.case, .binary]]' "$work/manifest.json")" \
+    '[["TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe","tests/dispatch_twobuild"],["TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated","tests/dispatch_twobuild"]]')"
+check "each other case is source-only and gives its reason" \
+  "$(is "$(jq -c '[.sets[][] | select(.kind != "bundle") | select(.kind != "source-only" or (.reason | length) < 20) | .case]' "$work/manifest.json")" '[]')"
+check "and it names no case twice" \
+  "$(is "$(jq -c '[.sets[][] | .case] | length == (unique | length)' "$work/manifest.json")" 'true')"
+
 summary "release-pairs-bundle-manifest.sh"

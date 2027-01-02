@@ -71,8 +71,12 @@ make_image() {
 }
 reference() { printf 'ghcr.io/cybermonklabs/legion/fixture@%s\n' "$(< "$work/recorded/$1.index")"; }
 
-mkdir -p "$work/content/previous" "$work/content/candidate" "$work/content/planted" "$work/content/conflict"
-cat > "$work/content/previous/envoy-dispatch" << 'SH'
+server=usr/local/bin/envoy-dispatch
+for name in previous candidate planted conflict noserver noweb; do
+  mkdir -p "$work/content/$name/usr/local/bin" "$work/content/$name/srv/dispatch-web"
+  printf '<!doctype html><title>%s</title>\n' "$name" > "$work/content/$name/srv/dispatch-web/index.html"
+done
+cat > "$work/content/previous/$server" << 'SH'
 #!/usr/bin/env bash
 [[ $1 == serve ]] || exit 64
 if grep -q planted "$2"; then
@@ -81,19 +85,21 @@ if grep -q planted "$2"; then
 fi
 echo "previous build: serves over $(< "$2")"
 SH
-cat > "$work/content/candidate/envoy-dispatch" << 'SH'
+cat > "$work/content/candidate/$server" << 'SH'
 #!/usr/bin/env bash
 [[ $1 == migrate ]] || exit 64
 echo "add column notes" > "$2"
 SH
-cat > "$work/content/planted/envoy-dispatch" << 'SH'
+cat > "$work/content/planted/$server" << 'SH'
 #!/usr/bin/env bash
 [[ $1 == migrate ]] || exit 64
 echo "planted: rename column body to body_v2" > "$2"
 SH
-cp "$work/content/previous/envoy-dispatch" "$work/content/conflict/envoy-dispatch"
+cp "$work/content/previous/$server" "$work/content/conflict/$server"
+cp "$work/content/previous/$server" "$work/content/noweb/$server"
+rm -r "$work/content/noweb/srv"
 printf '%s\n' "$unknown" > "$work/content/conflict/COMMIT"
-chmod +x "$work/content"/*/envoy-dispatch
+chmod +x "$work/content"/*/"$server"
 make_image previous "$previous" legion-envoy-v9.9.8 linux/amd64 index "$work/content/previous"
 make_image candidate "$release" legion-envoy-v9.9.9 linux/amd64 index "$work/content/candidate"
 make_image planted "$planted" "" linux/amd64 index "$work/content/planted"
@@ -101,6 +107,8 @@ make_image arm "$previous" legion-envoy-v9.9.8 linux/arm64 only "$work/content/p
 make_image unknown "$unknown" legion-envoy-v9.9.7 linux/amd64 index "$work/content/previous"
 make_image relabeled "$previous" legion-envoy-v9.9.7 linux/amd64 index "$work/content/previous"
 make_image conflict "$previous" legion-envoy-v9.9.8 linux/amd64 index "$work/content/conflict"
+make_image noserver "$previous" legion-envoy-v9.9.8 linux/amd64 index "$work/content/noserver"
+make_image noweb "$previous" legion-envoy-v9.9.8 linux/amd64 index "$work/content/noweb"
 
 bundle=$work/bundle
 mkdir -p "$bundle/bin"
@@ -130,7 +138,10 @@ previous=\$(< "\$DISPATCH_PREVIOUS_BUILD/COMMIT")
 echo "    x_test.go:1: DISPATCH_PREVIOUS_BUILD holds the build of commit \$previous"
 echo "    x_test.go:1: DISPATCH_CANDIDATE_BUILD holds the build of commit \$(< "\$DISPATCH_CANDIDATE_BUILD/COMMIT")"
 echo "    x_test.go:1: direction \$DISPATCH_PAIR_DIRECTION"
+echo "    x_test.go:1: arguments \$*"
+echo "    x_test.go:1: candidate \$DISPATCH_CANDIDATE_BUILD previous \$DISPATCH_PREVIOUS_BUILD fixtures \$DISPATCH_PAIR_FIXTURES"
 echo "    contract.go:24: two-build transition case: TestB"
+[[ ! -e "$work/skip" ]] || echo "    --- SKIP: TestB/published-previous (0.00s)"
 echo "--- PASS: TestB (0.00s)"
 [[ ! -e "$work/fail" ]]
 SH
@@ -148,6 +159,11 @@ bundle_manifest() {
       "$(< "$work/recorded/${1:-candidate}.index")" > "$bundle/manifest.json"
 }
 bundle_manifest
+for commit in "$release" "$previous" "$planted"; do
+  mkdir -p "$bundle/fixtures/$commit/pmdoc/testdata/corpus" "$bundle/fixtures/$commit/pmdoc/schema" "$bundle/fixtures/$commit/text/testdata"
+  printf 'corpus of %s\n' "$commit" > "$bundle/fixtures/$commit/pmdoc/testdata/corpus/one.md"
+  printf '{}\n' > "$bundle/fixtures/$commit/pmdoc/schema/blocks.json"
+done
 
 prepare() {
   PATH="$work/registry-bin:$PATH" REGISTRY=$work/registry bash "$driver" prepare "$1" "$2" "${4:-linux/amd64}" "$3" \
@@ -177,7 +193,12 @@ check "it writes the role, both digests, the commit, the release and the platfor
   "$(is "$(cd "$work/candidate" && printf '%s|' "$(< ROLE)" "$(< INDEX_DIGEST)" "$(< MANIFEST_DIGEST)" "$(< COMMIT)" "$(< RELEASE)" "$(< PLATFORM)")" \
     "candidate|$(< "$work/recorded/candidate.index")|$(< "$work/recorded/candidate.manifest")|$release|legion-envoy-v9.9.9|linux/amd64|")"
 check "it unpacks the build and writes the build's COMMIT from the revision label" \
-  "$(is "$([[ -x $work/candidate/build/envoy-dispatch ]] && cat "$work/candidate/build/COMMIT")" "$release")"
+  "$(is "$([[ -x $work/candidate/build/$server ]] && cat "$work/candidate/build/COMMIT")" "$release")"
+check "it links the server and the web app of the published layout" \
+  "$(is "$(readlink "$work/candidate/envoy-dispatch")|$(readlink "$work/candidate/web")|$(cat "$work/candidate/web/index.html")" \
+    "build/$server|build/srv/dispatch-web|<!doctype html><title>candidate</title>")"
+check "it writes the digest of the server it read from the image" \
+  "$(is "$(< "$work/candidate/EXECUTABLE_SHA256")" "$(sha256sum "$work/content/candidate/$server" | cut -d' ' -f1)")"
 check "the previous build is prepared" "$(is "$(prepare previous "$(reference previous)" "$work/previous")" "")"
 check "as the previous role, with its own digests" \
   "$(is "$(cd "$work/previous" && printf '%s|' "$(< ROLE)" "$(< INDEX_DIGEST)" "$(< MANIFEST_DIGEST)" "$(< COMMIT)")" \
@@ -192,6 +213,10 @@ check "it names the copy it could not make" "$(contains "$(< "$work/err")" "skop
 check "an image whose COMMIT file is not its revision label is refused" \
   "$(is "$(prepare previous "$(reference conflict)" "$work/conflict")" "exit 1")"
 check "it names the label" "$(contains "$(< "$work/err")" "holds a COMMIT file of another commit than its revision label $previous")"
+check "an image with no server is refused" "$(is "$(prepare previous "$(reference noserver)" "$work/noserver")" "exit 1")"
+check "it names the server's path" "$(contains "$(< "$work/err")" "holds no executable /$server, so it is no Dispatch image")"
+check "an image with no web app is refused" "$(is "$(prepare previous "$(reference noweb)" "$work/noweb")" "exit 1")"
+check "it names the web app's path" "$(contains "$(< "$work/err")" "holds no /srv/dispatch-web/index.html, so it is no Dispatch image")"
 
 echo "Case: the platform of each role"
 check "an image of another platform than the one asked for is refused by prepare" \
@@ -220,6 +245,11 @@ check "the cases read the direction of the run" "$(contains "$(< "$work/record.l
 check "a direction other than forward or rollback is refused" "$(is "$(run transition sideways)" "exit 1")"
 check "the full set runs its own cases" "$(is "$(run full)" "")"
 check "and records them" "$(is "$(result '[.set, (.cases | map(.case))]')" '["full",["TestB"]]')"
+check "each case runs its binary with its own name" \
+  "$(is "$(sed -n 's/^ *x_test.go:1: arguments //p' "$work/record.logs/TestB.log")" '-test.v -test.run ^TestB$')"
+check "and gets the two prepared directories and the bundle's fixtures" \
+  "$(is "$(sed -n 's/^ *x_test.go:1: candidate //p' "$work/record.logs/TestB.log")" \
+    "$(cd "$work/candidate" && pwd -P) previous $(cd "$work/previous" && pwd -P) fixtures $(cd "$bundle" && pwd -P)/fixtures")"
 
 echo "Case: the case set and the inputs of a run"
 run > /dev/null
@@ -323,6 +353,52 @@ mv "$bundle/bin/TestB" "$work/held"
 check "a case with no binary in the bundle fails the run" "$(is "$(run)" "exit 1")"
 check "it names the binary" "$(contains "$(< "$work/err")" "the bundle holds no runnable bin/TestB")"
 mv "$work/held" "$bundle/bin/TestB"
+touch "$work/skip"
+check "a case that skipped a part fails the run" "$(is "$(run)" "exit 1")"
+check "it names the case and the part it skipped" \
+  "$(contains "$(< "$work/err")" "TestB (it skipped a part, so it is no pass: --- SKIP: TestB/published-previous")"
+check "the record holds the case as skipped, never as a pass" \
+  "$(is "$(result '[.conclusion, (.cases[] | select(.case == "TestB") | .status)]')" '["failure","skipped"]')"
+rm "$work/skip"
+
+echo "Case: the fixtures of each build come from the bundle"
+mv "$bundle/fixtures/$previous" "$work/held-fixtures"
+check "a previous build whose commit has no fixtures in the bundle is refused" "$(is "$(run)" "exit 1")"
+check "it names the part, the commit and the role" \
+  "$(contains "$(< "$work/err")" "this bundle holds no pmdoc/testdata/corpus of commit $previous, the previous build's")"
+check "and writes no record" "$(is "$([[ -e $record ]] && echo written)" "")"
+mv "$work/held-fixtures" "$bundle/fixtures/$previous"
+rm -r "$bundle/fixtures/$release/text"
+check "a candidate whose commit lacks one part is refused" "$(is "$(run)" "exit 1")"
+check "it names that part" "$(contains "$(< "$work/err")" "holds no text/testdata of commit $release, the candidate build's")"
+mkdir -p "$bundle/fixtures/$release/text/testdata"
+check "the run passes with both builds' fixtures" "$(is "$(run)" "")"
+repository=$work/repository
+git init -q "$repository"
+fixture_dir=$repository/packages/envoy/internal/dispatch
+mkdir -p "$fixture_dir/pmdoc/testdata/corpus" "$fixture_dir/pmdoc/schema" "$fixture_dir/text/testdata" "$fixture_dir/store"
+printf 'old corpus\n' > "$fixture_dir/pmdoc/testdata/corpus/one.md"
+printf '{"version":1}\n' > "$fixture_dir/pmdoc/schema/blocks.json"
+printf 'unrelated\n' > "$fixture_dir/store/other.sql"
+git -C "$repository" add -A
+git -C "$repository" -c user.name=t -c user.email=t@example.test commit -qm without-text
+without_text=$(git -C "$repository" rev-parse HEAD)
+printf '[]\n' > "$fixture_dir/text/testdata/dispatch-text-references.json"
+printf 'new corpus\n' > "$fixture_dir/pmdoc/testdata/corpus/one.md"
+git -C "$repository" add -A
+git -C "$repository" -c user.name=t -c user.email=t@example.test commit -qm with-text
+with_text=$(git -C "$repository" rev-parse HEAD)
+fixtures() { bash "$driver" fixtures "$repository" "$work/written" "$@" > "$work/out" 2> "$work/err" || echo "exit $?"; }
+check "fixtures writes the parts of a commit under its name" "$(is "$(fixtures "$with_text")" "")"
+check "from that commit's tree, and nothing else of it" \
+  "$(is "$(cd "$work/written/$with_text" && find . -type f | sort | tr '\n' ' ')" \
+    "./pmdoc/schema/blocks.json ./pmdoc/testdata/corpus/one.md ./text/testdata/dispatch-text-references.json ")"
+check "each commit gets its own tree" \
+  "$(is "$(fixtures "$with_text" "$without_text")$(< "$work/written/$with_text/pmdoc/testdata/corpus/one.md")" "exit 1new corpus")"
+check "a commit that lacks a part is refused, and the part is named" \
+  "$(contains "$(< "$work/err")" "commit $without_text holds no packages/envoy/internal/dispatch/text/testdata")"
+check "a commit of the wrong form is refused" "$(is "$(fixtures HEAD)" "exit 1")"
+check "it says so" "$(contains "$(< "$work/err")" "give each commit as 40 lower-case hex characters, not 'HEAD'")"
 
 echo "Case: a bundle with no manifest, or a case with no kind"
 check "no manifest fails" \

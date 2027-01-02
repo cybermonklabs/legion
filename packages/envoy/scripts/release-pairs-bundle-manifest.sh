@@ -18,6 +18,9 @@ A `bundle` case gives the path of its test binary in the image. A `source-only` 
 reason the bundle does not run it: it runs in ordinary source CI and counts as no released-build
 coverage. A `compatible` line names an older release and its commit: a run refuses a previous
 build of any other commit. A line of another shape ends the command with exit 1 and names the line.
+
+release-pairs-bundle-cases.tsv, beside this script, holds the case lines of the Dispatch bundle. The
+bundle's build adds the compatible lines of its release.
 EOF
   exit 2
 }
