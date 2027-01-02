@@ -69,6 +69,7 @@ _STATE_EVENT_WIRE = [
 _TASK_LAUNCH_ROLES = [
     "TestAPodPlacementTheRuntimeCannotGiveIsRefusedToTheArchitect",
     "TestARestoredPlanRoleKeepsOnlyASessionOfItsType",
+    "TestARunningImportedRoleKeepsItsDefinitionWhenItsDocumentReadFails",
     "TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart",
     "TestAnImportedPlanRoleStartsOnTheRoleItsPlanRegistered",
     "TestAnImportedStartWhoseWorkerTheBootExhaustedTellsTheArchitect",

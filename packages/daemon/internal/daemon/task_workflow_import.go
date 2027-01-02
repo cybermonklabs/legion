@@ -520,13 +520,16 @@ func (p *planDocuments) versions(ctx context.Context, artifact string, versions 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for i, version := range missing {
-		read := reads[i]
+		key, read := planDocumentKey{artifact, version}, reads[i]
+		if kept, ok := p.held[key]; ok && kept.err == nil {
+			read = kept
+		}
 		switch {
 		case read.err == nil:
-			p.held[planDocumentKey{artifact, version}] = read
+			p.held[key] = read
 		case !dispatch.Missing(read.err) && ctx.Err() == nil:
 			read.until = p.now().Add(p.cooldown)
-			p.held[planDocumentKey{artifact, version}] = read
+			p.held[key] = read
 		}
 		found[version] = read
 	}

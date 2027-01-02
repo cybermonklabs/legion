@@ -705,7 +705,7 @@ func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot, t
 		agents[taken.slotOf(agent)] = role
 	}
 	w.bootStore.ExpectPlanAgents(snapshot.Issue, agents)
-	w.bootStore.ExpectPlanRoles(snapshot.Issue, definedRoles(snapshot))
+	w.bootStore.ExpectPlanRoles(snapshot.Issue, definedRoles(snapshot, w.bootStore.ExpectedPlanRoles(snapshot.Issue)))
 }
 
 func plannedTaskAgents(snapshot dispatch.WorkflowSnapshot) map[string]claim.Role {
@@ -736,7 +736,7 @@ func plannedTaskAgents(snapshot dispatch.WorkflowSnapshot) map[string]claim.Role
 	return agents
 }
 
-func definedRoles(snapshot dispatch.WorkflowSnapshot) []store.PlannedRole {
+func definedRoles(snapshot dispatch.WorkflowSnapshot, earlier []store.PlannedRole) []store.PlannedRole {
 	if !snapshot.Open {
 		return nil
 	}
@@ -752,12 +752,20 @@ func definedRoles(snapshot dispatch.WorkflowSnapshot) []store.PlannedRole {
 		}
 	}
 	for _, attempt := range snapshot.Attempts {
+		issue, d := cmp.Or(attempt.TeamIssue, snapshot.Issue), attempt.Definition
 		if attempt.Current && attempt.Report == nil || slices.ContainsFunc(attempt.Launches, launchRuns) {
-			define(cmp.Or(attempt.TeamIssue, snapshot.Issue), attempt.Definition)
+			define(issue, d)
+			if d.RoleReadError != nil && d.RolePrompt == nil {
+				for _, kept := range earlier {
+					if !kept.TypeOnly && kept.Issue == issue && kept.Role == claim.Role(d.Role) && kept.Type == d.Type && !slices.Contains(roles, kept) {
+						roles = append(roles, kept)
+					}
+				}
+			}
 		}
 		for _, launch := range attempt.Launches {
-			if launchRuns(launch) && (launch.RoleType != "" || attempt.Definition.RolePrompt == nil) {
-				roles = append(roles, store.PlannedRole{Issue: cmp.Or(attempt.TeamIssue, snapshot.Issue), Role: claim.Role(attempt.Definition.Role), Type: launch.RoleType, TypeOnly: true})
+			if launchRuns(launch) && (launch.RoleType != "" || d.RolePrompt == nil && d.RoleReadError == nil) {
+				roles = append(roles, store.PlannedRole{Issue: issue, Role: claim.Role(d.Role), Type: launch.RoleType, TypeOnly: true})
 			}
 		}
 	}

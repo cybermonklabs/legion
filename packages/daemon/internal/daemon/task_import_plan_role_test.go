@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -382,50 +383,116 @@ func TestAnImportedStartWhoseWorkerTheBootExhaustedTellsTheArchitect(t *testing.
 
 func TestImportedRoleDocumentReadsWaitOneBoundAndKeepWhatTheyRead(t *testing.T) {
 	t.Parallel()
-	var mu sync.Mutex
-	calls := map[int]int{}
-	read := func(ctx context.Context, artifact string, version int) (dispatch.DocumentVersion, error) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		calls, entered := map[int]int{}, map[int][]time.Time{}
+		failLater := make(chan struct{})
+		read := func(ctx context.Context, artifact string, version int) (dispatch.DocumentVersion, error) {
+			mu.Lock()
+			calls[version]++
+			call := calls[version]
+			entered[version] = append(entered[version], time.Now())
+			mu.Unlock()
+			switch {
+			case version == 2 || version == 3:
+				<-ctx.Done()
+				return dispatch.DocumentVersion{}, ctx.Err()
+			case version == 5:
+				return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound}
+			case version == 6 && call == 1:
+				<-failLater
+				return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusServiceUnavailable}
+			}
+			if err := ctx.Err(); err != nil {
+				return dispatch.DocumentVersion{}, err
+			}
+			return dispatch.DocumentVersion{ArtifactID: artifact, IssueKey: custodyTestIssue, Version: version}, nil
+		}
+		count := func(version int) int {
+			mu.Lock()
+			defer mu.Unlock()
+			return calls[version]
+		}
+		documents := newPlanDocuments(read)
+		began := time.Now()
+		held := documents.versions(context.Background(), importedRoleArtifact, []int{2, 3, 4, 5})
+		if waited := time.Since(began); waited != planDocumentReadBound {
+			t.Fatalf("two stalled plan document versions held the snapshot for %s, want the one bound %s", waited, planDocumentReadBound)
+		}
 		mu.Lock()
-		calls[version]++
+		stalled := [][]time.Time{entered[2], entered[3]}
 		mu.Unlock()
-		switch version {
-		case 2, 3:
-			<-ctx.Done()
-			return dispatch.DocumentVersion{}, ctx.Err()
-		case 5:
-			return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound}
+		for _, at := range stalled {
+			if len(at) != 1 || !at[0].Equal(began) {
+				t.Fatalf("a stalled version was entered at %v, want both entered at once at %v", at, began)
+			}
 		}
-		if err := ctx.Err(); err != nil {
-			return dispatch.DocumentVersion{}, err
+		if !errors.Is(held[2].err, context.DeadlineExceeded) || !errors.Is(held[3].err, context.DeadlineExceeded) ||
+			held[4].err != nil || held[4].doc.Version != 4 || !dispatch.Missing(held[5].err) {
+			t.Fatalf("the first snapshot read versions 2 and 3 as %v and %v, version 4 as %+v and %v, version 5 as %v; want 2 and 3 timed out, 4 read and 5 missing",
+				held[2].err, held[3].err, held[4].doc, held[4].err, held[5].err)
 		}
-		return dispatch.DocumentVersion{ArtifactID: artifact, IssueKey: custodyTestIssue, Version: version}, nil
+		again := documents.versions(context.Background(), importedRoleArtifact, []int{2, 3, 4, 5})
+		if count(2) != 1 || count(3) != 1 || count(4) != 1 || count(5) != 2 || again[2].err == nil || again[4].doc.Version != 4 {
+			t.Fatalf("the next snapshot read versions 2, 3, 4 and 5 %d, %d, %d and %d times in all, version 2 failing with %v; want the stalled and the read versions kept and only the missing one read again",
+				count(2), count(3), count(4), count(5), again[2].err)
+		}
+		time.Sleep(planDocumentRetry)
+		documents.versions(context.Background(), importedRoleArtifact, []int{2, 4})
+		if count(2) != 2 || count(4) != 1 {
+			t.Fatalf("after the retry period versions 2 and 4 were read %d and %d times, want the failed version read again and the read version kept", count(2), count(4))
+		}
+		late := make(chan planDocumentRead)
+		go func() { late <- documents.versions(context.Background(), importedRoleArtifact, []int{6})[6] }()
+		synctest.Wait()
+		if first := documents.versions(context.Background(), importedRoleArtifact, []int{6})[6]; first.err != nil {
+			t.Fatalf("the second read of version 6 failed: %v", first.err)
+		}
+		close(failLater)
+		if lost := <-late; lost.err != nil || lost.doc.Version != 6 {
+			t.Fatalf("a failed read of version 6 that ended after a good one gave %+v, %v; want the good read", lost.doc, lost.err)
+		}
+		if kept := documents.versions(context.Background(), importedRoleArtifact, []int{6})[6]; kept.err != nil || count(6) != 2 {
+			t.Fatalf("after the late failure version 6 reads %v and was read %d times, want the good read kept", kept.err, count(6))
+		}
+	})
+}
+
+func TestARunningImportedRoleKeepsItsDefinitionWhenItsDocumentReadFails(t *testing.T) {
+	t.Parallel()
+	const role claim.Role = "prober"
+	prompt := importedRolePrompt
+	running := []dispatch.WorkflowLaunch{{Number: 1, Session: "ses_prober"}}
+	restored := dispatch.WorkflowTask{ID: "check", Role: string(role), Type: "testing", Model: importedRoleModel, RolePrompt: &prompt}
+	unread := dispatch.WorkflowTask{ID: "check", Role: string(role), Type: "testing", RoleReadError: errors.New("the document store is down")}
+	attempt := func(id string, d dispatch.WorkflowTask) dispatch.WorkflowAttempt {
+		return dispatch.WorkflowAttempt{ID: id, TaskKey: "check", Current: true, Definition: d, Launches: running}
 	}
-	count := func(version int) int {
-		mu.Lock()
-		defer mu.Unlock()
-		return calls[version]
-	}
-	now := time.Now()
-	documents := newPlanDocuments(read)
-	documents.bound, documents.now = 300*time.Millisecond, func() time.Time { return now }
-	began := time.Now()
-	held := documents.versions(t.Context(), importedRoleArtifact, []int{2, 3, 4, 5})
-	if waited := time.Since(began); waited >= 2*documents.bound {
-		t.Fatalf("two stalled plan document versions held the snapshot for %s, want less than %s", waited, 2*documents.bound)
-	}
-	if !errors.Is(held[2].err, context.DeadlineExceeded) || !errors.Is(held[3].err, context.DeadlineExceeded) ||
-		held[4].err != nil || held[4].doc.Version != 4 || !dispatch.Missing(held[5].err) {
-		t.Fatalf("the first snapshot read versions 2 and 3 as %v and %v, version 4 as %+v and %v, version 5 as %v; want 2 and 3 timed out, 4 read and 5 missing",
-			held[2].err, held[3].err, held[4].doc, held[4].err, held[5].err)
-	}
-	again := documents.versions(t.Context(), importedRoleArtifact, []int{2, 3, 4, 5})
-	if count(2) != 1 || count(3) != 1 || count(4) != 1 || count(5) != 2 || again[2].err == nil || again[4].doc.Version != 4 {
-		t.Fatalf("the next snapshot read versions 2, 3, 4 and 5 %d, %d, %d and %d times in all, version 2 failing with %v; want the stalled and the read versions kept and only the missing one read again",
-			count(2), count(3), count(4), count(5), again[2].err)
-	}
-	now = now.Add(planDocumentRetry)
-	documents.versions(t.Context(), importedRoleArtifact, []int{2, 4})
-	if count(2) != 2 || count(4) != 1 {
-		t.Fatalf("after the retry period versions 2 and 4 were read %d and %d times, want the failed version read again and the read version kept", count(2), count(4))
+	for _, tc := range []struct {
+		name  string
+		later []dispatch.WorkflowAttempt
+	}{
+		{name: "alone", later: []dispatch.WorkflowAttempt{attempt(custodyTestAttempt, unread)}},
+		{name: "beside an attempt whose read succeeded", later: []dispatch.WorkflowAttempt{attempt(custodyTestAttempt, unread), attempt("5d6e93af-ed3a-4cb9-b80c-cd6cc4706fd0", restored)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := taskCustodyTestStore(t)
+			w := &workflowRuntime{bootStore: st}
+			w.expectPlanAgents(dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Open: true,
+				Attempts: []dispatch.WorkflowAttempt{attempt(custodyTestAttempt, restored)}}, nil)
+			if got, ok := st.PlannedRoleOf(custodyTestIssue, role); !ok || got.Prompt != importedRolePrompt {
+				t.Fatalf("after the good read the role is %+v, found %t; want its prompt", got, ok)
+			}
+			for pass := range 2 {
+				w.expectPlanAgents(dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Open: true, Attempts: tc.later}, nil)
+				got, ok := st.PlannedRoleOf(custodyTestIssue, role)
+				if !ok || got.Prompt != importedRolePrompt || got.Type != "testing" || got.Model != importedRoleModel {
+					t.Fatalf("after failed read %d the running role is %+v, found %t; want the definition the good read gave", pass+1, got, ok)
+				}
+				if kept := st.ExpectedPlanRoles(custodyTestIssue); len(kept) > 2 {
+					t.Fatalf("after failed read %d the issue holds %d role entries, want no more than one for each attempt: %+v", pass+1, len(kept), kept)
+				}
+			}
+		})
 	}
 }
