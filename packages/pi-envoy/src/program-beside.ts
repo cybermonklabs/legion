@@ -12,9 +12,6 @@ export const PROGRAM_SOCKET_VAR = "ENVOY_AGENT_SOCKET";
 const TRY_AGAIN_MS = 250;
 const TRIES = 40;
 
-export const ROLE_HELD_WAIT_MS = 90_000;
-const ROLE_HELD_LOOK_MS = 500;
-
 const SubscribedSchema = /* @__PURE__ */ lazySchema("SubscribedSchema", () =>
   z.object({
     added: z.array(z.string()),
@@ -39,7 +36,6 @@ const ProgramSessionSchema = /* @__PURE__ */ lazySchema("ProgramSessionSchema", 
     session: z.string(),
     machine_id: z.string(),
     dir: z.string(),
-    role: z.string().optional(),
     topics: z.array(z.object({ topic: z.string(), source: z.enum(["registry", "live", "both"]) })),
     registration_error: z.string().optional(),
   })
@@ -151,28 +147,6 @@ export async function subscribeNoticeBeside(
     throw new LoggableError(`Envoy refused ${first.topic}: ${first.reason}`);
   }
   return registration_error;
-}
-
-export async function roleHeldBeside(
-  program: ProgramBeside,
-  role: string,
-  stillWanted: () => void
-): Promise<void> {
-  const until = Date.now() + ROLE_HELD_WAIT_MS;
-  for (;;) {
-    const { role: held } = await program.session();
-    if (held === role) return;
-    if (Date.now() >= until) {
-      const heard = held === undefined ? "it holds no role" : `it holds ${held}`;
-      throw new LoggableError(
-        `Envoy's program beside the agent does not hold role ${role} after ${ROLE_HELD_WAIT_MS / 1000} s (${heard}), and only the role's holder may follow its notice lane`
-      );
-    }
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, ROLE_HELD_LOOK_MS);
-    await promise;
-    stillWanted();
-  }
 }
 
 export async function unsubscribeBeside(

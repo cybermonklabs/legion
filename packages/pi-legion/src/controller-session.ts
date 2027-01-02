@@ -94,7 +94,6 @@ export function createControllerSession(
   let startHandedOver = false;
   let claimWidget: { readonly session: string; readonly clear: () => void } | undefined;
   let startTurnSession: string | undefined;
-  let sessionStarted = false;
   const waitNotices = new Set<string>();
   const roleClaimGaveUp = new WeakSet<object>();
   const stopped = new AbortController();
@@ -356,7 +355,6 @@ export function createControllerSession(
       return;
     }
     const sessionID = context.sessionManager.getSessionId();
-    sessionStarted = true;
     if (controllerSessionID !== undefined && controllerSessionID !== sessionID) return;
     markStartupTurnPending(sessionID);
     const claiming = queueClaim(context, { registered: false }, "daemon");
@@ -404,13 +402,6 @@ export function createControllerSession(
 
   const reclaimAfterSessionChange = async (context: SessionContext): Promise<void> => {
     if (classifySession(process.env).kind !== "controller") return;
-    if (
-      !sessionStarted &&
-      daemonLaunchedController(process.env) &&
-      launcherRunsProcess(process.env)
-    ) {
-      return;
-    }
     if (
       claimComplete &&
       context.sessionManager.getSessionId() === controllerSessionID &&
