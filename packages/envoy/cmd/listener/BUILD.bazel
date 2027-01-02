@@ -1071,6 +1071,7 @@ go_test(
         "ci_copy_epoch_test.go",
         "ci_copy_epoch_webhook_test.go",
         "ci_copy_session_test.go",
+        "ci_followers_list_test.go",
         "ci_lane_start_test.go",
         "ci_lane_test.go",
         "ci_repairs_control_test.go",

@@ -3159,7 +3159,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `ENVOY_CI_COPIES` stores, for up to 12 hours, a copy of each GitHub continuous integration body holding only the fields Dispatch's CI intake reads (`githubbody.ProjectCICopy`), or an oversize marker.
   `ENVOY_CI_RECEIPTS` stores a body-free receipt for Dispatch for up to 72 hours.
   The webhook listener stores the copy, the receipt and the CI lane's message before it writes its own CI records, so a refused record write costs Dispatch nothing, also when GitHub never sends the delivery again.
-  Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
+  Only deliveries on a topic that a session follows also produce a reference and receipt on the notification stream.
+  A session follows a topic by its row in the interest bucket, or by its newest list in the log (`store.ListFollowers`), and a repository's former name counts too.
+  Where that index has not read each list that the log holds, the delivery is refused with 503, like one whose copy is not stored, and comes again from the intake's queue or, by Dispatch's sweep, from GitHub.
+  The index can name a follower too many, and then a receipt and a reference are stored that no session reads.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
   Once the body is gone, the reference stands for the message without its body, unless the session's record says that its follows also take the receipt, which then stands for both.
   A session's `done` acknowledges the message on the session's own consumer, and never on the listener's durable, so a listener that starts again reads each copy its durable still holds, one that the session took included.
@@ -3168,6 +3171,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It keeps these two kinds of topics in memory and no other, by the rules that the listener already has (`contracts.IsGithubCIKindSubject`, `mergestate.NamesPullRequest`), so a follow of a whole repository counts for neither.
   It takes a list as fan-out does: the end of a session, a move and a handover name no topic, so a successor follows what its own list says.
   It answers whether a session follows a topic, which sessions do, and what each session follows.
+  A listener that receives GitHub's webhook opens the index at its start, whether it stores CI copies or not.
+  One with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` may not read the lists, so it opens none, says so in one line, and takes followers from the interest bucket alone.
+  Where the index cannot begin to read for another reason, it tries each second and says why once.
   Before it says that nobody follows a topic, and before it names sessions, it asks the log's leader for the last number and for the next list past the place that it has read, and waits until it has read that far.
   Where that takes longer than a second it gives an error and no answer (`store.ErrListsBehind`).
   So it does until it has read the newest list of every session, at each start and each time its reader has to begin anew, and after the log was replaced or went back.
