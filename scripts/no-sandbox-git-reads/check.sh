@@ -31,6 +31,7 @@ CONFIG_OPTIONS = {'-c', '--config', '--config-env', '--config-file'}
 LITERALS = r'''"(?:[^"\\\r\n]|\\(?:\r\n|.))*"|'(?:[^'\\\r\n]|\\(?:\r\n|.))*'|`(?:[^`\\]|\\.)*`'''
 TOKENS = re.compile(LITERALS + r'|[\[\](){},]', re.DOTALL)
 OPEN_TOKENS = {'(': ')', '[': ']', '{': '}'}
+REPOSITORY_TOKENS = re.compile(LITERALS + r'|[+()\[\]{}]', re.DOTALL)
 JJ_REPOSITORY_OPTIONS = {'-R', '--repository'}
 JS_LITERAL = re.compile(LITERALS, re.DOTALL)
 RETIRED_TERMS = (
@@ -233,10 +234,40 @@ def javascript_hits(sources):
         raise ValueError('the TypeScript scanner did not account for every candidate file')
     for name, launches in calls.items():
         source = sources[name]
+        seen = set()
         for start, end, method, args in launches:
-            if key := javascript_launch_key(method, args):
+            key = javascript_launch_key(method, args)
+            occurrence = start, end, key
+            if key is not None and occurrence not in seen:
+                seen.add(occurrence)
                 line = source.count('\n', 0, start) + 1
                 yield name, line, key, ' '.join(source[start:end].split())
+
+
+def unparenthesized(value):
+    while value.startswith('(') and any(
+        depth == 0 and token.end() == len(value)
+        for token, depth in delimited_tokens(value, 0)
+    ):
+        value = value[1:-1].strip()
+    return value
+
+
+def dynamic_repository_concatenation(value):
+    start = depth = 0
+    parts = []
+    for token in REPOSITORY_TOKENS.finditer(value):
+        word = token[0]
+        if word in OPEN_TOKENS:
+            depth += 1
+        elif word in OPEN_TOKENS.values():
+            depth -= 1
+        elif word == '+' and depth == 0:
+            parts.append(value[start:token.start()].strip())
+            start = token.end()
+    return bool(parts) and any(
+        not JS_LITERAL.fullmatch(part) for part in (*parts, value[start:].strip())
+    )
 
 
 def repository_value(arg, literal, attached, remaining, javascript):
@@ -249,11 +280,12 @@ def repository_value(arg, literal, attached, remaining, javascript):
         else:
             quote = literal[0][0]
             value = f'{quote}{attached}{quote}{suffix}'
+    value = unparenthesized(value)
     if not JS_LITERAL.fullmatch(value):
-        return value
+        return '<dynamic>' if dynamic_repository_concatenation(value) else value
     if javascript and value.startswith('`') and '${' in value:
         interpolation = re.fullmatch(r'`\$\{\s*([$A-Za-z_][\w$.]*)\s*\}`', value)
-        return interpolation[1] if interpolation else value
+        return interpolation[1] if interpolation else '<dynamic>'
     if '\\' not in value or (not javascript and value.startswith('`')):
         return json.dumps(value[1:-1])
     if not value.startswith('`') and not re.search(r'''\\(?:[^\\'"bfnrtvxu]|x(?![0-7][0-9a-fA-F]))''', value):
@@ -271,6 +303,7 @@ def command_key(tool, argv, options='', *, javascript=False):
     subcommand = '<dynamic>'
     remaining = iter(argv)
     for arg in remaining:
+        arg = unparenthesized(arg)
         literal = TOKENS.match(arg)
         if not literal or literal[0][0] not in '"\'`':
             if subcommand == '<dynamic>':
@@ -499,6 +532,20 @@ def self_test(from_runfiles, source_root):
          'const gitBin = "/usr/bin/git";\nspawnSync(gitBin, ["status"]);', 'git status'),
         ('redeclaration of a process alias', 'var run = require("child_process").exec;\n'
          'var run;\nrun("git status");', 'git status'),
+        ('multiply initialized process alias', 'var run = require("node:child_process").exec;\n'
+         'run("git --version");\nvar run = () => {};', 'git <dynamic>'),
+        ('process alias with two possible methods', 'var run = require("node:child_process").execFile;\n'
+         'var run = require("node:child_process").exec;\nrun("git status");', 'git status'),
+        ('multiple process methods with the same key', 'var run = require("node:child_process").execSync;\n'
+         'var run = require("node:child_process").exec;\nrun("git status");', 'git status'),
+        ('dynamic Git directory', 'Bun.spawn(["git", "--git-dir=" + left + right, "status"]);',
+         'git status --git-dir=<dynamic>'),
+        ('dynamic Git directory in parentheses', 'Bun.spawn(["git", ("--git-dir=" + left + right), "status"]);',
+         'git status --git-dir=<dynamic>'),
+        ('dynamic Git working directory', 'Bun.spawn(["git", "-C", left + right, "status"]);',
+         'git status -C=<dynamic>'),
+        ('dynamic Git work tree', 'Bun.spawn(["git", "--work-tree=/prefix/" + leaf, "status"]);',
+         'git status --work-tree=<dynamic>'),
         ('Bun launch within an inline script', 'run(["bun", "-e", `Bun.spawn(["git", "push"]);`]);', 'git push'),
     )
     with tempfile.TemporaryDirectory(prefix='no-sandbox-git-reads-') as scratch:
@@ -592,6 +639,14 @@ def self_test(from_runfiles, source_root):
             case_path = child_source.with_name(f'child-process-control-{index}.ts')
             case_path.write_text(content + '\n')
             child_allowances[case_path.relative_to(root).as_posix(), key] = (1, name)
+        commonjs_source = child_source.with_suffix('.cjs')
+        commonjs_source.write_text(
+            'var run = require("node:child_process").exec;\n'
+            'var run = require("node:child_process").execFile;\nrun("git", ["status"]);\n'
+        )
+        commonjs_path = commonjs_source.relative_to(root).as_posix()
+        for key in ('git <dynamic>', 'git status'):
+            child_allowances[commonjs_path, key] = (1, 'multiply initialized CommonJS process alias')
         observed.clear()
         failed = scan(root, allowed, from_runfiles, observed.append)
         unexpected = {row.split('\t')[1].split(':')[0] for row in observed if row.startswith('unexpected\t')}
@@ -604,6 +659,7 @@ def self_test(from_runfiles, source_root):
             raise ValueError('a Node child process launch used the wrong key:\n' + '\n'.join(observed))
         for (path, key), (_, name) in child_allowances.items():
             print(f'caught {name}: {key}')
+        for path in expected:
             (root / path).unlink()
         child_source.write_text('''\
 import { exec } from "node:child_process";

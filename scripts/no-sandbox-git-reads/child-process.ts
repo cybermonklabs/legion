@@ -25,20 +25,27 @@ function nodeModule(specifier: TS.Expression | undefined): Binding | undefined {
   }
 }
 
-function member(namespace: Binding | undefined, name: string | undefined): Binding | undefined {
-  if (namespace === "child_process") return childProcessMethod(name);
-  if (namespace === "util" && name === "promisify") return "promisify";
-  if (namespace === "bun" && (name === "spawn" || name === "spawnSync")) return "bunSpawn";
+function members(namespaces: readonly Binding[], name: string | undefined): Binding[] {
+  return namespaces.flatMap((namespace) => {
+    if (namespace === "child_process") return possible(childProcessMethod(name));
+    if (namespace === "util" && name === "promisify") return ["promisify"];
+    if (namespace === "bun" && (name === "spawn" || name === "spawnSync")) return ["bunSpawn"];
+    return [];
+  });
+}
+
+function possible(binding: Binding | undefined): Binding[] {
+  return binding === undefined ? [] : [binding];
 }
 
 function childProcessMethod(name: string | undefined): Method | undefined {
   return methods.find((method) => method === name);
 }
 
-function imported(clause: TS.ImportClause, name = "default"): Binding | undefined {
-  if (clause.isTypeOnly || !ts.isImportDeclaration(clause.parent)) return undefined;
-  const namespace = nodeModule(clause.parent.moduleSpecifier);
-  return name === "default" ? namespace : member(namespace, name);
+function imported(clause: TS.ImportClause, name = "default"): Binding[] {
+  if (clause.isTypeOnly || !ts.isImportDeclaration(clause.parent)) return [];
+  const namespaces = possible(nodeModule(clause.parent.moduleSpecifier));
+  return name === "default" ? namespaces : members(namespaces, name);
 }
 
 function unwrap(expression: TS.Expression): TS.Expression {
@@ -95,9 +102,28 @@ function findLaunches(path: string, source: string): Launch[] {
     readFile: (name) => (name === fileName ? source : undefined),
   };
   const checker = ts.createProgram([fileName], options, host).getTypeChecker();
-  const bindings = new Map<TS.Symbol, Binding | undefined>();
+  const splitDeclarations = new Map<TS.Symbol, TS.Declaration[]>();
 
-  function declarationBinding(declaration: TS.Declaration): Binding | undefined {
+  function indexSplitDeclarations(node: TS.Node): void {
+    if (
+      (ts.isVariableDeclaration(node) || ts.isBindingElement(node)) &&
+      ts.isIdentifier(node.name)
+    ) {
+      const symbol = checker.resolveName(node.name.text, node.name, ts.SymbolFlags.Value, false);
+      if (symbol && !symbol.declarations?.includes(node)) {
+        const additional = splitDeclarations.get(symbol);
+        if (additional) additional.push(node);
+        else splitDeclarations.set(symbol, [node]);
+      }
+    }
+    ts.forEachChild(node, indexSplitDeclarations);
+  }
+  if (/^\.[cm]?js$/.test(extension)) indexSplitDeclarations(file);
+
+  function declarationBindings(
+    declaration: TS.Declaration,
+    trail: ReadonlySet<TS.Symbol>
+  ): Binding[] {
     if (ts.isImportClause(declaration)) return imported(declaration);
     if (ts.isNamespaceImport(declaration)) return imported(declaration.parent);
     if (ts.isImportSpecifier(declaration) && !declaration.isTypeOnly) {
@@ -106,51 +132,50 @@ function findLaunches(path: string, source: string): Launch[] {
         (declaration.propertyName ?? declaration.name).text
       );
     }
-    if (ts.isVariableDeclaration(declaration)) return resolve(declaration.initializer);
+    if (ts.isVariableDeclaration(declaration)) return resolve(declaration.initializer, trail);
     if (
       ts.isBindingElement(declaration) &&
       !declaration.dotDotDotToken &&
       ts.isObjectBindingPattern(declaration.parent) &&
       ts.isVariableDeclaration(declaration.parent.parent)
     ) {
-      return member(
-        resolve(declaration.parent.parent.initializer),
+      return members(
+        resolve(declaration.parent.parent.initializer, trail),
         propertyName(declaration.propertyName ?? declaration.name)
       );
     }
+    return [];
   }
 
-  function resolve(expression: TS.Expression | undefined): Binding | undefined {
-    if (expression === undefined) return undefined;
+  function resolve(
+    expression: TS.Expression | undefined,
+    trail: ReadonlySet<TS.Symbol> = new Set()
+  ): Binding[] {
+    if (expression === undefined) return [];
     const node = unwrap(expression);
     if (ts.isIdentifier(node)) {
       const symbol = checker.getSymbolAtLocation(node);
-      const declarations = symbol?.declarations ?? [];
+      const declarations = symbol
+        ? [...(symbol.declarations ?? []), ...(splitDeclarations.get(symbol) ?? [])]
+        : [];
       if (!declarations.length) {
-        if (node.text === "Bun") return "bun";
-        if (node.text === "spawn" || node.text === "spawnSync") return "bunSpawn";
+        if (node.text === "Bun") return ["bun"];
+        if (node.text === "spawn" || node.text === "spawnSync") return ["bunSpawn"];
       }
-      if (symbol === undefined) return undefined;
-      if (!bindings.has(symbol)) {
-        const [declaration, duplicate] = declarations.filter(
-          (item) => !ts.isVariableDeclaration(item) || item.initializer
-        );
-        if (declaration === undefined || duplicate !== undefined) return undefined;
-        bindings.set(symbol, undefined);
-        bindings.set(symbol, declarationBinding(declaration));
-      }
-      return bindings.get(symbol);
+      if (symbol === undefined || trail.has(symbol)) return [];
+      const nextTrail = new Set(trail).add(symbol);
+      return declarations.flatMap((declaration) => declarationBindings(declaration, nextTrail));
     }
     if (ts.isPropertyAccessExpression(node)) {
-      return member(resolve(node.expression), node.name.text);
+      return members(resolve(node.expression, trail), node.name.text);
     }
     if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
-      return member(resolve(node.expression), node.argumentExpression.text);
+      return members(resolve(node.expression, trail), node.argumentExpression.text);
     }
     if (ts.isAwaitExpression(node)) {
       const awaited = unwrap(node.expression);
       if (ts.isCallExpression(awaited) && awaited.expression.kind === ts.SyntaxKind.ImportKeyword) {
-        return nodeModule(awaited.arguments[0]);
+        return possible(nodeModule(awaited.arguments[0]));
       }
     }
     if (ts.isCallExpression(node)) {
@@ -160,19 +185,22 @@ function findLaunches(path: string, source: string): Launch[] {
         callee.text === "require" &&
         !checker.getSymbolAtLocation(callee)?.declarations?.length
       ) {
-        return nodeModule(node.arguments[0]);
+        return possible(nodeModule(node.arguments[0]));
       }
-      if (resolve(callee) === "promisify") return childProcessMethod(resolve(node.arguments[0]));
+      if (resolve(callee, trail).includes("promisify")) {
+        return resolve(node.arguments[0], trail).filter((binding) => childProcessMethod(binding));
+      }
     }
+    return [];
   }
 
   const launches: Launch[] = [];
   const codePointOffset = codePointOffsets(source);
   function visit(node: TS.Node): void {
     if (ts.isCallExpression(node)) {
-      const binding = resolve(node.expression);
-      const method = binding === "bunSpawn" ? binding : childProcessMethod(binding);
-      if (method) {
+      for (const binding of new Set(resolve(node.expression))) {
+        const method = binding === "bunSpawn" ? binding : childProcessMethod(binding);
+        if (method === undefined) continue;
         launches.push([
           codePointOffset(node.getStart(file)),
           codePointOffset(node.getEnd()),

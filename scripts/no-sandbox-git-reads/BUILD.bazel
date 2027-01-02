@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 _SOURCE_LINKS = "@legion_workspace_packages//:sandbox-scan-links.json"
+
 _TYPESCRIPT = "//bazel/bun:typescript"
 
 tree_files(

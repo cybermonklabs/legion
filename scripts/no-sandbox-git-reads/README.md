@@ -12,6 +12,7 @@ Commands use the executable name and subcommand, such as `git rev-parse`.
 The key also keeps explicit repository selectors such as Git's `-C` or Jujutsu's `--repository`, and JavaScript's `cwd` option.
 `--git-dir`, `--work-tree`, and Jujutsu's repository options use the same key for separate and attached values.
 Calls that pass the subcommand in a variable use `<dynamic>` in its place.
+Repository paths assembled by concatenating runtime values use `<dynamic>` as the option value.
 The scan prints the source call for each occurrence and reports a stale row when the file contains fewer occurrences of its key than the row lists.
 
 Run `bash scripts/no-sandbox-git-reads/check.sh --self-test` to exercise the scanner on a scratch checkout.
