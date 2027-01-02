@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { copies, editionsDiff, linksDiff, openRows } from "./compare";
+import { buildAgain, seedLost } from "./lost";
 import { body, burst, load, pool, samples, summary, waits, watchLocks } from "./load";
 import { oracle } from "./oracle";
 import { check, failures, say, Server, sleep, sql, startBus, work } from "./rig";
@@ -67,6 +68,7 @@ const wide = await base.must("POST", `/api/v1/issues/${pool.issues[2]}/comments`
 for (let n = 0; n < Math.round(30 * Math.max(1, scale)); n++)
   await base.must("PATCH", `/api/v1/comments/${wide.id}`, { body: Array.from({ length: 300 }, (_, part) => `Edition ${part % 7 === n % 7 ? n : 0}, part ${part}: ${"many words of this part ".repeat(12)}`).join("\n\n") });
 say(`wide comment ${wide.id}`);
+await seedLost(base, pool.issues[3]);
 await indexSettled();
 summary(["seed"]);
 
@@ -131,6 +133,11 @@ await waitFor("no open text", limitSeconds, async () => (await openRows()).filte
 await ownComparison("after the change-over");
 await sqlEqual("after the change-over", false);
 await oracle("after the change-over", base, head);
+await buildAgain("after the change-over", [base, head]);
+await indexSettled();
+await waitFor("no open text", limitSeconds, async () => (await openRows()).filter(({ why }) => why !== "differs").length === 0).catch((error) => check("the open texts are done", false, String(error)));
+await ownComparison("after the second build");
+await sqlEqual("after the second build", false);
 
 say("== this build stops, the build before goes on alone");
 await head.stop();
@@ -152,6 +159,9 @@ await indexSettled();
 await waitFor("no open text", limitSeconds, async () => (await openRows()).filter(({ why }) => why !== "differs").length === 0).catch((error) => check("the open texts are done", false, String(error)));
 await ownComparison("after the return");
 await sqlEqual("after the return", false);
+await buildAgain("after the return");
+await ownComparison("after the last build");
+await sqlEqual("after the last build", false);
 summary(["both-again"]);
 await unwatch();
 waits.sort((a, b) => b.ms - a.ms);

@@ -18,6 +18,7 @@ export async function oracle(when: string, base: Server, head: Server | undefine
   let parts = 0;
   let wordings = 0;
   let unread = 0;
+  let lost = 0;
   const turn = async (text: any) => {
     const answer = await base.call("GET", `/api/v1/references?kind=mentions&from=${ref(text.ref)}`);
     if (answer.status !== 200) {
@@ -75,6 +76,10 @@ export async function oracle(when: string, base: Server, head: Server | undefine
     for (const edition of own.filter(({ number }) => number).slice(-6)) {
       for (const [step, part] of (edition.part_ids as string[]).entries()) {
         if (step > 4) break;
+        if (edition.words_in === "lost") {
+          lost++;
+          continue;
+        }
         const pin = await base.call("GET", `/api/v1/references?view=node&to=${ref(`${text.ref}#b-${part}@v${edition.number}`)}`);
         parts++;
         if (pin.status !== 200) {
@@ -100,6 +105,6 @@ export async function oracle(when: string, base: Server, head: Server | undefine
   }));
   const what = new Map<string, number>();
   for (const row of unequal) what.set(Object.keys(row).join(","), (what.get(Object.keys(row).join(",")) ?? 0) + 1);
-  say(`the API's answers of ${texts.length} texts: ${edges} links, ${wordings} earlier wordings, ${parts} pinned parts, ${unread} texts that it refuses`);
+  say(`the API's answers of ${texts.length} texts: ${edges} links, ${wordings} earlier wordings, ${parts} pinned parts, ${unread} texts that it refuses, ${lost} parts of editions without kept words left out`);
   check(`${when}: the answers of the build before equal the new tables`, unequal.length === 0, `${unequal.length} apart ${JSON.stringify([...what])} ${JSON.stringify(unequal.slice(0, 6))}`);
 }
