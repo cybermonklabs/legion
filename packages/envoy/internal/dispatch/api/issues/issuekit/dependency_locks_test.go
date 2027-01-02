@@ -53,7 +53,7 @@ func TestTheSeriesOfTreesTakesTheLargestCountOfAWrite(t *testing.T) {
 	}}}
 	write, ended := core.CountDependencyTrees(t.Context())
 	for _, trees := range []int{1024, 1025, 1} {
-		Of(server).countTrees(write, 1, trees)
+		Of(server).countTrees(write, trees)
 	}
 	for _, step := range []struct {
 		when, count string
@@ -81,7 +81,7 @@ func TestARequestCountsEachWriteOnceThatItsAttemptsRepeat(t *testing.T) {
 	for _, attempt := range []map[string]int{{"LEG-1": 3, "LEG-2": 5}, {"LEG-1": 4, "LEG-2": 1}} {
 		for issue, trees := range attempt {
 			write, over := core.CountTreesOfIssue(request, issue)
-			Of(server).countTrees(write, 1, trees)
+			Of(server).countTrees(write, trees)
 			over()
 		}
 	}
@@ -93,7 +93,7 @@ func TestARequestCountsEachWriteOnceThatItsAttemptsRepeat(t *testing.T) {
 		t.Errorf("the series are\n%s\nwant one count for each of the two issues, 4 and 5", series)
 	}
 	write, over := core.CountTreesOfIssue(t.Context(), "LEG-3")
-	Of(server).countTrees(write, 1, 2)
+	Of(server).countTrees(write, 2)
 	over()
 	if series := string(registry.Text("trees")); !strings.Contains(series, "trees_sum 11\ntrees_count 3") {
 		t.Errorf("after a write outside a request the series are\n%s\nwant its count too", series)

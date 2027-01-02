@@ -22,8 +22,8 @@ import (
 func TestTheRegistrysLockWaitsPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)
 	instance := uuid.NewString()
-	if _, err := database.Pool.Exec(context.Background(), `insert into server_processes (instance, dashboard_build, commit, signing_keys, owner_lock_protocol)
-		values ($1, 'lock-wait-build', 'lock-wait-commit', '{shared-key}', $2)`, instance, store.OwnerLockProtocol); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `insert into server_processes (instance, dashboard_build, commit, signing_keys, owner_lock_protocol, schema_version)
+		values ($1, 'lock-wait-build', 'lock-wait-commit', '{shared-key}', $2, 25)`, instance, store.OwnerLockProtocol); err != nil {
 		t.Fatalf("register the process whose row the admission locks: %v", err)
 	}
 	row := func(ctx context.Context, tx pgx.Tx) error { return lockInstanceRow(ctx, tx, instance) }

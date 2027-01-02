@@ -25,6 +25,7 @@ import (
 )
 
 var priorityMembersKeepingFunctions = []string{
+	"dependency_trees_hold(text[],text)",
 	"issues_priority_members_delete()",
 	"issues_priority_members_fields()",
 	"issues_priority_members_pair()",

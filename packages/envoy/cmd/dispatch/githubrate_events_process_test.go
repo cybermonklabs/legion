@@ -208,8 +208,8 @@ func TestAServerThatExitsOneStillLeavesItsRateScopes(t *testing.T) {
 	makeCIStateBucket(t, natsURL)
 	_, js := githubRateHubAt(t, natsURL, 0)
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)`,
+		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1, 25)`,
 		store.OwnerLockProtocol); err != nil {
 		t.Fatalf("add a live peer that does not share the keys of the process: %v", err)
 	}
