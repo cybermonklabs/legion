@@ -99,6 +99,7 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/v2/markdown-file-round-trips":                 storesNoText,
 	"POST /api/v2/markdown-round-trips":                      storesNoText,
 	"POST /api/v2/projects/{key}/related-searches":           relatedSearchRefresh,
+	"PATCH /api/v2/me/credential-requests/{id}":              brokerWrites,
 	"PUT /api/v2/credential-requests/{id}/state":             brokerWrites,
 	"POST /api/v2/delivery-rank":                             storesNoRank,
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": storesNoCheck,
