@@ -59,6 +59,7 @@ test.each(views)(
     expect(lines).toContain("WHERE start_time >= fromUnixTimestamp64Milli({from:Int64}, 'UTC')");
     expect(lines).toContain("AND start_time < fromUnixTimestamp64Milli({to:Int64}, 'UTC')");
     expect(lines).toContain("AND created_at < fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')");
+    expect(lines).toContain("AND session_id != ''");
     expect(lines).toContain("AND match(experiment, '^[a-z][a-z0-9-]{0,28}[a-z0-9]$')");
     expect(sql).not.toContain("createdFrom");
     expect(sql).not.toContain("*");
@@ -371,6 +372,27 @@ test("a session the transcript read names keeps the transcript's answer", async 
     readSpanExperimentMembers(store, defaultSpanView, host, cut, new Set(["held"]), signal())
   );
   expect(members.map(({ sessionId }) => sessionId)).toEqual(["span-only"]);
+});
+
+test("a stored row with an empty session or a bad time is left out and counted, and the read goes on", async () => {
+  const store = spanStore([
+    spanRow("", "exp-a", cut.from + 1, cut.from + 2),
+    spanRow("run-a", "exp-a", cut.from + 3, cut.from + 4),
+    { ...spanRow("run-b", "exp-a", cut.from + 5, cut.from + 6), endedAt: "soon" },
+  ]);
+  const coverage: SpanCoverage[] = [];
+  const members = await Array.fromAsync(
+    readSpanExperimentMembers(store, defaultSpanView, host, cut, new Set(), signal(), (c) =>
+      coverage.push(c)
+    )
+  );
+  expect(members.map(({ sessionId }) => sessionId)).toEqual(["run-a"]);
+  expect(coverage).toEqual([
+    {
+      state: "partial",
+      detail: `Span membership has ${noCompletenessSource}. 2 invalid span member rows were left out.`,
+    },
+  ]);
 });
 
 test.each([60, 81])(

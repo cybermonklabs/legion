@@ -114,6 +114,7 @@ export function spanExperimentQuery(
   WHERE start_time >= fromUnixTimestamp64Milli({from:Int64}, 'UTC')
     AND start_time < fromUnixTimestamp64Milli({to:Int64}, 'UTC')${arrivedFrom}
     AND created_at < fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')
+    AND session_id != ''
     AND match(experiment, '${experimentId}')
   GROUP BY session_id, experiment
   ORDER BY sessionId, experimentId`;
@@ -182,11 +183,13 @@ const spanMember = z.object({
   endedAt: integer,
 });
 
-function decodeSpanMember(raw: unknown) {
+function decodeSpanMember(raw: unknown): z.infer<typeof spanMember> | null {
   const decoded = spanMember.safeParse(raw);
-  if (!decoded.success)
-    throw new Error("The activity store returned an invalid span experiment member row.");
-  return decoded.data;
+  return decoded.success ? decoded.data : null;
+}
+
+export function spanInvalidRowsDetail(invalid: number): string {
+  return `${spanReadDetail} ${invalid} invalid span member ${invalid === 1 ? "row was" : "rows were"} left out.`;
 }
 
 /**
@@ -202,7 +205,8 @@ function decodeSpanMember(raw: unknown) {
  * with no sweep, and its caller still keeps the members it read before. A member found in several
  * queries keeps its first start and its last end. `onCoverage` receives the read's coverage:
  * partial with no completeness source (`spanReadDetail`), or partial because the view is missing.
- * A missing view ends the read with no member; any other failure fails it.
+ * A row it cannot decode is left out and counted in the detail (`spanInvalidRowsDetail`). A
+ * missing view ends the read with no member; any other failure fails it.
  */
 export async function* readSpanExperimentMembers(
   store: StoreReader,
@@ -235,9 +239,14 @@ export async function* readSpanExperimentMembers(
         )
       );
   const members = new Map<string, z.infer<typeof spanMember>>();
+  let invalid = 0;
   try {
     for (const { sql, params } of reads) {
       for await (const row of store(sql, params, decodeSpanMember, signal)) {
+        if (row === null) {
+          invalid += 1;
+          continue;
+        }
         const key = JSON.stringify([row.sessionId, row.experimentId]);
         const seen = members.get(key);
         members.set(
@@ -261,5 +270,8 @@ export async function* readSpanExperimentMembers(
     if (held.has(row.sessionId)) continue;
     yield { ...row, host, title: null, role: null, evidence: "experiment_tag" };
   }
-  onCoverage?.({ state: "partial", detail: spanReadDetail });
+  onCoverage?.({
+    state: "partial",
+    detail: invalid === 0 ? spanReadDetail : spanInvalidRowsDetail(invalid),
+  });
 }
