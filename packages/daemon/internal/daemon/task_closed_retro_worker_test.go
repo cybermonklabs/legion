@@ -40,10 +40,11 @@ import (
 //   - the last retro of a member of a tree that still lingers reports: the tree's linger keeps nothing of the
 //     member's once its retro ended.
 //
-// The failure of the retro's agent's claim ends no retro here: a claim that holds a task launch applies no
-// ClaimFailed fact (taskClaimObservation), so Engine.endRetroOfFailedClaim does not run for it. The keep ends
-// anyway, because it keeps no claim that failed or ran out of tries
-// (TestTheFailureOfTheRetroAgentsClaimReleasesItsTask).
+// The failure of the retro's agent's claim ends the retro, but for a retro that opened after the failure while a
+// start of its agent is queued: a claim that holds a task launch and works an open retro of its issue applies a
+// ClaimFailed fact marked RetroOnly (claimDurableState, failsAnOpenRetro), and Engine.endRetroOfFailedClaim ends
+// the retro (endRetrosOfGoneAgent). The keep does not wait for that end: it keeps no claim that failed or ran out of
+// tries (TestTheFailureOfTheRetroAgentsClaimReleasesItsTask).
 //
 // The open retros are those of both kinds the record holds: a retro after the close (a run_retros row) and a
 // retro of a plan task (a task_retros row), as the retro_lifecycles view joins them. The keep is per claim and
@@ -524,13 +525,13 @@ func TestEachEndOfTheRetroAfterTheCloseEndsItsWorkersKeep(t *testing.T) {
 // TestTheFailureOfTheRetroAgentsClaimReleasesItsTask: the claim of the retro's agent fails through its machine,
 // by a provider error that cannot clear in a turn the agent ran with no prompt of the daemon's (supervise's
 // unpromptedTurnEnded, providerErrorTurnEnded, then fail). The rig wires no workflow engine, so the retro after the
-// close stays open, as it does in production: that claim holds the task's launch, so its durable state applies no
-// ClaimFailed fact (claimDurableState returns through taskClaimObservation) and workflow's endRetroOfFailedClaim does
-// not run for it. The test hands the failed claim to claimDurableState, as the supervisor does after the durable
-// write, and requires the task observation to wake the done issue's task reconcile: without it the task waits for the
-// roster's next pass, which reads each issue with a task launch on record (HeldTaskIssues), a done one too, and which
-// the next controller tick asks for at the latest. The keep ends anyway, since it keeps no claim that failed or ran
-// out of tries: that reconcile releases the task in Dispatch and records its launch's end.
+// close stays open here. In production the claim's failure reaches the workflow only to end that retro, as a
+// ClaimFailed marked RetroOnly (claimDurableState, failsAnOpenRetro): its task observation handles the rest. The
+// test hands the failed claim to claimDurableState, as the supervisor does after the durable write, and requires
+// the task observation to wake the done issue's task reconcile: without it the task waits for the roster's next
+// pass, which reads each issue with a task launch on record (HeldTaskIssues), a done one too, and which the next
+// controller tick asks for at the latest. The keep ends anyway, since it keeps no claim that failed or ran out of
+// tries: that reconcile releases the task in Dispatch and records its launch's end.
 func TestTheFailureOfTheRetroAgentsClaimReleasesItsTask(t *testing.T) {
 	t.Parallel()
 	rig := newRetroWorkerRig(t, nil)
