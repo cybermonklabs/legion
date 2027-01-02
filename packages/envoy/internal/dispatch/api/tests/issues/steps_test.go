@@ -1450,7 +1450,7 @@ func sendForeignSightTaskRuns(t *testing.T, rig *testserver.PrivateProjectRig, i
 func sendSightTaskRunAs(t *testing.T, rig *testserver.PrivateProjectRig, project, issue, id, task string) apitest.RecordedEvent[model.StepRecordedEventPayload] {
 	t.Helper()
 	apitest.SeedTaskRun(t, rig.Database, apitest.TaskRun{ID: id, Issue: issue, TaskKey: task, Role: "implementer", Type: "implementation", Team: project,
-		Started: apitest.StepStart, Starts: []apitest.TaskRunStart{{Session: "worker-of-" + id, Agent: "implementer"}}})
+		Started: apitest.StepStart, Starts: []apitest.TaskRunStart{{Session: apitest.DaemonSessionOf(project)["id"].(string), Agent: "implementer"}}})
 	before := len(apitest.StepEventsOf(t, rig.Database, issue))
 	if err := usecases.SendRunRecords(t.Context(), rig.Deps); err != nil {
 		t.Fatal(err)
