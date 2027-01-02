@@ -212,7 +212,8 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 		case req.Method == http.MethodGet && req.URL.Path == "/app":
 			_, _ = io.WriteString(w, `{"id":1,"slug":"composed-workflow-app"}`)
 		case req.Method == http.MethodGet && req.URL.Path == "/installation/repositories":
-			_, _ = io.WriteString(w, `{"total_count":2,"repositories":[{"full_name":"`+composedSourceRepo+`"},{"full_name":"example-org/contributor"}]}`)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"total_count":2,"repositories":[{"id":81,"full_name":"example-org/source","default_branch":"main"},{"id":82,"full_name":"example-org/contributor","default_branch":"main"}]}`)
 		case req.Method == http.MethodGet && req.URL.Path == "/app/hook/deliveries":
 			_, _ = io.WriteString(w, `[]`)
 		case req.Method == http.MethodGet && req.URL.Path == "/app/installations":

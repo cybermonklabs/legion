@@ -9,7 +9,17 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/buildversion"
 )
+
+// Build names the commit that this driver is built from, or says that it carries none.
+func Build() string {
+	if build := buildversion.ConnectionBuild(); build != "" {
+		return "this driver is built from " + build
+	}
+	return "this driver carries no commit"
+}
 
 // The files of a driver's record, which its README describes. Each .tsv is a table with a line of names
 // first, and each time in one is nanoseconds since 1970 by the driver's own clock.
@@ -23,6 +33,7 @@ const (
 	ClocksFile   = "clocks.jsonl"
 	MachineFile  = "machine.json"
 	LogFile      = "library.jsonl"
+	BuildFile    = "build.txt"
 )
 
 type record struct {
@@ -56,6 +67,9 @@ func newRecord(dir string) (*record, error) {
 		if t.names != nil {
 			(*t.into).line(t.names...)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, BuildFile), []byte(Build()+"\n"), 0o644); err != nil {
+		return nil, errors.Join(err, r.close())
 	}
 	return r, nil
 }

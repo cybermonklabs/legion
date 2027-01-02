@@ -532,6 +532,14 @@ import {
 import { hostJob } from "../src/omp-job-ends";
 import { ompToolDescriber, readToolStartsAhead } from "../src/omp-tool-kinds";
 import { opensAsk } from "../src/opens-ask";
+import {
+  PROGRAM_SOCKET_VAR,
+  type ProgramBeside,
+  programBesideAt,
+  registryBeside,
+  subscribeNoticeBeside,
+  unsubscribeBeside,
+} from "../src/program-beside";
 import { createEntryRuntime, noticeDetails } from "../src/record-runtime";
 import { registrationProofStore } from "../src/registration-proof";
 import {
@@ -543,6 +551,11 @@ import {
   type RoleClaimOutcome,
   type TaskHandle,
 } from "../src/registration-state";
+import {
+  REPLACED_SESSIONS_ENTRY,
+  type ReplacedSessions,
+  replacedSessionsIn,
+} from "../src/replaced-sessions";
 import {
   createRoleTopicFollows,
   ROLE_TOPICS_VAR,
@@ -1354,6 +1367,7 @@ interface EnvoyExtensionSetup {
   readonly envoy: SessionSettings["envoy"];
   readonly dispatchConfigFor: (session: BrokerSessionName) => Promise<ActiveDispatchConfig>;
   readonly inbound: boolean;
+  readonly program: ProgramBeside | undefined;
   readonly startNotice: string;
   readonly askNudge: SessionSwitchSetting;
   readonly admission: AdmissionGate;
@@ -1505,6 +1519,10 @@ export default async function envoyExtension(
   const { envoy } = atStart;
   const dispatchConfigFor = (session: BrokerSessionName) => dispatchConfigForSession(session);
   const inbound = envoy.enabled && !("off" in envoy.inbound);
+  const program =
+    envoy.enabled && "off" in envoy.inbound && envoy.inbound.chosen === true
+      ? programBesideAt(process.env[PROGRAM_SOCKET_VAR] ?? "")
+      : undefined;
   const startNotice = atStart.notice ?? "";
   const askNudgeRead = askNudgeSettingFor();
   const askNudge = askNudgeRead instanceof Promise ? await askNudgeRead : askNudgeRead;
@@ -1518,6 +1536,7 @@ export default async function envoyExtension(
     envoy,
     dispatchConfigFor,
     inbound,
+    program,
     startNotice,
     askNudge,
     admission: new AdmissionGate((error) =>
@@ -1679,6 +1698,7 @@ export default async function envoyExtension(
   );
   const roleClaimBridgePart = installRoleClaimBridge(
     {
+      ...setup,
       ...markLegionManagedPart,
       ...inboundDialPart,
       ...deliveryPart,
@@ -1811,7 +1831,7 @@ function installAskNudgeSettings(scope: EnvoyExtensionSetup) {
 type AskNudgeSettingsPart = ReturnType<typeof installAskNudgeSettings>;
 
 function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionState) {
-  const { logger, envoy } = scope;
+  const { logger, envoy, program } = scope;
   const serverClock = new ServerClock(() => Date.now());
   const active = envoy.enabled
     ? {
@@ -1841,7 +1861,9 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
   const inbound = active?.settings.inbound;
   const brokerServers = nativeWayServers(inbound);
   const lacksRelay = (): boolean => brokerServers !== undefined && vars.way?.relay === undefined;
+  const beside = program && registryBeside(program, () => vars.sessionID);
   const sessionRegistry = (): SessionRegistry => {
+    if (beside !== undefined) return beside;
     if (!lacksRelay()) return requireEnvoy().client;
     const native = nativeOf(vars);
     if (native === undefined) throw withoutPath(vars);
@@ -6190,7 +6212,7 @@ function installDelivery(
     logger.warn(`envoy: ${notice.message}`);
     const outcome = sendNotice(
       gapNoticeText(notice),
-      notice.key === undefined ? undefined : gapEvent(notice.key)
+      notice.key === undefined ? notice.id : gapEvent(notice.key)
     );
     return outcome === "stored" ? outcome : undefined;
   };
@@ -6849,12 +6871,12 @@ function installDelivery(
       },
       persist: (snapshot) => {
         if (vars.relay?.delivery !== delivery || transcriptSessionID() !== id) return false;
-        records.savePosition(snapshot);
+        const saved = records.savePosition(snapshot);
         if (gapRegistrationPending) {
           gapRegistrationPending = false;
           void registerSession().catch(() => undefined);
         }
-        return true;
+        return snapshot.waiting_gap === undefined ? true : saved;
       },
     });
     if (scope.admission.closed) delivery.hold();
@@ -8878,6 +8900,7 @@ function installRegistration(
     pi,
     logger,
     notify,
+    program,
     active,
     sessionRegistry,
     lacksRelay,
@@ -8915,7 +8938,9 @@ function installRegistration(
     later.inTopicTurns(...args);
   const sessionRole = goTrimSpace(process.env.ENVOY_SESSION_ROLE ?? "") || undefined;
   const sessionRoleSession = process.env.ENVOY_SESSION_ROLE_SESSION?.trim() || undefined;
-  const roleTopics = readRoleTopics(process.env[ROLE_TOPICS_VAR]);
+  const roleTopics = readRoleTopics(
+    program === undefined ? process.env[ROLE_TOPICS_VAR] : undefined
+  );
   if (roleTopics.error !== undefined) logger.warn(`envoy: ${roleTopics.error}`);
   const roleTopicFollows = createRoleTopicFollows({
     roleTopics,
@@ -9130,6 +9155,13 @@ function installRegistration(
     return answer;
   };
 
+  const registeredByProgram = (): Promise<RegistrationAnswer> => {
+    const { sessionID } = vars;
+    return registrationState.registering({ sessionID, topics: [] }, () =>
+      sessionRegistry().getInterest(sessionID)
+    );
+  };
+
   const tellFollows = (relay: Relay, warnings: SubscribeResult["warnings"]): void => {
     if (vars.relay !== relay) return;
     const { lines } = wishesOnRelay(relay.untoldFollows, () => false, warnings);
@@ -9144,6 +9176,7 @@ function installRegistration(
     relayMissing?: string
   ): Promise<RegistrationAnswer> => {
     if (vars.shuttingDown) return Promise.reject(new RegistrationStoppingError());
+    if (program !== undefined) return registeredByProgram();
     const native = nativeOf(vars);
     if (native !== undefined) return registerNative(native, sent);
     if (lacksRelay()) return Promise.reject(withoutPath(vars));
@@ -9877,6 +9910,7 @@ function installSessionWays(
       log: (level, text) => logger[level](`envoy: ${text}`),
       startsFirst,
       recordOf: (other) => recordBeside(manager.getSessionFile(), other),
+      replacedBefore: async () => replacedSessionsIn(manager.getEntries(), sessionID),
       ...(takesPlaceOf === undefined
         ? {}
         : {
@@ -11384,7 +11418,8 @@ function installReconcile(
 type ReconcilePart = ReturnType<typeof installReconcile>;
 
 function installRoleClaimBridge(
-  scope: MarkLegionManagedPart &
+  scope: EnvoyExtensionSetup &
+    MarkLegionManagedPart &
     InboundDialPart &
     DeliveryPart &
     HostSessionPart &
@@ -11395,6 +11430,8 @@ function installRoleClaimBridge(
   vars: EnvoyExtensionState
 ) {
   const {
+    logger,
+    program,
     markLegionManagedSession,
     noteLegionRole,
     requireInbound,
@@ -11432,7 +11469,7 @@ function installRoleClaimBridge(
       throw new Error(`Envoy has no active session for Legion role claim: ${targetSessionID}`);
     }
     markLegionManagedSession(targetSessionID);
-    requireInbound();
+    if (program === undefined) requireInbound();
     requireSessionRoleFor(targetSessionID, role);
     noteLegionRole(targetSessionID, role);
     if (registrationState.establishedFor() !== targetSessionID) {
@@ -11482,7 +11519,7 @@ function installRoleClaimBridge(
         `Envoy has no active session for Legion notice subscription: ${targetSessionID}`
       );
     }
-    requireInbound();
+    if (program === undefined) requireInbound();
     if (registrationState.establishedFor() !== targetSessionID) {
       try {
         await establishForBridge(context);
@@ -11504,7 +11541,13 @@ function installRoleClaimBridge(
     const endsBefore = registrationState.roleEndCount();
     const followedHere = followNew(topic);
     try {
-      await registerSession();
+      if (program === undefined) await registerSession();
+      else {
+        const fault = await subscribeNoticeBeside(program, topic);
+        if (fault !== undefined) {
+          logger.warn("envoy: a notice topic waits for its registration", { topic, error: fault });
+        }
+      }
     } catch (error) {
       if (registrationState.roleEndCount() === endsBefore) {
         for (const subject of followedHere) dropFollow(subject);
@@ -12143,6 +12186,7 @@ function installSessionLifecycle(
     askNudgeEnvironmentError,
     active,
     lacksRelay,
+    brokerServers,
     leaveWay,
     closeWays,
     recordOwner,
@@ -12411,9 +12455,26 @@ function installSessionLifecycle(
     }
     await rebind(reason, context, subagent);
   };
+  let replacing: readonly string[] = [];
+  const noteReplaced = ({ sessionManager }: SessionContext): void => {
+    const note = { session_id: sessionManager.getSessionId(), replaced: [...replacing] };
+    replacing = [];
+    if (note.replaced.length === 0) return;
+    try {
+      pi.appendEntry(REPLACED_SESSIONS_ENTRY, note satisfies ReplacedSessions);
+    } catch (error) {
+      logger.warn("envoy: the new session does not name the one that it replaces", {
+        error: messageFor(error),
+        sessionID: note.session_id,
+      });
+    }
+  };
   pi.on("session_switch", (event, context) => {
     later.admission.switched(context);
-    if (event.reason === "new") transcriptSources.began(context.sessionManager);
+    if (event.reason === "new") {
+      transcriptSources.began(context.sessionManager);
+      noteReplaced(context);
+    }
     cardWake.noteIfIdle(context);
     return rebindDispatch(event.reason, context);
   });
@@ -12445,6 +12506,12 @@ function installSessionLifecycle(
   }: Partial<ReturnType<EnvoyExtensionLater["pendingFollowSubjects"]>> = {}): Promise<void> =>
     settledWithin(Promise.resolve(later.ledger?.leave(undone, owed)), SHUTDOWN_SETTLE_MS);
   pi.on("session_before_switch", async (event, context) => {
+    const { sessionManager } = context;
+    const from = sessionManager.getSessionId();
+    replacing =
+      event.reason === "new" && brokerServers !== undefined && from !== ""
+        ? [from, ...replacedSessionsIn(sessionManager.getEntries(), from)]
+        : [];
     const saved = lastFollowsSaved(later.pendingFollowSubjects());
     announce(event.reason, context);
     await Promise.all([saved, leaveWay()]);
@@ -13261,7 +13328,9 @@ function installEnvoyToolExecute(
 ) {
   const {
     logger,
+    program,
     requireEnvoy,
+    requireInbound,
     sessionRegistry,
     inbox,
     followed,
@@ -13307,6 +13376,8 @@ function installEnvoyToolExecute(
     });
     if (refusal !== undefined) throw new LoggableError(refusal);
   };
+  const programFor = async (context: SessionContext): Promise<ProgramBeside | undefined> =>
+    (await isSubagent(context)) ? undefined : program;
   later.execute = execute;
   async function execute(
     operation: EnvoyToolOperation,
@@ -13327,10 +13398,18 @@ function installEnvoyToolExecute(
       }
       switch (operation) {
         case EnvoyToolOperation.subscribe: {
-          refuseFollow("envoy_subscribe");
+          const beside = program && (await programFor(context));
+          if (beside === undefined || vars.shuttingDown) refuseFollow("envoy_subscribe");
           const saves = new FollowSaves(signal);
           const { named, refusals } = refusingEmptyTopics(namedTopicsFor(parameters) ?? []);
           const requested = expandSubscriptionTopics(named);
+          if (beside !== undefined) {
+            const answer = await beside.subscribe(requested, signal);
+            return subscribedTopics(
+              { ...answer, warnings: [...refusals, ...answer.warnings] },
+              saves
+            );
+          }
           if (vars.sessionID === "" && (await isSubagent(context))) {
             vars.parentTopicRelay ??= resolveSubagentTopicRelay(
               context.sessionManager.getSessionFile(),
@@ -13468,6 +13547,16 @@ function installEnvoyToolExecute(
             );
             return unsubscribedTopics({ removed, kept: [] }, saves);
           }
+          const beside = program && (await programFor(context));
+          if (beside !== undefined) {
+            const notices = registrationState.pluginRoleSubjects();
+            const answer = await unsubscribeBeside(beside, named, notices, signal);
+            const held = registrationState.heldRole();
+            return unsubscribedTopics(answer, saves, {
+              inbox: legacyAgentSubject(vars.sessionID),
+              lastsFor: held === undefined ? "holds its role" : `holds role ${held}`,
+            });
+          }
           const asked = topicTurns.askToUnfollow();
           const native = nativeOf(vars);
           if (native !== undefined) await native.registry.sync();
@@ -13588,6 +13677,18 @@ function installEnvoyToolExecute(
               interests: topics.map((topic) => ({ topic, source: "live" })),
             });
           }
+          const beside = program && (await programFor(context));
+          if (beside !== undefined) {
+            const { session, topics, ...row } = await beside.session(signal);
+            return toolSuccess(
+              JSON.stringify(
+                { session_id: session, ...row, topics: topics.map(({ topic }) => topic) },
+                null,
+                2
+              ),
+              { interests: topics }
+            );
+          }
           await nativeOf(vars)?.registry.sync();
           const listed = vars.sessionID;
           const registry = await sessionRegistry().getInterest(listed);
@@ -13622,7 +13723,8 @@ function installEnvoyToolExecute(
           );
         }
         case EnvoyToolOperation.inbox: {
-          const deliveries = inbox.deliveries();
+          const beside = program && (await programFor(context));
+          const deliveries = beside === undefined ? inbox.deliveries() : await beside.inbox(signal);
           return toolSuccess(JSON.stringify(deliveries, null, 2), { count: deliveries.length });
         }
         case EnvoyToolOperation.send: {
@@ -13685,6 +13787,8 @@ function installEnvoyToolExecute(
         case EnvoyToolOperation.setRole: {
           const role = stringFor(parameters, "role");
           refuseClaimWhileStopping(role);
+          const beside = program && (await programFor(context));
+          if (program !== undefined && beside === undefined) requireInbound();
           const target = vars.sessionID;
           let claimAdopted = false;
           const moved = await registrationState.roleMoves.run(
@@ -13700,6 +13804,11 @@ function installEnvoyToolExecute(
                 throw new Error(
                   `This session holds role ${held}, and ${bound.join(", ")} lasts only while it does; envoy_role_set does not move it to ${role}`
                 );
+              }
+              if (beside !== undefined) {
+                const taken = await beside.takeRole(role, signal);
+                await handle.claimRole(role);
+                return { released: taken.released, warnings: taken.warnings, following: [] };
               }
               const claimed = await claimNotedRole(handle, target, role);
               return { ...claimed, following: roleTopicFollows.subjects() };
