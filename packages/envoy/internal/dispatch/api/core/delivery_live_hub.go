@@ -433,7 +433,3 @@ func (h *DeliveryHub) dirtyAll(g *hubGeneration, mark string) {
 func LiveRefusal(sub string, code apicode.Code, message string) dispatchwire.LiveError {
 	return apirefusal.LiveError(sub, code, message)
 }
-
-func EqualStringPointers(a, b *string) bool {
-	return (a == nil) == (b == nil) && (a == nil || *a == *b)
-}

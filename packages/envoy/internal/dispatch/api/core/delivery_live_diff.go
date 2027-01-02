@@ -9,7 +9,6 @@ import (
 const deliveryLiveSeq = "0"
 
 type deliveryLiveEncoded struct {
-	kind   string
 	body   json.RawMessage
 	fields map[string]deliveryLiveValue
 	revs   DeliveryLiveRevs
@@ -35,7 +34,6 @@ func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, time.Durati
 		return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: read %s body: %w", kind, err)
 	}
 	encoded := deliveryLiveEncoded{
-		kind:   kind,
 		body:   raw,
 		fields: make(map[string]deliveryLiveValue, len(classes.whole)),
 		revs:   DeliveryLiveRevs{Fields: make(map[string]string, len(classes.whole))},

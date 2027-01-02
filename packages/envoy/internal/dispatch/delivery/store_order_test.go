@@ -109,7 +109,7 @@ func TestRunsStartedTogetherComeBackInOneOrder(t *testing.T) {
 	check := func(when string) {
 		t.Helper()
 		for i, planned := range pools {
-			runs, err := listRunsStartedIn(ctx, planned, "acme/widgets", DeliveryRunKindDeploy, "", "", from, to)
+			runs, err := listRunsStartedIn(ctx, planned, "acme/widgets", DeliveryRunKindDeploy, "", from, to)
 			if err != nil {
 				t.Fatalf("listRunsStartedIn: %v", err)
 			}

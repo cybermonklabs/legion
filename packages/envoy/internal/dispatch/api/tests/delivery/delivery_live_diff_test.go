@@ -106,7 +106,10 @@ func liveLegionBoard(at time.Time, started bool) core.LegionBoardResponseForTest
 func liveDiff(t *testing.T, held, next core.DeliveryLiveEncodedForTest) (core.DeliveryLiveDelta, bool) {
 	t.Helper()
 	delta, ok := core.DiffDeliveryBodyForTest(next, core.DeliveryLiveEncodedRevsForTest(&held))
-	if got, want := testserver.LiveComparable(t, testserver.LiveApply(t, held, delta)), testserver.LiveComparable(t, next); !reflect.DeepEqual(got, want) {
+	comparable := func(body map[string]any) map[string]any {
+		return testserver.LiveComparable(core.LegionBoardViewForTest, body)
+	}
+	if got, want := comparable(testserver.LiveApply(t, held, delta)), comparable(testserver.LiveDecoded(t, next)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the delta does not land on the next body:\napplied: %v\nnext:    %v", got, want)
 	}
 	if got, want := liveRevsAfter(held, delta), core.DeliveryLiveEncodedRevsForTest(&next); !reflect.DeepEqual(got, want) {

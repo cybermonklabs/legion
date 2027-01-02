@@ -391,6 +391,7 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 # BROADCAST_EMPTY 400 # INFRA-10465, a broadcast is sent under /api/v2 alone
 # BROADCAST_INPUT 400 # INFRA-10465, a broadcast is sent under /api/v2 alone
 # BROADCAST_NOT_FOUND 404 # INFRA-10465, the two broadcast reads are under /api/v2 alone
+# DELIVERY_NOT_CONFIGURED 404 # #19927, the live socket serves no timeline, measures or pipeline view
 # DELIVERY_SETTINGS_ACCESS 409 # INFRA-10470, the delivery settings are written under /api/v2 alone
 # DELIVERY_SETTINGS_INPUT 400 # INFRA-10470, the delivery settings are written under /api/v2 alone
 # ENVOY_UNSUBSCRIBE_FAILED 502 # #11657, an unsubscribe is a request to the agent's own program, and a listener that refuses the change no longer fails the call

@@ -18,7 +18,7 @@ type warnedProductionRun struct {
 
 func (r *Reconcile) warnOfRunsThatCountAsNoDeploy(ctx context.Context, settings DeliverySettings, now time.Time) error {
 	production := settings.Production()
-	read, err := listRunsWithJobsStartedIn(ctx, r.pool, settings.DeployRepo, DeliveryRunKindDeploy, "main", "",
+	read, err := listRunsWithJobsStartedIn(ctx, r.pool, settings.DeployRepo, DeliveryRunKindDeploy, "main",
 		now.Add(-BackfillWindow), now, production.JudgedJobNames())
 	if err != nil {
 		return err

@@ -88,7 +88,7 @@ func (h *DeliveryHub) Listen(notices *pglisten.Hub) {
 }
 
 func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
-	if len(heard.states)+len(heard.runs) > 0 && h.showsView(g) {
+	if len(heard.states)+len(heard.runs) > 0 {
 		h.markLegion(g, slices.Collect(maps.Keys(heard.states)), slices.Collect(maps.Keys(heard.runs)))
 	}
 	if heard.connected {
@@ -100,12 +100,6 @@ func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
 	if heard.connected {
 		h.hooks.note(deliveryHubNote{what: "connected"})
 	}
-}
-
-func (h *DeliveryHub) showsView(g *hubGeneration) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(g.views) > 0
 }
 
 func (h *DeliveryHub) markLegion(g *hubGeneration, states, runs []string) {
