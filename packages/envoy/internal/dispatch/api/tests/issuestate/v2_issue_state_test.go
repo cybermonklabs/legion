@@ -193,7 +193,7 @@ func TestIssueStateRefusalRollsBackItsWholePlan(t *testing.T) {
 	}
 
 	t.Run("a real child authority refusal leaves the allowed named step untouched", func(t *testing.T) {
-		rig := childStatusRig(t)
+		rig := testserver.ChildStatusRig(t)
 		root := rig.Issue(t, []string{"legion"}, "", "triage")
 		child := rig.Issue(t, nil, root, "triage")
 		rig.PublishRoles(t, root, testserver.ArchitectOf(apitest.ChildStatusArchitect))

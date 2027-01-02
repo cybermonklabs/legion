@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -55,11 +56,12 @@ type LiveSocket struct {
 	pingTag      [8]byte
 	pingSent     time.Time
 	roundTrip    time.Duration
-	RelayClock   clock.Clock         `json:"-" dispatch:"private"`
-	RelayLatency *metrics.Histogram  `json:"-" dispatch:"private"`
-	Subs         map[string]*LiveSub `json:"-" dispatch:"private"`
-	Ending       duty.Work           `json:"-" dispatch:"private"`
-	Hooks        LiveSocketHooks     `json:"-" dispatch:"private"`
+	RelayClock   clock.Clock          `json:"-" dispatch:"private"`
+	RelayLatency *metrics.Histogram   `json:"-" dispatch:"private"`
+	Delivery     *events.LiveDelivery `json:"-" dispatch:"private"`
+	Subs         map[string]*LiveSub  `json:"-" dispatch:"private"`
+	Ending       duty.Work            `json:"-" dispatch:"private"`
+	Hooks        LiveSocketHooks      `json:"-" dispatch:"private"`
 }
 
 func (socket *LiveSocket) holds(scope string) bool {
@@ -295,6 +297,11 @@ func (socket *LiveSocket) writeStreamFrame(ctx context.Context, queued LiveStrea
 		}
 		if !socket.writeFrame(ctx, frame.Wire) {
 			return false
+		}
+		if frame.Subscribed.IsZero() {
+			socket.Delivery.Untimed(events.DeliveredSocket, events.UntimedReplay)
+		} else if socket.Delivery != nil {
+			socket.Delivery.Delivered(events.DeliveredSocket, frame.Position, frame.CreatedAt, frame.Subscribed, socket.RelayClock.Now())
 		}
 		queued.from.progress.Written = frame.Position
 		return true

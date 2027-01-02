@@ -7,6 +7,7 @@ INVALID_ARTIFACT upload invalid
 INVALID_ASK_BLOCK ask block refused
 INVALID_CHECK_BRANCHES check branches invalid
 INVALID_CI_CHECK ci check rule broken
+INVALID_MARKDOWN document's block pointer breaks a rule
 INVALID_MARKDOWN markdown refused
 INVALID_PRECONDITION precondition malformed
 INVALID_UTF8 upload text not utf-8

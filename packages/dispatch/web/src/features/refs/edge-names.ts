@@ -1,4 +1,4 @@
-import type { GraphEdge } from "../../api/types";
+import type { GraphEdge } from "@legion/contracts";
 
 const NAMES_BY_SOURCE: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   needs: { component: "depends_on", issue: "blocked_by" },

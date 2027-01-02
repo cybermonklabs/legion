@@ -1,8 +1,7 @@
+import type { IssueDetails } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
 import { agentMessageThreadQuery, issueQuery } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
 import { claimHoldingFromRead } from "../../components/list/holder";
 import { queuedParts } from "../conversation/delivery";
 import { AgentParts, useCachedAgentText } from "../refs/AgentName";

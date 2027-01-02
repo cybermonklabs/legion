@@ -56,7 +56,7 @@ read_releases() {
   ((last <= ${#versions[@]})) || last=${#versions[@]}
   query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {'
   for ((index = first; index < last; index++)); do
-    query+=" r$index: release(tagName: \"$prefix${versions[index]}\") { isDraft isPrerelease }"
+    query+=" r$index: release(tagName: \"$prefix${versions[index]}\") { isDraft isPrerelease publishedAt }"
   done
   query+=' } }'
   requests=$((requests + 1)) asked=$last
@@ -71,7 +71,7 @@ read_releases() {
     .data.repository as $answers
     | range($first; $last) as $index
     | $answers["r\($index)"]
-    | if . == null then "none" elif .isDraft then "draft" elif .isPrerelease then "unpublished" else "public" end' \
+    | if . == null then "none" elif .isDraft then "draft" elif .isPrerelease then "unpublished" else ("public:" + (.publishedAt // "")) end' \
     "$work/github-answer")
   mapfile -t -O "$first" states <<< "$answers"
 }
@@ -87,7 +87,7 @@ gh_http_status() {
 read_release() {
   requests=$((requests + 1))
   if ! states[$1]=$(gh api "repos/$repo/releases/tags/$2" --jq \
-    'if .draft == false and .prerelease == false then "public"
+    'if .draft == false and .prerelease == false then ("public:" + (.published_at // ""))
      elif .draft == true or .prerelease == true then "unpublished"
      else error("invalid release state") end' 2> "$work/github-error"); then
     [[ $(gh_http_status "$work/github-error") == 404 ]] || { cat "$work/github-error" >&2; exit 1; }
@@ -109,12 +109,43 @@ skip_release() {
 }
 
 declare -A _npm_versions=()
+declare -A _npm_stable=()
 _npm_read() {
   local name=$1
   [ -z "${_npm_versions[$name]+set}" ] || return 0
-  local raw ver
-  if raw=$(npm view --json --prefer-online "$name" version); then
-    ver=$(jq -ers 'if length == 1 and (.[0] | type) == "string" and (.[0] | test("[^0-9.]") | not) then .[0] else empty end' <<< "$raw") || ver=''
+  local raw both ver stable
+  if raw=$(npm view --json --prefer-online "$name" versions); then
+    both=$(jq -ers '
+      if length != 1 then empty else
+        (if (.[0] | type) == "array" then .[0]
+         elif (.[0] | type) == "string" then [.[0]]
+         else null end) as $list
+        | if $list == null or ($list | length) == 0 then empty
+          elif ($list | all(
+              type == "string" and
+              (test("[^0-9.a-zA-Z-]") | not) and
+              test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$") and
+              (if test("-") then
+                (split("-") | .[1:] | join("-") | split(".") | all(
+                  test("^(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)$")
+                ))
+              else true end)
+            )) | not then empty
+          else
+            ([$list[] | split("-")[0]]
+             | unique
+             | sort_by(split(".") | map(tonumber))
+             | last) as $base
+            | ([$list[] | select(test("-") | not)]
+               | if length == 0 then "none"
+                 else sort_by(split(".") | map(tonumber)) | last
+                 end) as $stable
+            | "\($base) \($stable)"
+          end
+      end
+    ' <<< "$raw") || both=''
+    ver=${both%% *}
+    stable=${both##* }
     if [ -z "$ver" ]; then
       printf 'release-plan.sh: npm returned no valid version for %s; refusing to plan\n' "$name" >&2
       exit 1
@@ -124,8 +155,10 @@ _npm_read() {
       exit 1
     fi
     _npm_versions[$name]=$ver
+    _npm_stable[$name]=$stable
   elif jq -es 'length == 1 and .[0].error.code == "E404"' >/dev/null <<< "$raw"; then
     _npm_versions[$name]=E404
+    _npm_stable[$name]=E404
   else
     printf 'release-plan.sh: npm lookup failed for %s; refusing to plan without registry state\n' "$name" >&2
     exit 1
@@ -168,7 +201,7 @@ fi
 sorted=$(printf '%s\n' "${!tag_objects[@]}" | sort -rV)
 versions=() states=() requests=0 asked=0 reached=0
 [ -z "$sorted" ] || mapfile -t versions <<< "$sorted"
-base='' previous=0.0.0 reservation='' highest_merged='' shipped=false
+base='' previous=0.0.0 published_at='' reservation='' highest_merged='' shipped=false
 for ((index = 0; index < ${#versions[@]}; index++)); do
   reached=$((index + 1))
   candidate=${versions[index]}
@@ -180,9 +213,9 @@ for ((index = 0; index < ${#versions[@]}; index++)); do
   ((index < asked)) || read_releases "$index"
   [ "${states[index]}" != draft ] || read_release "$index" "$tag"
   case ${states[index]} in
-    public)
+    public:*)
       if is_ancestor "$tag_commit" "$commit"; then
-        base=$tag_commit previous=$candidate
+        base=$tag_commit previous=$candidate published_at=${states[index]#public:}
         break
       elif is_ancestor "$commit" "$tag_commit"; then
         shipped=true
@@ -242,27 +275,35 @@ if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]
   fi
   if [ "$previous" = 0.0.0 ]; then
     npm_published=''
+    has_versions=false
     for name in "${npm_packages[@]}"; do
       _npm_read "$name"
       if [ "${_npm_versions[$name]}" = E404 ]; then
         continue
       fi
-      npm_published=${_npm_versions[$name]}
+      has_versions=true
+      if [ "${_npm_stable[$name]}" != none ]; then
+        npm_published=${_npm_stable[$name]}
+      fi
       break
     done
-    if [ -z "$npm_published" ]; then
+    if ! $has_versions; then
       printf 'release-plan.sh: %s is not on npm and has no prior release; skipping\n' "${npm_packages[0]}" >&2
       skip_release false
     fi
-    content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" "$package" "$npm_published" "${npm_packages[@]}") || {
-      printf 'release-plan.sh: pack comparison against npm %s failed for %s\n' "$npm_published" "$package" >&2
-      exit 1
-    }
-    if [ "$content_decision" = unchanged ]; then
-      previous=$npm_published
+    if [ -n "$npm_published" ]; then
+      content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" "$package" "$npm_published" "${npm_packages[@]}") || {
+        printf 'release-plan.sh: pack comparison against npm %s failed for %s\n' "$npm_published" "$package" >&2
+        exit 1
+      }
+      if [ "$content_decision" = unchanged ]; then
+        previous=$npm_published
+      fi
+    else
+      content_decision=changed
     fi
   else
-    content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
+    content_decision=$("$root/release-pack-decision.sh" --published-at "$published_at" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
       printf 'release-plan.sh: pack comparison failed for %s; cannot establish prior content\n' "$package" >&2
       exit 1
     }

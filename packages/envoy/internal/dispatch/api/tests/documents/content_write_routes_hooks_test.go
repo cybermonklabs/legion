@@ -90,7 +90,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	questions := apitest.UploadDocument(t, handler, owner, "questions.md", questionBlocks(
 		"answered", "declined", "resolved", "handed_on", "followed_v1", "followed_v2", "moved_v2", "snoozed")).Artifact
 	rewrites := apitest.UploadDocument(t, handler, owner, "rewrites.md",
-		questionBlocks("rewritten_v2", "instructed_v1", "instructed_v2", "put_v2")).Artifact
+		questionBlocks("rewritten_v2", "instructed_v2", "put_v2")).Artifact
 	threads := apitest.UploadDocument(t, handler, owner, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
 	testserver.AwaitSettled(t, tour.Database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, premortem.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
 	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
@@ -111,10 +111,10 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			}, "alice")
 		}
 	}
-	instructedRewrite := func(method, version, id, route string) func(t *testing.T) *httptest.ResponseRecorder {
+	instructedRewrite := func(method, id, route string) func(t *testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			t.Helper()
-			response := apitest.DispatchRequest(t, handler, method, "/api/"+version+"/asks/"+id+"/"+route,
+			response := apitest.DispatchRequest(t, handler, method, "/api/v2/asks/"+id+"/"+route,
 				askroutes.AskRewriteInput{Instructions: apitest.TourContentWriteInstructions}, "alice")
 			if response.Code != http.StatusAccepted {
 				return response
@@ -124,12 +124,12 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			if err := tour.Database.Pool.QueryRow(t.Context(), `
 				select asks.question, ask_rewrites.instructions from asks
 				join ask_rewrites on ask_rewrites.ask_id = asks.id where asks.id = $1`, id).Scan(&question, &instructions); err != nil {
-				t.Fatalf("%s: read the rewritten ask and run: %v", version, err)
+				t.Fatalf("%s: read the rewritten ask and run: %v", route, err)
 			}
 			const wantQuestion = "Which store keeps these records?"
 			if question != wantQuestion || instructions != apitest.TourContentWriteInstructions {
 				t.Errorf("%s: question = %q, instructions = %q; want model wording %q and run instructions %q",
-					version, question, instructions, wantQuestion, apitest.TourContentWriteInstructions)
+					route, question, instructions, wantQuestion, apitest.TourContentWriteInstructions)
 			}
 			return response
 		}
@@ -392,7 +392,7 @@ type contentProbeFixture struct {
 	snoozedUntil      string
 	request           func(method, target string, body any) func(t *testing.T) *httptest.ResponseRecorder
 	replacement       func(target string, document model.Artifact, content string) func(t *testing.T) *httptest.ResponseRecorder
-	instructedRewrite func(method, version, id, route string) func(t *testing.T) *httptest.ResponseRecorder
+	instructedRewrite func(method, id, route string) func(t *testing.T) *httptest.ResponseRecorder
 	insert            func(words string) map[string]any
 	suggest           func(t *testing.T, quote, replaceWith string) string
 	remark            func(t *testing.T) string

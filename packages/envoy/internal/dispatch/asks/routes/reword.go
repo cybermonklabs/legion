@@ -137,7 +137,7 @@ func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInp
 	}
 	ask, previous := reworded.Ask, reworded.Previous
 	h.Kit.Wrote(r.Context(), ask.ID, texttrees.AskWrittenTexts(
-		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options), reworded.Events...)
+		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options), reworded.CommittedAt, reworded.Events...)
 	return ask, true
 }
 
@@ -219,10 +219,10 @@ func (h *Routes) handTo(w http.ResponseWriter, r *http.Request, person model.Act
 	}
 	written, err := h.Asks.HandTo(r.Context(), id, login, person, read)
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
+		h.Kit.Refuse(w, r, h.unreadRefused(r.Context(), &named, err))
 		return false
 	}
-	h.Kit.Wrote(r.Context(), id, nil, written.Events...)
+	h.Kit.Wrote(r.Context(), id, nil, written.CommittedAt, written.Events...)
 	return true
 }
 

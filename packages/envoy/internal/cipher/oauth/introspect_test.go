@@ -147,7 +147,7 @@ func TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller(t *testing.T) {
 }
 
 // A stored prior registration is answered only on an attested pod's person token, and only while
-// BROKER_SESSION_MOVE_LEGACY_ACCOUNT still names its principal: an operator who unsets or changes
+// BROKER_LEGACY_SESSION_MOVE_ACCOUNT still names its principal: an operator who unsets or changes
 // the setting withdraws the evidence from tokens minted before.
 func TestIntrospectionAnswersAPriorRegistrationOnlyOnAnAttestedPodWhileItsAccountIsConfigured(t *testing.T) {
 	t.Parallel()

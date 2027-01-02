@@ -36,6 +36,7 @@ go_test(
         "rig_test.go",
     ],
     race = "on",  # keep
+    shards = 1,  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             ":roombus",

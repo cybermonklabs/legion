@@ -1,5 +1,15 @@
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS } from "@legion/contracts";
+import {
+  type Artifact,
+  type Comment,
+  type Decision,
+  type DisplayTree,
+  ID_AMBIGUOUS,
+  type IDCandidate,
+  type IssueDecisions,
+  type IssueDetails,
+  type MessageRead,
+} from "@legion/contracts";
 import { armListTabExit } from "@legion/proof-editor/list-tab-exit";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import {
@@ -53,16 +63,6 @@ import {
   issueStepsQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
-import type {
-  Artifact,
-  Comment,
-  Decision,
-  DisplayTree,
-  IDCandidate,
-  IssueDecisions,
-  IssueDetails,
-  MessageRead,
-} from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageFocusedRow } from "../../theme/classes";

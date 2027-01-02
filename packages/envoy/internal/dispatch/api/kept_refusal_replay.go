@@ -29,7 +29,7 @@ func (s *server) mountBrokerReplays(routes []core.ApiRoute) map[string]bool {
 		if route.Version == core.ApiV1 {
 			codes = append(codes, successorCodes...)
 		}
-		route.Replay = apiaccess.Of(s.Server).BrokerReplay(codes, route.Replay)
+		route.Recovery.Keyed.Replay = apiaccess.Of(s.Server).BrokerReplay(codes, route.Recovery.Keyed.Replay)
 	}
 	return brokerRoutes
 }

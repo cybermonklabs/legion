@@ -47,7 +47,9 @@ const clocksDifferBy = time.Minute
 // unless fan-out's store took it a minute or more earlier, since the two times come from two clocks. The loss's own time
 // says nothing here: it is that of the last entry that surely stands. Under the store's present id that holds after a
 // recovery too, since the value that fan-out draws for the recovery cannot be told from one that it draws for a later
-// loss. A store from before Previous has the present value of fan-out in its name, since only its id is known.
+// loss. A value of fan-out that names none before it was drawn first or after a rebuild of its key, and nothing tells
+// which. A time before such a draw gets a name that no store has. A store from before Previous has the present value of
+// fan-out in its name, since only its id is known.
 func (i Identity) NameAt(id string, at time.Time) string {
 	if id != i.Info.ID {
 		if before, _, known := i.Previous(); known && before == id+"."+i.Loss.Before {
@@ -56,7 +58,7 @@ func (i Identity) NameAt(id string, at time.Time) string {
 		return id + "." + i.Loss.Value
 	}
 	drawnByThen := !i.Drawn.IsZero() && !i.Drawn.After(at.Add(-clocksDifferBy))
-	if i.Loss.Before == "" || drawnByThen {
+	if drawnByThen {
 		return id + "." + i.Loss.Value
 	}
 	return id + "." + i.Loss.Before

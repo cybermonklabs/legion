@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package advisorystore
 
 import (
@@ -13,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore/lockrecords"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -172,7 +175,7 @@ func recordLines(records []Record) []recordLine {
 func (r timerTest) records(dir string) []recordLine {
 	r.t.Helper()
 	stopRecording()
-	records, _, err := ReadRecords(dir)
+	records, _, err := lockrecords.Read[Record](dir)
 	must(r.t, err)
 	return recordLines(records)
 }

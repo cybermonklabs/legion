@@ -1,16 +1,18 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { appendFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import { heldMessages } from "@legion/envoy-client/host/held-messages"
 import { commandKey, wordsKey } from "@legion/envoy-client/host/identity"
 import { place } from "@legion/envoy-client/host/placed"
 import { COMMAND_LATE_REPLY } from "@legion/envoy-client/host/record-delivery"
 import type { PersonEnd } from "@legion/envoy-client/host/session-mail-host"
 import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { CLAUDE_STOP_NOT_KNOWN } from "@legion/pi-shared/stop-told"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { ModCallResults } from "../hooks/mod-protocol"
@@ -421,38 +423,39 @@ const carriesOnNativePath: Carries = async ({ identity, rendered }, router) => {
 test.each([
   { path: "the relay", carries: carriesOnRelay },
   { path: "the native path", carries: carriesOnNativePath },
-])("on $path, a message that a mod had not answered within the limit goes back once that mod is gone, and may be a repeat where its line had a name", async ({
-  carries,
-}) => {
-  const f = await fixture("late words")
-  const seat = createModSeat(() => undefined)
-  const router = routerOn(f, f.runtime, {
-    lateRowMs: 1,
-    deliver: async ({ attribute, takenBy }) => {
-      takenBy?.(seat.holder)
-      await attribute?.("55555555-5555-4555-8555-555555555555")
-      throw new ModRequestLateError("the mod did not answer in time")
-    },
-  })
-  const work = await carries(f, router)
-  let isOver = false
-  const ended = work.effect.then(
-    () => undefined,
-    (error: unknown) => {
-      isOver = true
-      return error
-    },
-  )
-  await work.admitted
-  await settled()
-  const isEarly = isOver
-  seat.givesUp()
-  expect(await ended).toBeInstanceOf(ModRequestGoneError)
-  expect({ isEarly, mayBeRepeat: f.runtime.mayBeRepeat(f.identity) }).toEqual({
-    isEarly: false,
-    mayBeRepeat: true,
-  })
-})
+])(
+  "on $path, a message that a mod had not answered within the limit goes back once that mod is gone, and may be a repeat where its line had a name",
+  async ({ carries }) => {
+    const f = await fixture("late words")
+    const seat = createModSeat(() => undefined)
+    const router = routerOn(f, f.runtime, {
+      lateRowMs: 1,
+      deliver: async ({ attribute, takenBy }) => {
+        takenBy?.(seat.holder)
+        await attribute?.("55555555-5555-4555-8555-555555555555")
+        throw new ModRequestLateError("the mod did not answer in time")
+      },
+    })
+    const work = await carries(f, router)
+    let isOver = false
+    const ended = work.effect.then(
+      () => undefined,
+      (error: unknown) => {
+        isOver = true
+        return error
+      },
+    )
+    await work.admitted
+    await settled()
+    const isEarly = isOver
+    seat.givesUp()
+    expect(await ended).toBeInstanceOf(ModRequestGoneError)
+    expect({ isEarly, mayBeRepeat: f.runtime.mayBeRepeat(f.identity) }).toEqual({
+      isEarly: false,
+      mayBeRepeat: true,
+    })
+  },
+)
 
 const storedPrompt = (uuid: string, content: string) => ({
   type: "user",
@@ -2235,4 +2238,334 @@ test("a /clear refuses no side question whose saved answer still has to be sent"
   expect(await answer).toBe("nak")
   await first.ended
   expect(session.told.filter(({ result }) => result.error !== undefined)).toEqual([])
+})
+
+const HELD_SENDS = Array.from(
+  { length: 16 },
+  (_, index) => `44444444-4444-4444-8444-${String(index).padStart(12, "4")}`,
+)
+
+function clockBesideRecords(records: ClaudeHostRecords) {
+  let running = 0
+  const timed = new Proxy(records, {
+    get(target, name) {
+      const value: unknown = Reflect.get(target, name)
+      if (typeof value !== "function") return value
+      return (...args: unknown[]) => {
+        const result: unknown = value.apply(target, args)
+        if (!(result instanceof Promise)) return result
+        running += 1
+        return result.finally(() => {
+          running -= 1
+        })
+      }
+    },
+  })
+  return {
+    records: timed,
+    advance(ms: number): number {
+      if (running > 0) return 0
+      jest.advanceTimersByTime(ms)
+      return ms
+    },
+  }
+}
+
+async function passing(ms: number, step: number, advance: (ms: number) => number): Promise<void> {
+  for (let passed = 0; passed < ms; ) {
+    passed += advance(step)
+    await turn()
+  }
+}
+
+function reporter(answer: () => Promise<void>) {
+  const reports: { readonly at: number; readonly count: number; readonly reason: string }[] = []
+  const held = heldMessages({
+    sessionID: sessionId,
+    dispatch: async () => ({
+      async reportHeldMessages(_session, count, reason) {
+        reports.push({ at: Date.now(), count, reason })
+        await answer()
+      },
+    }),
+    log: () => undefined,
+  })
+  return { held, reports }
+}
+
+interface HeldSendsOptions {
+  readonly answer?: () => Promise<void>
+  readonly answeredReads?: number
+  readonly bridgeQueue?: boolean
+  readonly refusing?: "read" | "prepareCard"
+}
+
+async function heldSends(
+  sends: number,
+  {
+    answer = async () => undefined,
+    answeredReads = 0,
+    bridgeQueue = false,
+    refusing = "read",
+  }: HeldSendsOptions = {},
+) {
+  const f = await fixture("held words")
+  let isRefusing = true
+  let reads = 0
+  let refusals = 0
+  const outage = Promise.withResolvers<void>()
+  const refuse = async () => {
+    refusals += 1
+    await outage.promise
+    return { kind: "unavailable", reason: "the store is down" } as const
+  }
+  const { held, reports } = reporter(answer)
+  const clock = clockBesideRecords(f.records)
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...clock.records,
+      read: async (address) => {
+        reads += 1
+        return isRefusing && refusing === "read" && reads > answeredReads
+          ? await refuse()
+          : await clock.records.read(address)
+      },
+      prepareCard: async (identity, content) =>
+        isRefusing && refusing === "prepareCard"
+          ? await refuse()
+          : await clock.records.prepareCard(identity, content),
+    },
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+    held,
+  })
+  runtimes.add(runtime)
+  const shown: string[] = []
+  const told: DeliveryReplyArgs[] = []
+  const delivery = createClaudeRecordDelivery({
+    identity: new SessionIdentity(sessionId, "/tmp"),
+    runtime: () => runtime,
+    notifier: {
+      async notification({ content }) {
+        shown.push(content)
+        await appendFile(
+          f.transcriptPath,
+          `${JSON.stringify({ type: "user", sessionId, uuid: crypto.randomUUID(), message: { role: "user", content } })}\n`,
+        )
+      },
+    },
+    router: () => undefined,
+    reply: async (_target, result) => {
+      told.push(result)
+    },
+    stderr: () => undefined,
+    bridgeQueue,
+  })
+  jest.useFakeTimers()
+  try {
+    const startedAt = Date.now()
+    let saved = 0
+    for (const [index, id] of HELD_SENDS.slice(0, sends).entries()) {
+      const raw = personSendFrame({
+        session: sessionId,
+        eventId: `held-${index}`,
+        messageId: id,
+        body: `held words ${index}`,
+      })
+      void delivery.enqueue({ subject, raw }, openDelivery).then(() => {
+        saved += 1
+      })
+    }
+    await turnsUntil("the first refused call", () => refusals > 0, {
+      each: () => clock.advance(1),
+    })
+    outage.resolve()
+    await passing(15_000, 250, clock.advance)
+    const answeredAt = Date.now() - startedAt
+    isRefusing = false
+    await turnsUntil("the Sends to show and save", () => saved === sends, {
+      each: () => clock.advance(1),
+    })
+    await passing(10_000, 10, clock.advance)
+    return {
+      answeredAt,
+      reports: reports.map(({ at, count, reason }) => ({ after: at - startedAt, count, reason })),
+      delivered: {
+        shown: shown.map((content) => content.replace(/^ {2}mark: .*$/m, "")),
+        told,
+      },
+    }
+  } finally {
+    jest.useRealTimers()
+  }
+}
+
+test("a person's Send whose records do not answer is reported to Dispatch as held after 10 s, and as held no more once they answer", async () => {
+  const { answeredAt, reports, delivered } = await heldSends(1)
+  expect(reports.map(({ count }) => count)).toEqual([0, 1, 0])
+  const [, held, free] = reports
+  expect(held).toMatchObject({ count: 1, reason: "record_unsaved" })
+  expect(held?.after).toBeGreaterThanOrEqual(10_000)
+  expect(held?.after).toBeLessThan(answeredAt)
+  expect(free?.after).toBeGreaterThanOrEqual(answeredAt)
+  expect(delivered.shown).toHaveLength(1)
+})
+
+test.each([
+  ["the metadata of its card", { refusing: "prepareCard" }],
+  ["the read before its card is shown", { answeredReads: 2 }],
+  ["the read before its input is saved", { answeredReads: 3, bridgeQueue: true }],
+] as const)("a person's Send is reported as held while it waits for %s", async (_name, options) => {
+  const { answeredAt, reports, delivered } = await heldSends(1, options)
+  expect(reports.map(({ count }) => count)).toEqual([0, 1, 0])
+  expect(reports[1]?.after).toBeLessThan(answeredAt)
+  expect(reports[2]?.after).toBeGreaterThanOrEqual(answeredAt)
+  expect(delivered.shown).toHaveLength(1)
+})
+
+test("a person's Send that waits in the admitting lane behind a message whose records do not answer counts with it", async () => {
+  const { answeredAt, reports, delivered } = await heldSends(2, { answeredReads: 2 })
+  expect(reports.slice(1, 2)).toMatchObject([{ count: 2, reason: "record_unsaved" }])
+  expect(reports[1]?.after).toBeLessThan(answeredAt)
+  expect(reports.at(-1)?.count).toBe(0)
+  expect(delivered.shown).toHaveLength(2)
+})
+
+test("three Sends of a person that wait for the records in one outage are reported as 3, and as 0 once the records answer", async () => {
+  const { answeredAt, reports, delivered } = await heldSends(3)
+  expect(reports.map(({ count }) => count)).toEqual([0, 3, 0])
+  const [, held, freed] = reports
+  expect(held).toMatchObject({ count: 3, reason: "record_unsaved" })
+  expect(held?.after).toBeLessThan(answeredAt)
+  expect(freed?.after).toBeGreaterThanOrEqual(answeredAt)
+  expect(delivered.shown).toHaveLength(3)
+})
+
+test("sixteen Sends of a person that wait for the records in one outage are reported as 16 after 10 s, as 0 once the records answer, and each is shown once in order", async () => {
+  const { answeredAt, reports, delivered } = await heldSends(16)
+  expect(reports.map(({ count }) => count)).toEqual([0, 16, 0])
+  const [, held, freed] = reports
+  expect(held).toMatchObject({ count: 16, reason: "record_unsaved" })
+  expect(held?.after).toBeGreaterThanOrEqual(10_000)
+  expect(held?.after).toBeLessThan(11_000)
+  expect(freed?.after).toBeGreaterThanOrEqual(answeredAt)
+  expect(delivered.shown.map((content) => /held words (\d+)/.exec(content)?.[1])).toEqual(
+    HELD_SENDS.map((_, index) => String(index)),
+  )
+})
+
+test.each(["refuses", "does not answer"] as const)(
+  "a Dispatch that %s the held report gets the same Sends in the same order as one that answers",
+  async (how) => {
+    const hung = Promise.withResolvers<void>()
+    const answering = await heldSends(3)
+    const control = await heldSends(3, {
+      answer: async () => {
+        if (how === "refuses") throw new DispatchServiceError("UNAVAILABLE", 503, "starting")
+        await hung.promise
+      },
+    })
+    hung.resolve()
+    expect(control.delivered).toEqual(answering.delivered)
+    expect(answering.delivered.shown).toHaveLength(3)
+    expect(control.reports.length).toBeGreaterThan(0)
+  },
+)
+
+test("a person's Send that waits for a busy turn is not reported as held", async () => {
+  const f = await fixture("busy words")
+  const { held, reports } = reporter(async () => undefined)
+  const clock = clockBesideRecords(f.records)
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: clock.records,
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+    held,
+  })
+  runtimes.add(runtime)
+  let isWaiting = false
+  const delivery = createClaudeRecordDelivery({
+    identity: new SessionIdentity(sessionId, "/tmp"),
+    runtime: () => runtime,
+    notifier: { notification: async () => undefined },
+    router: () =>
+      routerOn(f, runtime, {
+        deliver: async () => {
+          isWaiting = true
+          return { end: new Promise<never>(() => undefined) }
+        },
+      }),
+    reply: async () => undefined,
+    stderr: () => undefined,
+  })
+  jest.useFakeTimers()
+  try {
+    void delivery.enqueue({ subject, raw: f.raw }, openDelivery).catch(() => undefined)
+    await turnsUntil("the Send to wait for the busy turn", () => isWaiting, {
+      each: () => clock.advance(1),
+    })
+    await passing(60_000, 10, clock.advance)
+  } finally {
+    jest.useRealTimers()
+  }
+  expect(reports.map(({ count }) => count)).toEqual([0])
+})
+
+test("two Sends that wait for the records are reported as 2 while an earlier Send is still being shown", async () => {
+  const f = await fixture("shown words")
+  const { held, reports } = reporter(async () => undefined)
+  const clock = clockBesideRecords(f.records)
+  let isShowing = false
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...clock.records,
+      read: async (address) =>
+        isShowing
+          ? ({ kind: "unavailable", reason: "the store is down" } as const)
+          : await clock.records.read(address),
+    },
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+    held,
+  })
+  runtimes.add(runtime)
+  const delivery = createClaudeRecordDelivery({
+    identity: new SessionIdentity(sessionId, "/tmp"),
+    runtime: () => runtime,
+    notifier: {
+      async notification() {
+        isShowing = true
+        await new Promise<never>(() => undefined)
+      },
+    },
+    router: () => undefined,
+    reply: async () => undefined,
+    stderr: () => undefined,
+  })
+  jest.useFakeTimers()
+  try {
+    void delivery.enqueue({ subject, raw: f.raw }, openDelivery).catch(() => undefined)
+    await turnsUntil("the first Send to be shown", () => isShowing, {
+      each: () => clock.advance(1),
+    })
+    for (const [index, id] of HELD_SENDS.slice(0, 2).entries()) {
+      const raw = personSendFrame({
+        session: sessionId,
+        eventId: `later-${index}`,
+        messageId: id,
+        body: `later words ${index}`,
+      })
+      void delivery.enqueue({ subject, raw }, openDelivery).catch(() => undefined)
+    }
+    await passing(15_000, 250, clock.advance)
+  } finally {
+    jest.useRealTimers()
+  }
+  expect(reports.map(({ count }) => count)).toEqual([0, 2])
 })

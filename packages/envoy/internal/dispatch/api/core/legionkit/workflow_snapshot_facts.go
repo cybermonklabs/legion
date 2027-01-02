@@ -51,7 +51,7 @@ func ReadAdmissionBlockerKeys(ctx context.Context, q core.Queryer, key string) (
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow) (report.WorkflowIssueFacts, error) {
+func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, readLifecycle bool) (report.WorkflowIssueFacts, error) {
 	if _, carried := core.ViewerFrom(ctx); carried {
 		var err error
 		if ctx, _, err = core.SnapshotViewerOf(ctx, tx); err != nil {
@@ -67,6 +67,13 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 		from issues i where i.key = $1`, workflow.Issue).
 		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
 		return report.WorkflowIssueFacts{}, err
+	}
+	if readLifecycle {
+		var err error
+		facts.Lifecycle, err = workflowstore.ReadTaskLifecycle(ctx, tx, workflow.Issue, core.IssueKeySeen(ctx))
+		if err != nil {
+			return report.WorkflowIssueFacts{}, err
+		}
 	}
 	facts.Admission.Eligible = WorkflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, blockedBy)
 	visible, err := core.SeenIssueKeys(ctx, tx, blockedBy)

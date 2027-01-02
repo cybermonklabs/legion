@@ -153,7 +153,27 @@ func frameJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
+type publishedIssueEvent struct{ model.IssueEventPayload }
+
+func (event publishedIssueEvent) MarshalJSON() ([]byte, error) {
+	stored, err := json.Marshal(event.IssueEventPayload)
+	if err != nil {
+		return nil, err
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &members); err != nil {
+		return nil, err
+	}
+	for _, unpublished := range contracts.IssuePriorityFields() {
+		delete(members, unpublished)
+	}
+	return contracts.EncodeInStoredOrder(stored, members)
+}
+
 func frameIssueEvent(project, typ string, payload any) model.Event {
+	if issue, ok := payload.(model.IssueEventPayload); ok {
+		payload = publishedIssueEvent{IssueEventPayload: issue}
+	}
 	key := project + "-1"
 	return model.Event{ID: 41, IssueKey: &key, Project: project, Seq: 7, Type: typ, Actor: framePerson,
 		Notify: true, CreatedAt: frameCreated, Payload: payload}
@@ -615,7 +635,7 @@ func listenerEvents(t *testing.T) map[string]string {
 		}),
 		"dead letter: an issue's event": frameJSON(t, model.Event{
 			ID: 49, IssueKey: new("CORE-12"), Type: "issue.created", Actor: alice, Notify: true, CreatedAt: stored,
-			Payload: model.IssueEventPayload{Issue: model.Issue{Key: "CORE-12", Project: "CORE", Number: 12, Title: phrase, Status: "todo"}},
+			Payload: publishedIssueEvent{IssueEventPayload: model.IssueEventPayload{Issue: model.Issue{Key: "CORE-12", Project: "CORE", Number: 12, Title: phrase, Status: "todo"}}},
 		}),
 		"dead letter: a message event a raw role publish carries": frameJSON(t, model.Event{
 			ID: 47, IssueKey: new("CORE-12"), Type: "message.created", Actor: alice, CreatedAt: stored,

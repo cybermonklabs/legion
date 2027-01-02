@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"time"
 
@@ -37,6 +38,9 @@ type turn struct {
 	looking      bool
 	sent         bool
 	stopped      bool
+	overdue      *journal.Overdue
+	replied      bool
+	busy         bool
 	shown        bool
 	resulted     bool
 	result       *journal.Ending
@@ -58,6 +62,9 @@ func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBl
 	if !r.admits() {
 		return ErrAdmissionClosed
 	}
+	if i := slices.IndexFunc(r.items, r.unsaid); i >= 0 && message == "" && kind != journal.KindCompact {
+		message, blocks = r.items[i].id, slices.Concat(r.items[i].blocks, blocks)
+	}
 	t := &turn{kind: kind, message: message, blocks: blocks, done: make(chan struct{})}
 	if err := r.saveStart(t); err != nil {
 		return err
@@ -78,6 +85,7 @@ func (r *runner) prompt(t *turn) {
 	var note []acp.ContentBlock
 	if t.sent {
 		note = r.before(t, unheard)
+		r.moved = time.Now()
 		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
 	} else {
@@ -131,9 +139,10 @@ func (r *runner) tryAgain(ctx context.Context) {
 		if !retry.Due.IsZero() {
 			wait, held := time.Until(retry.Due), false
 			if wait <= 0 {
-				message, blocks := r.another(last, failed)
+				message, blocks, anew := r.another(last, failed)
 				r.mu.Lock()
 				var err error
+				r.anew = r.anew || anew
 				if now, end := r.pending(); !now.Due.IsZero() && !now.Due.After(time.Now()) && end.Turn == last.Turn {
 					err = r.begin(journal.KindWork, message, blocks)
 				}
@@ -173,12 +182,13 @@ func (r *runner) triesAgain() bool {
 	return !retry.Due.IsZero()
 }
 
-func (r *runner) another(last journal.End, failed *turn) (message string, blocks []acp.ContentBlock) {
+func (r *runner) another(last journal.End, failed *turn) (message string, blocks []acp.ContentBlock, anew bool) {
 	here := failed != nil && failed.id == last.Turn
 	if here && failed.message != "" && r.absent(failed.message) {
-		return failed.message, failed.blocks
+		return failed.message, failed.blocks, false
 	}
-	return "", failedPrompt(last.Error, !here && r.hasTask())
+	anew = !here && r.hasTask()
+	return "", failedPrompt(last.Error, anew), anew
 }
 
 func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcherwire.TurnAnswer, bool) {
@@ -441,7 +451,7 @@ func (h handler) Update(update acpclient.Update) {
 	h.mu.Lock()
 	if h.own(update) {
 		h.worksWith(update)
-		h.calls.read(update, h.session == nil)
+		h.readCall(update)
 		if t := h.turn; t != nil && t.kind == journal.KindCompact {
 			t.compacting.read(update)
 		}

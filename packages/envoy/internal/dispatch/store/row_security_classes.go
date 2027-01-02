@@ -109,6 +109,19 @@ type RowSecurityParent struct {
 // project, a wrong true flag passes key equality and completeness; writer_origin still differs
 // after a viewerless restamp. These checks do not prove which source supplied the original placement.
 //
+// WriterWhen is the SQL condition over row t under which the writer places the row and Owner owns it. Every other row has a
+// parent. The two kinds of row have a stamp each (stampsByWriterSQL).
+//
+// WriterFactsFrom names the table whose row of the same id, where one is stored, says who wrote this one: Dispatch makes
+// the row from that one, and then no credential of the writer is at hand.
+//
+// Answered is the row whose persons a row of no project has beside its own, while that row has no project either: whoever
+// asked reads the answer.
+//
+// ErrorAuthorFrom names the table whose attempt of the same post says who wrote an error that has no author here.
+//
+// KeysOfParent says that a row names one row and nothing else, so its stamp copies every key of that row.
+//
 // Targets are the rows that can give a link its second project, asked as Parents are. A link that
 // names no project's row holds the empty string there.
 //
@@ -128,6 +141,9 @@ type RowSecurityParent struct {
 //
 // NobodyWhen adds NobodyTarget in the same way. It is for a row that holds words of an item that is not found: they can
 // be from a message between other people. Once the item is there, the marker is a wrong key.
+//
+// ClosedUnplaced says that a row which nobody can place takes the NobodyTarget, where a row of another table stays without
+// second projects: one that copies a closed row, and one of a run that noted no sources.
 //
 // EveryProjectStops says why a table that takes targets from this one need not hold a '*' of it above a source that is
 // not filled. Such a table then keeps the stamp that it has without the marker.
@@ -264,6 +280,11 @@ type RowSecurityTable struct {
 	Parents                         []RowSecurityParent
 	Owner                           string
 	Writer                          bool
+	WriterWhen                      string
+	WriterFactsFrom                 string
+	Answered                        RowSecurityParent
+	ErrorAuthorFrom                 string
+	KeysOfParent                    bool
 	Targets                         []RowSecurityParent
 	Placed                          string
 	HomeOnly                        string
@@ -271,6 +292,7 @@ type RowSecurityTable struct {
 	EachTarget                      bool
 	EveryProjectWhen                string
 	NobodyWhen                      string
+	ClosedUnplaced                  bool
 	EveryProjectStops               string
 	SourceRule                      bool
 	SourceRuleWhen, WordsUnreadWhen string
@@ -918,7 +940,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_stack_lending":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.lower_issue, t.lender_issue)`)}, EachTarget: true, Unkeyed: true},
 	"message_block_refs":               {Class: RowSecurityLink, Parents: from{messageOf("message_id")}, Targets: append(itemLinked("to_kind", "to_id"), secondProjectOf(messageOf("message_id"))), EachTarget: true, Unkeyed: true, LockOrder: 9500, GenericPlanStamp: true, PlainStamp: true},
 	"message_deliveries":               {Class: RowSecurityLink, Parents: from{copiedRowOf(messageOf("message_id"))}, Targets: from{copiedRowOf(secondProjectOf(messageOf("message_id")))}, EachTarget: true, KeyOrder: []string{"message_id", "attempt"}, LockOrder: 2000},
-	"messages":                         {Class: RowSecurityLink, NarrowInsert: true, Unfound: heldByForeignKey + ", and the insert of a question for a rewrite needs its ask", Parents: from{issueOf("issue_key")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Recipient: "t.target", Targets: copiedRowsOf(from{rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`), secondProjectOf(rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`)), rewrittenAsk}), EachTarget: true, Changes: from{{Table: "broadcasts", On: `p.id = t.broadcast_id`, Late: true, LateWhen: "t.broadcast_id is not null"}}, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a reply is written after the message it answers, so an earlier message is taken before the replies that take its keys", LockOrder: 900},
+	"messages":                         {Class: RowSecurityLink, NarrowInsert: true, Unfound: heldByForeignKey + ", and the insert of a question for a rewrite needs its ask", Parents: from{issueOf("issue_key")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Recipient: "t.target", Answered: rowOf("messages", "p.id = t.in_reply_to"), Targets: copiedRowsOf(from{rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`), secondProjectOf(rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`)), rewrittenAsk}), EachTarget: true, Changes: from{{Table: "broadcasts", On: `p.id = t.broadcast_id`, Late: true, LateWhen: "t.broadcast_id is not null"}}, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a reply is written after the message it answers, so an earlier message is taken before the replies that take its keys", LockOrder: 900},
 	"priority_tuples":                  {Class: RowSecurityLink, EveryProjectWhen: priorityTupleIsLink + " and " + priorityTupleLostSource, NobodyWhen: "not (" + priorityTupleIsLink + ") and " + priorityTupleLostSource, Parents: from{rowOf("issues", `t.from_kind = 'issue' and p.key = t.from_id`), rowOf("priority_nodes", `p.kind = t.from_kind and p.id = t.from_id`)}, Owner: deploymentOwned, Targets: from{rowOf("issues", `t.to_kind = 'issue' and p.key = t.to_id`), rowOf("priority_nodes", `p.kind = t.to_kind and p.id = t.to_id`)}, EachTarget: true, Unkeyed: true, GenericPlanStamp: true, PlainStamp: true},
 	"pull_request_event_window_checks": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"pull_request_former_heads":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
@@ -1009,7 +1031,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_group_cancel_events":            {Class: RowSecurityServer, Holds: "a repository, a branch and a commit"},
 	"merge_group_cancel_runs":              {Class: RowSecurityServer, Holds: "a repository, a branch and a CI run"},
 	"merge_window_base_force_pushes":       {Class: RowSecurityServer, Holds: "a repository and a branch", Requests: true},
-	"merge_window_base_moves_owed":         {Class: RowSecurityServer, Holds: "a repository and a branch"},
+	"merge_window_base_moves_owed":         {Class: RowSecurityServer, Holds: "a repository and a branch", Requests: true},
 	"merge_window_decision_inputs":         {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_window_decisions":               {Class: RowSecurityServer, Holds: "a repository and a pull request"},
 	"merge_window_dispatch_changes":        {Class: RowSecurityServer, Holds: "an issue, a repository and a pull request", Requests: true},
@@ -1026,6 +1048,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_repairs":                 {Class: RowSecurityServer, Holds: "a repository and a pull request"},
 	"merge_window_verdicts":                {Class: RowSecurityServer, Holds: "a repository, a commit and a check's title"},
 	"new_issue_settings":                   {Class: RowSecurityServer, Holds: "a session", Requests: true},
+	"person_node_notes":                    {Class: RowSecurityServer, Holds: "a person, a session and an item, until the write that names them commits", Requests: true},
 	"podview_metric_cache":                 {Class: RowSecurityServer, Holds: "session metric snapshots and the sessions whose metrics readers requested"},
 	"pull_request_closes":                  {Class: RowSecurityServer, Holds: "a repository, a pull request and its issue"},
 	"pull_request_commit_read_heads":       {Class: RowSecurityServer, Holds: "a repository and a pull request", Requests: true},
@@ -1048,7 +1071,7 @@ var RowSecurityClasses = RowSecurityList{
 	"request_invocations":                  {Class: RowSecurityServer, Holds: "the id that a person's client gave a command, and a digest of its input", Requests: true},
 	"request_key_steps":                    {Class: RowSecurityServer, Holds: "the rows that a keyed request wrote", Requests: true, KeyOrder: []string{"login", "idempotency_key", "id"}, LockOrder: 1700},
 	"request_keys":                         {Class: RowSecurityServer, Holds: "a request's path, and its answer's bytes", Requests: true},
-	"route_roster_session_projects":        {Class: RowSecurityServer, Holds: "the projects of each session, until the table is dropped", Requests: true},
+	"route_roster_session_projects":        {Class: RowSecurityServer, Holds: "the projects that the listener named for each session: nothing reads them, and the next release drops the table"},
 	"row_security_switch":                  {Class: RowSecurityServer, Holds: "whether requests run under the row policies", Requests: true, Surface: "content", Activated: true},
 	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true},
 	"search_coverage_deltas":               {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true},
@@ -1063,6 +1086,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_upkeep_marks":                  {Class: RowSecurityServer, Holds: "a changed issue and its title", Requests: true},
 	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
 	"search_upkeep_window_ages":            {Class: RowSecurityServer, Holds: "a text that has a vector", Requests: true},
+	"search_item_lengths":                  {Class: RowSecurityServer, Holds: "how many items of a kind there are in every project, and how many words they have", Requests: true},
 	"search_items":                         {Class: RowSecurityServer, Key: "subject_project", Source: true, Parents: searchItemParents(), Targets: secondProjectsOf(searchItemParents()), EachTarget: true, Holds: "the names and the text of every project's items", Requests: true, FillRowLimit: 5 * time.Second},
 	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true},
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
@@ -1076,8 +1100,8 @@ var RowSecurityClasses = RowSecurityList{
 	"server_process_session_recording":     {Class: RowSecurityServer, Holds: "a server process, and whether it records who uses a session"},
 	"session_history_complete":             {Class: RowSecurityServer, Holds: "from when the record of every session's use is complete", Surface: "content", Activated: true},
 	"session_moves":                        {Class: RowSecurityServer, Holds: "a session, its person and its Sandbox"},
-	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in, until the table is dropped", Requests: true},
-	"session_reached_projects":             {Class: RowSecurityServer, Holds: "a session and a project it read, until the table is dropped", Requests: true},
+	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in"},
+	"session_reached_projects":             {Class: RowSecurityServer, Holds: "a session and a project it read"},
 	"session_tuple_marks":                  {Class: RowSecurityServer, Holds: "the session whose tuple keys need a walk, and the committed index cursor", Requests: false, Owes: true, KeyOrder: []string{"session_id"}, LockOrder: 150},
 	"task_progress_owed":                   {Class: RowSecurityServer, Holds: "an issue whose progress a worker owes a count", Requests: true},
 	"task_run_starts_fill_unreadable":      {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error", Surface: "content"},
@@ -1170,6 +1194,8 @@ var RowSecurityClasses = RowSecurityList{
 	"issue_continuations":                    {Class: RowSecurityOpen},
 	"issue_list_times":                       {Class: RowSecurityOpen},
 	"person_answers":                         {Class: RowSecurityOpen},
+	"person_node_hours":                      {Class: RowSecurityOpen},
+	"person_nodes":                           {Class: RowSecurityOpen},
 	"project_repository_ids":                 {Class: RowSecurityOpen},
 	"repository_default_branch_read_retries": {Class: RowSecurityOpen},
 	"repository_default_branches":            {Class: RowSecurityOpen},

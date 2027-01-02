@@ -4,9 +4,9 @@ package dependencies_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,8 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,38 +23,7 @@ type parkedMark struct{}
 
 type stoppedMark struct{}
 
-var waitsForLock = regexp.MustCompile(`(?i)\bpg_advisory_(xact_)?lock(_shared)?\(|\bfor (no key )?update\b|\bfor (key )?share\b`)
-
-type sentStatement struct {
-	sql   string
-	noted bool
-}
-
-func (s sentStatement) canWait() bool {
-	return strings.HasPrefix(s.sql, "begin") || waitsForLock.MatchString(s.sql)
-}
-
-type statements struct {
-	mu          sync.Mutex
-	open        map[uint32][]sentStatement
-	beforeTrees []sentStatement
-}
-
-func (sent *statements) add(ctx context.Context, pid uint32, sql string) {
-	sent.mu.Lock()
-	defer sent.mu.Unlock()
-	if strings.HasPrefix(sql, "begin") {
-		sent.open[pid] = nil
-	}
-	sent.open[pid] = append(sent.open[pid], sentStatement{sql, core.IsDependencyWriteForTest(ctx)})
-	if takesATree(sql) {
-		sent.beforeTrees = append(sent.beforeTrees, sent.open[pid]...)
-		sent.open[pid] = nil
-	}
-}
-
 type writing struct {
-	sent    statements
 	stops   func(sql string, args []any) bool
 	stopped atomic.Bool
 	backend atomic.Uint32
@@ -67,7 +36,8 @@ type writing struct {
 func appendsEvent(sql string, _ []any) bool { return strings.Contains(sql, "insert into events") }
 
 func takesATree(sql string) bool {
-	return strings.Contains(sql, "select pg_catalog.pg_advisory_xact_lock")
+	return strings.Contains(sql, "select pg_catalog.pg_advisory_xact_lock") ||
+		strings.Contains(sql, fmt.Sprintf("(%d, ", advisorystore.DependencyTreeLockNamespace))
 }
 
 func holdsItsTrees() func(string, []any) bool {
@@ -80,7 +50,7 @@ func holdsItsTrees() func(string, []any) bool {
 
 func start(t *testing.T, handler http.Handler, request *http.Request, stops func(string, []any) bool) *writing {
 	t.Helper()
-	w := &writing{sent: statements{open: map[uint32][]sentStatement{}}, stops: stops, arrived: make(chan uint32, 1), resumed: make(chan struct{}), answer: make(chan *httptest.ResponseRecorder, 1)}
+	w := &writing{stops: stops, arrived: make(chan uint32, 1), resumed: make(chan struct{}), answer: make(chan *httptest.ResponseRecorder, 1)}
 	w.resume = sync.OnceFunc(func() { close(w.resumed) })
 	t.Cleanup(w.resume)
 	request = request.WithContext(context.WithValue(request.Context(), parkedMark{}, w))
@@ -165,7 +135,6 @@ func (parkingTracer) mark(ctx context.Context, conn *pgx.Conn, sql string, args 
 		return ctx
 	}
 	pid := conn.PgConn().PID()
-	w.sent.add(ctx, pid, sql)
 	if strings.HasPrefix(sql, "begin") {
 		w.backend.Store(pid)
 	}

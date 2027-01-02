@@ -9,6 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
+func endedTurn(id string, generation uint64) shimwire.LauncherTurnEnded {
+	return shimwire.LauncherTurnEnded{ID: id, Generation: generation, Session: "ses-1", End: shimwire.LauncherTurnEnd{
+		Turn: "turn-1", Number: 1, Reason: "completed", At: time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC)}}
+}
+
 // TestTheDaemonsAnswerReachesTheRunnerWithoutTheCommandLoop reads the frames of a connection as the
 // launcher does and takes no command from the queue at all, as a launcher held by a start or a stop
 // does not. The answer of the daemon must still reach the call that waits for it: a runner waiting
@@ -28,7 +33,7 @@ func TestTheDaemonsAnswerReachesTheRunnerWithoutTheCommandLoop(t *testing.T) {
 
 	answered := make(chan shimwire.Frame, 1)
 	go func() {
-		frame := shimwire.LauncherStartTask{ID: "call-1", Generation: 7}
+		frame := endedTurn("call-1", 7)
 		answer, err := m.agentCall(context.Background(), frame.ID, frame)
 		if err != nil {
 			t.Errorf("the runner's call: %v", err)
@@ -49,13 +54,13 @@ func TestTheDaemonsAnswerReachesTheRunnerWithoutTheCommandLoop(t *testing.T) {
 	}
 
 	daemon := shimwire.NewWriter(daemonWrites)
-	if err := daemon.WriteFrame(shimwire.LauncherStartTaskAnswer{ID: "call-1", State: shimwire.StartTaskWait, Reason: "the daemon says wait"}); err != nil {
+	if err := daemon.WriteFrame(shimwire.LauncherTurnEndedAnswer{ID: "call-1", Error: "the store is away"}); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case answer := <-answered:
-		said, ok := answer.(shimwire.LauncherStartTaskAnswer)
-		if !ok || said.Reason != "the daemon says wait" {
+		said, ok := answer.(shimwire.LauncherTurnEndedAnswer)
+		if !ok || said.Error != "the store is away" {
 			t.Fatalf("the runner's call was answered with %#v, want the daemon's own answer", answer)
 		}
 	case <-time.After(10 * time.Second):

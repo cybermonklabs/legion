@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -32,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/subreaper"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -78,6 +78,7 @@ func (realClock) WithTimeout(ctx context.Context, d time.Duration) (context.Cont
 
 type Config struct {
 	Network, Address  string
+	StreamCAFile      string
 	BootToken         string
 	SessionEvidenceID string
 	ResumedSession    string
@@ -97,7 +98,11 @@ type Config struct {
 }
 
 func Run(ctx context.Context, cfg Config) (int, error) {
-	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
+	dial, err := transport.NewDial(cfg.Network, cfg.StreamCAFile)
+	if err != nil {
+		return 1, err
+	}
+	s := &shim{cfg: cfg, dial: dial, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
 	s.totals.unavailable = shimwire.EnvValue(cfg.Env, runtime.CodexThreadFileVariable) != ""
 	if s.clock == nil {
 		s.clock = realClock{}
@@ -145,6 +150,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 type shim struct {
 	cfg             Config
+	dial            transport.Dial
 	clock           Clock
 	grace           time.Duration
 	stopGrace       time.Duration
@@ -245,8 +251,7 @@ func (s *shim) connect() (acked bool, err error) {
 		s.finish(1, err)
 		return false, err
 	}
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(s.loop, s.cfg.Network, s.cfg.Address)
+	conn, err := s.dial(s.loop, s.cfg.Address)
 	if err != nil {
 		return false, err
 	}

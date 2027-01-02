@@ -126,7 +126,7 @@ func sameMarkAttrs(t *testing.T, markType string, got, want pmdoc.MarkAttrs) boo
 	t.Helper()
 	encoded := func(attrs pmdoc.MarkAttrs) string {
 		node := pmdoc.Node{Type: "text", Marks: []pmdoc.Mark{{Type: markType, Attrs: attrs}}}
-		raw, err := node.JSON()
+		raw, err := wholeTree(&node)
 		if err != nil {
 			t.Fatalf("encode mark attributes: %v", err)
 		}

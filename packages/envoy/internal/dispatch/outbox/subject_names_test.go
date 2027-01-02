@@ -2,7 +2,6 @@ package outbox
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -311,10 +310,7 @@ func newStoredCopyRig(t *testing.T) storedCopyRig {
 // TestAStoredCopyKeepsTheOldFormsIdAndOrder holds each copy the outbox stores on a session's subject
 // to the publication id and the order key of the subject's old form, whichever form the copy names:
 // a batch's send to any form is stored under the old form's id, every form of one session's
-// destination goes on one chain, and what an event owes names the old form. An issue event keeps
-// one copy under each form of the issue's name, each under its own name's id, so a subscriber of
-// the project's issues receives it; and an event recorded under one of the two names alone, as a
-// build before or after this one leaves it, sends the other and nothing on the recorded one.
+// destination goes on one chain, and what an event owes names the old form.
 func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -351,92 +347,6 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 			if got := storedMsgIDs(t, rig.reader, form); !slices.Equal(got, want) {
 				t.Errorf("the stream holds the batch's copy to %s under %q, want %q", form, got, want)
 			}
-		}
-	})
-
-	t.Run("an issue event keeps a copy under each form of the issue's name", func(t *testing.T) {
-		t.Parallel()
-		rig := newStoredCopyRig(t)
-		database := storetest.Open(t)
-		broker := events.NewBroker()
-		seedIssue(t, database, "TT-1", nil)
-		js, err := rig.reader.JetStream(testnats.MaxWait(t))
-		if err != nil {
-			t.Fatalf("open the project's follower stream: %v", err)
-		}
-		follower, err := js.SubscribeSync(contracts.DispatchIssueTopicPrefix+"TT.>",
-			natsgo.BindStream(testnatsstream.NotificationsStream), natsgo.Durable("project-form-follower"),
-			natsgo.DeliverNew(), natsgo.ManualAck(), natsgo.AckExplicit())
-		if err != nil {
-			t.Fatalf("subscribe to the project's stored issues: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := follower.Unsubscribe(); err != nil {
-				t.Errorf("unsubscribe the project's issue follower: %v", err)
-			}
-		})
-		event := appendEvent(t, database, broker, model.Event{
-			IssueKey: new("TT-1"), Type: "message.created", Actor: alice,
-			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."}},
-		})
-		stop := runOutbox(t, database, rig.client, broker)
-		defer stop()
-		waitFor(t, "the issue's event published", func() bool { return publishedAt(t, database, event.ID) != nil })
-		key := fmt.Sprintf("dispatch-%d", event.ID)
-		for _, subject := range []string{
-			contracts.LegacyDispatchIssueSubject("TT-1", event.Type), contracts.DispatchIssueSubject("TT", "TT-1", event.Type),
-		} {
-			if got, want := storedMsgIDs(t, rig.reader, subject), []string{envoybustest.ForwardMsgID(key, subject)}; !slices.Equal(got, want) {
-				t.Errorf("the stream holds the issue's copy on %s under %q, want %q", subject, got, want)
-			}
-		}
-		received, err := follower.NextMsgWithContext(testwait.Context(t))
-		if err != nil || received.Subject != contracts.DispatchIssueSubject("TT", "TT-1", event.Type) {
-			t.Errorf("the subscriber of the project's issues received %v (%v), want the event's project-form copy", received, err)
-		}
-		if received != nil {
-			if err := received.AckSync(natsgo.Context(testwait.Context(t))); err != nil {
-				t.Errorf("acknowledge the project's stored issue event: %v", err)
-			}
-		}
-	})
-
-	t.Run("an issue event recorded under one form of the issue's name sends the other alone", func(t *testing.T) {
-		t.Parallel()
-		const eventType = "message.created"
-		old, project := contracts.LegacyDispatchIssueSubject("TT-1", eventType), contracts.DispatchIssueSubject("TT", "TT-1", eventType)
-		if destinationKey(old) != ownerTopicKey || destinationKey(project) != ownerTopicKey {
-			t.Errorf("the issue's two names are ordered under %q and %q, want both under %q", destinationKey(old), destinationKey(project), ownerTopicKey)
-		}
-		for _, row := range []struct{ recorded, owed string }{{old, project}, {project, old}} {
-			t.Run("recorded on "+row.recorded, func(t *testing.T) {
-				t.Parallel()
-				rig := newStoredCopyRig(t)
-				database := storetest.Open(t)
-				broker := events.NewBroker()
-				seedIssue(t, database, "TT-1", nil)
-				event := appendEvent(t, database, broker, model.Event{
-					IssueKey: new("TT-1"), Type: eventType, Actor: alice,
-					Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."}},
-				})
-				if _, err := database.Pool.Exec(context.Background(), `
-					update event_delivery_state set published_destinations = array[$2], attempt_count = 1 where id = $1
-				`, event.ID, row.recorded); err != nil {
-					t.Fatalf("record the copy on %s reached alone: %v", row.recorded, err)
-				}
-				stop := runOutbox(t, database, rig.client, broker)
-				defer stop()
-				waitFor(t, "the issue's event published", func() bool { return publishedAt(t, database, event.ID) != nil })
-				if reached, _ := publishedDestinations(t, database, event.ID); !slices.Equal(reached, []string{row.recorded, row.owed}) {
-					t.Errorf("the event records %q reached, want %q", reached, []string{row.recorded, row.owed})
-				}
-				if got := storedMsgIDs(t, rig.reader, row.recorded); len(got) != 0 {
-					t.Errorf("the stream holds %d copies on %s, which was reached before, want none", len(got), row.recorded)
-				}
-				if got, want := storedMsgIDs(t, rig.reader, row.owed), []string{envoybustest.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), row.owed)}; !slices.Equal(got, want) {
-					t.Errorf("the stream holds the copy on %s under %q, want %q", row.owed, got, want)
-				}
-			})
 		}
 	})
 }

@@ -296,7 +296,6 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "string", hub.InputProperties["accountLayout"].Type)
 	require.Equal(t, "array", hub.InputProperties["accountLayoutEdgeMachines"].Type)
 	require.Equal(t, "string", hub.InputProperties["accountLayoutEdgeMachines"].Items.Type)
-	require.Equal(t, "boolean", hub.InputProperties["dropSharedAuthConf"].Type)
 	require.Equal(t, "boolean", hub.InputProperties["heldRender"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubListener", hub.InputProperties["listener"].Ref)
@@ -341,14 +340,14 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		require.False(t, in.Secret, "routeAuthorization.%s is no secret", name)
 	}
 
-	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl", "accounts", "fileConfigMapName"},
+	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl", "accounts", "fileConfigMapName", "chartValuesHash"},
 		slices.Collect(maps.Keys(hub.Properties)))
 	for name, out := range hub.Properties {
 		require.False(t, out.Secret, "%s is no secret", name)
 	}
 	require.Equal(t, "object", hub.Properties["podSelector"].Type)
 	require.Equal(t, "string", hub.Properties["tailnetNatsUrl"].Type)
-	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl", "accounts", "fileConfigMapName"},
+	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl", "accounts", "fileConfigMapName", "chartValuesHash"},
 		hub.Required)
 }
 

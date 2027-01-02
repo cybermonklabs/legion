@@ -437,12 +437,12 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 
 	spec := "dispatch://" + issue + "/spec"
 	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, write("a lens on the spec, with its verdict and a finding", http.MethodPost,
-		"/api/v1/issues/"+issue+"/lenses", map[string]any{
+		"/api/v2/issues/"+issue+"/lenses", map[string]any{
 			"on": spec, "kind": "trade-off", "verdict": "Keep **one** region.",
 			"findings": []string{"A second region *doubles* the cost."},
 		}, http.StatusCreated))
 	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, write("a pre-mortem on the spec", http.MethodPost,
-		"/api/v1/issues/"+issue+"/lenses", map[string]any{
+		"/api/v2/issues/"+issue+"/lenses", map[string]any{
 			"on": spec, "kind": graphstore.LensKindPreMortem, "verdict": "The *migration* is the risk.",
 			"triggered_by": lens.Address,
 		}, http.StatusCreated))

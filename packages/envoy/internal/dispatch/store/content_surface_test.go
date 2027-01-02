@@ -667,7 +667,7 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 		if !found || !entry.Keyed() || entry.Unkeyed {
 			continue
 		}
-		_, stripped := rowSecurityStoredProtection(t, database, name)
+		_, stripped, _ := protectionStoredNow(t, database, name)
 		table.columns = slices.DeleteFunc(table.columns, func(column seedColumn) bool { return slices.Contains(stripped, column.name) })
 	}
 	for _, name := range []string{"asks", "comments", "ask_followers"} {

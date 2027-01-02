@@ -140,7 +140,7 @@ function answerFor(
       return page({ key: "DSP", name: "Dispatch", created_at: AT });
     case "POST /api/v2/projects":
       return response({ key: "CORE", name: "Core", created_at: AT }, 201);
-    case "POST /api/v1/priorities":
+    case "POST /api/v2/priorities":
       return response({ id: "priority", title: "A priority" }, 201);
     case "GET /api/v2/priorities":
       return response(prioritiesBody());
@@ -181,6 +181,8 @@ function answerFor(
       });
     case "GET /api/v1/references":
       return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
+    case "GET /api/v2/references":
+      return response({ node: { kind: "issue", id: ISSUE }, items: [], total: 0 });
     case "GET /api/v2/me/inbox":
       return response({
         items: [],
@@ -438,7 +440,7 @@ function answerFor(
         { id: UUID, seq: 1, attestation: { predicate: { check: "ci/one", verdict: "pass" } } },
         201
       );
-    if (rest === "related") {
+    if (rest === "related-searches") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
     if (rest === "legion/daemon")
@@ -664,9 +666,9 @@ const writeVariants = [
   {
     tool: "dispatch_api",
     args: {
-      path: "/api/v1/priorities",
+      path: "/api/v2/priorities",
       method: "POST",
-      body: JSON.stringify({ kind: "company", title: "A priority" }),
+      body: JSON.stringify({ title: "A priority" }),
     },
   },
   ...conversationEdits,
@@ -690,7 +692,7 @@ test("every write reports recipients", async () => {
         const records =
           method !== "GET" &&
           !pathname.includes("/markdown-") &&
-          !pathname.endsWith("/related") &&
+          !pathname.endsWith("/related-searches") &&
           !pathname.endsWith("/delivery-rank") &&
           !pathname.endsWith("/dry-run");
         if (!records) return answer;

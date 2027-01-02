@@ -71,26 +71,31 @@ func writableColumns(t *testing.T, database *store.Store, table string) []string
 	return columns
 }
 
+// A request of several statements takes no argument, so the document's id stands in their text.
+func inOneRequest(t *testing.T, database *store.Store, document, statements string) {
+	t.Helper()
+	withoutTriggers(t, database, strings.ReplaceAll(statements, "$1", "'"+document+"'"))
+}
+
 func keepRows(t *testing.T, database *store.Store, document, name string, kept []keptRows) {
 	t.Helper()
+	var statements strings.Builder
 	for _, rows := range kept {
 		into := keptTable(name, rows.table)
-		withoutTriggers(t, database, `drop table if exists `+into)
-		withoutTriggers(t, database, `create table `+into+` as select * from `+rows.table+` where false`)
-		withoutTriggers(t, database, `insert into `+into+` select * from `+rows.table+` where `+rows.where, document)
-		withoutTriggers(t, database, `analyze `+into)
+		fmt.Fprintf(&statements, "drop table if exists %[1]s; create table %[1]s as select * from %[2]s where %[3]s; analyze %[1]s;\n", into, rows.table, rows.where)
 	}
+	inOneRequest(t, database, document, statements.String())
 }
 
 func restoreRows(t *testing.T, database *store.Store, document, name string, kept []keptRows) {
 	t.Helper()
-	for _, rows := range kept {
-		withoutTriggers(t, database, `delete from `+rows.table+` where `+rows.where, document)
-	}
+	var deletes, inserts strings.Builder
 	for _, rows := range kept {
 		columns := strings.Join(writableColumns(t, database, rows.table), ", ")
-		withoutTriggers(t, database, `insert into `+rows.table+` (`+columns+`) select `+columns+` from `+keptTable(name, rows.table))
+		fmt.Fprintf(&deletes, "delete from %s where %s;\n", rows.table, rows.where)
+		fmt.Fprintf(&inserts, "insert into %[1]s (%[2]s) select %[2]s from %[3]s;\n", rows.table, columns, keptTable(name, rows.table))
 	}
+	inOneRequest(t, database, document, deletes.String()+inserts.String())
 }
 
 const indexEqual = "equal to that of a pass alone"

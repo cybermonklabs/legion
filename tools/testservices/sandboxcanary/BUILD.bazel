@@ -9,6 +9,7 @@ go_test(
         "//:.github/actions/setup-bazel/name-files/hosts",
     ],  # keep
     env = {"LEGION_SANDBOX_HOSTS_RUNFILE": "$(rlocationpath //:.github/actions/setup-bazel/name-files/hosts)"},  # keep
+    shards = 1,  # keep
     tags = [
         "block-network",
         "no-remote",

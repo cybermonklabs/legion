@@ -586,10 +586,17 @@ func runFromRegistry(ctx context.Context, r *gitx.Repo, m manifest.Manifest, rol
 	if err := writeRegistry(ctx, r, m, scratch); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = scratch
-	cmd.Env = append(append(os.Environ(), gitx.CommandEnv(ctx)...), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
+	env := append(append(os.Environ(), gitx.CommandEnv(ctx)...), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
 		"GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -trimpath"))
+	command := argv
+	if programs, _ := ctx.Value(goProgramsKey{}).(*goPrograms); programs != nil {
+		if command, err = programs.command(ctx, scratch, argv, env); err != nil {
+			return nil, err
+		}
+	}
+	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+	cmd.Dir = scratch
+	cmd.Env = env
 	cmd.Stdin = bytes.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

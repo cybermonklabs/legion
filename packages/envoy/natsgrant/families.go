@@ -33,6 +33,16 @@ const levelFourWaitingItems = kvSubjects + "envoy_waiting_items.>"
 // (natslevel.MayOffer).
 const levelFourPrivacyAnswer = kvSubjects + "envoy_privacy_answer.>"
 
+// levelOneControl, levelFourCatchupControl and levelFourFanoutControl are subjects that no program
+// publishes or reads. The record of login level 1 denies the first, and that of level 4 the other
+// two, each to every login but the kinds that the record exempts, and a release answers at a level
+// only while it keeps each of the level's denies (natslevel.MayOffer).
+const (
+	levelOneControl         = envoyLane + "control.>"
+	levelFourCatchupControl = envoyLane + "control.catchup.>"
+	levelFourFanoutControl  = envoyLane + "control.fanout.>"
+)
+
 const (
 	writerBrokerWake    = "kind:" + KindBrokerWake
 	writerCatchupStore  = "kind:" + KindCatchupStore
@@ -103,9 +113,9 @@ func protectedFamilies() []protectedFamily {
 		family(envoyLane + "mark.owner.>"),
 		family(envoyLane + "mark.*.*"),
 		family(envoyLane + "ownerwake.>"),
-		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
-		family(topology.ControlPrefix+"catchup.>", writerCatchupStore),
-		family(topology.ControlPrefix+"fanout.>", writerFanout),
+		family(levelOneControl, writerCatchupStore, writerFanout),
+		family(levelFourCatchupControl, writerCatchupStore),
+		family(levelFourFanoutControl, writerFanout),
 		family(bus.KeptTopicPrefix + "session.>"),
 		family(bus.KeptDaemonPrefix+">", writerRoleStorage, writerRoleMove),
 		family(bus.KeptTopicPrefix+roleCutoffs, writerRoleMove),

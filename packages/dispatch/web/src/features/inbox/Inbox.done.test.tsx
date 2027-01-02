@@ -1,9 +1,22 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type {
+  AnswerAskInput,
+  Ask,
+  AskAnswer,
+  AskRead,
+  Comment,
+  DisplayTree,
+  IssueDetails,
+  MyAgreementsResponse,
+  MyAnswerRow,
+  MyAnswersResponse,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
 import { onlineManager, QueryClient, type QueryKey } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -19,20 +32,6 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { dismissedThreadsQuery, myAgreementsKey, myAnswersQuery } from "../../api/queries";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskAnswer,
-  AskRead,
-  Comment,
-  DisplayTree,
-  IssueDetails,
-  MyAgreementsResponse,
-  MyAnswerRow,
-  MyAnswersResponse,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { pressMadeIn } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
@@ -552,6 +551,12 @@ test("Change answer opens the seeded form in the column; after Save the row keep
     expect(top.querySelector('[data-done-entry-state="current"]')).not.toBeNull();
     expect(within(older).getByText("Changed since")).toBeTruthy();
     expect(within(older).getByText("Ship")).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        pane.querySelector('[data-answer-card="ask-1"] [data-ask-result="answered"]')?.textContent
+      ).toContain("Hold")
+    );
+    expect(pane.querySelector('[data-done-record="ask-1"]')).not.toBeNull();
   } finally {
     unmount();
     widthWas();
@@ -906,6 +911,11 @@ test("the record draws each answer's chosen options from their trees, its text, 
           },
           event_id: 101,
         }),
+        answerEntry({
+          answer: { ...SHIP_ANSWER, at: "2026-10-08T00:30:00Z", text: "Wait." },
+          current: false,
+          event_id: 100,
+        }),
       ]),
     marks: {
       limit: 200,
@@ -929,10 +939,12 @@ test("the record draws each answer's chosen options from their trees, its text, 
   try {
     const pane = await screen.findByTestId("inbox-pane");
     const entry = await waitFor(() => {
-      const found = pane.querySelector<HTMLElement>(
-        'li[data-answer-row="ask-1"][data-done-entry="answer"]'
-      );
-      if (found === null) throw new Error("no entry");
+      const found = [
+        ...pane.querySelectorAll<HTMLElement>(
+          'li[data-answer-row="ask-1"][data-done-entry="answer"]'
+        ),
+      ].find((each) => each.textContent?.includes("Go now."));
+      if (found === undefined) throw new Error("no entry");
       return found;
     });
     await waitFor(() => expect(entry.querySelector("strong")?.textContent).toBe("Sail"));
@@ -1011,7 +1023,164 @@ test("an answered item in Done draws the card's own head and no head above the c
         ) as DispatchReferenceRoute
       )
     );
-    expect(pane.querySelector("[data-done-record]")).not.toBeNull();
+    expect(pane.querySelector("[data-done-record]")).toBeNull();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+test("Done keeps the record when the card's read shows another answer than the record's", async () => {
+  const widthWas = widenToReadingPane();
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  const other = { ...SHIP_ANSWER, at: "2026-10-08T02:00:00Z" };
+  restores.push(spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(other), [other])));
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() =>
+      expect(pane.querySelector('[data-answer-card="ask-1"] [data-ask-result]')).not.toBeNull()
+    );
+    expect(pane.querySelector('[data-done-record="ask-1"]')).not.toBeNull();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+test("Done keeps the record when the card's read shows the ask open again", async () => {
+  const widthWas = widenToReadingPane();
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(
+      askRead(answeredQuestion(SHIP_ANSWER, { state: "open" }), [SHIP_ANSWER])
+    )
+  );
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() =>
+      expect(pane.querySelector('[data-answer-card="ask-1"] [data-ask-card-head]')).not.toBeNull()
+    );
+    expect(pane.querySelector('[data-answer-card="ask-1"] [data-ask-result]')).toBeNull();
+    expect(pane.querySelector('[data-done-record="ask-1"]')).not.toBeNull();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+async function expectSavedAnswerListed(record: () => HTMLElement | null) {
+  await waitFor(() => expect(record()).not.toBeNull());
+  const list = record() as HTMLElement;
+  expect(within(list).getByText("Go now.")).toBeTruthy();
+  expect(within(list).getByText("Ship")).toBeTruthy();
+}
+
+test("in the drawer, Change answer lists the saved answer and its note beside the form, also after the note changes, and Cancel leaves the list out again", async () => {
+  const user = userEvent.setup();
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  const { unmount } = renderInbox("/?show=done", { pane: false });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    const result = () => row("ask-1").querySelector('[data-ask-result="answered"]');
+    const record = () => row("ask-1").querySelector<HTMLElement>('[data-done-record="ask-1"]');
+    await waitFor(() => expect(result()).not.toBeNull());
+    expect(record()).toBeNull();
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
+    const box = await within(row("ask-1")).findByLabelText("Your answer");
+    expect(result()).toBeNull();
+    await expectSavedAnswerListed(record);
+    await user.clear(box);
+    await user.type(box, "Wait a day.");
+    await expectSavedAnswerListed(record);
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(result()).not.toBeNull());
+    expect(record()).toBeNull();
+  } finally {
+    unmount();
+  }
+});
+
+test("Done draws no record that only repeats the result while the card's read is out, nor when the card draws it", async () => {
+  const widthWas = widenToReadingPane();
+  doneReads({
+    answers: () => answersPage([answerEntry({ event_id: 101 })]),
+    dismissed: [
+      dismissedAskThread("ask-1", "2026-10-08T02:00:00Z", { subject: "Which release path?" }),
+    ],
+  });
+  const held = Promise.withResolvers<AskRead>();
+  restores.push(spyOn(api, "getAsk").mockReturnValue(held.promise));
+  let seen = 0;
+  const watch = new MutationObserver(() => {
+    if (document.querySelector('[data-done-record="ask-1"]') !== null) seen += 1;
+  });
+  watch.observe(document.body, { childList: true, subtree: true });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(api.getAsk).toHaveBeenCalled());
+    await waitFor(() => expect(pane.querySelector("[data-done-act-line]")).not.toBeNull());
+    held.resolve(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]));
+    await waitFor(() => expect(pane.querySelector("[data-ask-result]")).not.toBeNull());
+    expect(seen).toBe(0);
+  } finally {
+    watch.disconnect();
+    unmount();
+    widthWas();
+  }
+});
+
+test("an ask that left the pane leaves no drawn result behind: back on it, Change answer lists its saved answer", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({
+    answers: () =>
+      answersPage([
+        answerEntry({ event_id: 101 }),
+        answerEntry({
+          ask_id: "ask-2",
+          at: "2026-10-08T02:00:00Z",
+          event_id: 102,
+          question: "Freeze billing?",
+          ref: "/issues/CORE-1/asks/ask-2",
+        }),
+      ]),
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1", "ask-2"]));
+    const pane = () => screen.getByTestId("inbox-pane");
+    const shown = async (id: string) => {
+      await user.click(row(id).querySelector("time") as HTMLElement);
+      await waitFor(() => expect(address()).toBe(`/?item=${id}&show=done`));
+      await waitFor(() =>
+        expect(pane().querySelector(`[data-answer-card="${id}"] [data-ask-result]`)).not.toBeNull()
+      );
+      expect(pane().querySelector("[data-done-record]")).toBeNull();
+    };
+    await shown("ask-1");
+    await shown("ask-2");
+    await shown("ask-1");
+    await user.click(
+      within(pane().querySelector('[data-answer-card="ask-1"]') as HTMLElement).getByRole(
+        "button",
+        { name: "Change answer" }
+      )
+    );
+    await within(pane()).findByRole("button", { name: "Save answer" });
+    await expectSavedAnswerListed(() =>
+      pane().querySelector<HTMLElement>('[data-done-record="ask-1"]')
+    );
   } finally {
     unmount();
     widthWas();
@@ -1544,6 +1713,29 @@ test("a refused read of the Agree marks offers Retry, which reads the marks agai
   }
 });
 
+test("the answers and their Agree marks that Dispatch refuses to read stand in lines without Retry", async () => {
+  const refused = new ApiError(403, { error: "You may not read this" });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]), marks: refused });
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  const lines = () => [
+    ...document.querySelectorAll<HTMLElement>(
+      "[data-done-answers-failed], [data-done-marks-failed]"
+    ),
+  ];
+  try {
+    await waitFor(() => expect(lines()).toHaveLength(1));
+    spyOn(api, "listMyAnswers").mockRejectedValue(refused);
+    await act(() => queryClient.invalidateQueries({ queryKey: myAnswersQuery().queryKey }));
+    await waitFor(() => expect(lines()).toHaveLength(2));
+    for (const line of lines()) {
+      expect(line).toHaveTextContent("You may not read this");
+      expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
+    }
+  } finally {
+    unmount();
+  }
+});
+
 function donePages(list: "answers" | "dismissed threads") {
   const state: { first: "down" | "loads" | Promise<void> } = { first: "loads" };
   const firstRead = async () => {
@@ -1999,7 +2191,7 @@ function pane(): HTMLElement {
   return screen.getByTestId("inbox-pane");
 }
 
-test("an answered ask whose thread is dismissed opens as its thread, and Change answer draws the form there until it closes", async () => {
+test("an answered ask whose thread is dismissed opens as its thread, and Change answer draws the form there until it closes, the saved answer listed beside it", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
   doneReads({
@@ -2020,7 +2212,7 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
     expect(pane().querySelector('[data-inbox-thread-body="ask"]')).not.toBeNull();
     expect(await within(pane()).findByText("Which release path?")).toBeInTheDocument();
     expect(pane().querySelector("[data-answer-card]")).toBeNull();
-    expect(pane().querySelector('[data-done-record="ask-1"]')).not.toBeNull();
+    expect(pane().querySelector('[data-done-record="ask-1"]')).toBeNull();
     expect(pane().querySelector("[data-done-act-line]")).not.toBeNull();
     const head = () => pane().querySelector("[data-ask-card-head]") as HTMLElement;
     await waitFor(() => expect(head()).not.toBeNull());
@@ -2034,7 +2226,12 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
 
     await user.click(change);
     expect(await within(thread()).findByRole("button", { name: "Save answer" })).toBeTruthy();
-    expect(pane().querySelector('[data-done-record="ask-1"]')).not.toBeNull();
+    const record = () => pane().querySelector<HTMLElement>('[data-done-record="ask-1"]');
+    await expectSavedAnswerListed(record);
+    const box = within(thread()).getByLabelText("Your answer");
+    await user.clear(box);
+    await user.type(box, "Wait a day.");
+    await expectSavedAnswerListed(record);
 
     await user.click(within(thread()).getByRole("button", { name: "Cancel" }));
     await waitFor(() =>
@@ -2042,6 +2239,7 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
     );
     expect(pane().querySelector('[data-inbox-thread="ask-1"]')).not.toBeNull();
     expect(within(pane()).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
+    await waitFor(() => expect(record()).toBeNull());
   } finally {
     unmount();
     widthWas();
@@ -2063,7 +2261,7 @@ function openLinks(drawn: HTMLElement): HTMLAnchorElement[] {
   );
 }
 
-test("the drawer's card of an answered ask is one card: its one head band holds the row's checkbox, Move to Inbox and the one Open page, and the card holds the act line and the record", async () => {
+test("the drawer's card of an answered ask is one card: its one head band holds the row's checkbox, Move to Inbox and the one Open page, and the card holds the act line and no record that only repeats the result", async () => {
   const user = userEvent.setup();
   doneReads({
     answers: () =>
@@ -2095,9 +2293,6 @@ test("the drawer's card of an answered ask is one card: its one head band holds 
       ["ask-plain", "ask-plain"],
     ] as const) {
       const drawn = row(id);
-      await waitFor(() =>
-        expect(drawn.querySelector(`[data-done-record="${askId}"]`)).not.toBeNull()
-      );
       await within(drawn).findByRole("button", { name: "Change answer" });
       const card = drawerCard(drawn);
       const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
@@ -2108,7 +2303,7 @@ test("the drawer's card of an answered ask is one card: its one head band holds 
         "/issues/CORE-1"
       );
       expect(card.querySelector("[data-done-act-line]")).not.toBeNull();
-      expect(card.querySelector(`[data-done-record="${askId}"]`)).not.toBeNull();
+      expect(card.querySelector(`[data-done-record="${askId}"]`)).toBeNull();
       const opens = openLinks(drawn);
       expect(opens.map((link) => link.getAttribute("href"))).toEqual([
         `/issues/CORE-1/asks/${askId}`,

@@ -93,7 +93,7 @@ repliesList(
 
     await page.setViewportSize({ height: 900, width: 1024 });
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await expect(compactInboxLink(page)).toHaveCount(1);
     await expect(compactInboxLink(page)).toHaveText(`Inbox ${scene.counted}`);
   }

@@ -2,6 +2,7 @@ package copies
 
 import (
 	"bytes"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"strings"
@@ -11,6 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyform"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -145,6 +149,28 @@ func TestEachStoredFormIsRead(t *testing.T) {
 			require.Zero(t, got)
 		})
 	}
+}
+
+func TestACopyStoredWithoutItsMentionKeysStillMentionsItsSession(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.acme.widgets.pr.1.comment"
+	text, err := json.Marshal(contracts.Envelope{
+		EventID: "evt-1", Source: "github", SourceEventID: "src-1", Topic: subject, DedupeKey: "dedupe-1", IssuedAt: firstAt,
+		PayloadSummary: "a summary", Payload: "{}", TraceID: "trace-1", MentionDedupeKeys: map[string]string{own: strings.Repeat("m", native.CopyMentionKeysMaxBytes)},
+	})
+	require.NoError(t, err)
+	frame, _ := copyrules.ReadStoredFrame(subject, text)
+	form, err := copyform.Read(copyform.Message{LogID: "log-1", Seq: 900, StoredAt: time.UnixMilli(loggedAt).UnixNano(), Frame: frame}, subject)
+	require.NoError(t, err)
+	whole, err := form.Whole()
+	require.NoError(t, err)
+	require.Empty(t, whole.Body.MentionDedupeKeys)
+
+	entry, err := Read(stored(t, headerLines(t, headerOf(whole.Kind)), whole.Encoded))
+	require.NoError(t, err)
+	require.NoError(t, entry.Fault)
+	require.True(t, entry.Mentions(own))
+	require.False(t, entry.Mentions(replaced), "it mentions no other session")
 }
 
 func TestAReasonThatIsNotKnownIsAGapAllTheSame(t *testing.T) {

@@ -49,6 +49,10 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 }
 
 func (e Events) ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error {
+	owned, err := record.HasTaskWorkflowImport(ctx, tx, e.core.store, issue.Project, issue.Key)
+	if err != nil || owned {
+		return err
+	}
 	l, ok := lineOf(linesOf(stored), failed.Task)
 	if !ok {
 		return nil

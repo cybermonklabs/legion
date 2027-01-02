@@ -122,6 +122,18 @@ func miscTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodPatch, Pattern: "/agents/{session_id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				session := "ses-held-tour-" + uuid.NewString()[:8]
+				return TourRequest{
+					Path: map[string]string{"session_id": session},
+					Body: map[string]any{"held_messages": map[string]any{"count": 2, "reason": model.HeldRecordUnsaved}},
+					As:   PeopleSession(t, tour, tour.Issue(t), session),
+				}
+			},
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidInput,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/known-sessions", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"id": {apitest.TourRecipient, "session-nobody-recorded"}}),
 		},
@@ -468,7 +480,7 @@ func (tour *RouteTour) goingRun(t *testing.T) string {
 func CommandTourRun(ended bool) func(*testing.T) (*RouteTour, TourRequest) {
 	return func(t *testing.T) (*RouteTour, TourRequest) {
 		t.Helper()
-		w := NewCommandWitness(t)
+		w := NewHookedCommandWitness(t)
 		issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tour title")
 		path, client := w.Propose(t, "Rename the issue on the tour", apitest.E4Rename(t, issue, "Approved tour title"))
 		plan := w.ReadPlan(t, path)

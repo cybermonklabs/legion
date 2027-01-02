@@ -38,7 +38,7 @@ func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 
 const tourWalkGroups = 2
 
-func inTourWalkGroups(t *testing.T, walk func(t *testing.T, group int, steps []testserver.TourStep)) {
+func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.TourStep)) {
 	t.Helper()
 	steps := testserver.TourSteps()
 	for group := range tourWalkGroups {
@@ -48,7 +48,7 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, group int, steps []t
 			for index := group; index < len(steps); index += tourWalkGroups {
 				dealt = append(dealt, steps[index])
 			}
-			walk(t, group, dealt)
+			walk(t, dealt)
 		})
 	}
 }
@@ -79,6 +79,10 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, group int, steps []t
 //     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
 //     replay, with no second event; a route whose answer holds a secret and declares no recovery
 //     answers the repeat 409 KEY_COMMITTED (R8).
+//   - first-commit-refused: the first writing transaction of each attempt of a write step fails at
+//     its commit. The step is answered 503 WRITE_CONFLICT and no table changes, but where
+//     firstCommitDifferences says why; sent again, under its key where it takes one, it answers its
+//     expected status, and its key is marked committed or holds its recovery point (R8).
 //   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
@@ -87,7 +91,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
 		visits := apptest.VisitsOf(t, true, testserver.Toured)
-		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
+		inTourWalkGroups(t, func(t *testing.T, steps []testserver.TourStep) {
 			gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
 			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates)).Walking(table)
 			contract := testserver.NewTourContract(t)
@@ -112,7 +116,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
-		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
+		inTourWalkGroups(t, func(t *testing.T, steps []testserver.TourStep) {
 			tour := witnessedTour(t).Walking(table)
 			testserver.EnsureRelayBeside(t, tour.Database)
 			contract := testserver.NewTourContract(t)
@@ -123,19 +127,9 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					write := route.Method != http.MethodGet
 					request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
 					sending := tour.Request(t, route, request, "")
-					proof, carried := apitest.DpopProofOf(t, sending)
-					var before map[string]string
-					var proofsBefore map[apitest.DpopProof]bool
-					var ownersBefore map[string]bool
-					var sessionsBefore map[string]string
+					var before testserver.TourTables
 					if write {
-						testserver.AwaitBackgroundWrites(t, tour.Served)
-						testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
-						if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
-							t.Fatalf("stamp the personal tokens' last use: %v", err)
-						}
-						before, proofsBefore, ownersBefore = apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
-						sessionsBefore = apitest.AgentSessionRows(t, tour.Database)
+						before = tour.TablesBeforeRefusal(t)
 					}
 					response := tour.Serve(sending)
 					contract.HoldRefusalAnswer(t, route, response, apicode.QueryKeyUnknown)
@@ -145,15 +139,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 						t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
 					}
 					if write {
-						testserver.AwaitBackgroundWrites(t, tour.Served)
-						testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
-						after := apitest.DatabaseFingerprint(t, tour.Database)
-						apitest.AllowTheUseOf(tour.WriterSession(request), before, after, sessionsBefore, apitest.AgentSessionRows(t, tour.Database))
-						for _, problem := range apitest.RefusedWriteProblems(before, after,
-							proofsBefore, apitest.DpopProofRows(t, tour.Database), ownersBefore, apitest.SessionOwnerRows(t, tour.Database), proof, carried,
-							tour.ExpectedTie(request.As.Token)) {
-							t.Errorf("%s with an undeclared key %s", step.NameMethod(), problem)
-						}
+						before.HoldAfterRefusal(t, tour, request, sending, step.NameMethod()+" with an undeclared key")
 					}
 				})
 			}
@@ -181,16 +167,15 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				request.Body = withUndeclaredMember(t, body)
 				if step.RefusesUndeclared {
 					want := cmp.Or(step.UndeclaredCode, apicode.InvalidJSON)
-					testserver.AwaitBackgroundWrites(t, tour.Served)
-					before := apitest.DatabaseFingerprint(t, tour.Database)
-					response := tour.Send(t, route, request, "")
+					sending := tour.Request(t, route, request, "")
+					before := tour.TablesBeforeRefusal(t)
+					response := tour.Serve(sending)
 					if code, text := testserver.RefusalOf(t, response); response.Code != want.Status() || code != want.Name() ||
 						!strings.Contains(text, "zz_undeclared") {
 						t.Fatalf("with a member the route does not declare: answered %d %s, want %d %s naming zz_undeclared",
 							response.Code, response.Body.String(), want.Status(), want.Name())
 					}
-					testserver.AwaitBackgroundWrites(t, tour.Served)
-					apitest.AssertUnchanged(t, step.NameMethod()+" with an undeclared member", before, apitest.DatabaseFingerprint(t, tour.Database))
+					before.HoldAfterRefusal(t, tour, request, sending, step.NameMethod()+" with an undeclared member")
 					return
 				}
 				if response := tour.Send(t, route, request, ""); response.Code != step.Status {
@@ -322,11 +307,11 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				events := tour.EventsBesideReceipts(t)
 				again := tour.Send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
-				if (route.Replay != nil || route.Reread != nil) && first.Body.Len() > 0 && again.Body.Len() > 0 {
+				if (core.RecoveryRouteHandlerForTest(&route.Recovery) != nil || route.Reread != nil) && first.Body.Len() > 0 && again.Body.Len() > 0 {
 					sameAnswer = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
 						string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}
-				if route.AnswerHoldsSecret && route.Replay == nil {
+				if route.AnswerHoldsSecret && core.RecoveryRouteHandlerForTest(&route.Recovery) == nil {
 					if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {
 						t.Fatalf("a repeat of a write whose answer holds a secret answered %d %s, want 409 KEY_COMMITTED",
 							again.Code, again.Body.String())
@@ -340,6 +325,11 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				}
 			})
 		}
+	})
+
+	t.Run("first-commit-refused", func(t *testing.T) {
+		t.Parallel()
+		testFirstCommitRefused(t, table)
 	})
 
 	t.Run("command-sign-in-replays", func(t *testing.T) {

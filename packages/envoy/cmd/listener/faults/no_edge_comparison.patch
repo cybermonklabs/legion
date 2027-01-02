@@ -1,7 +1,7 @@
 --- a/packages/envoy/cmd/listener/session_relay.go
 +++ b/packages/envoy/cmd/listener/session_relay.go
-@@ -2737,6 +2737,9 @@
- 		}
+@@ -2987,6 +2987,9 @@
+ 		msg.SessionAcker = termAcker{SessionAcker: raw.SessionAcker, bound: bound}
  		held := m.messageHeld(run, streamID, msg.StreamSeq)
  		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
 +		if m.cfg.edge != nil {

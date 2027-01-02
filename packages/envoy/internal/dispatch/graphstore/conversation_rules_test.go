@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -73,17 +74,17 @@ func (r *conversationRules) write(nodes []Node, tuples []Tuple) error {
 
 func (r *conversationRules) node(id, state string, who model.Actor) Node {
 	return Node{
-		Kind: KindRequirement, ID: id, Supertag: KindRequirement, Visibility: VisibilityProject, State: state,
+		Type: TypeRequirement, ID: id, Visibility: VisibilityProject, State: state,
 		Project: conversationRulesProject, Attributes: NoAttributes{}, MadeAt: r.at, MadeBy: who, SourceEvent: NoEvent, Changed: true,
 	}
 }
 
 func (r *conversationRules) tuple(id, kind, toKind, toID string, asserted bool, who model.Actor) Tuple {
-	return Tuple{FromKind: KindRequirement, FromID: id, Kind: kind, ToKind: toKind, ToID: toID, At: r.at, Who: who, SourceEvent: NoEvent, Asserted: asserted}
+	return named(kind, Tuple{FromKind: KindRequirement, FromID: id, ToKind: toKind, ToID: toID, At: r.at, Who: who, SourceEvent: NoEvent, Asserted: asserted})
 }
 
 func (r *conversationRules) checkTuple(id, kind, toKind, toID string, asserted bool) Tuple {
-	tuple := r.tuple(id, kind, toKind, toID, asserted, model.BrowserActor("alice"))
+	tuple := r.tuple(id, kind, toKind, toID, asserted, modeltest.BrowserActor("alice"))
 	tuple.FromKind = KindCheck
 	return tuple
 }
@@ -124,7 +125,7 @@ func agentOfPerson(person, session string) model.Actor {
 func TestAnAgentDeletesOnlyAProposalItWroteThatWasNeverSettled(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	person, a, b := model.BrowserActor("alice"), agentOfPerson("alice", "ses_a1b2c3d4e5f6"), agentOfPerson("alice", "ses_f6e5d4c3b2a1")
+	person, a, b := modeltest.BrowserActor("alice"), agentOfPerson("alice", "ses_a1b2c3d4e5f6"), agentOfPerson("alice", "ses_f6e5d4c3b2a1")
 	refused := func(name string, err error) {
 		t.Helper()
 		var permission *ConversationPermissionError
@@ -166,7 +167,7 @@ func TestAnAgentDeletesOnlyAProposalItWroteThatWasNeverSettled(t *testing.T) {
 func TestTheGuardJudgesTheStateTheStoreKeeps(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	id := r.requirement(r.comment(), StateSettled, model.BrowserActor("alice"))
+	id := r.requirement(r.comment(), StateSettled, modeltest.BrowserActor("alice"))
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef", Credential: &model.Credential{Scopes: []string{}}}
 	node, _, err := ReadAnyNode(r.ctx, r.database.Pool, KindRequirement, id)
 	if err != nil {
@@ -219,7 +220,7 @@ func TestTheGuardsStateIsTheStateAWriteStores(t *testing.T) {
 		{StateGone, StateGone, true, StateGone},
 	} {
 		node := Node{
-			Kind: authorOnlyTestKind, ID: fmt.Sprintf("STATE-%s-%s-%t", row.held, row.written, row.restates), Supertag: authorOnlyTestKind,
+			Type: NodeType{kind: authorOnlyTestKind, supertag: authorOnlyTestKind}, ID: fmt.Sprintf("STATE-%s-%s-%t", row.held, row.written, row.restates),
 			Visibility: VisibilityProject, State: row.held, Project: "CORE", MadeAt: at, MadeBy: model.Actor{Kind: "user", ID: "alice"},
 			SourceEvent: NoEvent,
 		}
@@ -227,7 +228,7 @@ func TestTheGuardsStateIsTheStateAWriteStores(t *testing.T) {
 		node.State, node.Restates, node.MadeAt = row.written, row.restates, at.Add(time.Minute)
 		writeNode(t, ctx, database, node)
 		var stored string
-		if err := database.Pool.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, node.Kind, node.ID).Scan(&stored); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, node.Type.Kind(), node.ID).Scan(&stored); err != nil {
 			t.Fatal(err)
 		}
 		if stored != row.stored {
@@ -297,7 +298,7 @@ func TestAPersonWithoutApproveDeletesTheProposalTheyWroteAtTheBrowser(t *testing
 func TestARequirementStandsUnderOneNodeAndNamesOneIssue(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice := model.BrowserActor("alice")
+	alice := modeltest.BrowserActor("alice")
 	source := r.comment()
 	refused := func(name string, err error) {
 		t.Helper()
@@ -339,7 +340,7 @@ func TestARequirementStandsUnderOneNodeAndNamesOneIssue(t *testing.T) {
 func TestARestoreStandsOnlyUnderASourceThatIsThereNow(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	person := model.BrowserActor("alice")
+	person := modeltest.BrowserActor("alice")
 	source := r.comment()
 	id := r.requirement(source, StateSettled, person)
 	if err := r.moved(id, StateGone, person); err != nil {
@@ -363,7 +364,7 @@ func TestARestoreStandsOnlyUnderASourceThatIsThereNow(t *testing.T) {
 func TestTheUncausedWritePathRefusesRequirementsAndChecks(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice := model.BrowserActor("alice")
+	alice := modeltest.BrowserActor("alice")
 	id := uuid.NewString()
 	nodes, tuples := []Node{r.node(id, StateProposed, alice)}, []Tuple{r.tuple(id, TupleOfIssue, KindIssue, r.issue(1), true, alice)}
 	for _, write := range []struct {
@@ -392,7 +393,7 @@ func TestTheUncausedWritePathRefusesRequirementsAndChecks(t *testing.T) {
 func TestAPostAnAgentWroteForAPersonIsNoSourceOfARequirement(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice := model.BrowserActor("alice")
+	alice := modeltest.BrowserActor("alice")
 	const (
 		person = `{"kind":"user","id":"alice"}`
 		agent  = `{"kind":"user","id":"alice","proven":true,"act":{"session":"ses_a1b2c3d4e5f6","session_proven":true,"scopes":["person"]}}`
@@ -462,7 +463,7 @@ func TestAPostAnAgentWroteForAPersonIsNoSourceOfARequirement(t *testing.T) {
 func TestTheStatementArmsRefuseRequirementsAndChecks(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice := model.BrowserActor("alice")
+	alice := modeltest.BrowserActor("alice")
 	id := uuid.NewString()
 	for _, write := range []struct {
 		name   string
@@ -472,7 +473,7 @@ func TestTheStatementArmsRefuseRequirementsAndChecks(t *testing.T) {
 	}{
 		{"a requirement", []Node{r.node(id, StateSettled, alice)}, nil, nil},
 		{"a requirement's tuple", nil, []Tuple{r.tuple(id, AttributeText, KindValue, "A rule.", true, alice)}, nil},
-		{"a check's claim", nil, nil, []Claim{{FromKind: KindCheck, FromID: id, Kind: TupleServes, ToKind: KindRequirement, ToID: id, At: r.at, Who: alice}}},
+		{"a check's claim", nil, nil, []Claim{{FromKind: KindCheck, FromID: id, Kind: LinkServes, ToKind: KindRequirement, ToID: id, At: r.at, Who: alice}}},
 	} {
 		_, _, armsErr := WriteArms(1, write.nodes, write.tuples, write.claims)
 		_, _, _, uncausedErr := WriteArmsUncaused(1, write.nodes, write.tuples, write.claims)
@@ -488,11 +489,11 @@ func TestTheStatementArmsRefuseRequirementsAndChecks(t *testing.T) {
 func TestEveryWriteLeavesEachCheckServingARequirement(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice := model.BrowserActor("alice")
+	alice := modeltest.BrowserActor("alice")
 	first, second := r.requirement(r.comment(), StateSettled, alice), r.requirement(r.comment(), StateSettled, alice)
 	check := func(id string, tuples ...Tuple) error {
 		node := r.node(id, StateSettled, alice)
-		node.Kind, node.Supertag = KindCheck, KindCheck
+		node.Type = TypeCheck
 		return r.write([]Node{node}, append([]Tuple{r.checkTuple(id, TupleOfIssue, KindIssue, r.issue(1), true)}, tuples...))
 	}
 	under, serves := func(id, requirement string) Tuple {
@@ -563,7 +564,7 @@ func TestEveryWriteLeavesEachCheckServingARequirement(t *testing.T) {
 func TestARequirementIsInItsIssuesProject(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice := model.BrowserActor("alice")
+	alice := modeltest.BrowserActor("alice")
 	id := uuid.NewString()
 	node := r.node(id, StateSettled, alice)
 	node.Project = ""
@@ -597,7 +598,7 @@ func TestAWriterStatesNoStateOfARequirementByATuple(t *testing.T) {
 func TestOnlyAnApproverRestatesASettledRequirementAsItsSettler(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	alice, bob, agent := model.BrowserActor("alice"), model.BrowserActor("bob"), agentOfPerson("alice", "ses_a1b2c3d4e5f6")
+	alice, bob, agent := modeltest.BrowserActor("alice"), modeltest.BrowserActor("bob"), agentOfPerson("alice", "ses_a1b2c3d4e5f6")
 	id := r.requirement(r.comment(), StateSettled, alice)
 	restate := func(node, tuple model.Actor) error {
 		return r.moved(id, StateSettled, node, r.tuple(id, AttributeState, KindValue, StateSettled, true, tuple))
@@ -641,7 +642,7 @@ func TestOnlyAnApproverRestatesASettledRequirementAsItsSettler(t *testing.T) {
 func TestAReadAsksForTheWriterOnlyOfATupleThatItsReaderSees(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	id := r.requirement(r.comment(), StateSettled, model.BrowserActor("alice"))
+	id := r.requirement(r.comment(), StateSettled, modeltest.BrowserActor("alice"))
 	storetest.LeaveWritersToEvents(t, r.database, AttributeState, TupleOfIssue)
 	storetest.HideRowsWithoutWriters(t, r.database)
 	carol := store.WithViewer(r.ctx, store.Viewer{Person: "carol", Sees: []string{conversationRulesProject}})

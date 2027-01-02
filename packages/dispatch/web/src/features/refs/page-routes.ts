@@ -1,11 +1,10 @@
+import type { Artifact } from "@legion/contracts";
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import { PLAIN_ISSUE_TABS } from "@legion/contracts/dispatch-issue-tabs";
 import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { matchPath } from "react-router-dom";
-
-import type { Artifact } from "../../api/types";
 import {
   // biome-ignore lint/style/noRestrictedImports: This module owns live-route parsing and building.
   AGENT_LIVE_PATH,
@@ -57,8 +56,8 @@ export type ProjectRoute =
 
 export type DispatchRoute = IssueRoute | ProjectRoute;
 
-export const PROJECT_TABS = ["architecture", "issues", "documents", "finished", "access"] as const;
-const RETIRED_PROJECT_TABS: readonly string[] = ["delivery", "pipeline"];
+export const PROJECT_TABS = ["architecture", "issues", "documents", "access"] as const;
+const RETIRED_PROJECT_TABS: readonly string[] = ["delivery", "finished", "pipeline"];
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;
 
@@ -318,11 +317,17 @@ export function routeProjectOf(pathname: string): string | undefined {
 export function retiredProjectTabRedirect(pathname: string): string | undefined {
   const match = pathname.match(projectPathPattern);
   const project = match?.[1];
-  if (project === undefined || !RETIRED_PROJECT_TABS.includes(match?.[2] ?? "")) {
+  const tab = match?.[2] ?? "";
+  if (project === undefined || !RETIRED_PROJECT_TABS.includes(tab)) {
     return undefined;
   }
-  return buildProjectPath({ kind: "issues", project });
+  return tab === "finished"
+    ? buildDoneIssuesPath(project)
+    : buildProjectPath({ kind: "issues", project });
 }
+
+export const buildDoneIssuesPath = (project: string): string =>
+  `${buildProjectPath({ kind: "issues", project })}?view=done`;
 
 export function buildIssuePath(route: IssueRoute): string {
   const issue = `/issues/${encodeURIComponent(route.key)}`;

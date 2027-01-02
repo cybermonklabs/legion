@@ -69,7 +69,7 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 				if ok {
 					arm(max(passed+1, gridIndexAtOrAfter(clk.Now(), start, tick, next)))
 				}
-				store.summaryPassEnded()
+				store.testHooks.summaryPassEnded()
 			}
 		}
 	}()
@@ -382,7 +382,7 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 		return cachedRecord{}, false
 	}
 	reason, at := schedule(st, now, z.debounce)
-	z.store.summaryScheduled(key, st.Revision, reason)
+	z.store.testHooks.summaryScheduled(key, st.Revision, reason)
 	switch reason.verdict() {
 	case verdictIdle:
 		delete(z.heldLogged, key)

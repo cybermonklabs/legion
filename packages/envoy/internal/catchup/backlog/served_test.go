@@ -18,7 +18,7 @@ func TestServedReturnWithinAndAfterMinute(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			at := time.Unix(1000, 0)
-			m := New[fullText](0, 100, 100, playWait, func(string, string) {})
+			m := New[fullText](0, 1, 100, 100, playWait, func(string, string) {})
 			m.SetMailbox("first")
 			request := Request{SID: "one", Listed: []uint64{10}, Whole: true, Old: 20, Last: 10, Mailbox: "first"}
 			m.Ask(at, 1, request, func(Answer[fullText]) {})
@@ -38,7 +38,7 @@ func TestServedReturnWithinAndAfterMinute(t *testing.T) {
 func TestServedMemoryExpiresAndRefreshes(t *testing.T) {
 	t.Parallel()
 	at := time.Unix(1000, 0)
-	m := New[fullText](0, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](0, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	serve := func(now time.Time, id int) {
 		request := Request{SID: playSID(id), Listed: []uint64{uint64(id)}, Whole: true, Old: 1001, Last: 1000, Mailbox: "first"}
@@ -90,7 +90,7 @@ func TestServedMemoryExpiresAndRefreshes(t *testing.T) {
 func TestMailboxChangeForgetsServedRush(t *testing.T) {
 	t.Parallel()
 	at := time.Unix(1000, 0)
-	m := New[fullText](0, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](0, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	for id := 1; id <= Rush; id++ {
 		m.Ask(at, id, Request{SID: playSID(id), Listed: []uint64{uint64(id)}, Whole: true, Old: 101, Last: 100, Mailbox: "first"}, func(Answer[fullText]) {})

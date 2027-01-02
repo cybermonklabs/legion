@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "doc.go",
         "log.go",
+        "pull.go",
         "reader.go",
         "settings.go",
     ],
@@ -30,6 +31,7 @@ go_test(
     srcs = [
         "bytes_live_test.go",
         "cancel_live_test.go",
+        "durable_live_test.go",
         "heartbeat_live_test.go",
         "lane_live_test.go",
         "lane_retry_live_test.go",
@@ -41,11 +43,14 @@ go_test(
         "unanswered_live_test.go",
     ],
     embed = [":logread"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
@@ -58,24 +63,54 @@ go_test_part(
     size = "small",
     timeout = "short",
     of = "logread_test",
-    args = ["-test.run=^TestLive"],
+    args = [
+        "-test.run=^TestLive",
+        "-test.skip=^TestLive(Durable|Reader)",
+    ],
     deadline = 60,
     gotags = ["natslive"],
-    shards = 3,
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# keep
+go_test_part(
+    name = "logread_reader_natslive_test",
+    size = "small",
+    timeout = "short",
+    of = "logread_test",
+    args = ["-test.run=^TestLiveReader"],
+    deadline = 60,
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# keep
+go_test_part(
+    name = "logread_durable_natslive_test",
+    size = "small",
+    timeout = "short",
+    of = "logread_test",
+    args = ["-test.run=^TestLiveDurable"],
+    deadline = 60,
+    gotags = ["natslive"],
     target_compatible_with = ["@platforms//os:linux"],
 )
 
 # keep
 _CONTROLS = [
-    ("another-messages-answer-taken", "TestLiveAReadThatGetsAnotherReadsAnswerIsAskedAgain", "after a read that got the answer to a read of 5"),
-    ("another-readers-consumer-taken", "TestLiveAReaderTakesNoOtherConsumerForItsOwn", "Open got another reader's consumer and answers"),
-    ("another-stream-taken-for-the-log", "TestLiveAReaderTakesNoOtherStreamForItsLog", "Open got another stream's state and answers"),
-    ("broken-header-ends-the-reading", "TestLiveASkippedMessageWithABrokenHeaderIsTheOneThatADeliveryGives", "message 2, which the server skipped, ended the reading"),
-    ("deletion-waited-for", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "Next stands still 10s after a request that nobody answers"),
-    ("ended-lane-message-waited-for", "TestLiveALaneMessageThatEndsBeforeItsHeaderIsReadIsAHole", "Next stands still 10s after a request that nobody answers"),
-    ("lane-header-of-another-message", "TestLiveALaneMessageThatChangesBeforeItsHeaderIsReadIsReadAgain", "want a second read after a new start that is noted once"),
-    ("request-without-limit", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "Next stands still 10s after a request that nobody answers"),
-    ("uncapped-pull", "TestLiveEightReadersBoundOutstandingBytes", "shared reader pull exceeds its message/byte caps: batch=1000 max_bytes=0, want 1..1000 and 1..4194304"),
+    ("another-messages-answer-taken", ":logread_natslive_test", "TestLiveAReadThatGetsAnotherReadsAnswerIsAskedAgain", "after a read that got the answer to a read of 5"),
+    ("another-readers-consumer-taken", ":logread_natslive_test", "TestLiveAReaderTakesNoOtherConsumerForItsOwn", "Open got another reader's consumer and answers"),
+    ("another-readers-reset-taken", ":logread_durable_natslive_test", "TestLiveDurableTakesNoOtherAnswerForItsReset", "OpenDurable got the answer to another reader's reset and answers"),
+    ("another-stream-taken-for-the-log", ":logread_natslive_test", "TestLiveAReaderTakesNoOtherStreamForItsLog", "Open got another stream's state and answers"),
+    ("broken-header-ends-the-reading", ":logread_natslive_test", "TestLiveASkippedMessageWithABrokenHeaderIsTheOneThatADeliveryGives", "message 2, which the server skipped, ended the reading"),
+    ("deletion-waited-for", ":logread_natslive_test", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "Next stands still 10s after a request that nobody answers"),
+    ("ended-lane-message-waited-for", ":logread_natslive_test", "TestLiveALaneMessageThatEndsBeforeItsHeaderIsReadIsAHole", "Next stands still 10s after a request that nobody answers"),
+    ("foreign-delivery-accepted", ":logread_durable_natslive_test", "TestLiveDurableEndsTheEarlierReading", "the earlier reading returned message"),
+    ("lane-header-of-another-message", ":logread_natslive_test", "TestLiveALaneMessageThatChangesBeforeItsHeaderIsReadIsReadAgain", "want a second read after a new start that is noted once"),
+    ("request-without-limit", ":logread_natslive_test", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "Next stands still 10s after a request that nobody answers"),
+    ("reset-trusts-first-delivery", ":logread_durable_natslive_test", "TestLiveDurableJumpIsReadAtTheLeader", "a reading counts from its first delivery and not from its start:"),
+    ("short-count-taken", ":logread_natslive_test", "TestLiveTheLogsStateIsTakenFromItsLeaderAlone", "a member that has just started says that the log goes from 0 to 0"),
+    ("uncapped-pull", ":logread_natslive_test", "TestLiveEightReadersBoundOutstandingBytes", "shared reader pull exceeds its message/byte caps: batch=1000 max_bytes=0, want 1..1000 and 1..4194304"),
 ]
 
 # keep
@@ -85,16 +120,15 @@ _CONTROLS = [
         size = "small",
         timeout = "short",
         deadline = 60,
-        env = {"LEGION_GO_TARGET_ARG_COUNT": "2"},
         filter = case,
         library = ":logread",
         message = message,
         patch = "faults/" + fault + ".patch",
         services = [],
         target_compatible_with = ["@platforms//os:linux"],
-        test = ":logread_natslive_test",
+        test = test,
     )
-    for fault, case, message in _CONTROLS
+    for fault, test, case, message in _CONTROLS
 ]
 
 # keep
@@ -104,5 +138,5 @@ control_run_inventory_test(
     timeout = "short",
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/internal/fanout/logread/faults/"],
-    runs = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
+    runs = [":control_" + fault.replace("-", "_") for fault, _, _, _ in _CONTROLS],
 )

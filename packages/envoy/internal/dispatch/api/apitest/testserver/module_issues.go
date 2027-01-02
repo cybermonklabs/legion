@@ -52,6 +52,7 @@ var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []A
 			{Target: "/api/v2/issues?sort=rank&open=true&limit=1&offset=1"},
 		}
 	}},
+	{Route: "GET /api/v2/issues/{key}/runs", Reads: asOfOne(func(w *AsOfWorld) string { return "/api/v2/issues/" + w.Parent + "/runs" })},
 	{Route: "GET /api/v2/projects/{key}/issues", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/projects/" + apitest.AsOfProject + "/issues"
 		return []apitest.AsOfRead{{Target: list}, {Target: list + "?status=triage&priority=none"}, {Target: list + "?parent=" + w.Parent}}
@@ -59,10 +60,15 @@ var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []A
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
-	"GET /api/v2/issues/{key}/collaborators":     {From: "GET /api/v1/issues/{key}/collaborators"},
-	"GET /api/v2/issues/{key}/subscribers":       {From: "GET /api/v1/issues/{key}/subscribers"},
-	"GET /api/v2/settings/new-issue":             {From: "GET /api/v1/settings/new-issue"},
-	"GET /api/v2/issues/{key}":                   {From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion"},
+	"GET /api/v2/issues/{key}/collaborators": {From: "GET /api/v1/issues/{key}/collaborators"},
+	"GET /api/v2/issues/{key}/subscribers":   {From: "GET /api/v1/issues/{key}/subscribers"},
+	"GET /api/v2/settings/new-issue":         {From: "GET /api/v1/settings/new-issue"},
+	"GET /api/v2/issues/{key}": {
+		From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion",
+		Change: func(drive *apitest.RowDrive) {
+			drive.AlsoStatement = apitest.StatementOf(`\bfrom\s+workflow_tuples\s+part,\s*lateral\b`)
+		},
+	},
 	"GET /api/v2/issues/{key}/events":            {From: "GET /api/v1/issues/{key}/events"},
 	"GET /api/v2/issues/{key}/role-holder-set":   {From: "GET /api/v1/issues/{key}/role-holders", Target: "/api/v2/issues/$issue/role-holder-set"},
 	"GET /api/v2/issues/{key}/reference-summary": {From: "GET /api/v1/issues/{key}/references", Target: "/api/v2/issues/$issue/reference-summary"},

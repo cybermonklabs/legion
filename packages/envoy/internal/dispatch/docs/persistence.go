@@ -288,7 +288,8 @@ func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string
 	if err := refuseUpdateItemCap(update); err != nil {
 		return 0, err
 	}
-	return p.appendUpdateTxClass(ctx, tx, room, update, contentChanged, appendDerived)
+	version, _, err := p.appendUpdatesTx(ctx, tx, room, []BrowserUpdate{{Update: update, ContentChanged: contentChanged}}, appendDerived, nil, false)
+	return version, err
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
@@ -911,6 +912,7 @@ func (p *PgVersioned) withRoomTx(ctx context.Context, room string, wait bool, so
 		return err
 	}
 	defer release()
+	defer store.ReleaseAsNew(ctx, conn)
 	opening := &pgx.Batch{}
 	opening.Queue(`begin`)
 	var locks advisorystore.Batch
@@ -1059,7 +1061,7 @@ func (p *PgVersioned) holdRoom(ctx context.Context, room string, wait bool, acqu
 		return nil, ctx, nil, err
 	}
 	if !wait && !lock.TryLock() {
-		conn.Release()
+		store.ReleaseAsNew(ctx, conn)
 		p.releaseRoomLock(room, lock)
 		return nil, ctx, nil, errRoomLockBusy
 	}

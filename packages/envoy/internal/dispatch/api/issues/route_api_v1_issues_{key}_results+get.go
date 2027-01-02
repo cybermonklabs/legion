@@ -245,7 +245,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		core.CountInWords(core.WholeDurationUnits(delivery.CommitPullHeldMost, time.Hour), "hour") + " after the claim, whichever " +
 		"comes first, where Dispatch applied a GitHub pull_request delivery within the last " +
 		core.CountInWords(core.WholeDurationUnits(delivery.PullRequestEventsHeardWithin, time.Hour), "hour") + ", the repository read is no " +
-		"fork and keeps its name, and GitHub named no pull request of another repository. Otherwise the hold ends " +
+		"fork and keeps its name, and GitHub named no pull request of another repository. Under the same conditions " +
+		"it lasts " + core.CountWord(core.WholeDurationUnits(delivery.CommitPullMergedHeldMost/2, 24*time.Hour)) + " to " +
+		core.CountInWords(core.WholeDurationUnits(delivery.CommitPullMergedHeldMost, 24*time.Hour), "day") + " where GitHub named " +
+		"at least one pull request, and each one is merged and belongs to an issue. Otherwise the hold ends " +
 		core.CountInWords(core.WholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute), "minute") + " after the claim, or " +
 		core.CountInWords(core.WholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " where it settled. " +
 		"When the hold ends, the next eligible Results read asks GitHub " +
@@ -264,7 +267,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"attribution was stored from a read missing a source (pull_request_heads.attribution_complete false) " +
 		"and names another issue or none, since the source it missed may name this issue. If GitHub does not identify " +
 		"a pull request with that head, Dispatch applies the completed and settled claim rules above. " +
-		"A later pull request can still open at the commit.\n\n" +
+		"A later pull request can still open at the commit. " +
+		"GitHub lists the first 250 commits of a pull request, and Dispatch reads no more of a merged one, so an " +
+		"issue that only a later commit's message names is not found.\n\n" +
 		"A discovery that does not answer leaves every check it could change not known, never a commit no " +
 		"pull request heads: GitHub's error after its retries, a rate limit or the App's refusal of that read, " +
 		"a read of the repository that fails for any reason but the App not seeing it (a 5xx, a rate limit), " +

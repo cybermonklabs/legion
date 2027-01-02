@@ -289,8 +289,10 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 type releasePassFixture struct{ name, change, table, verb, when, missing string }
 
 var releasePassFixtures = []releasePassFixture{
+	{"moved-post-writers-copy", `delete from release_pass_receipts where pass = 'moved-post-writers-copy'`, "release_pass_receipts", "insert", "new.pass = 'moved-post-writers-copy'", "pass moved-post-writers-copy"},
 	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
 	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},
+	{"person-nodes-fill", `delete from release_pass_receipts where pass = 'person-nodes-fill'`, "release_pass_receipts", "insert", "new.pass = 'person-nodes-fill'", "pass person-nodes-fill"},
 	{"parent-status-repair", `delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	{"project-owners", migrateOwnerless, "projects", "update", "", "pass project-owners"},
 	{"dashboard-assets", `delete from dashboard_builds`, "dashboard_builds", "insert", "", "assets"},
@@ -530,9 +532,11 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			migrateEmbeddedVersions(t, db)
 			requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
 			for sql, want := range map[string]bool{
-				`select done from workflow_step_fill where singleton`:                                true,
-				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`: seeded,
-				`select not exists(select 1 from projects where owner is null)`:                      true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'moved-post-writers-copy'`: true,
+				`select done from workflow_step_fill where singleton`:                                   true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'person-nodes-fill'`:       true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:    seeded,
+				`select not exists(select 1 from projects where owner is null)`:                         true,
 			} {
 				if got := migrateRead[bool](t, db, sql); got != want {
 					t.Errorf("%s = %t, want %t", sql, got, want)
@@ -577,6 +581,150 @@ func holdReleaseAssetLock(t *testing.T, db *store.Store) func() {
 			t.Fatal(err)
 		}
 	}
+}
+
+// killWaitingMigrate kills a migrate whose statement waits for the transaction of holder, and ends the backend that it leaves,
+// which PostgreSQL may keep until the wait is over.
+func killWaitingMigrate(t *testing.T, db *store.Store, p *cmdtest.Process, holder int32, query string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var blockedPID int32
+	var blockedStart string
+	if err := db.Pool.QueryRow(ctx, `
+		select pid, backend_start::text from pg_stat_activity
+		where datname = current_database() and $1 = any(pg_blocking_pids(pid))
+			and `+lockwaittest.WaitingOn("transactionid")+`
+			and query like $2`, holder, query).Scan(&blockedPID, &blockedStart); err != nil {
+		t.Fatalf("identify the backend of the migrate that waits on the held rows: %v", err)
+	}
+	if err := p.Cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	releaseProcessExit(t, p, -1)
+	backendGone := func() bool {
+		return migrateRead[bool](t, db, `
+			select not exists (select from pg_stat_activity
+				where datname = current_database() and pid = $1 and backend_start::text = $2)`, blockedPID, blockedStart)
+	}
+	if backendGone() {
+		t.Logf("the killed migrate's backend %d (%s) ended without termination while the lock held", blockedPID, blockedStart)
+		return
+	}
+	t.Logf("the killed migrate's backend %d (%s) still stood while the lock held; requesting termination", blockedPID, blockedStart)
+	migrateSQL(t, db, `
+		select pg_terminate_backend(pid) from pg_stat_activity
+		where datname = current_database() and pid = $1 and backend_start::text = $2`, blockedPID, blockedStart)
+	testwait.Eventually(t, "the killed migrate's blocked database backend to end before unlock", backendGone)
+}
+
+// TestAMigrateKilledWhileItCopiesWhatMessagesKnowGoesOnWhereItStopped: the key fill has not begun, so every post waits for its
+// keys. The first migrate dies after a whole batch, before it has written a row of the next one, and the second when it has
+// written a batch and not committed it. A batch stands whole or not at all, no post is written twice, and the receipt comes
+// with the last one.
+func TestAMigrateKilledWhileItCopiesWhatMessagesKnowGoesOnWhereItStopped(t *testing.T) {
+	t.Parallel()
+	const batch, posts = store.MovedPostWritersBatch, 2*store.MovedPostWritersBatch + 10
+	db := storetest.Open(t)
+	ctx := testwait.Context(t)
+	for _, statement := range []string{
+		`insert into messages (author, body, target, created_at) select '{"kind":"user","id":"carol"}', 'Words.', 'session:an-agent', now() - interval '1 hour' + n * interval '1 second'
+			from generate_series(1, ` + strconv.Itoa(posts) + `) n`,
+		`create table test_written (id uuid not null)`,
+		`create function test_note_written() returns trigger language plpgsql as $$ begin insert into test_written values (new.id); return null; end $$`,
+		`create trigger test_note_written after update on comments for each row execute function test_note_written()`,
+	} {
+		migrateSQL(t, db, statement)
+	}
+	if err := storetest.RunScript(ctx, db.Pool, `begin; set local session_replication_role = replica;
+		insert into comments (id, author, body, created_at, direct_session_id) select id, author, body, created_at, 'an-agent' from messages; commit`); err != nil {
+		t.Fatal(err)
+	}
+	if waiting := migrateRead[int](t, db, `select count(*) from messages where project_key is null and owner is null and writer_person = 'carol'`); waiting != posts {
+		t.Fatalf("%d messages know their writer and wait for their keys, want all %d", waiting, posts)
+	}
+	require := func(when string, written int, whole bool) {
+		t.Helper()
+		got := migrateRead[string](t, db, `select format('%s writes of %s posts, %s posts lack their writer, the pass ended %s, receipts %s',
+			(select count(*) from test_written), (select count(distinct id) from test_written), (select count(*) from comments where writer_person is distinct from 'carol'),
+			exists (select from key_fills where table_name = 'moved_post_writers' and done_at is not null), (select count(*) from release_pass_receipts where pass = 'moved-post-writers-copy'))`)
+		receipts, ended := 0, "f"
+		if whole {
+			receipts, ended = 1, "t"
+		}
+		if want := fmt.Sprintf("%d writes of %d posts, %d posts lack their writer, the pass ended %s, receipts %d", written, written, posts-written, ended, receipts); got != want {
+			t.Fatalf("%s: %s, want %s", when, got, want)
+		}
+	}
+	require("before the first migrate", 0, false)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	for _, stop := range []struct{ when, holds, waits string }{
+		{"between two batches", `select from comments where id = (select id from comments order by created_at, id offset ` + strconv.Itoa(batch) + ` limit 1) for update`, "%select post.id, post.created_at from public.comments post%"},
+		{"inside a batch", `select from key_fills where table_name = 'direct_posts' for update`, "%update public.key_fills set next_block = 0%"},
+	} {
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, stop.holds); err != nil {
+			t.Fatal(err)
+		}
+		p := startReleaseCommand(t, env, "migrate")
+		waitForReleaseLock(t, db, "transactionid", stop.waits, 1, p)
+		killWaitingMigrate(t, db, p, int32(store.BackendPID(tx)), stop.waits)
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		require("after the migrate that was killed "+stop.when, batch, false)
+	}
+	releaseResult(t, env, 0, "", "migrate")
+	require("after the migrate that went on", posts, true)
+	releaseResult(t, env, 0, "", "migrate")
+	require("after one migrate more", posts, true)
+}
+
+// TestAMigrateGoesOnPastAPostThatMeetsItsTimeLimit: on a busy database a batch of the pass can meet the time limit of its statement.
+// The pass then takes smaller ones, down to a single post. Where that one meets the limit as well, the pass stops and the
+// release goes on: migrate ends well, nothing is missing for the server, and no receipt says that all is brought. The next
+// migrate finds the rest.
+func TestAMigrateGoesOnPastAPostThatMeetsItsTimeLimit(t *testing.T) {
+	t.Parallel()
+	const posts, held = store.MovedPostWritersBatch + 10, 30
+	db := storetest.Open(t)
+	ctx := testwait.Context(t)
+	migrateSQL(t, db, `insert into messages (author, body, target, created_at) select '{"kind":"user","id":"carol"}', 'Words.', 'session:an-agent', now() - interval '1 hour' + n * interval '1 second'
+		from generate_series(1, `+strconv.Itoa(posts)+`) n`)
+	if err := storetest.RunScript(ctx, db.Pool, `begin; set local session_replication_role = replica;
+		insert into comments (id, author, body, created_at, direct_session_id) select id, author, body, created_at, 'an-agent' from messages; commit`); err != nil {
+		t.Fatal(err)
+	}
+	migrateSQL(t, db, `create function test_slow_post() returns trigger language plpgsql as $$ begin
+		raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled'; end $$`)
+	migrateSQL(t, db, `create table test_held as select id from comments order by created_at offset `+strconv.Itoa(held-1)+` limit 1`)
+	migrateSQL(t, db, `create function test_is_held(post uuid) returns boolean language sql stable as $$ select exists (select from test_held where id = post) $$`)
+	migrateSQL(t, db, `create trigger test_slow_post before update on comments for each row when (test_is_held(new.id)) execute function test_slow_post()`)
+	stands := func(when string, brought int, whole bool) {
+		t.Helper()
+		got := migrateRead[string](t, db, `select format('%s posts say who wrote them, the row is open %s, receipts %s', (select count(*) from comments where writer_person = 'carol'),
+			exists (select from key_fills where table_name = 'moved_post_writers' and done_at is null), (select count(*) from release_pass_receipts where pass = 'moved-post-writers-copy'))`)
+		open, receipts := "t", 0
+		if whole {
+			open, receipts = "f", 1
+		}
+		if want := fmt.Sprintf("%d posts say who wrote them, the row is open %s, receipts %d", brought, open, receipts); got != want {
+			t.Fatalf("%s: %s, want %s", when, got, want)
+		}
+	}
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	releaseResult(t, env, 0, "comment "+migrateRead[string](t, db, `select id::text from test_held`), "migrate")
+	stands("after the migrate that met the limit", held-1, false)
+	releaseWaitSnapshot(t, env, 0, "")
+	migrateSQL(t, db, `drop trigger test_slow_post on comments`)
+	said := releaseResult(t, env, 0, "the pass has its receipt", "migrate")
+	if !strings.Contains(said, "moved-post-writers-copy") {
+		t.Errorf("the migrate that ends the pass does not name it:\n%s", said)
+	}
+	stands("after the next migrate", posts, true)
 }
 
 const repairPlant = `

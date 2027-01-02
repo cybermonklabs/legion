@@ -16,7 +16,6 @@ import (
 	"time"
 	"weak"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
@@ -28,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -303,7 +301,7 @@ func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 		if !resident() {
 			t.Fatalf("the %s did not load the document's room", touch)
 		}
-		waitFor(t, 10*time.Second, fmt.Sprintf("ygo's idle sweep to evict the document's room after the %s, the API's last touch (idle timeout %v)", touch, service.srv.RoomIdleTimeout), func() bool {
+		waitFor(t, 10*time.Second, fmt.Sprintf("the idle pass to close the document's room after the %s, the API's last touch (idle timeout %v)", touch, service.srv.RoomIdleTimeout), func() bool {
 			sweepIdleRoomsNow(service)
 			return !resident()
 		})
@@ -921,97 +919,4 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
-	t.Parallel()
-	const number, paragraphs = 100, 200
-	markdown := func(tag string) string {
-		var text strings.Builder
-		for index := range paragraphs {
-			fmt.Fprintf(&text, "## Section %d\n\nParagraph %d %s: the quick brown fox jumps over the lazy dog, and a spec says what the tree will do.\n\n", index, index, tag)
-		}
-		return text.String()
-	}
-	service, database := newRetiringRoomService(t, nil)
-	ctx := context.Background()
-	artifactID := createIssueDocument(t, database, number, markdown("before"))
-	seedServiceText(t, service, artifactID, markdown("before"))
-	pooled, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn := pooled.Hijack()
-	closeConn := func() {
-		terminate, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = conn.Close(terminate)
-	}
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		closeConn()
-		t.Fatal(err)
-	}
-	joined, ledger := service.Join(ctx, tx)
-	committing := false
-	defer func() {
-		if committing {
-			return
-		}
-		ledger.Discard()
-		tx.Rollback(ctx)
-		closeConn()
-	}()
-	if _, err := service.ReplaceText(joined, artifactID, markdown("after"), model.Actor{Kind: "user", ID: "alice"}, liveDocumentToken(t, service, artifactID)); err != nil {
-		t.Fatalf("replace the text: %v", err)
-	}
-	closed := make(chan error, 1)
-	closing, cancelClosing := context.WithCancel(ctx)
-	defer cancelClosing()
-	closer, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		defer closer.Release()
-		issueKey := fmt.Sprintf("DOC-%d", number)
-		if err := closeIssueUnderItsOwnerLock(closing, closer, issueKey); err != nil {
-			closed <- err
-			return
-		}
-		service.issueOpenChanged(closing, issueKey)
-		closed <- nil
-	}()
-	waitForLockWait(t, ctx, database, "%as owner_lock%", closed)
-	committed := make(chan error, 1)
-	committing = true
-	go func() {
-		committed <- ledger.Commit(ctx)
-	}()
-	commitErr, waitErr := testwait.ReceiveInHelper(t.Name(), "the commit to return once its issue closed as it published", committed)
-	if waitErr != nil {
-		t.Fatalf("%v (%d goroutine(s) in consumeSuppressedPersistence)", waitErr, len(goroutinetest.Running("consumeSuppressedPersistence")))
-	}
-	committing = false
-	if commitErr != nil {
-		t.Errorf("commit: %v", commitErr)
-	}
-	if err := <-closed; err != nil {
-		t.Fatalf("close the issue: %v", err)
-	}
-}
-
-func closeIssueUnderItsOwnerLock(ctx context.Context, conn *pgxpool.Conn, issueKey string) error {
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(context.Background())
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(issueKey)); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `update issues set closed_at = now() where key = $1`, issueKey); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }

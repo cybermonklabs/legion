@@ -427,12 +427,12 @@ func revokeSignIn(t *testing.T, ctx context.Context, pool *pgxpool.Pool, person,
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	revoked, ended, err := brokerstore.RevokePersonSignInTx(ctx, tx, id, person)
-	if err != nil || revoked != thumbprint {
-		t.Fatalf("RevokePersonSignInTx = %q, %d, %v; want the sign-in's key revoked", revoked, ended, err)
+	revoked, err := brokerstore.RevokePersonSignInTx(ctx, tx, id, person)
+	if err != nil || revoked.Thumbprint != thumbprint || !revoked.Ended {
+		t.Fatalf("RevokePersonSignInTx = %+v, %v; want the sign-in's key revoked", revoked, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return ended
+	return revoked.Tokens
 }

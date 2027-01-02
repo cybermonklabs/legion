@@ -99,9 +99,14 @@ func refreshRegistrySchema(ctx context.Context, registration *processes.Registra
 	}
 }
 
-func deregisterAfterDrain(registration *processes.Registration) func() {
-	return func() {
-		ctx, cancel := context.WithTimeout(context.Background(), deregisterTimeout)
+func deregisterAfterDrain(c clock.Clock, registration *processes.Registration) func(by time.Time) {
+	return func(by time.Time) {
+		now := c.Now()
+		own, pastExit := now.Add(deregisterTimeout), !now.Before(by)
+		if pastExit || own.Before(by) {
+			by = own
+		}
+		ctx, cancel := c.WithDeadline(context.Background(), by)
 		defer cancel()
 		if err := registration.Deregister(ctx); err != nil {
 			slog.Warn("dispatch: deregister this server process", "instance", registration.ID, "error", err)

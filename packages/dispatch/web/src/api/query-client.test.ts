@@ -1,5 +1,5 @@
 import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import { type DispatchEvent, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import {
   focusManager,
   InfiniteQueryObserver,
@@ -13,7 +13,9 @@ import { renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { askRefusals } from "./ask-refusals";
 import { ApiError, createApiClient, isRetryableQueryError } from "./client";
+import { askThreadQuery } from "./queries";
 import {
   APP_QUERY_DEFAULTS,
   askSignInAgain,
@@ -28,7 +30,6 @@ import {
   replaceQueryData,
   useFailedRead,
 } from "./query-client";
-import type { DispatchEvent } from "./types";
 import { snoozeWritten } from "./write-events";
 
 function heldServer(initial: string) {
@@ -64,6 +65,34 @@ async function settle(): Promise<void> {
     await Promise.resolve();
   }
 }
+
+test("the app's client remembers from its first read that a question was refused, through later failures and writes into the cache, until a read of it succeeds", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+  const answers = [
+    new ApiError(403, { error: "refused" }),
+    new ApiError(500, { error: "failed" }),
+    new ApiError(500, { error: "failed again" }),
+  ];
+  const read = (queryFn: () => Promise<never>) =>
+    client
+      .fetchQuery({ ...askThreadQuery("ask-1"), queryFn, retry: 2 })
+      .catch((error: unknown) => error);
+  expect(await read(() => Promise.reject(answers.shift()))).toMatchObject({ status: 500 });
+  expect(askRefusals(client).has("ask-1")).toBe(true);
+  expect(
+    await read(() => Promise.reject(new ApiError(500, { error: "still failing" })))
+  ).toMatchObject({ status: 500 });
+  expect(askRefusals(client).has("ask-1")).toBe(true);
+  client.setQueryData(askThreadQuery("ask-1").queryKey, { ask: { id: "ask-1" } } as never);
+  expect(askRefusals(client).has("ask-1")).toBe(true);
+  await client.fetchQuery({
+    ...askThreadQuery("ask-1"),
+    queryFn: async () => ({ ask: { id: "ask-1" } }) as never,
+    staleTime: 0,
+  });
+  expect(askRefusals(client).has("ask-1")).toBe(false);
+  client.clear();
+});
 
 test("a mutation's invalidation during a fetch ends on the answer after the write, with never two requests in flight", async () => {
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });

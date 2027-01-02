@@ -233,6 +233,8 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 					t.Fatalf("before activation: want an actual earlier-text legacy vector under current text/hash, stale legacy covers, and current queue text/hash/covers: %v", err)
 				}
 				seedRetries("embedding_queue")
+				mustExec(t, database.Pool, `update embedding_queue q set covers = e.covers from embeddings e
+					where q.kind = e.kind and q.id = e.id and q.kind = 'document_block' and q.id = $1`, windowID)
 				before := readRows(owner)["embedding_queue"]
 				activatedAt = activate()
 				if after := readRows(owner)["embedding_queue"]; after.metadata != before.metadata {

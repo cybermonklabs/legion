@@ -14,4 +14,5 @@ type ServerHooks struct {
 	questionsTestHooks
 	resultsTestHooks
 	searchTestHooks
+	writesTestHooks
 }

@@ -8,8 +8,9 @@ none, needs no edit of a BUILD file.
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
 package, which they share. So does each part that _PARTS lists after the package's first plain part: a
-part whose tests need the race detector comes before it. The parts caller_writes_N and sight_walk_N run
-plain because the race detector makes them too slow, and no other target runs their tests.
+part whose tests need the race detector comes before it. The parts caller_writes_N,
+document_refusals_N, held_refusals_N and sight_walk_N run plain because the race detector makes them
+too slow, and no other target runs their tests.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -192,13 +193,9 @@ _PARTS = {
         "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
+        "cut_few_items",
         "cut_nearest_items",
-        "cut_one_project",
-        "cut_rankings",
         "cut_task_comments",
-        "cut_vector_index",
-        "cut_word_time",
-        "cut_words_out_of_time",
         "hidden_direct_messages",
         "hidden_keyword_answers",
         "hidden_keyword_stopped",
@@ -217,6 +214,7 @@ _PARTS = {
         "one_list_indexes",
         "one_list_kind_scan_ends",
         "one_list_kind_scans",
+        "one_list_live_mean",
         "one_list_long_texts",
         "one_list_lookup",
         "one_list_main_asks",
@@ -251,6 +249,7 @@ _PARTS = {
         ["access_cases"],
         limit = _limit("medium", "long", 900),
         check = _SKIPS_CHECK,
+        parallel = 4,
         tags = ["resources:memory:9600"],
     ),
     "architecture_notes_test": _part(
@@ -299,6 +298,11 @@ _PARTS = {
         ["cut_bounds"],
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
+    ),
+    "cut_copies_test": _part(
+        ["cut_copies"],
+        check = _SKIPS_CHECK,
+        parallel = 2,
     ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],
@@ -399,6 +403,14 @@ _PARTS = {
     ),
     "independent_attestation_test": _part(
         ["independent_attestation"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_document_test": _part(
+        ["kept_document"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_documents_stop_test": _part(
+        ["kept_documents_stop"],
         check = _SKIPS_CHECK,
     ),
     "kept_items_test": _part(
@@ -812,7 +824,7 @@ _PARTS = {
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["sight_walk_%d" % part for part in range(1, 13)]
+    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 13)]
 }
 
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves

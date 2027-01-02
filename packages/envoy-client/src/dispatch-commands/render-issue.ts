@@ -44,6 +44,7 @@ import {
   graphReferences,
   graphSectionLines,
   inboundWords,
+  referenceLines,
 } from "./render-graph";
 
 function componentsLine(components: IssueComponents, asOf: string | undefined): string {
@@ -445,15 +446,20 @@ function wholeRows(answer: IssueReferencesAnswer): ListedReferences {
 
 function referenceSections(
   read: IssueReferencesRead,
+  inside: readonly string[],
   outgoing: GraphReferences | string
 ): { readonly references: readonly string[]; readonly referencedBy?: readonly string[] } {
   const incoming = read.incoming;
   if ("refusal" in read) {
-    if (typeof incoming === "string") return { references: [`- ${read.refusal}`] };
+    const references = [`- ${read.refusal}`];
+    if (typeof incoming === "string") {
+      return { references, referencedBy: [...referenceLines(incoming, "in"), ...inside] };
+    }
     return {
-      references: [`- ${read.refusal}`],
+      references,
       referencedBy: [
         ...(incoming.edges ?? []).map((edge) => edgeLine(edge, "in")),
+        ...inside,
         `- links from text, and links to this issue's documents: not read (${read.refusal}). The links set on purpose to the issue itself are all listed here.`,
       ],
     };
@@ -466,13 +472,16 @@ function referenceSections(
       : (incoming.edges ?? []).filter((edge) => kindsIn.includes(edge.kind));
   const structuralIn = edgesIn.filter((edge) => STRUCTURAL_EDGES_IN.includes(edge.kind));
   const outgoingEdges = typeof outgoing === "string" ? [] : (outgoing.edges ?? []);
-  const elsewhere = new Set(
-    [...outgoingEdges, ...structuralIn].map((edge) => graphNodeKey(edge.node))
-  );
+  const elsewhere = [...outgoingEdges, ...structuralIn];
+  const saidElsewhere = ({ node, kinds }: ReferenceRow) => {
+    const edges = elsewhere.filter((edge) => graphNodeKey(edge.node) === graphNodeKey(node));
+    return (
+      edges.length > 0 &&
+      (kinds ?? []).every((kind) => kind === "mentions" || edges.some((edge) => edge.kind === kind))
+    );
+  };
   const referencesLines = [
-    ...listed.references.rows
-      .filter(({ node }) => !elsewhere.has(graphNodeKey(node)))
-      .map(outgoingLine),
+    ...listed.references.rows.filter((row) => !saidElsewhere(row)).map(outgoingLine),
     ...(listed.references.cut === undefined ? [] : [listed.references.cut]),
   ];
   const referencedBy = [
@@ -480,6 +489,7 @@ function referenceSections(
     ...(typeof incoming === "string"
       ? [`- ${incoming}`]
       : edgesIn.map((edge) => edgeLine(edge, "in"))),
+    ...inside,
     ...(listed.referencedBy.cut === undefined ? [] : [listed.referencedBy.cut]),
   ];
   return {
@@ -492,6 +502,7 @@ export function issueSummary(
   issue: IssueDetails,
   events: readonly DispatchEvent[],
   references: IssueReferencesRead,
+  inside: readonly string[],
   pictures: readonly string[],
   outgoing: GraphReferences | string,
   linkBase: string | undefined,
@@ -502,7 +513,7 @@ export function issueSummary(
   const asks = issue.open_asks ?? [];
   const labels = issue.labels ?? [];
   const links = issue.external_links ?? [];
-  const sections = referenceSections(references, outgoing);
+  const sections = referenceSections(references, inside, outgoing);
   const spec = issue.artifacts?.find((artifact) => artifact.primary);
   const specApproval =
     spec === undefined ? undefined : approvalLine(spec, typeof issue.closed_at === "string");

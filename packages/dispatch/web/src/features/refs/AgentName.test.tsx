@@ -1,4 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import type { Actor, Agent, AgentStateRow } from "@legion/contracts";
 import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { Fragment, type ReactNode } from "react";
@@ -7,7 +8,6 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
-import type { Actor, Agent, AgentStateRow } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
 import {
   AgentName,
@@ -598,7 +598,7 @@ test("an agent whose name is not known has the agent's sign, not letters, in bot
   try {
     await act(async () => {});
     expect(view.container.textContent).toBe("");
-    expect(view.container.querySelectorAll('svg[data-kind-glyph="agent"]')).toHaveLength(2);
+    expect(view.container.querySelectorAll('svg[data-sign="agent"]')).toHaveLength(2);
   } finally {
     view.unmount();
     agents.mockRestore();

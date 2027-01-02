@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 
-	"fmt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -50,7 +50,7 @@ func (s *Server) listProjectArchitectureSourcesV2(w http.ResponseWriter, r *http
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.V2Query[architectureSourcesV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.V2Query[architectureSourcesV2Query](r).PageQuery))
 }
 
 func (s *Server) deleteArchitectureSourceV2(w http.ResponseWriter, r *http.Request) {
@@ -90,7 +90,7 @@ func (s *Server) listProjectSpecSourcesV2(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.V2Query[specSourcesV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.V2Query[specSourcesV2Query](r).PageQuery))
 }
 
 func (s *Server) deleteSpecSourceV2(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +127,7 @@ func (s *Server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
+		routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 		return
 	}
 	held, err := NamedArchitectureSources(r.Context(), s.Deps.Store.Pool, key, repos)
@@ -148,7 +148,7 @@ func (s *Server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		}
 		sources = append(sources, shownSource(r.Context(), synced))
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 }
 
 func NamedArchitectureSources(ctx context.Context, q core.Queryer, key string, repos []string) ([]model.ArchitectureSource, error) {
@@ -172,15 +172,4 @@ func NamedArchitectureSources(ctx context.Context, q core.Queryer, key string, r
 		}
 	}
 	return held, nil
-}
-
-func projectSourcesRefusal(ctx context.Context, q core.Queryer, key string) error {
-	var held bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from architecture_sources where project_key = $1)`, key).Scan(&held); err != nil {
-		return fmt.Errorf("read whether %s holds an architecture source: %w", key, err)
-	}
-	if !held {
-		return ProjectSourceMissingError(key)
-	}
-	return nil
 }

@@ -267,12 +267,14 @@ func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserv
 		prefix + "/launches/{number}": worker,
 		prefix + "/report":            worker,
 		prefix + "/reports/{receipt}": worker,
+		apitest.InternalReportReadRow: worker,
 	}
-	for _, route := range []string{prefix + "/report", prefix + "/reports/{receipt}"} {
+	for _, route := range []string{prefix + "/report", prefix + "/reports/{receipt}", apitest.InternalReportReadRow} {
 		f.WalkValues[route+" {key}"] = issue.Key
 		f.WalkValues[route+" {run}"] = reported
 	}
 	f.WalkValues[prefix+"/reports/{receipt} {receipt}"] = receipt.ID
+	f.WalkValues[apitest.InternalReportReadRow+" {receipt}"] = receipt.ID
 	f.WalkValues[prefix+"/launches/{number} {key}"] = issue.Key
 	f.WalkValues[prefix+"/launches/{number} {run}"] = launch
 	f.WalkValues[prefix+"/launches/{number} ?"] = "task=launch"
@@ -291,7 +293,7 @@ func seedHiddenBroadcastsHandoffsLenses(t *testing.T, tour *testserver.RouteTour
 	apitest.SeedExec(t, tour.Database, "tie the broadcast's session to the control",
 		`insert into session_owners (session_id, login) values ($1, $2)`, apitest.TourRecipient, apitest.SightControl)
 	address := "dispatch://" + f.Hidden.Issue
-	if invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+f.Hidden.Issue+"/lenses", map[string]any{
+	if invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+f.Hidden.Issue+"/lenses", map[string]any{
 		"on": address, "kind": graphstore.LensKindPreMortem, "verdict": "HIDDEN's work can stall.",
 	}, "alice"); invoked.Code != http.StatusCreated {
 		t.Fatalf("invoke a lens on HIDDEN's issue: %d %s", invoked.Code, invoked.Body.String())

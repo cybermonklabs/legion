@@ -58,7 +58,7 @@ func New(t testing.TB, options ...Option) Server {
 	for _, option := range options {
 		option(&set)
 	}
-	composed, faults := app.Compose(set.modules, core.Deps{TestHooks: testHooks(!set.noTestHooks)})
+	composed, faults := app.Compose(set.modules, core.Deps{TestHooks: core.TestHooks{Enabled: !set.noTestHooks}})
 	if len(faults) > 0 {
 		t.Fatalf("the composition refused the module list: %s", strings.Join(faults, "; "))
 	}
@@ -84,7 +84,7 @@ func appContext(t testing.TB, hooked bool) *routes.AppContext {
 		Identity:   who,
 		Docs:       documents,
 		Lifetime:   t.Context(),
-		TestHooks:  testHooks(hooked),
+		TestHooks:  core.TestHooks{Enabled: hooked},
 	})
 	if err != nil {
 		t.Fatalf("build the application context: %v", err)

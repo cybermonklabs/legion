@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -54,7 +55,7 @@ func (s *Server) retractCheckResult(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, retraction)
+	routing.WriteJSON(w, http.StatusCreated, retraction)
 }
 
 func (s *Server) retractCheckResultAs(
@@ -67,7 +68,7 @@ func (s *Server) retractCheckResultAs(
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	if !s.RequireCallerReads(w, r, missingResultV1(resultID), core.ProjectPathResultForAPI) {
+	if !s.RequireCallerReads(w, r, missingResultV1(resultID), routing.ProjectPathResult) {
 		return model.CheckResultRetraction{}, false
 	}
 	var result retractedResult

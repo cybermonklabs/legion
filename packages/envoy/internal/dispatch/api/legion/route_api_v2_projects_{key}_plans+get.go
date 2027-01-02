@@ -5,14 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var projectPlansWindowRefusal = apicode.Refusal{Condition: apicode.ProjectPlansWindowInvalid, Code: apicode.InvalidQuery}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/plans", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/projects/{key}/plans", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/projects/{key}/plans"),
 		Description: "The finished issues of the project, those whose status is done and whose closed_at is set, " +
 			"newest close first, their close within from and to on closed_at, RFC3339, from inclusive and to exclusive " +
@@ -41,10 +42,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"PROJECT_NOT_FOUND for a project that does not exist. With Dispatch-Trees: 1, text_tree and role_prompt_tree stand beside a " +
 			"plan task's text and role_prompt.",
 		Handler:  (&Server{Server: s}).listProjectPlansV2,
-		Resource: "plans", Kind: core.KindCollectionForAPI, TimeFields: []string{"closed_at"},
+		Resource: "plans", Kind: routing.KindCollection, TimeFields: []string{"closed_at"},
 		Query:       projectPlansV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[FinishedIssueRead]{}},
 		Refusals:    core.ListRefusals(core.ProjectMissingRefusal, projectPlansWindowRefusal),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

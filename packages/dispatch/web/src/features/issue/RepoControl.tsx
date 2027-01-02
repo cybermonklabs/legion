@@ -208,6 +208,7 @@ function RepositoryList({
       </span>
       {failure === null ? null : (
         <QueryError
+          error={projects.error}
           message={failure}
           onRetry={() => projects.refetch()}
           retrying={projects.isFetching}

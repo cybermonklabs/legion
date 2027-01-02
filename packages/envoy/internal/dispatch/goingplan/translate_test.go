@@ -274,7 +274,7 @@ func TestE3SymbolicCreateDependencyStaysUnresolved(t *testing.T) {
 		{"issue", "DSP-2"}: model.Issue{Key: "DSP-2", Parent: new("DSP-9"), Status: "todo"},
 	})
 	row := plan.Rows[1]
-	shown, err := Observe(e3Context(t), lookups, row, nil)
+	shown, err := Observe(e3Context(t), lookups, row)
 	if err != nil {
 		t.Fatal(err)
 	}

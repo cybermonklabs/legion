@@ -1380,6 +1380,40 @@ test("tree-beside: a reply to a post saved with no other key stands at the post'
   await expect(rowOf(page, first)).toHaveAttribute("aria-level", level ?? "");
   await expect(rowOf(page, second)).toHaveAttribute("aria-level", String(Number(level) + 1));
 });
+
+// SLOW(>=2s): a seeded post, a reply written with r and stored through the page, and its read.
+test("tree-reply-key: r on a post writes a new row one level under it, whose field takes r as a letter, and the row is stored under that post", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  await createProject({ key: PROJECT, name: "Ordered log" });
+  const issue = await createIssue({ project: PROJECT, title: "Reply with r" });
+  const postId = await postAtTop(issue.key, "A post to reply to.");
+  await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+  const post = rowOf(page, postId);
+  await expect(post).toBeVisible();
+  const level = Number(await post.getAttribute("aria-level"));
+  const line = page.locator("[data-tree-line]");
+
+  await post.focus();
+  await page.keyboard.press("r");
+  await expect(line).toHaveCount(1);
+  await expect(line).toHaveAttribute("data-tree-parent", postId);
+  await expect(line).toHaveAttribute("aria-level", String(level + 1));
+  const words = "r: a reply written under the post.";
+  await page.keyboard.type(words);
+  await expect(line.getByRole("textbox")).toHaveValue(words);
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => {
+      const node = (await readTree(issue.key)).nodes.find(
+        (each) => each.kind === "comment" && each.text === words
+      );
+      return node?.parent?.id;
+    })
+    .toBe(postId.replace(/^comment\//, ""));
+  await expect(line).toHaveCount(0);
+});
 interface ReadAnswer {
   readonly selected: readonly string[];
   readonly text: string | null;

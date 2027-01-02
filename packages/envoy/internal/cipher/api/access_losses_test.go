@@ -377,7 +377,7 @@ func TestLossesAndSignInsNeverBlockEachOther(t *testing.T) {
 		from oauth_access_tokens, generate_series(1, 400) i where request_id = $1`, model, adaBoxOne, credential)
 	enders := map[string]func(pgx.Tx) error{
 		"a revoked sign-in": func(tx pgx.Tx) error {
-			_, _, err := store.RevokePersonSignInTx(ctx, tx, signIn, signInAda)
+			_, err := store.RevokePersonSignInTx(ctx, tx, signIn, signInAda)
 			return err
 		},
 		"a revoked machine login": func(tx pgx.Tx) error {

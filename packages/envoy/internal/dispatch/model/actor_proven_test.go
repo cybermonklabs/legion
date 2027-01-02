@@ -77,3 +77,36 @@ func TestAnActorsProvenMarkRoundTripsAndIsWrittenOnlyWhenTrue(t *testing.T) {
 		t.Fatalf("Recorded() = %+v, want the credential dropped and the mark kept", recorded)
 	}
 }
+
+func TestAnActorAfterOthersNamesThePersonBehindEachOfThem(t *testing.T) {
+	service := Actor{Kind: "system", ID: "service"}
+	alice, bob := Actor{Kind: "user", ID: "Alice@example.com"}, "bob@example.com"
+	for _, tc := range []struct {
+		name   string
+		causes []Actor
+		want   string
+	}{
+		{name: "nobody"},
+		{"a person", []Actor{alice}, "alice@example.com"},
+		{"an agent of a person", []Actor{{Kind: "session", ID: "ses_1", Owner: &bob}}, "bob@example.com"},
+		{"an agent of nobody known", []Actor{{Kind: "session", ID: "ses_1"}}, ""},
+		{"a service of its own accord", []Actor{service}, ""},
+		{"a service after two people", []Actor{service.After(alice, Actor{Kind: "session", ID: "ses_1", Owner: &bob})}, "alice@example.com,bob@example.com"},
+		{"two writes of one person", []Actor{{Kind: "user", ID: bob}, alice, {Kind: "session", ID: "ses_1", Owner: &bob}}, "alice@example.com,bob@example.com"},
+	} {
+		got := service.After(tc.causes...)
+		if got.CausedBy != tc.want {
+			t.Errorf("after %s the actor names %q, want %q", tc.name, got.CausedBy, tc.want)
+		}
+		if encoded, err := json.Marshal(got); err != nil || string(encoded) != `{"kind":"system","id":"service"}` {
+			t.Errorf("after %s the author is stored as %s (%v), want it to name the service alone", tc.name, encoded, err)
+		}
+	}
+
+	if got := alice.After(Actor{Kind: "user", ID: bob}, alice); got.CausedBy != bob {
+		t.Errorf("after a write of both, alice names %q beside her, want %q", got.CausedBy, bob)
+	}
+	if got := service.After(alice).After(Actor{Kind: "user", ID: bob}); got.CausedBy != "alice@example.com,bob@example.com" {
+		t.Errorf("after one person and then another the actor names %q, want both", got.CausedBy)
+	}
+}

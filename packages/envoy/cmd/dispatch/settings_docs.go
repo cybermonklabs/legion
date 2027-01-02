@@ -19,7 +19,7 @@ var _ = declareSettingGroup(settingGroup{
 				"At startup, `dispatch: document rooms' limits` logs `open_documents_limit_bytes`, whether that setting " +
 				"gave it, what a document is charged before and after its load, `max_doc_connections` " +
 				"and `read_budget_bytes`. No Dispatch setting sets the cold-read cache budget directly. " +
-				fmt.Sprintf("The budget is 1/%d of the Go memory limit, with a minimum of %g MiB and a maximum of %g GiB. Without a Go memory limit, the budget is %g MiB.",
+				fmt.Sprintf("The budget is 1/%d of `GOMEMLIMIT`, with a minimum of %g MiB and a maximum of %g GiB. Without that setting, the budget is %g MiB.",
 					docs.ColdReadBudgetDivisor, docs.ColdReadBudgetMin/float64(1<<20), docs.ColdReadBudgetMax/float64(1<<30), docs.ColdReadBudgetDefault/float64(1<<20))},
 		{Name: "DISPATCH_OPEN_DOCUMENTS_LIMIT", Required: "no", Integer: positiveInteger,
 			Default: fmt.Sprintf("1/%d of the process's memory limit, or `%d` (%g GiB) where no memory limit is known",
