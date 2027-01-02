@@ -49,6 +49,7 @@ export interface SavedCardsSetup {
   readonly view: () => Promise<RecordView>;
   readonly note: UnsavedNote;
   readonly isWaiting: (identity: HandledIdentity) => boolean;
+  readonly drop: (identity: HandledIdentity) => Promise<void>;
   readonly unfinished: () => Promise<void> | undefined;
   readonly log: (line: string) => void;
 }
@@ -66,6 +67,8 @@ interface OpenCard {
   readonly person: DispatchDelivery | undefined;
   readonly stopped: ReturnType<typeof Promise.withResolvers<ConfirmedOutcome>>;
   isStopped: boolean;
+  readonly isCommand: boolean;
+  told?: Promise<ConfirmedOutcome> | undefined;
   placed?: Placed<DurableEffect>;
   ended: Promise<void>;
 }
@@ -113,7 +116,12 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     now,
     pause,
     log,
-    tell: async ({ id, text }) => void (await setup.note(text, { id, signal })),
+    async tell({ id, text, beforeRecord }) {
+      while (!(await setup.note(text, { id, signal }))) {
+        if (!beforeRecord) throw new Error("the line was not shown");
+        await pause(AGAIN_MS, signal);
+      }
+    },
   });
 
   const owe = async (payload: OwedPayload): Promise<void> => {
@@ -140,6 +148,13 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     const debt: AnswerDebt = { kind: "answer", key: crypto.randomUUID(), reply, delivery };
     await owe({ identity, debt, messageId: id });
     return answers.pay(identity, delivery, debt, "answered-command", false);
+  };
+  const answerNotRun = (entry: OpenCard, person: DispatchDelivery): Promise<ConfirmedOutcome> => {
+    entry.told ??= answer(entry, person, NOT_RUN_NOW).catch((error: unknown) => {
+      entry.told = undefined;
+      throw error;
+    });
+    return entry.told;
   };
   const place = (
     entry: OpenCard,
@@ -182,16 +197,17 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     const { card, person, stopped } = entry;
     const { identity, project, wasNamed } = card;
     await bound(Promise.race([mayShow.promise, stopped.promise]), signal);
-    if (setup.isWaiting(identity)) return;
     const { projectRecord } = (await setup.view()).native;
-    if (!entry.isStopped && hasLost(projectRecord, rights, project, wasNamed))
-      return owe({ identity, debt: { kind: "none" } });
-    const isCommand =
-      person !== undefined && person.mode !== "btw" && harness.isCommand(person.body);
-    const tellNotRun = isCommand ? () => answer(entry, person, NOT_RUN_NOW) : undefined;
+    const isLost = !entry.isStopped && hasLost(projectRecord, rights, project, wasNamed);
+    if (setup.isWaiting(identity)) return isLost ? setup.drop(identity) : undefined;
+    if (isLost) return owe({ identity, debt: { kind: "none" } });
+    if (person === undefined || !entry.isCommand)
+      return deliver(identity, { effect: () => place(entry, undefined) });
+    const tellUnless = (stopAnswers: boolean) =>
+      entry.isStopped && stopAnswers ? stopped.promise : answerNotRun(entry, person);
     await deliver(identity, {
-      effect: () => place(entry, tellNotRun),
-      ...(tellNotRun === undefined ? {} : { tellFound: tellNotRun }),
+      effect: () => place(entry, () => tellUnless(true)),
+      tellFound: () => tellUnless(card.from !== undefined),
     });
   };
   const openCard = (card: SavedCard): OpenCard => {
@@ -202,10 +218,12 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     };
     const body = JSON.stringify(envelope);
     const rendered = renderInbound(body, from ?? sessionId, subject, undefined, options);
+    const person = isPersonsTurn(rendered) ? rendered.delivery : undefined;
     const entry: OpenCard = {
       card,
       rendered,
-      person: isPersonsTurn(rendered) ? rendered.delivery : undefined,
+      person,
+      isCommand: person !== undefined && person.mode !== "btw" && harness.isCommand(person.body),
       stopped: Promise.withResolvers(),
       isStopped: false,
       ended: Promise.resolve(),
@@ -266,7 +284,10 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
   ): Promise<readonly StoppedMessage[]> => {
     const end = "not-known";
     const isOfReplaced = entry.card.from !== undefined;
-    if (!entry.isStopped && (await entry.placed?.takeBack(true)) !== "seen") {
+    const word = await entry.placed?.takeBack(true);
+    const isAnswered = entry.isCommand && word === "seen" && !entry.isStopped;
+    if (isAnswered || entry.told !== undefined) return [];
+    if (!entry.isStopped && word !== "seen") {
       entry.isStopped = true;
       entry.stopped.resolve(
         isOfReplaced
