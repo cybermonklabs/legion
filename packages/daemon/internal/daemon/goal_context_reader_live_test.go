@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,6 +91,13 @@ func TestGoalContextReaderLive(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("select the native default plan: %v", err)
 	}
+	// The daemon takes a ready task of an admitted root as soon as the root's task work is free, and
+	// a take makes a new attempt, which is the task's newest movement. Plan 7's first 298 tasks are
+	// ready once it is registered, so the daemon takes no task of the planned root until every slot
+	// of plan 7 holds its seeded attempt. The other root's default task must stay waiting and never
+	// moved, so the daemon takes no task of that root while the test runs.
+	releaseTakes := readerHoldTaskTakes(r, planned.root)
+	readerHoldTaskTakes(r, defaults.root)
 	r.boot()
 	r.registerArchitects()
 	readerRegister(r, planned.root, planned.root, planned.rootPlan, 7, readerPlanTasks)
@@ -102,6 +110,7 @@ func TestGoalContextReaderLive(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	readerGoals(r, planned, defaults, now)
 	readerNativeHistory(r, board, planned.root, planned.root, now)
+	releaseTakes()
 	readerNativeHistory(r, board, planned.root, planned.child, now)
 	readerNativeHistory(r, board, defaults.root, defaults.child, now)
 	fmt.Printf("ok setup: %s runs plan 7 with %d tasks and child %s; %s runs the default task with child %s\n",
@@ -314,6 +323,64 @@ func readerGoals(r *ownerStepsRig, planned, defaults readerTree, now time.Time) 
 	}
 }
 
+// readerHoldTaskTakes keeps the daemon from taking a task of root until release runs, or until the
+// test ends. Each take of a task starts with a reservation that locks the row of the issue's task
+// custody FOR UPDATE (store.reserveTaskTake). The hold locks that row FOR NO KEY UPDATE, which blocks
+// the reservation and lets the inserts of this proof that refer to the row through a foreign key
+// pass. The store's connections end a transaction that idles 30 seconds, so the hold turns that bound
+// off for its own transaction. After release, a take meets slots that already hold their seeded
+// attempts, and Dispatch refuses it.
+func readerHoldTaskTakes(r *ownerStepsRig, root string) (release func()) {
+	t := r.t
+	t.Helper()
+	ctx := context.WithoutCancel(t.Context())
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into task_issue_custody (issue) values ($1) on conflict (issue) do nothing`, root)
+		return err
+	}); err != nil {
+		t.Fatalf("setup: record %s's local task custody: %v", root, err)
+	}
+	held, done, ended := make(chan struct{}, 1), make(chan struct{}), make(chan error, 1)
+	go func() {
+		ended <- store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+				return err
+			}
+			var issue string
+			if err := tx.QueryRow(ctx, `select issue from task_issue_custody where issue = $1 for no key update`, root).Scan(&issue); err != nil {
+				return err
+			}
+			select {
+			case held <- struct{}{}:
+			default:
+			}
+			<-done
+			return nil
+		})
+	}()
+	select {
+	case <-held:
+	case err := <-ended:
+		t.Fatalf("setup: hold the task takes of %s: %v", root, err)
+	}
+	var once sync.Once
+	end := func() error {
+		var err error
+		once.Do(func() {
+			close(done)
+			err = <-ended
+		})
+		return err
+	}
+	t.Cleanup(func() { _ = end() })
+	return func() {
+		t.Helper()
+		if err := end(); err != nil {
+			t.Fatalf("setup: release the task takes of %s: %v", root, err)
+		}
+	}
+}
+
 func readerNativeHistory(r *ownerStepsRig, board *dispatchapi.HTTPClient, root, issue string, now time.Time) {
 	t := r.t
 	t.Helper()
@@ -324,8 +391,11 @@ func readerNativeHistory(r *ownerStepsRig, board *dispatchapi.HTTPClient, root, 
 	}
 	var team string
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `insert into task_issue_custody (issue) values ($1)
-			on conflict (issue) do update set issue = excluded.issue returning team_run::text`, issue).Scan(&team)
+		// No update of the row: readerHoldTaskTakes may hold it locked while this runs.
+		if _, err := tx.Exec(ctx, `insert into task_issue_custody (issue) values ($1) on conflict (issue) do nothing`, issue); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select team_run::text from task_issue_custody where issue = $1`, issue).Scan(&team)
 	}); err != nil {
 		t.Fatalf("setup: record %s's local task custody: %v", issue, err)
 	}
