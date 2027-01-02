@@ -12,4 +12,4 @@
 +		family(native.RoleMailboxPrefix+">", writerRoleStorage, writerRoleMove),
  		family(native.RoleMailboxPrefix+"*.*.*.>", writerRoleStorage, writerRoleMove),
  		family(native.RoleMailboxPrefix+"*."+roleCutoffs, writerRoleMove),
- 		family(bus.RoleMailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
+ 		family(levelFourRoleBarrier, writerHeldOperator, writerStoreOperator),

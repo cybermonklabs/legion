@@ -409,16 +409,17 @@ export function keepTheReadersPlace(drawn: HTMLElement): () => void {
     place = theirPlace(drawn);
     left = scrollOffset(drawn);
   };
+  const gone = ({ block, under }: TheirPlace) =>
+    !drawn.contains(block) ||
+    drawn.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
+    block.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
+    (under !== null && (!under.isConnected || under.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null));
   const check = () => {
     const offset = scrollOffset(drawn);
     const kept = place;
     if (
       kept === undefined ||
-      !drawn.contains(kept.block) ||
-      drawn.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
-      kept.block.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
-      (kept.under !== null && kept.under.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null) ||
-      (kept.under !== null && !kept.under.isConnected) ||
+      gone(kept) ||
       offset !== left ||
       kept.block.getClientRects().length === 0
     ) {
@@ -436,13 +437,14 @@ export function keepTheReadersPlace(drawn: HTMLElement): () => void {
   };
   const scrolled = () => {
     const kept = place;
-    if (
-      kept === undefined ||
-      !drawn.contains(kept.block) ||
-      drawn.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
-      kept.block.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
-      kept.edge === "bottom"
-    ) {
+    if (kept === undefined || gone(kept)) {
+      take();
+      return;
+    }
+    if (scrollOffset(drawn) === left && Math.abs(whereItStands(drawn, kept) - kept.top) < 1) {
+      return;
+    }
+    if (kept.edge === "bottom") {
       take();
       return;
     }
