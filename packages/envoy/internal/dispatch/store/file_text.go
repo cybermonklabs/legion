@@ -367,7 +367,7 @@ func (s *Store) RunFileTextBacklogTurn(ctx context.Context, objects FileObjectOp
 	}
 	endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fileTextBacklogTurnEndWait)
 	defer cancel()
-	pause := time.Duration(result.TextBytes) * time.Second / fileTextBacklogBytesPerSecond
+	pause := time.Duration(result.TextBytes) * time.Second / fileTextBacklogBytesPerSecond / 1000
 	if endErr := s.endFileTextBacklogTurn(endCtx, heldUntil, pause); err == nil {
 		err = endErr
 	}
