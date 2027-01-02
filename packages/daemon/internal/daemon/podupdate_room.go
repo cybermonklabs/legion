@@ -106,6 +106,23 @@ func (s *supervision) endPodUpdateKeepingPod(ctx context.Context, issue, round s
 	return true
 }
 
+func (s *supervision) reportPodUpdateRequestWaitingForWorker(ctx context.Context, issue, pod string, now time.Time) error {
+	key := issue
+	if !claim.KeyOfProject(s.plan.project, issue) {
+		key = strings.ToUpper(s.plan.project)
+	}
+	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Reason: fmt.Sprintf(
+		"The requested replacement of pod %s for %s waits because its last worker failed. The daemon will try again once a worker can take the request.", pod, issue)}
+	row, err := record.NewOutboxRow(key, notice, now)
+	if err != nil {
+		return err
+	}
+	writer := ProjectRecords(s.plan.project)
+	return s.supervisor.store.ReportPodUpdateRequestWaitingForWorker(ctx, s.plan.project, issue, pod, func(ctx context.Context, tx pgx.Tx) error {
+		return writer.Enqueue(ctx, tx, row)
+	})
+}
+
 func (s *supervision) recoverRoomWithdrawal(ctx context.Context, issue, round string, group []supervise.Claim) (bool, error) {
 	if _, ok := s.runtime.(clusterRoomReader); !ok {
 		return false, nil
@@ -123,11 +140,24 @@ func (s *supervision) recoverRoomWithdrawal(ctx context.Context, issue, round st
 			return withdrawn, err
 		}
 		if stale {
-			s.endPodUpdates(issue, wire)
+			if err := s.endWithdrawnPodUpdate(ctx, issue, wire); err != nil {
+				return withdrawn, err
+			}
 			withdrawn = true
 		}
 	}
 	return withdrawn, nil
+}
+
+func (s *supervision) endWithdrawnPodUpdate(ctx context.Context, issue, wire string) error {
+	pod := supervise.PodOfRound(wire)
+	if wire == supervise.PodRound(pod) {
+		if err := s.supervisor.store.KeepLegacyPodUpdateRequest(ctx, s.plan.project, issue, pod, requestedPodUpdateReasons); err != nil {
+			return err
+		}
+	}
+	s.endPodUpdates(issue, wire)
+	return nil
 }
 
 func (s *supervision) roundRoomLastWord(ctx context.Context, issue, wire string, group []supervise.Claim) error {
@@ -148,7 +178,9 @@ func (s *supervision) roundRoomLastWord(ctx context.Context, issue, wire string,
 		return fmt.Errorf("%w: %w", errReplacementNotDue, err)
 	}
 	if wire != supervise.PodRoundAfter(pod, room.Withdrawals) {
-		s.endPodUpdates(issue, wire)
+		if err := s.endWithdrawnPodUpdate(ctx, issue, wire); err != nil {
+			return fmt.Errorf("%w: keep the controller's request from the earlier daemon: %w", errReplacementNotDue, err)
+		}
 		return errors.Join(errReplacementNotDue, errPodUpdateWithdrawn)
 	}
 	if room.ActiveFor >= podUpdateRoomBound {

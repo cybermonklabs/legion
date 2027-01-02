@@ -1128,12 +1128,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The daemon checks for room again under the pod's launch turn before replacing it, both on a sweep and at launch.
   A round that would otherwise replace the pod withdraws, tells its roles and releases held tasks on the working pod.
   The next eligible sweep can open a new round as soon as room returns.
+  If the last worker fails, the controller hears once that its request is waiting for a worker.
+  After a rollback, the next upgrade keeps a controller request that the older daemon opened on the same pod and opens it with a fresh packet name once it can.
   Each pod's capacity hold expires three hours after its first hold, excluding project pauses.
   When the cluster's room cannot be read, the daemon starts or reads the same hold and waits until room returns or that hold expires.
   The first hold and the round's packet epoch survive a restart.
   Every round for the pod uses `pod:<uid>` in the claim so a rolled-back daemon still recognizes that pod.
   A round that reopens after a withdrawal uses a new name in packets, so a late answer or ask cannot apply to it.
-  The controller's replacement answer, claim views and withdrawal notices use that same name.
+  Worker refusals, the controller's replacement answer, claim views and withdrawal notices use that same name.
 
 - An issue pod is built with sixteen free places, `place-1` and up (`claim.PodPlace`, `freePodPlaces` in `internal/daemon/task_pod_place.go`), beside the slots of the agents that are known then.
   An agent of the plan that the live pod has no slot for, as after a change of the plan, starts at once in the first place that no agent has had.

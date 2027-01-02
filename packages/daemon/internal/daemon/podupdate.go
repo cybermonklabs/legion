@@ -168,7 +168,16 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		if requestedPod == "" {
 			return nil
 		}
-		step := s.openPodUpdateUnderLimits(ctx, sweep, issue, s.noticeGroup(group), requestedPod, requestedPodUpdateReasons, ghrepo.Repository{}, clock)
+		told := s.noticeGroup(group)
+		if len(noticeClaims(told, supervise.PodRound(requestedPod))) == 0 &&
+			slices.ContainsFunc(told, func(c supervise.Claim) bool { return supervise.IsGone(c.State) }) {
+			if err := s.reportPodUpdateRequestWaitingForWorker(ctx, issue, requestedPod, clock.now); err != nil {
+				s.log.Warn("supervise: cannot queue the controller's notice of an update request that waits for a worker",
+					"issue", issue, "pod", requestedPod, "error", err)
+			}
+			return nil
+		}
+		step := s.openPodUpdateUnderLimits(ctx, sweep, issue, told, requestedPod, requestedPodUpdateReasons, ghrepo.Repository{}, clock)
 		if step.roomErr != nil {
 			s.log.Warn("supervise: cannot read whether the cluster has room for a requested pod update", "issue", issue, "pod", requestedPod, "error", step.roomErr)
 		}
@@ -1247,7 +1256,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	}
 	if s.plan.release.held() {
 		s.forgetReplacement(ctx, recorded)
-		return false, fmt.Errorf("launch into the pod of round %s: %w", round, runtime.ErrProjectReleased)
+		return false, fmt.Errorf("launch into the pod of round %s: %w", wire, runtime.ErrProjectReleased)
 	}
 	s.replacedAtLaunch(issue, wire, replacedLaunch{replace: replace, record: recorded})
 	s.log.Info("supervise: no role process runs in the pod of this update round, and nothing holds the pod; the launch replaces the pod and starts its role in a new pod",
@@ -1619,7 +1628,7 @@ func (s *supervision) tellPodWent(ctx context.Context, issue string, group []sup
 	if (recovery.BlockedBy != "" || departure.diskBlocked != "" || departure.mismatch != nil) && moved == (repositoryMove{}) {
 		moved = repositoryMove{from: built, to: built}
 	}
-	written, err := s.plan.writeOnIssue(ctx, issue, record.MessagePost{Body: podWentMessage(issue, round, reasons, lost, recovery, moved, departure)})
+	written, err := s.plan.writeOnIssue(ctx, issue, record.MessagePost{Body: podWentMessage(issue, wireRoundOf(group, round), reasons, lost, recovery, moved, departure)})
 	switch {
 	case err != nil:
 		s.log.Error("supervise: write on the issue that its pod went without its update round",

@@ -258,6 +258,167 @@ func TestAWithdrawnControllerRequestReopensWithoutAProcessInItsPod(t *testing.T)
 	}
 }
 
+func TestAWithdrawnControllerRequestReportsItsLastWorkersFailureOnce(t *testing.T) {
+	t.Parallel()
+	const worker = claim.RoleImplementer
+	unregistered := queuedRole(claim.RoleTester)
+	unregistered.session = false
+	rig := newPodUpdateRig(t, readyWorker(worker), unregistered)
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	var waiting atomic.Int64
+	clusterRoomFor(rig, &waiting)
+	newPodUpdateRoute(t, rig.s, rig.sup, rig.log).answered(podUpdateIssue, requestedRound)
+	rig.awaitInRound(worker, podUpdateRound)
+	rig.reportsNothingRunning(worker)
+
+	waiting.Store(1)
+	sweepCapacityRound(rig)
+	rig.wantNoRound("after the request was withdrawn")
+	sweepCapacityRound(rig)
+	rig.wantNoControllerNotice("while a worker can still answer the request")
+	rig.handle(worker, supervise.SessionConflict{Claim: rig.tokens[worker], Reason: "the worker lost its session name"})
+	if c := rig.claimOf(worker); c.State != supervise.StateFailed {
+		t.Fatalf("the last worker is %s, want failed", c.State)
+	}
+
+	waiting.Store(0)
+	sweepCapacityRound(rig)
+	sweepCapacityRound(rig)
+	rig = rig.restart()
+	clusterRoomFor(rig, &waiting)
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	sweepCapacityRound(rig)
+	var words []string
+	for _, notice := range rig.notices() {
+		if notice.Kind == record.PodWaitHeldNotice {
+			words = append(words, notice.Reason)
+		}
+	}
+	if len(words) != 1 || !strings.Contains(words[0], podUpdateIssue) || !strings.Contains(words[0], podUpdatePod) ||
+		!strings.Contains(words[0], "last worker failed") {
+		t.Fatalf("the controller's notices about the waiting request = %q, want one naming the pod and the last worker's failure", words)
+	}
+	requests, err := rig.st.PodUpdateRoomRequests(rig.ctx, podUpdateProject)
+	if err != nil || !slices.Equal(requests[podUpdateIssue], []string{podUpdatePod}) {
+		t.Fatalf("the notice left requests %v, %v; want the original request kept for a worker to retry", requests, err)
+	}
+	if calls := rig.replacements(); len(calls) != 0 {
+		t.Fatalf("the outstanding request replaced a pod without an eligible worker: %+v", calls)
+	}
+}
+
+func TestUpgradeRestatesTheControllerRoundOpenedByARollback(t *testing.T) {
+	t.Parallel()
+	for _, check := range []struct {
+		name     string
+		atLaunch bool
+	}{
+		{name: "the sweep restates the old controller request"},
+		{name: "the launch fence keeps the old controller request", atLaunch: true},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			const worker = claim.RoleImplementer
+			rig := newPodUpdateRig(t, readyWorker(worker))
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			rig.ownsKeptVolume(roundPodMadeAt)
+			rig.drifts(podUpdateDrift)
+			var waiting atomic.Int64
+			clusterRoomFor(rig, &waiting)
+			sweepCapacityRound(rig)
+			rig.awaitInRound(worker, podUpdateRound)
+			rig.reportsNothingRunning(worker)
+			waiting.Store(1)
+			sweepCapacityRound(rig)
+			rig.wantNoRound("after the automatic round was withdrawn")
+			requests, err := rig.st.PodUpdateRoomRequests(rig.ctx, podUpdateProject)
+			if err != nil || len(requests) != 0 {
+				t.Fatalf("the automatic round recorded controller requests %v, %v; want none", requests, err)
+			}
+
+			rig.clock.advance(time.Second)
+			opened := rig.clock.Now()
+			if _, err := rig.pool.Exec(rig.ctx, `update claims set update_round = $2, update_reasons = $3, update_opened_at = $4,
+		update_tasked_at = $4, update_signalled_at = $4, update_head = 'a1b2c3d' where token = $1`,
+				string(rig.tokens[worker]), podUpdateRound, requestedPodUpdateReasons, opened); err != nil {
+				t.Fatalf("write the controller's round as the old daemon did: %v", err)
+			}
+			rig = rig.restart()
+			clusterRoomFor(rig, &waiting)
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			rig.ownsKeptVolume(roundPodMadeAt)
+			before := rig.claimOf(worker)
+			if before.UpdateWireRound() != podUpdateRound || before.UpdateReasons != requestedPodUpdateReasons || before.UpdateSignalledAt == nil {
+				t.Fatalf("the upgrade did not read the legacy controller round and its answer: %+v", before)
+			}
+			if _, err := rig.st.PutClaim(rig.ctx, supervise.StoredClaim(before)); err != nil {
+				t.Fatalf("write the restored claim before deciding its round: %v", err)
+			}
+			if check.atLaunch {
+				err := rig.s.roundRoomLastWord(rig.ctx, podUpdateIssue, before.UpdateWireRound(), rig.snapshot())
+				if !errors.Is(err, errPodUpdateWithdrawn) {
+					t.Fatalf("the launch fence for the old packet name returned %v, want it withdrawn", err)
+				}
+				rig.settleAll()
+			} else {
+				sweepCapacityRound(rig)
+			}
+			rig.wantNoRound("once the legacy packet name has been fenced")
+			requests, err = rig.st.PodUpdateRoomRequests(rig.ctx, podUpdateProject)
+			if err != nil || !slices.Equal(requests[podUpdateIssue], []string{podUpdatePod}) {
+				t.Fatalf("the upgrade discarded the controller's request while fencing its old packet name: %v, %v", requests, err)
+			}
+			waiting.Store(0)
+			rig.clock.advance(time.Second)
+			sweepCapacityRound(rig)
+			fresh := wantUnaskedRound(t, rig, worker)
+			if fresh.UpdateWireRound() != podUpdateRound+"/2" || fresh.UpdateReasons != requestedPodUpdateReasons || fresh.UpdateRound != podUpdateRound {
+				t.Fatalf("the upgrade restated the controller's request as %+v, want a fresh epoch of the same pod", fresh)
+			}
+			wantStaleCapacityAnswerAndAskIgnored(t, rig, before.UpdateWireRound(), fresh)
+			if calls := rig.replacements(); len(calls) != 0 {
+				t.Fatalf("the old answer authorized a pod replacement: %+v", calls)
+			}
+		})
+	}
+}
+
+func TestUpgradeDoesNotRequeueARetiredControllerRoundOpenedByTheCurrentDaemon(t *testing.T) {
+	t.Parallel()
+	const worker = claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(worker))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.ownsKeptVolume(roundPodMadeAt)
+	var waiting atomic.Int64
+	clusterRoomFor(rig, &waiting)
+	newPodUpdateRoute(t, rig.s, rig.sup, rig.log).answered(podUpdateIssue, requestedRound)
+	before := rig.awaitInRound(worker, podUpdateRound)
+	if before.UpdateWireRound() != podUpdateRound || before.UpdateReasons != requestedPodUpdateReasons {
+		t.Fatalf("the first controller round was not recorded: %+v", before)
+	}
+	if err := rig.st.AdvancePodUpdateRoomEpoch(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod, 0); err != nil {
+		t.Fatalf("retire the first epoch before its claims clear: %v", err)
+	}
+
+	rig = rig.restart()
+	clusterRoomFor(rig, &waiting)
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.ownsKeptVolume(roundPodMadeAt)
+	if afterBoot := rig.claimOf(worker); afterBoot.UpdateWireRound() != podUpdateRound {
+		t.Fatalf("the restart did not read the still-recorded retired round: %+v", afterBoot)
+	}
+	sweepCapacityRound(rig)
+	rig.wantNoRound("once the retired round's claim clears")
+	requests, err := rig.st.PodUpdateRoomRequests(rig.ctx, podUpdateProject)
+	if err != nil || len(requests) != 0 {
+		t.Fatalf("restart requeued a controller round this daemon intentionally retired: %v, %v", requests, err)
+	}
+	sweepCapacityRound(rig)
+	rig.wantNoRound("on the next sweep with room")
+	if calls := rig.replacements(); len(calls) != 0 {
+		t.Fatalf("the retired request replaced a pod after restart: %+v", calls)
+	}
+}
+
 func TestAPodlessWithdrawnRequestIsForgottenWhenItsPodLeaves(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
