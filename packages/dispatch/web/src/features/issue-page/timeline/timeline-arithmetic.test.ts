@@ -1481,3 +1481,18 @@ test("the one list of counted runs holds the tasks, those under it without runs,
     countedRuns({ ...read, child_issues: [], folded_agent_spans: null }).leftOut,
   ]).toEqual([true, true, true, false]);
 });
+
+test("a claim plan's task is under way as the server records it, with no run, and not started or done likewise", () => {
+  const claimed = (state: "not_started" | "under_way" | "done" | "dropped", done = false) =>
+    timelineTask(`claim/${state}`, {
+      claim: { started_at: hoursFromNow(-1), state, steps: [], task_id: state },
+      done,
+      done_at: done ? hoursFromNow(-1) : null,
+      task_state_known: true,
+    });
+  expect(
+    [claimed("not_started"), claimed("under_way"), claimed("done", true), claimed("dropped")].map(
+      (task) => taskState(task, NOW)
+    )
+  ).toEqual(["not_started", "under_way", "done", "not_started"]);
+});
