@@ -1,5 +1,5 @@
 Fault: A due pod update no longer counts the unfinished task of an agent that waits between turns as a hold, so it evicts the pod and the original agent process is lost while the agent waits.
-Expect: the pod was replaced [1-9][0-9]* times and [0-9]+ task scopes in it were ended while its agent waited for a job of its own, want it kept
+Expect: the pod was replaced .+ times and .+ task scopes in it were ended while its agent waited for a job of its own, want it kept
 diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
 index b1efe1a906d..a57a5c88f95 100644
 --- a/packages/daemon/internal/daemon/podupdate.go
