@@ -919,6 +919,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
   The authenticated role launcher advertises whether it can open a task's assigned worktree before it starts the worker.
   Role initialization opens that worktree at the confirmed revision when it is new, keeps an existing copy and its edits, and uses the issue's working copy for the default placement.
+  The merger and the retro of a pull request get such a worktree at the pull request's head, one for both, also where their task names the issue's working copy: the implementer pushes from a copy of its own, and the issue's working copy stays on the default branch.
   A role that cannot open its assigned checkout reports the mismatch for its own generation.
 
 - A Claude Code launch that names its claim takes ownership of its session before the launcher reads the session's saved files: claim, session, launch generation and an id of that one opening, in a row of the session table.

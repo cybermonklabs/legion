@@ -316,7 +316,9 @@ func (s *taskStart) readPlace(ctx context.Context) error {
 		}
 		switch {
 		case s.expected.Workspace != "worktree":
-			matches = live == ""
+			want := taskLaunchSpec{Definition: taskLaunchDefinition(s.snapshot, s.attempt), Placement: s.expected,
+				SandboxWorktree: s.sandboxWorktree, Outside: s.issue != s.snapshot.Issue}
+			matches = live == want.sharedPlaceWorktree(s.issue)
 		case s.sandboxWorktree != nil:
 			matches = live == *s.sandboxWorktree
 		default:

@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -47,7 +49,14 @@ func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
 }
 
 func (task taskLaunchSpec) usesTaskWorktree() bool {
-	return task.Placement.Workspace == "worktree" && (task.SandboxWorktree == nil || *task.SandboxWorktree != "")
+	return (task.Placement.Workspace == "worktree" || task.usesMergeCopy()) && (task.SandboxWorktree == nil || *task.SandboxWorktree != "")
+}
+
+func (task taskLaunchSpec) usesMergeCopy() bool {
+	role, p := taskRuntimeRole(task.Definition.Role), task.Placement
+	return (role == claim.RoleMerger || role == claim.RoleRetro) && !task.Outside &&
+		(p.Workspace == "" || p.Workspace == "issue") && p.Repository != "" && p.PullRequest > 0 &&
+		commitid.Valid(p.Revision) && !commitid.Zero(p.Revision)
 }
 
 func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
@@ -56,9 +65,20 @@ func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
 		name = *task.SandboxWorktree
 	}
 	if name == "" {
-		name = workspace.NativeTaskWorktree(issue, task.Placement.PlaceKey)
+		key := task.Placement.PlaceKey
+		if task.usesMergeCopy() {
+			key = "merge:" + strings.ToLower(task.Placement.Repository) + "#" + strconv.Itoa(task.Placement.PullRequest)
+		}
+		name = workspace.NativeTaskWorktree(issue, key)
 	}
 	return runtime.TaskWorktree{Name: name, Revision: task.Placement.Revision}
+}
+
+func (task taskLaunchSpec) sharedPlaceWorktree(issue string) string {
+	if !task.usesTaskWorktree() {
+		return ""
+	}
+	return task.taskWorktree(issue).Name
 }
 
 func taskRuntimeRole(name string) claim.Role {

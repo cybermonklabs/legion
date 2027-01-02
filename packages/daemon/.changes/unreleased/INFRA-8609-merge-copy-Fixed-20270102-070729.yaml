@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  The merger and the retro of a pull request now work in a copy of the pull request's head, one copy
+  for both, when their task places them in the issue's working copy and names the pull request and
+  its head. The implementer pushes that head from a copy of its own, and the issue's working copy
+  stays on the default branch, so a retro found none of the delivered work there and sent no report,
+  and a merger's base merge would have started from the default branch. A process of such a task
+  that already stands in the issue's working copy keeps it.
+time: 2027-01-02T07:07:29Z
+custom:
+  Issue: INFRA-8609
