@@ -200,3 +200,53 @@ func TestUpgradeDoesNotFirstLaunchAnUnstartedLegacyProductionAttempt(t *testing.
 		t.Fatal("the shared roster changed the original Dispatch snapshot")
 	}
 }
+
+func TestTheOwningTeamTakesBackOnlyAPlanTaskAnotherTeamReleased(t *testing.T) {
+	t.Parallel()
+	const (
+		issue = "LEGION-208"
+		team  = "team-run-ours"
+	)
+	planAttempt := func(id, teamIssue string) dispatch.WorkflowAttempt {
+		return dispatch.WorkflowAttempt{ID: id, Task: "@plan", TaskKey: "@plan", TeamRun: "run-" + id, TeamIssue: teamIssue}
+	}
+	snapshot := func(slot dispatch.WorkflowTaskSlot, attempts ...dispatch.WorkflowAttempt) dispatch.WorkflowSnapshot {
+		slot.ID, slot.Key, slot.ReadinessRevision = "@plan", "@plan", 4
+		return dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Revision: 3, Open: true, Status: "in_progress", Labeled: true,
+			Admission: dispatch.WorkflowAdmission{Eligible: true, BlockedBy: []string{}}, PlanTask: &slot, Attempts: attempts}
+	}
+	released := dispatch.WorkflowTaskSlot{ReleaseID: "release-1", Ready: true}
+	admitted := taskIssueFacts{admitted: true, generation: 1}
+	takePlan := []taskgraph.Action{{Kind: taskgraph.TakePlan}}
+	selectDefault := []taskgraph.Action{{Kind: taskgraph.SelectDefault}}
+	for _, tc := range []struct {
+		name     string
+		snapshot dispatch.WorkflowSnapshot
+		local    taskIssueFacts
+		want     []taskgraph.Action
+	}{
+		{name: "another team released the plan task", local: admitted, want: takePlan,
+			snapshot: snapshot(released, planAttempt("ours-before", ""), planAttempt("outside", "OTHER-7"))},
+		{name: "the last holder was another team after its own take", local: admitted, want: takePlan,
+			snapshot: snapshot(released, planAttempt("ours-before", issue), planAttempt("outside", "OTHER-7"))},
+		{name: "control: the own team released the plan task last", local: admitted, want: selectDefault,
+			snapshot: snapshot(released, planAttempt("outside", "OTHER-7"), planAttempt("ours", issue))},
+		{name: "control: nobody ever took the plan task", local: admitted, want: selectDefault,
+			snapshot: snapshot(dispatch.WorkflowTaskSlot{Ready: true})},
+		{name: "another team holds the plan task", local: admitted,
+			snapshot: snapshot(dispatch.WorkflowTaskSlot{Attempt: "outside", TeamRun: "run-outside"}, planAttempt("outside", "OTHER-7"))},
+		{name: "a released plan task of an issue without an admission slot", local: taskIssueFacts{generation: 1},
+			snapshot: snapshot(released, planAttempt("outside", "OTHER-7"))},
+		{name: "a saved take of the own plan task before its grant was recorded", local: taskIssueFacts{admitted: true, generation: 1, planTakeSaved: true},
+			snapshot: snapshot(dispatch.WorkflowTaskSlot{Attempt: "ours", TeamRun: team}, planAttempt("ours", "")),
+			want:     []taskgraph.Action{{Kind: taskgraph.TakePlan}, {Kind: taskgraph.SelectDefault}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			facts, _, _ := taskGraphInputs(tc.snapshot, tc.local, team, time.Time{})
+			if got := taskgraph.Decide(facts); !slices.Equal(got, tc.want) {
+				t.Fatalf("the plan task %+v decided %+v, want %+v (facts %+v)", *tc.snapshot.PlanTask, got, tc.want, facts)
+			}
+		})
+	}
+}
