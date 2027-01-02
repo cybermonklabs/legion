@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -101,23 +102,38 @@ func TestScratchDispatchLinkedRootAfterReopenAndUnlink(t *testing.T) {
 			}
 			todo := movedByPerson(t, board.base, issue, "todo")
 			hint := scratchLinkedRootEvent(t, board.base, issue, todo.LastSeq, "issue.updated", "todo", "status")
-			checkTodo := func(stage string) {
+			// A listing pass reads Dispatch's order right before its transaction (readOrderForPass, #20868),
+			// so a root that an earlier delivery readmitted at Todo takes the slot it holds in that pass:
+			// admission records in_progress and queues one move to in_progress, which this isolated outbox
+			// never sends, so Dispatch stays at Todo. A listing that itself readmits the root gives it no slot
+			// in the same pass. Every other field stays as the readmission at Todo left it.
+			checkTodo := func(stage string, admitted bool) {
 				t.Helper()
 				got := recordOf(t, w.pool, w.records, issue)
-				t.Logf("%s at Todo %d: generation=%d readmission=%d cursor=%d phase=%s parent=%q hold=%q verified close=%v",
-					stage, todo.LastSeq, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.Phase,
-					intake.ParentKey(got.Parent), got.StoppedBy, got.ClosedOnChecksAt)
+				moves := inProgressMovesOf(t, w.pool, issue)
+				var slot bool
+				if err := w.pool.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, issue).Scan(&slot); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("%s at Todo %d: generation=%d readmission=%d cursor=%d phase=%s status=%s dispatch status=%s moves to in_progress=%d slot=%t parent=%q hold=%q verified close=%v",
+					stage, todo.LastSeq, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.Phase, got.Status, got.DispatchStatus,
+					moves, slot, intake.ParentKey(got.Parent), got.StoppedBy, got.ClosedOnChecksAt)
+				status, wantMoves := "todo", 0
+				if admitted {
+					status, wantMoves = "in_progress", 1
+				}
 				if got.Tree != issue || got.Parent != nil || got.Generation != 2 || got.ReadmittedSeq != todo.LastSeq ||
 					got.LastDispatchSeq != todo.LastSeq || got.StoppedBy != "" || got.Phase != phase.Admitted ||
-					got.Status != "todo" || got.DispatchStatus != "todo" ||
+					got.Status != status || got.DispatchStatus != "todo" || moves != wantMoves ||
 					got.ClosedOnChecksAt == nil || !got.ClosedOnChecksAt.Equal(*closed.ClosedOnChecksAt) {
-					t.Fatalf("%s: want generation 2 admitted at Todo with the verified close retained: %+v", stage, got)
+					t.Fatalf("%s: want generation 2 admitted at Todo with status %s, %d queued moves to in_progress and the verified close retained: %+v",
+						stage, status, wantMoves, got)
 				}
 			}
 			listings := 1
 			if delivery == "direct" {
 				deliver(hint)
-				checkTodo("after direct delivery")
+				checkTodo("after direct delivery", false)
 				listings = 2
 			}
 			for listing := range listings {
@@ -134,10 +150,20 @@ func TestScratchDispatchLinkedRootAfterReopenAndUnlink(t *testing.T) {
 					t.Fatal(err)
 				}
 				(&gcRig{t: t, queue: queue}).settle()
-				checkTodo(fmt.Sprintf("after listing %d", listing+1))
+				checkTodo(fmt.Sprintf("after listing %d", listing+1), delivery == "direct")
 			}
 		})
 	}
+}
+
+func inProgressMovesOf(t *testing.T, pool *store.Pool, issue string) int {
+	t.Helper()
+	var moves int
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
+		and payload->>'status' = 'in_progress' and payload->>'observedStatus' = 'todo'`, issue).Scan(&moves); err != nil {
+		t.Fatalf("count the queued moves of %s to in_progress: %v", issue, err)
+	}
+	return moves
 }
 
 func TestScratchDispatchRootTodoAroundInProgress(t *testing.T) {
