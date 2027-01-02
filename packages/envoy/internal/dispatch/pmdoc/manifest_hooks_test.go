@@ -132,14 +132,8 @@ func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 		t.Fatalf("stage the future block as creatable: %v", err)
 	}
 	t.Cleanup(restore)
-	plain, err := Parse("Question?\n")
-	if err != nil {
-		t.Fatalf("parse a paragraph: %v", err)
-	}
-	future, err := Parse("Question?\n\n:::future{#future-1}\nBody.\n:::\n")
-	if err != nil {
-		t.Fatalf("parse a document holding future: %v", err)
-	}
+	plain := synthDoc(paragraph("Question?"))
+	future := synthDoc(paragraph("Question?"), &Node{Type: "future", Attrs: Attrs{BlockID: Some("future-1")}, Children: []*Node{paragraph("Body.")}})
 	unknown := &Node{Type: "doc", Children: []*Node{{Type: "paragraph"}, {Type: "unknown_node"}}}
 	for _, c := range []struct {
 		name string
@@ -1269,6 +1263,8 @@ func TestAStoredPlanTaskSizeIsKeptBeforeTheRaise(t *testing.T) {
 // value no document holds (-1, 1.5, the string "90m", 2^53) in that build's words.
 //
 //nolint:paralleltest // it installs the process-wide manifest of the build before the raise, and TestAStoredPlanTaskSizeIsKeptBeforeTheRaise makes the process create what the manifest stages (CreateStagedForTest), which this test must not run beside.
+const heldSizeRule = `attribute "size" must be a non-negative safe whole number of minutes`
+
 func TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt(t *testing.T) {
 	restore, err := UseManifestForTest(manifestAsOf(t, planTaskSizeCreatableSince-1))
 	if err != nil {
@@ -1333,10 +1329,34 @@ func TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt(t *testing.T) {
 			t.Errorf("the write of size=%q = %v, want ErrSchema saying %q", written, err, spelling)
 		}
 	}
-	const held = `attribute "size" must be a non-negative safe whole number of minutes`
+}
+
+func TestAnEditBeforeTheRaiseHoldsASizeThatTheReleaseBeforeWrites(t *testing.T) {
+	restore, err := UseManifestForTest(manifestAsOf(t, planTaskSizeCreatableSince-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	live := recorded(t, ":::plan_task{#task size=\"7m\"}\nBody.\n:::\n\n:::plan_task{#other}\nMore.\n:::\n")
+	for _, row := range releaseBeforeSizes {
+		edited, err := SetBlockAttributes(live, "other", map[string]any{"size": row.minutes})
+		if err != nil || edited.Children[1].Attrs.Block["size"] != row.minutes {
+			t.Errorf("an attribute edit giving the other task size %v: %v", row.minutes, err)
+		}
+		seeded := crdt.New()
+		fragment := seeded.GetXmlFragment("prosemirror")
+		if err := seeded.TransactE(func(txn *crdt.Transaction) error { return UpdateHolding(txn, fragment, live, live) }); err != nil {
+			t.Fatalf("seeding a document holding size 7: %v", err)
+		}
+		moved := cloneNode(live)
+		moved.Children[0].Attrs.Block["size"] = row.minutes
+		if err := seeded.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, moved) }); err != nil {
+			t.Errorf("the Update changing size 7 to %v: %v", row.minutes, err)
+		}
+	}
 	for _, value := range []any{float64(-1), 1.5, "90m", float64(1 << 53)} {
-		if _, err := SetBlockAttributes(live, "other", map[string]any{"size": value}); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), held) {
-			t.Errorf("an attribute edit giving the other task size %#v = %v, want ErrSchema ending %q", value, err, held)
+		if _, err := SetBlockAttributes(live, "other", map[string]any{"size": value}); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), heldSizeRule) {
+			t.Errorf("an attribute edit giving the other task size %#v = %v, want ErrSchema ending %q", value, err, heldSizeRule)
 		}
 	}
 }

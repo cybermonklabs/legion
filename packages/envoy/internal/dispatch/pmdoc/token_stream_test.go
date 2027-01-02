@@ -50,7 +50,7 @@ func TestWritingATokenAllocatesNoCopyOfTheDocument(t *testing.T) {
 	for source.Len() < 1<<20 {
 		source.WriteString(strings.Repeat("A paragraph of some words, as people write them. ", 20) + "End.\n\n")
 	}
-	tree := validOf(t, parseFixture(t, source.String()))
+	tree := validOf(t, recorded(t, source.String()))
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	err := tree.WriteToken(io.Discard)

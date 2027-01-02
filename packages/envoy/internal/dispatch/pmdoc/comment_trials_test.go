@@ -180,11 +180,7 @@ func trialSentence(words []string) string {
 
 func parseTrialText(t *testing.T, markdown string) *Node {
 	t.Helper()
-	tree, err := ParseWithBlockIDs(markdown+"\n", counterBlockIDs())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tree
+	return recordedWithIDs(t, markdown+"\n", counterBlockIDs())
 }
 
 type trialLetter struct {
@@ -275,7 +271,7 @@ func commentsOverAll(letters []trialLetter) []Mark {
 	}
 	return slices.DeleteFunc(slices.Clone(letters[0].marks), func(mark Mark) bool {
 		return mark.Type != "proofComment" || slices.ContainsFunc(letters, func(letter trialLetter) bool {
-			return !containsSameMark(letter.marks, mark)
+			return !slices.ContainsFunc(letter.marks, func(other Mark) bool { return marksEqual([]Mark{other}, []Mark{mark}) })
 		})
 	})
 }

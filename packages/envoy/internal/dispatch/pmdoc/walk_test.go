@@ -170,18 +170,12 @@ func walkTestTrees(t *testing.T) []namedTree {
 		if err != nil {
 			t.Fatal(err)
 		}
-		doc, err := Parse(lineending.ToLF(string(raw)))
-		if err != nil {
-			t.Fatalf("%s: %v", path, err)
-		}
+		doc := recorded(t, lineending.ToLF(string(raw)))
 		trees = append(trees, namedTree{"corpus/" + filepath.Base(path), doc})
 	}
 
 	for _, fx := range loadFixtures(t) {
-		doc, err := Parse(lineending.ToLF(fx.Markdown))
-		if err != nil {
-			t.Fatalf("fixture %s: %v", fx.Name, err)
-		}
+		doc := recorded(t, lineending.ToLF(fx.Markdown))
 		trees = append(trees, namedTree{"fixture/" + fx.Name + "/markdown", doc})
 		if len(fx.PMJSON) == 0 || string(fx.PMJSON) == "null" {
 			continue
@@ -199,10 +193,7 @@ func walkTestTrees(t *testing.T) []namedTree {
 	if len(markdown) < 400_000 {
 		t.Fatalf("generated markdown is %d bytes, want at least 400,000", len(markdown))
 	}
-	generated, err := Parse(lineending.ToLF(markdown))
-	if err != nil {
-		t.Fatalf("generated document: %v", err)
-	}
+	generated := recorded(t, lineending.ToLF(markdown))
 	depth := treeDepth(generated)
 	if depth < 10 {
 		t.Fatalf("generated document is %d levels deep, want at least 10", depth)
@@ -563,11 +554,7 @@ func TestWalkMatchesTheReferenceWalkOnACorpus(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		parsed, err := Parse(lineending.ToLF(string(raw)))
-		if err != nil {
-			t.Errorf("%s: Parse refused it: %v", name, err)
-			continue
-		}
+		parsed := recorded(t, lineending.ToLF(string(raw)))
 
 		count, first, census := checkWalkedTree(parsed)
 		parsedCensus.add(census)

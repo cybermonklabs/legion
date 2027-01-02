@@ -33,61 +33,79 @@ func useAskAndPollWaiting(t *testing.T) {
 	}
 }
 
-func TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne(t *testing.T) {
-	type row struct {
-		name, markdown string
-		holdsWaiting   bool
+type waitingRow struct {
+	name, markdown string
+	holdsWaiting   bool
+}
+
+const waitingPlan = ":::plan_task{#t1}\nRead the version.\n:::\n"
+
+func waitingPlacements(typeName string) []waitingRow {
+	block := ":::" + typeName + "{#a1}\nShip it?\n:::\n"
+	return []waitingRow{
+		{name: "a " + typeName + " block at the top", markdown: block, holdsWaiting: true},
+		{name: "a " + typeName + " block in a list item", markdown: "- Context\n\n  :::" + typeName + "{#a1}\n  Ship it?\n  :::\n", holdsWaiting: true},
+		{name: "a " + typeName + " block in a blockquote", markdown: "> :::" + typeName + "{#a1}\n> Ship it?\n> :::\n", holdsWaiting: true},
+		{name: "a " + typeName + " block in a callout", markdown: "::::callout{#c1 kind=\"note\" title=\"T\"}\nA note.\n\n" + block + "::::\n", holdsWaiting: true},
 	}
-	placements := func(typeName string) []row {
-		block := ":::" + typeName + "{#a1}\nShip it?\n:::\n"
-		return []row{
-			{name: "a " + typeName + " block at the top", markdown: block, holdsWaiting: true},
-			{name: "a " + typeName + " block in a list item", markdown: "- Context\n\n  :::" + typeName + "{#a1}\n  Ship it?\n  :::\n", holdsWaiting: true},
-			{name: "a " + typeName + " block in a blockquote", markdown: "> :::" + typeName + "{#a1}\n> Ship it?\n> :::\n", holdsWaiting: true},
-			{name: "a " + typeName + " block in a callout", markdown: "::::callout{#c1 kind=\"note\" title=\"T\"}\nA note.\n\n" + block + "::::\n", holdsWaiting: true},
-		}
-	}
-	const plan = ":::plan_task{#t1}\nRead the version.\n:::\n"
-	check := func(t *testing.T, rows []row) {
-		t.Helper()
-		for _, test := range rows {
-			tree, err := Parse(test.markdown)
-			if err != nil {
-				t.Fatalf("parse %q: %v", test.markdown, err)
-			}
-			if held := HoldsAskBlock(tree); held != test.holdsWaiting {
-				t.Fatalf("%s: the tree of %q holds a block that waits on a person: %t, want %t", test.name, test.markdown, held, test.holdsWaiting)
-			}
-			rendered, err := Render(tree)
-			if err != nil {
-				t.Fatalf("render %q: %v", test.markdown, err)
-			}
-			if found := HoldsWaitingOpener(rendered); found != test.holdsWaiting {
-				t.Errorf("%s: HoldsWaitingOpener of the rendering %q = %t, want %t, as its tree holds a block that waits on a person or not", test.name, rendered, found, test.holdsWaiting)
-			}
-		}
-	}
+}
+
+func forEachWaitingSchema(t *testing.T, check func(t *testing.T, rows []waitingRow)) {
 	t.Run("shipped", func(t *testing.T) {
-		check(t, append(placements("ask"),
-			row{name: "a plan document", markdown: plan},
-			row{name: "a plan task beside an ask block", markdown: plan + "\n:::ask{#a1}\nShip it?\n:::\n", holdsWaiting: true},
+		check(t, append(
+			waitingPlacements("ask"),
+			waitingRow{name: "a plan document", markdown: waitingPlan},
+			waitingRow{name: "a plan task beside an ask block", markdown: waitingPlan + "\n:::ask{#a1}\nShip it?\n:::\n", holdsWaiting: true},
 		))
 	})
 	t.Run("poll waits", func(t *testing.T) {
 		useWaitingCopy(t)
-		check(t, append(placements("poll"),
-			row{name: "an ask block alone", markdown: ":::ask{#a1}\nShip it?\n:::\n"},
-			row{name: "a plan document", markdown: plan},
-			row{name: "a plan task beside a poll block", markdown: plan + "\n:::poll{#a1}\nShip it?\n:::\n", holdsWaiting: true},
+		check(t, append(
+			waitingPlacements("poll"),
+			waitingRow{name: "an ask block alone", markdown: ":::ask{#a1}\nShip it?\n:::\n"},
+			waitingRow{name: "a plan document", markdown: waitingPlan},
+			waitingRow{name: "a plan task beside a poll block", markdown: waitingPlan + "\n:::poll{#a1}\nShip it?\n:::\n", holdsWaiting: true},
 		))
 	})
 	t.Run("ask and poll wait", func(t *testing.T) {
 		useAskAndPollWaiting(t)
-		check(t, append(append(placements("ask"), placements("poll")...), row{name: "a plan document", markdown: plan}))
+		check(t, append(append(waitingPlacements("ask"), waitingPlacements("poll")...), waitingRow{name: "a plan document", markdown: waitingPlan}))
+	})
+}
+
+func recordedPoll(t *testing.T, markdown string) *Node {
+	t.Helper()
+	asking := strings.ReplaceAll(markdown, ":::poll{", ":::ask{")
+	tree := recorded(t, asking)
+	if asking != markdown {
+		Walk(tree, func(node *Node) bool {
+			if node.Type == "ask" {
+				node.Type = "poll"
+			}
+			return true
+		})
+	}
+	return tree
+}
+
+func TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne(t *testing.T) {
+	forEachWaitingSchema(t, func(t *testing.T, rows []waitingRow) {
+		for _, test := range rows {
+			if held := HoldsAskBlock(recordedPoll(t, test.markdown)); held != test.holdsWaiting {
+				t.Fatalf("%s: the tree of %q holds a block that waits on a person: %t, want %t", test.name, test.markdown, held, test.holdsWaiting)
+			}
+			if found := HoldsWaitingOpener(test.markdown); found != test.holdsWaiting {
+				t.Errorf("%s: HoldsWaitingOpener of %q = %t, want %t, as its tree holds a block that waits on a person or not", test.name, test.markdown, found, test.holdsWaiting)
+			}
+		}
 	})
 }
 
 func TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered(t *testing.T) {
+	requireWaitingOpenersFindTheBlock(t, func(_ *testing.T, markdown string) string { return markdown })
+}
+
+func requireWaitingOpenersFindTheBlock(t *testing.T, as func(t *testing.T, markdown string) string) {
 	ids := []string{"q1", "a b", `a"b`, "100%_done", "q:1"}
 	written := func(typeName, id, rest string) string {
 		return ":::" + typeName + "{" + TypedBlockIDAttribute(id) + rest + "}\nShip it?\n:::\n"
@@ -95,28 +113,16 @@ func TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered(t *testing.
 	forms := func(typeName, id string) []string {
 		return []string{written(typeName, id, ""), written(typeName, id, ` urgency="med"`)}
 	}
-	holds := func(t *testing.T, markdown, id, fence string) (inWritten, inRendered bool) {
-		t.Helper()
-		tree, err := Parse(markdown)
-		if err != nil {
-			t.Fatalf("parse %q: %v", markdown, err)
-		}
-		rendered, err := Render(tree)
-		if err != nil {
-			t.Fatalf("render %q: %v", markdown, err)
-		}
-		for _, opener := range WaitingOpeners(id) {
-			inWritten = inWritten || strings.Contains(markdown, fence+opener)
-			inRendered = inRendered || strings.Contains(rendered, fence+opener)
-		}
-		return inWritten, inRendered
+	holds := func(markdown, id, fence string) bool {
+		return slices.ContainsFunc(WaitingOpeners(id), func(opener string) bool { return strings.Contains(markdown, fence+opener) })
 	}
 	check := func(t *testing.T, waiting, other string) {
 		t.Helper()
 		for _, id := range ids {
 			for _, markdown := range forms(waiting, id) {
-				if inWritten, inRendered := holds(t, markdown, id, "::"); !inWritten || !inRendered {
-					t.Errorf("an opener of %q stands in the written %q: %t, and in its rendering: %t; want both", id, markdown, inWritten, inRendered)
+				markdown := as(t, markdown)
+				if !holds(markdown, id, "::") {
+					t.Errorf("no opener of %q stands in %q", id, markdown)
 				}
 			}
 			refused := append(forms(waiting, id+"-other"), ":::plan_task{"+TypedBlockIDAttribute(id)+"}\nRead it.\n:::\n")
@@ -124,8 +130,9 @@ func TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered(t *testing.
 				refused = append(refused, forms(other, id)...)
 			}
 			for _, markdown := range refused {
-				if inWritten, inRendered := holds(t, markdown, id, ""); inWritten || inRendered {
-					t.Errorf("an opener of %q stands in the written %q: %t, and in its rendering: %t; want neither", id, markdown, inWritten, inRendered)
+				markdown := as(t, markdown)
+				if holds(markdown, id, "") {
+					t.Errorf("an opener of %q stands in %q", id, markdown)
 				}
 			}
 		}

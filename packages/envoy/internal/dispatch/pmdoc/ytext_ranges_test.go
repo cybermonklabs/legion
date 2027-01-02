@@ -184,10 +184,7 @@ func TestYTextRangesMatchesFrozenOnDocuments(t *testing.T) {
 				if marks > 0 {
 					name = fmt.Sprintf("%s at %d marks", document.name, marks)
 				}
-				tree, err := Parse(document.markdown)
-				if err != nil {
-					t.Fatalf("%s: %v", name, err)
-				}
+				tree := recorded(t, document.markdown)
 				if marks > 0 {
 					placeAnchorMarks(tree, marks, int64(marks))
 				}

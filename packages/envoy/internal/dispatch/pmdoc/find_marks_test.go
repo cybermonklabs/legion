@@ -373,10 +373,7 @@ var realSizeDocuments = []struct {
 
 func parseRealSize(t testing.TB, bytes int, seed int64) *Node {
 	t.Helper()
-	doc, err := Parse(realSizeMarkdown(bytes, seed))
-	if err != nil {
-		t.Fatalf("parse the %d-byte document of seed %d: %v", bytes, seed, err)
-	}
+	doc := recorded(t, realSizeMarkdown(bytes, seed))
 	return doc
 }
 
@@ -775,10 +772,7 @@ func TestFindMarksMatchesFindMarkOnCorpus(t *testing.T) {
 	t.Parallel()
 	for _, document := range corpusMarkdown(t) {
 		for _, count := range []int{1, 6, 12, 20, 47, 80} {
-			doc, err := Parse(document.markdown)
-			if err != nil {
-				t.Fatalf("%s: %v", document.name, err)
-			}
+			doc := recorded(t, document.markdown)
 			refs := placeAnchorMarks(doc, count, int64(count))
 			assertFindMarksMatchesOracle(t, fmt.Sprintf("%s at %d marks", document.name, count), doc, refs)
 		}

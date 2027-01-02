@@ -189,8 +189,15 @@ func TestRenderWritesAColspanAsWideAsTheEditorDraws(t *testing.T) {
 	}
 }
 
-func TestRenderWritesASpanAsAPeersUpdateCarriesIt(t *testing.T) {
+func TestTheReadOfAPeersUpdateHoldsItsSpanAsANumber(t *testing.T) {
 	t.Parallel()
+	if colspan := attrsOf[TableCellAttrs](spanReadFromAPeersUpdate(t).Children[0].Children[1].Children[0].Attrs.Core).Colspan; colspan != Some(2.0) {
+		t.Fatalf("the typed read carries colspan %#v, want 2", colspan)
+	}
+}
+
+func spanReadFromAPeersUpdate(t *testing.T) *Node {
+	t.Helper()
 	source := crdt.New()
 	fragment := source.GetXmlFragment("prosemirror")
 	tree := &Node{Type: "doc", Children: []*Node{spanTable([][2]int{{1, 1}, {1, 1}}, [][2]int{{2, 1}})}}
@@ -214,10 +221,12 @@ func TestRenderWritesASpanAsAPeersUpdateCarriesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if colspan := attrsOf[TableCellAttrs](read.Children[0].Children[1].Children[0].Attrs.Core).Colspan; colspan != Some(2.0) {
-		t.Fatalf("the typed read carries colspan %#v, want 2", colspan)
-	}
-	markdown, err := Render(read)
+	return read
+}
+
+func TestRenderWritesASpanAsAPeersUpdateCarriesIt(t *testing.T) {
+	t.Parallel()
+	markdown, err := Render(spanReadFromAPeersUpdate(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -20,7 +20,7 @@ func pathString(path BlockPath) string {
 
 func TestBlockPathOfPlacesBlocksInTablesAndContainers(t *testing.T) {
 	sequentialBlockIDs(t)
-	doc := parseFixture(t, "Intro.\n\n| # | Line | Due |\n| --- | --- | --- |\n| 1 | GDM backfill | Oct 1 |\n| 2 | Red-teamer loop | Today |\n\n- item\n  - nested\n")
+	doc := recorded(t, "Intro.\n\n| # | Line | Due |\n| --- | --- | --- |\n| 1 | GDM backfill | Oct 1 |\n| 2 | Red-teamer loop | Today |\n\n- item\n  - nested\n")
 	blockOf := func(quote string) string {
 		t.Helper()
 		r, err := FindQuote(doc, quote, nil)
@@ -370,8 +370,9 @@ func TestTableRowsColumnIsTheIndexDeleteTableColumnTakes(t *testing.T) {
 	}
 }
 
-func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
-	t.Parallel()
+type spanBudgetTables struct{ doc, before, spent, after *Node }
+
+func tablesSharingOneSpanBudget() map[string]spanBudgetTables {
 	cell := func(kind, value string, colspan, rowspan int) *Node {
 		return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Colspan: Some(float64(colspan)), Rowspan: Some(float64(rowspan))}}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: value}}}}}
 	}
@@ -388,29 +389,28 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 		}
 		return table
 	}
-	for _, test := range []struct {
-		name     string
-		unlisted func(before, spent *Node)
-	}{
-		{name: "every table listed"},
-		{name: "the spending table has no block id", unlisted: func(_, spent *Node) { spent.Attrs.BlockID = Attr[string]{} }},
-		{name: "the spending table repeats an earlier table's id", unlisted: func(before, spent *Node) { spent.Attrs.BlockID = before.Attrs.BlockID }},
+	tables := map[string]spanBudgetTables{}
+	for name, unlisted := range map[string]func(before, spent *Node){
+		"every table listed":                               nil,
+		"the spending table has no block id":               func(_, spent *Node) { spent.Attrs.BlockID = Attr[string]{} },
+		"the spending table repeats an earlier table's id": func(before, spent *Node) { spent.Attrs.BlockID = before.Attrs.BlockID },
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			before, spent, after := owners(), spending(), owners()
-			doc := &Node{Type: "doc", Children: []*Node{before, spent, after}}
-			EnsureBlockIDs(doc)
-			if test.unlisted != nil {
-				test.unlisted(before, spent)
-			}
-			markdown, err := Render(doc)
-			if err != nil {
-				t.Fatal(err)
-			}
-			spanned, wide, unspanned := strings.Index(markdown, "| Owner |  | Due | Notes |"), strings.Index(markdown, "| Wide |"), strings.Index(markdown, "| Owner | Due | Notes |")
-			if spanned < 0 || wide < spanned || unspanned < wide {
-				t.Fatalf("the renderer draws the tables at %d, %d and %d of %.300q, want the first with Owner's second column, then the spending table, then the last without it", spanned, wide, unspanned, markdown)
-			}
+		before, spent, after := owners(), spending(), owners()
+		doc := &Node{Type: "doc", Children: []*Node{before, spent, after}}
+		EnsureBlockIDs(doc)
+		if unlisted != nil {
+			unlisted(before, spent)
+		}
+		tables[name] = spanBudgetTables{doc, before, spent, after}
+	}
+	return tables
+}
+
+func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
+	t.Parallel()
+	for name, tables := range tablesSharingOneSpanBudget() {
+		t.Run(name, func(t *testing.T) {
+			doc, before, after := tables.doc, tables.before, tables.after
 			listed, err := TableRows(doc)
 			if err != nil {
 				t.Fatal(err)

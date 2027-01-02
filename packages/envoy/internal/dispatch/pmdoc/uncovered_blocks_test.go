@@ -24,72 +24,81 @@ func blocksByName(doc *Node) map[string]string {
 	return ids
 }
 
-func TestUncoveredBlocksIsWhatOfARemovalTheGuardDoesNotCover(t *testing.T) {
-	t.Parallel()
-	const (
-		nested = "- Parent\n  - Child\n- Other\n"
-		twice  = "- Parent\n  - First\n  - Second\n- Other\n"
-		lone   = "Intro.\n\n- Only\n"
-		quoted = "> Quoted.\n\nAfter.\n"
-		typed  = "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nAlpha.\n:::\n"
-	)
-	for _, test := range []struct {
-		name, markdown   string
-		block, find      string
-		named, uncovered []string
-	}{
+const (
+	nestedBlocks = "- Parent\n  - Child\n- Other\n"
+	twiceBlocks  = "- Parent\n  - First\n  - Second\n- Other\n"
+	loneBlocks   = "Intro.\n\n- Only\n"
+	quotedBlocks = "> Quoted.\n\nAfter.\n"
+	typedBlocks  = "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nAlpha.\n:::\n"
+)
+
+type uncoveredRow struct {
+	name, markdown   string
+	block, find      string
+	named, uncovered []string
+	removed          []int
+}
+
+func uncoveredRows() []uncoveredRow {
+	return []uncoveredRow{
 		{
-			name: "a list item under a guard on the item", markdown: twice, block: "list_item 0",
+			name: "a list item under a guard on the item", markdown: twiceBlocks, block: "list_item 0", removed: []int{0, 0},
 			named: []string{"list_item 0"},
 		},
 		{
-			name: "a list item under a guard on the list holding it", markdown: twice, block: "list_item 0",
+			name: "a list item under a guard on the list holding it", markdown: twiceBlocks, block: "list_item 0", removed: []int{0, 0},
 			named: []string{"bullet_list 0"},
 		},
 		{
-			name: "a list item under no guard", markdown: twice, block: "list_item 0",
+			name: "a list item under no guard", markdown: twiceBlocks, block: "list_item 0", removed: []int{0, 0},
 			uncovered: []string{"Parent", "bullet_list 1"},
 		},
 		{
-			name: "a list item under its paragraph alone", markdown: twice, block: "list_item 0",
+			name: "a list item under its paragraph alone", markdown: twiceBlocks, block: "list_item 0", removed: []int{0, 0},
 			named: []string{"Parent"}, uncovered: []string{"bullet_list 1"},
 		},
 		{
-			name: "a list item under its paragraph and one of its nested items", markdown: twice, block: "list_item 0",
+			name: "a list item under its paragraph and one of its nested items", markdown: twiceBlocks, block: "list_item 0", removed: []int{0, 0},
 			named: []string{"Parent", "First"}, uncovered: []string{"Second"},
 		},
 		{
-			name: "a list's only paragraph, which empties the list, under that paragraph", markdown: lone, block: "Only",
+			name: "a list's only paragraph, which empties the list, under that paragraph", markdown: loneBlocks, block: "Only", removed: []int{1},
 			named: []string{"Only"},
 		},
 		{
-			name: "a list's only paragraph, which empties the list, under another block", markdown: lone, block: "Only",
+			name: "a list's only paragraph, which empties the list, under another block", markdown: loneBlocks, block: "Only", removed: []int{1},
 			named: []string{"Intro."}, uncovered: []string{"bullet_list 0"},
 		},
 		{
-			name: "the whole text of a list's only item, under its paragraph", markdown: lone, find: "Only",
+			name: "the whole text of a list's only item, under its paragraph", markdown: loneBlocks, find: "Only", removed: []int{1},
 			named: []string{"Only"},
 		},
 		{
-			name: "the whole text of an item whose nested list takes its place, under the item", markdown: nested, find: "Parent",
+			name: "the whole text of an item whose nested list takes its place, under the item", markdown: nestedBlocks, find: "Parent", removed: []int{0, 0, 0},
 			named: []string{"list_item 0"},
 		},
 		{
-			name: "the whole text of an item whose nested list takes its place, under no guard", markdown: nested, find: "Parent",
+			name: "the whole text of an item whose nested list takes its place, under no guard", markdown: nestedBlocks, find: "Parent", removed: []int{0, 0, 0},
 			uncovered: []string{"Parent"},
 		},
-		{name: "part of a paragraph's text", markdown: lone, find: "Intro"},
+		{name: "part of a paragraph's text", markdown: loneBlocks, find: "Intro"},
 		{
-			name: "a quote's only paragraph, which empties the quote, under another block", markdown: quoted, block: "Quoted.",
+			name: "a quote's only paragraph, which empties the quote, under another block", markdown: quotedBlocks, block: "Quoted.", removed: []int{0},
 			named: []string{"After."}, uncovered: []string{"blockquote 0"},
 		},
 		{
-			name: "a typed block under the paragraph it holds", markdown: typed, block: "callout 0",
+			name: "a typed block under the paragraph it holds", markdown: typedBlocks, block: "callout 0", removed: []int{1},
 			named: []string{"Alpha."}, uncovered: []string{"callout 0"},
 		},
-	} {
+	}
+}
+
+func TestUncoveredBlocksIsWhatOfARemovalTheGuardDoesNotCover(t *testing.T) {
+	t.Parallel()
+	for _, test := range uncoveredRows() {
+
 		t.Run(test.name, func(t *testing.T) {
-			doc := parseFixture(t, test.markdown)
+			doc := recorded(t, test.markdown)
 			ids := blocksByName(doc)
 			idOf := func(name string) string {
 				t.Helper()
@@ -98,20 +107,7 @@ func TestUncoveredBlocksIsWhatOfARemovalTheGuardDoesNotCover(t *testing.T) {
 				}
 				return ids[name]
 			}
-			valid, err := ValidateDocument(doc, "BlockRemoval")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var removed []int
-			if test.block != "" {
-				removed, err = valid.BlockRemoval(idOf(test.block), nil)
-			} else {
-				var r Range
-				if r, err = FindQuote(doc, test.find, nil); err != nil {
-					t.Fatal(err)
-				}
-				removed, err = valid.TextblockRemoval(r)
-			}
+			valid, err := ValidateDocument(doc, "UncoveredBlocks")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -123,7 +119,7 @@ func TestUncoveredBlocksIsWhatOfARemovalTheGuardDoesNotCover(t *testing.T) {
 			for _, name := range test.uncovered {
 				want = append(want, idOf(name))
 			}
-			got := valid.UncoveredBlocks(removed, named)
+			got := valid.UncoveredBlocks(test.removed, named)
 			if !slices.Equal(got, want) {
 				t.Fatalf("UncoveredBlocks under %v = %v, want %v (%v)", test.named, got, want, test.uncovered)
 			}

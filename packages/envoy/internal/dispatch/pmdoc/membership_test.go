@@ -137,10 +137,7 @@ func TestTheBoundaryRowsOfTheSpec(t *testing.T) {
 			return CheckMark("paragraph", "link", map[string]any{"nested": crafted.NestedValue(maxMarkAttrNesting + 1)})
 		}, []string{"paragraph", "link", "nested", fmt.Sprintf("more than %d arrays and objects", maxMarkAttrNesting)}, false},
 		{"a pasted ask has null server-owned attributes", func() error {
-			doc, err := Parse(":::ask{#pasted-ask}\nWhich option?\n:::\n")
-			if err != nil {
-				return err
-			}
+			doc := recorded(t, ":::ask{#pasted-ask}\nWhich option?\n:::\n")
 			ask := doc.Children[0]
 			raw := ask.Attrs.asMap(ask.Type, false)
 			server := ServerAttributes(ask.Type)
@@ -223,12 +220,9 @@ func TestCountAndOrderRulesAreNotJudged(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			doc, err := Parse(row.markdown + "\nUnchanged [link](https://example.com).\n")
-			if err != nil {
-				t.Fatal(err)
-			}
+			doc := recorded(t, row.markdown+"\nUnchanged [link](https://example.com).\n")
 			row.change(doc.Children[0])
-			err = doc.Validate()
+			err := doc.Validate()
 			if row.refusal == "" {
 				if err != nil {
 					t.Fatalf("Validate() = %v, want the any-order ask admitted", err)

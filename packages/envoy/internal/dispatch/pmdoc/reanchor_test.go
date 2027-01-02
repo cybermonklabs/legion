@@ -48,15 +48,9 @@ func sameError(left, right error) bool {
 
 func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int64) reanchorStats {
 	t.Helper()
-	marked, err := Parse(markdown)
-	if err != nil {
-		t.Fatalf("%s: Parse refused it (%T)", name, err)
-	}
+	marked := recorded(t, markdown)
 	refs := placeAnchorMarks(marked, count, seed)
-	target, err := Parse(markdown)
-	if err != nil {
-		t.Fatalf("%s: Parse refused it (%T)", name, err)
-	}
+	target := recorded(t, markdown)
 
 	type anchor struct {
 		quote string
@@ -103,7 +97,7 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 	reused, reusedFragment := writeTree(t, marked, crdt.WithClientID(7))
 
 	perCallOutcomes := make([]reanchorOutcome, len(anchors))
-	err = perCall.TransactE(func(txn *crdt.Transaction) error {
+	err := perCall.TransactE(func(txn *crdt.Transaction) error {
 		if err := Update(txn, perCallFragment, target); err != nil {
 			return err
 		}
@@ -229,7 +223,7 @@ func TestReanchorReuseMatchesPerCall(t *testing.T) {
 
 func TestQuoteFinderAnswersLikeFindQuote(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse(strings.Join([]string{
+	doc := recorded(t, strings.Join([]string{
 		"# Title of the spec",
 		"The quick brown fox jumps over the lazy dog. The quick brown fox sleeps.",
 		"## Design notes",
@@ -237,10 +231,7 @@ func TestQuoteFinderAnswersLikeFindQuote(t *testing.T) {
 		"- the quick item\n- another item with spaces",
 		"| Name | Value |\n| --- | --- |\n| café | 😀 |",
 		"```go\nfmt.Println(\"quick\")\n```",
-	}, "\n\n") + "\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, "\n\n")+"\n")
 	at := func(value int) *int { return &value }
 	queries := []struct {
 		quote      string
@@ -403,10 +394,7 @@ func TestMarkWriterRefusesInMarkRangesOrder(t *testing.T) {
 	})
 
 	t.Run("refusals after the read", func(t *testing.T) {
-		tree, err := Parse("Text\n\n```\ncode\n```\n")
-		if err != nil {
-			t.Fatal(err)
-		}
+		tree := recorded(t, "Text\n\n```\ncode\n```\n")
 		doc, frag := writeTree(t, tree)
 		code, err := FindQuote(tree, "code", nil)
 		if err != nil {
