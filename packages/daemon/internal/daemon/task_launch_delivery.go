@@ -22,6 +22,11 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 	if err != nil {
 		return err
 	}
+	for i, launch := range launches {
+		if launches[i], err = w.saveReportedSession(ctx, snapshot, launch); err != nil {
+			return err
+		}
+	}
 	w.taskEnds.read(snapshot, launches)
 	for _, launch := range launches {
 		if err := w.markSettledTask(ctx, snapshot, launch); err != nil {
@@ -32,6 +37,26 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 		}
 	}
 	return nil
+}
+
+// saveReportedSession saves the session, and where it is missing the process, of a launch that Dispatch confirmed
+// and has the report of. A daemon that ended after the confirmation saved neither, and no start comes back to a
+// task that has its report.
+func (w *workflowRuntime) saveReportedSession(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) (store.SavedTaskLaunch, error) {
+	a, _ := taskAttemptOf(snapshot, launch.Attempt)
+	if launch.Session != "" || a.Report == nil || isOutsideTaskLaunch(launch) && outsideTaskNeverStarted(launch) {
+		return launch, nil
+	}
+	for _, bound := range a.Launches {
+		if bound.Session == "" || bound.BindingID != launch.BindingID || !a.Report.ForLaunch(launch.Issue, launch.Attempt, launch.Launch, bound.Session) {
+			continue
+		}
+		if err := w.bootStore.RecordTaskSession(ctx, launch, bound.Session); err != nil {
+			return launch, err
+		}
+		return w.bootStore.FollowTaskSession(ctx, launch)
+	}
+	return launch, nil
 }
 
 func (w *workflowRuntime) markSettledTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) error {
