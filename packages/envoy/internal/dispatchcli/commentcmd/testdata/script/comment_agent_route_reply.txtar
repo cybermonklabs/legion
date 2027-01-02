@@ -1,0 +1,40 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 direct.route
+fake-route dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/comments posted.route
+
+# comment reply ID --delivery to a post to an agent reads the post once and writes one POST /api/v2/agents/{session_id}/comments with the session, the reply id and the mode. It never posts to /direct-replies, and the output names in whose name it wrote.
+dispatch-exit 0 comment reply cf893806-5b3c-4e3a-98d2-2c78443dd280 --delivery steer --body 'Rebased on main.'
+stdout 'person sami@theorem\.dev'
+fake-count dispatch GET /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 1
+fake-count dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/comments 1
+fake-count dispatch POST /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280/direct-replies 0
+fake-field dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/comments /delivery 1 '^steer$'
+fake-field dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/comments /reply_to 1 '^cf893806-5b3c-4e3a-98d2-2c78443dd280$'
+fake-field dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/comments /body 1 '^Rebased on main\.$'
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/comments/{id}": {"get": {"parameters": [{"in": "path", "name": "id"}, {"in": "query", "name": "session"}]}}, "/api/v2/issues/{key}/comments": {"get": {}, "post": {}}, "/api/v2/comments/{id}/direct-replies": {"post": {"parameters": [{"in": "query", "name": "follow_up"}]}}, "/api/v2/agents/{session_id}/messages": {"post": {}}, "/api/v2/me": {"get": {}}, "/api/v2/agents/{session_id}/comments": {"post": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"body": {}, "delivery": {}, "reply_to": {}}}}}}}}}}
+
+-- posted.route --
+[{"status": 201, "body_file": "posted.json"}]
+
+-- posted.json --
+{"id": "b0b0b0b0-5b3c-4e3a-98d2-2c78443dd282", "issue_key": null, "direct_session_id": "01a2d63d-0000-7000-8000-000000000001", "reply_to": "cf893806-5b3c-4e3a-98d2-2c78443dd280", "body": "Rebased on main.", "author": {"kind": "person", "id": "sami@theorem.dev"}, "deliveries": [{"attempt": 1, "state": "delivered", "delivery": "steer", "session_id": "01a2d63d-0000-7000-8000-000000000001"}]}
+
+-- direct.route --
+[{"body_file": "direct.json"}]
+
+-- direct.json --
+{"id": "cf893806-5b3c-4e3a-98d2-2c78443dd280", "issue_key": null, "direct_session_id": "01a2d63d-0000-7000-8000-000000000001", "body": "Please rebase.", "author": {"kind": "person", "id": "sami@theorem.dev"}, "deliveries": [{"attempt": 1, "state": "delivered", "delivery": "btw", "session_id": "01a2d63d-0000-7000-8000-000000000001"}]}
+
+-- issuepost.route --
+[{"body_file": "issuepost.json"}]
+
+-- issuepost.json --
+{"id": "ae11c0de-5b3c-4e3a-98d2-2c78443dd281", "issue_key": "DSP-7", "body": "The check failed.", "author": {"kind": "person", "id": "sami@theorem.dev"}}

@@ -44,6 +44,11 @@ func runCommentReply(ctx context.Context, x dispatchcli.Exec, args []string) err
 	if x.DryRun() {
 		return dryRun(x, field{"reply_to", args[0]}, field{"body", body}, field{"mentions", targetsOf(mentions)}, field{"delivery", orNil(optional(x, "delivery"))})
 	}
+	if hasDelivery {
+		if err := requireAgentRoute(ctx, x); err != nil {
+			return err
+		}
+	}
 	read, err := repliedComment(ctx, x, args[0], id, hasDelivery)
 	if err != nil {
 		return err
