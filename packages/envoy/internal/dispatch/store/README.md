@@ -308,6 +308,7 @@ lock table public.<dropped>, public.<dropped too> in access exclusive mode nowai
 Behind `nowait` for the busy table, the runner could use up its retries, since that table is seldom free at any one moment.
 While the migration waits, it holds nothing that a save wants, so it closes no circle with one, and a read of the busy table waits at most 500 ms for each try.
 Files that run one after another can hold back one request in turn, and then their waits add up: three of them take up to 1.5 s.
+
 Many functions go into a file of their own ahead of the one that installs their triggers, since a function locks no table and would keep the tables locked while it is made.
 That file only adds functions: one that a trigger calls already changes in the file that holds the locks.
 The tables of `contentStampedAlone` get their triggers in a file each, since their writers seldom leave them free at one moment.
