@@ -57,12 +57,12 @@ groups:
         annotations:
           summary: The two stores of the role groups' records have differed for 5 minutes, and the roles go on with only one of them.
       - alert: envoy_role_no_listener
-        expr: (max(last_over_time(envoy_listener_role_pass_subscribed[2m])) < 1 or absent_over_time(envoy_listener_role_pass_subscribed[2m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > 0
+        expr: (max(last_over_time(envoy_listener_role_pass_subscribed[2m])) < 1 or max(absent_over_time(envoy_listener_role_pass_subscribed[2m]))) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > 0
         for: 3m
         annotations:
           summary: For 3 minutes no listener has taken the sends that the role service hands over, so the messages for roles that the listeners serve wait.
       - alert: envoy_role_no_service
-        expr: (max(last_over_time(envoy_role_service_ready[2m])) < 1 or absent_over_time(envoy_role_service_ready[2m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > 0
+        expr: (max(last_over_time(envoy_role_service_ready[2m])) < 1 or max(absent_over_time(envoy_role_service_ready[2m]))) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > 0
         for: 3m
         annotations:
           summary: For 3 minutes no copy of the role service has been ready, so every message that a program sends through it waits.
@@ -298,7 +298,7 @@ groups:
           owner: fanout
           summary: For 2 minutes a slice of fan-out has missed a copy by more than 2 seconds, so mail of its sessions waits.
       - alert: envoy_fanout_unreported
-        expr: (count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < 8 or absent_over_time(envoy_fanout_partition_late_seconds[1m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > 0
+        expr: (count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < 8 or max(absent_over_time(envoy_fanout_partition_late_seconds[1m]))) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > 0
         for: 1m
         annotations:
           owner: fanout

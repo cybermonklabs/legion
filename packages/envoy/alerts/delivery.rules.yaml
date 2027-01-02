@@ -121,7 +121,7 @@ rules:
 
   - name: envoy_role_no_listener
     summary: For 3 minutes no listener has taken the sends that the role service hands over, so the messages for roles that the listeners serve wait.
-    expr: '(max(last_over_time(envoy_listener_role_pass_subscribed[2m])) < ${listeners} or absent_over_time(envoy_listener_role_pass_subscribed[2m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > ${wanted}'
+    expr: '(max(last_over_time(envoy_listener_role_pass_subscribed[2m])) < ${listeners} or max(absent_over_time(envoy_listener_role_pass_subscribed[2m]))) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > ${wanted}'
     for: 3m
     params:
       listeners:
@@ -133,7 +133,7 @@ rules:
 
   - name: envoy_role_no_service
     summary: For 3 minutes no copy of the role service has been ready, so every message that a program sends through it waits.
-    expr: '(max(last_over_time(envoy_role_service_ready[2m])) < ${copies} or absent_over_time(envoy_role_service_ready[2m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > ${wanted}'
+    expr: '(max(last_over_time(envoy_role_service_ready[2m])) < ${copies} or max(absent_over_time(envoy_role_service_ready[2m]))) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > ${wanted}'
     for: 3m
     params:
       copies:
@@ -563,7 +563,7 @@ rules:
   - name: envoy_fanout_unreported
     owner: fanout
     summary: For 2 minutes one of fan-out's 8 slices has reported no value, so nobody knows whether its sessions get their mail.
-    expr: '(count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or absent_over_time(envoy_fanout_partition_late_seconds[1m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}'
+    expr: '(count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or max(absent_over_time(envoy_fanout_partition_late_seconds[1m]))) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}'
     for: 1m
     params:
       slices:
