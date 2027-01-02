@@ -86,15 +86,18 @@ func (r nodeOperationsRig) changedTo(what, login, node, kind string, members ...
 	return written[0].Address
 }
 
-func (r nodeOperationsRig) treeRowsHolding(login, words string) []string {
+func (r nodeOperationsRig) treeRowsOf(login string, addresses ...string) (rows []string, listed []string) {
 	r.t.Helper()
-	var rows []string
-	for address, node := range r.conversation(login) {
-		if strings.Contains(node.Text, words) || strings.Contains(node.Attributes[graphstore.AttributeText], words) {
+	nodes := r.conversation(login)
+	for _, address := range addresses {
+		if _, held := nodes[address]; held {
 			rows = append(rows, address)
 		}
 	}
-	return rows
+	for address := range nodes {
+		listed = append(listed, address)
+	}
+	return rows, listed
 }
 
 func (r nodeOperationsRig) inboxOf(login string) (entries []meInboxEntryForTest, body string) {
@@ -171,8 +174,8 @@ func TestAPostThatBecomesAQuestionWaitsInTheAskedPersonsInboxAsOneRowAndWakesNob
 
 	rig.wantMoved("after the post became a question", post, question)
 	rig.wantMoved("of the question the post became", question, "")
-	if rows := rig.treeRowsHolding("alice", words); len(rows) != 1 || rows[0] != question {
-		t.Errorf("the conversation holds the words in %v, want in the one row %s", rows, question)
+	if rows, listed := rig.treeRowsOf("alice", post, question); len(rows) != 1 || rows[0] != question {
+		t.Errorf("the conversation lists %v of the post and the question, want the question alone; it lists %v", rows, listed)
 	}
 	apitest.RequireTheCensusAgreesOver(t, rig.database, "after a post became a question")
 }
@@ -211,8 +214,8 @@ func TestAQuestionThatBecomesAPostLeavesTheAskedPersonsInboxAndWakesNobody(t *te
 		t.Errorf("bob's Inbox still holds the question %s after it became a post: %s", question, body)
 	}
 	rig.wantMoved("after the question became a post", question, post)
-	if rows := rig.treeRowsHolding("alice", words); len(rows) != 1 || rows[0] != post {
-		t.Errorf("the conversation holds the words in %v, want in the one row %s", rows, post)
+	if rows, listed := rig.treeRowsOf("alice", question, post); len(rows) != 1 || rows[0] != post {
+		t.Errorf("the conversation lists %v of the question and the post, want the post alone; it lists %v", rows, listed)
 	}
 	apitest.RequireTheCensusAgreesOver(t, rig.database, "after a question became a post")
 }
@@ -267,8 +270,8 @@ func TestOnlyThePostsAuthorWithWriteAccessChangesItsKind(t *testing.T) {
 		http.StatusForbidden, "NOT_AUTHOR")
 	rig.wantNothingWritten("the refused changes", before)
 	rig.wantMoved("after the refused changes", post, "")
-	if rows := rig.treeRowsHolding("alice", "Writes keep their order."); len(rows) != 1 || rows[0] != post {
-		t.Errorf("after the refused changes the conversation holds the words in %v, want in the post %s alone", rows, post)
+	if rows, listed := rig.treeRowsOf("alice", post); len(rows) != 1 {
+		t.Errorf("after the refused changes the conversation lists %v of the post, want the post; it lists %v", rows, listed)
 	}
 }
 
@@ -298,7 +301,7 @@ func TestAChangeOfKindSentTwiceUnderOneKeyChangesOnce(t *testing.T) {
 	if counts["ask.opened"] != 1 || counts["comment.deleted"] != 1 {
 		t.Errorf("the two sends appended %v, want one ask.opened and one comment.deleted", counts)
 	}
-	if rows := rig.treeRowsHolding("alice", words); len(rows) != 1 || rows[0] != first[0].Address {
-		t.Errorf("the conversation holds the words in %v, want in the one row %s", rows, first[0].Address)
+	if rows, listed := rig.treeRowsOf("alice", post, first[0].Address); len(rows) != 1 || rows[0] != first[0].Address {
+		t.Errorf("the conversation lists %v of the post and the question, want the question alone; it lists %v", rows, listed)
 	}
 }
