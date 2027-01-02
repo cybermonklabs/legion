@@ -46,6 +46,16 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
+      - alert: envoy_role_message_unplaced
+        expr: sum(increase(envoy_role_service_unplaced_messages_total[10m])) > 0
+        for: 0s
+        annotations:
+          summary: A role message was stored whose projects cannot be read, so nobody gets it.
+      - alert: envoy_role_group_stores_differ
+        expr: max(envoy_role_service_group_stores_differ) > 0
+        for: 5m
+        annotations:
+          summary: The two stores of the role groups' records have differed for 5 minutes, and the roles go on with only one of them.
       - alert: envoy_role_group_listeners_differ
         expr: max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > 0
         for: 1m

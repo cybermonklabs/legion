@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While the read service is away, and for 5 minutes after it is back, `envoy-role-service` no longer calls a native session gone or unresponsive because its presence is old or missing. A soft claim of its role, a question who holds the role and a send that needs to know hear `unavailable` then, and a hard claim still gets the role. Before, an outage of the read service of 5 minutes made each session at work look absent, so another one could take its role. One read of a presence now ends after 5 seconds in all.
+time: 2026-12-31T03:10:00Z
+custom:
+  Issue: INFRA-8535
