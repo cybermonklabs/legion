@@ -302,6 +302,11 @@ func daemonSources(ref string) (map[string]string, error) {
 		sources[name] = string(rest[:size])
 		output = rest[size+1:]
 	}
+	for name := range sources {
+		if checkedOut, err := os.ReadFile(name); err == nil {
+			sources[name] = string(checkedOut)
+		}
+	}
 	return sources, nil
 }
 
