@@ -338,7 +338,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	var partiesBefore threads.Parties
 	threads.ReadParties(&partiesBefore, map[string]struct{}{}, conversationkit.MentionedInBody(r.Context(), pmdoc.ReadBodyPartyReferences(comment.Body, s.Deps.Origins)))
-	addresses, err := conversationkit.Of(s.Server).ReadRoleAddresses(r.Context(), tx, parties.Targets)
+	addresses, err := conversationkit.Of(s.Server).ReadRoleAddresses(r.Context(), tx, actor, comment.IssueKey, parties.Targets)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -348,7 +348,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		if len(existingMentions)+len(addedMentions) >= maxCommentMentions {
 			break
 		}
-		if _, had := existingTargets[target]; had || conversationkit.NamesLegionRole(target) && slices.Contains(partiesBefore.Targets, target) {
+		if _, had := existingTargets[target]; had || strings.HasPrefix(target, "role:") && slices.Contains(partiesBefore.Targets, target) {
 			continue
 		}
 		address := addresses.Of(target)

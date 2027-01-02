@@ -270,7 +270,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	var marksAgentRead string
 	start, err := core.ResolveThenLock(r.Context(),
 		func(ctx context.Context) (CommentResolution, error) {
-			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
+			return s.resolveCommentDeliveries(ctx, owner, actor, input, mentionTargets, delivery)
 		},
 		func(ctx context.Context, resolved CommentResolution) (commentWrite, error) {
 			return s.beginCommentWrite(ctx, owner, resolved, write, func(ctx context.Context, tx pgx.Tx) (err error) {

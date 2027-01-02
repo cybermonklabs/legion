@@ -4345,6 +4345,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An agent in a free place of its issue's pod, a task agent and an agent with a plan's name claim their own names, and no session claims the token of the role's name.
   So where a comment or a message names a role by that token, Dispatch writes the address of the role's agent as its target (`ReadRoleAddresses`, `internal/dispatch/api/core/conversationkit/role_addresses.go`).
   A holder that claims the role's own name keeps its messages, and a holder that the writer does not see is left out.
+  An agent that holds a role of the issue can name another role of it without the rest of the token, as in `role:architect`.
   A message that an agent publishes through Envoy to that token is kept for nobody until its hour ends.
 
 - The listener's frame also leaves out a `references_changed` entry that names a hidden project in any of its fields or no project at all, and the text of a reply whose source the listener does not know.

@@ -56,7 +56,7 @@ func (resolved CommentResolution) routeSuppression() (suppressed bool, suppresse
 }
 
 func (s *Server) resolveCommentDeliveries(
-	ctx context.Context, owner core.Owner, input core.CommentInput, targets []string, delivery string,
+	ctx context.Context, owner core.Owner, writer model.Actor, input core.CommentInput, targets []string, delivery string,
 ) (CommentResolution, error) {
 	if len(targets) == 0 {
 		return CommentResolution{}, nil
@@ -69,7 +69,7 @@ func (s *Server) resolveCommentDeliveries(
 	if err != nil {
 		return CommentResolution{}, err
 	}
-	addresses, err := s.ReadRoleAddresses(ctx, pool, append(slices.Clone(targets), route.route))
+	addresses, err := s.ReadRoleAddresses(ctx, pool, writer, owner.IssueKey, append(slices.Clone(targets), route.route))
 	if err != nil {
 		return CommentResolution{}, err
 	}
