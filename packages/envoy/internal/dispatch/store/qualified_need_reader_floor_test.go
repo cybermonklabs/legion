@@ -715,7 +715,7 @@ func TestBeginFencesOnlyWithALiveReplicaAtBlockSchema25AndOneToken(t *testing.T)
 // 24 that registered stay tracked once the registry has deleted their rows, so begin returns both.
 func TestBeginReturnsEveryTrackedInstanceAfterTheRegistryPrunedIt(t *testing.T) {
 	t.Parallel()
-	pool := store.OpenLatestMigratedTestStore(t).Pool
+	pool := store.OpenTestStore(t).Pool
 	first, second := registerLive(t, pool, 22), registerLive(t, pool, 24)
 	registerLive(t, pool, 25)
 	want := sortedIDs(first, second)
