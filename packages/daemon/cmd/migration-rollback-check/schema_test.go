@@ -974,7 +974,8 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // controls pass: a PRIMARY KEY of a new name, a UNIQUE constraint of a new name on a table in public of
 // such a name, whose reason gives that name alone, one of a temporary table, and one of a temporary
 // table that a string creates. A previous daemon with no Go source, with only a test file, or with only
-// a Go file under testdata, fails the check, which then cannot read these names. A case says whether
+// a Go file under testdata, fails the check, which then cannot read these names, and so does a previous
+// migration that does not parse, also where the Go source gives such names. A case says whether
 // the previous release has the Go source, and the error that check fails with, if any.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
@@ -1108,6 +1109,8 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		{"control: a table of a new name", "create table probe_rows (id integer);", true, nil, "", nil},
 		{"control: a table of a name that the source only drops", "create table claims_leftover (id integer);", true, nil, "", nil},
 		{"control: a table of a name that only a test of the source creates", "create table claims_probe (id integer);", true, nil, "", nil},
+		{"a previous migration that does not parse, where the Go source gives such names", "create table probe_rows (id integer);", true, nil,
+			"cannot parse previous migration " + previous, map[string]string{previous: "create table oops (;\n"}},
 		{"a previous daemon with no Go source", "create table probe_rows (id integer);", false, nil, noSource, nil},
 		{"a previous daemon with only a test file", "create table probe_rows (id integer);", false, nil, noSource,
 			map[string]string{daemon + "/internal/store/claim_indexes_test.go": testOnly}},
