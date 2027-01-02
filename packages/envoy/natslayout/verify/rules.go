@@ -692,6 +692,9 @@ func fiveTokenCreate(j *judge) {
 		return
 	}
 	for _, o := range j.occupants() {
+		if j.movesTheLog(o) {
+			continue
+		}
 		for _, allow := range o.grant.Publish {
 			allowed := natsgrant.Permissions{Publish: []string{allow}, PublishDeny: o.grant.PublishDeny}
 			if publishes(allowed, jsAPI+"CONSUMER.CREATE.*") || publishes(allowed, jsAPI+"CONSUMER.DURABLE.CREATE.>") {

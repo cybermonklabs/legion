@@ -95,7 +95,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		return o.run(t.Context(), word, func() (kubernetes.Interface, error) { return kube, nil }, t.Logf)
 	}
 	ends := testnats.Connect(t, h.old.URL())
-	for _, word := range []string{"copy", "compare", "switch", "switch", "compare"} {
+	for _, word := range []string{"copy", "compare", "switch", "back", "switch", "switch", "compare"} {
 		require.NoError(t, run(word), word)
 	}
 	testwait.Until(t, "the programs to lose the old servers", func() (string, bool) {
