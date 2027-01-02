@@ -628,11 +628,11 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 					}
 				}
 			}
-			reads, err := readGraphFacts(record, deps, due)
+			inARole, err := sessionsInARole(record, deps, due)
 			if err != nil {
 				return fmt.Errorf("record the batch's outcome: %w", err)
 			}
-			holds, recorded, err := recordBatch(record, deps, outcomes, holder, deliveredGraph(due, reads, time.Now()))
+			holds, recorded, err := recordBatch(record, deps, outcomes, holder, deliveredGraph(due, inARole, time.Now()))
 			if err != nil {
 				return err
 			}
@@ -1131,7 +1131,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 			// Sent to nobody and recorded nowhere: the mention's own intent delivered this comment
 			// to that session (D4, decidePostIntentCopy). The subject goes into neither
 			// published_destinations nor refused_destinations - that record is what says the
-			// session was sent the event (deliveryaudit, deliveredGraph) - and the
+			// session was sent the event (deliveryaudit) - and the
 			// event is published all the same, this copy being nothing it still owes (owedKeys).
 		case waiting:
 			// Sent to nobody yet: a mention of this comment is still being sent to that session,
@@ -1419,8 +1419,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take,
 		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, recipientBatched, closing,
 		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown, deps.triesOpenedAt, accounted}
-	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
-		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
+	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, nil, reached.claims)
 	if err != nil {
 		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}

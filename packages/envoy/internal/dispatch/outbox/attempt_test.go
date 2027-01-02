@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -451,8 +450,7 @@ func TestASingleRoleAcknowledgementAdmitsNoBatchedSessionRecipient(t *testing.T)
 		outcome: outcome{id: event.ID, state: published, reached: []string{roleTopic, subject}, batched: []string{subject}},
 	}
 	sent.outcome.recipients = deps.lookupPathRecipients(sent)
-	reached := deliveredGraph([]*batchEvent{sent}, &graphReads{}, time.Now())
-	if holds, _, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, reached); err != nil || holds {
+	if holds, _, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, graphWrite{}); err != nil || holds {
 		t.Fatalf("record the mixed evidence after the take was lost: holds=%t, err=%v", holds, err)
 	}
 	row := readEventRow(t, database, event.ID)
@@ -465,9 +463,5 @@ func TestASingleRoleAcknowledgementAdmitsNoBatchedSessionRecipient(t *testing.T)
 	}}
 	if !slices.Equal(rows, want) {
 		t.Errorf("mixed evidence has recipient rows %+v, want only the acknowledged role %+v", rows, want)
-	}
-	deliveries := history(t, database, graphstore.KindComment, "reply", graphstore.TupleDeliveredTo)
-	if len(deliveries) != 1 || deliveries[0].ToKind != graphstore.KindRole || deliveries[0].ToID != "reviewer" {
-		t.Errorf("mixed evidence has deliveries %+v, want the role alone and no session delivery", deliveries)
 	}
 }

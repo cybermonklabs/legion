@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -604,27 +603,17 @@ func TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass(t *testing.T) {
 }
 
 // A fast batch's answer is no proof of a store once another take holds the publisher hold, so the
-// record of a batch answered after the hold went states no delivery of the copies it covered. A copy
+// record of a batch answered after the hold went names no session for the copies it covered. A copy
 // sent alone is a delivery whoever holds it.
 func TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
 	scene.routeToReader(t)
 	events := make([]model.Event, 5)
-	comments := make([]string, len(events))
 	for index := range events {
-		comments[index] = fmt.Sprintf("00000000-0000-0000-0009-%012d", index+1)
-		events[index] = model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.CommentEventPayload{Comment: model.Comment{ID: comments[index], Body: "copied"}}}
+		events[index] = copiedComment(index + 1)
 	}
 	written := appendEvents(t, scene.database, scene.broker, events...)
-	deliveries := func() []int {
-		counts := make([]int, len(comments))
-		for index, comment := range comments {
-			counts[index] = len(history(t, scene.database, graphstore.KindComment, comment, graphstore.TupleDeliveredTo))
-		}
-		return counts
-	}
 	last := scene.proxy.WithholdFrom(laneReaderSubject(), laneEventKey(written[4]))
 	defer last.Drop()
 	run := scene.scanToTheCopies(t, laneReads(), written, func() {})
@@ -635,8 +624,8 @@ func TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold(t *testing.T)
 	if calls, _ := scene.publisher.snapshot(); !run.end.fenced || len(calls) != 2 || len(calls[1].items) != 4 || calls[1].outcome.Stored != 4 {
 		t.Fatalf("setup: the pass ended %+v with batches %+v, want it fenced by its record after a covered batch of 4 copies", run.end, calls)
 	}
-	if got := deliveries(); !slices.Equal(got, []int{1, 0, 0, 0, 0}) {
-		t.Fatalf("the record without the hold states %v deliveries of the comments, want one of the first, which went alone, and none of the batch's", got)
+	if got := scene.timesNamed(t, written); !slices.Equal(got, []int{1, 0, 0, 0, 0}) {
+		t.Fatalf("after the record without the hold the events name the session %v times, want once in the first, whose copy went alone, and never in the batch's", got)
 	}
 	next := New(scene.outbox.deps)
 	hold := takeHold(t, next)
@@ -646,8 +635,8 @@ func TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold(t *testing.T)
 	if end := next.scan(t.Context(), hold); end != (scanEnd{}) {
 		t.Fatalf("the next holder's scan ended %+v", end)
 	}
-	if got := deliveries(); !slices.Equal(got, []int{1, 1, 1, 1, 1}) {
-		t.Fatalf("once the next holder sent the copies again the store states %v deliveries of the comments, want one of each", got)
+	if got := scene.timesNamed(t, written); !slices.Equal(got, []int{1, 1, 1, 1, 1}) {
+		t.Fatalf("once the next holder sent the copies again the events name the session %v times, want once in each", got)
 	}
 	scene.assertStoredOn(t, written, append(laneSubjectsOf("comment.created"), laneReaderSubject())...)
 }

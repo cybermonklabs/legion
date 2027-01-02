@@ -514,8 +514,7 @@ func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, id, delivered := deliveredItem(event)
-		mention, reached := mentionReached(event)
+		session, reached := mentionReached(event)
 		followed := newWanted()
 		if err := addFollowerRoutes(event, followed, &destinations{seen: map[string]struct{}{}}); err != nil {
 			t.Fatal(err)
@@ -524,7 +523,7 @@ func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 			"parties": namedTargets(event), "urgency": item.Urgency, "asks": slices.Sorted(maps.Keys(followed.asks)),
 			"roles": addressedRoles(event), "thread": eventThread(event), "document": commentedDocument(event),
 			"mentions": carriesMentionIntents(event), "summary": item.PayloadSummary, "reply": item.InReplyTo,
-			"follower": followerSession(event), "delivered": []any{id, delivered}, "reached": []any{mention.comment, mention.session, reached},
+			"follower": followerSession(event), "reached": []any{session, reached},
 		}
 	}
 	asked := model.Ask{ID: "a-1", Question: "Ship it?", Urgency: "high"}
@@ -533,7 +532,7 @@ func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 	none := map[string]any{
 		"parties": []string(nil), "urgency": "", "asks": []string(nil),
 		"roles": []string(nil), "thread": "", "document": "", "mentions": false, "reply": "",
-		"follower": "", "delivered": []any{"", false}, "reached": []any{"", "", false},
+		"follower": "", "reached": []any{"", false},
 	}
 	for _, tc := range []struct {
 		kind    string
@@ -545,13 +544,13 @@ func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 			Mentions: []model.Mention{{Target: "role:reviewer", Delivery: "steer"}},
 		}}, map[string]any{
 			"roles": []string{"reviewer"}, "thread": "c-0", "document": "doc-1", "mentions": true, "reply": "c-0",
-			"summary": "TEST-1 comment created: look", "delivered": []any{"c-1", true},
+			"summary": "TEST-1 comment created: look",
 		}},
 		{"comment.answered", model.CommentEventPayload{Comment: model.Comment{ID: "c-2", Body: "yes", ReplyTo: new("c-1"), AskID: new("a-1")}}, map[string]any{
-			"reply": "a-1", "summary": "TEST-1 comment answered: yes", "delivered": []any{"c-2", true},
+			"reply": "a-1", "summary": "TEST-1 comment answered: yes",
 		}},
 		{"comment.delivery", model.CommentDeliveryEventPayload{CommentID: "c-1", State: model.DeliveryStateSent, SessionID: new(" s-1 ")}, map[string]any{
-			"summary": "TEST-1 comment delivery", "reached": []any{"c-1", "s-1", true},
+			"summary": "TEST-1 comment delivery", "reached": []any{"s-1", true},
 		}},
 		{"message.created", model.MessageEventPayload{Message: model.Message{
 			ID: "m-1", Body: "go", Target: new("role:reviewer"), InReplyTo: new("m-0"),

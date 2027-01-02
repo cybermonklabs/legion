@@ -19758,7 +19758,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestCommentRouteSuppressionAppliesOnlyToTheCreationRoute"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestCommentRouteSuppressionFollowsTheResolvedHolder"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestCommentRouteSuppressionFollowsTheResolvedHolder"]]
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestDeliveredToIsAPointFactTheFenceDoesNotDrop"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestDeliveredToIsAPointFactTheFenceDoesNotDrop"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestEnvelopePayloadStatesWhetherTheEventIsQuiet"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestEnvelopePayloadStatesWhetherTheEventIsQuiet"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestEveryDenialNamesItsDestination"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestEveryDenialNamesItsDestination"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery"]	300	-

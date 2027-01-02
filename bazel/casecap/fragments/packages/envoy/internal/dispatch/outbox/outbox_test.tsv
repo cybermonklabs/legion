@@ -142,7 +142,6 @@
 ["TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions"]	300
 ["TestCommentRouteSuppressionAppliesOnlyToTheCreationRoute"]	300
 ["TestCommentRouteSuppressionFollowsTheResolvedHolder"]	300
-["TestDeliveredToIsAPointFactTheFenceDoesNotDrop"]	300
 ["TestEnvelopePayloadStatesWhetherTheEventIsQuiet"]	300
 ["TestEveryDenialNamesItsDestination"]	300
 ["TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery"]	300

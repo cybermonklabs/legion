@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -36,26 +36,25 @@ func TestTheOutboxReadsEveryFormOfARecordedNameAsOne(t *testing.T) {
 		return model.WriteRecipient{Kind: "session", ID: id, State: "routed"}
 	}
 	for _, row := range []struct {
-		subject, key, recorded, node string
-		routed                       []model.WriteRecipient
+		subject, key, recorded string
+		routed                 []model.WriteRecipient
 	}{
-		{subject: s1, key: s1, recorded: s1, node: "session s1", routed: []model.WriteRecipient{session("s1")}},
-		{subject: dispatchForm(t, contracts.NoProject, "s1"), key: s1, recorded: s1, node: "session s1",
+		{subject: s1, key: s1, recorded: s1, routed: []model.WriteRecipient{session("s1")}},
+		{subject: dispatchForm(t, contracts.NoProject, "s1"), key: s1, recorded: s1,
 			routed: []model.WriteRecipient{session("s1")}},
-		{subject: dispatchForm(t, "TT", "s1"), key: s1, recorded: s1, node: "session s1",
+		{subject: dispatchForm(t, "TT", "s1"), key: s1, recorded: s1,
 			routed: []model.WriteRecipient{session("s1")}},
 		{subject: contracts.AgentSubject("TT", "s1"), key: s1, recorded: contracts.AgentSubject("TT", "s1"),
-			node: "session s1", routed: []model.WriteRecipient{session("s1")}},
+			routed: []model.WriteRecipient{session("s1")}},
 		{subject: contracts.AgentSubject(contracts.NoProject, "s1"), key: s1,
-			recorded: contracts.AgentSubject(contracts.NoProject, "s1"), node: "session s1", routed: []model.WriteRecipient{session("s1")}},
+			recorded: contracts.AgentSubject(contracts.NoProject, "s1"), routed: []model.WriteRecipient{session("s1")}},
 		{subject: contracts.LegacyAgentSubject(subagent), key: contracts.LegacyAgentSubject(subagent), recorded: contracts.LegacyAgentSubject(subagent),
-			node: "session " + subagent, routed: []model.WriteRecipient{session(subagent)}},
+			routed: []model.WriteRecipient{session(subagent)}},
 		{subject: contracts.AgentTopicPrefix, key: contracts.AgentTopicPrefix, recorded: contracts.AgentTopicPrefix},
 		{subject: topic, key: ownerTopicKey, recorded: topic},
-		{subject: contracts.RoleTopicPrefix + "reviewer", key: contracts.RoleTopicPrefix + "reviewer", recorded: contracts.RoleTopicPrefix + "reviewer",
-			node: "role reviewer"},
+		{subject: contracts.RoleTopicPrefix + "reviewer", key: contracts.RoleTopicPrefix + "reviewer", recorded: contracts.RoleTopicPrefix + "reviewer"},
 		{subject: contracts.RoleSubject("TEST", "legion-test-x-planner"), key: contracts.RoleTopicPrefix + "legion-test-x-planner",
-			recorded: contracts.RoleTopicPrefix + "legion-test-x-planner", node: "role legion-test-x-planner"},
+			recorded: contracts.RoleTopicPrefix + "legion-test-x-planner"},
 	} {
 		t.Run(row.subject, func(t *testing.T) {
 			t.Parallel()
@@ -65,14 +64,7 @@ func TestTheOutboxReadsEveryFormOfARecordedNameAsOne(t *testing.T) {
 			if got := recordedKey(row.subject); got != row.recorded {
 				t.Errorf("recordedKey = %q, want %q", got, row.recorded)
 			}
-			node := ""
-			if kind, id, ok := nodeOfSubject(row.subject); ok {
-				node = kind + " " + id
-			}
-			if node != row.node {
-				t.Errorf("nodeOfSubject = %q, want %q", node, row.node)
-			}
-			if !strings.HasPrefix(row.node, "role ") {
+			if _, isRole := subjectnames.RoleClaim(row.subject); !isRole {
 				var answer model.WriteEventDestinations
 				routedTo(&answer, row.subject)
 				if !reflect.DeepEqual(answer.Items, row.routed) {

@@ -159,10 +159,13 @@ func TestDeliveryStateFailedSettlementRollsBackGraphAndQueue(t *testing.T) {
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	author := model.Actor{Kind: "user", ID: "alice"}
+	const role = "atomic-settlement"
 	comment := seedComment(t, database, "T-1", author, "atomic settlement", nil)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: author,
-		Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, IssueKey: new("T-1"), Body: "atomic settlement"}},
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: comment, IssueKey: new("T-1"), Body: "atomic settlement", Mentions: []model.Mention{{Target: "role:" + role, Delivery: "steer"}},
+		}},
 	})
 	box := holding(t, Deps{Store: database})
 	before := committedEvent(t, database, event.ID)
@@ -171,7 +174,7 @@ func TestDeliveryStateFailedSettlementRollsBackGraphAndQueue(t *testing.T) {
 		owedKnown: true, owed: []string{}, owedSeq: 1,
 		recipients: []eventRecipient{{Kind: model.RecipientKindSession, Addressee: "atomic", Reason: model.RecipientReasonPublished}},
 	}
-	graph := deliveredGraph([]*batchEvent{{pendingEvent: pendingEvent{event: event}, outcome: result}}, &graphReads{}, time.Now())
+	graph := deliveredGraph([]*batchEvent{{pendingEvent: pendingEvent{event: event}, outcome: result}}, nil, time.Now())
 	if _, err := database.Pool.Exec(t.Context(), `
 		create function refuse_state_settlement() returns trigger language plpgsql as $$
 		begin raise exception 'state settlement refused'; end $$;
@@ -184,14 +187,16 @@ func TestDeliveryStateFailedSettlementRollsBackGraphAndQueue(t *testing.T) {
 	if _, _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graph); err == nil {
 		t.Fatal("the fault control did not refuse settlement")
 	}
-	var tuples, queue, recipients int
+	page := graphstore.RolePageID(role)
+	var queue, recipients int
 	if err := database.Pool.QueryRow(t.Context(), `select
-		(select count(*) from graph_tuples where from_kind = 'comment' and from_id = $1 and kind = 'delivered_to'),
-		(select count(*) from event_delivery_queue where id = $2),
-		(select count(*) from event_recipients where event_id = $2 and addressee = 'atomic')`,
-		comment, event.ID).Scan(&tuples, &queue, &recipients); err != nil {
+		(select count(*) from event_delivery_queue where id = $1),
+		(select count(*) from event_recipients where event_id = $1 and addressee = 'atomic')`,
+		event.ID).Scan(&queue, &recipients); err != nil {
 		t.Fatal(err)
 	}
+	requireNoNode(t, database, graphstore.KindRole, role)
+	tuples := len(history(t, database, graphstore.KindPage, page, graphstore.TuplePartOf))
 	if tuples != 0 || queue != 1 || recipients != 0 || deliveryVersion(t, database, event.ID) != version {
 		t.Fatalf("failed settlement left %d graph tuples, %d queue rows, %d recipients or changed state", tuples, queue, recipients)
 	}
@@ -201,7 +206,8 @@ func TestDeliveryStateFailedSettlementRollsBackGraphAndQueue(t *testing.T) {
 	if holds, _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graph); err != nil || !holds {
 		t.Fatalf("retry: holds %t, %v", holds, err)
 	}
-	requireTuple(t, database, graphstore.KindComment, comment, graphstore.TupleDeliveredTo, graphstore.KindSession, "atomic", true)
+	requireLiveNode(t, database, graphstore.KindRole, role)
+	requireTuple(t, database, graphstore.KindPage, page, graphstore.TuplePartOf, graphstore.KindRole, role, true)
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from event_recipients
 		where event_id = $1 and addressee_kind = 'session' and addressee = 'atomic'`, event.ID).Scan(&recipients); err != nil || recipients != 1 {
 		t.Fatalf("successful settlement recorded %d recipients, %v; want 1", recipients, err)

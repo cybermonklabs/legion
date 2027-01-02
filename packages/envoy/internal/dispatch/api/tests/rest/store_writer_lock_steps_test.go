@@ -20,9 +20,9 @@ import (
 //     through graphstore.QueueCaused, then graphstore.QueueAuthored), run on an issue and on a
 //     project document;
 //   - a session's reply to a mention (replyComment, through the same three, and then
-//     queueAnsweredDelivery, which records the session the answered attempt reached: that session
-//     is the reply's author, whose node row the reply already holds, and its delivered_to tuple is
-//     appended under the reply's own event, so it takes no lock the reply's earlier steps do not);
+//     queueAnsweredSession, which records the session the answered attempt reached: that session
+//     is the reply's author, whose node row the reply already holds, so it takes no lock the
+//     reply's earlier steps do not);
 //   - the relay's settle of a comment mention's delivery and of a targeted
 //     message's (settleRelayIntent), each of which records the session it reached under
 //     its receipt, in the batch that appends the receipt (graphstore.QueueReached);

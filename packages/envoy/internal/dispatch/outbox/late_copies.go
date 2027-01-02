@@ -6,11 +6,9 @@ import (
 	"maps"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -24,7 +22,6 @@ type lateCopyKey struct {
 type lateCopy struct {
 	subject   string
 	recipient *eventRecipient
-	delivered []graphstore.Tuple
 }
 
 type lateCopies struct {
@@ -39,7 +36,6 @@ func (l *lateCopies) keep(events []*batchEvent, holds bool, updated []int64) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	at := time.Now()
 	for _, event := range events {
 		written := slices.Contains(updated, event.event.ID)
 		for _, subject := range event.outcome.reached {
@@ -62,10 +58,6 @@ func (l *lateCopies) keep(events []*batchEvent, holds bool, updated []int64) {
 				if row.Kind == model.RecipientKindSession && row.Addressee == session {
 					late.recipient = &row
 				}
-			}
-			kind, id, delivers := deliveredItem(event.event)
-			if delivers && graphstore.AddressFits(id) && graphstore.AddressFits(session) {
-				late.delivered = []graphstore.Tuple{deliveredTo(kind, id, graphstore.KindSession, session, at, event.event.ID)}
 			}
 			l.kept[key] = late
 		}
@@ -133,7 +125,6 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 	var settled []lateCopyKey
 	var named []int64
 	var subjects []string
-	var delivered []graphstore.Tuple
 	var listed, places []int64
 	var sessions, reasons []string
 	var follows []bool
@@ -160,7 +151,6 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 				continue
 			}
 			named, subjects = append(named, event), append(subjects, late.subject)
-			delivered = append(delivered, late.delivered...)
 		}
 		return nil
 	}); err != nil {
@@ -188,11 +178,6 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 		join events e on e.id = r.id
 		where `+model.PersonWordsSQL("e")+` or public.event_comment_id(e.type, e.payload) is not null`), model.RecipientKindSession, listed, sessions, reasons, places, follows); err != nil {
 		return nil, err
-	}
-	if len(delivered) != 0 {
-		if err := graphstore.Write(ctx, tx, nil, delivered); err != nil {
-			return nil, err
-		}
 	}
 	return settled, tx.Commit(ctx)
 }

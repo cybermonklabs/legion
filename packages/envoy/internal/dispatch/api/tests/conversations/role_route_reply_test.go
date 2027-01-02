@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -709,12 +708,8 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 		if session != addressed {
 			t.Errorf("after the reply the message's attempt names %q, want %s", session, addressed)
 		}
-		reached, err := graphstore.History(t.Context(), rig.Database.Pool, graphstore.KindComment, mine.ID, graphstore.TupleDeliveredTo)
-		if err != nil {
-			t.Fatalf("read where the message was delivered: %v", err)
-		}
-		if len(reached) != 1 || reached[0].ToKind != graphstore.KindSession || reached[0].ToID != addressed {
-			t.Errorf("the message's delivered_to edges are %+v, want one to the session %s", reached, addressed)
+		if got, want := apitest.RecipientsOf(t, rig.Database, mine.ID), []string{"session " + addressed}; !slices.Equal(got, want) {
+			t.Errorf("the message's recipients are %q, want %q", got, want)
 		}
 		requireReplyReceipts(t, rig.Database, mine.ID, reply.ID, replyReceipt{
 			state: model.DeliveryStateSent, sessionID: addressed, actor: "user:alice", inReplyCommit: true,

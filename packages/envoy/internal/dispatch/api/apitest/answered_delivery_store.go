@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -20,6 +22,20 @@ func RequireNoSessionNode(t *testing.T, database *store.Store, session, why stri
 	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindSession, session); err != nil || held {
 		t.Fatalf("the store holds a node of %s before the answer: %t (err %v), want none for %s", session, held, err, why)
 	}
+}
+
+func RecipientsOf(t *testing.T, database *store.Store, comment string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select distinct addressee_kind || ' ' || addressee from event_recipients where comment_id = $1 order by 1`, comment)
+	if err != nil {
+		t.Fatalf("read the recipients of comment %s: %v", comment, err)
+	}
+	recipients, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the recipients of comment %s: %v", comment, err)
+	}
+	return recipients
 }
 
 func FailingSendListener(t *testing.T, sessions ...string) string {

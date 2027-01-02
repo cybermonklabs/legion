@@ -21,19 +21,14 @@ import (
 const heldSession = "ses_held0a1b2c3d4"
 
 // A mention of a session the listener holds stopped settles `queued`, and a queued attempt is a
-// delivery (this change's R14 at version 37: "an attempt the listener took is one",
-// model.DeliveryTaken). So that settle makes the session a node of the store, the outbox's
-// record of its receipt states the comment delivered to it, and the person the credential
-// proved that session for reads the comment on their own page. Before cybermonklabs/legion#2643
-// the same send ended failed, no node was written and a fallback copy carried the comment to
-// the page; since it the attempt is queued, the mention counts as delivered and no fallback
-// copy is published, so this is the one write that puts the comment on that page.
+// delivery (model.DeliveryTaken). So that settle makes the session a node of the store, and the
+// person the credential proved that session for reads the comment on their own page. A queued
+// attempt publishes no fallback copy, so the settle is the one write that puts the comment there.
 //
 // A pending attempt is no delivery ("a pending or failed one is not"), so it earns nothing: the
 // test first mentions a session whose send the listener holds, and while that attempt stands
 // pending, opened, claimed and pinned to the session as its sender leaves it before the settle,
-// it reads no node of the session, no tuple naming it and no receipt the outbox could state one
-// from.
+// it reads no node of the session, no tuple naming it and no receipt of the attempt.
 func TestAMentionQueuedForAStoppedSessionReachesItsPerson(t *testing.T) {
 	t.Parallel()
 	hold := newSendHold()
@@ -112,7 +107,7 @@ func requireAPendingAttemptEarnsNothing(t *testing.T, database *store.Store, com
 		t.Fatalf("count the receipts of %s: %v", comment, err)
 	}
 	if receipts != 0 {
-		t.Errorf("the log holds %d comment.delivery receipt(s) of the pending attempt, want none to state a delivered_to from", receipts)
+		t.Errorf("the log holds %d comment.delivery receipt(s) of the pending attempt, want none", receipts)
 	}
 	t.Logf("the attempt of %s stands pending and pinned to %s, which the store holds no node and no tuple of", comment, session)
 }
@@ -120,7 +115,7 @@ func requireAPendingAttemptEarnsNothing(t *testing.T, database *store.Store, com
 // A message queued for a stopped session and answered by that session when it runs again leaves
 // the census at zero. The settle that queued the attempt writes the session's node, a queued
 // attempt and a sent one being one thing to every reader that asks whether the listener took the
-// message (model.DeliveryTaken). The answer writes that node again (queueAnsweredDelivery), so the
+// message (model.DeliveryTaken). The answer writes that node again (queueAnsweredSession), so the
 // census after it holds either way, and the test reads the node before the answer.
 func TestAQueuedMessageAnsweredLaterLeavesTheCensusAtZero(t *testing.T) {
 	t.Parallel()

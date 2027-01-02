@@ -13,11 +13,11 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -42,11 +42,9 @@ var legionForms = []string{
 // TestEachReaderOfARecordedNameReadsBothForms holds each reader of a recorded name in the outbox to
 // one reading of a session's subject, whether it was recorded in the old form, under its project or
 // on Dispatch's form of the session's copy, and of a role's topic in the old form or under its
-// project: the delivered graph points its delivered_to at the session and at the role's claim (a
-// free-form role under a project being that project's own claim); an event recorded routed to
-// a Legion role's topic, under another project's name or none too, was routed to the role, by its own record
-// or by a fallback row an older build left; a destination in one form was reached by a copy recorded
-// in any other; an event that reached any form of a session's destination sends it
+// project: an event recorded routed to a Legion role's topic, under another project's name or none
+// too, was routed to the role, by its own record or by a fallback row an older build left; a
+// destination in one form was reached by a copy recorded in any other; an event that reached any form of a session's destination sends it
 // nothing again and owes it nothing; the publish of an event whose write recorded no recipients
 // writes the row of the session or the role for a copy an earlier batch recorded in any form, and
 // none for an address that batch was refused at; a delivery intent's lane is decided for the session
@@ -54,32 +52,6 @@ var legionForms = []string{
 // topic waits for the holder of the role that topic names.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
-	nodes := []struct{ form, kind, id string }{
-		{sessionForms[0], graphstore.KindSession, namedSession},
-		{sessionForms[1], graphstore.KindSession, namedSession},
-		{sessionForms[2], graphstore.KindSession, namedSession},
-		{contracts.RoleTopicPrefix + namedLegion, graphstore.KindRole, namedLegion},
-		{contracts.RoleSubject("TEST", namedLegion), graphstore.KindRole, namedLegion},
-		{contracts.RoleSubject("PRIV", namedFreeForm), graphstore.KindRole, "PRIV." + namedFreeForm},
-	}
-	at := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
-	const comment = "0b6c7d2e-5a1f-4c3b-9d8e-7f6a5b4c3d2e"
-
-	t.Run("the delivered graph", func(t *testing.T) {
-		t.Parallel()
-		for _, node := range nodes {
-			event := &batchEvent{
-				pendingEvent: pendingEvent{event: model.Event{ID: 7, Type: "comment.created", Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment}}}},
-				outcome:      outcome{reached: []string{node.form}},
-			}
-			write := deliveredGraph([]*batchEvent{event}, nil, at)
-			want := []graphstore.Tuple{deliveredTo(graphstore.KindComment, comment, node.kind, node.id, at, 7)}
-			if !slices.Equal(write.tuples, want) {
-				t.Errorf("a batch that reached %s states %+v, want %+v", node.form, write.tuples, want)
-			}
-		}
-	})
-
 	t.Run("an event routed to any form of a role's topic was routed to the role", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
@@ -227,8 +199,10 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 					t.Errorf("the event is published %t with the rows %q, want it published with %q", published, rows, earlier.rows)
 				}
 				for _, item := range publisher.all() {
-					if kind, id, named := nodeOfSubject(item.Topic); named {
-						t.Errorf("the event sends %s %s a copy on %s, want none", kind, id, item.Topic)
+					_, toSession := subjectnames.AgentSession(item.Topic)
+					_, toRole := subjectnames.RoleClaim(item.Topic)
+					if toSession || toRole {
+						t.Errorf("the event sends a copy on %s, want none", item.Topic)
 					}
 				}
 			})
@@ -255,10 +229,11 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		ctx := context.Background()
 		database := storetest.Open(t)
 		earlier, comment, _ := earlierEventAndComment(t, database, events.NewBroker())
-		for _, owed := range nodes {
-			if owed.kind != graphstore.KindRole {
-				continue
-			}
+		for _, owed := range []struct{ form, id string }{
+			{contracts.RoleTopicPrefix + namedLegion, namedLegion},
+			{contracts.RoleSubject("TEST", namedLegion), namedLegion},
+			{contracts.RoleSubject("PRIV", namedFreeForm), "PRIV." + namedFreeForm},
+		} {
 			if _, err := database.Pool.Exec(ctx, `
 				update event_delivery_state set owed_keys = array[$2], owed_seq = (select last_seq from issues where key = 'T-1') where id = $1
 			`, earlier.ID, owed.form); err != nil {
