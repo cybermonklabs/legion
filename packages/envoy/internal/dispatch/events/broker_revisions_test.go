@@ -3,6 +3,8 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -132,7 +134,7 @@ func TestAnEventRecordsTheRankRevisionOfAProjectThatItsWriterDoesNotSee(t *testi
 	}
 	requests := storetest.Request(t, db).Pool
 	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"PUB"}, Open: true}),
-		"POST /projects", []ownerrule.Rule{store.OwnerCreatesProject})
+		"POST /projects", []ownerrule.Rule{store.OwnerCreatesProject, store.OwnerLogsWrites})
 	tx, err := requests.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -165,5 +167,74 @@ func TestAnEventRecordsTheRankRevisionOfAProjectThatItsWriterDoesNotSee(t *testi
 	})
 	if recorded == nil || *recorded != 0 {
 		t.Fatalf("the event records the revision %v, want 0", recorded)
+	}
+}
+
+func TestAnAppendNeedsAWriterThatSeesItsSubjectAndNoOtherRight(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	seedEventOwners(t, db)
+	if _, err := db.Pool.Exec(t.Context(), `insert into issue_links (issue_key, kind, target_key) values ('PP-1', 'blocked_by', 'PP-2');
+		insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'Private', 'bob', 'private');
+		insert into issues (key, project_key, number, title, created_by, rank) values ('PRIV-1', 'PRIV', 1, 'Hidden', '{"kind":"user","id":"bob"}', 'U');
+		revoke all on public.workflow_task_slots, public.pull_request_heads, public.merge_window_repositories from `+store.RequestRole); err != nil {
+		t.Fatal(err)
+	}
+	var hiddenDocument string
+	if err := db.Pool.QueryRow(t.Context(), `insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('PRIV', 'hidden-md', 'hidden.md', 'doc', '{"kind":"user","id":"bob"}') returning id::text`).Scan(&hiddenDocument); err != nil {
+		t.Fatal(err)
+	}
+	requests := storetest.Request(t, db).Pool
+	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"PP"}, Open: true}), "PATCH /issues", []ownerrule.Rule{store.OwnerLogsWrites})
+	tx, err := requests.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	attributed := model.IssuePullRequestAttributionChanged.New(model.Event{IssueKey: new("PP-1")}, alice,
+		model.IssuePullRequestAttributionEventPayload{Repo: "acme/widgets", Number: 7, To: new("PP-1"), Source: "branch", Reason: "its branch names PP-1"})
+	updatedIssue := func(key string) model.Event {
+		return model.Event{IssueKey: &key, Type: "issue.updated", Actor: alice,
+			Payload: model.IssueEventPayload{Issue: model.Issue{Key: key}, Changed: []string{"external_links"}}}
+	}
+	var appended []model.Event
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		return NewBroker().OwnerAppends(batch).QueueRun([]model.Event{attributed, attributed, updatedIssue("PP-1")}, func(event model.Event) { appended = append(appended, event) })
+	}); err != nil {
+		t.Fatalf("append the events of an issue: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(appended) != 3 {
+		t.Fatalf("%d events were appended, want 3", len(appended))
+	}
+	payload, ok := appended[2].Payload.(model.IssueEventPayload)
+	if !ok || !slices.Equal(payload.UnmetBlockers, []string{"PP-2"}) {
+		t.Fatalf("the update names the blockers %#v, want PP-2", appended[2].Payload)
+	}
+
+	for _, hidden := range []model.Event{
+		updatedIssue("PRIV-1"),
+		model.ArtifactRenamed.New(model.Event{ArtifactID: &hiddenDocument}, alice, model.ArtifactRenamedEventPayload{}),
+		model.SpecSourceUpdated.New(model.Event{ProjectKey: new("PRIV")}, alice, model.SpecSourceEventPayload{}),
+	} {
+		refused, err := requests.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewBroker().Append(ctx, refused, hidden); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("an append of %s to an owner that its writer does not see answers %v, want that there is no such row", hidden.Type, err)
+		}
+		if err := refused.Commit(ctx); err == nil {
+			t.Errorf("the transaction of the refused %s commits", hidden.Type)
+		}
+	}
+	var logged int
+	if err := db.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = 'PRIV-1' or artifact_id = $1 or project_key = 'PRIV'`,
+		hiddenDocument).Scan(&logged); err != nil || logged != 0 {
+		t.Fatalf("the log holds %d events of what the writer does not see (%v), want none", logged, err)
 	}
 }
