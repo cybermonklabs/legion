@@ -45,6 +45,11 @@ func TestAStartNamesTheFileItsImageLacks(t *testing.T) {
 		!strings.Contains(err.Error(), "image") || !strings.Contains(err.Error(), "legion-legion-legion-208") {
 		t.Fatalf("a start whose image has no skill installer gave %v, want the path %s and the image of this pod named", err, missing)
 	}
+	without := order
+	without.Beside = [][]string{{filepath.Join(dir, "envoy-agent")}}
+	if err := m.agentFilesOfTheImage(without, argv); err == nil || !strings.Contains(err.Error(), without.Beside[0][0]) {
+		t.Fatalf("a start whose image lacks the program beside the agent gave %v, want its path named: no message would reach the agent", err)
+	}
 	gone := filepath.Join(dir, "claude-code-acp", "dist", "index.js")
 	if err := m.agentFilesOfTheImage(order, []string{"/bin/sh", gone}); err == nil || !strings.Contains(err.Error(), gone) {
 		t.Fatalf("a start whose image has no adapter gave %v, want the path %s named", err, gone)
