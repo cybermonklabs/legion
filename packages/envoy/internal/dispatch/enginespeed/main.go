@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "paragraph", "answers, paragraph, batches, blocks, parts, uploads, table, heap, first calls, choose, real edits, real uploads, real edits and uploads, twin, verdict")
+	mode := flag.String("mode", "paragraph", "answers, paragraph, batches, blocks, parts, uploads, table, heap, first calls, choose, spell, real edits, real uploads, real edits and uploads, twin, verdict")
 	sizes := flag.String("sizes", "2000,10000,27000,50000,100000,640000", "paragraph sizes in bytes")
 	around := flag.Int("document", 1<<20, "document size in bytes")
 	count := flag.Int("n", 200, "changes for each case")
@@ -40,7 +40,7 @@ func main() {
 		tellVerdicts(os.Stdin)
 		return
 	}
-	private = strings.HasPrefix(*mode, "real")
+	private = strings.HasPrefix(*mode, "real") || *mode == "spell"
 	defer guarded()
 	if *raw != "" {
 		var err error
@@ -77,11 +77,16 @@ func main() {
 		}
 	case "parts":
 		compareUploads(engine, *count, *skip, *seed, *show)
+	case "spell":
+		histories, _ := readHistories(os.Stdin)
+		spellAll(engine, *instances, histories)
 	case "real edits", "real uploads", "real edits and uploads":
 		firstCall(engine, *start)
 		warmUp(engine, *instances, *warmth)
 		r := &realRun{engine: engine, start: *start, calls: *calls, compare: *compare, plant: *plant, goEdits: *goEdits}
-		r.run(readHistories(os.Stdin), strings.Contains(*mode, "edits"), strings.Contains(*mode, "uploads"))
+		histories, given := readHistories(os.Stdin)
+		r.given = given
+		r.run(histories, strings.Contains(*mode, "edits"), strings.Contains(*mode, "uploads"))
 	case "twin":
 		firstCall(engine, *start)
 		warmUp(engine, *instances, *warmth)

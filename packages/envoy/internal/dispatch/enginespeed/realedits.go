@@ -20,6 +20,7 @@ type realRun struct {
 	goEdits int
 	compare bool
 	plant   bool
+	given   map[string]spelling
 }
 
 type editPlan struct {
@@ -362,7 +363,7 @@ func (r *realRun) run(histories []*history, edits, uploads bool) {
 	for _, h := range histories {
 		tell("DOC", field{"doc", h.doc}, field{"bytes", h.bytes}, field{"versions", h.versions}, field{"same", h.same}, field{"unread", h.unread},
 			field{"several_blocks", h.several}, field{"one_block", len(h.picked)}, field{"changed_blocks", len(h.changes)})
-		own := newOwn(r.engine)
+		own := newOwn(r.engine, r.given)
 		found, alone := h.counted()
 		changes := own.changes(found)
 		own.tell(h.doc)

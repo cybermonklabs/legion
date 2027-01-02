@@ -73,7 +73,10 @@ func (w *writer) twin(sh shape) (old, next string) {
 	lead := w.stretch(max(sh.inner-oldBytes-between*(sh.places-1), 200) / 2)
 	was, is := []string{lead}, []string{lead}
 	for place := range sh.places {
-		gone, come := w.stretch(oldBytes/sh.places), w.stretch(nextBytes/sh.places)
+		gone := w.stretch(oldBytes / sh.places)
+		w.ending = "en"
+		come := w.stretch(nextBytes / sh.places)
+		w.ending = ""
 		if sh.several && place == 0 {
 			if middle := strings.IndexByte(come, ' '); middle > 0 {
 				come = come[:middle] + "\n\n" + come[middle+1:]

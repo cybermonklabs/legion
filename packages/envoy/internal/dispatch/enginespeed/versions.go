@@ -12,6 +12,8 @@ type version struct {
 	Doc    int    `json:"doc"`
 	Number int    `json:"number"`
 	Text   string `json:"text"`
+	// Spelling is given before the versions, in place of a version.
+	Spelling *spelling `json:"spelling,omitempty"`
 }
 
 type blockChange struct {
@@ -199,14 +201,19 @@ func (h *history) add(v version) {
 	h.last = next
 }
 
-func readHistories(from io.Reader) []*history {
+func readHistories(from io.Reader) ([]*history, map[string]spelling) {
+	given := map[string]spelling{}
 	byDoc := map[int]*history{}
 	var out []*history
 	next := versionsOf(from)
 	for {
 		v, ok := next()
 		if !ok {
-			return out
+			return out, given
+		}
+		if v.Spelling != nil {
+			given[v.Spelling.Key] = *v.Spelling
+			continue
 		}
 		h := byDoc[v.Doc]
 		if h == nil {

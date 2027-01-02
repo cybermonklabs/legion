@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bufio"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"maps"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -20,6 +25,15 @@ type own struct {
 	spelt  int
 	read   map[string]int
 	kept   map[string]int
+	given  map[string]spelling
+}
+
+// spelling is a stored block as the engine reads and writes it, under a checksum of its text and its
+// footnotes, or nothing but that checksum if the engine does not read the block by itself.
+type spelling struct {
+	Key      string            `json:"key"`
+	Markdown string            `json:"markdown,omitempty"`
+	Content  []json.RawMessage `json:"content,omitempty"`
 }
 
 type ownBlock struct {
@@ -27,24 +41,88 @@ type ownBlock struct {
 	text  string
 }
 
-func newOwn(engine *mdengine.Engine) *own {
-	return &own{engine: engine, known: map[string]ownBlock{}, read: map[string]int{}, kept: map[string]int{}}
+func newOwn(engine *mdengine.Engine, given map[string]spelling) *own {
+	return &own{engine: engine, known: map[string]ownBlock{}, read: map[string]int{}, kept: map[string]int{}, given: given}
+}
+
+func spellingKey(text string, notes []string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(notes, "\x00")+"\x01"+text)))
+}
+
+func spell(engine *mdengine.Engine, key, text string, notes []string) spelling {
+	got, err := ask(engine, request{Op: "upload", Parts: []part{{Markdown: text, Footnotes: notes}}})
+	if err != nil || !got.Parts[0].Same || len(got.Parts[0].Content) != 1 {
+		return spelling{Key: key}
+	}
+	return spelling{Key: key, Markdown: got.Parts[0].Markdown, Content: got.Parts[0].Content}
+}
+
+// spellAll prints the spelling of each block that the counted changes need, for the runs that time
+// them. Its output holds texts of documents.
+func spellAll(engine *mdengine.Engine, instances int, histories []*history) {
+	type wanted struct {
+		key, text string
+		notes     []string
+	}
+	asked := make(chan wanted)
+	var workers sync.WaitGroup
+	var mu sync.Mutex
+	out := bufio.NewWriter(os.Stdout)
+	for range instances {
+		workers.Go(func() {
+			for one := range asked {
+				line, err := json.Marshal(version{Spelling: new(spell(engine, one.key, one.text, one.notes))})
+				check(err)
+				mu.Lock()
+				_, err = out.Write(append(line, '\n'))
+				mu.Unlock()
+				check(err)
+			}
+		})
+	}
+	seen := map[string]bool{}
+	want := func(text string, notes []string) {
+		if key := spellingKey(text, notes); !seen[key] {
+			seen[key] = true
+			asked <- wanted{key, text, notes}
+		}
+	}
+	for _, h := range histories {
+		changes, _ := h.counted()
+		stored := map[*subject]bool{}
+		for _, ch := range changes {
+			want(ch.new, ch.stored.notesOf(ch.new))
+			if stored[ch.stored] {
+				continue
+			}
+			stored[ch.stored] = true
+			for index := range ch.stored.tops {
+				want(ch.stored.text(index), ch.stored.notesOf(ch.stored.text(index)))
+			}
+		}
+	}
+	close(asked)
+	workers.Wait()
+	check(out.Flush())
 }
 
 func (o *own) block(block *pmdoc.Node, text string, notes []string) ownBlock {
-	key := strings.Join(notes, "\x00") + "\x01" + text
+	key := spellingKey(text, notes)
 	if known, ok := o.known[key]; ok {
 		return known
 	}
 	o.seen++
 	out := ownBlock{block, text}
-	got, err := ask(o.engine, request{Op: "upload", Parts: []part{{Markdown: text, Footnotes: notes}}})
-	if err != nil || len(got.Parts[0].Content) != 1 || !got.Parts[0].Same {
+	got, ok := o.given[key]
+	if !ok {
+		got = spell(o.engine, key, text, notes)
+	}
+	if got.Content == nil {
 		o.kept[block.Type]++
 		o.known[key] = out
 		return out
 	}
-	out = ownBlock{blocksOf(got.Parts[0].Content)[0], got.Parts[0].Markdown}
+	out = ownBlock{blocksOf(got.Content)[0], got.Markdown}
 	if out.text != text {
 		o.spelt++
 	}

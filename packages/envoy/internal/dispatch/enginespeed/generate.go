@@ -15,9 +15,10 @@ type writer struct {
 	random *rand.Rand
 	plan   bool
 	marks  int
+	ending string
 }
 
-func (w *writer) word() string { return vocabulary[w.random.IntN(len(vocabulary))] }
+func (w *writer) word() string { return vocabulary[w.random.IntN(len(vocabulary))] + w.ending }
 
 func (w *writer) words(count int) string {
 	words := make([]string, count)
