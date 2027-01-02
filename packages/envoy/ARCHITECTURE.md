@@ -4736,7 +4736,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   With less than two minutes left it gets all that is left, without a draw; `operator` and `topology`, sessions and ClickHouse get no draw.
   Every wait for an old grant to end counts from the maximum, never a draw.
 
-- One auth service answers two sets of hub servers, today's and those with the layout `native`, each on a connection of its own (`cmd/cipherd/nats_sets.go`).
+- One auth service answers two sets of hub servers, today's and those with the layout `native`, each on a connection of its own (`internal/cipher/natslogin/sets.go`).
   Only today's servers decide whether a copy is ready, because the same copy gives out every secret, and a fault of the new servers must not hold up its release.
   Each set answers only servers of its own layout, because an address can lead to a server of the other set by a second name, and the rules for the new servers read no stop of today's.
 
@@ -6028,10 +6028,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Past the bound a write waits in its place, and for no longer than a question.
   A new question about either has to go through `logindb.Ask`, or one that hangs keeps a place for the whole decision.
 
+- What a program needs to decide the hub's sign-ins has one place, `internal/cipher/natslogin`, so that two programs decide them the same way: the login's database with its pools, the paths and lists of the sessions, and the auth services at the sets of servers.
+  Who answers what a token stands for is the program's own matter, so the package imports neither the broker's token service nor its API, and `checks/subject-order` refuses such an import.
+
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
-  Three more tables stand with them, and nothing uses them yet: `login_database` holds an id that tells one database from another, `login_contacts` is for the addresses at which a copy of the login has asked the broker, and the row of `old_path` is for the time at which the old mail path ends for every session.
+  Three more tables stand with them.
+  `login_database` holds an id that tells one database from another.
+  `login_contacts` is for the addresses at which a copy of the login has asked the broker, and the row of `old_path` is for the time at which the old mail path ends for every session: nothing uses these two yet.
   All of them leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
+  A login that runs outside the broker asks about a token at a route of its own, `POST /v1/nats/login/introspect`, with the account of `BROKER_NATS_LOGIN_ACCOUNT` (`ciphertoken.LoginReader`).
+  The broker answers it with the same read as its own login, so a field that the login reads and no other caller may see belongs in `oauthwire.LoginFacts`.
+  A login of another release, or one that asks another service, reads that answer too, so no name in `login` changes its spelling or its meaning.
   The login's own pools (`logindb.OpenPool`) run with `enable_seqscan = off`: PostgreSQL can keep a plan from the time when a table was nearly empty, and would then read all of it at each login once it is full.
   So every statement on them needs a fitting index, since without one PostgreSQL still reads the whole table and gives no error.
   The reads of a token, of who holds its session's name and of a person's hold and kind run on the broker's main pool, so each turns full reads off for its own statement (`oauthstore.ReadByKey`).

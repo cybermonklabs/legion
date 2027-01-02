@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The secrets broker can answer a login for the NATS hub that runs outside it.
+  The new setting `BROKER_NATS_LOGIN_ACCOUNT` names the one account that may ask, at the new route `POST /v1/nats/login/introspect`.
+  This release has no such program yet, so leave the setting unset.
+  Unset, the route refuses every account with 403.
+
+  Two things change without the setting.
+  The broker logs `the NATS login's database` with `id`, the id of the database that has the login's tables, once after each start.
+  A connection at the hub of a machine that acts for a person carries one more label, `envoy-person:<32 hex digits>`, for that person.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-9351

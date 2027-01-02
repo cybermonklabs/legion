@@ -16,6 +16,15 @@ import (
 
 type KeysFunc func(ctx context.Context, issuer string) (*oidc.Keys, error)
 
+// KeysOf reads an issuer's keys from where its discovery document names them. arm is the limit of each wait, and nil is oidc's own.
+func KeysOf(arm oidc.WaitArm) KeysFunc {
+	return func(ctx context.Context, issuer string) (*oidc.Keys, error) {
+		discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
+		defer cancel()
+		return oidc.NewKeys(discovery, issuer, oidc.WithWaitArm(arm))
+	}
+}
+
 type Boot struct {
 	Registry        *identity.Registry
 	Pods            identity.PodVerifier

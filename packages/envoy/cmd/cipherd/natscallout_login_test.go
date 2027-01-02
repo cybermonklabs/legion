@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -28,10 +29,16 @@ const (
 	hubSilence     = 15 * time.Second
 )
 
-func TestLoginLevelHealthBeforeTheAuthServiceStarts(t *testing.T) {
+func TestTheHealthCheckTellsARefusedLoginFromAPendingOne(t *testing.T) {
 	t.Parallel()
-	if err := new(natsSets).loginReady(); !errors.Is(err, natscallout.ErrLoginPending) {
-		t.Fatalf("the health check before the auth service starts: %v, want %v", err, natscallout.ErrLoginPending)
+	for answered, want := range map[error]error{
+		nil:                         nil,
+		natscallout.ErrLoginPending: natscallout.ErrLoginPending,
+		fmt.Errorf("the first set: %w", natscallout.ErrLoginRefused): api.ErrLoginRefused,
+	} {
+		if err := loginErrorOfTheAPI(answered); !errors.Is(err, want) {
+			t.Errorf("a login that answers %v shows %v at the health check, want %v", answered, err, want)
+		}
 	}
 }
 

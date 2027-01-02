@@ -23,11 +23,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -466,8 +468,8 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 			and pid <> pg_backend_pid()`).Scan(&readEnds); err != nil {
 			t.Fatal(err)
 		}
-		if readEnds < endsPoolSize {
-			t.Errorf("a copy that serves has %d open connections for the read of the ended pods and accounts, want all %d, on a database that opens a connection in %s", readEnds, endsPoolSize, opening)
+		if readEnds < natslogin.EndsPoolSize {
+			t.Errorf("a copy that serves has %d open connections for the read of the ended pods and accounts, want all %d, on a database that opens a connection in %s", readEnds, natslogin.EndsPoolSize, opening)
 		}
 		if !s.operatorMayWrite(t) {
 			t.Errorf("the operator who signs in first after a start has no right to write at the hub during a stop, on a database that opens a connection in %s", opening)
@@ -519,6 +521,35 @@ func (p pathSession) requireToldAlike(t *testing.T, want, problem string, copies
 		tokens = append(tokens, token)
 	}
 	return tokens
+}
+
+func TestTheHubsLoginReadsATokenOfThisBroker(t *testing.T) {
+	t.Parallel()
+	loginURL := storetest.DatabaseURL(t)
+	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
+	s.start(t, []string{
+		offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + loginURL, "BROKER_NATS_LOGIN_ACCOUNT=" + readerAccount,
+		"BROKER_EXCHANGE_INTROSPECTORS=" + listedAccount + "=" + config.NATSAuthReaderWord,
+	})
+	broker := s.brokers[0]
+	var id string
+	if err := connectTo(t, loginURL).QueryRow(t.Context(), `select id::text from login_database`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	broker.AwaitRecord(t, "the NATS login's database", map[string]any{"id": id})
+	reader, err := ciphertoken.NewLoginReader("http://"+broker.Addr, staticAccount(accountToken(t, s.cluster, s.key, readerAccount)), nil, clock.Real())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), oauthwire.MaxLoginLeft)
+	defer cancel()
+	for _, p := range []pathSession{s.session(t, "ses_bound_to_nobody"), s.sessionOf(t, listedAccount, "ses_for_the_hub_alone")} {
+		token, path, _ := p.token(t, broker)
+		answer, database, err := reader.Read(ctx, token)
+		if err != nil || !answer.Active || answer.Session != p.name || answer.Path.Path != path || path != "native" || answer.Records.Pod != "pod-of-"+p.name || database != id {
+			t.Errorf("the login reads the token of %s as %+v from the database %q, %v; want it live on the path %s with its pod, from %s", p.name, answer, database, err, path, id)
+		}
+	}
 }
 
 func TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells(t *testing.T) {

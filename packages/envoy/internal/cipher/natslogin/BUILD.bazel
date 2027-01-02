@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "natslogin",
+    srcs = [
+        "database.go",
+        "login.go",
+        "paths.go",
+        "sets.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/natslogin",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/ends",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/logindb",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/sessionlist",
+        "//packages/envoy/internal/cipher/sessionpath",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/signin",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/natsgrant",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "natslogin_test",
+    size = "small",
+    srcs = [
+        "login_test.go",
+        "paths_test.go",
+        "sets_test.go",
+    ],
+    embed = [":natslogin"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipher/sessionlist",
+        "//packages/envoy/internal/cipher/sessionpath",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testpool",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

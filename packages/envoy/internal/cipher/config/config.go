@@ -229,6 +229,19 @@ type Config struct {
 	// account, each answering its caller, that caller's powers and, for a Kubernetes caller, the
 	// names of its issuers. Unset, no caller reaches those routes.
 	APIAccounts map[identity.Account]api.Account
+	// BROKER_NATS_LOGIN_ACCOUNT: the one account of the login of the NATS hub that runs outside the
+	// broker, written as BROKER_API_ACCOUNTS writes an account, without a caller name before it
+	// (system:serviceaccount:example-ns:example-login, or with =<issuer name>[,<issuer name>…] after it
+	// where the entry names the issuers its token is taken from). It may ask about a session's token at
+	// POST /v1/nats/login/introspect and reaches no other route of a listed caller, and no other account
+	// reaches that one. The answer says more than any other caller is told: the mail path that the token
+	// names, the ids of the records behind it, the person whose hold was asked about, and the id of the
+	// login's database. A second account refuses the boot, and so does an account that
+	// BROKER_API_ACCOUNTS names too. Other settings may name it: BROKER_EXCHANGE_JOB_ACCOUNTS, and
+	// BROKER_NATS_SERVICES for the entry that cuts connections. The account stands in APIAccounts under
+	// the caller name nats-login, which BROKER_API_ACCOUNTS may not give. Unset, that route refuses
+	// every caller.
+	NATSLoginAccount identity.Account
 	// BROKER_EXCHANGE_INTROSPECTORS: the listed callers (BROKER_API_ACCOUNTS) that alone read back
 	// the tokens an exchange entry mints, as whitespace-separated
 	// <account>=<API account>[,<API account>…] entries, each account written as
@@ -2289,6 +2302,50 @@ func apiAccountForm(setting, text string) error {
 	return fmt.Errorf("%s must be %s entries, each caller lowercase letters, digits and hyphens, at most 64, got %q", setting, strings.Join(forms, " or "), text)
 }
 
+const natsLoginAccountSetting = "BROKER_NATS_LOGIN_ACCOUNT"
+
+func (cfg *Config) loadNATSLoginAccount(value string) error {
+	named := strings.Fields(value)
+	switch len(named) {
+	case 0:
+		return nil
+	case 1:
+	default:
+		return fmt.Errorf("%s takes one account, got %q: it names the login of the NATS hub alone, and BROKER_API_ACCOUNTS names every other caller", natsLoginAccountSetting, value)
+	}
+	text := named[0]
+	head, issuers, listed := strings.Cut(text, "=")
+	account, err := ParseAccount(natsLoginAccountSetting, text, head)
+	if errors.Is(err, boot.ErrAccountForm) || listed && issuers == "" {
+		return fmt.Errorf("%s must be one account, %s, with =<issuer name>[,<issuer name>…] after it where its issuers are named, got %q", natsLoginAccountSetting, strings.Join(boot.AccountForms(), " or "), text)
+	}
+	if err != nil {
+		return err
+	}
+	if caller, twice := cfg.APIAccounts[account]; twice {
+		return fmt.Errorf("%s names the account %s, and BROKER_API_ACCOUNTS names it as the caller %q; the login of the NATS hub may ask about tokens and do nothing else, so give it an account of its own", natsLoginAccountSetting, account.Address, caller.Name)
+	}
+	login := api.NATSLoginAccount()
+	if login.Issuers, err = cfg.Identity.EntryIssuers(account, natsLoginAccountSetting, text, issuers); err != nil {
+		return err
+	}
+	if err := cfg.Identity.Serves(account.Kind, identity.UseAPI, identity.Site{Setting: natsLoginAccountSetting}); err != nil {
+		return err
+	}
+	if cfg.APIAccounts == nil {
+		cfg.APIAccounts = map[identity.Account]api.Account{}
+	}
+	cfg.NATSLoginAccount, cfg.APIAccounts[account] = account, login
+	return nil
+}
+
+func (cfg *Config) callerSetting(account identity.Account) string {
+	if account == cfg.NATSLoginAccount {
+		return natsLoginAccountSetting
+	}
+	return "BROKER_API_ACCOUNTS"
+}
+
 const NATSAuthReaderWord = "nats"
 
 func NATSAuthReader() identity.Account { return identity.Account{Kind: "nats", Address: "auth"} }
@@ -2525,7 +2582,8 @@ func mappedAccountRefusal(cfg *Config) error {
 			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_POD_REGISTRARS entry %q names it as a registrar; a registrar chooses the session names that the pods it registers exchange under, and each name stays bound to the registrar's account for good, so take the account out of BROKER_POD_REGISTRARS as a registrar or out of %s", setting, account, person, entry, setting)
 		}
 		if caller, calls := cfg.APIAccounts[podAccount]; calls {
-			return fmt.Errorf("%s maps the service account %s to %s, and BROKER_API_ACCOUNTS names it as the caller %q; that caller's routes act on the caller's word, and the approval relays take the deciding person's name from it, so take the account out of BROKER_API_ACCOUNTS or out of %s", setting, account, person, caller.Name, setting)
+			named := cfg.callerSetting(podAccount)
+			return fmt.Errorf("%s maps the service account %s to %s, and %s names it as the caller %q; that caller's routes act on the caller's word, and the approval relays take the deciding person's name from it, so take the account out of %s or out of %s", setting, account, person, named, caller.Name, named, setting)
 		}
 		if quoted, names := entries.nats[podAccount]; names {
 			answered := "that service"
@@ -2621,7 +2679,8 @@ func personPodAccountRefusal(cfg *Config) error {
 				subject, namespace, podperson.RosterSetting, names, rights, setting)
 		}
 		if caller, calls := cfg.APIAccounts[account]; calls {
-			return refuse("BROKER_API_ACCOUNTS", fmt.Sprintf("BROKER_API_ACCOUNTS names it as the caller %q", caller.Name), "that caller's routes")
+			setting := cfg.callerSetting(account)
+			return refuse(setting, fmt.Sprintf("%s names it as the caller %q", setting, caller.Name), "that caller's routes")
 		}
 		if mentions := cfg.Identity.Mentions(account); len(mentions) > 0 {
 			switch mention := mentions[0]; {
@@ -3582,6 +3641,9 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 	if cfg.Introspectors, err = parseIntrospectors("BROKER_EXCHANGE_INTROSPECTORS", getenv("BROKER_EXCHANGE_INTROSPECTORS"), cfg.Identity, cfg.APIAccounts); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.loadNATSLoginAccount(getenv(natsLoginAccountSetting)); err != nil {
 		return Config{}, err
 	}
 	if cfg.PrivateProjects, err = exchange.ParsePrivateProjects(getenv("BROKER_PRIVATE_PROJECTS")); err != nil {
