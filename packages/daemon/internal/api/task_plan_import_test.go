@@ -6,17 +6,22 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 const taskImportPendingMessage = "the daemon has not finished importing the task workflow of LEGION-208 into Dispatch, so register_plan recorded nothing; call register_plan again in a few minutes"
 
 // TestRegisterPlanWaitsForThePendingTaskImport registers plans while the task workflow import of the
-// architect's tree is pending: one for the tree's root and one for a child that the daemon has not
-// recorded. A plan in Dispatch leaves no row in the store, and the guard of a rollback past
-// 20261228153458_task_workflow_imports counts an issue still in the workflow only once its import
-// is done (docs/rollbacks/20261228153458_task_workflow_imports.md). So register_plan must refuse
-// while the import is pending, send no plan write to Dispatch, and register each plan once it is done.
+// architect's tree is pending: one for the tree's root, one for a child that the daemon has not
+// recorded, and one for each child that ran and was then moved to triage or to icebox, which the daemon
+// records. A plan in Dispatch leaves no row in the store, and the guard of a rollback past
+// 20261228153458_task_workflow_imports counts an issue still in the workflow only once its import is
+// done, and counts no issue in triage or icebox (docs/rollbacks/20261228153458_task_workflow_imports.md).
+// So register_plan must refuse each plan while the import is pending, send no plan write to Dispatch,
+// and register each plan once it is done.
 func TestRegisterPlanWaitsForThePendingTaskImport(t *testing.T) {
 	t.Parallel()
 	const (
@@ -34,10 +39,23 @@ func TestRegisterPlanWaitsForThePendingTaskImport(t *testing.T) {
 	statuses.giveAuthoredPlan(planDoc, 4, authoredPlanBlock("a", "implementer"))
 	statuses.giveAuthoredPlan(childDoc, 1, authoredPlanBlock("a", "implementer"))
 	stagePendingImport(t, h, root, importID)
-	plans := []struct {
+	type registration struct {
 		name, issue, document string
 		version               int
-	}{{"the tree's root", root, planDoc, 4}, {"a child the daemon has not recorded", child, childDoc, 1}}
+	}
+	plans := []registration{{"the tree's root", root, planDoc, 4}, {"a child the daemon has not recorded", child, childDoc, 1}}
+	for _, moved := range []struct{ key, status, document string }{
+		{"LEGION-210", "triage", "8d3f2e6a-4e9f-4b7c-9ea3-5f6a7b8c9d02"},
+		{"LEGION-211", "icebox", "9e4a3f7b-5fa0-4c8d-8fb4-6a7b8c9d0e13"},
+	} {
+		statuses.issues[moved.key] = dispatch.Issue{Key: moved.key, Status: moved.status, Parent: &parent}
+		statuses.documents[moved.document] = moved.key
+		statuses.approvals[moved.document] = dispatch.Approval{State: "none", LatestVersion: 3, Slug: "plan-md"}
+		statuses.giveAuthoredPlan(moved.document, 1, authoredPlanBlock("a", "implementer"))
+		recordtest.Seed(t, h.store.Pool(), record.Issue{Key: moved.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: root, Project: testProject, Title: moved.key, Generation: 1, Status: moved.status}, phase.Admitted)
+		plans = append(plans, registration{"a child the daemon moved to " + moved.status, moved.key, moved.document, 1})
+	}
 	for _, p := range plans {
 		t.Run(p.name, func(t *testing.T) {
 			refusedSaying(t, registerPlan(h, architect.grant(t), p.issue, p.document, p.version), http.StatusServiceUnavailable, "TASK_IMPORT_PENDING",
