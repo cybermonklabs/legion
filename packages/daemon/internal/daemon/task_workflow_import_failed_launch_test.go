@@ -9,13 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The release before held an issue whose step's launch failed at each try, and sent that claim its
-// run's entry again once the hold was released, so the claim went on in its kept session. The import
-// gives the run it opens for that step, which no start of the release before counted, the failed
-// claim's session as its launch, as it gives a live claim's, so the step goes on under its claim. A
-// claim the release before failed for another cause, or with no cause the staged source kept, failed
-// its work or says nothing of its launch, and its run takes no launch.
-func TestTheImportKeepsTheSessionOfAClaimWhoseLaunchFailedAtTheHeldStep(t *testing.T) {
+// The release before held an issue whose step's launch failed at each try. The import gives the run of
+// that step no launch of the failed claim, whatever the cause the claim failed for, and whether or not
+// a start of the release before counted the run: the daemon starts the step again in one new worker,
+// in a new session, on the same task attempt (TestAnIssueOfOneTaskGoesOnAcrossTheRelease). A launching
+// claim of that run is live, and the run takes its session as its launch.
+func TestTheImportGivesNoLaunchToAClaimTheReleaseBeforeFailed(t *testing.T) {
 	t.Parallel()
 	const (
 		issue   = "LEGION-72"
@@ -32,10 +31,10 @@ func TestTheImportKeepsTheSessionOfAClaimWhoseLaunchFailedAtTheHeldStep(t *testi
 		name, state, session, cause string
 		uncounted, launched         bool
 	}{
-		{name: "a claim whose launch was refused at each try goes on in its session", state: "failed", cause: "launch_refused",
-			session: session, uncounted: true, launched: true},
-		{name: "a claim whose launches never registered goes on in its session", state: "failed", cause: "never_registered",
-			session: session, uncounted: true, launched: true},
+		{name: "a claim whose launch was refused at each try gets no launch", state: "failed", cause: "launch_refused",
+			session: session, uncounted: true},
+		{name: "a claim whose launches never registered gets no launch", state: "failed", cause: "never_registered",
+			session: session, uncounted: true},
 		{name: "a launching claim of that run goes on in its session", state: "launching", session: session, uncounted: true, launched: true},
 		{name: "a claim failed by a provider error after a turn gets no launch", state: "failed", cause: "provider_error",
 			session: session, uncounted: true},

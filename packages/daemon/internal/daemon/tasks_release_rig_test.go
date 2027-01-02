@@ -41,16 +41,23 @@ const leftIssueWait = 40 * time.Second
 
 const releaseTitle = "Task left mid-walk at the upgrade"
 
-type leftIssue struct {
-	source string
-	task   string
-	steps  []string
-	place  int
-	held   bool
-	child  bool
-	// failed leaves the working step at its launch limit without a kept session.
-	failed bool
+const releaseBeforeStartTotals = `{"generation": 0, "live": false, "fromZero": 0}`
 
+type leftIssue struct {
+	beforeUpgrade *upgradeHook
+
+	source             string
+	task               string
+	steps              []string
+	place              int
+	held               bool
+	child              bool
+	failed             bool
+	finishedUncounted  bool
+	leftUncounted      bool
+	readmitted         leftReadmission
+	testerNoCommit     bool
+	noPull             bool
 	countedImplementer bool
 }
 
@@ -61,6 +68,13 @@ var stepTypes = map[string]stepplan.Type{"implementer": stepplan.TypeImplementat
 func (l leftIssue) role() claim.Role { return claim.Role(l.steps[l.place-1]) }
 
 func (l leftIssue) stands() phase.Phase { return stepPhases[l.steps[l.place-1]] }
+
+func (l leftIssue) starts(place int) int {
+	if place == l.place && l.leftUncounted || place < l.place && l.finishedUncounted {
+		return 0
+	}
+	return 1
+}
 
 type leftIssueRig struct {
 	*tasksRig
@@ -109,6 +123,10 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 	r.on(created.Key)
 	r.specs[created.Key] = spec
 	r.seedLeft(created, parent, spec)
+	r.seedReadmission()
+	if left.beforeUpgrade != nil {
+		left.beforeUpgrade.run(r)
+	}
 	if _, err := st.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
 	}
@@ -192,7 +210,7 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 	}
 	at, issuePhase := left.stands(), left.stands()
 	var heldFrom any
-	if left.held {
+	if left.held || left.failed {
 		issuePhase, heldFrom = phase.Held, string(at)
 	}
 	status := workflow.PhaseStatus(at)
@@ -203,6 +221,8 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 	exec("the tree of "+key, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, r.project, tree)
 	exec("the design gate of "+key, `insert into design_gates (issue, artifact_id, latest_version, approved_version, ever_opened, step)
 		values ($1, $2, 1, 1, true, 'spec')`, key, spec)
+	exec("the approved design the release before told the holders of "+key+" and the architect of "+tree, `insert into design_news_told (issue, audience, versions, told_at)
+		values ($1, 'holder', jsonb_build_object('spec', 1), now() - interval '1 day'), ($2, 'architect', jsonb_build_object('spec', 1), now() - interval '1 day')`, key, tree)
 	if record.MainRule.PhaseKeepsSlot(at) {
 		exec("the slot of "+key, `insert into slots (issue, index, admitted_at) values ($1, 1, now() - interval '1 day')`, key)
 	}
@@ -227,31 +247,42 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 	if left.place > 1 {
 		head = r.repo.Commit(t, branch, map[string]string{key + "-" + left.task + ".txt": "the work of task " + left.task + " of " + key + "\n"},
 			key+": the work of task "+left.task+" before the release")
-		var opened struct {
-			Number int `json:"number"`
-		}
-		r.hub(left.task, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": key + ": " + left.task,
-			"head": branch, "base": "main", "body": "Dispatch: " + key}, http.StatusCreated, &opened)
-		r.number = opened.Number
-		r.issues[len(r.issues)-1].number = opened.Number
-		exec("the pull request of "+key, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+		if !left.noPull {
+			var opened struct {
+				Number int `json:"number"`
+			}
+			r.hub(left.task, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": key + ": " + left.task,
+				"head": branch, "base": "main", "body": "Dispatch: " + key}, http.StatusCreated, &opened)
+			r.number = opened.Number
+			r.issues[len(r.issues)-1].number = opened.Number
+			exec("the pull request of "+key, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
 			failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, mergeability, merge_sha)
 			values ($1, $2, $3, $4, $5, now() - interval '3 hours', '[]', 0, 0, '[]', 1, '', '', 'open', 'MERGEABLE', '')`,
-			key, liveRepo, opened.Number, branch, head)
+				key, liveRepo, opened.Number, branch, head)
+		}
 	} else {
 		r.hub(left.task, http.MethodPost, "/repos/"+liveRepo+"/git/refs", map[string]string{"ref": "refs/heads/" + branch,
 			"sha": r.repo.Head(t, "main")}, http.StatusCreated, nil)
 	}
 
+	started, raised := time.Now().Add(-3*time.Hour).Truncate(time.Microsecond), time.Now().Add(-time.Hour).Truncate(time.Microsecond)
 	for i, role := range left.steps[:left.place-1] {
-		verdict := ""
+		verdict, commit := "", head
 		if role == "tester" {
 			verdict = "pass"
+			if left.testerNoCommit {
+				commit = ""
+			}
 		}
+		task, at := r.releaseBeforeTask(i+1), started.Add(time.Duration(i)*time.Minute)
 		exec(fmt.Sprintf("the %s's row of %s", role, key), `insert into phases (issue, role, claim, handoff_commit, rounds, pass, verdict,
-			summary, last_handoff, completed_at, step_task, step_place)
-			values ($1, $2, $3, $4, 0, 0, $5, 'done before the release', $6, now() - interval '2 hours', $7, $8)`,
-			key, role, string(r.token(claim.Role(role))), head, verdict, role+"-record-"+key, left.task, i+1)
+			summary, last_handoff, completed_at, entry, entry_task, entry_raised_at, entry_from, entry_given_task, entry_given_entry,
+			entry_given_generation, step_task, step_place)
+			values ($1, $2, $3, $4, 0, 0, $5, 'done before the release', $6, now() - interval '2 hours', 1, $9, $10, $11, $9, 1, 1, $7, $8)`,
+			key, role, string(r.token(claim.Role(role))), commit, verdict, role+"-record-"+key, left.task, i+1, task, at, r.enteredFrom(i+1))
+		if left.finishedUncounted {
+			continue
+		}
 		if role == string(claim.RoleImplementer) && left.countedImplementer {
 			run := store.LegacyTaskRun{Generation: 1, Task: left.task, Kind: "step", Place: i + 1, Starts: 1}
 			exec("the counted implementation of "+key, `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
@@ -260,17 +291,25 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 						'endCommit', handoff_commit, 'ended_at', completed_at, 'session', $6::text)
 				from phases where issue = $1 and role = $2 and step_task = $3 and step_place = $4`,
 				key, role, left.task, i+1, run.ID(key), "ses_"+role+"_"+strings.ToLower(key))
+			continue
 		}
+		r.seedRun(i+1, "ended", at)
 	}
 	working := left.role()
+	task := r.releaseBeforeTask(left.place)
 	exec("the "+string(working)+"'s row of "+key, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, summary,
-		last_handoff, entry, entry_task, entry_raised_at, step_task, step_place)
-		values ($1, $2, $3, '', 0, '', '', '', 1, $4, now() - interval '1 hour', $5, $6)`,
-		key, string(working), string(r.token(working)), r.releaseBeforeTask(), left.task, left.place)
+		last_handoff, entry, entry_task, entry_raised_at, entry_from, entry_given_task, entry_given_entry, entry_given_generation,
+		step_task, step_place)
+		values ($1, $2, $3, '', 0, '', '', '', 1, $4, $7, $8, $4, 1, 1, $5, $6)`,
+		key, string(working), string(r.token(working)), task, left.task, left.place, raised, r.enteredFrom(left.place))
+	if !left.leftUncounted {
+		r.seedRun(left.place, "open", raised)
+	}
 
 	contract := releaseBeforeContract(t)
 	for _, role := range []claim.Role{claim.RoleArchitect, working} {
 		state, failures, failure, cause, failedAt := supervise.StateLaunching, 0, "", supervise.FailureCause(""), (*time.Time)(nil)
+		entry := 0
 		if role == working && left.held {
 			// The release before failed a claim only through supervise's fail, which keeps the cause it
 			// chose and the moment beside the sentence: a launch the runtime refused until the launch
@@ -282,19 +321,19 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 			failed := time.Now().UTC().Add(-30 * time.Minute)
 			state, failures, failure, cause, failedAt = supervise.StateFailed, 3, "launch failures ran out",
 				supervise.CauseNeverRegistered, &failed
+		} else if role == working {
+			entry = 1
 		}
 		token := r.token(role)
 		session := "ses_" + string(role) + "_" + strings.ToLower(key)
 		file := sessionFile(session)
-		if role == working && left.failed {
-			session, file = "", ""
-		}
 		r.sessions[role] = session
 		exec("the "+string(role)+"'s claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
 			session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, serving_generation,
-			tree_epoch, plugin_contract, failure, failure_cause, failed_at) values ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, 0, 0, 0, $10, 1, 1, $11, $12, $13, $14)`,
+			tree_epoch, plugin_contract, failure, failure_cause, failed_at, given_entry, served_entry)
+			values ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, 0, 0, 0, $10, 1, 1, $11, $12, $13, $14, $15, $15)`,
 			string(token), r.project, tree, key, string(role), session, file, string(state), failures,
-			supervise.HashBootToken("interrupted-"+string(token)), contract, failure, string(cause), failedAt)
+			supervise.HashBootToken("interrupted-"+string(token)), contract, failure, string(cause), failedAt, entry)
 		writePrompt(t, r.cfg, token)
 		if session != "" {
 			r.keepSessionFile(key, session)
@@ -302,9 +341,6 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 	}
 }
 
-// token is the claim the release before recorded for a role. It shadows the task rig's token for every
-// caller of this rig: the release before named the worker of each step these fixtures seed by its role
-// (record.StepRunClaim gives the role's token for a step that names no agent of its own).
 func (r *leftIssueRig) token(role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, r.key, role)
@@ -314,22 +350,46 @@ func (r *leftIssueRig) token(role claim.Role) claim.Token {
 	return token
 }
 
-func (r *leftIssueRig) releaseBeforeTask() string {
+func (r *leftIssueRig) seedRun(place int, run string, started time.Time) {
 	r.t.Helper()
 	left := r.left
+	role := left.steps[place-1]
+	agent := string(r.token(claim.Role(role)))
+	if _, err := r.st.Pool().Exec(context.Background(), `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run,
+		record, start_totals)
+		values ($1, $2, 'step', $3, 1, $4, $5, $6, jsonb_build_object('id', $7::text, 'task', $2::text, 'step', $3::integer, 'kind', 'step',
+			'role', $8::text, 'type', $9::text, 'agent', $4::text, 'generation', 1, 'started_at', $5::timestamptz), $10::jsonb)`,
+		r.key, left.task, place, agent, started, run,
+		workflow.StepID(r.key, 1, record.StepPlace{Task: left.task, Kind: record.PlaceStep, Place: place}, 1), role, string(stepTypes[role]),
+		releaseBeforeStartTotals); err != nil {
+		r.t.Fatalf("write the %s run of the %s's step %d of %s in the columns of the release before: %v", run, role, place, r.key, err)
+	}
+}
+
+func (r *leftIssueRig) enteredFrom(place int) string {
+	if place == 1 {
+		return string(phase.Admitted)
+	}
+	return string(stepPhases[r.left.steps[place-2]])
+}
+
+func (r *leftIssueRig) releaseBeforeTask(place int) string {
+	r.t.Helper()
+	left := r.left
+	role, at := claim.Role(left.steps[place-1]), stepPhases[left.steps[place-1]]
 	dir := r.issueDir()
-	if left.role() == claim.RoleReviewer {
+	if role == claim.RoleReviewer {
 		var err error
 		if dir, err = workspace.ReviewLocation(sandbox.TreeRoot, r.issueRepo(), r.key); err != nil {
 			r.t.Fatal(err)
 		}
 	}
 	steps := make([]string, len(left.steps))
-	for i, role := range left.steps {
-		steps[i] = strconv.Itoa(i+1) + " " + role
+	for i, name := range left.steps {
+		steps[i] = strconv.Itoa(i+1) + " " + name
 	}
 	return fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: %s. Task: %s. Step %d of %d: %s. Steps: %s then Legion's retro and merge. Resume the existing phase work.",
-		claim.IssueBranch(r.key), dir, releaseTitle, r.key, left.stands(), left.task, left.place, len(left.steps), left.role(), strings.Join(steps, ", "))
+		claim.IssueBranch(r.key), dir, releaseTitle, r.key, at, left.task, place, len(left.steps), role, strings.Join(steps, ", "))
 }
 
 // nextStep takes the imported task brief the daemon sent to the resumed agent.
@@ -361,13 +421,15 @@ func (r *leftIssueRig) nextStep(what string) (*stepClaimant, taskStep) {
 // importedStepOf reads a task brief of the issue's resumed agent. A task brief names its task by the
 // key Dispatch selected and its role (renderTaskLaunchBrief), and ends with the run's report identity.
 // The run must be the attempt the release before named for the step it left running, the StepID of
-// its issue, generation, task, place and start 0 (releaseBeforeStepID), at an unretired launch the
+// its issue, generation, task, place and start (releaseBeforeStepID): start 1, the counted open run
+// the release before wrote at the step's start (227f7d0e record/step_starts.go:66-81), or start 0 for
+// a case that seeds no run there (leftUncounted). The launch must be an unretired launch the
 // import wrote for that step's claim in its kept session (spec R20: "Running agents finish under their
 // original attempts"). Dispatch must hold that attempt under the brief's key and no attempt the import
 // did not carry over ("Migration does not rerun or readmit work"). A review left at its step takes
-// the walked implementation, at the head the issue's pull request stood at, as its attested input. The
-// release before recorded no pull request for that review's run (no start counted it, and its entry
-// names only the issue's branch), so its brief is not held to name one. The step is the one the
+// the walked implementation, at the head it handed off, as its attested input. Its brief names the
+// pull request the upgrade gave its run, the open pull request of its branch, if any
+// (20261207052831_step_runs.up.sql:539; namesTheRunsPull). The step is the one the
 // carried attempt names as the release before's.
 func (r *leftIssueRig) importedStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 	r.t.Helper()
@@ -386,7 +448,7 @@ func (r *leftIssueRig) importedStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 		identity.Run == "" || identity.Phase == "" || identity.Launch == 0 || identity.BindingID == "" {
 		r.t.Fatalf("the task brief of %s names no run, launch, binding and phase: %+v, %v: %q", r.key, identity, err, prompt.Message)
 	}
-	if want := releaseBeforeStepID(r.key, 1, r.left.task, "step", r.left.place, 0); identity.Run != want {
+	if want := releaseBeforeStepID(r.key, 1, r.left.task, "step", r.left.place, r.left.starts(r.left.place)); identity.Run != want {
 		r.t.Fatalf("the task brief of %s runs attempt %s, want %s, the run the release before left at step %d of task %s",
 			r.key, identity.Run, want, r.left.place, r.left.task)
 	}
@@ -427,7 +489,7 @@ func (r *leftIssueRig) importedStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 				attempt.ID, attempt.TaskKey, r.key)
 		}
 		if attempt.ID == identity.Run && r.left.role() == claim.RoleReviewer {
-			implemented := releaseBeforeStepID(r.key, 1, r.left.task, "step", 1, 0)
+			implemented := releaseBeforeStepID(r.key, 1, r.left.task, "step", 1, r.left.starts(1))
 			if want := []dispatch.WorkflowInput{{Attempt: implemented, Attests: true}}; !slices.Equal(attempt.Inputs, want) {
 				r.t.Fatalf("Dispatch holds the review %s of %s with the inputs %+v, want %+v, the walked implementation it attests", attempt.ID, r.key, attempt.Inputs, want)
 			}
@@ -454,9 +516,9 @@ func (r *leftIssueRig) importedStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 func (r *leftIssueRig) watchOutbox() {
 	r.t.Helper()
 	for _, statement := range []string{
-		`create table release_queued (id bigserial primary key, kind text not null, issue text)`,
+		`create table release_queued (id bigserial primary key, kind text not null, issue text, payload jsonb)`,
 		`create function release_queued_row() returns trigger language plpgsql as $$
-			begin insert into release_queued (kind, issue) values (new.kind, new.issue); return new; end $$`,
+			begin insert into release_queued (kind, issue, payload) values (new.kind, new.issue, new.payload); return new; end $$`,
 		`create trigger release_queued_row after insert on outbox for each row execute function release_queued_row()`,
 	} {
 		if _, err := r.st.Pool().Exec(context.Background(), statement); err != nil {

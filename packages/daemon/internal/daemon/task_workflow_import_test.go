@@ -19,12 +19,15 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -1034,74 +1037,351 @@ func TestTaskWorkflowContinuesEarlierTesterAfterReceipt(t *testing.T) {
 	t.Run("failure still in the outbox", func(t *testing.T) { continueEarlierTester(t, "fail") })
 }
 
-func continueEarlierTester(t *testing.T, verdict string) {
+// Dispatch refuses the continuation of the earlier tester once as stale, and takes the same kept
+// request at the next try. The first refusal of a kept request only marks it, so the architect
+// hears nothing of it.
+func TestTaskWorkflowTellsNothingOfAContinuationDispatchRefusedOnceAsStale(t *testing.T) {
+	t.Parallel()
+	continueEarlierTesterAfter(t, "", http.StatusConflict, false)
+}
+
+// Dispatch refuses each continuation of the earlier tester as stale. A read of the issue that the
+// queue makes for another reason than a retry it scheduled tells the architect nothing, as when the
+// boot runs its task roster pass twice within the same second. So does a read that a launcher's
+// state report asks for at once (taskwayRuns.AgentStateTold calls retryNow): it answers an event, it
+// is not a retry the queue scheduled. The first retry the queue scheduled and made after the first
+// refusal tells once, and later retries tell nothing more. A retry the queue owed before the first
+// refusal, as it owes a read soon after a former agent, counts once its timer makes it after that
+// refusal, and so does a retry that joins a read already waiting.
+func TestTaskWorkflowTellsOfAStaleContinuationAtARetryTheQueueScheduled(t *testing.T) {
+	t.Parallel()
+	t.Run("two reads 100 ms apart", func(t *testing.T) {
+		t.Parallel()
+		r := newStaleContinuationQueue(t)
+		r.refused(r.offer(true))
+		r.passes(100 * time.Millisecond)
+		r.refused(r.offer(true))
+		r.heard(0, "after two reads 100 ms apart")
+		r.retry()
+		r.heard(1, "after the retry the queue scheduled")
+		r.retry()
+		r.heard(1, "after a second retry")
+	})
+	t.Run("two reads the queue holds at once", func(t *testing.T) {
+		t.Parallel()
+		r := newStaleContinuationQueue(t)
+		first, release := r.offerHeld()
+		second := r.offer(false)
+		release()
+		r.refused(first)
+		r.refused(second)
+		r.heard(0, "after two reads the queue held at once")
+		r.retry()
+		r.heard(1, "after the retry the queue scheduled")
+	})
+	t.Run("a retry that joins a waiting read", func(t *testing.T) {
+		t.Parallel()
+		r := newStaleContinuationQueue(t)
+		first, release := r.offerHeld()
+		waiting := r.offer(true)
+		r.queue.deferRead(intake.IssueHint{Issue: staleQueueIssue})
+		r.queue.retry(t.Context())
+		release()
+		r.refused(first)
+		r.heard(0, "after the first refusal")
+		r.refused(waiting)
+		r.heard(1, "after the read the retry joined")
+	})
+	t.Run("a retry owed before the first refusal", func(t *testing.T) {
+		t.Parallel()
+		r := newStaleContinuationQueue(t)
+		r.queue.readSoon(intake.IssueHint{Issue: staleQueueIssue, Reload: true})
+		r.refused(r.offer(true))
+		r.heard(0, "after the first refusal")
+		r.refusedAgain(1, "the read owed soon after a former agent")
+		r.heard(1, "after the read owed before the first refusal")
+	})
+	t.Run("a launcher's state report right after the first refusal", func(t *testing.T) {
+		t.Parallel()
+		r := newStaleContinuationQueue(t)
+		r.refused(r.offer(true))
+		r.queue.deferRead(intake.IssueHint{Issue: staleQueueIssue, Reload: true})
+		asked := r.asked()
+		r.queue.retryNow(staleQueueIssue)
+		r.refusedAgain(asked, "the read a launcher's state report asked for")
+		r.heard(0, "after the read a launcher's state report asked for")
+		r.retry()
+		r.heard(1, "after the retry the queue scheduled")
+	})
+}
+
+// Dispatch refuses the kept continuation as stale while the tester's pass, an input of the run,
+// waits for its checks. Dispatch itself tells the architect of a tester's report that still waits
+// 10 minutes after Dispatch received it. A refusal before then marks nothing and tells nothing, so
+// the notice comes at the second refusal after the input is decided. A report that has waited 10
+// minutes, a report that Dispatch sends with no receipt time and a decided input hold nothing. Each
+// try is a retry the queue scheduled.
+func TestTaskWorkflowHoldsAStaleContinuationWhileItsInputWaitsForItsChecks(t *testing.T) {
+	t.Parallel()
+	type try struct {
+		decision report.TaskDecision
+		ago      time.Duration
+		heard    int
+	}
+	const untimed = -1
+	waiting, passed := report.TaskWaiting, report.TaskPass
+	for _, tc := range []struct {
+		name  string
+		tries []try
+	}{
+		{name: "a report that waits less than 10 minutes, then its pass", tries: []try{{waiting, 9*time.Minute + 59*time.Second, 0},
+			{waiting, 9*time.Minute + 59*time.Second, 0}, {waiting, 9*time.Minute + 59*time.Second, 0}, {passed, 10 * time.Minute, 0}, {passed, 10 * time.Minute, 1}}},
+		{name: "a report that has waited 10 minutes", tries: []try{{waiting, 10 * time.Minute, 0}, {waiting, 10 * time.Minute, 1}}},
+		{name: "a waiting report with no receipt time", tries: []try{{waiting, untimed, 0}, {waiting, untimed, 1}, {waiting, untimed, 1}}},
+		{name: "a pass Dispatch received a minute before", tries: []try{{passed, time.Minute, 0}, {passed, time.Minute, 1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStaleContinuationQueue(t)
+			stage, next := r.keptWithAnInput()
+			refused := &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT",
+				Message: "the task's saved authority or readiness is no longer current"}
+			for i, try := range tc.tries {
+				input := staleInput{decision: try.decision}
+				if try.ago != untimed {
+					received := r.now().Add(-try.ago)
+					input.received = &received
+				}
+				r.mu.Lock()
+				r.input = &input
+				r.mu.Unlock()
+				if err := r.w.tellOfStaleContinuation(withScheduledRetry(t.Context()), staleQueueIssue, stage, next, refused); err != nil {
+					t.Fatalf("refusal %d of the continuation %s of %s: %v", i+1, stage.PendingRun, staleQueueIssue, err)
+				}
+				when := fmt.Sprintf("after refusal %d, with the input %s decided %q", i+1, staleQueueInput, try.decision)
+				if try.ago != untimed {
+					when += fmt.Sprintf(" and received %s before", try.ago)
+				}
+				r.heard(try.heard, when)
+			}
+		})
+	}
+}
+
+const staleQueueIssue = "LEGION-208"
+
+const staleQueueInput = "5d0c1e2a-7b3f-4a8e-9c61-0f2d4b6a8e13"
+
+type staleInput struct {
+	decision report.TaskDecision
+	received *time.Time
+}
+
+type staleContinuationQueue struct {
+	t             *testing.T
+	st            *store.Store
+	w             *workflowRuntime
+	queue         *taskIssueQueue
+	mu            sync.Mutex
+	at            time.Time
+	continuations int
+	unavailable   bool
+	input         *staleInput
+	hold, held    chan struct{}
+}
+
+func newStaleContinuationQueue(t *testing.T) *staleContinuationQueue {
 	t.Helper()
 	ctx := t.Context()
-	st, err := testpg.OpenStore(ctx, testpg.Clone(t, "legion_continued_tester"))
+	const worker, session = "legion-legion-legion-208-tester", "session-0123456789abcdef"
+	const head = "0123456789012345678901234567890123456789"
+	st, _, _, _, _ := seedEarlierTester(t, staleQueueIssue, worker, session, "930e5ff0-d98a-40fe-9429-d34dc1ebc66b",
+		"77410003-7534-4386-8a08-7db4791af53d", "d2cbb0d9-efa5-422c-97fc-efa925902197", head)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	facts := report.Facts{Summary: "Tested the parser.", Commit: head, Body: "{}", Verdict: "pass"}
+	if ok, err := store.StageLegacyTaskWorkflowReport(ctx, st.Pool(), staleQueueIssue, worker, session, 3, facts); err != nil || !ok {
+		t.Fatalf("stage tester report before adoption: %t, %v", ok, err)
+	}
+	r := &staleContinuationQueue{t: t, st: st, at: time.Date(2027, 1, 1, 10, 9, 42, 0, time.UTC)}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		r.mu.Lock()
+		unavailable, input := r.unavailable, r.input
+		r.mu.Unlock()
+		switch {
+		case req.URL.Path == "/api/v2/issues/"+staleQueueIssue+"/workflow/import/continuation":
+			r.mu.Lock()
+			r.continuations++
+			r.mu.Unlock()
+			if unavailable {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "RUN_REPORT_CONFLICT",
+				"error": "the task's saved authority or readiness is no longer current"})
+		case req.URL.Path == "/api/v2/issues/"+staleQueueIssue+"/workflow" && input != nil:
+			receipt := map[string]any{"id": "8e1f0a3b-2c4d-4e6f-8a0b-1c2d3e4f5a6b", "issue": staleQueueIssue, "run": staleQueueInput,
+				"launch": 1, "session": "session-fedcba9876543210", "status": report.Accepted, "summary": "Tested the parser.",
+				"verdict": "pass", "commit": head, "body": "{}"}
+			if input.received != nil {
+				receipt["received_at"] = input.received.Format(time.RFC3339Nano)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"issue": staleQueueIssue, "project": "LEGION", "revision": 1,
+				"attempts": []map[string]any{{"id": staleQueueInput, "task": "build", "current": true,
+					"decision": string(input.decision), "report": receipt}}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "NOT_FOUND", "error": "this test's Dispatch answers only the continuation"})
+		}
+	}))
+	t.Cleanup(server.Close)
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), engine: new(workflow.Engine),
+		dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil), dispatchProject: "LEGION", log: quietLogger(),
+		issueReconcileWake: make(chan struct{}, 1), now: r.now}
+	queue, err := newTaskIssueQueue(w, issueReads{read: make(chan string, 16)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(st.Close)
+	queue.life = ctx
+	queue.prepare = func(ctx context.Context, issue string) error {
+		r.mu.Lock()
+		hold, held := r.hold, r.held
+		r.hold, r.held = nil, nil
+		r.mu.Unlock()
+		if hold != nil {
+			close(held)
+			<-hold
+		}
+		return w.prepareTaskWorkflow(ctx, issue)
+	}
+	w.taskIssues, r.queue, r.w = queue, queue, w
+	return r
+}
+
+func (r *staleContinuationQueue) now() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.at
+}
+
+func (r *staleContinuationQueue) passes(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.at = r.at.Add(d)
+}
+
+func (r *staleContinuationQueue) asked() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.continuations
+}
+
+func (r *staleContinuationQueue) offer(reload bool) <-chan error {
+	r.t.Helper()
+	done := make(chan error, 1)
+	if !r.queue.offer(r.t.Context(), intake.IssueHint{Issue: staleQueueIssue, Reload: reload}, func(err error) { done <- err }) {
+		r.t.Fatalf("the queue took no read of %s", staleQueueIssue)
+	}
+	return done
+}
+
+func (r *staleContinuationQueue) offerHeld() (<-chan error, func()) {
+	r.t.Helper()
+	hold, held := make(chan struct{}), make(chan struct{})
+	r.mu.Lock()
+	r.hold, r.held = hold, held
+	r.mu.Unlock()
+	done := r.offer(true)
+	testwait.Receive(r.t, "the first read of "+staleQueueIssue+" to wait", held)
+	return done, func() { close(hold) }
+}
+
+func (r *staleContinuationQueue) refused(done <-chan error) {
+	r.t.Helper()
+	var refused *dispatch.Error
+	if err := testwait.Receive(r.t, "the read of "+staleQueueIssue, done); !errors.As(err, &refused) || refused.Code != "RUN_REPORT_CONFLICT" {
+		r.t.Fatalf("the read of %s ended with %v, want Dispatch's refusal RUN_REPORT_CONFLICT", staleQueueIssue, err)
+	}
+}
+
+func (r *staleContinuationQueue) retry() {
+	r.t.Helper()
+	asked := r.asked()
+	r.queue.deferRead(intake.IssueHint{Issue: staleQueueIssue})
+	r.queue.retry(r.t.Context())
+	r.refusedAgain(asked, "the retry the queue scheduled")
+}
+
+func (r *staleContinuationQueue) refusedAgain(asked int, what string) {
+	r.t.Helper()
+	if !testwait.Holds(4*formerAgentRetry, 20*time.Millisecond, func() bool { return r.asked() > asked && r.queue.owesRetry() }) {
+		r.t.Fatalf("%s of %s was not refused and owed again within %s: Dispatch was asked %d times", what, staleQueueIssue,
+			4*formerAgentRetry, r.asked())
+	}
+}
+
+func (r *staleContinuationQueue) keptWithAnInput() (store.TaskWorkflowImportStage, dispatch.TaskImportContinuation) {
+	r.t.Helper()
+	ctx := r.t.Context()
+	r.mu.Lock()
+	r.unavailable = true
+	r.mu.Unlock()
+	if err := r.w.prepareTaskWorkflow(ctx, staleQueueIssue); err == nil {
+		r.t.Fatalf("the first read of %s went on with no answer from Dispatch to the continuation", staleQueueIssue)
+	}
+	r.mu.Lock()
+	r.unavailable = false
+	r.mu.Unlock()
+	stage, err := store.ReadTaskWorkflowImport(ctx, r.st.Pool(), staleQueueIssue)
+	if err != nil || stage.PendingRun == "" || stage.PendingRequest == nil {
+		r.t.Fatalf("the first read of %s kept no continuation: run %q, request %s: %v", staleQueueIssue, stage.PendingRun, stage.PendingRequest, err)
+	}
+	var next dispatch.TaskImportContinuation
+	if err := json.Unmarshal(stage.PendingRequest, &next); err != nil {
+		r.t.Fatal(err)
+	}
+	next.Attempt.Inputs = append(next.Attempt.Inputs, dispatch.WorkflowInput{Attempt: staleQueueInput, Attests: true})
+	r.heard(0, "after the first read, which Dispatch did not answer")
+	return stage, next
+}
+
+func (r *staleContinuationQueue) heard(want int, when string) {
+	r.t.Helper()
+	var notices int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+		staleQueueIssue, string(record.OutboxKindNotice), string(record.MessageRefusedNotice)).Scan(&notices); err != nil || notices != want {
+		r.t.Fatalf("the architect of %s has %d notices of the stale continuation %s, want %d: %v", staleQueueIssue, notices, when, want, err)
+	}
+}
+
+// The earlier tester's claim holds no process when this release boots, so the supervisor starts it
+// again at a later generation before the first reconcile continues the run, as a boot does for a
+// launch the daemon before it did not finish. The continuation still completes: the run's launch is
+// kept in the tester's session with no process of its own, for the relaunched process to bind, as
+// the import keeps a launch whose claim holds no process of that launch's generation.
+func TestTaskWorkflowContinuesAnEarlierTesterTheBootRelaunched(t *testing.T) {
+	t.Parallel()
+	continueEarlierTesterAfter(t, "", http.StatusServiceUnavailable, true)
+}
+
+func continueEarlierTester(t *testing.T, verdict string) {
+	t.Helper()
+	continueEarlierTesterAfter(t, verdict, http.StatusServiceUnavailable, false)
+}
+
+func continueEarlierTesterAfter(t *testing.T, verdict string, first int, relaunched bool) {
+	t.Helper()
+	ctx := t.Context()
 	const issue, worker = "LEGION-208", "legion-legion-legion-208-tester"
 	const session = "session-0123456789abcdef"
 	const earlier = "930e5ff0-d98a-40fe-9429-d34dc1ebc66b"
 	const plan = "77410003-7534-4386-8a08-7db4791af53d"
 	const imported = "d2cbb0d9-efa5-422c-97fc-efa925902197"
 	const head = "0123456789012345678901234567890123456789"
-	team, err := store.ReserveImportedTaskTeam(ctx, st.Pool(), issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Pool().Exec(ctx, `insert into issues (key,tree,project,title,phase,generation,status,rank,last_dispatch_seq)
-		values ($1,$1,'LEGION','Test the parser','testing',1,'in_progress','A',1)`, issue); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Pool().Exec(ctx, `insert into task_workflow_imports (issue,project,import_id,generation,tasks,legacy,payload,receipt,imported_at)
-		values ($1,'LEGION',$2,1,'[{"id":"default","legacy_task":"default","legacy_place":2,"generation":1,"type":"testing","role":"tester"}]',
-		'{"runs":[]}',jsonb_build_object('import_id',$2::uuid,'plan',jsonb_build_object('id',$3::uuid,'generation',1,'source','default',
-		'tasks','[{"id":"default","role":"tester","type":"testing"}]'::jsonb),'attempts',jsonb_build_array(jsonb_build_object('id',$4::uuid,'task','build','team_run',$5::uuid))),
-		jsonb_build_object('import_id',$2::uuid,'plan_id',$3::uuid),now())`, issue, imported, plan, earlier, team); err != nil {
-		t.Fatal(err)
-	}
-	frozen := func() string {
-		t.Helper()
-		var value string
-		if err := st.Pool().QueryRow(ctx, `select row(import_id,legacy,payload,receipt,imported_at)::text from task_workflow_imports where issue = $1`, issue).Scan(&value); err != nil {
-			t.Fatal(err)
-		}
-		return value
-	}
-	before := frozen()
-	back, err := migrations.WayBack(migrations.RetainedTaskHistory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Pool().Exec(ctx, back); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		version := record.PlanVersion{Issue: issue, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now().UTC()}
-		task := record.PlanTask{Issue: issue, Generation: 1, Task: "default", State: record.TaskRunning,
-			Branch: "legion/LEGION-208", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, BlockText: "Test the parser."}
-		step := record.PlanStep{Issue: issue, Generation: 1, Task: task.Task, Position: 2, Role: "tester", Type: "testing", Agent: "tester"}
-		if err := putLegacyPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
-			return err
-		}
-		if err := putLegacyStepRun(ctx, tx, version, task.Branch, legacyStepRun{Step: step, Claim: worker, Entry: record.RunEntry{Entry: 7},
-			StartedAt: version.GivenAt, Starts: 1, Mark: record.RunOpen, StartCommit: head}); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into claims (token,project,tree,issue,role,generation,session,session_file,state,
-			launch_failures,prompt_failures,prompt_retires,uncertain_streak,serving_generation,served_entry,given_entry)
-			values ($1,'legion',$2,$2,'tester',3,$3,'','working',0,0,0,0,1,7,7)`, worker, issue, session)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var id string
-	if err := st.Pool().QueryRow(ctx, `select record->>'id' from step_starts where issue = $1 and place = 2`, issue).Scan(&id); err != nil || id == "" {
-		t.Fatalf("read earlier tester's ID: %q, %v", id, err)
-	}
+	st, team, id, frozen, before := seedEarlierTester(t, issue, worker, session, earlier, plan, imported, head)
 	const handoff = "16f985ae-c262-4d3e-9679-936571906083"
 	if verdict != "" {
 		if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, entry, step_task, step_place, verdict, handoff_commit,
@@ -1135,6 +1415,11 @@ func continueEarlierTester(t *testing.T, verdict string) {
 			t.Fatalf("stage tester report before adoption: %t, %v", ok, err)
 		}
 	}
+	if relaunched {
+		if _, err := st.Pool().Exec(ctx, `update claims set generation = 4, state = 'launching' where token = $1`, worker); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var mu sync.Mutex
 	var bodies [][]byte
 	var reports int
@@ -1163,7 +1448,11 @@ func continueEarlierTester(t *testing.T, verdict string) {
 			}
 			bodies = append(bodies, body)
 			if len(bodies) == 1 {
-				w.WriteHeader(http.StatusServiceUnavailable)
+				w.WriteHeader(first)
+				if first == http.StatusConflict {
+					_ = json.NewEncoder(w).Encode(map[string]string{"code": "RUN_REPORT_CONFLICT",
+						"error": "the task's saved authority or readiness is no longer current"})
+				}
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"import_id": imported, "plan_id": plan, "run": id})
@@ -1187,7 +1476,8 @@ func continueEarlierTester(t *testing.T, verdict string) {
 	}))
 	t.Cleanup(server.Close)
 	boot := func() error {
-		w := workflowRuntime{pool: st.Pool(), bootStore: st, engine: new(workflow.Engine), dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil)}
+		w := workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), engine: new(workflow.Engine),
+			dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil)}
 		return w.prepareTaskWorkflow(ctx, issue)
 	}
 	if err := boot(); err == nil {
@@ -1211,4 +1501,83 @@ func continueEarlierTester(t *testing.T, verdict string) {
 	if len(bodies) != 2 || !bytes.Equal(bodies[0], bodies[1]) || reports != wantReports || before != frozen() {
 		t.Fatalf("lost immutable input or duplicated work: %d continuation calls, %d reports", len(bodies), reports)
 	}
+	if relaunched {
+		var generation int64
+		var located bool
+		if err := st.Pool().QueryRow(ctx, `select process_generation, process_locator is not null from task_agent_launches
+			where issue = $1 and attempt = $2::uuid and launch = 3 and session = $3 and ended_at is null`, issue, id, session).
+			Scan(&generation, &located); err != nil || generation != 0 || located {
+			t.Fatalf("the continued run %s keeps launch 3 at process generation %d (with a process: %t), want the launch in %s with no "+
+				"process, for the tester relaunched at generation 4 to bind: %v", id, generation, located, session, err)
+		}
+	}
+	var notices int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+		issue, string(record.OutboxKindNotice), string(record.MessageRefusedNotice)).Scan(&notices); err != nil || notices != 0 {
+		t.Fatalf("the architect of %s has %d notices after Dispatch answered the first continuation with %d, want none: %v", issue, notices, first, err)
+	}
+}
+
+func seedEarlierTester(t *testing.T, issue, worker, session, earlier, plan, imported, head string) (st *store.Store, team, id string, frozen func() string, before string) {
+	t.Helper()
+	ctx := t.Context()
+	st, err := testpg.OpenStore(ctx, testpg.Clone(t, "legion_continued_tester"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	team, err = store.ReserveImportedTaskTeam(ctx, st.Pool(), issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key,tree,project,title,phase,generation,status,rank,last_dispatch_seq)
+		values ($1,$1,'LEGION','Test the parser','testing',1,'in_progress','A',1)`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into task_workflow_imports (issue,project,import_id,generation,tasks,legacy,payload,receipt,imported_at)
+		values ($1,'LEGION',$2,1,'[{"id":"default","legacy_task":"default","legacy_place":2,"generation":1,"type":"testing","role":"tester"}]',
+		'{"runs":[]}',jsonb_build_object('import_id',$2::uuid,'plan',jsonb_build_object('id',$3::uuid,'generation',1,'source','default',
+		'tasks','[{"id":"default","role":"tester","type":"testing"}]'::jsonb),'attempts',jsonb_build_array(jsonb_build_object('id',$4::uuid,'task','build','team_run',$5::uuid))),
+		jsonb_build_object('import_id',$2::uuid,'plan_id',$3::uuid),now())`, issue, imported, plan, earlier, team); err != nil {
+		t.Fatal(err)
+	}
+	frozen = func() string {
+		t.Helper()
+		var value string
+		if err := st.Pool().QueryRow(ctx, `select row(import_id,legacy,payload,receipt,imported_at)::text from task_workflow_imports where issue = $1`, issue).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	before = frozen()
+	back, err := migrations.WayBack(migrations.RetainedTaskHistory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, back); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: issue, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: issue, Generation: 1, Task: "default", State: record.TaskRunning,
+			Branch: "legion/" + issue, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, BlockText: "Test the parser."}
+		step := record.PlanStep{Issue: issue, Generation: 1, Task: task.Task, Position: 2, Role: "tester", Type: "testing", Agent: "tester"}
+		if err := putLegacyPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+			return err
+		}
+		if err := putLegacyStepRun(ctx, tx, version, task.Branch, legacyStepRun{Step: step, Claim: claim.Token(worker), Entry: record.RunEntry{Entry: 7},
+			StartedAt: version.GivenAt, Starts: 1, Mark: record.RunOpen, StartCommit: head}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into claims (token,project,tree,issue,role,generation,session,session_file,state,
+			launch_failures,prompt_failures,prompt_retires,uncertain_streak,serving_generation,served_entry,given_entry)
+			values ($1,'legion',$2,$2,'tester',3,$3,'','working',0,0,0,0,1,7,7)`, worker, issue, session)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Pool().QueryRow(ctx, `select record->>'id' from step_starts where issue = $1 and place = 2`, issue).Scan(&id); err != nil || id == "" {
+		t.Fatalf("read earlier tester's ID: %q, %v", id, err)
+	}
+	return st, team, id, frozen, before
 }

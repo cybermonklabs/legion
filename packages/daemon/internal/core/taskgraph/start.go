@@ -206,8 +206,6 @@ const (
 	RecordEnd
 	// ReadLeftProcess asks the runtime for the process that only the launch names, and records its end.
 	ReadLeftProcess
-	// RequeueFailed gives a worker that an earlier release failed at this launch another start.
-	RequeueFailed
 	TellFailure
 	SettleRetired
 	EndLostSession

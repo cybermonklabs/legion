@@ -17,12 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -89,127 +89,96 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 
 func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 	t.Parallel()
-	ofTwoSteps := []string{"implementer", "reviewer"}
+	failedAtTesting := defaultStepsAtTesting
+	failedAtTesting.failed = true
 	for _, tc := range []struct {
 		name string
 		left leftIssue
 	}{
-		{"left at its step 1 of implementer reviewer", leftIssue{source: record.PlanSourceOwner, task: "a", steps: ofTwoSteps, place: 1}},
-		{"left at its step 2 of implementer reviewer", leftIssue{source: record.PlanSourceOwner, task: "a", steps: ofTwoSteps, place: 2}},
+		{"left at its step 1 of implementer reviewer", leftInImplementing},
+		{"left at its step 2 of implementer reviewer", leftInReviewing},
+		{"left at its step 2 of implementer reviewer on a branch with no pull request", leftIssue{source: leftInReviewing.source,
+			task: leftInReviewing.task, steps: leftInReviewing.steps, place: leftInReviewing.place, noPull: true}},
 		{"held at testing", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task, steps: defaultStepsAtTesting.steps,
 			place: defaultStepsAtTesting.place, held: true}},
 		{"held at testing in its parent's tree", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task,
 			steps: defaultStepsAtTesting.steps, place: defaultStepsAtTesting.place, held: true, child: true}},
-		{"failed at testing at its launch limit", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task,
-			steps: defaultStepsAtTesting.steps, place: defaultStepsAtTesting.place, failed: true}},
+		{"failed at testing at its launch limit", failedAtTesting},
+		{"held at testing with no counted run", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task,
+			steps: defaultStepsAtTesting.steps, place: defaultStepsAtTesting.place, held: true, leftUncounted: true}},
+		{"failed at testing at its launch limit with no counted run", leftIssue{source: defaultStepsAtTesting.source,
+			task: defaultStepsAtTesting.task, steps: defaultStepsAtTesting.steps, place: defaultStepsAtTesting.place, failed: true,
+			leftUncounted: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newLeftIssueRig(t, tc.left)
+			r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), tc.left)
+			failed := tc.left.failed || tc.left.held
+			var kept workspaceState
+			if failed {
+				kept = r.podWithAnEditInProgress()
+			}
+			r.boot()
 			r.meet(claim.RoleArchitect)
 			r.resumedInItsSession(claim.RoleArchitect)
 			by := r.token(tc.left.role())
-			if tc.left.failed {
+			if failed {
 				by = r.startedOnceByANewWorker(tc.left.role(), 0)
 				r.resumedStep("the first resumed step of " + r.key)
-			} else {
-				r.meet(tc.left.role())
-				r.resumedInItsSession(tc.left.role())
 				if tc.left.child {
 					worker, found, err := r.st.ReadClaim(t.Context(), by)
-					if err != nil || !found || worker.Tree == worker.Issue || worker.Generation != 2 {
-						t.Fatalf("the resumed tester is not in the parent's tree at generation 2: %+v, found %t, error %v", worker, found, err)
+					if err != nil || !found || worker.Tree == worker.Issue {
+						t.Fatalf("the new tester is not in the parent's tree: %+v, found %t, error %v", worker, found, err)
 					}
 					launches, err := r.st.TaskProcessLaunches(t.Context(), by, worker.Generation)
 					if err != nil || len(launches) != 1 {
-						t.Fatalf("the child tester resumed in session %s with %d imports bound to its process, want one: %v",
+						t.Fatalf("the new child tester started in session %s with %d launches bound to its process, want one: %v",
 							worker.Session, len(launches), err)
 					}
 				}
+			} else {
+				r.meet(tc.left.role())
+				r.resumedInItsSession(tc.left.role())
 				_, step := r.nextStep("the first resumed step of " + r.key)
-				if tc.left.role() == claim.RoleReviewer &&
-					(strings.Contains(step.text, "Assigned pull request:") || strings.Contains(step.text, "#0")) {
-					t.Fatalf("the review run of %s recorded no pull request, but its resumed brief names one: %q", r.key, step.text)
+				if tc.left.role() == claim.RoleReviewer {
+					r.namesTheRunsPull(step.text)
 				}
 			}
 			r.wentOnFromItsStep(by)
-			if tc.left.failed {
+			if failed {
 				r.startedOnceByANewWorker(tc.left.role(), stepStartsQuiet)
 				r.briefedOnce(stepStartsQuiet)
+				r.retriedOnTheFailedWorkersEdit(by, kept)
 			}
 		})
 	}
 }
 
-func TestBootResumesAnImportedFailedTaskAfterTheRequeueWasCommitted(t *testing.T) {
-	t.Parallel()
-	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
-	left := defaultStepsAtTesting
-	left.held = true
-	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
-	w := &workflowRuntime{pool: r.st.Pool(), dispatch: typedPlanDispatchClient(t, r.cfg), outbox: &outbox{},
-		engine: new(workflow.Engine), dispatchProject: r.cfg.Project, log: quietLogger()}
-	if err := w.prepareTaskWorkflow(ctx, r.key); err != nil {
-		t.Fatalf("import the held task: %v", err)
-	}
-	token := r.token(claim.RoleTester)
-	launches, err := r.st.TaskClaimLaunches(ctx, token)
-	if err != nil || len(launches) != 1 {
-		t.Fatalf("read the imported tester launch: got %d, error %v, want one", len(launches), err)
-	}
-	readClaim := func() supervise.Claim {
-		t.Helper()
-		c, found, err := r.st.ReadClaim(ctx, token)
-		if err != nil || !found {
-			t.Fatalf("read the stored tester %s: found %t, error %v", token, found, err)
-		}
-		return c
-	}
-	first, firstRuntime := newOutboxSupervisor(t, r.project, t.TempDir())
-	onTheClaimsStore(first, r.st, false)
-	first.deps.TaskClaim = r.st.HasTaskClaim
-	unfinished, err := first.restore(ctx, []supervise.Claim{readClaim()})
-	if err != nil {
-		t.Fatalf("restore the failed tester: %v", err)
-	}
-	if len(unfinished) != 0 {
-		t.Fatalf("the failed tester was already among unfinished launches %v", unfinished)
-	}
-	m, ok := first.Machine(token)
-	if !ok {
-		t.Fatalf("the first boot restored no tester machine for %s", token)
-	}
-	if requeued, err := m.ResumeImportedFailedTaskClaim(ctx, 1, func(ctx context.Context) (bool, error) {
-		return r.st.ImportedLaunchOfAFailedClaim(ctx, launches[0])
-	}); err != nil || !requeued {
-		t.Fatalf("requeue the imported tester: requeued %t, error %v", requeued, err)
-	}
-	first.stop()
-	if launched := launchesOf(firstRuntime, token); len(launched) != 0 {
-		t.Fatalf("the first daemon made %d launches before the restart, want none", len(launched))
-	}
+var assignedPull = regexp.MustCompile(`Assigned pull request: (\S+)#(-?\d+)\.`)
 
-	if c := readClaim(); c.State != supervise.StateQueued || c.Locator != nil || c.BootRelaunchOwed ||
-		c.Session != r.sessions[claim.RoleTester] || c.Generation != 1 {
-		t.Fatalf("the first boot did not leave the kept tester's requeue committed: %+v", c)
+func (r *leftIssueRig) namesTheRunsPull(brief string) {
+	r.t.Helper()
+	var repo string
+	var number int
+	if err := r.st.Pool().QueryRow(context.Background(), `select coalesce(pr_repo, ''), coalesce(pr_number, 0) from step_starts
+		where issue = $1 and task = $2 and kind = 'step' and (attempt).place = $3`, r.key, r.left.task, r.left.place).Scan(&repo, &number); err != nil {
+		r.t.Fatalf("read the pull request the upgrade gave the review run of %s: %v", r.key, err)
 	}
-	r.boot()
-	r.meet(claim.RoleTester)
-	r.resumedInItsSession(claim.RoleTester)
-	r.nextStep("the tester's imported task after the restart")
-	made := launchesOf(r.rt, token)
-	wantFile := sessionFile(r.sessions[claim.RoleTester])
-	if len(made) != 1 || made[0].Method != "Resume" || made[0].Spec.Generation != 2 || made[0].Spec.ResumeSessionFile != wantFile {
-		t.Fatalf("the second boot made %+v, want one resume of %s at generation 2", made, wantFile)
+	if number != r.number || number != 0 && !strings.EqualFold(repo, liveRepo) {
+		r.t.Fatalf("the upgrade gave the review run of %s the pull request %s#%d, want the open pull request of its branch, %s#%d "+
+			"(none when 0; 20261207052831_step_runs.up.sql:539)", r.key, repo, number, liveRepo, r.number)
 	}
-	if c := readClaim(); c.Locator == nil || c.Generation != 2 {
-		t.Fatalf("the second boot did not retain the resumed tester's process: %+v", c)
+	var named []string
+	for _, m := range assignedPull.FindAllStringSubmatch(brief, -1) {
+		named = append(named, m[1]+"#"+m[2])
 	}
-	r.d.stop()
-	rebindHeldPorts(t, &r.cfg)
-	r.boot()
-	if testwait.Holds(3*time.Second, testwait.Poll, func() bool { return len(launchesOf(r.rt, token)) != 1 }) {
-		t.Fatalf("the third boot started the tester again: %+v", launchesOf(r.rt, token))
+	var want []string
+	if number != 0 {
+		want = []string{fmt.Sprintf("%s#%d", repo, number)}
+	}
+	if !slices.Equal(named, want) || strings.Contains(brief, "#0") {
+		r.t.Fatalf("the resumed brief of the review of %s names the pull requests %v, want %v, the one its upgraded run holds: %q",
+			r.key, named, want, brief)
 	}
 }
 
@@ -323,13 +292,8 @@ Verify the change the earlier release left on the issue branch.
 	}
 }
 
-// stepStartsQuiet is how long after the walk the boot must start no step of the issue again, and give no
-// agent the brief of the step the walk took again.
 const stepStartsQuiet = 5 * time.Second
 
-// briefedOnce fails when, within quiet, an agent of the issue is given the brief of the step the walk took
-// again: a second delivery of the imported attempt, to the worker that took it or to another, with or
-// without a new process. Other prompts stay queued for the walk.
 func (r *leftIssueRig) briefedOnce(quiet time.Duration) {
 	r.t.Helper()
 	first := r.walked[0]
@@ -355,11 +319,6 @@ func (r *leftIssueRig) briefedOnce(quiet time.Duration) {
 	}
 }
 
-// startedOnceByANewWorker reads the boot's process starts of the issue's steps (every role but the
-// architect's) when the release before left the working step's worker failed at its launch limit. The import
-// keeps no process for a failed claim, so the attempt starts once, by a new worker of the step's role in a new
-// session; the failed claim is not launched again and no other step starts. With quiet above zero, it also
-// fails on a second start within quiet of the read.
 func (r *leftIssueRig) startedOnceByANewWorker(role claim.Role, quiet time.Duration) claim.Token {
 	r.t.Helper()
 	failed := r.token(role)
@@ -395,10 +354,6 @@ var (
 	taskIdentityPattern = regexp.MustCompile(`(?m)^Task report identity: (\{.*\})$`)
 )
 
-// resumedStep takes the first task a role gets after the boot. The task workflow sends it as the
-// Dispatch task brief (renderTaskLaunchBrief), and its report identity names the attempt. The
-// import made that attempt from a run of the release before, so the attempt names the run's task
-// and place.
 func (r *leftIssueRig) resumedStep(what string) {
 	r.t.Helper()
 	bound := r.stepWait()
@@ -484,8 +439,6 @@ func (r *leftIssueRig) branchesGiven() []string {
 	return given
 }
 
-// wentOnFromItsStep checks that the walk went on from the step the release before left, by the worker by,
-// and took no earlier step again.
 func (r *leftIssueRig) wentOnFromItsStep(by claim.Token) {
 	r.t.Helper()
 	left := r.left
@@ -505,5 +458,43 @@ func (r *leftIssueRig) wentOnFromItsStep(by claim.Token) {
 			r.t.Fatalf("%s, left at its step %d by the release before, started again at its step %d (%s): want it to go on from its step %d. The steps taken: %v",
 				r.key, left.place, step.place, step.phase, left.place, taken)
 		}
+	}
+}
+
+func (r *leftIssueRig) retriedOnTheFailedWorkersEdit(worker claim.Token, kept workspaceState) {
+	r.t.Helper()
+	var spec runtime.SpawnSpec
+	for _, call := range r.rt.Calls() {
+		if call.Method == "Spawn" && call.Spec.Claim == worker {
+			spec = call.Spec
+		}
+	}
+	if spec.Issue != r.key || spec.Repository != r.issueRepo() {
+		r.t.Fatalf("the new worker %s was launched for the issue %q of %q, want %s of %s, whose workspace holds the failed worker's edit",
+			worker, spec.Issue, spec.Repository, r.key, r.issueRepo())
+	}
+	view := readTypedPlan(r.t, typedPlanDispatchClient(r.t, r.cfg), r.key)
+	var placed *report.Placement
+	if slot := slices.IndexFunc(view.Tasks, func(s dispatch.WorkflowTaskSlot) bool { return s.Role == string(r.left.role()) }); slot >= 0 {
+		latest := uint64(0)
+		for _, attempt := range view.Attempts {
+			for _, launch := range attempt.Launches {
+				if attempt.ID == view.Tasks[slot].Attempt && launch.Number > latest {
+					latest, placed = launch.Number, launch.Placement
+				}
+			}
+		}
+	}
+	if placed == nil || placed.Workspace != "issue" {
+		r.t.Fatalf("Dispatch places the latest launch of the %s's task of %s at %+v: want the issue's own workspace, where the failed worker left its edit",
+			r.left.role(), r.key, placed)
+	}
+	dir, err := rolestart.WorkspaceDir(spec.Repository, spec.Issue)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if got := r.workspaceStateIn(dir); got != kept {
+		r.t.Fatalf("the workspace %s that the launch of the new worker %s of %s names holds %+v, want %+v, the work the failed worker left",
+			dir, worker, r.key, got, kept)
 	}
 }

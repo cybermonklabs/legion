@@ -66,7 +66,6 @@ func (s *taskStart) readLeft() {
 	l.OwnProcess = launch.ProcessGeneration == c.Generation
 	l.EndUnrecorded = open && l.OwnProcess && !c.ProcessEndedAt().IsZero()
 	l.ProcessLeft = open && claimLeftLaunchProcess(c, launch)
-	l.Failed = c.State == supervise.StateFailed
 	l.SessionLost = open && taskSessionLost(c, s.abandoned())
 	p := c.Pending
 	l.MessageUnbound = p != nil && p.TaskLaunch == nil
@@ -127,11 +126,6 @@ func (s *taskStart) settleLeft(ctx context.Context, step taskgraph.StartStep) (o
 	case taskgraph.ReadLeftProcess:
 		l.ProcessLeftRead = true
 		err = s.readLeftProcess(ctx)
-	case taskgraph.RequeueFailed:
-		l.Requeued = taskgraph.No
-		_, err = s.m.ResumeImportedFailedTaskClaim(ctx, s.c.Generation, func(ctx context.Context) (bool, error) {
-			return w.bootStore.ImportedLaunchOfAFailedClaim(ctx, s.launch)
-		})
 	case taskgraph.TellFailure:
 		return true, w.noticeTaskLaunchFailure(ctx, s.c, s.launch)
 	case taskgraph.SettleRetired:

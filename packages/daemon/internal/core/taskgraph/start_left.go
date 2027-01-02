@@ -46,8 +46,6 @@ type StartLeft struct {
 	ProcessLeft, ProcessLeftRead bool
 	// OwnProcess says that the worker's last process is the one of this launch.
 	OwnProcess bool
-	Failed     bool
-	Requeued   Answer
 	// RetiredSettled says that the ended launches of another team's slot are closed.
 	RetiredSettled bool
 	SessionLost    bool
@@ -151,8 +149,6 @@ func leftByWorker(f StartFacts) (StartStep, bool) {
 		return settles(RecordEnd)
 	case l.ProcessLeft && !l.ProcessLeftRead:
 		return settles(ReadLeftProcess)
-	case l.Failed && l.Found && !f.Outside && l.Requeued == Unread:
-		return settles(RequeueFailed)
 	case gone && l.Found && (!f.Outside || l.OwnProcess):
 		return settles(TellFailure)
 	case l.Over || f.Outside && gone:

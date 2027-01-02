@@ -17,7 +17,9 @@ import (
 // Dispatch alone, and kept the step's completed handoff in its phase row. A step it ran before it
 // counted starts has no run; one it counted keeps an ended run with its start's record and no result.
 // The import gives either the pass its one completed phase row kept, at that row's handoff commit, so
-// the step after it starts from that work and no step its task walked past runs again.
+// the step after it starts from that work and no step its task walked past runs again. A counted run
+// whose row kept no handoff commit keeps the pass with no end commit: the pass comes from the task's
+// position, and the import makes up no commit.
 func TestTheImportKeepsThePassOfAStepTheReleaseBeforeWalkedPast(t *testing.T) {
 	t.Parallel()
 	const (
@@ -44,16 +46,17 @@ func TestTheImportKeepsThePassOfAStepTheReleaseBeforeWalkedPast(t *testing.T) {
 		s.Runs[0].Record.ID = done
 	}
 	for _, tc := range []struct {
-		name   string
-		edit   func(*legacyTaskWorkflow)
-		walked string
-		passed bool
+		name     string
+		edit     func(*legacyTaskWorkflow)
+		walked   string
+		passed   bool
+		noCommit bool
 	}{
 		{name: "a step run before starts were counted keeps the pass of its phase row", walked: uncounted, passed: true},
 		{name: "an ended counted run of the step keeps the pass of its phase row", edit: counted, walked: done, passed: true},
 		{name: "a step with no completed phase row keeps no result", walked: uncounted,
 			edit: func(s *legacyTaskWorkflow) { s.Phases = nil }},
-		{name: "a counted run's phase row with no handoff commit keeps no result", walked: done,
+		{name: "a counted run's phase row with no handoff commit keeps a pass with no end commit", walked: done, passed: true, noCommit: true,
 			edit: func(s *legacyTaskWorkflow) {
 				counted(s)
 				s.Phases[0].Commit = ""
@@ -119,9 +122,13 @@ func TestTheImportKeepsThePassOfAStepTheReleaseBeforeWalkedPast(t *testing.T) {
 				}
 				return
 			}
+			commit := head
+			if tc.noCommit {
+				commit = ""
+			}
 			if walked == nil || walked.Report == nil || walked.Decision != "pass" || walked.Report.Facts.Verdict != "pass" ||
-				walked.Report.Facts.Commit != head || walked.Role != "implementer" || len(walked.Launches) != 1 || walked.Launches[0].Agent != builder {
-				t.Fatalf("the step its task walked past imported as %+v, want the pass of %s at the handoff commit %s", walked, builder, head)
+				walked.Report.Facts.Commit != commit || walked.Role != "implementer" || len(walked.Launches) != 1 || walked.Launches[0].Agent != builder {
+				t.Fatalf("the step its task walked past imported as %+v, want the pass of %s at the handoff commit %q", walked, builder, commit)
 			}
 			if want := []dispatch.WorkflowInput{{Attempt: tc.walked}}; !slices.Equal(next.Inputs, want) {
 				t.Fatalf("the next step's attempt has the inputs %+v, want %+v, the walked step's pass alone", next.Inputs, want)

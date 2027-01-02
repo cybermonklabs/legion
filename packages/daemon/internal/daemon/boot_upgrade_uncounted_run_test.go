@@ -18,10 +18,12 @@ import (
 // keeps the recorded session as its launch, and writes its step_starts row. The reviewer resumes in the
 // recorded session, and no legacy start of the reviewer's claim is ever queued. The pass marks its end
 // in processed_events once each issue it offered has had its reconcile, so each of these rows stands at
-// the mark.
+// the mark. The release before told its holders the approved design, so the reviewer is owed no news.
 func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTask(t *testing.T) {
 	t.Parallel()
-	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), leftInReviewing)
+	left := leftInReviewing
+	left.leftUncounted = true
+	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
 	pool := r.st.Pool()
 	for _, statement := range []string{
 		`create table boot_upgrade_outbox (id bigserial primary key, issue text, kind text not null, op text, role text, claim text, news text)`,
@@ -35,8 +37,10 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 			t.Fatalf("watch the outbox's supervise rows: %v", err)
 		}
 	}
-	if runs := textRows(t, pool, `select concat_ws(' ', task, (attempt).starts::text, run) from step_starts where issue = $1`, r.key); len(runs) != 0 {
-		t.Fatalf("the store the release before left holds the runs %q of %s, want none: the case is a step whose start no release counted", runs, r.key)
+	if runs := textRows(t, pool, `select concat_ws(' ', task, (attempt).starts::text, run) from step_starts
+		where issue = $1 and task = $2 and kind = 'step' and (attempt).place = $3`, r.key, r.left.task, r.left.place); len(runs) != 0 {
+		t.Fatalf("the store the release before left holds the runs %q of %s at task %s, step %d, want none: the case is a step whose start no release counted",
+			runs, r.key, r.left.task, r.left.place)
 	}
 	token, recorded := r.token(claim.RoleReviewer), r.sessions[claim.RoleReviewer]
 	want := workflow.StepID(r.key, 1, record.StepPlace{Task: r.left.task, Kind: "step", Place: r.left.place}, 0)

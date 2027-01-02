@@ -97,7 +97,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 
 func (w *workflowRuntime) offerIssueWithVerification(ctx context.Context, hint intake.IssueHint, guard func() error, complete func(error)) bool {
 	if (hint.Kind != "result.recorded" && hint.Kind != intake.PullRequestFinalizedEventType) || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
-		return w.taskIssues.offerIssue(ctx, hint, guard, complete)
+		return w.taskIssues.offerIssue(ctx, hint, guard, complete, false)
 	}
 	return w.taskIssues.offerIssue(ctx, hint, func() error {
 		if guard != nil {
@@ -106,7 +106,7 @@ func (w *workflowRuntime) offerIssueWithVerification(ctx context.Context, hint i
 			}
 		}
 		return w.applyVerificationEvent(pg.ForConcurrentWorker(ctx), hint)
-	}, complete)
+	}, complete, false)
 }
 
 func (w *workflowRuntime) applyVerificationEvent(ctx context.Context, hint intake.IssueHint) error {

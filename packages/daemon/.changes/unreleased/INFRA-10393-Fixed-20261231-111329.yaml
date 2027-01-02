@@ -1,0 +1,37 @@
+kind: Fixed
+body: |-
+  The import of an issue that the release before left mid-task now finds the commits that release
+  did not keep on its step runs. A passed step before the running one that kept no end commit takes
+  the head that its phase row handed off, if the row is the one that run wrote: after a send-back,
+  only the pass that wrote the row takes its head. A review or test that the release before left
+  open, counted or not, and that names no commit it started at starts at the head of the latest
+  earlier step of its task that did not fail and had ended when the check started, and attests the
+  pass that ended at that head. A check with a recorded attestation keeps it, and a check that names
+  its start commit keeps the strict match. A continuation of the import reads the release before's
+  records with the same rules.
+  A step that the release before ended with no recorded result, and that its task has gone past,
+  takes the pass where the phase row of its role at its place is the one that run wrote. A step
+  record still waiting in the outbox takes the place of that pass only where it names the commit the
+  run ended at, which no release before migration 20261208143936 wrote.
+  When the import gives a check that the release before left open no input from a task it attests,
+  the issue's architect gets one notice that names the check and the task whose input it lacks. A
+  check that ended before the release, or that has its input, gets none.
+  A worker that the release before left failed at its launch limit while its issue was held now
+  retries in one new session on the same task attempt, in the issue's workspace, not in its failed
+  session.
+  A test that the release before ended with a pass, while the review after it waited, now gives
+  that pass to Dispatch on the launch the import gave the test, and the review goes on once the
+  checks that Dispatch holds at the tested head pass the test. When
+  Dispatch refuses, as stale, to continue a run that the release before started, and refuses again
+  at a retry that the daemon scheduled after that refusal, the issue's architect gets one notice
+  that names the refusal and what Dispatch holds of the run's inputs. Another read of the issue that
+  comes at once after the first refusal tells nothing. A refusal after the run
+  ended, or after the issue moved to another generation, tells nothing. A refusal while an input of
+  the run waits for its checks in Dispatch, and Dispatch received its report less than 10 minutes
+  before, counts for nothing: Dispatch itself tells the architect of that wait after 10 minutes.
+  The import of an issue that the release before re-admitted with its run at a new generation now
+  counts the runs that the new generation carried from the earlier one: a carried step keeps its own
+  attempt and pass, and the import makes up no run in its place.
+time: 2026-12-31T11:13:29Z
+custom:
+  Issue: INFRA-10393
