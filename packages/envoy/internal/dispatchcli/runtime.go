@@ -28,6 +28,9 @@ type runtimeFrame struct {
 	exit              ExitCode
 	transports        sync.Map
 	resolveCredential func(context.Context, string) (dispatchclient.Doer, error)
+	configOnce        sync.Once
+	config            dispatchSettings
+	configErr         error
 }
 
 func (f *runtimeFrame) Getenv(name string) string   { return f.getenv(name) }
@@ -42,20 +45,23 @@ func (f *runtimeFrame) UserAgent(commandPath string) string {
 	return agent
 }
 
-func (f *runtimeFrame) clientOptions(ctx context.Context, session, userAgent string) (dispatchclient.Options, error) {
-	baseURL, err := f.dispatchURL()
-	if err != nil {
+func (f *runtimeFrame) clientOptions(ctx context.Context, session, userAgent string, project bool) (dispatchclient.Options, error) {
+	opts := dispatchclient.Options{
+		UserAgent: userAgent, Clock: f.clock, Cache: filepath.Join(stateRoot(f.getenv), "openapi"),
+	}
+	var err error
+	if project {
+		opts.BaseURL, opts.Doer, err = f.projectCredential()
+		return opts, err
+	}
+	if opts.Doer, err = f.credentialFor(session).resolve(ctx); err != nil {
 		return dispatchclient.Options{}, err
 	}
-	doer, err := f.credentialFor(session).resolve(ctx)
-	if err != nil {
+	if opts.BaseURL, err = f.dispatchURL(); err != nil {
 		return dispatchclient.Options{}, err
 	}
-	return dispatchclient.Options{
-		BaseURL: baseURL, UserAgent: userAgent, Clock: f.clock,
-		Cache: filepath.Join(stateRoot(f.getenv), "openapi"), Doer: doer,
-		RefreshDoer: func(ctx context.Context) (dispatchclient.Doer, error) { return f.credential(ctx, session) },
-	}, nil
+	opts.RefreshDoer = func(ctx context.Context) (dispatchclient.Doer, error) { return f.credential(ctx, session) }
+	return opts, nil
 }
 
 func (f *runtimeFrame) CheckOperation(ctx context.Context, session, method, pathTemplate string, queryKeys ...string) error {
@@ -68,7 +74,7 @@ func (f *runtimeFrame) CheckOperation(ctx context.Context, session, method, path
 	if doc == tools.Unlisted {
 		return nil
 	}
-	opts, err := f.clientOptions(ctx, session, f.UserAgent("dispatch"))
+	opts, err := f.clientOptions(ctx, session, f.UserAgent("dispatch"), false)
 	if err != nil {
 		return commandFailure(err, nil)
 	}
@@ -88,7 +94,7 @@ func (x *commandExec) resolveClient(ctx context.Context) error {
 		}
 		session = tradeIdentity(identity.Session)
 	}
-	opts, err := x.clientOptions(ctx, session, x.UserAgent(x.cmd.CommandPath()))
+	opts, err := x.clientOptions(ctx, session, x.UserAgent(x.cmd.CommandPath()), x.sessionless)
 	if err != nil {
 		return err
 	}

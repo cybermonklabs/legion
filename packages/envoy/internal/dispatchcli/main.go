@@ -36,17 +36,18 @@ func NewProgram(getenv func(string) string, stdio Stdio, decls []tools.Declarati
 }
 
 func newProgram(getenv func(string) string, stdio Stdio, decls []tools.Declaration, groups ...AddGroup) (*clikit.Program, *runtimeFrame) {
-	if getenv == nil {
-		getenv = os.Getenv
-	}
 	root := &cobra.Command{Use: "dispatch", Short: "Read and update work in Dispatch"}
 	root.SetIn(stdio.Stdin)
 	root.SetOut(stdio.Stdout)
 	root.SetErr(stdio.Stderr)
-	settings := clikit.NewSettings(func(name string) (string, bool) {
-		value := getenv(name)
-		return value, value != ""
-	})
+	var lookup func(string) (string, bool)
+	if getenv != nil {
+		lookup = func(name string) (string, bool) {
+			value := getenv(name)
+			return value, value != ""
+		}
+	}
+	settings := clikit.NewSettings(lookup)
 	program := &clikit.Program{
 		Root: root, Version: buildversion.String(), Build: buildversion.Current(), Settings: settings,
 		Environment: environmentHelp, OutputHelp: outputHelp,
