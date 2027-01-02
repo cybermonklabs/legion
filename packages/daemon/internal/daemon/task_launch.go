@@ -867,6 +867,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		worker = claim.Token(queued.Claim)
 	} else if !outsideTask {
 		name, err := w.slotForTaskAgent(ctx, snapshot, agent)
+		if errors.Is(err, errIssuePodStarts) && w.taskIssues != nil {
+			w.log.Info("task launch: the start of an agent waits for the slots of its issue's new pod", "issue", snapshot.Issue, "task", slot.Key, "agent", agent)
+			w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+			return nil
+		}
 		if errors.Is(err, errPodPlacesBusy) {
 			w.deferTaskRead(snapshot.Issue, snapshot.Revision, "its agent has no place in the pod yet", err, "task", slot.Key, "agent", agent)
 			return nil

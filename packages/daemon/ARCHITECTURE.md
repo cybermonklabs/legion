@@ -1056,6 +1056,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An agent of the plan that the live pod has no slot for, as after a change of the plan, starts at once in the first place that no agent has had.
   The place's name becomes the name of the agent's claim, for its later tasks and in each later pod of the issue, and a later pod gets sixteen free places again.
   So the start waits for no update round: a round waits for each begun task, and such a task can wait for the task that starts.
+  While a launch builds the pod, its slots are read from the Sandbox that the launch wrote, and a start waits a few seconds for that Sandbox (`IssuePodSlots` in `internal/runtime/sandbox/drift.go`): the launch may have read the agents before the plan was there, as with the default plan of a new issue.
   When each place has had an agent, the start takes the place of an agent whose tasks are all over, first of one that the plan has no open task for, and the place then gets a new session.
   When the tasks of all those agents are open, the start waits until one of them ends, and reserves no launch before that.
   A pod from before the places has none, so there such an agent keeps its own name and waits for the update round.

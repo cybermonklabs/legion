@@ -18,10 +18,11 @@ import (
 
 type builtPodRuntime struct {
 	*fake.Runtime
-	slots []claim.Agent
+	slots    []claim.Agent
+	building bool
 }
 
-func (r builtPodRuntime) IssuePodSlots(string) []claim.Agent { return r.slots }
+func (r builtPodRuntime) IssuePodSlots(string) ([]claim.Agent, bool) { return r.slots, r.building }
 
 func TestAnAgentThatTheRunningPodLacksStartsInAPlaceOfIt(t *testing.T) {
 	t.Parallel()
@@ -29,6 +30,7 @@ func TestAnAgentThatTheRunningPodLacksStartsInAPlaceOfIt(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		slots    []claim.Agent
+		building bool
 		had      bool
 		reported bool
 		planned  bool
@@ -37,6 +39,8 @@ func TestAnAgentThatTheRunningPodLacksStartsInAPlaceOfIt(t *testing.T) {
 	}{
 		{name: "the pod has a slot of its name", slots: []claim.Agent{"architect", newcomer, "place-1"}, want: newcomer},
 		{name: "the pod has no places", slots: []claim.Agent{"architect"}, want: newcomer},
+		{name: "the issue has no pod, and no launch builds one", want: newcomer},
+		{name: "a launch builds the issue's pod, whose slots are not known yet", building: true},
 		{name: "a place that no agent had", slots: []claim.Agent{"architect", "place-1", "place-2"}, want: "place-1"},
 		{name: "the next place while another agent works in the first", slots: []claim.Agent{"architect", "place-1", "place-2"}, had: true, want: "place-2"},
 		{name: "no place is left while the other agent's task is open", slots: []claim.Agent{"architect", "place-1"}, had: true},
@@ -48,7 +52,7 @@ func TestAnAgentThatTheRunningPodLacksStartsInAPlaceOfIt(t *testing.T) {
 			ctx := t.Context()
 			st := taskCustodyTestStore(t)
 			r := newIssueRig(t)
-			r.sup.store, r.sup.deps.Store, r.sup.deps.Runtime = st, st, builtPodRuntime{r.rt, tc.slots}
+			r.sup.store, r.sup.deps.Store, r.sup.deps.Runtime = st, st, builtPodRuntime{r.rt, tc.slots, tc.building}
 			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 			r.sup.deps.Specs = custodyPlacementSpecs{}
 			lost := make(chan string, 4)
@@ -83,7 +87,9 @@ func TestAnAgentThatTheRunningPodLacksStartsInAPlaceOfIt(t *testing.T) {
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
 				Definition: definition, Current: true})
 			client := &custodyPlacementClient{taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
-			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
+			w.taskIssues = &taskIssueQueue{work: w, life: ctx}
+			w.taskIssues.soon.Store(custodyTestIssue, true)
 			before := len(r.rt.CallsOf("Spawn"))
 			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 
@@ -100,7 +106,10 @@ func TestAnAgentThatTheRunningPodLacksStartsInAPlaceOfIt(t *testing.T) {
 			spawns := r.rt.CallsOf("Spawn")[before:]
 			if tc.want == "" {
 				if found || len(spawns) != 0 {
-					t.Fatalf("with no place left the daemon reserved %+v (found %t) and started %d processes, want neither", launch, found, len(spawns))
+					t.Fatalf("with no slot for its agent the daemon reserved %+v (found %t) and started %d processes, want neither", launch, found, len(spawns))
+				}
+				if !w.taskIssues.owesRetry() {
+					t.Error("the daemon owes the issue no later read, so the agent would never start")
 				}
 				return
 			}

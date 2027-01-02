@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func withFreePlaces(n int) rigOption {
@@ -32,14 +33,17 @@ func TestAnAgentThatTheRunningPodLacksStartsInAFreePlace(t *testing.T) {
 	if want := append(slices.Clone(claim.Roles), "place-1", "place-2"); !slices.Equal(built, want) {
 		t.Fatalf("the pod's slots = %v, want %v", built, want)
 	}
-	slots := g.r.IssuePodSlots(testTree)
+	slots, building := g.r.IssuePodSlots(testTree)
+	if building {
+		t.Error("the live pod reads as one that a launch still builds")
+	}
 	for _, name := range []claim.Agent{"architect", "reviewer", "place-1", "place-2"} {
 		if !slices.Contains(slots, name) {
 			t.Errorf("the live pod's slots = %v, want %s among them", slots, name)
 		}
 	}
-	if got := g.r.IssuePodSlots("LEGION-7777"); got != nil {
-		t.Errorf("the slots of an issue with no pod = %v, want none", got)
+	if got, building := g.r.IssuePodSlots("LEGION-7777"); got != nil || building {
+		t.Errorf("the slots of an issue with no pod = %v (building %t), want none and no launch", got, building)
 	}
 
 	if _, err := g.r.Spawn(g.ctx, testSpec(t, podPlaceToken(t, "newcomer"), claim.RoleReviewer, testTree)); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
@@ -57,6 +61,46 @@ func TestAnAgentThatTheRunningPodLacksStartsInAFreePlace(t *testing.T) {
 	owner := string(secret.Data[GitHubDefaultKey])
 	if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != staticCredentialToken(claim.RoleReviewer) {
 		t.Errorf("the place's gh files hold %q (%v), want the App of the role that runs there, %q", token, err, staticCredentialToken(claim.RoleReviewer))
+	}
+}
+
+func TestTheSlotsOfAPodThatALaunchBuildsAreKnownBeforeThePodIsThere(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withFreePlaces(2))
+	g.setHold(true)
+	name := SandboxName(deploymentImplementer)
+	if got, building := g.r.IssuePodSlots(testTree); got != nil || building {
+		t.Fatalf("before the first launch the slots = %v (building %t), want none and no launch", got, building)
+	}
+	release, err := g.r.lockPod(g.ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, building := g.r.IssuePodSlots(testTree); got != nil || !building {
+		t.Errorf("while a launch holds the turn of the pod and has written no Sandbox, the slots = %v (building %t), want none yet", got, building)
+	}
+	release()
+
+	g.launcher(deploymentImplementer)
+	launched := make(chan error, 1)
+	go func() {
+		_, err := g.r.Spawn(g.ctx, testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+		launched <- err
+	}()
+	g.eventually("the store to hold the running Sandbox, which has no pod yet", func() bool {
+		s, err := g.r.storedSandbox(name)
+		return err == nil && s != nil && s.mode() == modeRunning
+	})
+	slots, building := g.r.IssuePodSlots(testTree)
+	if pod := g.r.storedPod(name); pod != nil {
+		t.Fatalf("the pod %s is there already, so this reads no template", pod.UID)
+	}
+	if building || !slices.Contains(slots, "place-1") || !slices.Contains(slots, "place-2") {
+		t.Errorf("the slots of the coming pod = %v (building %t), want place-1 and place-2 among them", slots, building)
+	}
+	g.setHold(false)
+	if err := testwait.Receive(t, "the launch", launched); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -17,7 +17,10 @@ import (
 
 const freePodPlaces = 16
 
-var errPodPlacesBusy = errors.New("each free place of the issue's pod has an agent whose task is not over")
+var (
+	errPodPlacesBusy  = errors.New("each free place of the issue's pod has an agent whose task is not over")
+	errIssuePodStarts = errors.New("a launch builds the issue's pod, and the slots of that pod are not known yet")
+)
 
 type takenPodPlaces map[string]claim.Agent
 
@@ -81,7 +84,10 @@ func (w *workflowRuntime) slotForTaskAgent(ctx context.Context, snapshot dispatc
 	if !ok {
 		return slot, nil
 	}
-	built := pods.IssuePodSlots(snapshot.Issue)
+	built, building := pods.IssuePodSlots(snapshot.Issue)
+	if building && !claim.IsPodPlace(slot) && !slices.Contains(claim.Roles, claim.Role(slot)) {
+		return "", errIssuePodStarts
+	}
 	places := slices.DeleteFunc(slices.Clone(built), func(name claim.Agent) bool { return !claim.IsPodPlace(name) })
 	if len(places) == 0 || slices.Contains(built, slot) {
 		return slot, nil
