@@ -854,13 +854,13 @@ type taskCIDelivery struct {
 func taskCIFailureDeliveries(t *testing.T, f testserver.TaskSettlementFixture) []taskCIDelivery {
 	t.Helper()
 	rows, err := f.Database.Pool.Query(t.Context(), `
-		select m.target, m.body, d.session_id, e.type, e.id
-		from messages m
-		join message_deliveries d on d.message_id = m.id
-		join delivery_intents i on i.post_id = m.id and i.attempt = d.attempt
-		join events e on e.id = i.event_id and e.issue_key = m.issue_key
-		where m.issue_key = $1
-		order by e.seq, m.id
+		select d.target, c.body, coalesce(d.session_id, ''), e.type, e.id
+		from comments c
+		join comment_deliveries d on d.comment_id = c.id
+		join delivery_intents i on i.post_kind = 'comment' and i.post_id = c.id and i.target = d.target and i.attempt = d.attempt
+		join events e on e.id = i.event_id and e.issue_key = c.issue_key
+		where c.issue_key = $1
+		order by e.seq, c.id
 	`, f.Issue.Key)
 	if err != nil {
 		t.Fatal(err)
@@ -934,7 +934,7 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 				matching = append(matching, notice)
 			}
 		}
-		if len(matching) != 1 || matching[0].Target != "session:"+fixer.Token || matching[0].Session != fixer.Token ||
+		if len(matching) != 1 || matching[0].Target != "session:"+fixer.Token || matching[0].Session != "" ||
 			!strings.Contains(matching[0].Body, receipt.ID) || !strings.Contains(matching[0].Body, finding.summary) ||
 			!strings.Contains(matching[0].Body, finding.body) {
 			t.Errorf("manual report %s owed one direct finding to %s with its exact report evidence, got %+v",
@@ -943,6 +943,23 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 			intents, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool, `event_id = $1 and state = 'pending'`, eventID)
 			if err != nil || len(intents) != 1 {
 				t.Fatalf("UNKNOWN: the finding did not remain queued for the active repair: %+v %v", intents, err)
+			}
+			intent := intents[0]
+			key := "task-ci-finding:" + finding.attempt + ":" + receipt.ID + ":" + fix + ":1"
+			if intent.PostKind != model.IntentPostComment || intent.Addressee != fixer.Token || intent.Delivery != "btw" ||
+				intent.DedupeID != key || intent.EventSeq == 0 {
+				t.Errorf("the finding lost its comment delivery identity or source sequence: %+v, want key %s", intent, key)
+			}
+			var claimed, queues, requested, quiet bool
+			if err := f.Database.Pool.QueryRow(t.Context(), `
+				select d.claimed_at = i.claimed_at, d.queues_unknown_session,
+				       d.requested_by->>'id' = 'dispatch-task-workflow', not e.notify
+				from comment_deliveries d join delivery_intents i on i.id = $1
+				join events e on e.type = 'comment.created' and e.payload->>'id' = d.comment_id::text
+				where d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt`,
+				intent.ID).Scan(&claimed, &queues, &requested, &quiet); err != nil || !claimed || !queues || !requested || !quiet {
+				t.Errorf("the finding lost its claim, queue rule, requester or quiet event: claimed=%t queues=%t requested=%t quiet=%t (%v)",
+					claimed, queues, requested, quiet, err)
 			}
 			queued = append(queued, intents[0])
 		}
@@ -967,7 +984,7 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 	})
 	testserver.RelaySeededIntents(t, f.Served, f.Database, queued[1].PostID)
 	for _, intent := range queued {
-		delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, 1)
+		delivery, err := conversationkit.LoadCommentDeliveryForTest(t.Context(), f.Database.Pool, intent.PostID, intent.Target, 1)
 		if err != nil || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
 			t.Errorf("finding %s reached a repair after the round finished: %+v %v", intent.PostID, delivery, err)
 		}
@@ -981,17 +998,17 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 			t.Fatalf("UNKNOWN: the retry did not create the exact new-mode attempt: %+v", retryAttempt)
 		}
 		attempts, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool,
-			`post_kind = 'message' and post_id = $1 and attempt = 2`, intent.PostID)
+			`post_kind = 'comment' and post_id = $1 and attempt = 2`, intent.PostID)
 		if err != nil || len(attempts) != 1 {
 			t.Fatalf("UNKNOWN: no exact retry intent for %s: %+v (%v)", intent.PostID, attempts, err)
 		}
 		retried := attempts[0]
 		if intent.EventID == nil || retried.EventID == nil || *retried.EventID != *intent.EventID ||
-			retried.EventSeq != intent.EventSeq || retried.DedupeID != intent.DedupeID {
-			t.Errorf("the mounted retry lost the automatic finding's source or identity: original %+v, retry %+v", intent, retried)
+			retried.EventSeq != intent.EventSeq || retried.DedupeID != retryKeyOf(intent) {
+			t.Errorf("the mounted retry lost the automatic finding's source or goes under no key of its own: original %+v, retry %+v", intent, retried)
 		}
 		testserver.RelaySeededIntents(t, f.Served, f.Database, intent.PostID)
-		delivery, err = conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, retryAttempt.Attempt)
+		delivery, err = conversationkit.LoadCommentDeliveryForTest(t.Context(), f.Database.Pool, intent.PostID, intent.Target, retryAttempt.Attempt)
 		if err != nil || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
 			t.Errorf("the mounted retry delivered a stale automatic finding: %+v (%v)", delivery, err)
 		}
@@ -1032,6 +1049,10 @@ func relayTaskNoticeAtSendTurn(t *testing.T, f testserver.TaskSettlementFixture,
 	if err := testwait.Receive(t, "the task notice relay to finish", result); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func retryKeyOf(first model.DeliveryIntent) string {
+	return model.CommentMentionIdempotencyKey(first.PostID, first.Target, first.Delivery, 2)
 }
 
 func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
@@ -1087,7 +1108,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			api.ServerDepsForTest(f.Served).AgentPublisher = nil
 			testserver.ExpireFindingTakeover(t, f, original.ID)
 			testserver.RelaySeededIntents(t, f.Served, f.Database, original.PostID)
-			delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 1)
+			delivery, err := conversationkit.LoadCommentDeliveryForTest(t.Context(), f.Database.Pool, original.PostID, original.Target, 1)
 			if err != nil || delivery.State != model.DeliveryStateFailed || delivery.EnvelopeID != nil ||
 				delivery.Error == nil || !strings.HasPrefix(*delivery.Error, contracts.NoLiveSession) {
 				t.Fatalf("UNKNOWN: the original attempt did not fail without a mailbox publisher: %+v (%v)", delivery, err)
@@ -1103,24 +1124,24 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			retry := apitest.DecodeBody[model.MessageDelivery](t, apitest.WantStatus(t, "retry through the mounted route",
 				apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/messages/"+original.PostID+"/deliveries",
 					map[string]string{"delivery": "aside"}, "alice"), http.StatusCreated))
-			retries, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool, `post_kind = 'message' and post_id = $1 and attempt = 2 and state = 'pending'`, original.PostID)
+			retries, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool, `post_kind = 'comment' and post_id = $1 and attempt = 2 and state = 'pending'`, original.PostID)
 			if err != nil || retry.Attempt != 2 || len(retries) != 1 {
 				t.Fatalf("UNKNOWN: no mounted retry pending for the exact finding: %+v (%v)", retries, err)
 			}
 			if retried := retries[0]; retried.EventID == nil || original.EventID == nil || *retried.EventID != *original.EventID ||
-				retried.EventSeq != original.EventSeq || retried.DedupeID != original.DedupeID {
-				t.Fatalf("UNKNOWN: the retry lost its original finding provenance: original %+v, retry %+v", original, retried)
+				retried.EventSeq != original.EventSeq || retried.DedupeID != retryKeyOf(original) {
+				t.Fatalf("UNKNOWN: the retry lost its original finding provenance or goes under no key of its own: original %+v, retry %+v", original, retried)
 			}
 			testserver.ExpireFindingTakeover(t, f, retries[0].ID)
 			testserver.RelaySeededIntents(t, f.Served, f.Database, original.PostID)
 			published := publisher.Published()
-			delivery, err = conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 2)
+			delivery, err = conversationkit.LoadCommentDeliveryForTest(t.Context(), f.Database.Pool, original.PostID, original.Target, 2)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if control == "active-repair" {
 				if len(published) != 1 || published[0].Topic != contracts.LegacyAgentSubject(fixer.Token) ||
-					published[0].DedupeKey != contracts.AgentSendDedupeKey(fixer.Token, original.DedupeID) ||
+					published[0].DedupeKey != contracts.AgentSendDedupeKey(fixer.Token, retryKeyOf(original)) ||
 					!strings.Contains(published[0].PayloadSummary+published[0].Payload, finding.ID) ||
 					delivery.State != model.DeliveryStateQueued || delivery.EnvelopeID == nil {
 					t.Fatalf("UNKNOWN: the active repair's mailbox control did not publish its exact automatic finding: %+v with delivery %+v", published, delivery)
