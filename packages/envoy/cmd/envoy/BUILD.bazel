@@ -402,6 +402,7 @@ go_test_part(
         "-test.run",
         anchored(["TestContractReadsForbidigo"]),
     ],
+    deadline = 120,
     data = _ENVOY_TEST_DATA + [
         "//:.golangci.yml",
         "//:go_work",
