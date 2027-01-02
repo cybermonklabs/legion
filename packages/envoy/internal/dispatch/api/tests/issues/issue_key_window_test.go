@@ -104,7 +104,15 @@ func partitionsOf(t *testing.T, database *store.Store, tables []string) []string
 	return parts
 }
 
-func (w *keyWindow) Problems(t *testing.T, sending *http.Request, writer, tie, keptRun string) ([]string, windowState) {
+// keptRecord names the record in which a write keeps by design the key that it was sent: the run
+// whose context.issue POST /api/v2/going-runs records, or the test report that stores a declared
+// check of the key as sent and refuses it.
+type keptRecord struct {
+	run    string
+	report int64
+}
+
+func (w *keyWindow) Problems(t *testing.T, sending *http.Request, writer, tie string, kept keptRecord) ([]string, windowState) {
 	t.Helper()
 	if queued := w.drain(t); queued != "" {
 		return []string{queued}, windowState{}
@@ -123,12 +131,25 @@ func (w *keyWindow) Problems(t *testing.T, sending *http.Request, writer, tie, k
 	}
 	problems := apitest.RefusedWriteProblems(judgedBefore, judgedAfter, w.before.proofs, after.proofs, w.before.owners, after.owners, proof, carried, tie)
 	named := w.key.Values(t, w.database, w.writes)
-	if keptRun != "" {
-		kept, problem := w.keptContext(t, keptRun)
+	var excused []string
+	if kept.run != "" {
+		value, problem := w.keptContext(t, kept.run)
 		if problem != "" {
 			problems = append(problems, problem)
 		}
-		if index := slices.Index(named, kept); kept != "" && index >= 0 {
+		if value != "" {
+			excused = append(excused, value)
+		}
+	}
+	if kept.report != 0 {
+		values, problem := w.keptReport(t, kept.report)
+		if problem != "" {
+			problems = append(problems, problem)
+		}
+		excused = append(excused, values...)
+	}
+	for _, value := range excused {
+		if index := slices.Index(named, value); index >= 0 {
 			named = slices.Delete(named, index, index+1)
 		}
 	}
@@ -176,6 +197,51 @@ func (w *keyWindow) keptContext(t *testing.T, run string) (string, string) {
 	}
 	text, _ := readableText(runContext)
 	return namedValue("going_runs", "context", text), ""
+}
+
+// keptReport answers the payload and the receipt of test report id where they name the key only
+// as the issue of a declared check, which the payload holds as the report sent it and the receipt
+// lists as refused. It answers a problem when the receipt refuses no check of the key.
+func (w *keyWindow) keptReport(t *testing.T, report int64) ([]string, string) {
+	t.Helper()
+	var payload, receipt map[string]any
+	if err := w.database.Pool.QueryRow(context.Background(), `select payload, receipt from test_reports where id = $1`, report).Scan(&payload, &receipt); err != nil {
+		return nil, fmt.Sprintf("read its test report %d: %v", report, err)
+	}
+	payloadText, _ := readableText(payload)
+	receiptText, _ := readableText(receipt)
+	refused := false
+	refusals, _ := receipt["refused"].([]any)
+	for _, item := range refusals {
+		if refusal, _ := item.(map[string]any); refusal["issue"] == w.key.key {
+			refused = true
+			delete(refusal, "issue")
+		}
+	}
+	if !refused {
+		return nil, fmt.Sprintf("kept its test report %d with no refusal of a check of %s: its receipt is %s", report, w.key.key, receiptText)
+	}
+	inventory, _ := payload["inventory"].(map[string]any)
+	declarations, _ := inventory["declarations"].([]any)
+	for _, item := range declarations {
+		declaration, _ := item.(map[string]any)
+		checks, _ := declaration["checks"].([]any)
+		for _, entry := range checks {
+			if check, _ := entry.(map[string]any); check["issue"] == w.key.key {
+				delete(check, "issue")
+			}
+		}
+	}
+	var kept []string
+	for _, column := range []struct {
+		name, text string
+		rest       map[string]any
+	}{{"payload", payloadText, payload}, {"receipt", receiptText, receipt}} {
+		if rest, readable := readableText(column.rest); readable && !w.key.in(rest) {
+			kept = append(kept, namedValue("test_reports", column.name, column.text))
+		}
+	}
+	return kept, ""
 }
 
 func namedValue(table, column, text string) string {

@@ -226,7 +226,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 	requests := apitest.NewRouteRequests()
 	documentsDown := &atomic.Bool{}
 	eventStore := NewSightEventStore(t)
-	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
+	options := TestServerOptions{
 		Store: database,
 		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true, Persistence: func(database *store.Store) docs.VersionedStore {
 			return apitest.SwitchedLoadStore{VersionedStore: docs.NewPgVersioned(database), Down: documentsDown}
@@ -258,7 +258,9 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		routeRequests:            requests,
 		Files:                    filestest.NewMemory(),
 		CheckInClock:             checkins.NewOffsetClock(clocktest.New(time.Now())),
-	})
+	}
+	options.RepositorySettings = apitest.TestReportSettings()
+	handler, database, deps, served := NewRegisteredTestServer(t, options)
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
 		Handler: handler, Database: database, Docs: deps.Docs.(*docs.Service), Served: served, register: register, Routes: tourRouteIndex(served),

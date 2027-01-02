@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,6 +24,7 @@ type checksTestOptions struct {
 	CiEvidence                   cievents.HeadsReader
 	DispatchChecks               cievents.DispatchChecks
 	StagedCI                     bool
+	RepositorySettings           reposettings.Settings
 }
 
 func checksTestCIRecord(options checksTestOptions, database *store.Store) {
@@ -39,6 +41,7 @@ func checksTestInput(options checksTestOptions) checks.ChecksDepsInput {
 		CIRecords:                    options.CiRecords,
 		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 		DispatchChecks:               options.DispatchChecks,
+		RepositorySettings:           options.RepositorySettings,
 	}
 }
 

@@ -423,6 +423,11 @@ function describe(
       return `retracted the result of check ${event.payload.check_block_id} at ${event.payload.commit_sha}: ${event.payload.reason}`;
     case "result.superseded":
       return `replaced the result for check ${event.payload.check_block_id}${event.payload.commit_sha === undefined ? "" : ` at ${event.payload.commit_sha}`}`;
+    case "test_report.recorded": {
+      const { repository, run_id, run_attempt, commit_sha, pull_request } = event.payload;
+      const tested = pull_request === undefined ? repository : `${repository}#${pull_request}`;
+      return `recorded the test report of run ${run_id}, attempt ${run_attempt}, for ${tested} at ${commit_sha}`;
+    }
     case "check.state_changed":
       return `reported that ${checkStateSentence(event.payload)}`;
     case "node.changed":

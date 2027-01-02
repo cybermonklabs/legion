@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -16,8 +17,8 @@ type ChecksDeps struct {
 	// sets it to see or fail the reads.
 	CIEvidence cievents.HeadsReader
 	StagedCI   bool
-	// CIRecords reads the listener's CI bucket for verified absence decisions, the check states
-	// settler, the results routes and the merge bot gate before cutover or after rollback.
+	// CIRecords reads the listener's CI bucket for the reads of checks that name a CI job, the check
+	// states settler, the results routes and the merge bot gate before cutover or after rollback.
 	// It is nil where the process has no NATS, and none of these readers writes it.
 	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
@@ -26,6 +27,10 @@ type ChecksDeps struct {
 	// results routes, the settler and the merge bot gate never count as CI evidence (ciSelect). The
 	// zero value still lists the merge window's own runs by name, and no verdict or approval run.
 	DispatchChecks cievents.DispatchChecks
+	// RepositorySettings are the repositories' settings (cmd/dispatch:
+	// DISPATCH_REPOSITORY_SETTINGS): the GitHub ID, default branch, publisher and producers that
+	// Dispatch holds a test report's token to. A repository that they do not name sends no report.
+	RepositorySettings reposettings.Settings
 	// ForwardMergeManualResults is DISPATCH_FORWARD_MERGE_MANUAL_RESULTS. On, the merge bot gate
 	// counts no pass at an earlier head of a before_merge check that CI does not prove after a merge
 	// of the base into the pull request: the check needs a new result or a recorded carry at the

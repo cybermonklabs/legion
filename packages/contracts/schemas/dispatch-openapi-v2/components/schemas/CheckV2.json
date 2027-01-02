@@ -65,6 +65,9 @@
     "repo": {
       "type": "string"
     },
+    "report": {
+      "$ref": "#/components/schemas/CheckReport"
+    },
     "result_count": {
       "type": "integer"
     },

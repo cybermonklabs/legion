@@ -468,7 +468,7 @@ type checkStateExpiry struct {
 
 func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkStatesComputed, error) {
 	var computed checkStatesComputed
-	artifact, held, err := verificationOf(ctx, c.pool, issue)
+	artifact, held, err := VerificationOf(ctx, c.pool, issue)
 	if err != nil {
 		return computed, err
 	}
@@ -620,10 +620,17 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 
 	open := placement.place(checks, nil)
+	reports := checkkit.NewTestReports(c.pool)
+	reports.Learn(issue, doc)
 	for index, subject := range subjects {
 		placed := open
 		if !subject.Current {
 			placed = placement.place(checks, &subject)
+		}
+		reportHeads := make([]checkkit.TestReportHead, 0, len(subject.PullRequests))
+		for _, pr := range subject.PullRequests {
+			reportHeads = append(reportHeads, checkkit.TestReportHead{Repo: pr.RowRepo, Number: pr.Number, Commit: subject.Head, Current: !pr.IsFormer,
+				ScopeRepo: subject.Repo, Branch: pr.Branch})
 		}
 		head := headStates{repo: subject.Repo, head: subject.Head, checks: make([]string, 0, len(reads[index].checks)),
 			pullChecks: reads[index].pullChecks, verificationVersion: read.version}
@@ -638,6 +645,16 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			if unread[key] {
 				head.states = append(head.states, checkStateAt{check: key.check, deferred: true})
 				continue
+			}
+			if checkkit.TestReportsDecide(docs.CheckAttributesOfBlock(scoped)) {
+				evidence, err := reports.HeldEvidence(ctx, issue, scoped.BlockID, scoped.Version, reportHeads)
+				if err != nil {
+					return computed, err
+				}
+				if evidence != nil {
+					head.states = append(head.states, stateFromTestReport(scoped, subject, *evidence))
+					continue
+				}
 			}
 			read, proved := reads[index].cis[key.check]
 			head.states = append(head.states, stateAtSubject(placed[key.check], subject, read, proved, derived[key]))
@@ -757,13 +774,34 @@ func resultSources(recorded []displaymodel.CheckResult, named []string) []contra
 	return sources
 }
 
+// stateFromTestReport is the state of a check that a test declares at the subject's head, as CI's
+// test report there decides it. Its CI case names the report's answer (TestReportEvidence.CICase),
+// so Dispatch's task workflow and the Legion daemon take a failed declaring test as they take a
+// failed CI job (cicase.Ended). A failure also names its run, as a failed job's state does, so a
+// second failing run at the head is a change of the state's result reference (spec R21), and the
+// task's fix attempt links the run that failed; in the place of a job's name it names the
+// declaring tests that failed (TestReportEvidence.FailedTests).
+func stateFromTestReport(check displaymodel.CheckBlock, subject checkkit.CheckStateSubject, evidence checkkit.TestReportEvidence) checkStateAt {
+	number := evidence.Head.Number
+	state := evidence.Subject(model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.Repo, Commit: subject.Head, PullRequest: &number})
+	at := checkStateAt{
+		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
+		roles: checkkit.NonNilStrings(state.Roles), results: checkkit.NonNilStrings(nil), ciCase: evidence.CICase(),
+	}
+	if evidence.Answer.State == "fail" && evidence.Answer.RunID != 0 {
+		at.failedCIRunIDs = []int64{evidence.Answer.RunID}
+		at.ciLogURL, at.ciJobName = evidence.RunURL(), evidence.FailedTests()
+	}
+	return at
+}
+
 func placedDerived(result displaymodel.CheckResult) displaymodel.CheckResult {
 	moved := false
 	result.CommitStands, result.CheckWordsMoved = &model.ResultCommitStands{Answer: model.CommitAtBasis}, &moved
 	return result
 }
 
-func verificationOf(ctx context.Context, q core.Queryer, issue string) (model.Artifact, bool, error) {
+func VerificationOf(ctx context.Context, q core.Queryer, issue string) (model.Artifact, bool, error) {
 	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, checkkit.VerificationDocumentQuery, issue, ""))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, nil

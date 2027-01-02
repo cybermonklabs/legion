@@ -950,6 +950,22 @@ test("the issue log line names the CI case of a check CI proves", () => {
   ]);
 });
 
+test("the issue log line names the test report's case of a check that a test declares", () => {
+  expect(eventDescription(checkStateEvent({ ci_case: "test_fail" }))).toEqual([
+    `Check k1 reads no (a fail counts; a declaring test failed in CI's test report) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  expect(
+    eventDescription(checkStateEvent({ ci_case: "test_pass", reason: "", state: "yes" }))
+  ).toEqual([
+    `Check k1 reads yes (CI's test report passed its declaring tests) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  expect(
+    eventDescription(checkStateEvent({ ci_case: "test_not_run", reason: "no_result" }))
+  ).toEqual([
+    `Check k1 reads no (no result counts; no test report at the head holds each declaring test run) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+});
+
 test("the issue log line reads each reason and each CI case as words", () => {
   expect(eventDescription(checkStateEvent({ reason: "pass_and_fail" }))).toEqual([
     `Check k1 reads no (a pass and a fail count at one commit) at ${checkStateHead} of acme/widgets#70`,

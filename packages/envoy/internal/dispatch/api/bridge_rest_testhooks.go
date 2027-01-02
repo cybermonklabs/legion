@@ -161,8 +161,8 @@ var ServerRefusesSessionOtherThanProvedForTest = func(s *server, w apihttp.Respo
 	return apirequestkit.Of(s.Server).RefusesSessionOtherThanProved(w, r, method, pattern, addressed)
 }
 
-var ServerRequireCIAbsenceForTest = func(s *server, arg0 apicontext.Context, arg1 results.ResolvedCheck, arg2 checkkit.CheckStateSubject) error {
-	return results.Of(s.Server).RequireCIAbsence(arg0, arg1, arg2)
+var ServerCountedCIRunForTest = func(s *server, arg0 apicontext.Context, arg1 results.ResolvedCheck, arg2 checkkit.CheckStateSubject) (checkkit.CiSupersedingRun, error) {
+	return results.Of(s.Server).CountedCIRun(arg0, arg1, arg2)
 }
 
 var ServerResolveIDPrefixesForTest = func(s *server, route apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {

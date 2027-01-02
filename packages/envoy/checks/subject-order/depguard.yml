@@ -177,6 +177,12 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "platform stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "platform stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "platform stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport$", desc: "platform stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport/", desc: "platform stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire$", desc: "platform stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire/", desc: "platform stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings$", desc: "platform stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings/", desc: "platform stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "platform stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "platform stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "platform stands below delivery"}
@@ -353,6 +359,12 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "access stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "access stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "access stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport$", desc: "access stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport/", desc: "access stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire$", desc: "access stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire/", desc: "access stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings$", desc: "access stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings/", desc: "access stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "access stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "access stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "access stands below delivery"}
@@ -508,6 +520,12 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "github stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "github stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "github stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport$", desc: "github stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport/", desc: "github stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire$", desc: "github stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire/", desc: "github stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings$", desc: "github stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings/", desc: "github stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "github stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "github stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "github stands below delivery"}
@@ -647,6 +665,12 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "search stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "search stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "search stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport$", desc: "search stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport/", desc: "search stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire$", desc: "search stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire/", desc: "search stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings$", desc: "search stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings/", desc: "search stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "search stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "search stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "search stands below delivery"}
@@ -786,6 +810,12 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "inbox stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "inbox stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "inbox stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport$", desc: "inbox stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport/", desc: "inbox stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire$", desc: "inbox stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire/", desc: "inbox stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings$", desc: "inbox stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings/", desc: "inbox stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "inbox stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "inbox stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "inbox stands below delivery"}
@@ -910,6 +940,12 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "graph stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "graph stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "graph stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport$", desc: "graph stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport/", desc: "graph stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire$", desc: "graph stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire/", desc: "graph stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings$", desc: "graph stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings/", desc: "graph stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "graph stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "graph stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "graph stands below delivery"}
@@ -1010,6 +1046,12 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "issues stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "issues stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "issues stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport$", desc: "issues stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport/", desc: "issues stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire$", desc: "issues stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire/", desc: "issues stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings$", desc: "issues stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings/", desc: "issues stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "issues stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "issues stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "issues stands below delivery"}
@@ -1130,6 +1172,12 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "asks stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "asks stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "asks stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport$", desc: "asks stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport/", desc: "asks stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire$", desc: "asks stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire/", desc: "asks stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings$", desc: "asks stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings/", desc: "asks stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "asks stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "asks stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "asks stands below delivery"}
@@ -1278,6 +1326,12 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "asks/rows stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "asks/rows stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "asks/rows stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport$", desc: "asks/rows stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport/", desc: "asks/rows stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire$", desc: "asks/rows stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire/", desc: "asks/rows stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings$", desc: "asks/rows stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings/", desc: "asks/rows stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "asks/rows stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "asks/rows stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "asks/rows stands below delivery"}
@@ -1427,6 +1481,12 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "conversations stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "conversations stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "conversations stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport$", desc: "conversations stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport/", desc: "conversations stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire$", desc: "conversations stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire/", desc: "conversations stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings$", desc: "conversations stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings/", desc: "conversations stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "conversations stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "conversations stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "conversations stands below delivery"}
@@ -1540,6 +1600,12 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "documents stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "documents stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "documents stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport$", desc: "documents stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport/", desc: "documents stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire$", desc: "documents stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire/", desc: "documents stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings$", desc: "documents stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings/", desc: "documents stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "documents stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "documents stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "documents stands below delivery"}
@@ -1732,6 +1798,9 @@ linters:
           files:
             - "**/internal/dispatch/checkapply/**"
             - "**/internal/dispatch/specresults/**"
+            - "**/internal/dispatch/cireport/**"
+            - "**/internal/dispatch/cireportwire/**"
+            - "**/internal/dispatch/reposettings/**"
             - "**/internal/dispatch/architecture/**"
             - "**/internal/dispatch/cichecks/**_test.go"
             - "**/internal/dispatch/specgraph/**_test.go"
@@ -2491,6 +2560,9 @@ linters:
             - "!**/internal/dispatch/files/**"
             - "!**/internal/dispatch/checkapply/**"
             - "!**/internal/dispatch/specresults/**"
+            - "!**/internal/dispatch/cireport/**"
+            - "!**/internal/dispatch/cireportwire/**"
+            - "!**/internal/dispatch/reposettings/**"
             - "!**/internal/dispatch/architecture/**"
             - "!**/internal/dispatch/delivery/**"
             - "!**/internal/dispatch/cievents/**"
@@ -2690,6 +2762,12 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "a package of no subject stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "a package of no subject stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "a package of no subject stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport$", desc: "a package of no subject stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireport/", desc: "a package of no subject stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire$", desc: "a package of no subject stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireportwire/", desc: "a package of no subject stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings$", desc: "a package of no subject stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reposettings/", desc: "a package of no subject stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "a package of no subject stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "a package of no subject stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "a package of no subject stands below delivery"}

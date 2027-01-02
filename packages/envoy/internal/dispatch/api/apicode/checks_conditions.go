@@ -50,6 +50,7 @@ var (
 	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
 	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
 	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
+	CarryOfTestDeclaredCheck         = Condition{"carry of a check that a test declares"}
 	// CarryByItsImplementer is a carry whose session filed the accepted report that delivered the
 	// earlier commit to its pull request: the implementer cannot authorize reuse for its own merge.
 	CarryByItsImplementer = Condition{"carry by the session whose report delivered the earlier commit"}
@@ -70,4 +71,17 @@ var (
 	// CIVerificationNotFound is an issue of GET /api/v2/ci-verification that the caller may not see,
 	// one whose repository is not the repository the request names, or a head with no CI record.
 	CIVerificationNotFound = Condition{"ci verification context or head not found"}
+)
+
+// The conditions of a CI run's test report, which Dispatch takes from the run's publisher job.
+var (
+	TestReportNeedsResultsToken   = Condition{"a test report sent with a credential that is not a CI job's results token"}
+	TestReportListIncomplete      = Condition{"a test report with no declaration list, or one that is not complete or cannot be read"}
+	TestReportCommitNotTheTokens  = Condition{"a test report whose commit is not the commit the results token names"}
+	TestReportRunNotTheTokens     = Condition{"a test report whose repository, run, attempt or event is not the results token's"}
+	TestReportRepositoryElsewhere = Condition{"a test report from a repository that is not the project's default repository"}
+	TestReportSourceNotAllowed    = Condition{"a test report from a run that the repository's settings and Dispatch's records do not let report"}
+	TestReportCheckRunUnrecorded  = Condition{"a pull request's test report whose check run Dispatch has not recorded yet"}
+	TestReportCheckRunElsewhere   = Condition{"a pull request's test report whose check run Dispatch recorded on another head than the merge commit's second parent"}
+	TestReportUnbound             = Condition{"a test report whose pull request head or merge group commit Dispatch has not recorded yet"}
 )

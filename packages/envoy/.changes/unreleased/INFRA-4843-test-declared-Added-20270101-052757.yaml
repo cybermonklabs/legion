@@ -1,0 +1,29 @@
+kind: Added
+body: |-
+  A `before_merge` check of code that names no CI job takes its answer from CI's test reports
+  while a test declares it. The results reads (`GET /issues/{key}/results` and
+  `GET /api/v2/issues/{key}/checks`, with and without `?at=`) and the check states take the state
+  at each pull request head from the reports at that head, and the results reads show them in a
+  new `report` field: the declaring tests, the run attempt, workflow, publisher, tested commit and
+  why a state does not pass. A head with no report yet keeps the declaration list of the newest
+  earlier head with one and answers no result; a later head's report never decides an earlier
+  head. An agent's result of such a check is kept with `not_counted` and does not count.
+  `POST /issues/{key}/result-carries` and its dry run answer 409 `CHECK_DECLARED_BY_TEST` for a
+  check that a test declares at either commit.
+  The declaration list that holds at a head folds the lists of the pull request's reports at the
+  head and its former heads: a newer list keeps each test that an older list declared unless the
+  declaring file changed, so a report that leaves out a test of an unchanged file gives no pass.
+  Where two pull requests of the issue hold one commit, the reports of each one that the check
+  applies to, by its repository and branches, are asked, and one that does not pass answers for the
+  commit. The check state names the report's answer as its `ci_case`
+  (`test_pass`, `test_fail`, `test_unknown` and `test_stale` end the check's CI; `test_not_run`
+  does not). A failing report names its run as the failed run and its log, and in the place of a
+  job's name the declaring tests that fail, so the task workflow and the Legion daemon take a failed
+  declaring test as a failed CI job, and a second failing run at the same head is a new
+  `check.state_changed`. A pull request's report also marks,
+  and appends `test_report.recorded` on, an issue that holds the pull request by a link alone. The
+  Dispatch page shows such a check's state from the report and lists its run, attempt, workflow,
+  tested commit and tests.
+time: 2027-01-01T05:27:57Z
+custom:
+  Issue: INFRA-4843

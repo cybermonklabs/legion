@@ -2847,6 +2847,15 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "subscription.removed": event("subscription.removed", { session_id: "s1" }),
   "suggestion.accepted": event("suggestion.accepted", { anchor: null, id: "comment-1" }),
   "suggestion.rejected": event("suggestion.rejected", { anchor: null, id: "comment-1" }),
+  "test_report.recorded": event("test_report.recorded", {
+    report_id: 41,
+    repository: "acme/widgets",
+    run_kind: "pull_request",
+    run_id: 7,
+    run_attempt: 1,
+    commit_sha: "1111111111111111111111111111111111111111",
+    pull_request: 42,
+  }),
   "thread.follower_added": event("thread.follower_added", {
     comment_id: "comment-1",
     session_id: "s1",
@@ -2911,6 +2920,7 @@ const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "issue.stopped": ["detail", "labelledProjectList", "log", "projectList"],
   "node.changed": ["conversationTree", "detail", "labelledProjectList", "log", "projectList"],
   "result.superseded": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "test_report.recorded": ["detail", "labelledProjectList", "log", "projectList", "results"],
   "workflow.report.accepted": ["detail", "labelledProjectList", "log", "projectList", "steps"],
   "workflow.task.changed": ["detail", "labelledProjectList", "log", "projectList", "steps"],
   "workflow.task.github_readiness.changed": ["detail", "labelledProjectList", "log", "projectList"],

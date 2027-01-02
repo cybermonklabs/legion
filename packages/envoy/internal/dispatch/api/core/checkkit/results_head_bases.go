@@ -158,12 +158,12 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 		basis := headBasis(head, issueRepo)
 		bases = append(bases, basis)
 		if open && head.Open {
-			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo})
+			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo, branch: head.ApplicabilityBranch()})
 		}
 	}
 	if !open && ordered {
 		if newest := newestMergedHead(heads); newest >= 0 {
-			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].Repo})
+			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].Repo, branch: heads[newest].ApplicabilityBranch()})
 		}
 	}
 	return bases, subjects

@@ -3777,6 +3777,15 @@
       "source_symbol": "server.commentActionAs"
     },
     {
+      "file": "test_report.recorded-writer.json",
+      "event_type": "test_report.recorded",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/test_report_events.go",
+      "source_symbol": "server.appendTestReportRecorded",
+      "source_commit": "9d490cb78da",
+      "notes": "A pull_request report's event, with every member; a main report's event has no pull_request. The writer this branch adds (infra-4843/t-test-report-settle); the source path and symbol refer to source_commit."
+    },
+    {
       "file": "thread.follower_added-writer.json",
       "event_type": "thread.follower_added",
       "construction": "manually_constructed_from_writer",
@@ -5764,6 +5773,21 @@
         "suggestion",
         "suppress_route",
         "turn"
+      ]
+    },
+    {
+      "event_type": "test_report.recorded",
+      "files": [
+        "test_report.recorded-writer.json"
+      ],
+      "payload_members": [
+        "commit_sha",
+        "pull_request",
+        "report_id",
+        "repository",
+        "run_attempt",
+        "run_id",
+        "run_kind"
       ]
     },
     {

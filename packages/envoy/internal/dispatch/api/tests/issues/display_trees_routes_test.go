@@ -272,6 +272,7 @@ var plainTextFields = []plainTextField{
 	{documentswire.ArtifactSectionChange{}, "AfterHeading", plainCutWords},
 	{model.CheckResultRetracted{}, "Reason", plainUndrawn},
 	{model.CheckCI{}, "Line", plainProgramWords},
+	{displaymodel.CheckReport{}, "Reason", plainProgramWords},
 	{model.SpecCheckPredicate{}, "Verdict", plainFixedWord},
 	{model.AskResolution{}, "DispatchWords", plainUndrawn},
 	{displaymodel.SessionAnswerWithTrees{}, "DispatchWords", plainUndrawn},

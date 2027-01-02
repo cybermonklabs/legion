@@ -448,6 +448,8 @@ table_copies duty | how far each one-time copy from an old table into a new one 
 table_copy_open duty | each text or row that such a copy does not have right yet, and why | nearest refs_forms_owed: it asks for a text to be read again, and a copy that differs must wait for a person
 task_progress_owed duty | the issues whose count of done tasks has to be made again
 task_run_starts_fill_unreadable duty | the versions in which no reading found where the runs of tasks start, with the error | until no running release asks it, then INFRA-7175 deletes it
+test_report_bindings link | which check each test of a CI report proves, and how that test ended | nearest check_results: it holds a verdict on a whole check, and one test can be only a part of the proof or not have run
+test_reports observation | each report of its tests that a CI run sent, whole, with the run and the commit | nearest spec_check_run_reads: it keeps how the reading of a run ended, not the tests that the run reported
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
 text_tree_rebuild duty | how far the texts are parsed again for a new form
 text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, messages, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples

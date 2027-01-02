@@ -1,6 +1,7 @@
 package github_test
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -137,6 +138,41 @@ func TestAResultEntryMatchesARefByPattern(t *testing.T) {
 	}
 	if _, err := decide(p, resultRunToken(branch), "", []string{"OTHER"}); !errors.Is(err, exchange.ErrProjectsFixed) {
 		t.Errorf("Decide(a run naming another project) = %v, want %v", err, exchange.ErrProjectsFixed)
+	}
+}
+
+func TestAResultGrantCarriesTheSignedReportIdentity(t *testing.T) {
+	t.Parallel()
+	const ref = "refs/heads/legion/ACME-1"
+	p := listedWithResults(t)
+	token := resultCallToken(
+		repository+"/.github/workflows/check.yaml@"+ref,
+		repository+"/"+resultsWorkflow+"@"+resultsWorkflowRef,
+		ref,
+	)
+	token["repository_id"] = "73495"
+	token["repository_owner_id"] = "12063"
+	claims, err := decide(p, token, "", nil)
+	if err != nil || claims.CI == nil {
+		t.Fatalf("result grant = %+v, %v, want signed run identity", claims, err)
+	}
+	encoded, err := json.Marshal(claims.CI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var identity struct {
+		RepositoryID      string `json:"repository_id"`
+		RepositoryOwnerID string `json:"repository_owner_id"`
+		CallingWorkflow   string `json:"calling_workflow_ref"`
+		PublisherWorkflow string `json:"workflow_ref"`
+	}
+	if err := json.Unmarshal(encoded, &identity); err != nil {
+		t.Fatal(err)
+	}
+	if identity.RepositoryID != "73495" || identity.RepositoryOwnerID != "12063" ||
+		identity.CallingWorkflow != repository+"/.github/workflows/check.yaml@refs/heads/legion/ACME-1" ||
+		identity.PublisherWorkflow != repository+"/"+resultsWorkflow+"@refs/heads/main" {
+		t.Fatalf("result grant carried %s, want both repository ids and distinct workflow refs", encoded)
 	}
 }
 

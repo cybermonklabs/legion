@@ -24,6 +24,7 @@ import (
 
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -66,7 +67,10 @@ func legacyBridgeRun(sha string, held ...map[string]any) apitest.GitHubRoute {
 	}
 }
 
-func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T) {
+// An agent's result for a check that names a CI job is taken at a pull request head of the issue
+// whatever the listener's record of that head holds, and it counts only once the listener settles
+// a record in which the job did not run.
+func TestAResultCountsOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	f := &apitest.ListenerBridgeFixture{Commit: apitest.HeadCommit}
@@ -135,7 +139,7 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	)
 	rawKeys := record(nil, true)
 	rawKeys.HeadRecords = []cirecord.State{record(nil, true), record(nil, false)}
-	for _, tc := range []struct {
+	taken := []struct {
 		name  string
 		state cirecord.State
 		held  bool
@@ -147,30 +151,44 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 		{"not settled", record(nil, false), true, nil},
 		{"another raw key not settled", rawKeys, true, nil},
 		{"pending", record(&waiting, false), true, nil},
-		{"failed", record(&failed, true), true, nil},
-		{"neutral", record(&neutral, true), true, nil},
 		{"wrong app", record(&foreign, true), true, nil},
 		{"unknown app", record(&unknown, true), true, nil},
-	} {
+	}
+	for _, tc := range taken {
 		f.Set(tc.state, tc.held, tc.err)
-		response := post()
-		if code, detail := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" || detail == "" {
-			t.Errorf("%s: %d %s; want 409 CHECK_PROVED_BY_CI with a reason", tc.name, response.Code, response.Body.String())
-		} else if tc.name == "another raw key not settled" && !strings.Contains(detail, "verified settlement") {
-			t.Errorf("an unsettled raw key was refused for %q, want its settlement to be unverified", detail)
+		if response := post(); response.Code != http.StatusCreated {
+			t.Errorf("%s: %d %s; want the result taken at the pull request head", tc.name, response.Code, response.Body.String())
+		}
+		check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "fixture")
+		if check.PassStands.Answer == model.PassStandsYes {
+			t.Errorf("%s: the result counts beside a record that shows no absent job: %+v", tc.name, check.PassStands)
+		}
+		if tc.name == "another raw key not settled" {
+			var detail strings.Builder
+			if check.CI != nil {
+				detail.WriteString(check.CI.Detail)
+			}
+			for _, result := range check.Results {
+				detail.WriteString(result.NotCounted)
+			}
+			if !strings.Contains(detail.String(), "verified settlement") {
+				t.Errorf("an unsettled raw key left the result uncounted for %q, want its settlement to be unverified", detail.String())
+			}
 		}
 	}
 	f.Set(record(nil, true), true, nil)
 	if response := post(); response.Code != http.StatusCreated {
 		t.Fatalf("the verified absent job refused the tester: %d", response.Code)
 	}
-	if response := postNamed("ci-failed"); response.Code != http.StatusConflict {
-		t.Errorf("the tester cannot replace the failed job at H: %d %s", response.Code, response.Body.String())
+	if response := postNamed("ci-failed"); response.Code != http.StatusCreated {
+		t.Errorf("an agent's result beside the job's failed run at H is kept: %d %s", response.Code, response.Body.String())
 	}
 	resultsAtHead := apitest.ReadResults(t, handler, issue.Key)
-	if check := apitest.CheckOf(t, resultsAtHead, "fixture"); check.PassStands.Answer != model.PassStandsYes ||
-		len(check.Results) != 1 || check.Results[0].CommitSHA != apitest.HeadCommit || check.Results[0].Role != "tester" {
-		t.Errorf("the absent job must count the tester's pass at %s: standing=%+v results=%+v",
+	if check := apitest.CheckOf(t, resultsAtHead, "fixture"); check.PassStands.Answer != model.PassStandsYes || len(check.Results) != len(taken)+1 ||
+		slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+			return result.CommitSHA != apitest.HeadCommit || result.Role != "tester"
+		}) {
+		t.Errorf("the absent job must count each of the tester's passes at %s: standing=%+v results=%+v",
 			apitest.HeadCommit, check.PassStands, check.Results)
 	}
 	if check := apitest.CheckOf(t, resultsAtHead, "ci-failed"); check.CI == nil || check.CI.State != "fail" ||
@@ -275,10 +293,28 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if _, _, got := read(); got != model.PassStandsNo {
 		t.Errorf("a same-named status hid the failed check in the listener record: %s", got)
 	}
+	// R11a: an authorized agent's result beside a recorded run of the job is kept, and the run
+	// keeps its authority over the check there until the cut.
+	for _, tc := range []struct {
+		name  string
+		state cirecord.State
+	}{
+		{"failed", record(&failed, true)},
+		{"neutral", record(&neutral, true)},
+	} {
+		f.Set(tc.state, true, nil)
+		if response := post(); response.Code != http.StatusCreated {
+			t.Errorf("%s: an agent's result beside a recorded run of the job: %d %s; want it kept", tc.name, response.Code, response.Body.String())
+		}
+		if a, b, c := read(); a != model.PassStandsNo || b != model.PassStandsNo || c != model.PassStandsNo {
+			t.Errorf("%s: results=%s settler=%s gate=%s; the job's run must decide the check, not the kept pass", tc.name, a, b, c)
+		}
+	}
 	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
 	f.Set(record(nil, true), true, nil)
-	if response := post(); response.Code != http.StatusConflict {
-		t.Errorf("a verified absent former head revived a superseded fallback: %d", response.Code)
+	if response := post(); response.Code != http.StatusCreated {
+		t.Errorf("an agent's result at an absent former head, beside the run that superseded the earlier fallback, is kept: %d %s",
+			response.Code, response.Body.String())
 	}
 	named, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].CI == nil || named.Checks[0].CI.State != model.CIStateUnread || named.Checks[0].PassStands.Answer == model.PassStandsYes {
@@ -463,8 +499,8 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 				case "dry_run":
 					response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results/dry-run",
 						apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil), "alice")
-					if response.Code != http.StatusConflict {
-						t.Fatalf("dry run over a live Actions failure: %d %s", response.Code, response.Body.String())
+					if response.Code != http.StatusOK {
+						t.Fatalf("a dry run beside a live Actions failure says the result is taken (R11a): %d %s", response.Code, response.Body.String())
 					}
 				}
 				if got != row.live {
@@ -485,10 +521,13 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 						t.Fatalf("the %s rerun before eviction reads %q, want %q", conclusion, got, want)
 					}
 					f.Set(first, true, nil)
-					if response := post(); response.Code != http.StatusConflict {
-						t.Fatalf("a stale result write must still refuse the fallback: %d %s", response.Code, response.Body.String())
+					stale := settlerAt()
+					if response := post(); response.Code != http.StatusCreated {
+						t.Fatalf("an agent's result beside the stale record's run of the job is kept: %d %s", response.Code, response.Body.String())
 					}
-					settlerAt()
+					if kept := settlerAt(); kept != stale {
+						t.Fatalf("the kept result changed the settled state beside the job's run: %q then %q", stale, kept)
+					}
 				}
 			}
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
@@ -498,8 +537,13 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			}
 			if row.conclusion != "" && row.source != "dry_run" {
 				f.Set(absent, true, nil)
-				if response := post(); response.Code != http.StatusConflict {
-					t.Errorf("a new sparse settlement cannot replace the earlier CI failure: %d %s", response.Code, response.Body.String())
+				named, settled := namedAt(), settlerAt()
+				if response := post(); response.Code != http.StatusCreated {
+					t.Errorf("an agent's result beside the earlier CI run is kept: %d %s", response.Code, response.Body.String())
+				}
+				if keptNamed, keptSettled := namedAt(), settlerAt(); keptNamed != named || keptSettled != settled {
+					t.Errorf("a new sparse settlement let the kept result replace the earlier CI run: named %q then %q, settled %q then %q",
+						named, keptNamed, settled, keptSettled)
 				}
 			}
 		})
@@ -549,8 +593,12 @@ func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 		t.Errorf("the settler did not preserve the newer CI result across the branch edit: outcome=%d run=%d err=%v", outcome, run, err)
 	}
 	f.Set(absent, true, nil)
-	if response := post(); response.Code != http.StatusConflict {
-		t.Errorf("a sparse listener record must not hide the older wording-equivalent marker: %d %s", response.Code, response.Body.String())
+	if response := post(); response.Code != http.StatusCreated {
+		t.Errorf("an agent's result beside the older wording-equivalent CI marker is kept: %d %s", response.Code, response.Body.String())
+	}
+	if err := database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id from check_results where id = $1::uuid`,
+		result.ID).Scan(&outcome, &run); err != nil || outcome != int16(checkkit.CiSupersededFailureForTest) || run != 23 {
+		t.Errorf("a result kept beside the CI marker changed the earlier result's supersession: outcome=%d run=%d err=%v", outcome, run, err)
 	}
 	apitest.UploadDocument(t, handler, owner, "verification.md",
 		strings.Replace(apitest.CiCheckBlock("fixture", attrs+wordsMovedBranch), "builds", "starts", 1))
@@ -655,12 +703,15 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 			}
 			f.BeforeRead = func(context.Context) {}
 			response = testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil))
+			if response.Code != http.StatusCreated {
+				t.Errorf("a fresh agent result beside the historical CI marker is kept: %d %s", response.Code, response.Body.String())
+			}
 			if row.changed {
-				if response.Code != http.StatusCreated {
-					t.Errorf("different historical words refused a fresh fallback: %d %s", response.Code, response.Body.String())
-				}
-			} else if response.Code != http.StatusConflict || strings.Contains(response.Body.String(), "BLOCK_INDEX_OWED") {
-				t.Errorf("equivalent historical marker allowed a fresh fallback: %d %s", response.Code, response.Body.String())
+				return
+			}
+			if kept := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "fixture"); kept.CI == nil ||
+				kept.CI.State != model.CIStateUnread || kept.PassStands.Answer != model.PassStandsUnknown {
+				t.Errorf("the kept result replaced the run of the equivalent historical marker: CI=%+v standing=%+v", kept.CI, kept.PassStands)
 			}
 		})
 	}
@@ -730,19 +781,20 @@ func testCIRunLeavesTheAgentResultInCharge(t *testing.T, repo string) {
 		}
 	}
 	state := stateFor(run)
-	f.Set(state, true, nil)
-	if response := post(); response.Code != http.StatusConflict {
-		t.Fatalf("record before listener settlement: %d %s", response.Code, response.Body.String())
-	}
 	state.SettledHash = state.Hash()
 	f.Set(state, true, nil)
 	success := gatePullRequest(issue.Key, apitest.HeadCommit, 70)
 	success.SuccessfulChecks = append(success.SuccessfulChecks, "ci")
 	success.PassedChecks = append(success.PassedChecks, "ci")
 	assertStanding(model.PassStandsNo, success)
+	f.Set(stateFor(run), true, nil)
 	if response := post(); response.Code != http.StatusCreated {
-		t.Fatalf("record while the whole-suite job has a verified successful run: %d %s", response.Code, response.Body.String())
+		t.Fatalf("record before listener settlement: %d %s; want the result taken", response.Code, response.Body.String())
 	}
+	if check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "fixture"); check.PassStands.Answer == model.PassStandsYes {
+		t.Errorf("the result taken before the listener settled counts: standing=%+v", check.PassStands)
+	}
+	f.Set(state, true, nil)
 	assertStanding(model.PassStandsYes, success)
 	run.CheckRunID++
 	run.Conclusion = "failure"
@@ -1270,5 +1322,70 @@ func TestAnEarlierBuildsVerifiedSettlementStandsBesideAHiddenRun(t *testing.T) {
 		if checkkit.VerifiedCIRecordForTest(&state) {
 			t.Errorf("%s kept the earlier verification", name)
 		}
+	}
+}
+
+// An agent's result taken beside a failed run of the check's CI job is stored with that run, so it
+// never decides the check after the listener loses the run and settles again without it, whether
+// or not the settler marked the result before the loss.
+func TestAResultKeptBesideARunNeverDecidesAfterTheListenerLosesTheRun(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		settle bool
+	}{{"settled before the loss", true}, {"lost before the settler ran", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const repo = "acme/widgets"
+			f := &apitest.ListenerBridgeFixture{}
+			f.Set(settledBridgeFixture("failure"), true, nil)
+			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+			issue := testserver.IssueInRepository(t, handler, "CIKEPT", repo, "Keep the run's authority")
+			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
+			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
+			settler := *apidelivery.NewCheckStatesSettlerForTest2(apidelivery.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, CiRecords: f, StagedCI: true})
+			named := func() (string, string) {
+				t.Helper()
+				body, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, nil)
+				if err != nil || len(body.Checks) != 1 {
+					t.Fatalf("named read: %+v %v", body, err)
+				}
+				ci := ""
+				if body.Checks[0].CI != nil {
+					ci = body.Checks[0].CI.State
+				}
+				return body.Checks[0].PassStands.Answer, ci
+			}
+			response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+			if response.Code != http.StatusCreated {
+				t.Fatalf("record beside the failed run: %d %s", response.Code, response.Body.String())
+			}
+			if answer, ci := named(); answer != model.PassStandsNo {
+				t.Fatalf("beside the failed run the check reads %s (CI %s), want no", answer, ci)
+			}
+			var marked int16
+			var run int64
+			if err := database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id from check_results where check_issue_key = $1`,
+				issue.Key).Scan(&marked, &run); err != nil || marked != int16(checkkit.CiSupersededFailureForTest) || run != 23 {
+				t.Errorf("the result is stored with outcome=%d run=%d (err=%v), want the job's failed run 23", marked, run, err)
+			}
+			if row.settle {
+				if _, err := apidelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.Set(cirecord.State{}, false, nil)
+			if answer, ci := named(); answer == model.PassStandsYes {
+				t.Errorf("after the listener lost the run: %s (CI %s)", answer, ci)
+			}
+			f.Set(settledBridgeFixture(""), true, nil)
+			if answer, ci := named(); answer == model.PassStandsYes {
+				t.Errorf("after a sparse settlement without the run the kept pass decides the check: %s (CI %s)", answer, ci)
+			}
+			if check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "fixture"); check.PassStands.Answer == model.PassStandsYes {
+				t.Errorf("after a sparse settlement without the run the results read counts the kept pass: %+v", check.PassStands)
+			}
+		})
 	}
 }

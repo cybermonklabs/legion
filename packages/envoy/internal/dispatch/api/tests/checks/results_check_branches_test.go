@@ -396,8 +396,8 @@ func TestACheckThatNamesNoBranchSkipsOnlyPullRequestsOnBranchesNamedInItsScope(t
 // acme/two and one on legion/KEY in acme/one, where R's CI run passed, R is compared with acme/one's
 // head alone and its pass stands there (R3). Once a pull request on legion/KEY-y opens in acme/one,
 // R still compares with acme/one's head on legion/KEY alone. R is a check CI proves, so its pass is
-// the result its run at acme/one's head derived: Dispatch refuses a recorded result for such a check
-// (refuseCheckProvedByCI). R's CI is read in Dispatch's CI record, and GitHub is asked for no CI.
+// the result its run at acme/one's head derived. R's CI is read in Dispatch's CI record, and GitHub
+// is asked for no CI.
 func TestACheckNamingItsCIRepositorySkipsOnlyAPullRequestOnANamedBranchThere(t *testing.T) {
 	t.Parallel()
 	const one, two = "acme/one", "acme/two"

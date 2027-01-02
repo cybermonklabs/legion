@@ -38,7 +38,7 @@ export function dispatch_result() {
       "A check named without a version gets the same refusal while Dispatch still indexes a large edit that added or changed the check. " +
       "Send it again as a new request. While Dispatch cannot read the newest version of a Verification document in scope, a check named by its block id alone gets that refusal too: name it with its document. " +
       `${CHECK_PROVED_BY_CI}. ` +
-      "For a check with ci_check, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record a result for an absent job. " +
+      "For a check with ci_check, Dispatch returns 409 CHECK_PROVED_BY_CI only where no current or former pull request head of the issue is at that commit, or where the commit is a head in two repositories and the check names no ci_repo. " +
       "Read the run with `dispatch results --issue <check-owner-key>`. " +
       "For CHECK_CONTENDED, retry the same command. Dispatch recorded nothing. " +
       "\n\nTo name the request that the attempt answered, pass --request-id step/<id> or delivery/<id>. " +
@@ -61,6 +61,7 @@ export function dispatch_result() {
       "Otherwise Dispatch returns 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST. " +
       "If the current check revision has no standing pass at the earlier commit, Dispatch returns 409 CARRY_SOURCE_HAS_NO_PASS. " +
       "For live checks, Dispatch returns 409 CHECK_CANNOT_BE_CARRIED. " +
+      "For a check that a test declares at either commit, Dispatch returns 409 CHECK_DECLARED_BY_TEST. " +
       "Dispatch records the earlier commit and your reason, and copies the run, surface and negative control. Dispatch does not compare the commits. " +
       "\n\nTo retract, pass only --retract and --reason. " +
       "The recorder session, the session holding the recording issue's claim, or a caller with a person credential can retract. " +

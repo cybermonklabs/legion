@@ -2,6 +2,7 @@ package oauthwire
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -215,12 +216,19 @@ var AccountSubject = regexp.MustCompile(`^` + AccountSubjectPrefix + `[a-z0-9]([
 // back by introspection (Introspection.CI), each a string as the claim spells it, WorkflowRef
 // being the token's job_workflow_ref. Every reader holds it to one rule, ParseCIRun: the exchange
 // mints a token only for a run that reads (the github identity provider's Decide), a resource server admits one
-// only so (ciphertoken), and Dispatch stores a result from the Run it reads to. The check run is
-// the job's identity: GitHub names the check run of each job, and a resource server reads its name
-// and its commit from GitHub by this id.
+// only so (ciphertoken), and Dispatch stores a result from the Run it reads to. CheckRunID names
+// the job's check run in Dispatch's own CI record.
 type CIRun struct {
 	// Repository is <owner>/<name>, the repository the run belongs to.
 	Repository string `json:"repository"`
+	// RepositoryID is GitHub's number of Repository, which a rename does not change. It is absent,
+	// with RepositoryOwnerID and CallingWorkflowRef, where GitHub's token names neither number.
+	RepositoryID string `json:"repository_id,omitempty"`
+	// RepositoryOwnerID is GitHub's number of the account that owns Repository.
+	RepositoryOwnerID string `json:"repository_owner_id,omitempty"`
+	// CallingWorkflowRef is the token's workflow_ref, <owner>/<name>/<workflow path>@<Ref>: the
+	// workflow the run entered through, which calls the one WorkflowRef names.
+	CallingWorkflowRef string `json:"calling_workflow_ref,omitempty"`
 	// WorkflowRef is the token's job_workflow_ref, <owner>/<name>/<workflow path>@refs/heads/<branch>,
 	// which JobWorkflowPath reads the path out of: the workflow file the job is written in, at the
 	// branch the result entry takes it at, the repository's default branch
@@ -253,6 +261,8 @@ type Run struct {
 	Repository, WorkflowRef, JobWorkflowSHA, Ref, SHA, EventName, RunnerEnvironment string
 	Workflow                                                                        string
 	ID, Attempt, CheckRun                                                           int64
+	RepositoryID, RepositoryOwnerID                                                 int64
+	CallingWorkflowRef, CallingWorkflow                                             string
 }
 
 func ParseCIRun(run CIRun) (Run, error) {
@@ -276,6 +286,27 @@ func ParseCIRun(run CIRun) (Run, error) {
 	read := Run{
 		Repository: run.Repository, WorkflowRef: run.WorkflowRef, JobWorkflowSHA: run.JobWorkflowSHA, Ref: run.Ref,
 		SHA: run.SHA, EventName: run.EventName, RunnerEnvironment: run.RunnerEnvironment, Workflow: workflow,
+	}
+	if run.RepositoryID != "" || run.RepositoryOwnerID != "" || run.CallingWorkflowRef != "" {
+		for _, field := range []struct {
+			claim, value string
+			into         *int64
+		}{
+			{"repository_id", run.RepositoryID, &read.RepositoryID},
+			{"repository_owner_id", run.RepositoryOwnerID, &read.RepositoryOwnerID},
+		} {
+			number, ok := positiveDecimal(field.value)
+			if !ok {
+				return Run{}, fmt.Errorf("%s claim is not a positive decimal number a signed 64-bit integer holds", field.claim)
+			}
+			*field.into = number
+		}
+		callingWorkflow, ok := WorkflowPath(run.CallingWorkflowRef, run.Repository, run.Ref)
+		if !ok {
+			return Run{}, errors.New("workflow_ref claim does not name the calling workflow at the run's repository and ref")
+		}
+		read.CallingWorkflow = callingWorkflow
+		read.CallingWorkflowRef = run.CallingWorkflowRef
 	}
 	for _, field := range []struct {
 		claim, value string

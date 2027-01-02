@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A stored CI test report appends `test_report.recorded` on each issue whose evidence it changes.
+  For a pull request's report, that is each issue of the report's project at the pull request's
+  open head whose declaration list, or the run, attempt, state and tests that decide one of its
+  declared checks, the report changed. For a report of a push to the default branch, it is each
+  issue of the project whose pull request merged at the tested commit. The event names the report,
+  its repository, run kind, run, attempt, commit and pull request. The write publishes the event
+  when it commits, and its answer names the event.
+time: 2027-01-01T04:36:20Z
+custom:
+  Issue: INFRA-4843

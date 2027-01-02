@@ -17,10 +17,12 @@ import (
 )
 
 func (c *ComparisonReader) Learn(ctx context.Context, checks []displaymodel.CheckBlock) {
+	// A read at a named commit asks which pull requests each check applies to too, of those whose
+	// test reports decide it (testReportHeadsAt), so it learns the documents before it stops.
+	c.learnDocs(checks)
 	if c.at != NoCommitNamed {
 		return
 	}
-	c.learnDocs(checks)
 	reads := c.prefetchCommitPulls(ctx, checks)
 	c.server.Hooks.AfterResultsPrefetch()
 	if len(reads) > 0 {
@@ -73,6 +75,9 @@ func (c *ComparisonReader) learnDocs(checks []displaymodel.CheckBlock) {
 	}
 	for issue, blocks := range grouped {
 		c.docs[issue] = checkapply.DocOf(blocks)
+		if c.testReports != nil {
+			c.testReports.Learn(issue, c.docs[issue])
+		}
 	}
 }
 

@@ -1,5 +1,6 @@
-import type { CheckBlock, CheckResult } from "@legion/contracts";
+import type { CheckBlock, CheckReport, CheckReportTest, CheckResult } from "@legion/contracts";
 import { derivedResult } from "@legion/contracts/check-results-words";
+import { shortCommit } from "../../lib/commits";
 import { resultRoleWords } from "./check-facts";
 import type { NodeFact } from "./issue-tree";
 import {
@@ -31,7 +32,56 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
       facts.push({ draw: "text", name: "ci_unproved", value: check.ci.detail });
     }
   }
+  if (check.report !== undefined) facts.push(...reportFacts(check.report));
   facts.push({ draw: "text", name: "negative_control", value: check.negative_control });
+  return facts;
+}
+
+const TEST_OUTCOME_FACTS = {
+  fail: "test_fail",
+  not_run: "test_not_run",
+  pass: "test_pass",
+} as const satisfies Record<CheckReportTest["outcome"], string>;
+
+/** What decided a check CI's test reports decide: the run attempt that reported, linked, the
+ *  workflow that ran it, the commit it tested, each declaring test with its outcome, the tests
+ *  the report does not hold, and why a report that does not pass does not. */
+function reportFacts(report: CheckReport): NodeFact[] {
+  const facts: NodeFact[] = [];
+  if ((report.run_id ?? 0) !== 0) {
+    const href = report.run_url ?? "";
+    facts.push({
+      draw: "text",
+      name: "report_run",
+      value: String(report.run_id),
+      ...(href === "" ? {} : { href }),
+    });
+  }
+  if ((report.run_attempt ?? 0) !== 0) {
+    facts.push({ draw: "text", name: "report_attempt", value: String(report.run_attempt) });
+  }
+  const workflow = report.workflow ?? "";
+  if (workflow !== "") facts.push({ draw: "text", name: "workflow", value: workflow });
+  const tested = report.tested_commit ?? "";
+  if (tested !== "") {
+    facts.push({ draw: "text", name: "tested_commit", value: shortCommit(tested) });
+  }
+  const tests = report.tests ?? [];
+  for (const test of tests) {
+    facts.push({ draw: "text", name: TEST_OUTCOME_FACTS[test.outcome], value: test.test_id });
+  }
+  const stale = tests.filter((test) => test.freshness === "stale").map((test) => test.test_id);
+  if (stale.length > 0) {
+    facts.push({ draw: "text", name: "stale_tests", value: stale.join(", ") });
+  }
+  const missing = report.missing_tests ?? [];
+  if (missing.length > 0) {
+    facts.push({ draw: "text", name: "missing_tests", value: missing.join(", ") });
+  }
+  const reason = report.reason ?? "";
+  if (report.state !== "pass" && reason !== "") {
+    facts.push({ draw: "text", name: "report_reason", value: reason });
+  }
   return facts;
 }
 

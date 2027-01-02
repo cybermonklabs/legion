@@ -83,10 +83,12 @@ type ResultsView struct {
 	QueueWriters   bool   `json:"-" dispatch:"private"`
 	EveryResult    bool   `json:"-" dispatch:"private"`
 	resultBases    bool
+	testReports    bool
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
 	view.resultBases = at == NoCommitNamed && gate == nil && !view.ExcludeResults
+	view.testReports = gate == nil
 	body, reader, err := s.DiscoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.WholeReads); flushErr != nil {
@@ -181,6 +183,9 @@ func (s *Server) DiscoverIssueChecks(
 		}
 		reader = NewComparisonReader(s.Server, at, readOnly, map[string]core.RepositoryAnswer{issueKey: repo})
 		reader.ShareGitHubFacts(ctx)
+		if view.testReports {
+			reader.testReports = NewTestReports(s.Deps.Store.Pool)
+		}
 		reader.resultBases = view.resultBases && slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
 			return check.When == CheckWhenAfterMerge && len(check.Results) != 0
 		})

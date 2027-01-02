@@ -345,6 +345,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.LargeFileStorage = boot.LargeFileStorage
 	built.Telemetry = telemetry.NewReader(boot.ClickHouse)
 	built.DispatchChecks = dispatchChecks(boot)
+	built.RepositorySettings = boot.RepositorySettings
 	return built
 }
 

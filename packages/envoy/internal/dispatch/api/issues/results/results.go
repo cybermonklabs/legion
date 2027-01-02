@@ -60,7 +60,8 @@ type checkResolution struct {
 	pinnedDocumentVersion int
 	commitRepo            *string
 	commitRepositoryID    int64
-	ciAbsent              bool
+	ciJobCheck            bool
+	ciRun                 checkkit.CiSupersedingRun
 }
 
 type ResolvedCheck struct {
@@ -149,6 +150,7 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		issuekit.Of(s.Server).SettleCheckDefectsOf(r.Context(), request.check.IssueKey)
 	}
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
+	written.result.NotCounted = s.declaredNotCounted(r.Context(), written.check, written.result.CommitSHA)
 	routing.WriteJSON(w, http.StatusCreated, checkResultRecorded{
 		Line:       checkResultLine(written.check, written.result),
 		Result:     written.result,
@@ -552,7 +554,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, issueKey, actor, current, &input)
 		resolved.commitRepositoryID = 0
 	} else {
-		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
+		err = refuseCheckProvedByCI(ctx, tx, current)
 	}
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -582,7 +584,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 		Role: role.Role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
 		RunBranch: input.RunBranch,
 		CommitSHA: input.Commit, CommitRepo: resolved.commitRepo, NegativeControl: input.NegativeControl,
-		CommitRepoID: resolved.commitRepositoryID, CarriedFrom: input.CarriedFrom, CIAbsent: resolved.ciAbsent,
+		CommitRepoID: resolved.commitRepositoryID, CarriedFrom: input.CarriedFrom, CIAbsent: resolved.ciJobCheck,
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: checkkit.NonNilStrings(input.Screenshots),
 		Session: core.SessionOf(actor), Actor: actor,
@@ -602,6 +604,12 @@ func (s *Server) recordResultUnderOwnerLocks(
 	result.CreatedAt = event.CreatedAt
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, err
+	}
+	if resolved.ciRun.Id != 0 {
+		words := displaymodel.CheckBlock{ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: resolved.Version, SHA256: resolved.SHA256}
+		if err := checkkit.MarkCISupersessionIn(ctx, tx, &words, *resolved.commitRepo, input.Commit, resolved.ciRun); err != nil {
+			return recordedCheckResult{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, err
@@ -818,12 +826,12 @@ func refuseStagingTargetResult(check ResolvedCheck) error {
 	return nil
 }
 
-func refuseCheckProvedByCI(ctx context.Context, q core.Queryer, check ResolvedCheck, sha string) error {
+func refuseCheckProvedByCI(ctx context.Context, q core.Queryer, check ResolvedCheck) error {
 	if err := refuseStagingTargetResult(check); err != nil {
 		return err
 	}
-	if check.ciAbsent {
-		return RefuseSupersededCIResult(ctx, q, check, *check.commitRepo, sha)
+	if check.ciJobCheck {
+		return nil
 	}
 	if ci, err := IsCIResultCheck(ctx, q, check); err != nil || !ci {
 		return err

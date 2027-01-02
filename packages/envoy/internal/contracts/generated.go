@@ -598,6 +598,7 @@ var DispatchEventTypes = []string{
 	"subscription.removed",
 	"suggestion.accepted",
 	"suggestion.rejected",
+	"test_report.recorded",
 	"thread.follower_added",
 	"thread.follower_removed",
 	"user_agent_state.updated",
@@ -615,16 +616,26 @@ var DispatchEventTypes = []string{
 // app reads to draw no line for the row.
 const DispatchWithheldEvent = "event.withheld"
 
-// CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
-// CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
-// the one such case where the job ended at the head: a run beside which the job recorded a result
-// of its own for the check. The other cases where it ended are the conclusions GitHub writes,
-// which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
-// CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
-// be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
-// the lists the event's schema closes ci_case to; github.com/sjawhar/envoy/cicase says which list
-// a case is of.
+// CheckCICaseJobRecorded, CheckCICasesTestReportEnded and CheckCICasesNotEnded are the cases a
+// check.state_changed may name in ci_case that are no conclusion GitHub writes.
+// CheckCICaseJobRecorded is the one such case of a check a CI job runs where the job ended at the
+// head: a run beside which the job recorded a result of its own for the check.
+// CheckCICasesTestReportEnded are the cases of a check that a test declares where CI's test report
+// at the head gives an answer: it passed, failed, disagrees or names another revision. The other
+// cases where a job ended are the conclusions GitHub writes, which are cievidence's
+// (Conclusion.Ended), so its table stays the one list of them. CheckCICasesNotEnded are the cases
+// where the job has not ended at the head, or its end could not be read, and test_not_run, where no
+// report at the head holds each declaring test run. Generated from CHECK_CI_CASES_ENDED and
+// CHECK_CI_CASES_NOT_ENDED in packages/contracts, the lists the event's schema closes ci_case to;
+// github.com/sjawhar/envoy/cicase says which list a case is of.
 const CheckCICaseJobRecorded = "job_recorded"
+
+var CheckCICasesTestReportEnded = []string{
+	"test_pass",
+	"test_fail",
+	"test_unknown",
+	"test_stale",
+}
 
 var CheckCICasesNotEnded = []string{
 	"not_completed",
@@ -634,6 +645,7 @@ var CheckCICasesNotEnded = []string{
 	"read_failed",
 	"not_started",
 	"ambiguous",
+	"test_not_run",
 }
 
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the

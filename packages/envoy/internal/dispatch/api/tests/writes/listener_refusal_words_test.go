@@ -128,13 +128,40 @@ func (p plantedCIEvidence) ReadHeads(context.Context, []cievents.HeadRef) ([]cie
 	return nil, errors.New("the CI record did not answer: " + p.canary)
 }
 
-// A result of a check CI proves, whose CI record cannot be read, is refused 409
-// CHECK_PROVED_BY_CI in Dispatch's own words on /api/v1 and /api/v2. The record's error reaches
-// neither the answer nor the API's log, and the log records the code, the operation and the
-// error's fields.
+func holdUnreadCIRecord(t *testing.T, logged *apitest.LogBuffer, route core.ApiRouteForTest, canary, message string,
+	read func(ctx context.Context) (checkkit.CiSupersedingRun, error)) {
+	t.Helper()
+	from := len(logged.String())
+	var run checkkit.CiSupersedingRun
+	var err error
+	path := strings.NewReplacer("{key}", "PLNT-1").Replace(route.Pattern)
+	api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, func(_ http.ResponseWriter, r *http.Request) {
+		run, err = read(r.Context())
+	})(httptest.NewRecorder(), httptest.NewRequest(route.Method, path, nil))
+	if err != nil || run.Id != 0 {
+		t.Errorf("the unread CI record gave the run %+v and the error %v, want no run and no error", run, err)
+	}
+	logs := logged.String()[from:]
+	if strings.Contains(logs, canary) {
+		t.Errorf("the API's log names the upstream's words: %s", logs)
+	}
+	var lines []string
+	for line := range strings.Lines(logs) {
+		if strings.Contains(line, fmt.Sprintf("msg=%q", message)) {
+			lines = append(lines, line)
+		}
+	}
+	if operation := fmt.Sprintf(" operation=%q", route.Method+" "+route.Pattern); len(lines) != 1 || !strings.Contains(lines[0], operation) {
+		t.Errorf("the API's log holds %q in %d lines, want one with%s: %s", message, len(lines), operation, logs)
+	}
+}
+
+// An agent's result beside a CI record that Dispatch cannot read is refused nothing on /api/v1 and
+// /api/v2: no run is read, so none is stored with the result. The record's error reaches neither
+// the API's answer nor its log, and the log records the operation and the error's fields.
 //
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
-func TestAnUnreadCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testing.T) {
+func TestAnUnreadCIRecordBesideAnAgentsResultRefusesNothingAndNamesNoneOfItsWords(t *testing.T) {
 	const canary = "ghs_" + "canaryOfAnUnreadCIRecord"
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	logged := apitest.CaptureDebugLog(t)
@@ -144,10 +171,9 @@ func TestAnUnreadCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testing.T) {
 	subject := *checkkit.NewCheckStateSubjectForTest(checkkit.CheckStateSubjectFieldsForTest{Repo: "acme/widgets", Head: strings.Repeat("ab", 20)})
 	for _, pattern := range []string{"/api/v1/issues/{key}/results", "/api/v2/issues/{key}/results"} {
 		t.Run(pattern, func(t *testing.T) {
-			holdPlantedRefusal(t, logged, testserver.TableRoute(t, http.MethodPost+" "+pattern), canary,
-				"dispatch: read the CI record for an absent-job result", apicode.CheckProvedByCI,
-				func(w http.ResponseWriter, r *http.Request) {
-					api.ServerWriteHandlerErrorForTest(s, w, r, api.ServerRequireCIAbsenceForTest(s, r.Context(), check, subject))
+			holdUnreadCIRecord(t, logged, testserver.TableRoute(t, http.MethodPost+" "+pattern), canary,
+				"dispatch: read the CI record beside an agent's result", func(ctx context.Context) (checkkit.CiSupersedingRun, error) {
+					return api.ServerCountedCIRunForTest(s, ctx, check, subject)
 				})
 		})
 	}
@@ -159,13 +185,13 @@ func (p plantedCIRecords) Head(context.Context, string, string, string, string) 
 	return cirecord.State{}, false, errors.New("the listener's CI bucket did not answer: " + p.canary)
 }
 
-// A result of a check CI proves is refused 409 CHECK_PROVED_BY_CI in Dispatch's own words on
-// /api/v1 and /api/v2 when Dispatch serves CI from the listener's records and cannot read the
-// head's record. The record's error reaches neither the answer nor the API's log, and the log
-// records the code, the operation and the error's fields.
+// An agent's result is refused nothing on /api/v1 and /api/v2 when Dispatch serves CI from the
+// listener's records and cannot read the head's record: no run is read, so none is stored with
+// the result. The record's error reaches neither the API's answer nor its log, and the log records
+// the operation and the error's fields.
 //
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
-func TestAnUnreadListenerCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testing.T) {
+func TestAnUnreadListenerCIRecordBesideAnAgentsResultRefusesNothingAndNamesNoneOfItsWords(t *testing.T) {
 	const canary = "ghs_" + "canaryOfAnUnreadListenerCIRecord"
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	logged := apitest.CaptureDebugLog(t)
@@ -179,10 +205,9 @@ func TestAnUnreadListenerCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testi
 	}
 	for _, pattern := range []string{"/api/v1/issues/{key}/results", "/api/v2/issues/{key}/results"} {
 		t.Run(pattern, func(t *testing.T) {
-			holdPlantedRefusal(t, logged, testserver.TableRoute(t, http.MethodPost+" "+pattern), canary,
-				"dispatch: read the listener's CI record for an absent-job result", apicode.CheckProvedByCI,
-				func(w http.ResponseWriter, r *http.Request) {
-					api.ServerWriteHandlerErrorForTest(s, w, r, api.ServerRequireCIAbsenceForTest(s, r.Context(), check, subject))
+			holdUnreadCIRecord(t, logged, testserver.TableRoute(t, http.MethodPost+" "+pattern), canary,
+				"dispatch: read the listener's CI record beside an agent's result", func(ctx context.Context) (checkkit.CiSupersedingRun, error) {
+					return api.ServerCountedCIRunForTest(s, ctx, check, subject)
 				})
 		})
 	}

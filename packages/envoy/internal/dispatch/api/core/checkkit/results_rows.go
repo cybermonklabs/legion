@@ -126,7 +126,7 @@ const (
 	ciSupersededPass
 )
 
-type ciSupersedingRun struct {
+type CiSupersedingRun struct {
 	Id      int64 `json:"-" dispatch:"private"`
 	outcome ciSupersession
 }
@@ -333,12 +333,26 @@ func (t fallbackCheckText) block(id string, version int, digest string) string {
 	return ""
 }
 
-func markCISupersession(ctx context.Context, pool *store.Pool, check *displaymodel.CheckBlock, repo, sha string, run ciSupersedingRun) error {
+func markCISupersession(ctx context.Context, pool *store.Pool, check *displaymodel.CheckBlock, repo, sha string, run CiSupersedingRun) error {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin CI supersession for check %s: %w", check.BlockID, err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
+	if err := MarkCISupersessionIn(ctx, tx, check, repo, sha, run); err != nil {
+		return err
+	}
+	if err := docs.CheckTransactionSchema(ctx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// MarkCISupersessionIn stores, in the caller's transaction, that the counted run of a check's CI
+// job decides the check at repo and sha, over every agent result of that check there whose words
+// have not moved. A newer run replaces an older one's mark, and of one run a failure or a pass
+// replaces an outcome that is neither. It owes the check states of each issue it marks.
+func MarkCISupersessionIn(ctx context.Context, tx pgx.Tx, check *displaymodel.CheckBlock, repo, sha string, run CiSupersedingRun) error {
 	versions, err := equivalentFallbackVersions(ctx, tx, check, repo, sha)
 	if err != nil {
 		return err
@@ -354,8 +368,5 @@ func markCISupersession(ctx context.Context, pool *store.Pool, check *displaymod
 	if err != nil {
 		return fmt.Errorf("keep the CI authority of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
 	}
-	if err := docs.CheckTransactionSchema(ctx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return nil
 }

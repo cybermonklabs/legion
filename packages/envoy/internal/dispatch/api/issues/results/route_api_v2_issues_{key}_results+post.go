@@ -18,9 +18,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"{key} is the issue the result is recorded on; check names a check block of its Verification document or " +
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
 			"reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK. " +
-			"Dispatch accepts an agent's result only when it verifies that the named CI job had no runs or only skipped runs at the tested repository and commit. " +
+			"For a check with a named CI job, Dispatch takes an agent's result at the tested repository and commit, " +
+			"a current or former pull request head of the issue, whatever its CI record of that commit holds. The result " +
+			"decides the check at that commit only where the settled record shows that the job had no runs or only skipped " +
+			"runs there. Where a counted run of the job ended there, Dispatch keeps the result with that run, and the run " +
+			"decides the check. While the job's run is pending, or while the record is missing, unsettled or unreadable, " +
+			"the result is kept and decides nothing. " +
 			checkkit.WholeCIJobAbsentText +
-			"For a check with a named CI job, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record an absent-job result. " +
+			"Dispatch returns 409 CHECK_PROVED_BY_CI only where no current or former pull request head of the issue is at " +
+			"that commit, or where the commit is a head in two repositories and the check names no ci_repo. " +
 			"Dispatch refuses and logs a body that names role (400 RESULT_INPUT). The stored role is the role the recording session " +
 			"holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and " +
 			"the empty string for a session that holds none and for a person. While the project of {key} records " +

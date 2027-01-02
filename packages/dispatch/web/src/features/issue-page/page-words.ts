@@ -592,12 +592,22 @@ export const NODE_FACT_LABELS = joinWords("NODE_FACT_LABELS", {
   compared_nothing: "why no comparison",
   excluded: "excluded",
   failed: "failed",
+  missing_tests: "tests missing from the report",
   not_counted: "counts for nothing",
+  report_attempt: "attempt",
+  report_reason: "why it does not pass",
+  report_run: "test run",
   role: "role",
   screenshot: "screenshot",
   skipped: "skipped",
+  stale_tests: "tests of an earlier check version",
   stands: "how it stands",
+  test_fail: "failing test",
+  test_not_run: "test that did not run",
+  test_pass: "passing test",
+  tested_commit: "tested commit",
   verdict: "verdict",
+  workflow: "workflow",
 } as const);
 
 export function nodeFactLabel(name: string): string {

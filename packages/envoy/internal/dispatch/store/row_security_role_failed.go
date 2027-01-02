@@ -17,7 +17,7 @@ const roleFailedKeysDownHead = `-- Puts back events_row_security_stamp as 202612
 `
 
 // beforeRoleFailed is classes as the migrations before issue.role_failed render them: the stamp of
-// events does not judge issue.role_failed.
+// events judges neither issue.role_failed nor test_report.recorded, which a later migration adds.
 func beforeRoleFailed(classes RowSecurityList) RowSecurityList {
 	return beforeCheckIns(cloneRowSecurityClasses(classes), roleFailedEventType)
 }

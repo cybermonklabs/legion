@@ -394,6 +394,12 @@ func LockMergeWindowBase(repo string) Take {
 	return TakeOf(&MergeWindowBase, Exclusive, Transaction, repo)
 }
 
+// LockTestReports takes the lock of repository's test reports (TestReportsKey), as a report's write
+// does before it reads the issues it can append to.
+func LockTestReports(repository string) Take {
+	return take(&TestReports, Exclusive, Transaction, strings.ToLower(repository), repository)
+}
+
 // LockMergeWindowReadinessCheck takes the lock of the recorded GitHub readiness check runs of
 // commit sha of repo.
 func LockMergeWindowReadinessCheck(repo, sha string) Take {

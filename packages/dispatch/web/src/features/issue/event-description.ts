@@ -80,6 +80,10 @@ const CHECK_CI_CASE_WORDS: Readonly<
   skipped: "its CI run was skipped",
   cancelled: "its CI run was cancelled",
   job_recorded: "its CI job recorded a result of its own",
+  test_pass: "CI's test report passed its declaring tests",
+  test_fail: "a declaring test failed in CI's test report",
+  test_unknown: "CI's test reports disagree",
+  test_stale: "a declaring test names another revision of the check",
   not_completed: "its CI run has not completed",
   absent: "no CI run of its name that can prove it is on the head",
   no_head: "no head to read CI at",
@@ -88,6 +92,7 @@ const CHECK_CI_CASE_WORDS: Readonly<
   not_started: "the read of CI had not started",
   ambiguous:
     "the CI runs of its name ended and give no one outcome: runs of two or more workflow files, runs one suite's recorded attempts cannot tell apart, or two suites of one workflow file that give two outcomes",
+  test_not_run: "no test report at the head holds each declaring test run",
 };
 
 const NODE_ACT_VERBS: Readonly<Record<NodeChangedEventPayload["nodes"][number]["act"], string>> = {
@@ -480,6 +485,11 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
     case "result.superseded":
       return `The result for check ${event.payload.check_block_id}${event.payload.commit_sha === undefined ? "" : ` at ${event.payload.commit_sha}`} was replaced.`;
+    case "test_report.recorded": {
+      const { repository, run_id, run_attempt, commit_sha, pull_request } = event.payload;
+      const tested = pull_request === undefined ? repository : `${repository}#${pull_request}`;
+      return `The test report of run ${run_id}, attempt ${run_attempt}, was recorded for ${tested} at ${commit_sha}.`;
+    }
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;

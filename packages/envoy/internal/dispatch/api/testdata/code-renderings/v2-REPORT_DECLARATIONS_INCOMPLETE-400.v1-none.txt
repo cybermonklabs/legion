@@ -1,0 +1,2 @@
+v2 problem v2 REPORT_DECLARATIONS_INCOMPLETE 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#report_declarations_incomplete","title":"Bad Request","status":400,"detail":"m","code":"REPORT_DECLARATIONS_INCOMPLETE","error":"m"}
+v2 v2 REPORT_DECLARATIONS_INCOMPLETE 400, v1 none	400	application/json	{}	{"code":"REPORT_DECLARATIONS_INCOMPLETE","error":"m"}

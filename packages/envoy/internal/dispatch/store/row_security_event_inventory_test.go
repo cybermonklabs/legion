@@ -167,6 +167,7 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "subscription.removed", explicitFields: []string{"session_id", "subject"}},
 	{kind: "suggestion.accepted", sample: model.CommentEventPayload{}},
 	{kind: "suggestion.rejected", sample: model.CommentEventPayload{}},
+	{kind: "test_report.recorded", sample: model.TestReportRecordedEventPayload{}, repoHandling: "owned by its issue (issue_key), an issue of the report's own project; repository, run_id, commit_sha and pull_request name the stored report's run and the head it tested: the open pull request head that carries the issue's work, or the commit the issue's pull request merged at. It copies no repository row"},
 	{kind: "thread.follower_added", sample: model.ThreadFollowerEventPayload{}},
 	{kind: "thread.follower_removed", sample: model.ThreadFollowerEventPayload{}},
 	{kind: "user_agent_state.updated", sample: model.UserAgentStateEventPayload{}},

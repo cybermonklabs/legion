@@ -81,7 +81,7 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 		attributor := NewAttributor()
 		for _, commits := range [][2]string{{sha("1"), sha("2")}, {sha("2"), sha("1")}} {
 			before := len(recorder.Statements())
-			repo, err := attributor.SharedPullRequestHeadRepo(ctx, traced, foldIssue, commits[0], commits[1])
+			repo, err := sharedHeadRepo(ctx, attributor, traced, foldIssue, commits[0], commits[1])
 			if err != nil || repo != "Acme/Widgets" {
 				t.Errorf("shared head repository = %q, %v; want %q, nil", repo, err, "Acme/Widgets")
 			}

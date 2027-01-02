@@ -2623,7 +2623,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A statement that rewrites the table, such as `vacuum full`, also makes a new identity: the feeds end, and their readers subscribe again.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
-  Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
+  Dispatch takes an agent result at the repository and commit the agent tested, a current or former pull request head of the check's issue, whatever its CI record of that commit holds.
+  The result counts only where the settled record shows that the job did not run there; beside a counted run, the results route stores that run with the result in the same transaction, so the run keeps deciding the check even after the listener loses it.
   The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
   A counted run takes precedence at that repository and commit, even if it arrives after the agent's result.
   Expiry of the listener record does not restore a superseded result.
@@ -2634,6 +2635,19 @@ The six share one module, which pins their dependency versions, and one image; t
   Dispatch records GitHub's commit statuses;
   the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
+
+- A CI test report and its bindings to checks are append-only (`test_reports` and `test_report_bindings`): a trigger refuses each delete and each change of a stored row.
+  The one exception is a binding's row security keys (`project_key` and the target columns), which a later write may fill.
+  So a report that is sent again finds the row that its first send stored, and nothing that reads a report or a binding has to handle one that changed.
+
+- CI's test reports decide a `before_merge` check that names no CI job and reads no live system, wherever a test declares it (`internal/dispatch/cireport`, read through `checkkit.TestReports` by the results read, the check states settler, a recorded result's `not_counted`, the carry refusal and the intake's `test_report.recorded`).
+  The declaration list that holds at a pull request head folds the lists of that pull request's reports at the head and at each former head, from the oldest report to the newest (`cireport.FoldDeclarations`): a newer list keeps each test an older one declared, unless it shows that the declaring file changed (both lists name their tree, the trees differ, and the newer list holds the file at another blob or not at all).
+  The reports at the head's commit then decide the check against that list (`cireport.Evidence.Decide`): a report passes only where it holds each declared test and each passed at the check's revision, so a list that leaves a test out at a file that did not change gives no pass.
+  A report tested its own pull request's merge, so it decides only a check that applies to that pull request (`checkapply.ChecksForPR` of the pull request's repository and branch): each reader gives `checkkit.TestReports` the issue's checks (`TestReports.Learn`) and each head's repository and branch, and `TestReports` alone applies that scope rule, for every reader; a reader that did not give an issue's checks gets an error, not a check that applies nowhere.
+  Each pull request reads only its own reports, so where two pull requests of an issue hold one commit, each that the check applies to is asked, and the answer that ranks first answers for the commit: a fail, then reports that disagree, a stale report, a test that did not run, no report, and a pass only where each of them passes (`TestReports.HeldEvidence`).
+  `checkkit.TestReports` reads each pull request commit's reports once for a settle or a read, however many heads and checks ask for them.
+  The check's state names the report's answer as its CI case (`test_pass`, `test_fail`, `test_unknown`, `test_stale`, `test_not_run`), and a failure names its run and, in the place of a job's name, the declaring tests that failed, so the task workflow and the Legion daemon take a failed declaring test as a failed CI job.
+  A Legion daemon older than these CI cases refuses a `check.state_changed` that names one and gives the event up (`packages/daemon/internal/intake/decode.go`), so every daemon runs this release before `DISPATCH_REPOSITORY_SETTINGS` names a repository.
 
 - A results read discovers whole-read requests before persisting them in one conditional batch.
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction that takes none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
@@ -2669,7 +2683,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The copy must be later than `gap_to`, not as late, because a stream that went back within its epoch gives the gap and the intake's position one time.
   A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
   `check.state_changed` carries that failure as evidence without making it the check's verdict.
-  A plan, step or role-holder change can change whether an absent-job result counts.
+  A plan, step or role-holder change can change whether an agent's result for a check with a CI job counts.
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
 - The loss recovery asks GitHub for commit statuses 20 to a query (`internal/dispatch/cievents/repair_groups.go`), because a pass has a hundred requests and an outage of hours loses more statuses than that many single reads can fetch.

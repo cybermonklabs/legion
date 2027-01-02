@@ -109,6 +109,7 @@ type ComparisonReader struct {
 	storedPulls       delivery.StoredCommitPulls
 	recordedAnswer    bool
 	mergesCompared    bool
+	testReports       *TestReports
 }
 
 type applyKey struct {
@@ -142,6 +143,8 @@ type comparison struct {
 	exactRefs    map[[3]string]bool
 	deployHolds  model.ResultCommitStands
 	deployReason string
+	reports      map[testReportSubject]*TestReportEvidence
+	namedReport  *TestReportEvidence
 }
 
 func (c comparison) served() []model.CheckBasis {
@@ -158,9 +161,13 @@ func (c comparison) namedCommit() (model.CheckBasis, bool) {
 	return model.CheckBasis{}, false
 }
 
+// headSubject is a head the results read decides a check at: its basis, and the repository and
+// branch that decide which checks apply to its pull request (delivery.AttributedHead's Repo and
+// ApplicabilityBranch).
 type headSubject struct {
-	basis model.CheckBasis
-	repo  string
+	basis  model.CheckBasis
+	repo   string
+	branch string
 }
 
 func noBases(reason string) comparison {
@@ -230,6 +237,9 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 		result := &check.Results[index]
 		stands := c.commitStands(ctx, *check, compared, *result)
 		result.CommitStands = &stands
+	}
+	if err := c.readTestReports(ctx, check, &compared); err != nil {
+		return comparison{}, err
 	}
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)

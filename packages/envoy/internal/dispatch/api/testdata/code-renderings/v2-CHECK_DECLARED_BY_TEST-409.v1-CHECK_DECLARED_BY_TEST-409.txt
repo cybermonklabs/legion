@@ -1,0 +1,3 @@
+v1 v2 CHECK_DECLARED_BY_TEST 409, v1 CHECK_DECLARED_BY_TEST 409	409	application/json	{}	{"code":"CHECK_DECLARED_BY_TEST","error":"m"}
+v2 problem v2 CHECK_DECLARED_BY_TEST 409, v1 CHECK_DECLARED_BY_TEST 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#check_declared_by_test","title":"Conflict","status":409,"detail":"m","code":"CHECK_DECLARED_BY_TEST","error":"m"}
+v2 v2 CHECK_DECLARED_BY_TEST 409, v1 CHECK_DECLARED_BY_TEST 409	409	application/json	{}	{"code":"CHECK_DECLARED_BY_TEST","error":"m"}

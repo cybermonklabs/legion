@@ -66,7 +66,8 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.T
 //     list this refusal on the operation, and those of missing-objects and unauthenticated
 //     (HoldRefusalAnswer).
 //   - undeclared-members: each write step sent with a body member, or an upload's field, the
-//     route does not declare is answered the status the step names, as it is without it (R4).
+//     route does not declare is answered the status the step names, as it is without it (R4). A
+//     step that refuses the member writes nothing but its credential's own use, as unknown-keys.
 //   - missing-objects: each step whose path names a stored object, sent naming one that does not
 //     exist, is answered 404 with that object's code (decision 11, R7).
 //   - refused-writer-on-a-key-of-no-issue: each step of a Legion daemon's write, sent by its own

@@ -68,7 +68,7 @@ type CheckStateChangedEventPayload struct {
 	Roles           []string                              `json:"roles"`
 	Results         []string                              `json:"results"`
 	ResultSources   []contracts.DispatchCheckResultSource `json:"result_sources,omitempty"`
-	CICase          string                                `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous"`
+	CICase          string                                `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,test_pass,test_fail,test_unknown,test_stale,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous,test_not_run"`
 	FailedCIRunIDs  []int64                               `json:"failed_ci_run_ids,omitempty"`
 	Serial          int64                                 `json:"serial"`
 	Quiet           bool                                  `json:"quiet,omitempty"`

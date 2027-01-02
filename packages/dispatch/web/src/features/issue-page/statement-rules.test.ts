@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { CheckBlock } from "@legion/contracts";
+import type { CheckBasis, CheckBlock, CheckReport } from "@legion/contracts";
 import { type CheckState, NODE_STATE_WORDS, VERIFICATION_WORDS } from "./page-words";
 import {
   type CheckStateReads,
@@ -617,4 +617,191 @@ test("with nothing at its basis a check reads its newest standing result, whatev
     const read = check({ block_id: "c-one", pass_stands: { answer: "no" }, results: [...results] });
     expect(checkStanding(read), order).toEqual({ stands: newerPass, state: "older" });
   }
+});
+
+const DECLARED = "c-declared";
+
+const DECLARING_TEST = "//packages/dispatch:web_unit_test";
+
+const HEAD: CheckBasis = { commit: COMMIT, kind: "pull_request", pull_request: 7 };
+
+const OTHER_HEAD: CheckBasis = { commit: OTHER_COMMIT, kind: "pull_request", pull_request: 8 };
+
+function reportOf(partial: Partial<CheckReport> = {}): CheckReport {
+  return {
+    commit: COMMIT,
+    pull_request: 7,
+    publisher: "ci",
+    run_attempt: 2,
+    run_id: 9001,
+    run_kind: "pull_request",
+    run_url: "https://github.com/acme/widgets/actions/runs/9001/attempts/2",
+    state: "pass",
+    tested_commit: COMMIT,
+    tests: [{ freshness: "fresh", outcome: "pass", revision: 1, test_id: DECLARING_TEST }],
+    workflow: "CI",
+    ...partial,
+  };
+}
+
+function declared(partial: Partial<CheckBlock>): CheckBlock {
+  return twoHeads({ block_id: DECLARED, ...partial });
+}
+
+test("a check its test reports pass reads Passed with no result that counts, placed at the report's commit", () => {
+  const uncounted = result({
+    check_block_id: DECLARED,
+    id: "agent-pass",
+    not_counted: "tests declare this check at this commit, so CI's test report decides it",
+  });
+  const passed = declared({
+    pass_stands: {
+      answer: "yes",
+      roles: ["ci"],
+      subjects: [{ answer: "yes", basis: HEAD, roles: ["ci"] }],
+    },
+    report: reportOf(),
+    results: [uncounted],
+  });
+
+  expect(rowReading(passed)).toEqual({ state: "passed", word: "Passed" });
+  expect(checkStanding(passed)).toEqual({ report: reportOf(), state: "passed" });
+  const met = [passed, passedAt("c-here", COMMIT, "2026-11-14T09:00:00Z")];
+  expect(atNamedCommit(met)).toEqual([{ atCommit: "passed" }, { atCommit: "passed" }]);
+  expect(statementState(atNamedCommit(met))).toBe("met");
+  const moved = [passed, passedAt("c-elsewhere", OTHER_COMMIT, "2026-11-14T09:00:00Z")];
+  expect(atNamedCommit(moved)).toEqual([{ atCommit: "older" }, { atCommit: "passed" }]);
+});
+
+test("a check its test reports fail reads Failed, at a head and at the named commit", () => {
+  const failing = reportOf({
+    reason: "at least one declaring test failed",
+    state: "fail",
+    tests: [{ freshness: "fresh", outcome: "fail", revision: 1, test_id: DECLARING_TEST }],
+  });
+  const atHead = declared({
+    pass_stands: {
+      answer: "no",
+      subjects: [
+        { answer: "no", basis: HEAD, reason: "fail" },
+        { answer: "yes", basis: OTHER_HEAD, roles: ["ci"] },
+      ],
+    },
+    report: failing,
+  });
+  const atCommit = declared({
+    pass_stands: { answer: "no", commit: COMMIT, reason: "fail" },
+    report: failing,
+  });
+
+  for (const failed of [atHead, atCommit]) {
+    expect(rowReading(failed)).toEqual({ state: "failed", word: "Failed" });
+    expect(checkStanding(failed).stands).toBeUndefined();
+  }
+});
+
+test("a check whose test reports disagree reads Cannot tell", () => {
+  const disagreed = declared({
+    pass_stands: {
+      answer: "unknown",
+      reason: "pass_and_fail",
+      subjects: [{ answer: "unknown", basis: HEAD, reason: "pass_and_fail" }],
+    },
+    report: reportOf({
+      reason: "different reports were received for the same run attempt",
+      state: "unknown",
+    }),
+  });
+
+  expect(rowReading(disagreed)).toEqual({ state: "unmarked", word: "Cannot tell" });
+});
+
+test("a check with no test report at its head, or a stale or incomplete one, reads No result", () => {
+  const noResult: CheckBlock["pass_stands"] = {
+    answer: "no",
+    subjects: [{ answer: "no", basis: HEAD, reason: "no_result" }],
+  };
+  const none: CheckReport = {
+    commit: COMMIT,
+    missing_tests: [DECLARING_TEST],
+    pull_request: 7,
+    reason: "no report in this basis declares the check",
+    state: "none",
+    tests: [],
+  };
+  const missing = declared({ pass_stands: noResult, report: none });
+  const stale = declared({
+    pass_stands: noResult,
+    report: reportOf({
+      state: "stale",
+      tests: [{ freshness: "stale", outcome: "pass", revision: 0, test_id: DECLARING_TEST }],
+    }),
+  });
+  const incomplete = declared({
+    pass_stands: noResult,
+    report: reportOf({ missing_tests: ["//packages/dispatch:web_e2e_test"], state: "not_run" }),
+  });
+  const atCommit = declared({
+    pass_stands: { answer: "no", commit: COMMIT, reason: "no_result" },
+    report: none,
+  });
+
+  expect(rowReading(missing)).toEqual({ state: "no-result", word: "No result" });
+  expect([stale, incomplete, atCommit].map((one) => checkStanding(one))).toEqual([
+    { report: stale.report, state: "no-result" },
+    { report: incomplete.report, state: "no-result" },
+    { report: none, state: "no-result" },
+  ]);
+});
+
+test("a check with no report keeps what its results say, and a report leaves a result that counts to decide", () => {
+  const unrun = declared({ pass_stands: { answer: "yes", roles: ["ci"] } });
+  expect(checkStanding(unrun)).toEqual({ state: "no-result" });
+  expect(checkStanding({ ...unrun, report: reportOf() })).toEqual({
+    report: reportOf(),
+    state: "passed",
+  });
+
+  const fail = result({ check_block_id: DECLARED, failed: 1, id: "fail-here", verdict: "fail" });
+  const counted: Partial<CheckBlock> = { pass_stands: { answer: "no" }, results: [fail] };
+  for (const read of [declared(counted), declared({ ...counted, report: reportOf() })]) {
+    expect(checkStanding(read)).toEqual({ stands: fail, state: "failed" });
+  }
+});
+
+test("a failing report reads Failed beside an agent's pass that counts, at an older commit or at another head", () => {
+  const failing = reportOf({
+    reason: "at least one declaring test failed",
+    state: "fail",
+    tests: [{ freshness: "fresh", outcome: "fail", revision: 1, test_id: DECLARING_TEST }],
+  });
+  const olderPass = result({
+    check_block_id: DECLARED,
+    commit_sha: "c".repeat(40),
+    id: "agent-older",
+  });
+  const atOlder = declared({
+    pass_stands: { answer: "no", subjects: [{ answer: "no", basis: HEAD, reason: "fail" }] },
+    report: failing,
+    results: [olderPass],
+  });
+  expect(checkStanding(atOlder)).toEqual({ report: failing, state: "failed" });
+
+  const otherHeadPass = result({
+    check_block_id: DECLARED,
+    commit_sha: OTHER_COMMIT,
+    id: "agent-other-head",
+  });
+  const split = declared({
+    pass_stands: {
+      answer: "no",
+      subjects: [
+        { answer: "no", basis: HEAD, reason: "fail" },
+        { answer: "yes", basis: OTHER_HEAD, roles: ["tester"] },
+      ],
+    },
+    report: failing,
+    results: [otherHeadPass],
+  });
+  expect(checkStanding(split)).toEqual({ report: failing, state: "failed" });
 });

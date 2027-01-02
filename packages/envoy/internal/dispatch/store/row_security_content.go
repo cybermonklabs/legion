@@ -49,7 +49,7 @@ var judgedEventTypes = []string{
 	"references.published", "result.recorded", "result.retracted", "result.superseded", "role.undelivered",
 	"settings.architecture_source.updated", "settings.project_default_assignee.updated",
 	"settings.repo_project.updated", "settings.spec_source.updated", "step.recorded", "subscription.remove_requested",
-	"subscription.removed", "suggestion.accepted", "suggestion.rejected", "thread.follower_added",
+	"subscription.removed", "suggestion.accepted", "suggestion.rejected", "test_report.recorded", "thread.follower_added",
 	"thread.follower_removed", "user_agent_state.updated", "user_state.updated", "user_thread_state.updated",
 	"workflow.report.accepted", "workflow.task.changed", "workflow.wait.acknowledged", "workflow.wait.declared",
 }

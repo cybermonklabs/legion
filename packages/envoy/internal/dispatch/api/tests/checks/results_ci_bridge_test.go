@@ -226,14 +226,17 @@ func TestAgentResultForAnAbsentJobIsBoundToItsRepository(t *testing.T) {
 	}
 }
 
-func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
+// In event mode an agent's result for a check that names a CI job is taken at a pull request head
+// of the issue before Dispatch's CI record of that head is whole, and it counts only once the
+// record shows that the job did not run there.
+func TestEventCICountsAnAgentResultOnlyAfterItsHeadSettles(t *testing.T) {
 	t.Parallel()
 	const repo, block, job = "acme/widgets", "fixture", "runme"
 	const lintRun, lintSuite, realRun, realSuite = 21, 201, 22, 202
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	rig := apitest.NewCIRecordRig(t)
 	rig.Attach(database.Pool)
-	issue := testserver.IssueInRepository(t, handler, "CIEVENT", repo, "Record the agent result only when the event record proves absence")
+	issue := testserver.IssueInRepository(t, handler, "CIEVENT", repo, "Count the agent result only when the event record proves absence")
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
@@ -246,22 +249,20 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 			apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"actor": map[string]any{"kind": "session", "id": "ses-tester"}}),
 			fmt.Sprintf("absent-job-%d", posts))
 	}
-	requireRefusedWithoutWriting := func(when string) {
+	requireTakenButNotCounted := func(when string) {
 		t.Helper()
-		response := post()
-		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
-			t.Fatalf("%s: %d %s; want 409 CHECK_PROVED_BY_CI", when, response.Code, response.Body.String())
+		if response := post(); response.Code != http.StatusCreated {
+			t.Fatalf("%s: %d %s; want the result taken", when, response.Code, response.Body.String())
 		}
-		var count int
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from check_results where issue_key = $1`, issue.Key).Scan(&count); err != nil || count != 0 {
-			t.Fatalf("%s: stored %d results, err=%v; want no result", when, count, err)
+		if check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), block); check.PassStands.Answer == model.PassStandsYes || len(check.Results) != posts {
+			t.Fatalf("%s: standing=%+v results=%+v; want %d results, none counted", when, check.PassStands, check.Results, posts)
 		}
 	}
-	requireRefusedWithoutWriting("without an event record")
+	requireTakenButNotCounted("without an event record")
 	rig.ActionsRun(repo, apitest.HeadCommit, "lint", lintRun, lintSuite, "in_progress", "", apitest.CiRunStartedAt, "")
-	requireRefusedWithoutWriting("while the head's lint run is pending")
+	requireTakenButNotCounted("while the head's lint run is pending")
 	rig.ActionsRun(repo, apitest.HeadCommit, "lint", lintRun, lintSuite, "completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
-	requireRefusedWithoutWriting("before the Actions suite's completion arrives")
+	requireTakenButNotCounted("before the Actions suite's completion arrives")
 	rig.WorkflowRun(repo, apitest.HeadCommit, lintSuite, apitest.CiWorkflowPath, "pull_request", lintSuite+1000, 1, apitest.CiAttemptStartedAt)
 	response := post()
 	if response.Code != http.StatusCreated {
@@ -269,8 +270,10 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	}
 	id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
 	check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), block)
-	if check.PassStands.Answer != model.PassStandsYes || len(check.Results) != 1 || check.Results[0].ID != id {
-		t.Fatalf("verified absence did not count the agent result: standing=%+v results=%+v", check.PassStands, check.Results)
+	if check.PassStands.Answer != model.PassStandsYes || len(check.Results) != posts || !slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		return result.ID == id
+	}) {
+		t.Fatalf("verified absence did not count the agent results: standing=%+v results=%+v", check.PassStands, check.Results)
 	}
 
 	pendingAt := apitest.CiTime(t, apitest.CiRunCompletedAt).Add(time.Minute)
@@ -318,6 +321,56 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 		where id = $1::uuid and ci_absent and commit_repo = $2 and commit_sha = $3`, id, repo, apitest.HeadCommit).Scan(&marked, &run)
 	if err != nil || marked != int16(checkkit.CiSupersededFailureForTest) || run != realRun {
 		t.Errorf("stored fallback supersession: outcome=%d, run=%d, err=%v; want the later Actions failure", marked, run, err)
+	}
+}
+
+// From the release that delivers test reports, an authorized agent records a result for a check
+// that names a CI job beside a counted run of that job at the commit it tested:
+// Dispatch keeps the result, and until the cut the job's run decides the check there.
+func TestAnAgentResultBesideARunOfTheNamedJobIsKeptAndDecidesNothing(t *testing.T) {
+	t.Parallel()
+	const repo, block, job = "acme/widgets", "fixture", "runme"
+	const run, suite = 31, 301
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	rig := apitest.NewCIRecordRig(t)
+	rig.Attach(database.Pool)
+	issue := testserver.IssueInRepository(t, handler, "CIBESIDE", repo, "Keep an agent result beside a run of the named job")
+	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
+	ran := apitest.CiTime(t, apitest.CiRunCompletedAt)
+	rig.W().Head(cieventstest.Run{Repo: repo, SHA: apitest.HeadCommit, Name: job, ID: run, SuiteID: suite,
+		Conclusion: "failure", StartedAt: ran, CompletedAt: ran.Add(time.Minute)})
+	if check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), block); check.CI == nil || check.CI.State != model.CIStateFail {
+		t.Fatalf("the job's failed run is not the check's CI state before the agent writes: CI=%+v", check.CI)
+	}
+
+	response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("an agent result beside the job's run: %d %s; want 201", response.Code, response.Body.String())
+	}
+	id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
+	check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), block)
+	kept := false
+	for _, result := range check.Results {
+		kept = kept || result.ID == id
+	}
+	if !kept {
+		t.Errorf("the agent result %s is not in the check's history: %+v", id, check.Results)
+	}
+	if check.CI == nil || check.CI.State != model.CIStateFail || check.PassStands.Answer != model.PassStandsNo {
+		t.Errorf("the agent's pass decided the check beside the job's failed run: CI=%+v standing=%+v", check.CI, check.PassStands)
+	}
+
+	settler := *apidelivery.NewCheckStatesSettlerForTest2(apidelivery.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
+	if _, err := apidelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	var marked int16
+	var superseding int64
+	if err := database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id from check_results where id = $1::uuid`, id).Scan(&marked, &superseding); err != nil ||
+		marked != int16(checkkit.CiSupersededFailureForTest) || superseding != run {
+		t.Errorf("stored supersession of the agent result: outcome=%d, run=%d, err=%v; want the job's failed run %d", marked, superseding, err, run)
 	}
 }
 

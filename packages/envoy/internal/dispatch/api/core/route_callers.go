@@ -79,7 +79,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 			}}
 	case routing.CallerResultsToken:
 		return CallerKindFacts{Name: "callerResultsToken", Auth: "any", code: apicode.ResultsScopeRequired,
-			Message: "only a CI job's results token writes the result of a spec check, and this request's credential is not one",
+			Message: "only a CI job's results token writes a CI result or test report, and this request's credential is not one",
 			LateRefuses: func(_ *Server, _ *http.Request, actor model.Actor, _ bool) bool {
 				return !ProvesResultsToken(actor.Credential)
 			}}

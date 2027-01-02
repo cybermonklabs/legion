@@ -1,5 +1,6 @@
 import type {
   CheckBlock,
+  CheckReport,
   CheckResult,
   DisplayTree,
   IssueCoverage,
@@ -74,10 +75,14 @@ function checkState(check: CheckStateReads, standing: readonly CheckResult[]): C
 
 export type CheckStateReads = Pick<CheckBlock, "ci_unread" | "results" | "when"> & {
   readonly pass_stands?: CheckBlock["pass_stands"];
+  readonly report?: CheckBlock["report"];
   readonly subject?: CheckBlock["subject"];
 };
 
+/** What a check reads: its state, the result it stands on, and for a check CI's test reports
+ *  decide, the report that decided it (`CheckBlock.report`), whose commit places it. */
 export interface CheckStanding {
+  readonly report?: CheckReport;
   readonly state: CheckState;
   readonly stands?: CheckResult;
 }
@@ -89,12 +94,30 @@ export function checkStanding(check: CheckStateReads): CheckStanding {
   }
   const standing = newestFirst(standingResults(check));
   const here = decidingResult(check, standing.filter(standsAtBasis));
+  const report = check.report;
+  if (report !== undefined && (here === undefined || here.verdict === "pass")) {
+    return { report, state: reportState(check.pass_stands) };
+  }
   if (here !== undefined) {
     return { stands: here, state: here.verdict === "pass" ? "passed" : "failed" };
   }
   const state = checkState(check, standing);
   const stands = state === "passed" ? undefined : standing[0];
   return { state, ...(stands === undefined ? {} : { stands }) };
+}
+
+/** The state of a check whose test reports decide it and that no result counts for: the
+ *  server's answer alone. A `no` is Failed where a declaring test failed, at the named commit
+ *  (`reason`) or at a head (a subject's `reason`), and No result where the report is missing,
+ *  stale or incomplete. */
+function reportState(answer: CheckStateReads["pass_stands"]): CheckState {
+  if (answer === undefined) return "unreadable";
+  if (answer.answer === "yes") return "passed";
+  if (answer.answer === "unknown") return "unmarked";
+  const failed =
+    answer.reason === "fail" ||
+    (answer.subjects ?? []).some((head) => head.answer === "no" && head.reason === "fail");
+  return failed ? "failed" : "no-result";
 }
 
 function newestAtEachCommit(newestFirstResults: readonly CheckResult[]): readonly CheckResult[] {
@@ -187,7 +210,8 @@ export function namedCommit(checks: readonly CheckStateReads[]): string | undefi
 export function stateAtCommit(standing: CheckStanding, commit: string | undefined): CheckState {
   if (commit === undefined) return standing.state;
   if (standing.state !== "passed" && standing.state !== "failed") return standing.state;
-  return standing.stands?.commit_sha === commit ? standing.state : "older";
+  const at = standing.stands?.commit_sha ?? standing.report?.commit;
+  return at === commit ? standing.state : "older";
 }
 
 export function statementState(

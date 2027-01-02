@@ -71,7 +71,8 @@ var reloadFailureFailed = [3]string{"no", "fail", "failure"}
 // implementer, the tester when the plan has no implementer, or the architect when it has neither, once. A running
 // merger handles the failure, so no one hears of it then, and the implementer hears of it once the merger has finished.
 // A pending or unknown result, a job that ended with no result, a case outside the event's schema and a failure at a
-// head that is not the pull request's tell no one. A running implementer hears of it through its own launch's claim. The
+// head that is not the pull request's tell no one. A failed test that declares the check tells the implementer as a failed
+// job does; a declared check whose test report has not come tells no one. A running implementer hears of it through its own launch's claim. The
 // same event again, a second identical event, a restart and the implementer's launch after the notice tell no one again.
 func TestACIFailureDispatchRecordsWhileTheDaemonRunsReachesOneRoleOnce(t *testing.T) {
 	t.Parallel()
@@ -84,6 +85,10 @@ func TestACIFailureDispatchRecordsWhileTheDaemonRunsReachesOneRoleOnce(t *testin
 			finished: true, recipient: "implementer"},
 		{name: "the implementer hears of a failure the job recorded", roles: []string{"implementer"},
 			result: [3]string{"no", "fail", "job_recorded"}, recipient: "implementer"},
+		{name: "the implementer hears of a failed test that declares the check", roles: []string{"implementer"},
+			result: [3]string{"no", "fail", "test_fail"}, recipient: "implementer"},
+		{name: "no one hears of a declared check whose report has not come", roles: []string{"implementer"},
+			result: [3]string{"no", "no_result", "test_not_run"}},
 		{name: "no one hears of a pending result", roles: []string{"implementer"}, result: [3]string{"no", "no_result", "not_completed"}},
 		{name: "no one hears of an unknown result", roles: []string{"implementer"}, result: [3]string{"unknown", "read_failed", "github_unreadable"}},
 		{name: "no one hears of a job that ended with no result", roles: []string{"implementer"}, result: [3]string{"no", "no_result", "cancelled"}},

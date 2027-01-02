@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -183,11 +184,47 @@ func requireCIAbsencesStored(t *testing.T, rig writeMatrixRig, commit string, wa
 		from check_results where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2`,
 		matrixRecord(matrixCIChecks), commit, matrixCIRepo).Scan(&total, &absent)
 	if err != nil || total != want || absent != want {
-		t.Fatalf("stored %d results, %d with verified absence in %s at %s (%v), want %d of each",
+		t.Fatalf("stored %d results, %d of them of the CI job's check in %s at %s (%v), want %d of each",
 			total, absent, matrixCIRepo, commit, err, want)
 	}
 }
 
+// requireCIRunsStored fails unless the results of the scoped check at commit hold want, the count of
+// results stored with each CI run of the check's job beside them (ci_superseding_run_id to
+// ci_superseded: 1 another outcome, 2 a failure, 3 a pass), 0 the run of a result stored with none.
+func requireCIRunsStored(t *testing.T, rig writeMatrixRig, commit string, want map[int64]map[int16]int) {
+	t.Helper()
+	rows, err := rig.Database.Pool.Query(t.Context(), `select coalesce(ci_superseding_run_id, 0), ci_superseded, count(*)
+		from check_results where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2
+		group by 1, 2`, matrixRecord(matrixCIChecks), commit)
+	if err != nil {
+		t.Fatalf("read the CI runs beside the results at %s: %v", commit, err)
+	}
+	got := map[int64]map[int16]int{}
+	for rows.Next() {
+		var run int64
+		var superseded int16
+		var count int
+		if err := rows.Scan(&run, &superseded, &count); err != nil {
+			t.Fatalf("read the CI runs beside the results at %s: %v", commit, err)
+		}
+		if got[run] == nil {
+			got[run] = map[int16]int{}
+		}
+		got[run][superseded] = count
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the CI runs beside the results at %s: %v", commit, err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the results at %s hold the CI runs %v (run to outcome to count), want %v", commit, got, want)
+	}
+}
+
+// An agent's result for a check that names a CI job is taken at a pull request head of the issue
+// whatever the CI record there holds (INFRA-4843 R11a), through each reader of that record. A
+// counted run of the job is stored beside it; a missing record or one with no run of the job stores
+// no run, and a run stored before keeps its authority over the check.
 func TestAResultReadsItsStoredCIAbsence(t *testing.T) {
 	fillWriteMatrixAlone(t, "records")
 	t.Parallel()
@@ -222,15 +259,17 @@ func TestAResultReadsItsStoredCIAbsence(t *testing.T) {
 				cieventstest.ServeForTest(t, rig.Database.Pool)
 			}
 			t.Run("missing-evidence", func(t *testing.T) {
-				requireCIResultCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.CallAnswers(http.StatusConflict, "CHECK_PROVED_BY_CI"))
-				requireCIAbsencesStored(t, rig, apitest.NewHeadCommit, 0)
+				requireCIResultCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.CallAnswers(http.StatusCreated, ""))
+				requireCIAbsencesStored(t, rig, apitest.NewHeadCommit, 1)
+				requireCIRunsStored(t, rig, apitest.NewHeadCommit, map[int64]map[int16]int{0: {0: 1}})
 			})
 			apitest.WriteHeadOf(t, rig.Database, matrixCIRepo, 713, issue, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 			ci.W().Head(cieventstest.Run{Repo: matrixCIRepo, SHA: apitest.HeadCommit, Name: apitest.CiCheckRun, ID: 31, SuiteID: 301,
 				Conclusion: "failure", StartedAt: apitest.CiTime(t, apitest.CiRunStartedAt), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
 			t.Run("counted-evidence", func(t *testing.T) {
-				requireCIResultCall(t, rig, matrixCIResult(apitest.HeadCommit), apitest.CallAnswers(http.StatusConflict, "CHECK_PROVED_BY_CI"))
-				requireCIAbsencesStored(t, rig, apitest.HeadCommit, 0)
+				requireCIResultCall(t, rig, matrixCIResult(apitest.HeadCommit), apitest.CallAnswers(http.StatusCreated, ""))
+				requireCIAbsencesStored(t, rig, apitest.HeadCommit, 1)
+				requireCIRunsStored(t, rig, apitest.HeadCommit, map[int64]map[int16]int{31: {2: 1}})
 			})
 			ci.W().Head(cieventstest.Run{Repo: matrixCIRepo, SHA: apitest.NewHeadCommit, Name: "lint", ID: 32, SuiteID: 302,
 				Conclusion: "success", StartedAt: apitest.CiTime(t, apitest.CiRunStartedAt), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
@@ -238,27 +277,23 @@ func TestAResultReadsItsStoredCIAbsence(t *testing.T) {
 				input := matrixCIResult(apitest.NewHeadCommit)
 				input["verdict"] = "pass"
 				requireCIResultCall(t, rig, input, apitest.CallAnswers(http.StatusBadRequest, "NEGATIVE_CONTROL_REQUIRED"))
-				requireCIAbsencesStored(t, rig, apitest.NewHeadCommit, 0)
+				requireCIAbsencesStored(t, rig, apitest.NewHeadCommit, 1)
 			})
 			t.Run("settled-absence", func(t *testing.T) {
 				requireCIResultCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.CallAnswers(http.StatusCreated, ""))
-				requireCIAbsencesStored(t, rig, apitest.NewHeadCommit, 1)
+				requireCIAbsencesStored(t, rig, apitest.NewHeadCommit, 2)
+				requireCIRunsStored(t, rig, apitest.NewHeadCommit, map[int64]map[int16]int{0: {0: 2}})
 			})
 			apitest.SeedExec(t, rig.Database, "the prior fallback's stored CI supersession", `update check_results
 				set ci_superseded = 2, ci_superseding_run_id = 99
 				where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2 and ci_absent and commit_repo = $3`,
 				issue, apitest.NewHeadCommit, matrixCIRepo)
 			t.Run("stored-supersession", func(t *testing.T) {
-				requireCIResultCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.CallAnswers(http.StatusConflict, "CHECK_PROVED_BY_CI"))
-				requireCIAbsencesStored(t, rig, apitest.NewHeadCommit, 1)
-				var superseded int16
-				var run int64
-				err := rig.Database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id
-					from check_results where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2`,
-					issue, apitest.NewHeadCommit).Scan(&superseded, &run)
-				if err != nil || superseded != 2 || run != 99 {
-					t.Errorf("the stored supersession is %d by run %d (%v), want 2 by run 99", superseded, run, err)
-				}
+				// The run stored at this commit decides the check over every result of the same words
+				// there (checkkit.ReadCISupersession), the new one too, so the new result needs no copy.
+				requireCIResultCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.CallAnswers(http.StatusCreated, ""))
+				requireCIAbsencesStored(t, rig, apitest.NewHeadCommit, 3)
+				requireCIRunsStored(t, rig, apitest.NewHeadCommit, map[int64]map[int16]int{0: {0: 1}, 99: {2: 2}})
 			})
 		})
 	}
@@ -268,16 +303,19 @@ func TestAResultsCIAbsenceOfEachEvent(t *testing.T) {
 	fillWriteMatrixAlone(t, "records")
 	t.Parallel()
 	issue := matrixRecord(matrixCIChecks)
+	// Each result is taken at the pull request head (INFRA-4843 R11a). Only the job's counted run, here
+	// the renamed job's failed run 42, is stored beside it; every other rule stores none (run 0), and
+	// the superseded rule's earlier result keeps its run 99.
 	for _, rule := range []struct {
 		name, job, conclusion, block, mapRepo string
 		renamed, incomplete, superseded       bool
-		status                                int
+		run                                   int64
 	}{
-		{name: "renamed-configured-skipped-job", job: "renamed", conclusion: "skipped", renamed: true, status: http.StatusCreated},
-		{name: "renamed-counted-job", job: "renamed", conclusion: "failure", renamed: true, status: http.StatusConflict},
-		{name: "another-repositorys-app-map", job: apitest.CiCheckRun, conclusion: "skipped", mapRepo: "acme/matrix-other", status: http.StatusConflict},
-		{name: "incomplete-absence-record", job: apitest.CiCheckRun, conclusion: "skipped", incomplete: true, status: http.StatusConflict},
-		{name: "whole-suite-counted-and-superseded", job: "ci", conclusion: "failure", block: "whole", superseded: true, status: http.StatusCreated},
+		{name: "renamed-configured-skipped-job", job: "renamed", conclusion: "skipped", renamed: true},
+		{name: "renamed-counted-job", job: "renamed", conclusion: "failure", renamed: true, run: 42},
+		{name: "another-repositorys-app-map", job: apitest.CiCheckRun, conclusion: "skipped", mapRepo: "acme/matrix-other"},
+		{name: "incomplete-absence-record", job: apitest.CiCheckRun, conclusion: "skipped", incomplete: true},
+		{name: "whole-suite-counted-and-superseded", job: "ci", conclusion: "failure", block: "whole", superseded: true},
 	} {
 		t.Run("event-selection/"+rule.name, func(t *testing.T) {
 			t.Parallel()
@@ -314,19 +352,20 @@ func TestAResultsCIAbsenceOfEachEvent(t *testing.T) {
 					set ci_superseded = 2, ci_superseding_run_id = 99
 					where issue_key = $1 and check_block_id = $2 and commit_sha = $3`, issue, block, apitest.NewHeadCommit)
 			}
-			want, stored := apitest.CallAnswers(rule.status, "CHECK_PROVED_BY_CI"), int64(0)
-			if rule.status == http.StatusCreated {
-				want.Code = ""
-				stored++
-			}
+			stored := int64(1)
 			if rule.superseded {
 				stored++
 			}
-			requireCIResultCall(t, rig, input, want)
+			requireCIResultCall(t, rig, input, apitest.CallAnswers(http.StatusCreated, ""))
 			if got := apitest.CountRows(t, rig.Database, `select count(*) from check_results
 				where issue_key = $1 and check_block_id = $2 and commit_sha = $3 and ci_absent and commit_repo = $4`,
 				issue, block, apitest.NewHeadCommit, matrixCIRepo); got != stored {
-				t.Errorf("the call left %d absent-job results, want %d", got, stored)
+				t.Errorf("the call left %d results of the CI job's check, want %d", got, stored)
+			}
+			if got := apitest.CountRows(t, rig.Database, `select count(*) from check_results
+				where issue_key = $1 and check_block_id = $2 and commit_sha = $3 and coalesce(ci_superseding_run_id, 0) = $4`,
+				issue, block, apitest.NewHeadCommit, rule.run); got != 1 {
+				t.Errorf("the call stored %d results beside the CI run %d (0 for none), want 1", got, rule.run)
 			}
 		})
 	}
@@ -384,7 +423,8 @@ func TestAResultsCIAbsenceByAnotherReader(t *testing.T) {
 			unsettled := state
 			unsettled.SettledHash = ""
 			listener.Set(unsettled, true, nil)
-			requireCIResultCall(t, rig, matrixCIResult(apitest.HeadCommit), apitest.CallAnswers(http.StatusConflict, "CHECK_PROVED_BY_CI"))
+			requireCIResultCall(t, rig, matrixCIResult(apitest.HeadCommit), apitest.CallAnswers(http.StatusCreated, ""))
+			requireCIAbsencesStored(t, rig, apitest.HeadCommit, 2)
 		})
 	})
 	t.Run("without-listener-bucket", func(t *testing.T) {
@@ -402,13 +442,15 @@ func TestAResultsCIAbsenceByAnotherReader(t *testing.T) {
 		if err := cievents.SetServing(t.Context(), rig.Database.Pool, 1, false); err != nil {
 			t.Fatalf("select listener CI serving without a bucket: %v", err)
 		}
-		requireCIResultCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.CallWant{Status: http.StatusConflict, Code: "CHECK_PROVED_BY_CI",
-			Message: "Dispatch runs with no CI bucket, so it holds no verified listener record"})
-		requireCIAbsencesStored(t, rig, apitest.NewHeadCommit, 0)
+		requireCIResultCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.CallAnswers(http.StatusCreated, ""))
+		requireCIAbsencesStored(t, rig, apitest.NewHeadCommit, 1)
+		requireCIRunsStored(t, rig, apitest.NewHeadCommit, map[int64]map[int16]int{0: {0: 1}})
 	})
 }
 
-func TestAResultWhoseCIReadFailsIsRefused(t *testing.T) {
+// A result whose read of the CI record fails is taken with no run beside it (INFRA-4843 R11a): the
+// reads of the check decide later whether it counts, and the answer does not show the read's error.
+func TestAResultWhoseCIReadFailsIsTakenWithNoRun(t *testing.T) {
 	fillWriteMatrixAlone(t, "records")
 	t.Parallel()
 	rig := newWriteMatrixRig(t, writeMatrixFamilies["records"], "browser")
@@ -426,14 +468,14 @@ func TestAResultWhoseCIReadFailsIsRefused(t *testing.T) {
 	}
 
 	call := rig.Serve(rig.class.Request(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", matrixCIResult(apitest.NewHeadCommit)))
-	apitest.RequireTaken(t, "record a result whose CI record read fails", call, http.StatusConflict)
-	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, call); refusal.Code != "CHECK_PROVED_BY_CI" ||
-		!strings.Contains(refusal.Error, "Dispatch could not read its CI record of ") || strings.Contains(refusal.Error, "lock timeout") {
-		t.Errorf("the result answered %s, want CHECK_PROVED_BY_CI for the failed read without the lock timeout", call.Body)
+	apitest.RequireTaken(t, "record a result whose CI record read fails", call, http.StatusCreated)
+	if strings.Contains(call.Body.String(), "lock timeout") {
+		t.Errorf("the result answered %s, want no word of the failed read's lock timeout", call.Body.String())
 	}
 	if stored := apitest.CountRows(t, rig.Database, `select count(*) from check_results
-		where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2`, issue, apitest.NewHeadCommit); stored != 0 {
-		t.Errorf("the failed CI record read stored %d results, want none", stored)
+		where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2 and ci_absent
+			and ci_superseded = 0 and coalesce(ci_superseding_run_id, 0) = 0`, issue, apitest.NewHeadCommit); stored != 1 {
+		t.Errorf("the failed CI record read stored %d results with no run beside them, want 1", stored)
 	}
 }
 
@@ -752,7 +794,7 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
 		arguments: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-scoped@v1",
 			"verdict": "fail", "commit": apitest.NewHeadCommit},
-		want: matrixRecordsWant(apitest.CallRefused("CHECK_PROVED_BY_CI"))},
+		want: matrixRecordsWant(apitest.CallTaken())},
 	{tool: "dispatch_result", state: "a-pinned-check-ci-does-not-prove",
 		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
 		arguments: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-k1@v1",

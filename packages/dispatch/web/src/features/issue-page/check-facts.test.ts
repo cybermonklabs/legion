@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
-import type { CheckBlock, CheckResult } from "@legion/contracts";
+import type { CheckBlock, CheckReport, CheckResult } from "@legion/contracts";
+import { shortCommit } from "../../lib/commits";
 import { checkFacts, resultFacts } from "./check-node-facts";
 import { nodeFactLabel, RESULT_STANDS_WORDS, STATE_LINES } from "./page-words";
 
@@ -225,4 +226,76 @@ test("a check the server gives no ci draws no CI fact", () => {
   ]) {
     expect(Object.keys(factsByName(block))).toEqual(["when", "surface", "run", "negative_control"]);
   }
+});
+
+const RUN_URL = "https://github.com/acme/widgets/actions/runs/9001/attempts/2";
+
+test("a check its test reports decide names the run attempt, the workflow, the tested commit and each test with its outcome", () => {
+  const report: CheckReport = {
+    commit: RESULT_COMMIT,
+    missing_tests: ["//web:missing_test"],
+    pull_request: 7,
+    reason: "at least one declaring test failed",
+    run_attempt: 2,
+    run_id: 9001,
+    run_kind: "pull_request",
+    run_url: RUN_URL,
+    state: "fail",
+    tested_commit: RESULT_COMMIT,
+    tests: [
+      { freshness: "fresh", outcome: "pass", revision: 1, test_id: "//web:passing_test" },
+      { freshness: "stale", outcome: "fail", revision: 0, test_id: "//web:failing_test" },
+      { freshness: "fresh", outcome: "not_run", revision: 1, test_id: "//web:unrun_test" },
+    ],
+    workflow: "CI",
+  };
+  const facts = checkFacts(check({ report }));
+
+  expect(facts.slice(3, -1).map((fact) => [fact.name, fact.value])).toEqual([
+    ["report_run", "9001"],
+    ["report_attempt", "2"],
+    ["workflow", "CI"],
+    ["tested_commit", shortCommit(RESULT_COMMIT)],
+    ["test_pass", "//web:passing_test"],
+    ["test_fail", "//web:failing_test"],
+    ["test_not_run", "//web:unrun_test"],
+    ["stale_tests", "//web:failing_test"],
+    ["missing_tests", "//web:missing_test"],
+    ["report_reason", "at least one declaring test failed"],
+  ]);
+  expect(facts.find((fact) => fact.name === "report_run")?.href).toBe(RUN_URL);
+  expect(facts.filter((fact) => fact.href !== undefined)).toHaveLength(1);
+  expect(facts.at(-1)?.name).toBe("negative_control");
+  const labelled = ["report_run", "report_attempt", "test_fail", "missing_tests"];
+  expect(labelled.map(nodeFactLabel)).toEqual([
+    "test run",
+    "attempt",
+    "failing test",
+    "tests missing from the report",
+  ]);
+});
+
+test("a check no test report declares yet names its declaring tests as missing, and no run", () => {
+  const facts = factsByName(
+    check({
+      report: {
+        commit: RESULT_COMMIT,
+        missing_tests: ["//web:a_test", "//web:b_test"],
+        pull_request: 7,
+        reason: "no report in this basis declares the check",
+        state: "none",
+        tests: [],
+      },
+    })
+  );
+
+  expect(Object.keys(facts)).toEqual([
+    "when",
+    "surface",
+    "run",
+    "missing_tests",
+    "report_reason",
+    "negative_control",
+  ]);
+  expect(facts.missing_tests).toBe("//web:a_test, //web:b_test");
 });

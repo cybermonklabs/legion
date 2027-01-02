@@ -1,0 +1,2 @@
+v2 problem v2 REPORT_NOT_BOUND 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#report_not_bound","title":"Service Unavailable","status":503,"detail":"m","code":"REPORT_NOT_BOUND","error":"m"}
+v2 v2 REPORT_NOT_BOUND 503, v1 none	503	application/json	{}	{"code":"REPORT_NOT_BOUND","error":"m"}

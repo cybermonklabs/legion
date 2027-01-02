@@ -596,6 +596,18 @@ export type DispatchEvent =
       };
     })
   | (DispatchEventBase & {
+      readonly type: "test_report.recorded";
+      readonly payload: {
+        readonly report_id: number;
+        readonly repository: string;
+        readonly run_kind: "pull_request" | "main";
+        readonly run_id: number;
+        readonly run_attempt: number;
+        readonly commit_sha: string;
+        readonly pull_request?: number;
+      };
+    })
+  | (DispatchEventBase & {
       readonly type: "check.state_changed";
       readonly payload: CheckStateChangedEventPayload;
     })

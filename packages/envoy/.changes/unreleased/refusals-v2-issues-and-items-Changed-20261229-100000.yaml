@@ -11,10 +11,11 @@ body: |-
   the same order. Every `/api/v1` route keeps `{code, error}`.
 
   These refusals no longer carry an upstream's words, on `/api/v1` and `/api/v2` alike:
-  `GITHUB_UNREADABLE` for a read of a linked repository that GitHub did not answer,
+  `GITHUB_UNREADABLE` for a read of a linked repository that GitHub did not answer, and
   `ENVOY_UNAVAILABLE` for a listener that did not say who holds a role, which sessions replaced one
-  or whether the session that holds a claim is still working, and `CHECK_PROVED_BY_CI` for a CI
-  record Dispatch could not read answer in fixed words. On the routes above, a request body whose
+  or whether the session that holds a claim is still working, answer in fixed words. A CI record
+  Dispatch could not read beside an agent's result refuses nothing, and its log line names none of
+  the record's words. On the routes above, a request body whose
   read failed, JSON or multipart, is refused 400 `REQUEST_BODY_UNREADABLE` as "could not read the
   request body". On the test hooks, under `/api/v2/_test/` and their `/api/v1` paths alike, a call
   that a process could not read or encode names no error text in `TEST_HOOK_FAILED`, and a call no

@@ -40,7 +40,7 @@ export function dispatch_results() {
       "The report names the deployment and explains why an excluded result does not count. " +
       "\n\nCI can prove a before_merge check only when it has a negative control and no run command. " +
       `${CHECK_PROVED_BY_CI}. Dispatch reads the named check run at each required head. ` +
-      "A result you record for an absent job counts only at the repository and commit Dispatch verified. " +
+      "A result you record for such a check counts only at the repository and commit you tested, and only where Dispatch's settled CI record shows that the job did not run there. " +
       "One selection rule serves the results, the stored check states and the merge gate in both event mode and legacy mode. " +
       "In event mode, Dispatch uses its CI record of GitHub events, repairs and backfills. It does not query GitHub for CI. " +
       "A GitHub commit status proves no check. In event mode, neither does a run that Dispatch writes itself. " +
@@ -91,7 +91,7 @@ export function dispatch_results() {
             "A check with ci_repo reads only that repository. Only runs at the named commit count. " +
             "In event mode, runs come from Dispatch's CI record. In legacy mode, Dispatch can list runs from GitHub. " +
             "When no eligible pull request is open, Dispatch can ask GitHub for missing merge times to order merged heads. " +
-            "A result you record for an absent job counts only at the repository and commit Dispatch verified. " +
+            "A result you record for a check with ci_check counts only at the repository and commit you tested, and only where Dispatch's settled CI record shows that the job did not run there. " +
             "At the named commit, no_head means no eligible pull request head exists. not_derived_at means no eligible head matches the commit."
         )
         .optional(),
