@@ -48,23 +48,6 @@ func TestMaintenancePassRepairsMeaningVectorOwner(t *testing.T) {
 	}
 }
 
-func TestMaintenancePassBoundsMeaningVectorOwnerRepair(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	apitest.SeedExec(t, database, "101 queued owners", `insert into meaning_vectors_owner_repairs (kind, owner_id)
-		select 'issue', 'missing-' || n from generate_series(1, 101) n`)
-	usecases.MaintenancePassForTest(ctx, database.Pool)
-	var pending int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&pending); err != nil || pending != 1 {
-		t.Fatalf("after one pass: queued owners = %d, error %v; want 1", pending, err)
-	}
-	usecases.MaintenancePassForTest(ctx, database.Pool)
-	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&pending); err != nil || pending != 0 {
-		t.Fatalf("after two passes: queued owners = %d, error %v; want 0", pending, err)
-	}
-}
-
 func TestMaintenancePassContinuesAfterMeaningVectorRepairFailure(t *testing.T) {
 	t.Parallel()
 	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})

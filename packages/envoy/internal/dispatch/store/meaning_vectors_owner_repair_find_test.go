@@ -452,6 +452,25 @@ func TestAnOwnerWhoseReadIsCutOffGoesFirstOnceAndThenLast(t *testing.T) {
 	}
 }
 
+// TestAPassRepairsNoMoreOwnersThanItsLimit: the clock stands still, so that the limit ends the pass and
+// not the time of a busy host.
+func TestAPassRepairsNoMoreOwnersThanItsLimit(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	execFixture(t, ctx, db, "queue one owner more than a pass takes", `insert into meaning_vectors_owner_repairs (kind, owner_id, seen_at)
+		select 'issue', 'missing-' || n, clock_timestamp() from generate_series(1, $1::int) n`, MeaningVectorOwnerRepairBatch+1)
+	repairs := meaningVectorOwnerRepairs{pool: db.Pool, clock: clocktest.New(time.Unix(0, 0)), hold: 150 * time.Millisecond, turn: time.Second, pass: 7500 * time.Millisecond}
+	for _, want := range []int{MeaningVectorOwnerRepairBatch, 1} {
+		if repaired, err := repairs.runBefore(ctx, time.Time{}, MeaningVectorOwnerRepairBatch); err != nil || repaired != want {
+			t.Fatalf("a pass repairs %d owners, %v; want %d", repaired, err, want)
+		}
+	}
+	if queued := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); queued != 0 {
+		t.Errorf("after both passes %d owners are queued, want none", queued)
+	}
+}
+
 func TestTheClaimLooksAtNoMoreThanTheNextEntries(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
