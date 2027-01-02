@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -135,12 +136,28 @@ func TestTheBaselineEqualsItsHistory(t *testing.T) {
 
 func TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	pulse := func(name string) { t.Logf("BASELINE_PHASE %s %s", name, time.Since(started)) }
+	defer pulse("body-complete")
 	p, baselines := embeddedProof(t)
+	pulse("inputs-ready")
+	p.log = &timedUpgradeLog{t: t, started: started}
 	findings, err := p.upgrade(context.Background(), baselines[len(baselines)-1])
+	pulse("upgrade-returned")
 	if err != nil {
 		t.Fatalf("the upgrade: %v", err)
 	}
 	if len(findings) > 0 {
 		t.Errorf("the upgrade:%s", findingsOf(findings))
 	}
+}
+
+type timedUpgradeLog struct {
+	t       *testing.T
+	started time.Time
+}
+
+func (l *timedUpgradeLog) Write(p []byte) (int, error) {
+	l.t.Logf("BASELINE_PHASE %s %s", time.Since(l.started), strings.TrimSuffix(string(p), "\n"))
+	return len(p), nil
 }

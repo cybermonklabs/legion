@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -539,9 +540,15 @@ func TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart2(t *testing.T) {
 
 func judgeOnePlanOfAnalyzedTables(t *testing.T, part int) {
 	t.Parallel()
+	started := time.Now()
+	phase := func(name string) { t.Logf("PLAN_PHASE %s %s", name, time.Since(started)) }
+	defer phase("body-complete")
 	database, tables := openOnePlanStore(t, part)
+	phase("opened")
 	growForOnePlan(t, database, tables, 0, eachTable(onePlanRows))
+	phase("grown")
 	changeRow(t, database, `analyze`)
+	phase("analyzed")
 	judgeOnePlan(t, "SKEWED", database, onePlanSession(t, database), tables)
 }
 
@@ -599,18 +606,25 @@ func TestOnePlanMadeOnATableNeverAnalyzedStaysGoodWhileItGrowsPart2(t *testing.T
 // does after 50 new rows and a tenth of the table.
 func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part int) {
 	t.Parallel()
+	started := time.Now()
+	phase := func(name string) { t.Logf("PLAN_PHASE %s %s", name, time.Since(started)) }
+	defer phase("body-complete")
 	const few = 4
 	database, tables := openOnePlanStore(t, part)
+	phase("opened")
 	growForOnePlan(t, database, tables, 0, eachTable(few))
 	if analyzed {
 		changeRow(t, database, `analyze`)
 	}
 	fixed := onePlanSession(t, database)
+	phase("small-tables")
 	inOnePlanSession(t, fixed, func(tx pgx.Tx) {
 		for _, table := range tables {
 			readsOfWrites(t, tx, onePlanWrites(t, database, table))
 		}
 	})
+	phase("primed")
 	growForOnePlan(t, database, tables, few, eachTable(onePlanRows))
+	phase("grown")
 	judgeOnePlan(t, state, database, fixed, tables)
 }
