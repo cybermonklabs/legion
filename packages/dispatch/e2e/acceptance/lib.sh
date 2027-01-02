@@ -215,6 +215,21 @@ request() {
 send() { request agent "$@"; }
 person_send() { request "cookie:$login" "$@"; }
 
+# get_projects: every page of the projects, left in $work/body as one list; a page that does not
+# answer 200 is left there as it came, with its $status.
+get_projects() {
+  local rows=0 total=1 found=1
+  : >"$work/project-pages"
+  while ((found > 0 && rows < total)); do
+    get "/api/v2/projects?limit=200&offset=$rows"
+    [[ "$status" == 200 ]] || return 0
+    cat "$work/body" >>"$work/project-pages"
+    read -r found total < <(jq -r '"\(.items | length) \(.total)"' "$work/body") || return 0
+    rows=$((rows + found))
+  done
+  jq -s '{items: map(.items[])}' "$work/project-pages" >"$work/body"
+}
+
 actor() { jq -cn --arg s "$session" '{kind: "session", id: $s}'; }
 
 close_issue() {

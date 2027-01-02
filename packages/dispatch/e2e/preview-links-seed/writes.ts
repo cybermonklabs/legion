@@ -71,16 +71,20 @@ export class Preview {
   }
 
   async projects(): Promise<readonly unknown[]> {
-    const answer = await this.request("GET", "/api/v2/projects?limit=200");
-    if (
-      typeof answer === "object" &&
-      answer !== null &&
-      "items" in answer &&
-      Array.isArray(answer.items)
-    ) {
-      return answer.items;
+    const rows: unknown[] = [];
+    for (;;) {
+      const answer = await this.request("GET", `/api/v2/projects?limit=200&offset=${rows.length}`);
+      if (
+        typeof answer !== "object" ||
+        answer === null ||
+        !("items" in answer && Array.isArray(answer.items)) ||
+        !("total" in answer && typeof answer.total === "number")
+      ) {
+        throw new Error("the preview's project list holds no projects");
+      }
+      rows.push(...answer.items);
+      if (answer.items.length === 0 || rows.length >= answer.total) return rows;
     }
-    throw new Error("the preview's project list holds no projects");
   }
 
   createProject(project: object): Promise<unknown> {

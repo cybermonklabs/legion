@@ -142,6 +142,18 @@ def where_items(where):
     return [("issue", match.group(1), match.group(2))]
 
 
+def read_projects(reader):
+    """Every project of the list, which answers 200 of them at most in one page."""
+    rows = []
+    while True:
+        page, error = reader.get("/api/v2/projects?limit=200&offset=%d" % len(rows))
+        if page is None:
+            return None, error
+        rows += page["items"]
+        if not page["items"] or len(rows) >= page["total"]:
+            return rows, None
+
+
 def read_corpus(args):
     args.out = args.out or tempfile.mkdtemp(prefix="card-questions.")
     os.makedirs(args.out, exist_ok=True)
@@ -189,11 +201,10 @@ def read_corpus(args):
                         % (len(unread), unread[0]["kind"], unread[0]["id"], unread[0]["why"]))
     projects = sorted({item["read"].get("project") or item["read"].get("project_key")
                        for item in items if item["kind"] in ("issue", "document")} - {None})
-    page, error = reader.get("/api/v2/projects?limit=200") if projects else ({"items": []}, None)
-    if page is None:
+    listed, error = read_projects(reader) if projects else ([], None)
+    if listed is None:
         problems.append("the projects could not be read: %s" % error)
-        page = {"items": []}
-    listed = page["items"]
+        listed = []
     for key in projects:
         read = next((project for project in listed if project.get("key") == key), None)
         if read is None:

@@ -9,7 +9,7 @@ import {
 } from "./plan";
 import { linkCounts, linkSources } from "./production";
 import { ISSUE, PRODUCTION } from "./production-shapes";
-import { made, preview, seen, stand, useStubPreview } from "./stub-preview";
+import { held, made, preview, seen, stand, useStubPreview } from "./stub-preview";
 import { waitUntilPrivate } from "./tuples";
 import { createdSpec, createStandIn, ensureProjects, Preview, writePlan } from "./writes";
 
@@ -19,9 +19,18 @@ describe("the seeder's writes to a stand-in preview", () => {
   test("makes each stand-in project the preview lacks, the private one among them", async () => {
     await ensureProjects(stand(), ["ACME", PRIVATE_STAND_IN, "BETA", "-"]);
     expect(seen.map(({ body, method, path }) => [method, path, body?.key])).toEqual([
-      ["GET", "/api/v2/projects?limit=200", undefined],
+      ["GET", "/api/v2/projects?limit=200&offset=0", undefined],
       ["POST", "/api/v2/projects", PRIVATE_STAND_IN],
       ["POST", "/api/v2/projects", "BETA"],
+    ]);
+  });
+
+  test("makes no project that only a later page of the preview's projects holds", async () => {
+    held.projects = [...Array.from({ length: 200 }, (_, index) => `P${index}`), "ACME"];
+    await ensureProjects(stand(), ["ACME"]);
+    expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /api/v2/projects?limit=200&offset=0",
+      "GET /api/v2/projects?limit=200&offset=200",
     ]);
   });
 

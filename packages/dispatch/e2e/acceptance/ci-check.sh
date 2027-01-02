@@ -348,7 +348,7 @@ SQL
 }
 
 
-get "/api/v2/projects?limit=200"
+get_projects
 want_status 200 setup "the projects answer"
 default_repo="$(jq -r --arg p "$project" \
   'first(.items[] | select(.key == $p) | .default_repository // empty) // ""' "$work/body")" ||

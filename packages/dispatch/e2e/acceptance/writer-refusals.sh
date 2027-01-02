@@ -2103,7 +2103,7 @@ kept_admitted() {
 kept_holds() {
   local row="$1" path="$2" filter="$3"
   shift 3
-  get "$path"
+  if [[ "$path" == /api/v2/projects ]]; then get_projects; else get "$path"; fi
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
@@ -2168,10 +2168,10 @@ kept_proven_sessions_off() {
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
   send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":false}'
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED settings || return 0
-  kept_holds "$row" "/api/v2/projects?limit=200" "$listed" --arg k "$side_project" --arg on on || return 0
+  kept_holds "$row" /api/v2/projects "$listed" --arg k "$side_project" --arg on on || return 0
   person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":false}'
   kept_admitted "$row" 200 || return 0
-  kept_holds "$row" "/api/v2/projects?limit=200" "$listed" --arg k "$side_project" --arg on off || return 0
+  kept_holds "$row" /api/v2/projects "$listed" --arg k "$side_project" --arg on off || return 0
   row_pass "$row"
 }
 

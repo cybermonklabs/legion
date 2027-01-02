@@ -45,12 +45,17 @@ documents_of() {
 if [[ -n "${PROJECT:-}" ]]; then
   printf '%s\n' "$PROJECT" >"$work/projects"
 else
-  get '/api/v2/projects?limit=200' "$work/body"
-  jq -e '.total == (.items | length)' "$work/body" >/dev/null || {
-    printf 'GET /api/v2/projects: one page does not hold every project\n' >&2
+  : >"$work/projects"
+  while
+    get "/api/v2/projects?limit=200&offset=$(wc -l <"$work/projects")" "$work/body"
+    jq -r '.items[].key' "$work/body" >>"$work/projects"
+    jq -e --argjson rows "$(wc -l <"$work/projects")" '(.items | length) > 0 and $rows < .total' \
+      "$work/body" >/dev/null
+  do :; done
+  jq -e --argjson rows "$(wc -l <"$work/projects")" '.total == $rows' "$work/body" >/dev/null || {
+    printf 'GET /api/v2/projects: its pages do not hold every project\n' >&2
     exit 1
   }
-  jq -r '.items[].key' "$work/body" >"$work/projects"
 fi
 while read -r project; do
   get "/api/v1/projects/$(q "$project")/artifacts" "$work/body"
