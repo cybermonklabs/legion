@@ -1,6 +1,9 @@
 package mergewindow
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // A row's Reason is the omission its pass recorded, unless that omission follows from another pull
 // request at the head or from the head's kept check and its own verdict there is not Free: then,
@@ -94,6 +97,42 @@ func TestASharedHeadRefusesOnlyWhereTheSiblingsFinalVerdictHoldsIt(t *testing.T)
 			rows := w.unadmitted(verdicts, nil)
 			want := Unadmitted{Number: 1, Head: "h", Kind: Free, Reason: shared, Refused: tc.refused}
 			if len(rows) != 2 || rows[0] != want {
+				t.Fatalf("unadmitted = %+v; want first %+v", rows, want)
+			}
+		})
+	}
+}
+
+// Where more than one sibling at a member's head is not free, the member's row names a sibling
+// whose final verdict is Held and refuses, whichever sibling admit met first; with none Held, it
+// names a Not judged sibling and refuses nothing.
+func TestASharedHeadNamesTheSiblingThatHoldsItOfSeveral(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		admit, final []VerdictKind
+		holder       int
+		refused      bool
+	}{
+		{"admit met a Not judged sibling before a held one", []VerdictKind{Free, NotJudged, Held}, []VerdictKind{Free, NotJudged, Held}, 3, true},
+		{"the replay freed the sibling admit met", []VerdictKind{Free, Held, NotJudged}, []VerdictKind{Free, Free, NotJudged}, 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := Snapshot{Repo: "acme/widgets", DefaultBranch: "main", BaseSHA: "base", Bot: &BotFacts{}}
+			var judged []judgement
+			var final []PullRequestVerdict
+			for k := range tc.admit {
+				n := k + 1
+				s.PullRequests = append(s.PullRequests, PullRequest{Number: n, Head: "h", HeadRef: "b" + string(rune('0'+n)), BaseRef: "main", StackKnown: true})
+				judged = append(judged, judgement{kind: tc.admit[k]})
+				final = append(final, PullRequestVerdict{Number: n, Kind: tc.final[k], Line: "not free"})
+			}
+			w := newWindow(s)
+			w.omitShared(headJudgement{head: "h", members: []int{0, 1, 2}, judged: judged}, 1)
+			rows := w.unadmitted([]HeadVerdict{{Head: "h", PullRequests: final}}, nil)
+			want := Unadmitted{Number: 1, Head: "h", Kind: Free, Reason: fmt.Sprintf("it shares its head with #%d, which its head's check does not free", tc.holder), Refused: tc.refused}
+			if len(rows) == 0 || rows[0] != want {
 				t.Fatalf("unadmitted = %+v; want first %+v", rows, want)
 			}
 		})

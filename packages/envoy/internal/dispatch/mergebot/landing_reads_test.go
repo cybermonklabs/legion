@@ -212,7 +212,7 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 				return nil
 			}}
 		}, false},
-		{"head moved after its pull request read", "Head branch was modified", func(_ *stagingRig, g *landingGitHub) {
+		{"head moved after its pull request read", "member head, state or base changed: its head moved from head-3 to head-3-moved (GitHub refused the merge of #3: Head branch was modified", func(_ *stagingRig, g *landingGitHub) {
 			g.onPost = func(post githubapp.CheckRunPost) {
 				if post.HeadSHA == "head-3" && post.Conclusion == "success" {
 					g.pulls[3].head = "head-3-moved"
