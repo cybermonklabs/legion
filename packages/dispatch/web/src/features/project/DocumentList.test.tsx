@@ -336,14 +336,14 @@ test.each([
     const failure = (status: number) => new ApiError(status, { code: "TEST", error: "no" });
 
     try {
-      await screen.findByRole("list", { name: "120 project documents" });
+      await screen.findByRole("list", { name: "120 project artifacts" });
       listProjectArtifacts.mockRejectedValueOnce(failure(page));
       act(() => scrollToRow(40));
-      await screen.findByText("Could not load more documents.");
+      await screen.findByText("Could not load more artifacts.");
       listProjectArtifacts.mockRejectedValue(failure(refresh));
       await act(() => queryClient.refetchQueries({ type: "active" }));
-      await screen.findByText("Could not load documents.");
-      const line = screen.getByText("Could not load more documents.").parentElement;
+      await screen.findByText("Could not load artifacts.");
+      const line = screen.getByText("Could not load more artifacts.").parentElement;
       expect(within(line as HTMLElement).queryAllByRole("button", { name: "Retry" })).toHaveLength(
         offers ? 1 : 0
       );

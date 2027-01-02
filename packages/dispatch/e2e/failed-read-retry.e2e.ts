@@ -51,7 +51,7 @@ test("Retry is the same text button on a page of the app and on an issue's page,
   });
   const issue = await createIssue({ project: "CORE", title: "Rotate the certificate" });
   const places = [
-    [`/projects/CORE/documents/${artifact.slug}`, "Could not load this document."],
+    [`/projects/CORE/documents/${artifact.slug}`, "Could not load this artifact."],
     [`/issues/${issue.key}/activity`, ANSWER_LINES.history_unreadable],
   ] as const;
   for (const hasTouch of [false, true]) {

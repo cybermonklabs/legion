@@ -445,7 +445,7 @@ test("Retry of missing turns that Dispatch then refuses goes, and the focus stay
     await page.goto(`/agents/${id}/live`);
     const view = frontLiveView(page);
     const thread = view.getByTestId("agent-thread");
-    await expect(view.getByTitle("Connection to the session's conversation: Live")).toBeVisible();
+    await expect(view.getByTitle("Connection to the agent's conversation: Live")).toBeVisible();
     await publishAgentStreamFrame(id, turn(3, "First turn received live."));
     await expect(thread.locator("[data-message-id]")).toHaveCount(1);
     await rebuildThroughResubscribe(id, {
