@@ -44,14 +44,8 @@ type timelineOutsideAnswer struct {
 	SignsIncomplete     bool                  `json:"signs_incomplete"`
 }
 
-// outsideWritesBudget is the budget of a timeline's optional reads in these cases. Each case
-// decides by what the reads answer; under the production second a loaded machine can end the
-// reads first and answer null with signs_incomplete true.
 const outsideWritesBudget = 15 * time.Second
 
-// cutOffBudget is the budget of the read that a held lock stops: the reads before the outside
-// writes read few rows and end well within it, and the outside writes read can end only when
-// the database cuts it off at the budget's end.
 const cutOffBudget = 3 * time.Second
 
 func timelineCount(count *int) string {
@@ -542,11 +536,14 @@ func TestIssueTimelineOutsideWritesNotReadInTheBudgetAreNullAndMarked(t *testing
 }
 
 // A lock that the read waits on until the budget runs out cuts the writes off by a real timeout
-// of the database. The control read, of 201 events, has the long budget, so that only its answer
-// decides; the read that the lock stops has the short one, which ends while it waits.
+// of the database. The control read, of 201 events, has a budget long enough that only its answer
+// decides. Before the read that the lock stops, the case sets a short budget: the reads before the
+// outside writes read few rows and end well within it, and the outside writes read, which the
+// recorder sees sent, can end only when the database cuts it off.
 func TestIssueTimelineOutsideWritesThatADatabaseTimeoutCutOffCountNothing(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
+	recorder := &apitest.FailingStatement{Marker: "/* timeline outside writes */", Passes: 1 << 30}
+	tour := testserver.NewRouteTourTracing(t, recorder)
 	testserver.TimelineBudget(tour.Served, outsideWritesBudget)
 	root := tour.Issue(t)
 	started, finished := writeTimelineChildren(t, tour, root)
@@ -589,11 +586,12 @@ func TestIssueTimelineOutsideWritesThatADatabaseTimeoutCutOffCountNothing(t *tes
 	testserver.TimelineBudget(tour.Served, cutOffBudget)
 	faulted, childOmitted := read()
 	if !faulted.SignsIncomplete || faulted.OutsideWrites != nil || faulted.FoldedOutsideWrites != nil || faulted.child(t, started) != nil ||
-		faulted.Omitted != nil || faulted.FoldedOmitted != nil || childOmitted != "null" {
+		faulted.Omitted != nil || faulted.FoldedOmitted != nil || childOmitted != "null" || recorder.Asked.Load() != 2 {
 		t.Errorf("timed out: signs_incomplete %t, spans %+v with %s omitted, folded %+v with %s omitted, the started child's %+v with %s "+
-			"omitted; want true, and null spans and null counts everywhere", faulted.SignsIncomplete, faulted.OutsideWrites,
+			"omitted, %d reads of the writes in all; want true, null spans and null counts everywhere, and 2 reads: the control's and "+
+			"the one that the lock stopped", faulted.SignsIncomplete, faulted.OutsideWrites,
 			timelineCount(faulted.Omitted), faulted.FoldedOutsideWrites, timelineCount(faulted.FoldedOmitted), faulted.child(t, started),
-			childOmitted)
+			childOmitted, recorder.Asked.Load())
 	}
 }
 
