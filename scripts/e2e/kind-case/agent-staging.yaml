@@ -25,6 +25,7 @@ spec:
     - {name: envoy, port: 9020}
     - {name: model, port: 8790}
     - {name: store, port: 5432}
+    - {name: nats, port: 4222}
     - {name: daemon-api, port: 13370}
     - {name: daemon-stream, port: 13371}
 ---
@@ -59,6 +60,7 @@ spec:
                 envoy=9020=http://${PODS_REACH}:9020
                 model=8790=http://${PODS_REACH}:8790
                 store=5432=http://${PODS_REACH}:5432
+                nats=4222=http://${PODS_REACH}:4222
                 daemon=13370=http://legion-daemon.legion.svc.cluster.local:13370
                 daemon=13371=http://legion-daemon.legion.svc.cluster.local:13371
           readinessProbe:
