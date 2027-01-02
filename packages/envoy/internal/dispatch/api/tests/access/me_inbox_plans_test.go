@@ -6,13 +6,17 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -291,4 +295,58 @@ func TestAnInboxPlanMadeFromWhatItsPersonLostIsInNoCount(t *testing.T) {
 	apitest.RequireCommandStatus(t, "alice no longer reads the plan", apitest.DispatchRequest(t, w.Alice, http.MethodGet, plan, nil, ""), http.StatusNotFound)
 	apitest.RequireCommandStatus(t, "alice still reads the run", apitest.DispatchRequest(t, w.Alice, http.MethodGet, apitest.CommandBarRuns+"/"+run, nil, ""), http.StatusOK)
 	requireCounts(t, "once alice may not read "+private, 0)
+}
+
+// TestTheInboxLeavesOutOnlyThePlanWhoseReadFails: where the read of one waiting plan's change fails,
+// the Inbox, its counts and the list of waiting conversations leave that plan out and serve the
+// other plan. The control is the same reads while the read answers, which show both plans.
+func TestTheInboxLeavesOutOnlyThePlanWhoseReadFails(t *testing.T) {
+	t.Parallel()
+	for _, fails := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the read answers", true: "the read fails"}[fails], func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+			posted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Old words."}, "")
+			apitest.RequireCommandStatus(t, "post the comment", posted, http.StatusCreated)
+			comment := "/api/v2/comments/" + apitest.DecodeBody[struct{ ID string }](t, posted).ID
+			w.ParkProposal(t, "Edit the comment", apitest.CommandCall(t, http.MethodPut, comment+"/body", map[string]any{"body": "New words."}))
+			rename, _ := w.ParkProposal(t, "Rename the ferry timetable", apitest.E4Rename(t, issue, "Published timetable"))
+			failing, refused := new(atomic.Bool), new(atomic.Int32)
+			reads := *api.ServerAgentReadsForTest(w.Server)
+			*api.ServerAgentReadsForTest(w.Server) = http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+				if failing.Load() && strings.HasPrefix(r.URL.Path, comment) {
+					refused.Add(1)
+					core.WriteErrorForTest(out, r, apicode.EnvoyUnavailable, "the comment read is away")
+					return
+				}
+				reads.ServeHTTP(out, r)
+			})
+			failing.Store(fails)
+			want := map[bool]int{false: 2, true: 1}[fails]
+			listed := readMeInbox(t, w.Alice, "")
+			if fails && refused.Load() == 0 {
+				t.Fatalf("UNKNOWN: no read of %s was refused, so the test reached no failing read", comment)
+			}
+			plans := inboxPlans(listed)
+			if len(plans) != want || fails && plans[0].Plan.Run != rename {
+				t.Fatalf("alice's Inbox lists %d plans %+v; want %d, and the rename where the comment read fails", len(plans), plans, want)
+			}
+			for _, query := range []string{"", "?shape=counts"} {
+				if counts := readMeInbox(t, w.Alice, query).Counts; counts.PlansWaiting != want || counts.ByType["plan"] != want ||
+					counts.NeedsYou != counts.AsksWaiting+counts.ThreadsUnread+want {
+					t.Fatalf("alice's Inbox%s counts %+v; want %d waiting plans in plans_waiting, by_type and needs_you", query, counts, want)
+				}
+			}
+			shown := 0
+			for _, item := range testserver.ListGoingConversations(t, w.Alice, "?state=waiting").Items {
+				if item.Plan != nil {
+					shown++
+				}
+			}
+			if shown != want {
+				t.Fatalf("the waiting conversations show %d plans, want %d", shown, want)
+			}
+		})
+	}
 }

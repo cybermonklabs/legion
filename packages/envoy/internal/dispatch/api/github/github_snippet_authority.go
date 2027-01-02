@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -20,7 +21,7 @@ import (
 
 func (s *Server) snippetReader(w http.ResponseWriter, r *http.Request, caller model.Actor, human bool) (dispatchgithub.Reader, githubapp.Credential, error) {
 	var reader dispatchgithub.Reader
-	if !human || s.Deps.GitHubConnections == nil {
+	if !human || !access.AtOwnSignIn(caller) || s.Deps.GitHubConnections == nil {
 		return reader, githubapp.Credential{}, nil
 	}
 	c, found, err := s.linkedConnection(r, caller)

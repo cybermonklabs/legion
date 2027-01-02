@@ -5,11 +5,13 @@ package going_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -78,6 +80,47 @@ func TestACommandBarSuggestionsUndoRejectsItsSuggestionAlone(t *testing.T) {
 	}
 	if other := f.ReadSuggestion(t, unrelated); other.Suggestion == nil || other.Suggestion.Accepted != nil || other.Resolved || other.DeletedAt != nil {
 		t.Fatalf("Undo changed a suggestion the run did not make: %+v", other)
+	}
+}
+
+func TestKeyedReversalChecksTheArtifactOfItsHeldSuggestion(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.SuggestChange(t), 0)
+	path := apitest.CommandBarRuns + "/" + plan.Run + "/reversal"
+	send := func(key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, path, nil)
+		req.Header.Set(contracts.IdempotencyKeyHeader, key)
+		res := httptest.NewRecorder()
+		f.Alice.ServeHTTP(res, req)
+		return res
+	}
+	const key = "reverse-visible-suggestion"
+	first := send(key)
+	apitest.RequireCommandStatus(t, "Undo with the document still live", first, http.StatusOK)
+	undo := apitest.DecodeBody[goingplan.Undo](t, first)
+	if undo.Run != plan.Run || len(undo.Lines) != 1 || undo.Lines[0].Row != 0 ||
+		!slices.ContainsFunc(undo.Lines[0].Fields, func(field goingplan.UndoField) bool { return field.Field == "suggestion" && field.OK }) {
+		t.Fatalf("Undo did not return a successful suggestion reversal: %s", first.Body)
+	}
+	visibleReplay := send(key)
+	apitest.RequireCommandStatus(t, "replay while the document is live", visibleReplay, http.StatusOK)
+	if !apitest.Replayed(visibleReplay) || visibleReplay.Body.String() != first.Body.String() {
+		t.Fatalf("same-key Undo did not replay the visible receipt: %s", visibleReplay.Body)
+	}
+
+	apitest.RetireTestDocument(t, f.Db, f.Artifact)
+	apitest.RequireCommandStatus(t, "the containing issue is still visible",
+		apitest.DispatchRequest(t, f.Alice, http.MethodGet, "/api/v2/issues/"+f.Issue, nil, ""), http.StatusOK)
+	hiddenReplay := send(key)
+	apitest.RequireCommandStatus(t, "do not replay a receipt for a retired document", hiddenReplay, http.StatusNotFound)
+	if apitest.Replayed(hiddenReplay) {
+		t.Fatalf("the refusal was marked as a successful replay: %s", hiddenReplay.Body)
+	}
+	fresh := send("reverse-retired-suggestion")
+	apitest.RequireCommandStatus(t, "omit a retired document from a fresh Undo receipt", fresh, http.StatusOK)
+	if undo := apitest.DecodeBody[goingplan.Undo](t, fresh); undo.Run != plan.Run || len(undo.Lines) != 0 {
+		t.Fatalf("fresh Undo returned an effect for the retired document: %s", fresh.Body)
 	}
 }
 

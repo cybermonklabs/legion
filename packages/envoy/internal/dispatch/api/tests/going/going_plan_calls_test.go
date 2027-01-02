@@ -12,9 +12,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -334,6 +336,208 @@ func TestAnUndoWhoseFirstAnswerWasNotKeptIsWhatThatAnswersStatusSays(t *testing.
 	}
 }
 
+// Two Undo requests of one run at once keep one reversal of its call row: the second, sent while the
+// first puts the comment back, does not keep the comment's words, which the first put back, as a
+// later edit it must not write over, and both answer the comment's field put back.
+func TestTwoUndoRequestsOfOneCallRowAtOnceKeepTheReversalTheFirstMade(t *testing.T) {
+	t.Parallel()
+	c, comment := startCommentEdit(t)
+	if answer := c.CarryOut(t, c.Step); answer.Status != http.StatusOK {
+		t.Fatalf("the approved comment edit answered %d %s", answer.Status, answer.Body)
+	}
+	if err := c.Client.End(t.Context(), agentwire.EndRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	routes, sends, during := testserver.GoingWritesOf(c.W.Server).Handler(), new(atomic.Int32), http.NewServeMux()
+	second := make(chan *httptest.ResponseRecorder, 1)
+	during.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		routes.ServeHTTP(out, r)
+		if sends.Add(1) != 1 {
+			return
+		}
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- apitest.ReverseCommand(c.W.Alice, c.Path) }()
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+			select {
+			case res := <-answered:
+				second <- res
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			var waits bool
+			if err := c.W.Db.Pool.QueryRow(r.Context(), `select exists (select 1 from pg_locks
+				where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database()))`).Scan(&waits); err != nil {
+				t.Errorf("read the locks the second Undo waits for: %v", err)
+				return
+			}
+			if waits {
+				go func() { second <- <-answered }()
+				return
+			}
+		}
+		t.Errorf("the second Undo neither answered nor waited within 30 seconds")
+	})
+	testserver.GoingWritesOf(c.W.Server).Put(during)
+	first := apitest.ReverseCommand(c.W.Alice, c.Path)
+	var then *httptest.ResponseRecorder
+	select {
+	case then = <-second:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the second Undo did not answer within 30 seconds of the first, which answered %d %s", first.Code, first.Body)
+	}
+	landings, err := goingplan.Landings(t.Context(), c.W.Db.Pool, c.Id)
+	if err != nil || len(landings) != 1 {
+		t.Fatalf("the run kept %+v (%v), want the landing of its edit", landings, err)
+	}
+	kept, body := landings[0].Reversal, c.CommentBody(t, comment)
+	if body != "Old words." || kept == nil || len(kept.Fields) == 0 || !kept.Fields[0].OK {
+		t.Fatalf("two Undo requests at once left the comment holding %q and the run keeping the reversal %+v; the first answered %d %s and the second %d %s; want the words from before the run, kept as put back",
+			body, kept, first.Code, first.Body, then.Code, then.Body)
+	}
+	for _, res := range []*httptest.ResponseRecorder{first, then} {
+		apitest.RequireCommandStatus(t, "Undo the run", res, http.StatusOK)
+		if lines := apitest.DecodeBody[goingplan.Undo](t, res).Lines; len(lines) != 1 || len(lines[0].Fields) == 0 || !lines[0].Fields[0].OK {
+			t.Fatalf("an Undo answered %s, want the comment's field put back", res.Body)
+		}
+	}
+}
+
+// An Undo whose reversal committed and lost its answer puts the change back when the person asks
+// again: the second Undo sends the reversal again under its key, which answers what the first send
+// wrote, so the comment is put back once and its field is not kept as a later edit.
+func TestAnUndoWhoseReversalCommittedAndLostItsAnswerPutsTheChangeBackOnceWhenAskedAgain(t *testing.T) {
+	t.Parallel()
+	c, comment := startCommentEdit(t)
+	if answer := c.CarryOut(t, c.Step); answer.Status != http.StatusOK {
+		t.Fatalf("the approved comment edit answered %d %s", answer.Status, answer.Body)
+	}
+	if err := c.Client.End(t.Context(), agentwire.EndRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	routes, sends, replayed, losing := testserver.GoingWritesOf(c.W.Server).Handler(), new(atomic.Int32), new(atomic.Bool), http.NewServeMux()
+	losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		if sends.Add(1) == 1 {
+			routes.ServeHTTP(httptest.NewRecorder(), r)
+			core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
+			return
+		}
+		routes.ServeHTTP(out, r)
+		replayed.Store(out.Header().Get(contracts.IdempotencyReplayedHeader) != "")
+	})
+	testserver.GoingWritesOf(c.W.Server).Put(losing)
+	if lost := apitest.ReverseCommand(c.W.Alice, c.Path); lost.Code == http.StatusOK {
+		t.Fatalf("the Undo whose reversal lost its answer answered %s, want it to fail", lost.Body)
+	}
+	if body := c.CommentBody(t, comment); body != "Old words." {
+		t.Fatalf("the reversal whose answer was lost left the comment holding %q, want the words from before the run", body)
+	}
+	res := apitest.ReverseCommand(c.W.Alice, c.Path)
+	landings, err := goingplan.Landings(t.Context(), c.W.Db.Pool, c.Id)
+	if err != nil || len(landings) != 1 {
+		t.Fatalf("the run kept %+v (%v), want the landing of its edit", landings, err)
+	}
+	apitest.RequireCommandStatus(t, "Undo the run again", res, http.StatusOK)
+	lines, kept := apitest.DecodeBody[goingplan.Undo](t, res).Lines, landings[0].Reversal
+	if len(lines) != 1 || len(lines[0].Fields) == 0 || !lines[0].Fields[0].OK || kept == nil || len(kept.Fields) == 0 || !kept.Fields[0].OK {
+		t.Fatalf("the Undo asked again after its reversal committed and lost its answer answered %s, and the run keeps the reversal %+v; want the comment's field put back", res.Body, kept)
+	}
+	if body := c.CommentBody(t, comment); sends.Load() != 2 || !replayed.Load() || body != "Old words." {
+		t.Fatalf("after %d sends the comment holds %q, and the second send was answered from its key: %t; want the reversal written once", sends.Load(), body, replayed.Load())
+	}
+}
+
+// Two Undo requests of one run sent at the same moment put its call row back once: the second, sent
+// while the first's reversal is still being written, answers the reversal the first made or a
+// refusal, never 500, and keeps no field as a later edit.
+func TestAnUndoSentWhileTheReversalOfItsRunIsBeingWrittenAnswersNo500AndKeepsNothing(t *testing.T) {
+	t.Parallel()
+	c, comment := startCommentEdit(t)
+	if answer := c.CarryOut(t, c.Step); answer.Status != http.StatusOK {
+		t.Fatalf("the approved comment edit answered %d %s", answer.Status, answer.Body)
+	}
+	if err := c.Client.End(t.Context(), agentwire.EndRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	waiting := func(n int) bool {
+		var waits int
+		if err := c.W.Db.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waits); err != nil {
+			t.Errorf("read the sessions that wait for a lock: %v", err)
+			return true
+		}
+		return waits >= n
+	}
+	routes, sends, during := testserver.GoingWritesOf(c.W.Server).Handler(), new(atomic.Int32), http.NewServeMux()
+	second := make(chan *httptest.ResponseRecorder, 1)
+	during.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		if sends.Add(1) != 1 {
+			routes.ServeHTTP(out, r)
+			return
+		}
+		hold, err := c.W.Db.Pool.Begin(t.Context())
+		if err != nil {
+			t.Errorf("begin the hold on the comment: %v", err)
+			routes.ServeHTTP(out, r)
+			return
+		}
+		if _, err := hold.Exec(t.Context(), `select 1 from comments where id = $1::uuid for update`, comment); err != nil {
+			t.Errorf("hold the comment: %v", err)
+		}
+		go func() {
+			defer hold.Rollback(t.Context())
+			for deadline := time.Now().Add(30 * time.Second); !waiting(1); time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Errorf("the first Undo's reversal did not wait for the held comment within 30 seconds")
+					break
+				}
+			}
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- apitest.ReverseCommand(c.W.Alice, c.Path) }()
+			for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+				select {
+				case res := <-answered:
+					second <- res
+					return
+				case <-time.After(20 * time.Millisecond):
+				}
+				if waiting(2) {
+					go func() { second <- <-answered }()
+					return
+				}
+			}
+			t.Errorf("the second Undo neither answered nor waited within 30 seconds")
+			go func() { second <- <-answered }()
+		}()
+		routes.ServeHTTP(out, r)
+	})
+	testserver.GoingWritesOf(c.W.Server).Put(during)
+	first := apitest.ReverseCommand(c.W.Alice, c.Path)
+	var then *httptest.ResponseRecorder
+	select {
+	case then = <-second:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the second Undo did not answer within 30 seconds of the first, which answered %d %s", first.Code, first.Body)
+	}
+	landings, err := goingplan.Landings(t.Context(), c.W.Db.Pool, c.Id)
+	if err != nil || len(landings) != 1 {
+		t.Fatalf("the run kept %+v (%v), want the landing of its edit", landings, err)
+	}
+	putBack := func(res *httptest.ResponseRecorder) bool {
+		lines := apitest.DecodeBody[goingplan.Undo](t, res).Lines
+		return len(lines) == 1 && len(lines[0].Fields) > 0 && lines[0].Fields[0].OK
+	}
+	kept, body := landings[0].Reversal, c.CommentBody(t, comment)
+	if then.Code >= http.StatusInternalServerError || then.Code == http.StatusOK && !putBack(then) ||
+		body != "Old words." || kept == nil || len(kept.Fields) == 0 || !kept.Fields[0].OK {
+		t.Fatalf("an Undo sent while the first wrote its reversal answered %d %s; the first answered %d %s, the comment holds %q and the run keeps the reversal %+v; want the words from before the run, kept as put back, and the second answering that or a refusal",
+			then.Code, then.Body, first.Code, first.Body, body, kept)
+	}
+	apitest.RequireCommandStatus(t, "Undo the run", first, http.StatusOK)
+	if !putBack(first) {
+		t.Fatalf("the first Undo answered %s, want the comment's field put back", first.Body)
+	}
+}
+
 func TestARowThatLandsAfterALostRowLeavesTheLostRowToBeReportedPossiblyDone(t *testing.T) {
 	t.Parallel()
 	const lost, later = "The ferry is late.", "The ferry is back."
@@ -528,5 +732,233 @@ func TestEveryListThatAPlanChoosesFromAnswersThePagesThatItIsReadIn(t *testing.T
 	}
 	if lists == 0 {
 		t.Fatal("the catalogue holds no list that a plan chooses from: the test read nothing")
+	}
+}
+
+// A keyed call row whose first send committed and lost its answer is done when the agent sends it
+// again: the send goes under the row's request key, which answers what the first send made, and the
+// row's own write is no change since its person approved it. A first send that did not commit is
+// made by the second, and a field row keeps its landing in its own write.
+func TestAChangeWhoseFirstSendCommittedAndLostItsAnswerIsDoneWhenTheAgentSendsItAgain(t *testing.T) {
+	t.Parallel()
+	const words = "New words."
+	holds := func(t *testing.T, w testserver.CommandWitness, query, id string) bool {
+		var held bool
+		if err := w.Db.Pool.QueryRow(t.Context(), query, id).Scan(&held); err != nil {
+			t.Fatalf("read the record the row changed: %v", err)
+		}
+		return held
+	}
+	comment := func(t *testing.T, w testserver.CommandWitness, issue string) string {
+		posted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Old words."}, "")
+		apitest.RequireCommandStatus(t, "post the comment the run changes", posted, http.StatusCreated)
+		return apitest.DecodeBody[struct{ ID string }](t, posted).ID
+	}
+	edit := func(t *testing.T, w testserver.CommandWitness, issue string) (agentwire.PlanChange, string) {
+		id := comment(t, w, issue)
+		return apitest.CommandCall(t, http.MethodPut, "/api/v2/comments/"+id+"/body", map[string]any{"body": words}), id
+	}
+	edited := func(t *testing.T, w testserver.CommandWitness, id string) bool {
+		return testserver.CommandCallRun{W: w}.CommentBody(t, id) == words
+	}
+	remove := func(t *testing.T, w testserver.CommandWitness, issue string) (agentwire.PlanChange, string) {
+		id := comment(t, w, issue)
+		return apitest.CommandCall(t, http.MethodDelete, "/api/v2/comments/"+id, map[string]any{}), id
+	}
+	removed := func(t *testing.T, w testserver.CommandWitness, id string) bool {
+		return holds(t, w, `select deleted_at is not null from comments where id = $1::uuid`, id)
+	}
+	started := func(t *testing.T, w testserver.CommandWitness, issue string) bool {
+		return holds(t, w, `select status = 'in_progress' from issues where key = $1`, issue)
+	}
+	for _, tc := range []struct {
+		name    string
+		commits bool
+		change  func(t *testing.T, w testserver.CommandWitness, issue string) (agentwire.PlanChange, string)
+		made    func(t *testing.T, w testserver.CommandWitness, id string) bool
+	}{
+		{"a_comment", true, func(t *testing.T, w testserver.CommandWitness, issue string) (agentwire.PlanChange, string) {
+			return apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": words}), issue
+		}, func(t *testing.T, w testserver.CommandWitness, issue string) bool {
+			return testserver.CommandCallRun{W: w, Issue: issue}.Comments(t, words) == 1
+		}},
+		{"a_comment_edit", true, edit, edited},
+		{"a_comment_edit_whose_first_send_did_not_commit", false, edit, edited},
+		{"a_comment_delete", true, remove, removed},
+		{"a_comment_delete_whose_first_send_did_not_commit", false, remove, removed},
+		{"a_project_change", true, func(t *testing.T, w testserver.CommandWitness, issue string) (agentwire.PlanChange, string) {
+			return apitest.CommandCall(t, http.MethodPatch, "/api/v2/projects/"+apitest.CommandWitnessProject, map[string]any{"default_repository": "harbour/ferry"}), apitest.CommandWitnessProject
+		}, func(t *testing.T, w testserver.CommandWitness, project string) bool {
+			return holds(t, w, `select default_repo = 'harbour/ferry' from projects where key = $1`, project)
+		}},
+		{"a_state_call", true, func(t *testing.T, w testserver.CommandWitness, issue string) (agentwire.PlanChange, string) {
+			return startState(t, issue), issue
+		}, started},
+		{"a_kept_status", true, func(t *testing.T, w testserver.CommandWitness, issue string) (agentwire.PlanChange, string) {
+			return startStatus(t, issue), issue
+		}, started},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+			change, id := tc.change(t, w, issue)
+			path, _ := w.Propose(t, "Change the record once", change)
+			apitest.RequireCommandStatus(t, "approve the change", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+			routes, sends, losing := testserver.GoingWritesOf(w.Server).Handler(), new(atomic.Int32), http.NewServeMux()
+			losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+				if sends.Add(1) > 1 {
+					routes.ServeHTTP(out, r)
+					return
+				}
+				if tc.commits {
+					routes.ServeHTTP(httptest.NewRecorder(), r)
+				}
+				core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
+			})
+			testserver.GoingWritesOf(w.Server).Put(losing)
+			w.PlannerCarriesOut(t, lastTryAtOnce)
+			plan := w.ReadPlan(t, path)
+			if row := plan.Rows[0]; row.State != "done" || !tc.made(t, w, id) {
+				t.Fatalf("after %d sends, the first of which committed (%t) and lost its answer, the plan is %s with its row %s %q showing %s before it, and the change is made: %t; want the row done and its change made",
+					sends.Load(), tc.commits, plan.State, row.State, row.Reason, row.Before, tc.made(t, w, id))
+			}
+		})
+	}
+}
+
+// An edit whose first send committed and lost its answer is done by its request key when the agent
+// sends it again, and its Undo puts back the words from before the run. An edit another made after
+// that send is not written over, by the send again or by the Undo.
+func TestACommentEditWhoseAnswerWasLostIsDoneByItsKeyAndLeavesALaterEditInPlace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, later, now, undone string
+		undoes                   bool
+	}{
+		{"nothing_changes_before_the_agent_sends_it_again", "", "New words.", "Old words.", true},
+		{"alice_edits_the_comment_before_the_agent_sends_it_again", "Alice's later words.", "Alice's later words.", "Alice's later words.", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, comment := startCommentEdit(t)
+			routes, sends, losing := testserver.GoingWritesOf(c.W.Server).Handler(), new(atomic.Int32), http.NewServeMux()
+			losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+				if sends.Add(1) > 1 {
+					routes.ServeHTTP(out, r)
+					return
+				}
+				routes.ServeHTTP(httptest.NewRecorder(), r)
+				core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
+			})
+			testserver.GoingWritesOf(c.W.Server).Put(losing)
+			row := c.Run.Rows[0]
+			send := agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
+				Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+			_, err := c.Client.Call(t.Context(), send)
+			apitest.RequireAgentCode(t, err, apicode.AgentCallFailed.FrameName())
+			if tc.later != "" {
+				apitest.RequireCommandStatus(t, "Alice edits the comment after the run's write", apitest.DispatchRequest(t, c.W.Alice, http.MethodPatch,
+					"/api/v2/comments/"+comment, map[string]any{"body": tc.later}, ""), http.StatusOK)
+			}
+			again, err := c.Client.Call(t.Context(), send)
+			if err != nil || again.Status != http.StatusOK {
+				t.Fatalf("the edit the agent sent again after its answer was lost answered %d %s (%v), want the answer its request key kept", again.Status, again.Body, err)
+			}
+			if got, body := c.W.ReadPlan(t, c.Path).Rows[0], c.CommentBody(t, comment); got.State != "done" || sends.Load() != 2 || body != tc.now {
+				t.Fatalf("after %d sends the row is %s %q and the comment holds %q, want the row done and the comment holding %q", sends.Load(), got.State, got.Reason, body, tc.now)
+			}
+			if line := c.Undo(t); line.Fields[0].OK != tc.undoes {
+				t.Fatalf("the Undo answered %+v, want the field undone: %t", line, tc.undoes)
+			}
+			if body := c.CommentBody(t, comment); body != tc.undone {
+				t.Fatalf("the Undo left the comment holding %q, want %q", body, tc.undone)
+			}
+		})
+	}
+}
+
+// A run whose approved edit committed and lost its answer does not wait for its person again once
+// the agent sends the edit again, so a decline cannot leave the edit made under a declined plan.
+func TestAPersonCannotDeclineAnEditThatCommittedAndLostItsAnswer(t *testing.T) {
+	t.Parallel()
+	c, comment := startCommentEdit(t)
+	routes, sends, losing := testserver.GoingWritesOf(c.W.Server).Handler(), new(atomic.Int32), http.NewServeMux()
+	losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		if sends.Add(1) > 1 {
+			routes.ServeHTTP(out, r)
+			return
+		}
+		routes.ServeHTTP(httptest.NewRecorder(), r)
+		core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
+	})
+	testserver.GoingWritesOf(c.W.Server).Put(losing)
+	row := c.Run.Rows[0]
+	send := agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
+		Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+	_, err := c.Client.Call(t.Context(), send)
+	apitest.RequireAgentCode(t, err, apicode.AgentCallFailed.FrameName())
+	again, err := c.Client.Call(t.Context(), send)
+	t.Logf("the edit sent again answered %d %s, error %v", again.Status, again.Body, err)
+	seen := c.W.ReadPlan(t, c.Path)
+	declined := apitest.DispatchRequest(t, c.W.Alice, http.MethodPut, c.Path+"/plan-review", apiMoveGoing.GoingReviewInputForTest{
+		Decision: "reject", Plan: seen.Number, Version: seen.Version}, "")
+	if declined.Code == http.StatusOK {
+		t.Fatalf("Alice declined the run after the edit was sent again: the plan was %s with its row %s showing %s before the edit, the decline answered %d, and the comment holds %q",
+			seen.State, seen.Rows[0].State, seen.Rows[0].Before, declined.Code, c.CommentBody(t, comment))
+	}
+	if got, body := c.W.ReadPlan(t, c.Path).Rows[0], c.CommentBody(t, comment); got.State != "done" || body != "New words." {
+		t.Fatalf("after the refused decline the row is %s and the comment holds %q, want the row done and the comment holding the row's words", got.State, body)
+	}
+}
+
+// A change whose send committed and lost its answer is not answered again to a person who no longer
+// sees its record, and its row does not say that it was not made: the row is done in the words of an
+// answer lost, the agent's send again gets no part of the record, and the run keeps no change it
+// could undo.
+func TestAChangeWhoseAnswerWasLostIsNotAnsweredAgainToAPersonWhoNoLongerSeesItsRecord(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	private := w.VaultIssue(t)
+	path, client := w.Propose(t, "Start the vault work", startState(t, private))
+	apitest.RequireCommandStatus(t, "approve the state call", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), []int{0})
+	routes, sends, losing := testserver.GoingWritesOf(w.Server).Handler(), new(atomic.Int32), http.NewServeMux()
+	losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		if sends.Add(1) > 1 {
+			routes.ServeHTTP(out, r)
+			return
+		}
+		routes.ServeHTTP(httptest.NewRecorder(), r)
+		core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
+	})
+	testserver.GoingWritesOf(w.Server).Put(losing)
+	row := run.Rows[0]
+	send := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+	_, err := client.Call(t.Context(), send)
+	apitest.RequireAgentCode(t, err, apicode.AgentCallFailed.FrameName())
+	w.LeaveVault(t, private)
+	again, err := client.Call(t.Context(), send)
+	t.Logf("the state call sent again answered %d %s, error %v", again.Status, again.Body, err)
+	landings, read := goingplan.Landings(t.Context(), w.Db.Pool, apitest.RunIDOf(path))
+	if read != nil {
+		t.Fatal(read)
+	}
+	for _, landing := range landings {
+		if landing.Effect != nil {
+			t.Fatalf("after %d sends the run keeps the change %+v of an issue its person no longer sees", sends.Load(), *landing.Effect)
+		}
+	}
+	if strings.Contains(string(again.Body), private) || strings.Contains(string(again.Body), "in_progress") {
+		t.Fatalf("the state call sent again for a person who no longer sees its issue answered %d %s, want no part of the issue", again.Status, again.Body)
+	}
+	var state string
+	if err := w.Db.Pool.QueryRow(t.Context(), `select state from going_plan_rows where run_id = $1::uuid and row = 0`, apitest.RunIDOf(path)).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "done" || len(landings) != 1 || !strings.Contains(string(landings[0].Answer.Body), apiMoveGoing.GoingAnswerLostWordsForTest) {
+		t.Fatalf("after %d sends, the first of which made the change, the row is %s with the landings %+v; want it done in the words of an answer lost, not left to say it was not made",
+			sends.Load(), state, landings)
 	}
 }

@@ -244,14 +244,18 @@ func (u Undo) Calls() []Undo {
 
 // Since is how the bar sees that the record a row names moved between the row being shown and the
 // person approving it. Read is the method and pattern of the read whose answer the row holds, and
-// Members are the members of that answer which must still hold what the row showed. Match says
-// the route takes If-Match: the ETag that read answered, and refuses 409 PRECONDITION_FAILED once
-// the record moved past it; the bar sends the ETag of the read it checked, so a change made between
-// its check and the write, or between the check and the write of its Undo, is not written over.
+// Members are the members of that answer which must still hold what the row showed, a dotted path
+// for a nested one ("approval.review_version"). Match says the route takes If-Match: the ETag that
+// read answered, and refuses 409 PRECONDITION_FAILED once the record moved past it; the bar sends
+// the ETag of the read it checked, so a change made between its check and the write, or between the
+// check and the write of its Undo, is not written over. Sends maps a body member to the member of
+// Members whose value the write sends in it: the value the row showed and its person approved. The
+// bar never asks the model for such a body member and refuses a plan that gives one.
 type Since struct {
 	Read    string
 	Members []string
 	Match   bool
+	Sends   map[string]string
 }
 
 // Kept says whether the declaration states such a read at all.
@@ -358,7 +362,8 @@ type Catalogue struct {
 // New orders the operations by name and holds them in one catalogue. It refuses two operations of
 // one name, an operation whose method or pattern is empty, a member of Records that names no
 // read of the catalogue or sends it a query key it does not take or a path value the write has
-// not, and a Copied whose read is no read of the catalogue that the write's own path names.
+// not, a Copied whose read is no read of the catalogue that the write's own path names, and a
+// Since that sends a body member the value of a member it does not read.
 func New(operations []Operation, left []LeftOut, definitions map[string]json.RawMessage) (Catalogue, error) {
 	held := make([]Operation, len(operations))
 	copy(held, operations)
@@ -415,6 +420,10 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("%s copies members from a record with no read of it, or names options without their labels: %+v", operation.Name, operation.Copied)
 		case slices.Contains(slices.Collect(maps.Values(operation.Unfilled)), ""):
 			return Catalogue{}, fmt.Errorf("%s leaves members out of the writes the bar builds and gives no reason for one: %v", operation.Name, operation.Unfilled)
+		case slices.ContainsFunc(slices.Collect(maps.Values(operation.Since.Sends)), func(member string) bool {
+			return !slices.Contains(operation.Since.Members, member)
+		}):
+			return Catalogue{}, fmt.Errorf("%s sends a body member the value of a member its Since read does not hold: %v", operation.Name, operation.Since.Sends)
 		}
 		if taken, clash := index[operation.Name]; clash {
 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,

@@ -500,6 +500,7 @@ type CallAnswer struct {
 	Unsaved     bool            `json:"unsaved,omitempty"`
 	Bound       *ProseBound     `json:"bound,omitempty"`
 	CallsUsed   int             `json:"calls_used,omitempty"`
+	Challenge   *string         `json:"-"`
 }
 
 // ProseBound is what one prose call may spend under its run's level: the most output tokens it

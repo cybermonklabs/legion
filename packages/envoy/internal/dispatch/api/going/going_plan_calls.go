@@ -90,7 +90,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	}
 	if effect.Undo == nil {
 		line.Fields = goingCallFieldsSaying(effect, goingNotUndoneWords[effect.Leaves])
-		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
+		return s.keepCallReversal(ctx, id, person, signIn, l, line)
 	}
 	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, person)
 	if err != nil {
@@ -105,9 +105,16 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	case err != nil:
 		return line, false, err
 	}
+	key := fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row)
 	if !read.Stands {
-		line.Fields = append(line.Fields, keptGoingCallFields(effect, read.Record)...)
-		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
+		reversed, _, err := requestkit.Of(s.Server).RequestKeysHeld(ctx, s.Deps.Store.Pool, model.CanonicalLogin(person.ID), key)
+		if err != nil {
+			return line, false, err
+		}
+		if !reversed {
+			line.Fields = append(line.Fields, keptGoingCallFields(effect, read.Record)...)
+			return s.keepCallReversal(ctx, id, person, signIn, l, line)
+		}
 	}
 	body, err := s.goingUndoBody(ctx, id, l)
 	if err != nil {
@@ -140,7 +147,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	if err := s.ConfirmGoingSignInOn(ctx, s.Deps.Store.Pool, signIn); err != nil {
 		return line, false, err
 	}
-	answer, code, passes, err := s.ServeGoingCallReversal(ctx, GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row), atCommit)
+	answer, code, passes, err := s.ServeGoingCallReversal(ctx, GoingBarCaller(person, true, id), call, key, atCommit)
 	if err != nil {
 		return line, false, err
 	}
@@ -151,7 +158,9 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		}
 	case code == apicode.WriteConflict:
 		return line, false, &reversalConflict{refusal: core.WriteConflictRefusal(reversalMetAnother)}
-	case httpoutage.Is(answer.Status) || answer.Status >= 500 || answer.Cut || code == apicode.KeyInFlight:
+	case code == apicode.KeyInFlight:
+		return line, false, core.ErrRequestKeyTakenOver
+	case httpoutage.Is(answer.Status) || answer.Status >= 500 || answer.Cut:
 		return line, false, fmt.Errorf("the write route did not reverse row %d (HTTP %d %s)", l.Row, answer.Status, goingCodeWords(code))
 	case call.IfMatch != "" && code == apicode.PreconditionFailed:
 		for _, field := range effect.Fields {
@@ -182,7 +191,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		return line, false, err
 	}
 	line.Fields = append(line.Fields, left...)
-	return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
+	return s.keepCallReversal(ctx, id, person, signIn, l, line)
 }
 
 func (s *Server) refusedGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, reader *PlanBackend, l goingplan.Landing, line goingplan.UndoLine, code apicode.Code, answer agentwire.CallAnswer) (goingplan.UndoLine, bool, error) {
@@ -196,7 +205,7 @@ func (s *Server) refusedGoingCall(ctx context.Context, id string, person model.A
 		return line, false, err
 	case !read.Stands:
 		line.Fields = append(line.Fields, keptGoingCallFields(l.Effect, read.Record)...)
-		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
+		return s.keepCallReversal(ctx, id, person, signIn, l, line)
 	}
 	refused := GoingKeptRefusedWords + ": " + GoingAnswerMessage(code, answer)
 	for _, field := range l.Effect.Fields {
@@ -228,30 +237,38 @@ func keptGoingCallFields(effect *goingplan.Effect, record map[string]json.RawMes
 	return fields
 }
 
-func (s *Server) keepCallReversal(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing, line goingplan.UndoLine) error {
+func (s *Server) keepCallReversal(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing, line goingplan.UndoLine) (goingplan.UndoLine, bool, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return err
+		return line, true, err
 	}
 	defer tx.Rollback(ctx)
 	state, err := goingrun.LockOwned(ctx, tx, id, person)
 	if err != nil {
-		return err
+		return line, true, err
 	}
 	if !goingrun.Ended(state) {
-		return core.Errorf(apicode.GoingRunNotEnded, "the run has not ended")
+		return line, true, core.Errorf(apicode.GoingRunNotEnded, "the run has not ended")
+	}
+	var kept *goingplan.UndoLine
+	if err := tx.QueryRow(ctx, `select reversal from going_plan_landings where run_id = $1::uuid and plan = $2 and row = $3`,
+		id, l.Plan, l.Row).Scan(&kept); err != nil {
+		return line, true, err
+	}
+	if kept != nil {
+		return *kept, true, nil
 	}
 	reason := keptGoingReason(line)
 	if strings.HasPrefix(reason, GoingKeptRefusedWords) {
 		reason = GoingKeptRefusedWords
 	}
 	if err := goingplan.KeepReversal(ctx, tx, id, l, line, reason); err != nil {
-		return err
+		return line, true, err
 	}
 	if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
-		return err
+		return line, true, err
 	}
-	return tx.Commit(ctx)
+	return line, true, tx.Commit(ctx)
 }
 
 const (
@@ -444,7 +461,11 @@ func (s *Server) serveGoingWrite(ctx context.Context, caller core.ResolvedCaller
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.GoingWrites.ServeHTTP(out, r)
-	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}, out.code, out.header
+	answer := agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}
+	if out.code == apicode.OAuthScopeRequired || out.status == http.StatusForbidden && out.header.Get("WWW-Authenticate") != "" {
+		answer.Challenge = new(out.header.Get("WWW-Authenticate"))
+	}
+	return answer, out.code, out.header
 }
 
 func (a *AgentListener) carryOutCall(
@@ -537,6 +558,13 @@ func (a *AgentListener) carryOutCall(
 		return a.finishUnknownCall(ctx, request, landing, goingRowUnknownWords)
 	case code == apicode.SigninUnavailable:
 		return retry(apicode.AgentSignInUnavailable, goingRouteWords(answer))
+	case answer.Challenge != nil:
+		if !call.Keyed {
+			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
+				return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+			}
+		}
+		return none, goingScopeEnded(answer)
 	case !try.final && (code == apicode.KeyInFlight || named && (answer.Status >= 500 || goingPassingCodes[code])):
 		return retry(apicode.AgentCallFailed, goingRouteWords(answer))
 	case !named && answer.Status >= 500 && !call.Keyed:
@@ -636,14 +664,7 @@ func (a *AgentListener) unmadeCallOutcome(ctx context.Context, q core.Queryer, r
 	if err != nil {
 		return unknown, "unknown"
 	}
-	sent, err := goingplan.ResolveCreates(row, goingCreatedRecords(plan.Number, landings))
-	if err != nil {
-		return failed, "failed"
-	}
-	if _, operation, err := Of(a.S).goingRowCall(sent); err != nil || !operation.Keyed {
-		return failed, "failed"
-	}
-	committed, running, err := requestkit.Of(a.S).RequestKeysHeld(ctx, q, login, goingplan.CallKey(request.Run, plan.Number, sent))
+	committed, running, err := a.goingCallKeyHeld(ctx, q, login, request.Run, plan.Number, row, landings)
 	switch {
 	case err == nil && committed:
 		body, _ := json.Marshal(map[string]string{"message": goingAnswerLostWords})
@@ -652,6 +673,17 @@ func (a *AgentListener) unmadeCallOutcome(ctx context.Context, q core.Queryer, r
 		return unknown, "unknown"
 	}
 	return failed, "failed"
+}
+
+func (a *AgentListener) goingCallKeyHeld(ctx context.Context, q core.Queryer, login, run string, plan int, row goingplan.Row, landings []goingplan.Landing) (committed, running bool, err error) {
+	sent, err := goingplan.ResolveCreates(row, goingCreatedRecords(plan, landings))
+	if err != nil {
+		return false, false, nil
+	}
+	if _, operation, err := Of(a.S).goingRowCall(sent); err != nil || !operation.Keyed {
+		return false, false, nil
+	}
+	return requestkit.Of(a.S).RequestKeysHeld(ctx, q, login, goingplan.CallKey(run, plan, sent))
 }
 
 func (a *AgentListener) keepCallLanding(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing, state string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
