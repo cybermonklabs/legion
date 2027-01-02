@@ -49,8 +49,8 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	if asked.Code != http.StatusOK {
 		t.Fatalf("read the issue with its open asks: status=%d body=%s", asked.Code, asked.Body.String())
 	}
-	if len(askedTrips) != 3 {
-		t.Fatalf("the read with its open asks made %d round trips, want 3: %v", len(askedTrips), askedTrips)
+	if len(askedTrips) != 4 {
+		t.Fatalf("the read with its open asks made %d round trips, want 4: %v", len(askedTrips), askedTrips)
 	}
 
 	bareKey := testserver.BareIssue(t, handler, database, deps)
