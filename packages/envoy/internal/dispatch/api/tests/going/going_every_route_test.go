@@ -3,10 +3,12 @@
 package going_test
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -64,16 +66,49 @@ func goingAcceptanceAsked(t *testing.T, assignee string) (testserver.CommandWitn
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
 	apitest.SeedExec(t, w.Db, "make "+assignee+" the assignee", `update issues set assignee = $1 where key = $2`, assignee, issue)
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
-		Yes:   []string{"instructs", "touch:ended_at"},
+		Yes:   []string{"instructs", "touch:result"},
 		Picks: map[string]string{"group": "issues", "route": goingStepWrite, "path:key": issue, "value:result": "passed"},
-	}, `{"ended_at":"`+goingAcceptanceEnded+`"}`)
-	path := w.Ask(t, going.GoingRunInputForTest{Words: "record that I accept the work of " + issue + ": passed, finished at 09:00 UTC on 30 December 2026", Line: "do"})
+	}, `{}`)
+	asked := time.Now().UTC().Truncate(time.Second)
+	path := w.Ask(t, going.GoingRunInputForTest{Words: "record that I accept the work of " + issue + ": passed", Line: "do"})
 	run := w.Reaches(t, path, "waiting")
 	if len(run.Plan.Rows) != 1 || run.Plan.Rows[0].Class != "call" || !strings.HasPrefix(run.Plan.Rows[0].Says, "Record your acceptance of") || run.Plan.Rows[0].Undoable {
 		t.Fatalf("plan = %+v and reply %q; want the acceptance's one row, which has no Undo", run.Plan, w.Replies(t, path))
 	}
+	call, err := goingapi.ParseCall(run.Plan.Rows[0].Arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended, _ := time.Parse(time.RFC3339, fmt.Sprint(call.Body["ended_at"])); call.Body["result"] != "passed" || ended.Before(asked) || ended.After(time.Now()) {
+		t.Fatalf("the row sends %v before its approval; want result passed and the end at the moment of the request, after %s", call.Body, asked.Format(time.RFC3339))
+	}
 	w.Approve(t, path)
 	return w, issue, path
+}
+
+// TestCommandBarGivesAnAcceptanceNoEndButTheMomentOfTheRequest: where the person's words name
+// another end than now, the row does not claim now: it leaves the end out and says so.
+func TestCommandBarGivesAnAcceptanceNoEndButTheMomentOfTheRequest(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	apitest.SeedExec(t, w.Db, "make alice the assignee", `update issues set assignee = $1 where key = $2`, apitest.CommandWitnessAlice, issue)
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
+		Yes:   []string{"instructs", "touch:result", "touch:ended_at"},
+		Picks: map[string]string{"group": "issues", "route": goingStepWrite, "path:key": issue, "value:result": "passed"},
+	}, `{}`)
+	path := w.Ask(t, going.GoingRunInputForTest{Words: "record that I accepted the work of " + issue + " yesterday at 17:00: passed", Line: "do"})
+	run := w.Reaches(t, path, "waiting")
+	if len(run.Plan.Rows) != 1 {
+		t.Fatalf("plan = %+v and reply %q; want the acceptance's one row", run.Plan, w.Replies(t, path))
+	}
+	call, err := goingapi.ParseCall(run.Plan.Rows[0].Arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, stamped := call.Body["ended_at"]; stamped || !strings.Contains(w.Replies(t, path), "Left out: the end") {
+		t.Fatalf("the row sends %v and says %q; want no end, and the end named as left out", call.Body, w.Replies(t, path))
+	}
 }
 
 func goingAcceptances(t *testing.T, w testserver.CommandWitness, issue string) []model.StepRecord {
@@ -108,7 +143,7 @@ func TestCommandBarRecordsTheCommitsOfTheAssigneesAcceptance(t *testing.T) {
 	apitest.RequireCommandStatus(t, "record an acceptance", apitest.DispatchRequest(t, w.Alice, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+run,
 		map[string]any{"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1, "result": "passed", "ended_at": goingAcceptanceEnded}, ""), http.StatusOK)
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
-		Yes:   []string{"instructs", "touch:end_commit"},
+		Yes:   []string{"instructs", "fits:path:id", "touch:end_commit"},
 		Picks: map[string]string{"group": "issues", "route": goingStepCommits, "path:key": issue, "path:id": run},
 	}, `{"end_commit":"`+commit+`"}`)
 	path := w.Ask(t, going.GoingRunInputForTest{Words: "my acceptance of " + issue + " accepts commit " + commit, Line: "do"})
@@ -135,12 +170,12 @@ func TestCommandBarRecordsNoCommitOverTheOneAnAcceptanceHolds(t *testing.T) {
 	apitest.RequireCommandStatus(t, "record an acceptance", apitest.DispatchRequest(t, w.Alice, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+run,
 		map[string]any{"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1, "result": "passed", "ended_at": goingAcceptanceEnded, "end_commit": held}, ""), http.StatusOK)
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
-		Yes:   []string{"instructs", "touch:end_commit"},
+		Yes:   []string{"instructs", "fits:path:id", "touch:end_commit"},
 		Picks: map[string]string{"group": "issues", "route": goingStepCommits, "path:key": issue, "path:id": run},
 	}, `{"end_commit":"`+asked+`"}`)
 	path := w.Ask(t, going.GoingRunInputForTest{Words: "my acceptance of " + issue + " accepts commit " + asked, Line: "do"})
-	if ended := w.Settled(t, path); ended.Plan != nil && len(ended.Plan.Rows) != 0 {
-		t.Fatalf("the run is %s with rows %+v; want no row, since the acceptance keeps the commit %s it holds", ended.State, ended.Plan.Rows, held)
+	if ended := w.Settled(t, path); ended.State != "done" || ended.Plan != nil && len(ended.Plan.Rows) != 0 {
+		t.Fatalf("the run is %s with the plan %+v; want it done with no row, since the acceptance keeps the commit %s it holds", ended.State, ended.Plan, held)
 	}
 	if made := goingAcceptances(t, w, issue); len(made) != 1 || made[0].EndCommit == nil || *made[0].EndCommit != held {
 		t.Fatalf("the issue holds the acceptances %+v, want run %s with its own end commit %s", made, run, held)
@@ -154,7 +189,7 @@ func TestCommandBarRecordsNoAcceptanceOfAnotherPersonsIssue(t *testing.T) {
 	t.Parallel()
 	w, issue, path := goingAcceptanceAsked(t, apitest.CommandWitnessBob)
 	ended := w.Ends(t, path)
-	if len(ended.Plan.Rows) != 1 || ended.Plan.Rows[0].State != "failed" || !strings.Contains(ended.Plan.Rows[0].Reason, "acceptance") {
+	if len(ended.Plan.Rows) != 1 || ended.Plan.Rows[0].State != "failed" || !strings.Contains(ended.Plan.Rows[0].Reason, "an issue it is the assignee of") {
 		t.Fatalf("the run ended %s with %+v, want its one row refused by the gate of the assignee", ended.State, ended.Plan)
 	}
 	if made := goingAcceptances(t, w, issue); len(made) != 0 {
