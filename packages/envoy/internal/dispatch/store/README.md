@@ -1827,6 +1827,7 @@ The post comes before the attempt because a Stop of a session locks its posts fi
 
 - Take the lock in a statement of its own, such as `lockIntentAttemptTx` and `LockRoleAttempts` do.
   A statement that waits for a row reads that row anew and every other row as it was before the wait, so a lock inside the write would judge what the holder left by the old rows.
+  In the opening of a write that takes its turn, `LockRows` only tries the lock and the opening runs again, so the end of a kept copy holds no issue while it waits for an attempt.
 
 - A statement that writes attempts of several issues holds the lock of each issue, or writes one attempt for each commit, as the renewal of claims does (`renewPendingIntentClaims`).
   At the commit, each change of an attempt writes its issue's row of `comment_watermarks` (`comment_deliveries_watermark`), in an order that the order of the attempts does not decide.

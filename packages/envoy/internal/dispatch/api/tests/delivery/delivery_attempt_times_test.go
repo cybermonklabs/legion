@@ -489,8 +489,8 @@ func TestARelayAsksBeforeEachSendWhetherTheAttemptIsStillItsOwn(t *testing.T) {
 			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 				"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
 			}, nil)
-			stamp := storetest.NewStatementGate()
-			rig := testserver.NewIntentRig(t, "TKN", listener, nil, testserver.TestServerOptions{Tracer: stamp})
+			clockRead := storetest.NewStatementGate()
+			rig := testserver.NewIntentRig(t, "TKN", listener, nil, testserver.TestServerOptions{Tracer: clockRead})
 			message := rig.IssueMessage(t, "a message to s-takes", "session:s-takes")
 			if row.tried {
 				apitest.SeedExec(t, rig.Database, "record this release's earlier try", `
@@ -528,7 +528,7 @@ func TestARelayAsksBeforeEachSendWhetherTheAttemptIsStillItsOwn(t *testing.T) {
 				return held
 			}
 			var before *stored
-			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
+			clockRead.Arm(readsTheSendClock, func(context.Context, *pgx.Conn) {
 				for _, statement := range row.meanwhile {
 					apitest.SeedExec(t, rig.Database, "change the attempt while the relay waits", statement, message)
 				}
@@ -562,6 +562,8 @@ func TestARelayAsksBeforeEachSendWhetherTheAttemptIsStillItsOwn(t *testing.T) {
 func stampsAFirstTry(data pgx.TraceQueryStartData) bool {
 	return strings.Contains(data.SQL, "comment_relay_first_tried_at = coalesce(")
 }
+
+func readsTheSendClock(data pgx.TraceQueryStartData) bool { return data.SQL == "select now()" }
 
 const attemptTimesLeftOut = "first try left out, stop left out"
 

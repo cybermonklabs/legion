@@ -22,11 +22,12 @@ type KeptDeliveryExpiry struct {
 	PostID     string
 }
 
-// LockRoleAttempts locks each attempt to deliver the post to the role, in the order of their numbers.
+// LockRoleAttempts locks each attempt to deliver the post to the role, in the order of their numbers (LockRows).
 func LockRoleAttempts(ctx context.Context, tx pgx.Tx, postID, role string) error {
-	return ExecLockWait(ctx, tx, `
+	_, err := LockRows(ctx, tx, `
 		select 1 from comment_deliveries where comment_id = $1 and target = 'role:' || $2
 		order by attempt for update`, postID, role)
+	return err
 }
 
 // RecordKeptDeliveryExpiry writes the end of a kept copy behind the locks of the attempts that it can end, so that a

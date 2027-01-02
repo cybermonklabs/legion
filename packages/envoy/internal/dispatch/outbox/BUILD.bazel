@@ -333,7 +333,7 @@ go_test(
         "answer_parties_test.go",
         "ask_answer_cases_test.go",
         "ask_opened_test.go",
-        "attempt_locks_test.go",
+        "attempt_locks_hooks_test.go",
         "attempt_test.go",
         "background_pass_test.go",
         "backlog_claims_test.go",
