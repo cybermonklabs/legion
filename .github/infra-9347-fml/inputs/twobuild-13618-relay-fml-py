@@ -1,0 +1,53 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+HEAD = '71206e0268048f68acb57f25a4c26ec9c48d1a93'
+OUTPUT = Path('/work/tmp/art/login-relay-fml')
+RESULT = Path('/work/tmp/art/login-relay-trace')
+DRIVER_PINS = {
+    'relay-trace.py': 'd60ee3474725623ee90f1f3c265ff4f8bc686969c8a93f4f9ba2119aa586f576',
+    'labels.txt': 'e4903515f1803886efd09121db3352f38b963778fb3805c1ed31167b00c32348',
+    'packed-reader.py': '29fcd126d177884cbf2dc4ae0eedb10ddac684c4d320de69512463d2cafedce4',
+    'packed-helpers.py': '76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90',
+}
+
+
+def sample_arm(sample, driver, output, result):
+    if result.exists():
+        raise FileExistsError(f'An earlier attempt still owns {result}')
+    arm = output / f'sample-{sample}'
+    arm.mkdir()
+    disk_before = shutil.disk_usage(output).free
+    argv = [sys.executable, '-I', str(driver), HEAD, str(sample)]
+    with (arm / 'worker.log').open('wb') as log:
+        exit_code = subprocess.run(argv, env={**os.environ, 'GOTOOLCHAIN': 'auto'},
+                                   stdout=log, stderr=subprocess.STDOUT).returncode
+    if result.is_dir():
+        result.rename(arm / result.name)
+    record = {'sample': sample, 'tested_sha': HEAD, 'argv': argv, 'exit': exit_code,
+              'client_cpus': len(os.sched_getaffinity(0)), 'free_before_bytes': disk_before,
+              'free_after_bytes': shutil.disk_usage(output).free}
+    (arm / 'arm.json').write_text(json.dumps(record, indent=2) + '\n')
+    print(f'Sample {sample} exited {exit_code}, evidence in {arm}', flush=True)
+    return exit_code
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ('1', '2'):
+        raise SystemExit('Expected one arm number, 1 or 2')
+    sample = int(sys.argv[1])
+    stage = Path(__file__).resolve().parent
+    OUTPUT.mkdir(parents=True)
+    status = sample_arm(sample, stage / 'relay-trace.py', OUTPUT, RESULT)
+    return status if status >= 0 else 128 - status
+
+
+if __name__ == 'preflight':
+    (Path(os.environ['RUNNER_TEMP']) / 'fml' / 'refresh.log').symlink_to('/dev/null')
+elif __name__ == '__main__':
+    raise SystemExit(main())

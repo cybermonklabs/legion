@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import socket
+import subprocess
+import tarfile
+import tempfile
+from types import SimpleNamespace
+
+PARENT = '117228044df89874565c21a464de6c580645a6ad'
+HEAD = '6d4c8eeaa74bda58ea2cf49a159e6393b68aefba'
+HEAD_TREE = 'b35b41fa9ed71f6fd0aae9e61d8568e89129879c'
+BASE = '6aadcf76db1030da8984e649d551a7ef3b3fea30'
+ROSTERS = {
+    'parent': ('parent-labels.txt', 45, 'be88fdcd10d7ce2be8d0901a516fd5729ee5e743d47336bff5855a85511205fa'),
+    'head': ('head-labels.txt', 74, '7c06ebe5a222c90214211350b2467b30bf3ebbd5578a040ea4f0e833ecc709cf'),
+}
+ORDER = ((1, 1, 'parent'), (1, 2, 'head'), (2, 1, 'head'), (2, 2, 'parent'),
+         (3, 1, 'parent'), (3, 2, 'head'))
+HELPER_URL = ('https://raw.githubusercontent.com/cybermonklabs/legion/a45f70b872cb496532f8fa055fcc97767e7883af/'
+              '.github/infra-9347-packed/packed_pairs.py')
+HELPER_SHA256 = '76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90'
+BAZEL_URL = 'https://releases.bazel.build/8.9.0/release/bazel-8.9.0-linux-x86_64'
+BAZEL_SHA256 = 'bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa'
+MARGIN = 'dispatch_full_margin_memory'
+GROUPS = {MARGIN: 9, 'dispatch_memory_cold_edit_': 16, 'dispatch_memory_stored_': 21,
+          'dispatch_memory_write_limits_': 7}
+GO_RUN = re.compile(r'^[\s\x16]*=== RUN\s+(Test\S+)\s*$')
+GO_RESULT = re.compile(r'^[\s\x16]*--- (PASS|FAIL|SKIP): (Test\S+) \(([\d.]+)s\)\s*$')
+PUBLIC = Path('/work/tmp/art/full-margin-15272-pairs')
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def download(url, path, checksum):
+    subprocess.run(['curl', '--fail', '--silent', '--show-error', '--location', '--connect-timeout', '15',
+                    '--max-time', '120', '--output', str(path), url], check=True, timeout=135)
+    require(digest(path) == checksum, f'wrong digest for {path.name}')
+
+
+def remote_config(path):
+    require(path is not None and path.is_file(), 'authorized rocq/legion-ci flags file is unavailable')
+    flags = path.read_text().splitlines()
+    fixed = {'--config=remote', '--remote_instance_name=rocq/legion-ci',
+             '--build_event_json_file_path_conversion=false', '--nobuild_event_json_file_path_conversion',
+             '--remote_cache_compression'}
+    prefixes = ('--remote_executor=', '--tls_certificate=', '--credential_helper=',
+                '--credential_helper_timeout=', '--remote_default_exec_properties=container-image=')
+    require(all(flag in fixed or flag.startswith(prefixes) for flag in flags), 'unexpected remote configuration option')
+    require({'--config=remote', '--remote_instance_name=rocq/legion-ci'} <= set(flags), 'wrong remote instance')
+    for prefix in (prefixes[0], prefixes[1], prefixes[2], prefixes[4]):
+        values = [flag.removeprefix(prefix) for flag in flags if flag.startswith(prefix)]
+        require(len(values) == 1 and bool(values[0]), f'expected exactly one {prefix} option')
+    image = next(flag.removeprefix(prefixes[4]) for flag in flags if flag.startswith(prefixes[4]))
+    require(re.search(r'@sha256:[0-9a-f]{64}$', image), 'remote worker image is not pinned')
+    return flags
+
+
+def checkout_parents(source):
+    # The controller's second checkout is intentionally shallow. Read the commit header.
+    commit = subprocess.check_output(['git', '-C', str(source), 'cat-file', 'commit', 'HEAD'],
+                                     text=True, timeout=30)
+    return [line[7:] for line in commit.split('\n\n', 1)[0].splitlines() if line.startswith('parent ')]
+
+
+def verify_sources(api, checkouts):
+    for arm, want, index, parent in (('head', HEAD, 1, PARENT), ('parent', PARENT, 0, BASE)):
+        source = checkouts[arm]
+        require(api['git'](source, 'rev-parse', 'HEAD') == want, f'incorrect {arm} checkout')
+        parents = checkout_parents(source)
+        require(len(parents) > index and parents[index] == parent, f'incorrect {arm} ancestry')
+        api['labels'](arm)
+    require(api['git'](checkouts['head'], 'rev-parse', 'HEAD^{tree}') == HEAD_TREE, 'incorrect delivery tree')
+    require(all((source / '.bazelversion').read_text().strip() == '8.9.0' for source in checkouts.values()),
+            'Bazel pins differ from 8.9.0')
+
+
+def ensure_base(source, log):
+    if subprocess.run(['git', 'cat-file', '-e', f'{BASE}^{{commit}}'], cwd=source,
+                      stdout=log, stderr=log, timeout=30).returncode:
+        # Fetch the exact snapshot tree if the controller had to use its shallow source fallback.
+        result = subprocess.run(['git', 'fetch', '--quiet', '--no-tags', '--depth=1', 'origin', BASE],
+                                cwd=source, stdout=log, stderr=log, timeout=300)
+        require(result.returncode == 0, 'comparison snapshot source is unavailable')
+
+
+def identity(remote, key):
+    keyed = lambda value: hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
+    boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    executor = next(f.removeprefix('--remote_executor=') for f in remote if f.startswith('--remote_executor='))
+    return {
+        'id': keyed(f'{socket.gethostname()}/{boot}'),
+        'affinity': sorted(os.sched_getaffinity(0)),
+        'executor_endpoint_id': keyed(executor),
+    }
+
+
+def overlaps(attempts):
+    selected = [a for a in attempts if a['strategy'] == 'remote' and a['start_ms'] > 0 and a['duration_ms'] > 0
+                and not (a['cached_locally'] or a['cached_remotely'])]
+    result = []
+    for action in selected:
+        if not action['label'].split(':', 1)[-1].startswith(MARGIN):
+            continue
+        start, end = action['start_ms'], action['start_ms'] + action['duration_ms']
+        neighbors = [{'label': other['label'], 'shard': other['shard'], 'worker': other['worker']}
+                     for other in selected if other is not action and start < other['start_ms'] + other['duration_ms']
+                     and other['start_ms'] < end]
+        result.append({'label': action['label'], 'shard': action['shard'], 'worker': action['worker'],
+                       'overlaps': neighbors})
+    return result
+
+
+def case_evidence(path):
+    starts, rows = {}, []
+    with path.open(errors='replace') as log:
+        for number, raw in enumerate(log, 1):
+            line = raw.rstrip('\r\n')
+            if match := GO_RUN.fullmatch(line):
+                starts[match[1]] = (number, line)
+            if match := GO_RESULT.fullmatch(line):
+                verdict, name, seconds = match.groups()
+                if name not in starts:
+                    continue
+                start, command = starts[name]
+                rows.append({'name': name, 'seconds': float(seconds), 'verdict': verdict,
+                             'run_line': start, 'run': command, 'verdict_line': number, 'result': line})
+    return rows
+
+
+def copy_evidence(raw, result, arm, key):
+    receipt = json.loads((raw / 'receipt.json').read_text())
+    argv = receipt.pop('argv', [])
+    receipt['measured_options'] = [arg for arg in argv if arg in {
+        '--config=ci', '--config=remote', '--jobs=256', '--nocache_test_results', '--remote_accept_cached=false',
+        '--build_tests_only', '--test_tag_filters=-manual', '--keep_going', '--noremote_local_fallback',
+        '--remote_download_minimal', '--flaky_test_attempts=1', '--test_timeout=60,300,900,4200',
+        '--remote_instance_name=rocq/legion-ci',
+    }]
+    for name in ('explicit_options', 'test_summaries', 'runner', 'host'):
+        receipt.pop(name, None)
+    receipt['route'] = 'controller client to Buildbarn rocq/legion-ci'
+    for attempt in receipt.get('test_attempts', []):
+        hostname = attempt.pop('hostname')
+        attempt['worker'] = hmac.new(key, hostname.encode(), hashlib.sha256).hexdigest() if hostname else 'UNKNOWN'
+    receipt['margin_placement'] = overlaps(receipt.get('test_attempts', []))
+    problems = receipt.setdefault('problems', [])
+    expected_targets = sum(label.split(':', 1)[-1].startswith(MARGIN) for label in receipt['labels'])
+    placement = receipt['margin_placement']
+    if len(placement) != expected_targets or not all(p['overlaps'] for p in placement):
+        problems.append(f'packing not demonstrated for every margin target ({len(placement)}/{expected_targets})')
+    targets = {label.split(':', 1)[-1] for label in receipt['labels']}
+    cases = []
+    for target in sorted(targets):
+        for log in sorted((raw / 'testlogs' / target).rglob('test.log')):
+            report = str(log.relative_to(raw))
+            cases.extend({**case, 'target': target, 'report': report} for case in case_evidence(log))
+    expected = GROUPS if arm == 'head' else {MARGIN: GROUPS[MARGIN]}
+    for prefix, count in expected.items():
+        names = [row['name'] for row in cases if row['target'].startswith(prefix) and '/' in row['name']]
+        if len(names) != count or len(set(names)) != count:
+            problems.append(f'Go leaf census for {prefix}: {len(set(names))}/{count} unique verdicts')
+    result.mkdir(parents=True)
+    with (result / 'cases.jsonl').open('w') as out:
+        for case in cases:
+            out.write(json.dumps(case) + '\n')
+    for target in sorted(targets):
+        if not target.startswith(MARGIN):
+            continue
+        for path in (raw / 'testlogs' / target).rglob('*.jsonl'):
+            destination = result / path.relative_to(raw)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with path.open() as source, destination.open('w') as out:
+                for line in source:
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:
+                        problems.append(f'malformed Go case ledger for {target}')
+                        continue
+                    out.write(json.dumps({k: row[k] for k in ('case', 'seconds', 'status', 'complete') if k in row}) + '\n')
+    (result / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    return receipt
+
+
+def store_arm(result, scratch):
+    store = os.environ.get('RT_STORE')
+    if store:
+        archive = scratch / f'{result.name}.tgz'
+        with tarfile.open(archive, 'w:gz') as bundle:
+            bundle.add(result, arcname=result.name)
+        subprocess.run([store, 'put', str(archive), f'full-margin-15272-pairs/{archive.name}'],
+                       check=True, timeout=120)
+
+
+def run_pairs(args):
+    flags = remote_config(args.remote_flags)
+    checkouts = {'head': Path.cwd(), 'parent': Path(os.environ['RT_SECOND_ROOT']).resolve()}
+    public = args.output
+    public.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory(dir='/work/tmp', prefix='15272-packed-private-') as name:
+        root = Path(name)
+        key = os.urandom(32)
+        private_flags = root / 'remote.flags'
+        private_flags.write_text('\n'.join(flags) + '\n')
+        private_flags.chmod(0o600)
+        helper, bazel = root / 'packed_pairs.py', root / 'bazel'
+        download(HELPER_URL, helper, HELPER_SHA256)
+        api = runpy.run_path(str(helper))
+        core = api['cmd_arm'].__globals__
+        core.update(PARENT=PARENT, HEAD=HEAD, BASE=BASE, SHAS={'parent': PARENT, 'head': HEAD}, ORDER=ORDER,
+                    HERE=args.inputs, LABEL_FILES={k: v[0] for k, v in ROSTERS.items()},
+                    LABEL_COUNT={k: v[1] for k, v in ROSTERS.items()},
+                    LABEL_SHA256={k: v[2] for k, v in ROSTERS.items()}, base_of=lambda _: BASE,
+                    client_identity=lambda remote, _: identity(remote, key))
+        expected = {'parent': PARENT, 'head': HEAD}
+        verify_sources(api, checkouts)
+        (root / 'arms').mkdir()
+        for arm, source in checkouts.items():
+            (root / 'arms' / arm).symlink_to(source, target_is_directory=True)
+        with (root / 'stage-git.log').open('wb') as log:
+            ensure_base(checkouts['head'], log)
+        download(BAZEL_URL, bazel, BAZEL_SHA256)
+        bazel.chmod(0o755)
+        api['cmd_stage'](SimpleNamespace(root=str(root)))
+        rows = []
+        for pair, position, arm in ORDER:
+            ident = f'{pair}-{position}-{arm}-{expected[arm][:12]}'
+            try:
+                api['cmd_arm'](SimpleNamespace(root=str(root), private=str(root / 'raw'), pair=pair,
+                                               position=position, mode='measure', bazel=str(bazel),
+                                               remote_flags=str(private_flags), signin_seconds=None))
+            except SystemExit:
+                if not (root / 'raw' / ident / 'receipt.json').is_file():
+                    raise
+            result = public / ident
+            receipt = copy_evidence(root / 'raw' / ident, result, arm, key)
+            rows.append(receipt)
+            print(json.dumps({'arm': ident, 'wall_s': receipt.get('build_and_test_wall_s'),
+                              'bazel_exit': receipt.get('bazel_exit'), 'problems': receipt['problems']}), flush=True)
+            store_arm(result, root)
+            if receipt.get('bazel_exit') not in (0, 3):
+                raise ValueError('Bazel failed before collecting a comparison arm')
+        clients = {json.dumps(r['client'], sort_keys=True) for r in rows}
+        images = {r['worker_image_digest'] for r in rows}
+        require(len(clients) == len(images) == 1, 'controller client or worker image changed within the comparison')
+        require(all(r.get('finished') and not r['problems'] for r in rows), 'one or more packed arms lacked evidence')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--inputs', type=Path, default=Path('/work/in'))
+    parser.add_argument('--output', type=Path, default=PUBLIC)
+    parser.add_argument('--remote-flags', type=Path,
+                        default=os.environ.get('LEGION_CI_REMOTE_FLAGS_FILE') or '/work/client/legion-ci.flags')
+    run_pairs(parser.parse_args())
+
+
+if __name__ == '__main__':
+    main()
