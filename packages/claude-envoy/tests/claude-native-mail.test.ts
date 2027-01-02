@@ -477,7 +477,7 @@ test("a message that Legion takes on names the session that sent it, also where 
   const client = {
     ...recordingClient([]),
     async findRecipient() {
-      run.process.identity.id = ELSEWHERE
+      run.process.identity.set(ELSEWHERE)
       return { state: "stopped", isHandedOn: true } as const
     },
     async send({ sourceSessionID }: Parameters<EnvoyClient["send"]>[0]) {
