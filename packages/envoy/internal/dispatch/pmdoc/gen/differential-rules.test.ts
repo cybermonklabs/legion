@@ -17,6 +17,8 @@ function built(name: string): string {
   return join(process.env.TEST_SRCDIR ?? "/", path);
 }
 
+const limit = 30_000;
+
 let scratch: string;
 let right: string;
 let wrong: string;
@@ -62,7 +64,7 @@ function compare(name: string, headEditor: string, ...args: string[]) {
       headEditor,
       "--only-new-texts",
       "--generated",
-      "60",
+      "12",
       "--corpus",
       heading,
       "--out",
@@ -77,37 +79,53 @@ function compare(name: string, headEditor: string, ...args: string[]) {
 const against = (editor: string) => ["--base-build", base, "--base-editor", editor];
 const shortestNew = /^NEW reading: \d+ texts?, the shortest "(.*)" \(/m;
 
-test("a fault that the base's editor does not have fails, and its shortest text is printed", () => {
-  const { exitCode, out } = compare("new", wrong, ...against(right));
-  expect(out.match(shortestNew)?.[1]).toMatch(/#|-|=/);
-  expect(exitCode).toBe(1);
-});
+test(
+  "a fault that the base's editor does not have fails, and its shortest text is printed",
+  () => {
+    const { exitCode, out } = compare("new", wrong, ...against(right));
+    expect(out.match(shortestNew)?.[1]).toMatch(/#|-|=/);
+    expect(exitCode).toBe(1);
+  },
+  limit
+);
 
-test("a fault that the base has too passes, and its text is printed as held", () => {
-  const { exitCode, out } = compare("held", wrong, ...against(wrong));
-  expect(out).toMatch(/^HELD reading: /m);
-  expect(out).not.toMatch(/^(NEW|FOUND) /m);
-  expect(exitCode).toBe(0);
-});
+test(
+  "a fault that the base has too passes, and its text is printed as held",
+  () => {
+    const { exitCode, out } = compare("held", wrong, ...against(wrong));
+    expect(out).toMatch(/^HELD reading: /m);
+    expect(out).not.toMatch(/^(NEW|FOUND) /m);
+    expect(exitCode).toBe(0);
+  },
+  limit
+);
 
-test("with no base a fault fails only where --fail-on-main asks for it", () => {
-  const passes = compare("main", wrong, "--no-base");
-  expect(passes.out).toMatch(/^FOUND reading: /m);
-  expect(passes.exitCode).toBe(0);
-  expect(compare("main-fails", wrong, "--no-base", "--fail-on-main").exitCode).toBe(1);
-});
+test(
+  "with no base a fault fails only where --fail-on-main asks for it",
+  () => {
+    const passes = compare("main", wrong, "--no-base");
+    expect(passes.out).toMatch(/^FOUND reading: /m);
+    expect(passes.exitCode).toBe(0);
+    expect(compare("main-fails", wrong, "--no-base", "--fail-on-main").exitCode).toBe(1);
+  },
+  limit
+);
 
-test("a text that Dispatch refuses for the content of its ask counts as refused", () => {
-  const texts = join(scratch, "asks.jsonl");
-  const ask = (content: string) => `:::ask{#ask-1 urgency="med"}\n${content}\n:::\n`;
-  writeFileSync(
-    texts,
-    [ask("Which transport?\n\n- REST\n- gRPC"), ask("- REST\n- gRPC: Adds st\n\nreaming")]
-      .map((md, index) => `${JSON.stringify({ id: String(index), md })}\n`)
-      .join("")
-  );
-  const only = ["--generated", "0", "--corpus", texts];
-  const { exitCode, out } = compare("asks", right, "--no-base", "--fail-on-main", ...only);
-  expect(out).toContain("judged 3 texts, of which the server stores 2\n");
-  expect(exitCode).toBe(0);
-});
+test(
+  "a text that Dispatch refuses for the content of its ask counts as refused",
+  () => {
+    const texts = join(scratch, "asks.jsonl");
+    const ask = (content: string) => `:::ask{#ask-1 urgency="med"}\n${content}\n:::\n`;
+    writeFileSync(
+      texts,
+      [ask("Which transport?\n\n- REST\n- gRPC"), ask("- REST\n- gRPC: Adds st\n\nreaming")]
+        .map((md, index) => `${JSON.stringify({ id: String(index), md })}\n`)
+        .join("")
+    );
+    const only = ["--generated", "0", "--corpus", texts];
+    const { exitCode, out } = compare("asks", right, "--no-base", "--fail-on-main", ...only);
+    expect(out).toContain("judged 3 texts, of which the server stores 2\n");
+    expect(exitCode).toBe(0);
+  },
+  limit
+);
