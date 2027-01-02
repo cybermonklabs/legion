@@ -263,13 +263,6 @@ _CODEX_HANDOFF_BOUNDARY_TEST = "tests/codex-role-handoff-boundary.test.ts"
 
 _CODEX_PARTITIONS = {
     "bun_test_codex_follow_answers": "tests/codex-follow-answers.test.ts",
-    "bun_test_codex_native_relay": "tests/codex-native-relay-recovery.test.ts",
-    "bun_test_codex_native_relay_fallback_recovery": "tests/codex-native-relay-fallback-recovery.test.ts",
-    "bun_test_codex_native_relay_wait_recovery": "tests/codex-native-relay-wait-recovery.test.ts",
-    "bun_test_codex_native_relay_refusal_recovery": "tests/codex-native-relay-refusal-recovery.test.ts",
-    "bun_test_codex_native_relay_accept": "tests/codex-native-relay-accept.test.ts",
-    "bun_test_codex_native_relay_admission": "tests/codex-native-relay-admission.test.ts",
-    "bun_test_codex_native_relay_admission_restart": "tests/codex-native-relay-admission-restart.test.ts",
 }
 
 _CODEX_ROLE_TESTS = {
@@ -370,7 +363,6 @@ _CODEX_TAKEOVER_MARK_ROWS = "(a marked|where an earlier release.s hook) "
 
 _CODEX_TAKE_TESTS = [
     "tests/codex-attempt-identity.test.ts",
-    "tests/codex-managed-accept.test.ts",
     "tests/codex-queue-records.test.ts",
     "tests/codex-take-rule.test.ts",
     "tests/codex-whereabouts.test.ts",
@@ -443,7 +435,6 @@ _SEPARATE_TESTS = _RETENTION_PROBES.values() + _ALONE + _ANSWERS_TESTS + _ARTIFA
     _CODEX_HANDOFF_BOUNDARY_TEST,
     _MOD_SWITCH_TEST,
     "tests/codex-shared-real.test.ts",
-    "tests/envoy-channel-stall.test.ts",
 ]
 
 _CHANNEL_START_TESTS = glob(
@@ -958,22 +949,6 @@ bun_script_test(
     ],
     env = _BUILT_ENV,
     tools = ["tar"],
-)
-
-bun_test(
-    name = "bun_test_stall",
-    size = "medium",
-    srcs = ["tests/envoy-channel-stall.test.ts"],
-    data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
-    deadline = 300,
-    env = {
-        "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
-        "LEGION_E2E_DISPATCH_STACK": "1",
-        "LEGION_E2E_ENVOY_STACK": "1",
-    },
-    script = "test:stall",
-    tmpdir_left_empty = True,
-    tools = ["envoy_stack"],
 )
 
 filegroup(

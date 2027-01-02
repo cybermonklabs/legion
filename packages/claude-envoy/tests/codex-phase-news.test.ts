@@ -115,3 +115,26 @@ test("a queue that closes while the attempt waits for the lock leaves the messag
   expect(place).not.toHaveBeenCalled()
   expect(await admission()).toBe("prepared")
 })
+
+test("a kept handoff is a candidate for each copy that shares its message or its event", async () => {
+  const home = await makeHome()
+  const source = {
+    home,
+    sessionID: Bun.randomUUIDv7(),
+    claimToken: "claim",
+    generation: 1,
+    retryLockedUntil: new AbortController().signal,
+  }
+  const made = await prepareManagedCodexHandoff(source, join(home, "inbox"), "1.json", {
+    dispatchMessageId: "message-1",
+    dispatchAttempt: 1,
+    content: "Ship it.",
+    eventId: "evt-agent-topic",
+  })
+  const keptFor = (messageId: string | undefined, eventId: string | undefined) =>
+    readManagedCodexHandoffsOf(source, { messageId, eventId })
+  expect(await keptFor("message-1", "evt-issue-topic")).toEqual([made])
+  expect(await keptFor(undefined, "evt-agent-topic")).toEqual([made])
+  expect(await keptFor("message-2", "evt-other")).toEqual([])
+  expect(await keptFor(undefined, undefined)).toEqual([])
+})
