@@ -9,27 +9,41 @@ import (
 
 // ClockReading is how far the clock of each server's machine stood ahead of this process's, in seconds, and
 // how much each answer can be wrong, which is half of the time that it took. The log's own servers come last.
+// Beside services that run already it holds the clocks of two servers alone: the one that leads the log and so
+// dates its messages, and the one that leads the mailboxes. Failed says why such a reading has no clocks.
 type ClockReading struct {
 	At      time.Time `json:"at"`
 	Ahead   []float64 `json:"ahead"`
 	Unknown []float64 `json:"unknown"`
+	Failed  string    `json:"failed,omitempty"`
 }
 
 const clockTries = 5
 
+func (r ClockReading) read(i int, ask func() (time.Time, error)) error {
+	for try := range clockTries {
+		asked := time.Now()
+		there, err := ask()
+		if err != nil {
+			return err
+		}
+		half := time.Since(asked) / 2
+		if try == 0 || half.Seconds() < r.Unknown[i] {
+			r.Ahead[i], r.Unknown[i] = there.Sub(asked.Add(half)).Seconds(), half.Seconds()
+		}
+	}
+	return nil
+}
+
 func (r *Rig) readClocks(ctx context.Context) (ClockReading, error) {
 	reading := ClockReading{Ahead: make([]float64, len(r.hosts)), Unknown: make([]float64, len(r.hosts))}
 	for i := range r.hosts {
-		for try := range clockTries {
-			var there time.Time
-			asked := time.Now()
-			if err := r.ask(ctx, i, askClock, memberAsk{}, &there); err != nil {
-				return reading, err
-			}
-			half := time.Since(asked) / 2
-			if try == 0 || half.Seconds() < reading.Unknown[i] {
-				reading.Ahead[i], reading.Unknown[i] = there.Sub(asked.Add(half)).Seconds(), half.Seconds()
-			}
+		err := reading.read(i, func() (there time.Time, err error) {
+			err = r.ask(ctx, i, askClock, memberAsk{}, &there)
+			return there, err
+		})
+		if err != nil {
+			return reading, err
 		}
 	}
 	return reading, nil
@@ -57,7 +71,11 @@ func (s *Sets) readClocks(ctx context.Context) (ClockReading, error) {
 
 // WatchClocks reads the clocks at once, every ten seconds, and at the stop that it returns.
 func (s *Sets) WatchClocks(ctx context.Context) (stop func() ([]ClockReading, error), err error) {
-	first, err := s.readClocks(ctx)
+	return watchClocks(ctx, s.readClocks)
+}
+
+func watchClocks(ctx context.Context, read func(context.Context) (ClockReading, error)) (stop func() ([]ClockReading, error), err error) {
+	first, err := read(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +90,7 @@ func (s *Sets) WatchClocks(ctx context.Context) (stop func() ([]ClockReading, er
 				done <- nil
 				return
 			}
-			reading, err := s.readClocks(watching)
+			reading, err := read(watching)
 			if watching.Err() != nil {
 				done <- nil
 				return
@@ -87,7 +105,7 @@ func (s *Sets) WatchClocks(ctx context.Context) (stop func() ([]ClockReading, er
 	return func() ([]ClockReading, error) {
 		end()
 		err := <-done
-		last, lastErr := s.readClocks(context.WithoutCancel(ctx))
+		last, lastErr := read(context.WithoutCancel(ctx))
 		if lastErr == nil {
 			readings = append(readings, last)
 		}

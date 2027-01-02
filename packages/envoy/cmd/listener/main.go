@@ -53,6 +53,7 @@ type listenerDeps struct {
 	legionKeyPolicy   legionKeyPolicy
 	checkWaitShutdown context.Context
 	programCalls      *programcalls.Front
+	checkWaitLimits   *checkWaitLimits
 }
 
 func (d *listenerDeps) clk() clock.Clock {

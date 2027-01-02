@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { HandoffSummary } from "../../api/types";
+import type { HandoffSummary } from "@legion/contracts";
 import handoffsBody from "./fixtures/handoffs.json";
 import { roundCounts } from "./round-counts";
 

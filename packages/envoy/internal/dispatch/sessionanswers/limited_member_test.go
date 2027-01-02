@@ -22,6 +22,10 @@ func limitedMemberFixture(t *testing.T) *answersFixture {
 	return f
 }
 
+// TestAnAgentListsALimitedMembersWordsOnlyWithALoginThatNamesTheirProject: a person and an agent with a login that names the limited
+// member's project list what that member wrote to a session: answers, comments, direct posts, and the comments that were made from
+// messages. An agent with no such login lists none of it, and is not told that an item of it went. The agent that asked lists an answer
+// to its own words.
 func TestAnAgentListsALimitedMembersWordsOnlyWithALoginThatNamesTheirProject(t *testing.T) {
 	t.Parallel()
 	f := limitedMemberFixture(t)
@@ -58,7 +62,20 @@ func TestAnAgentListsALimitedMembersWordsOnlyWithALoginThatNamesTheirProject(t *
 		f.event(direct.owner, "message.delivery", person, model.MessageDeliveryEventPayload{
 			MessageID: direct.ID, Attempt: 1, Delivery: "btw", SessionID: answersReader, State: "sent",
 		}, at.Add(time.Second))
-		return answered, []string{answered.ID, declined.ID, comment.ID, message.ID, direct.ID}
+		post := uuid.NewString()
+		f.exec(`insert into comments (id, direct_session_id, author, body, created_at) values ($1, $2, $3, 'A direct post.', $4)`,
+			post, answersReader, f.encode(person), at.Add(time.Second))
+		f.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+			values ($1, $2, 1, 'btw', $3, 'sent', $4)`, post, "session:"+answersReader, answersReader, at.Add(time.Second))
+		f.event(eventOwner{}, "comment.created", person, model.CommentEventPayload{Comment: model.Comment{
+			ID: post, DirectSessionID: new(answersReader), Author: person, Body: "A direct post.", CreatedAt: at.Add(time.Second),
+			Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
+		}}, at.Add(time.Second))
+		f.event(eventOwner{}, "comment.delivery", person, model.CommentDeliveryEventPayload{
+			CommentID: post, Target: "session:" + answersReader, Attempt: 1, Delivery: "btw", SessionID: new(answersReader),
+			State: "sent", DirectSessionID: new(answersReader),
+		}, at.Add(time.Second))
+		return answered, []string{answered.ID, declined.ID, comment.ID, message.ID, direct.ID, post}
 	}
 	ofAlice, full := write(alice)
 	ofBob, limited := write(bob)
@@ -84,17 +101,17 @@ func TestAnAgentListsALimitedMembersWordsOnlyWithALoginThatNamesTheirProject(t *
 	pool, newest := f.database.Pool, f.newest(t)
 	reads := map[string]func(model.Viewer) ([]model.SessionAnswer, error){
 		"at the present": func(viewer model.Viewer) ([]model.SessionAnswer, error) {
-			return List(t.Context(), pool, viewer, answersReader, week, false)
+			return List(t.Context(), pool, viewer, answersReader, week, false, false)
 		},
 		"at a cut": func(viewer model.Viewer) ([]model.SessionAnswer, error) {
-			return List(asof.WithCut(t.Context(), asof.CutAt(at.Add(time.Minute))), pool, viewer, answersReader, week, false)
+			return List(asof.WithCut(t.Context(), asof.CutAt(at.Add(time.Minute))), pool, viewer, answersReader, week, false, false)
 		},
 		"with a cursor": func(viewer model.Viewer) ([]model.SessionAnswer, error) {
-			_, items, err := ListAsOf(t.Context(), pool, viewer, answersReader, newest, week, week, false)
+			_, items, err := ListAsOf(t.Context(), pool, viewer, answersReader, newest, week, week, false, false)
 			return items, err
 		},
 		"after a cursor": func(viewer model.Viewer) ([]model.SessionAnswer, error) {
-			change, err := Changes(t.Context(), pool, viewer, answersReader, false, before, newest, week, false)
+			change, err := Changes(t.Context(), pool, viewer, answersReader, false, before, newest, week, false, false)
 			return change.Changed, err
 		},
 	}
@@ -145,7 +162,7 @@ func TestAnAgentListsALimitedMembersWordsOnlyWithALoginThatNamesTheirProject(t *
 	f.rewordAsk(oldOfAgent, "Which database, please?", at.Add(2*time.Minute), topic)
 	f.send()
 	for _, viewer := range viewers {
-		change, err := Changes(t.Context(), pool, viewer.of, answersReader, false, cursor, f.newest(t), week, false)
+		change, err := Changes(t.Context(), pool, viewer.of, answersReader, false, cursor, f.newest(t), week, false, false)
 		if err != nil {
 			t.Fatalf("%s reads what changed: %v", viewer.name, err)
 		}

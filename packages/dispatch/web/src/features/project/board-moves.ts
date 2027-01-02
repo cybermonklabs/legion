@@ -1,9 +1,8 @@
+import type { Issue, IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "@legion/contracts";
 import { useMutation } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
-
 import { ApiError, issuePatchRequest } from "../../api/client";
 import { boardMoveMutationKey } from "../../api/queries";
-import type { Issue, IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "../../api/types";
 import type { IssueStatus } from "../../lib/issue-status";
 import {
   cardClosesOverOpenChild,

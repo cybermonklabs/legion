@@ -8,19 +8,36 @@ load(":test_groups.bzl", "GROUP1", "GROUP3", "GROUP4", "listener_test_parts")  #
 _CI_WAIT_CLI = "TestCIWaitReportsDeliveryLossAndTimeoutToLegion"
 
 # keep
+_CI_WAIT_CLIS = [
+    _CI_WAIT_CLI,
+    "TestCIWaitLegionWaitsOutACallersFullLimitAndAsksGitHubNothing",
+]
+
+# keep
 _CI_WAIT = [
     "TestCIWaitChecksTheCurrentAttemptBeforeReturningRetainedSettlement",
+    "TestCIWaitCountsARenewedTokensWaitsAgainstItsPersonsLimit",
+    "TestCIWaitCountsAServicesIdentityAndBrokerTokensAsOneCaller",
     "TestCIWaitDeletesConsumerAfterCreateReplyIsLost",
     "TestCIWaitDrainsHTTPWhenAnAccountReadStalls",
+    "TestCIWaitFreesTheConsumerOfAWaitWhoseClientGoesAway",
+    "TestCIWaitFreesTheSlotOnlyOfACreateThatMadeNothing",
+    "TestCIWaitHoldsNoSlotForAWaitWhoseCreateNATSDenied",
+    "TestCIWaitHoldsNoSlotForAWaitWhoseCreateWasNeverSent",
     "TestCIWaitIgnoresAnExactReplayAcrossGenerationReset",
     "TestCIWaitKeepsAppVerdictAcrossGenerationReset",
+    "TestCIWaitKeepsTheSlotOfAConsumerItCouldNotDelete",
+    "TestCIWaitKeepsTheSlotOfAWaitWhoseCreateGotNoAnswer",
     "TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead",
     "TestCIWaitMergesRetainedCheckRuns",
     "TestCIWaitOrdersSettlementsForOneSHA",
     "TestCIWaitPreservesIndependentSettlementEvidence",
     "TestCIWaitRechecksTheAttemptAfterBrokerRefresh",
     "TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement",
+    "TestCIWaitRefusesACallerPastItsLimitWhileAnotherCallerIsAdmitted",
     "TestCIWaitRefusesARealBrokerTokenRevokedWhileWaiting",
+    "TestCIWaitRefusesAWaitPastTheListenersLimit",
+    "TestCIWaitRefusesAWaitWithABodyAndHoldsNothingForIt",
     "TestCIWaitRefusesAnObsoleteRecordUnderAnotherSpelling",
     "TestCIWaitReportsADeniedConsumerGrant",
     "TestCIWaitReportsCredentialExpiryWhenDeleteGetsNoReply",
@@ -46,6 +63,7 @@ go_library(
         "ci_repairs.go",
         "ci_verify.go",
         "ci_wait.go",
+        "ci_wait_limit.go",
         "edge_forwarded.go",
         "follows.go",
         "healthz.go",
@@ -273,7 +291,7 @@ listener_variant(
 listener_variant(
     name = "listener_test_loss_http",
     program = ":listener_test_plain",
-    visibility = ["//packages/envoy/internal/dispatch/access/losshttp:__pkg__"],
+    visibility = ["//packages/envoy/internal/lossdispatchtest/losshttp:__pkg__"],
     x_defs = dict(_STORE_WAIT_DEFS + [("main.brokerTokenGiveUpBuild", "none")]),
 )
 
@@ -315,6 +333,7 @@ go_test(
         "ci_repairs_fold_test.go",
         "ci_repairs_test.go",
         "ci_verify_test.go",
+        "ci_wait_limit_test.go",
         "ci_wait_test.go",
         "clickhouse_durable_test.go",
         "daemon_caller_test.go",
@@ -507,7 +526,7 @@ go_test_part(
     of = "listener_test",
     args = [
         "-test.run",
-        anchored([_CI_WAIT_CLI]),
+        anchored(_CI_WAIT_CLIS),
     ],
     data = ["//packages/daemon/cmd/legion"],
     deadline = 60,
@@ -579,6 +598,20 @@ exports_files(
     ["testdata/stalled-session-read-answer.json"],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "testdata/release_one_direct_post_frames.json",
+    ],
+    visibility = [
+        "//packages/contracts:__pkg__",
+        "//packages/daemon/internal/answerloop:__pkg__",
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/contracts:__pkg__",
     ],
 )
 

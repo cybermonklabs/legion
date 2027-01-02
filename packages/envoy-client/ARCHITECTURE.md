@@ -201,6 +201,7 @@ This package has no `AGENTS.md`.
   because the second is to replace the first at the same address and an installed command has to outlive that.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
+  The broker gives a token a past time only to a trade that names one, so a read command asks `GET /api/v1/whoami` for the past time of its token only where it did not trade that token itself or named one.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
   Every Dispatch and listener HTTP attempt, including the local proxy's upstream request, disables connection reuse: Bun can replay an idempotent request after a kept connection breaks, but its one-use proof is already spent.
   Only an explicit retry in the client or proxy can send another attempt, with a fresh proof and the original idempotency key where the write has one.
@@ -220,6 +221,16 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 ## Invariants
 
+- The shell runner accepts one command at a time for each session.
+Each host supplies the session identity, working directory and shell environment.
+  Hosts check the sender before invoking the runner.
+  The runner checks for a managed worker, shutdown and a session change before execution.
+  The command releases its place when it exits.
+  A slow handover to the agent cannot hold the reply or block the next command.
+  If the session closed before the report was ready, the reply says that the agent did not receive the output.
+  A timeout or host shutdown stops the command's process group.
+  Stopping a model turn does not.
+
 - Every inbound envelope renders through `renderInbound`, which never throws on a frame: a throw would fail every delivery of it.
   On the native path a card writes its sender's role with that role's project, which it reads from the sender's claim: the message's own project is the one it was sent to.
 
@@ -230,6 +241,17 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A frame that tells of a gap or a replaced stream moves the session's saved place at once only where the host answers that it stored the notice.
   A place saved before the notice would lose it at a kill, so a host that only holds the notice in memory, or cannot tell, answers nothing, and the place moves with the next message that it writes.
+  A loss without a listener key has its own notice ID.
+  The saved position keeps the waiting notice separate from the last confirmed loss.
+  On the first stream or the current stream, the client waits for that save before it answers `received`.
+  A failed write returns `nak` so the listener can send the frame again.
+  After a failed save, the client retries the write before it accepts another frame, even when the listener omits the gap flag.
+  The cursor stays before each refused frame until its redelivery.
+  After a restart the client uses the same ID, even if the listener no longer reports the loss.
+  Oh My Pi saves the notice in its replay journal.
+  Claude Code confirms it at the next turn after the write.
+  Codex keeps the line in the thread's inbox until a hook writes its full output.
+  An unread line starts no turn.
 
 - A host with durable records makes the effect durable, commits its completion record, then answers the relay `done`.
   A conversation effect names its original session, journal incarnation and exact saved entry or byte range.
@@ -363,6 +385,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - One function, `heldMessages` (`src/host/held-messages.ts`), tells Dispatch how many of a session's messages wait for its records, for the live agent view: the host says only when each wait starts and ends.
   A message that waits in the host's serial queue (`queued`) counts too while a message ahead of it in that queue waits for the records, since it cannot pass that message.
   The delivery coordinator names each of its questions as one to the records or one about the rows of the conversation (`waitsForRecords` in `src/host/record-delivery.ts`), so a host whose conversation lives outside its records counts only the first.
+  On the native path the mail host names its own waits too (`held` in `src/host/session-mail-host.ts`): those of a person's message, and of no other.
+  It reads the records before it asks for the message's row, since a host can wait for its records in that question too, and such a wait does not count.
+  One session has one reporter for both paths, since a second one would erase the first one's number.
   The number goes out once a message has waited 10 seconds, again when it changes, and as 0 when no message waits, at a clean end, and once at each start.
   An end waits only for a 0 that it owes, and tries that 0 again after a failure while the process runs.
   A host that can open one session twice takes its reporters from `heldMessagesOfSessions`: the later one of a session sends a count above 0 only once the earlier one's last request is answered, so a late 0 cannot erase it.
@@ -697,6 +722,17 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - Which token a session presents to the hub after each refusal, admission or end without an answer is one rule for this client and the Go one (`packages/envoy/natscred`), and `packages/envoy/natscred/testdata/refusals.json` holds both to it.
   A path-selecting host is the exception: "Transport selection" and "Credentials" above say which token it does not present again, and when it presents an admitted one again.
+
+- A session whose NATS connection is gone has lines of it in its log (`src/nats-outage.ts`), and these lines are never told to the agent.
+  On the native path the agent hears of a long silence all the same, by `session-outage.ts`.
+  A registration goes over HTTP and is accepted without that connection, so it says nothing of whether messages arrive and ends none of these lines.
+  After 60 s without a connection, and every 10 minutes after that, a line names the session, the number of dials, how long ago the last one began and what the last failed dial said.
+  The age of the last dial tells redials that have stopped from redials that all fail.
+  A dial that fails at the lookup of the server's name counts from that failure, since nats.js reports no beginning for it.
+  When the same connection stands again after such a line, one more says how long it was gone and how many dials that took.
+  Where the host opens a new connection in its place, no line says so.
+  Both paths write these lines.
+  On the native path `session mail waits for` and `session mail moves again` (`src/native/mail-log.ts`) say something else: mail can wait while the connection stands, and can go on waiting once it is back.
 
 - The `dispatch` command writes each answer, refusal and warning through one pair of writers, which show a control character as its escape.
   Two things go past them: the part of an answer that its command names as a stored text, where standard output is no terminal, and a body that is not JSON.

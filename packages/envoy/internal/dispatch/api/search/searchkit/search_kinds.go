@@ -26,8 +26,12 @@ func joinKeywordSearchArms(kinds SearchKinds, arms [len(SearchIndexedKinds)]stri
 ) keyword_arms(` + columns + `)`
 }
 
-func searchKindsCTE(arms, exclude string, seen int) string {
-	visible := refs.VisibleEnd(SearchRowKinds, `case arms.kind when 'document' then 'artifact' else arms.kind end`, `arms.id::text`, false, searchParam(seen))
+func searchKindsCTE(arms, exclude, shown string, seen int) string {
+	visibleEnd := refs.VisibleEndGated
+	if shown != "" {
+		visibleEnd = refs.VisibleEnd
+	}
+	visible := visibleEnd(SearchRowKinds, `case arms.kind when 'document' then 'artifact' else arms.kind end`, `arms.id::text`, false, searchParam(seen))
 	if exclude != "" {
 		visible = `not (` + exclude + `) and ` + visible
 	}
@@ -40,17 +44,15 @@ func searchKindsCTE(arms, exclude string, seen int) string {
 const (
 	searchIssueKind = iota
 	searchDocumentKind
-	searchCommentKind
+	SearchCommentKind
 	searchAskKind
-	searchMessageKind
 )
 
 var SearchIndexedKinds = [...]string{
 	searchIssueKind:    "issue",
 	searchDocumentKind: "document",
-	searchCommentKind:  "comment",
+	SearchCommentKind:  "comment",
 	searchAskKind:      "ask",
-	searchMessageKind:  "message",
 }
 
 type SearchKinds uint8
@@ -77,7 +79,7 @@ func (k SearchKinds) versionsOn(column string) string {
 		return "true"
 	case len(read) == 0:
 		return "false"
-	case k&(1<<searchCommentKind) == 0:
+	case k&(1<<SearchCommentKind) == 0:
 		return column + " not " + strings.TrimPrefix(k.exclusion(), "kind ")
 	default:
 		return column + " in ('" + strings.Join(read, "', '") + "')"
@@ -91,7 +93,7 @@ func (k SearchKinds) candidateKinds() SearchKinds {
 	return k
 }
 
-const searchMeaningUnindexedKinds = SearchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
+const searchMeaningUnindexedKinds = SearchKinds(1<<searchDocumentKind | 1<<SearchCommentKind)
 
 func (k SearchKinds) hasMeaningArm() bool {
 	return k|searchMeaningUnindexedKinds != SearchNoKind

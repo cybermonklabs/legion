@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The worker image now makes Legion's changes in Codex's adapter, as it does in the adapter of Claude Code.
+  Without them the launcher refuses each start of Codex, because the adapter does not say that it keeps the ID of a message.
+  No role runs Codex through the launcher yet, so no start was refused.
+time: 2027-01-02T04:50:00Z
+custom:
+  Issue: INFRA-8609

@@ -1,0 +1,47 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "closed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "due_date": {
+      "format": "date",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "status",
+    "closed_at",
+    "due_date"
+  ],
+  "type": "object"
+}

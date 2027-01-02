@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,7 +39,7 @@ const (
 )
 
 type recipientWorld struct {
-	*testserver.SightFixture
+	*routedrives.SightFixture
 	roles      *apitest.HeldRoles
 	statements *apitest.PoolStatements
 }
@@ -54,7 +55,7 @@ func newRecipientWorld(t *testing.T) *recipientWorld {
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleClaims: w.roles, Sessions: w.roles}, ids)
 	}
-	testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+	routedrives.SightFixtureOn(t, rig, func(f *routedrives.SightFixture) {
 		w.SightFixture = f
 		apitest.SeedExec(t, rig.Database, "place an agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, agentOfSeen, apitest.SightSeen)
 		claimed := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+f.Seen.Issue+"/claim",
