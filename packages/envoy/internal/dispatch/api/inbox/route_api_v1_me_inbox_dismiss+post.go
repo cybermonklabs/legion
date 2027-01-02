@@ -25,11 +25,13 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"newest_reply or unread_replies ID is not a UUID. (6) A restore includes seen_replies. A restore " +
 		"clears the marks without checking the displayed replies. (7) A filtered request includes " +
 		"seen_replies. The server reads the rows itself for that form. A dismissal also marks the thread " +
-		"read, so a dismissed thread counts as unread nowhere. A person's own answer, decline or approval " +
+		"read, so a dismissed thread counts as unread nowhere. The dismissal of an agent: row covers the replies " +
+		"that the caller may read. A person's own answer, decline or approval " +
 		"review that answers an approval request dismisses the ask's thread at the write's time in the " +
 		"same transaction. A person's own reply leaves the thread in the Inbox if it was there, and leaves " +
 		"it dismissed if it was dismissed. An Agent reply marks the unread replies individually. A later " +
-		"write by somebody else brings a dismissed thread back unread.",
+		"write by somebody else brings a dismissed thread back unread, and an Agent reply does so for each caller " +
+		"who may read it.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).dismissInbox(arg0, arg1)
 	},

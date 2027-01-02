@@ -5,9 +5,12 @@ package conversations_test
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
@@ -19,6 +22,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
+
+func clearTriggerUpdate(t *testing.T, tx pgx.Tx) string {
+	t.Helper()
+	var body string
+	if err := tx.QueryRow(t.Context(), `
+		select prosrc from pg_proc where oid = 'public.user_agent_comment_thread_dismissed_clear()'::regprocedure
+	`).Scan(&body); err != nil {
+		t.Fatalf("read the clear trigger's function: %v", err)
+	}
+	update := regexp.MustCompile(`update public\.user_agent_comment_thread_dismissed [^;]+`).FindString(body)
+	if !strings.Contains(update, "new.id") || !strings.Contains(update, "v_root") {
+		t.Fatalf("the clear trigger has no update of the conversation's dismissals:\n%s", body)
+	}
+	return strings.NewReplacer("new.id", "$1::text::uuid", "v_root", "$1::text::uuid").Replace(update)
+}
 
 // If this test fails because it is brittle, delete it.
 func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
@@ -84,10 +102,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			"user_agent_comment_thread_dismissed_login_dismissed_at", "user_agent_comment_thread_dismissed", "dismissed_at",
 		},
 		{
-			"the clear trigger's delete",
-			`delete from user_agent_comment_thread_dismissed
-				where comment_id = $1::text::uuid`,
-			[]any{cursorThread},
+			"the clear trigger's update", clearTriggerUpdate(t, tx), []any{cursorThread},
 			"user_agent_comment_thread_dismissed_pkey", "user_agent_comment_thread_dismissed", "",
 		},
 	} {
@@ -239,13 +254,13 @@ func TestAPersonsDirectRootsAreReadThroughTheirIndex(t *testing.T) {
 			t.Fatalf("seed the direct conversations: %v", err)
 		}
 	}
-	person := core.UnreadDirectRepliesArgsForTest("Person-7", nil)
+	person := inbox.UnreadDirectRepliesArgsForTest("Person-7")
 	for _, read := range []struct {
 		name, sql string
 		args      []any
 	}{
 		{"the Inbox's Agent rows", inbox.MyAgentInboxRowsQueryForTest, append(slices.Clone(person), nil)},
-		{"the unread count of the Agents badge", inbox.UserAgentStatesQueryForTest, person},
+		{"the unread count of the Agents badge", inbox.UserAgentStatesQueryForTest, []any{person[0], person[1], nil, nil, 0}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			var planJSON []byte
