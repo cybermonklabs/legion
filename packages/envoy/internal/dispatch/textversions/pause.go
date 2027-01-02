@@ -75,7 +75,7 @@ func (p *pauser) wait(ctx context.Context) error {
 			}
 			p.backends = backends
 		}
-		if p.backends < p.bound {
+		if p.backends < p.bound || p.bound > 0 {
 			if !p.pausedAt.IsZero() {
 				p.logger.LogAttrs(ctx, slog.LevelInfo, p.lines.Continues,
 					slog.Int("backends", p.backends), slog.Int("bound", p.bound),
