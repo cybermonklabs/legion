@@ -142,28 +142,40 @@ test("a message said while the session's rights change is formed under the new o
     expect(Object.keys(JSON.parse(body).sender)).toEqual(["session_id"]);
 });
 
-test.each(["the log is full", "the connection is gone", "there was no connection yet"])(
+test.each([
+  "the log is full",
+  "the connection is gone",
+  "there was no connection yet",
+  "the connection knew one of them",
+])(
   "a message said under two projects while %s carries the session's id alone once one is lost",
   async (why) => {
     const b = new SendsBench();
-    b.rights = rightsTo("ACME", "OPS");
+    const isGone = why === "the connection is gone";
+    const isGained = why === "the connection knew one of them";
+    b.rights = isGained ? rightsTo("ACME") : rightsTo("ACME", "OPS");
     b.isHubAway = why === "there was no connection yet";
     b.start();
     await b.run(100);
-    if (why === "the connection is gone") {
+    if (isGone || isGained) {
       b.isHubAway = true;
       b.connection?.break();
       await b.run(10);
-    } else b.turns.push("is full");
+      b.change(rightsTo("ACME", "OPS"));
+    }
+    b.otherwise = "is full";
     const { said } = toPeer();
     const to = { kind: "agent", session: PEER, project: "ACME" } as const;
     const word = lastWord(await b.sent({ to, said, roles: ["reviewer"] }));
     b.isHubAway = false;
-    while (why !== "the connection is gone" && b.tries.length === 0) await b.run(50);
+    if (!isGone) {
+      await b.run(60_000);
+      expect(b.tries.length).toBeGreaterThan(0);
+    }
+    b.otherwise = "stores";
     b.change(rightsTo("ACME"));
-    await b.run(60_000);
+    await b.run(600_000);
     expect(word.end?.outcome).toBe("stored");
-    expect(b.tries.length).toBeGreaterThan(0);
     for (const { body } of b.tries)
       expect(Object.keys(JSON.parse(body).sender)).toEqual(["session_id"]);
   }

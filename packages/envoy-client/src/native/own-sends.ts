@@ -102,10 +102,10 @@ interface Open {
   readonly name: string;
   readonly id: string;
   readonly to: SendTarget;
-  readonly form: (rights: CanonicalScope, saidUnder?: readonly string[]) => SessionSend;
+  readonly form: (rights: CanonicalScope, saidUnder: readonly string[]) => SessionSend;
   readonly first: Promise<SendAnswer>;
   readonly answer: (answer: SendAnswer) => void;
-  saidUnder: readonly string[] | undefined;
+  saidUnder: readonly string[];
   formed: { readonly send: SessionSend; readonly context: string } | undefined;
   bytes: number;
   tries: number;
@@ -138,7 +138,7 @@ function nameOf(to: SendTarget, key: string): string {
   }
 }
 
-function widestRights(to: SendTarget, saidUnder: readonly string[] = []): CanonicalScope {
+function widestRights(to: SendTarget, saidUnder: readonly string[]): CanonicalScope {
   const project = to.kind === "team" ? NO_PROJECT : to.project;
   const own = saidUnder.length > 0 ? saidUnder : ["A".repeat(PROJECT_KEY_MAX_BYTES)];
   return {
@@ -160,7 +160,7 @@ export class OwnSends implements SessionSends {
   readonly #closed = Promise.withResolvers<readonly GivenUpSend[]>();
   #bytes = 0;
   #link: SendLink | undefined;
-  #lastProjects: readonly string[] | undefined;
+  #lastProjects: readonly string[] = [];
   #hasNoRights = false;
   #closeBy: number | undefined;
   #cancelClose = nothing;
@@ -307,7 +307,7 @@ export class OwnSends implements SessionSends {
       ...(roles === undefined ? {} : { roles }),
     };
     const names = { id, at: Math.floor(clock.now()), ...(key === undefined ? {} : { key }) };
-    return (rights, saidUnder = []) => {
+    return (rights, saidUnder) => {
       const hasAll = saidUnder.every((project) => rights.projects.includes(project));
       const sender = {
         session,
@@ -353,7 +353,7 @@ export class OwnSends implements SessionSends {
     const { formed, to, isInDoubt } = open;
     if (formed !== undefined && (formed.context === context || (isInDoubt && to.kind !== "role")))
       return formed.send;
-    open.saidUnder ??= rights.projects;
+    if (formed === undefined) open.saidUnder = [...open.saidUnder, ...rights.projects];
     try {
       const send = open.form(rights, open.saidUnder);
       const bytes = sizeOf(send.body);

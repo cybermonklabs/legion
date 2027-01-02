@@ -1843,7 +1843,7 @@ An agent that sent a kept message again by itself would send it twice, so its ho
   One to an agent or a team keeps them once a try of it may have been stored.
   One that is said without a connection has none until then, since rights that have ended could put a private title on a topic that others read.
   Where the session has lost a project since it said the message, a new form of the message carries the session's id alone, since the title can be about that project.
-  A message from before the first connection counts as said under the projects of that connection.
+  A message that is said without a connection counts as said under the projects of the last connection and of the one that it first goes out on.
 
 - The room for a message is decided once, when it is said, and without a connection for its body under the projects of the last connection.
   So a message that was answered `kept` is never refused because the store is full.
