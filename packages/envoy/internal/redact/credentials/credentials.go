@@ -553,14 +553,17 @@ const (
 
 // curlWords reads the words of one line, text[from:to], for curlValues. A word is the value of an
 // option as a shell reads it: quoted and unquoted parts up to a blank or a backtick outside quotes
-// (joe:"my pass"), or the inside of a word that one pair of quotes holds whole. A run of
-// backslashes keeps the one byte after it in the word, a blank too, whatever the length of the run.
-// Each pair of quotes around a command doubles the backslashes before an escaped blank, so a shell's
-// a=1\;\ sid=… is a=1\\;\\ sid=… in a JSON string. In escapedOpens, a quote after backslashes opens a
+// (joe:"my pass"), or the inside of a word that one pair of quotes holds whole. In escapedOpens, a
+// run of backslashes keeps the one byte after it in the word, a blank too, whatever the length of
+// the run. Each pair of quotes around a command doubles the backslashes before an escaped blank, so
+// a shell's a=1\;\ sid=… is a=1\\;\\ sid=… in a JSON string. In escapedStays, as a shell reads the
+// command, an odd run keeps the one byte after it and an even run keeps none, so a blank after an
+// even run ends the word (-b a=1\\ -u joe:…). In escapedOpens, a quote after backslashes opens a
 // part that runs to the next same quote after exactly as many backslashes. A quote after more
 // backslashes belongs to a deeper pair (\"x=\\\"q r\\\"\"), and a quote after none belongs to
 // another value (the " of -b "a=1; sid=…" after joe:p\"q), so neither closes the part. In
-// escapedStays, a quote after backslashes is the one byte that the run keeps.
+// escapedStays, a quote after an odd run is the one byte that the run keeps, and a quote after an
+// even run opens a part.
 //
 // A part that no quote closes runs to to: the line's end, or the text's end where the line breaks
 // were taken out (withoutLineBreaks). This hides the lines after a value that holds one escaped
@@ -664,8 +667,10 @@ func (w *curlWords) end(at, way int) int {
 
 // next is where a word read in way goes on after text[i], or false where a blank or a backtick at
 // text[i] ends it. A quote opens a part that runs past its closing quote, or to to where none
-// closes it. A run of backslashes keeps the one byte after it, and in escapedOpens a quote after
-// the run opens a part.
+// closes it. In escapedOpens, a run of backslashes keeps the one byte after it, and a quote after
+// the run opens a part. In escapedStays, an odd run keeps the one byte after it, and an even run
+// keeps none: each pair of backslashes is one backslash of the word, so a blank after the run ends
+// the word and the next word is an option again (-b a=1\\ -u joe:…).
 func (w *curlWords) next(i, way int) (int, bool) {
 	switch c := w.text[i]; {
 	case c == '`' || curlBlank(c):
@@ -682,6 +687,8 @@ func (w *curlWords) next(i, way int) (int, bool) {
 			return w.to, true
 		case way == escapedOpens && (w.text[run] == '"' || w.text[run] == '\''):
 			return w.afterPart(run), true
+		case way == escapedStays && (run-i)%2 == 0:
+			return run, true
 		}
 		return run + 1, true
 	}

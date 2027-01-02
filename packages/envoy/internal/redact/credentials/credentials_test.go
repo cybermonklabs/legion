@@ -836,24 +836,43 @@ func TestSpansFindsACurlValueThatAnEscapedQuoteOpens(t *testing.T) {
 	}
 }
 
-// TestCurlSpansHidesEachCredentialOfTheQuotingCorpus: curlSpans shows none of the 60,000
-// credentials of a corpus of curl commands whose values are quoted and escaped in the ways the
-// reader must read. The corpus is drawn from a fixed seed, so each run reads the same corpus: 30,000
-// commands, each with two options of -u, -b, --cookie, --proxy-user and --oauth2-bearer. Each value
-// is in double quotes, in single quotes, or bare with its blanks, quotes, backslashes, ; and &
-// escaped. Pieces before and after each credential hold quotes, blanks and ; (; n="v w"). Each
-// command is as it is, in a JSON string, in a double-quoted argument to ssh, or in both. A
-// credential shows where one of its occurrences is outside every span that curlSpans returns.
-// Spans hides at least what curlSpans does, so a credential that Spans shows fails here too.
-//
-// The rule for each later change to the curl reader is that this count stays 0. Main's reader at
-// 1bec3f75, before this test, showed 7,878 of these credentials. Now it hides all 60,000, so
-// "shows no credential that main hides" and "shows no credential" are the same check. The corpus
-// is the INFRA-9590 reviewer's, in his draw order (review 6587358075 of #21980,
-// https://github.com/cybermonklabs/legion/pull/21980#pullrequestreview-6587358075). A change to
-// the draws makes a different corpus, which this count does not cover.
-func TestCurlSpansHidesEachCredentialOfTheQuotingCorpus(t *testing.T) {
-	t.Parallel()
+// showsOutside reports whether an occurrence of secret in text is outside every span of spans.
+func showsOutside(text, secret string, spans [][]int) bool {
+	for at := 0; ; at++ {
+		i := strings.Index(text[at:], secret)
+		if i < 0 {
+			return false
+		}
+		at += i
+		if !slices.ContainsFunc(spans, func(span []int) bool { return span[0] <= at && at+len(secret) <= span[1] }) {
+			return true
+		}
+	}
+}
+
+var (
+	// quotingSecrets are the credentials of each command of quotingCorpus, one for each option.
+	quotingSecrets = []string{"Zq81" + "LmPw", "Hk3q" + "Rt7v"}
+	// quotingWraps name the ways quotingCorpus wraps a command, by their index in quotedCommand.
+	quotingWraps = []string{"as they are", "in a JSON string", "in an argument to ssh", "in an argument to ssh in a JSON string"}
+)
+
+// quotedCommand is a command of quotingCorpus, and the index in quotingWraps of the way it is wrapped.
+type quotedCommand struct {
+	text string
+	wrap int
+}
+
+// quotingCorpus is a corpus of curl commands whose values are quoted and escaped in the ways the
+// reader must read, drawn from r in a fixed order, so a fixed seed gives the same corpus each run.
+// Each command has two options of -u, -b, --cookie, --proxy-user and --oauth2-bearer, one for each
+// of quotingSecrets, and -u and --proxy-user have joe: before their value. Each value is its
+// credential with up to three pieces before it and up to three after it, drawn from pieces, and
+// then, where end is not nil, end of the option's index (0 or 1), which may draw from r too. Each
+// value is in double quotes, in single quotes, or bare with its blanks, quotes, backslashes, ; and
+// & escaped. Each command is as it is, in a JSON string, in a double-quoted argument to ssh, or in
+// both.
+func quotingCorpus(r *rand.Rand, commands int, pieces []string, end func(option int) string) []quotedCommand {
 	doubleQuoted := func(s string) string { return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"` }
 	singleQuoted := func(s string) string { return `'` + strings.ReplaceAll(s, `'`, `'\''`) + `'` }
 	escaped := func(s string) string {
@@ -866,21 +885,7 @@ func TestCurlSpansHidesEachCredentialOfTheQuotingCorpus(t *testing.T) {
 		}
 		return b.String()
 	}
-	shows := func(text, secret string, spans [][]int) bool {
-		for at := 0; ; at++ {
-			i := strings.Index(text[at:], secret)
-			if i < 0 {
-				return false
-			}
-			at += i
-			if !slices.ContainsFunc(spans, func(span []int) bool { return span[0] <= at && at+len(secret) <= span[1] }) {
-				return true
-			}
-		}
-	}
-	r := rand.New(rand.NewPCG(7, 9))
-	pieces := []string{`; n="v w"`, `; q="x"`, "; a=1", ` m`, `"`, "$x", "b"}
-	value := func(secret string) string {
+	value := func(option int, secret string) string {
 		var b strings.Builder
 		put := func() {
 			for n := r.IntN(4); n > 0; n-- {
@@ -890,26 +895,24 @@ func TestCurlSpansHidesEachCredentialOfTheQuotingCorpus(t *testing.T) {
 		put()
 		b.WriteString(secret)
 		put()
+		if end != nil {
+			b.WriteString(end(option))
+		}
 		return b.String()
 	}
-	const commands = 30000
-	secrets := []string{"Zq81" + "LmPw", "Hk3q" + "Rt7v"}
-	wraps := []string{"as they are", "in a JSON string", "in an argument to ssh", "in an argument to ssh in a JSON string"}
-	shown := make([]int, len(wraps))
-	examples := make([][]string, len(wraps))
-	total := 0
+	corpus := make([]quotedCommand, 0, commands)
 	for range commands {
 		words := []string{"curl"}
-		for _, secret := range secrets {
+		for i, secret := range quotingSecrets {
 			option := []string{"-u", "-b", "--cookie", "--proxy-user", "--oauth2-bearer"}[r.IntN(5)]
-			v := value(secret)
+			v := value(i, secret)
 			if option == "-u" || option == "--proxy-user" {
 				v = "joe:" + v
 			}
 			words = append(words, option, []func(string) string{doubleQuoted, singleQuoted, escaped}[r.IntN(3)](v))
 		}
 		text := strings.Join(append(words, "https://x.test"), " ")
-		wrap := r.IntN(4)
+		wrap := r.IntN(len(quotingWraps))
 		switch wrap {
 		case 1:
 			text = `{"command":` + doubleQuoted(text) + `}`
@@ -918,27 +921,94 @@ func TestCurlSpansHidesEachCredentialOfTheQuotingCorpus(t *testing.T) {
 		case 3:
 			text = `{"command":` + doubleQuoted(`ssh h `+doubleQuoted(text)) + `}`
 		}
-		found := merged(curlSpans(text))
-		n := 0
-		for _, secret := range secrets {
-			if shows(text, secret, found) {
-				n++
+		corpus = append(corpus, quotedCommand{text, wrap})
+	}
+	return corpus
+}
+
+// TestCurlSpansHidesEachCredentialOfTheQuotingCorpus: curlSpans shows none of the credentials of four
+// corpora of 30,000 commands each (quotingCorpus), each drawn from a fixed seed:
+//   - the corpus, whose pieces hold quotes, blanks and ; (; n="v w");
+//   - the corpus with its pieces and \, \n and C:\d, which hold a backslash;
+//   - the corpus of the pieces ; a=1, m and b, whose first value ends in \;
+//   - the corpus with its pieces and \, \\, a\b and \\\, from another seed, whose values end in a run
+//     of none to four backslashes, so a value can end in an even run or an odd one.
+//
+// A credential shows where one of its occurrences is outside every span that curlSpans returns.
+// Spans hides at least what curlSpans does, so a credential that Spans shows fails here too. On a
+// failure the test logs, for each corpus and each wrap, the count shown and the shortest commands
+// that show one.
+//
+// The rule for each later change to the curl reader: this count stays 0.
+func TestCurlSpansHidesEachCredentialOfTheQuotingCorpus(t *testing.T) {
+	t.Parallel()
+	pieces := []string{`; n="v w"`, `; q="x"`, "; a=1", ` m`, `"`, "$x", "b"}
+	firstEndsInABackslash := func(option int) string {
+		if option == 0 {
+			return `\`
+		}
+		return ""
+	}
+	backslashes := rand.New(rand.NewPCG(7, 10))
+	endsInARun := func(int) string { return strings.Repeat(`\`, backslashes.IntN(5)) }
+	for _, c := range []struct {
+		name   string
+		corpus []quotedCommand
+	}{
+		{"the corpus", quotingCorpus(rand.New(rand.NewPCG(7, 9)), 30000, pieces, nil)},
+		{`the corpus with \, \n and C:\d`, quotingCorpus(rand.New(rand.NewPCG(7, 9)), 30000, append(slices.Clip(pieces), `\`, `\n`, `C:\d`), nil)},
+		{`the corpus whose first value ends in \`, quotingCorpus(rand.New(rand.NewPCG(7, 9)), 30000, []string{"; a=1", ` m`, "b"}, firstEndsInABackslash)},
+		{"the corpus whose values end in a run of backslashes", quotingCorpus(backslashes, 30000, append(slices.Clip(pieces), `\`, `\\`, `a\b`, `\\\`), endsInARun)},
+	} {
+		shown := make([]int, len(quotingWraps))
+		examples := make([][]string, len(quotingWraps))
+		total := 0
+		for _, command := range c.corpus {
+			found := merged(curlSpans(command.text))
+			n := 0
+			for _, secret := range quotingSecrets {
+				if showsOutside(command.text, secret, found) {
+					n++
+				}
+			}
+			if n > 0 {
+				shown[command.wrap] += n
+				total += n
+				examples[command.wrap] = append(examples[command.wrap], command.text)
 			}
 		}
-		if n > 0 {
-			shown[wrap] += n
-			total += n
-			examples[wrap] = append(examples[wrap], text)
+		if total == 0 {
+			continue
+		}
+		for wrap, texts := range examples {
+			slices.SortStableFunc(texts, func(a, b string) int { return len(a) - len(b) })
+			t.Logf("%s: %d credentials show in the commands %s, the shortest: %q", c.name, shown[wrap], quotingWraps[wrap], texts[:min(3, len(texts))])
+		}
+		t.Errorf("curlSpans shows %d of the %d credentials of %s, want 0", total, len(quotingSecrets)*len(c.corpus), c.name)
+	}
+}
+
+// TestCurlSpansHidesTheValueOfAnOptionAfterAnEvenRunOfBackslashes: where a value ends in an even run
+// of backslashes before a blank, a shell reads the run as half as many backslashes and the blank as
+// the end of the value (escapedStays). So the word after the blank is the next option, and its
+// value is hidden. A pair of quotes around the command (an argument to bash -c, a JSON string)
+// doubles the run.
+func TestCurlSpansHidesTheValueOfAnOptionAfterAnEvenRunOfBackslashes(t *testing.T) {
+	t.Parallel()
+	secret := "Zq81" + "LmPw"
+	for _, text := range []string{
+		`curl -b a=1\\ -u joe:` + secret + ` x`,
+		`curl -u joe:p\\ --oauth2-bearer ` + secret + ` x`,
+		`bash -c "curl -u joe:p\\\\ --oauth2-bearer ` + secret + ` x"`,
+		`{"cmd":"curl -u joe:p\\\\ -u ` + secret + ` x"}`,
+	} {
+		if spans := merged(curlSpans(text)); showsOutside(text, secret, spans) {
+			t.Errorf("curlSpans = %v in %q, want a span that holds %q", spans, text, secret)
+		}
+		if spans := Spans(text); showsOutside(text, secret, spans) {
+			t.Errorf("Spans = %v in %q, want a span that holds %q", spans, text, secret)
 		}
 	}
-	if total == 0 {
-		return
-	}
-	for wrap, texts := range examples {
-		slices.SortStableFunc(texts, func(a, b string) int { return len(a) - len(b) })
-		t.Logf("%d credentials show in the commands %s, the shortest: %q", shown[wrap], wraps[wrap], texts[:min(3, len(texts))])
-	}
-	t.Errorf("curlSpans shows %d of the %d credentials of the corpus, want 0", total, len(secrets)*commands)
 }
 
 // TestSpansFindsAnAzureSecretThatEndsInAMarkBeforeABlank: an Azure client secret may end in a -, a .
