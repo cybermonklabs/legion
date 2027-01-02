@@ -34,15 +34,7 @@ create function check_scope_owe_document_role() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   -- OLD is null on an insert and NEW on a delete, so each side names no issue there.
-  perform check_scope_owe_issue(owed.issue_key)
-  from (
-    select old.issue_key as issue_key
-    where old.role = 'verification' or (old.role is null and old.issue_key is not null and old.slug = 'verification-md')
-    union
-    select new.issue_key
-    where new.role = 'verification' or (new.role is null and new.issue_key is not null and new.slug = 'verification-md')
-  ) owed
-  where owed.issue_key is not null;
+  perform check_scope_owe_issue(coalesce(new.issue_key, old.issue_key));
   return null;
 end
 $$;
