@@ -1,7 +1,7 @@
 import type { AgentStateRow, AgentStreamSendState, CommentDelivery } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
-import type { AgentComment } from "../../api/types";
+import type { AgentComment } from "../../api/read-shapes";
 
 import { deliveryAttempts, failedSend, latestAttempt } from "../agents/attempts";
 import {

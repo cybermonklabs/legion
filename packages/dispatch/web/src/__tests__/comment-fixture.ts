@@ -8,7 +8,7 @@ import type {
   MessageWithTrees,
 } from "@legion/contracts";
 
-import type { AgentCommentRow } from "../api/types";
+import type { AgentCommentRow } from "../api/read-shapes";
 import { rootOf } from "../features/conversation/conversation-model";
 import { compareTimestamps } from "../lib/timestamps";
 

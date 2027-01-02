@@ -26,7 +26,7 @@ import { pressWithoutConnection } from "../../__tests__/held-press";
 import { ApiError, api } from "../../api/client";
 import { agentCommentsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { AgentCommentRow } from "../../api/types";
+import type { AgentCommentRow } from "../../api/read-shapes";
 import { PaintMark } from "../../components/list/paint-mark";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";

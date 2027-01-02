@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn } from
 import type {
   Actor,
   Agent,
+  CommentDelivery,
   CommentWithTrees,
   IssueAskRow,
   IssueCollaboratorAgent,
@@ -27,7 +28,6 @@ import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { CommentDelivery } from "../../api/types";
 import { issueDocumentCommentKey } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";

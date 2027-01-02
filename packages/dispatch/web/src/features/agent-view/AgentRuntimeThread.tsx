@@ -19,7 +19,7 @@ import {
   useState,
 } from "react";
 import { dispatchNow, subscribeDispatchClock } from "../../api/dispatch-clock";
-import type { AgentComment, AgentCommentRow } from "../../api/types";
+import type { AgentComment, AgentCommentRow } from "../../api/read-shapes";
 import {
   DISPATCH_TURN_PREFIX,
   dispatchId,

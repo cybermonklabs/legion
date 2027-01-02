@@ -1,7 +1,7 @@
 import type { CommentWithTrees, DisplayTree } from "@legion/contracts";
 import type { DirectPostInput } from "@legion/contracts/dispatch-api-v2";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentCommentRow } from "../../api/types";
+import type { AgentCommentRow } from "../../api/read-shapes";
 
 import { answeredId, rowPosts } from "../agents/exchange-delivery";
 import {

@@ -34,7 +34,7 @@ import { api } from "../../api/client";
 import { keepItemRefusals } from "../../api/item-refusals";
 import { agentCommentsQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { AgentComment, AgentCommentRow } from "../../api/types";
+import type { AgentComment, AgentCommentRow } from "../../api/read-shapes";
 import { afterComponents } from "../../components/after-components";
 import { dsHeight, dsMinHeight } from "../../components/design-controls";
 import { ownStopOf } from "../../components/focus-place";

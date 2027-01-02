@@ -54,8 +54,7 @@ import {
   userStateQuery,
 } from "./queries";
 import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
-import type { ShownArtifact } from "./read-shapes";
-import type { AgentCommentRow } from "./types";
+import type { AgentCommentRow, ShownArtifact } from "./read-shapes";
 import { isViewer } from "./write-events";
 
 const projectsKey = projectsQuery().queryKey;
