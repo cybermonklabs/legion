@@ -43,12 +43,6 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 		w.decided.reopen, w.changing.statusAuthority, w.decided.labelController); err != nil {
 		return nil, err
 	}
-	if input.Status != nil && read.Status == "todo" {
-		if err := refuseControllerTodoOnStoppedRoot(ctx, tx, lockProjectStatusControllerMatch, call.Writer,
-			key, before.Project, before.Parent, w.decided.afterParent); err != nil {
-			return nil, err
-		}
-	}
 	if err := boardrank.WriteRun(ctx, tx, w.columns.rankPlaced.Rewritten); err != nil {
 		return nil, err
 	}
