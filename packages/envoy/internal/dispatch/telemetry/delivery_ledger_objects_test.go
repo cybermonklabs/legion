@@ -185,6 +185,19 @@ func withoutField(t *testing.T, object, field string) string {
 	return jsonText(t, fields)
 }
 
+// negative is object's JSON text with its top-level integer field, 0 there, given as -1.
+func negative(t *testing.T, object, field string) string {
+	t.Helper()
+	zero, minus := `"`+field+`":0,`, `"`+field+`":-1,`
+	if field == "id" {
+		zero, minus = "{"+zero, "{"+minus
+	}
+	if strings.Count(object, zero) != 1 {
+		t.Fatalf("control: the object does not hold %s once: %s", zero, object)
+	}
+	return strings.Replace(object, zero, minus, 1)
+}
+
 // chString is text as a ClickHouse string literal.
 func chString(text string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(text) + "'"
@@ -351,9 +364,15 @@ func TestARecordKeepsEachObjectAsGitHubReturnedIt(t *testing.T) {
 // complete jobs record, a job without check_run_url is no answer for trial_measure, whose code
 // compares it (missing names it), and answers for deploy_state, whose code does not read it; a job
 // with every field answers for both; each job of a record that returned no objects, as main's
-// records are, answers for neither, missing each field the reader reads. renovate, whose scope names
-// no workflow kind, reads no row. A run without check_suite_node_id is no answer for spend_loader,
-// whose run rows carry it, and answers for deploy_state.
+// records are, answers for neither, missing each field the reader reads. A run without
+// check_suite_node_id is no answer for spend_loader, whose run rows carry it, and answers for
+// deploy_state. The view fails closed, so the reader sends its main read: a job with every field of
+// an incomplete record (short, total_count 2 for one job) answers no reader; every object answers 0
+// for renovate, whose scope names no workflow kind, and for a login no scope names; and once a
+// planted delivery_reader_fields lists no field of deploy_state's jobs, no job answers for
+// deploy_state until the migration's view is back. delivery_reader_fields holds each reader's
+// fields, ci_lane_alert's runs created_at among them (its one run's read, ci-lane-state.sh at
+// agent-infra 0859dd6a).
 func TestAnObjectThatLacksAFieldItsReaderReadsIsNoAnswerForThatReader(t *testing.T) {
 	store := ledgerStore(t)
 	const repository = "theorem-labs/agent-infra"
@@ -364,28 +383,79 @@ func TestAnObjectThatLacksAFieldItsReaderReadsIsNoAnswerForThatReader(t *testing
 	runs := runsRead(repository, "runs", base, base.Add(15*time.Minute-time.Second), ledgerRun(1301, 1, base.Add(time.Minute)), ledgerRun(1302, 1, base.Add(2*time.Minute)))
 	runObjects := returnedObjects(t, runs)
 	runObjects[1] = withoutField(t, runObjects[1], "check_suite_node_id")
-	recordReturned(t, store, "ci_lane_alert", returnedRead{jobs, jobObjects}, returnedRead{runs, runObjects})
+	short := jobsRead(repository, "short", 1304, 1, ledgerJob(13041, 1, "success"))
+	short.total, short.pages[0].total = 2, 2
+	recordReturned(t, store, "ci_lane_alert", returnedRead{jobs, jobObjects}, returnedRead{runs, runObjects}, returnedRead{short, returnedObjects(t, short)})
 	record(t, store, "spend_loader", jobsRead(repository, "typed-only", 1303, 1, ledgerJob(13031, 1, "success")))
+	if got := store.Query(t, telemetrytest.DispatchRows, "SELECT read_id, reason FROM events.authoritative_read_checks"+ledgerArgs(repository, ledgerSince())+
+		" ORDER BY read_id"); got != ledgerLines("returned\t", "runs\t", "short\tshort record", "typed-only\t") {
+		t.Fatalf("control: the records read\n%s\nwant short alone incomplete", got)
+	}
 
 	answers := func(login string) string {
-		return store.Query(t, telemetrytest.DispatchRows, "SELECT kind, run_id, job_id, answers, arrayStringConcat(missing, ',') FROM events.delivery_record_answers"+
+		return store.Query(t, telemetrytest.DispatchRows, "SELECT kind, run_id, job_id, complete, answers, arrayStringConcat(missing, ',') FROM events.delivery_record_answers"+
 			"(login = '"+login+"', repository = '"+repository+"', since = '"+chTime(ledgerSince())+"') ORDER BY kind, run_id, job_id")
 	}
+	noReader := ledgerLines("workflow_job\t1301\t13011\t1\t0\t", "workflow_job\t1301\t13012\t1\t0\t", "workflow_job\t1303\t13031\t1\t0\t",
+		"workflow_job\t1304\t13041\t0\t0\t", "workflow_run\t1301\t0\t1\t0\t", "workflow_run\t1302\t0\t1\t0\t")
 	for _, reader := range []struct{ login, want string }{
-		{"trial_measure", ledgerLines("workflow_job\t1301\t13011\t1\t", "workflow_job\t1301\t13012\t0\tcheck_run_url",
-			"workflow_job\t1303\t13031\t0\tcheck_run_url,conclusion,head_sha,id,name,run_attempt,run_id,status",
-			"workflow_run\t1301\t0\t1\t", "workflow_run\t1302\t0\t1\t")},
-		{"deploy_state", ledgerLines("workflow_job\t1301\t13011\t1\t", "workflow_job\t1301\t13012\t1\t",
-			"workflow_job\t1303\t13031\t0\tconclusion,id,name,run_attempt,runner_name,status,steps",
-			"workflow_run\t1301\t0\t1\t", "workflow_run\t1302\t0\t1\t")},
-		{"spend_loader", ledgerLines("workflow_job\t1301\t13011\t1\t", "workflow_job\t1301\t13012\t1\t",
-			"workflow_job\t1303\t13031\t0\tcompleted_at,conclusion,created_at,id,labels,name,runner_group_name,runner_name,started_at,status",
-			"workflow_run\t1301\t0\t1\t", "workflow_run\t1302\t0\t0\tcheck_suite_node_id")},
-		{"renovate", ""},
+		{"trial_measure", ledgerLines("workflow_job\t1301\t13011\t1\t1\t", "workflow_job\t1301\t13012\t1\t0\tcheck_run_url",
+			"workflow_job\t1303\t13031\t1\t0\tcheck_run_url,conclusion,head_sha,id,name,run_attempt,run_id,status",
+			"workflow_job\t1304\t13041\t0\t0\t", "workflow_run\t1301\t0\t1\t1\t", "workflow_run\t1302\t0\t1\t1\t")},
+		{"deploy_state", ledgerLines("workflow_job\t1301\t13011\t1\t1\t", "workflow_job\t1301\t13012\t1\t1\t",
+			"workflow_job\t1303\t13031\t1\t0\tconclusion,id,name,run_attempt,runner_name,status,steps",
+			"workflow_job\t1304\t13041\t0\t0\t", "workflow_run\t1301\t0\t1\t1\t", "workflow_run\t1302\t0\t1\t1\t")},
+		{"spend_loader", ledgerLines("workflow_job\t1301\t13011\t1\t1\t", "workflow_job\t1301\t13012\t1\t1\t",
+			"workflow_job\t1303\t13031\t1\t0\tcompleted_at,conclusion,created_at,id,labels,name,runner_group_name,runner_name,started_at,status",
+			"workflow_job\t1304\t13041\t0\t0\t", "workflow_run\t1301\t0\t1\t1\t", "workflow_run\t1302\t0\t1\t0\tcheck_suite_node_id")},
+		{"renovate", noReader},
+		{"no-such-login", noReader},
 	} {
 		if got := answers(reader.login); got != reader.want {
 			t.Errorf("the record's objects for %s:\n%s\nwant:\n%s", reader.login, got, reader.want)
 		}
+	}
+
+	if got, want := store.Query(t, telemetrytest.DispatchRows, "SELECT login, kind, arrayStringConcat(arraySort(groupArray(field)), ',') FROM events.delivery_reader_fields "+
+		"GROUP BY login, kind ORDER BY login, kind"), ledgerLines(
+		"ci_lane_alert\tworkflow_job\tcompleted_at,conclusion,id,name,run_attempt,run_id,status,steps",
+		"ci_lane_alert\tworkflow_run\tactor,check_suite_node_id,conclusion,created_at,display_title,event,head_branch,head_repository,head_sha,id,node_id,path,run_attempt,status",
+		"deploy_state\tworkflow_job\tconclusion,id,name,run_attempt,runner_name,status,steps",
+		"deploy_state\tworkflow_run\tactor,conclusion,display_title,event,head_branch,head_sha,id,run_attempt,status",
+		"spend_loader\tworkflow_job\tcompleted_at,conclusion,created_at,id,labels,name,runner_group_name,runner_name,started_at,status",
+		"spend_loader\tworkflow_run\tactor,check_suite_node_id,conclusion,created_at,event,head_branch,head_repository,head_sha,id,name,path,pull_requests,"+
+			"referenced_workflows,repository,run_attempt,status,triggering_actor,updated_at,workflow_id",
+		"trial_measure\tworkflow_job\tcheck_run_url,conclusion,head_sha,id,name,run_attempt,run_id,status",
+		"trial_measure\tworkflow_run\tcheck_suite_id,conclusion,created_at,event,head_sha,id,path,pull_requests,run_attempt,run_number,status,workflow_id"); got != want {
+		t.Errorf("the readers' fields are\n%s\nwant\n%s", got, want)
+	}
+
+	original := migrationStatement(t, strings.TrimPrefix(ledgerObjectsMigration, "schema/"), "CREATE OR REPLACE VIEW events.delivery_reader_fields")
+	planted := strings.Replace(original, "('deploy_state', 'workflow_job',", "('deploy_state', 'no_kind',", 1)
+	if planted == original {
+		t.Fatal("control: the migration's delivery_reader_fields has no row of deploy_state's jobs to plant")
+	}
+	schema := store.Client(telemetrytest.Schema)
+	restore := func(ctx context.Context) error { return schema.Exec(ctx, original) }
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := restore(ctx); err != nil {
+			t.Errorf("put delivery_reader_fields back: %v", err)
+		}
+	})
+	if err := schema.Exec(t.Context(), planted); err != nil {
+		t.Fatalf("plant a delivery_reader_fields that lists no field of deploy_state's jobs: %v", err)
+	}
+	if got, want := answers("deploy_state"), ledgerLines("workflow_job\t1301\t13011\t1\t0\t", "workflow_job\t1301\t13012\t1\t0\t", "workflow_job\t1303\t13031\t1\t0\t",
+		"workflow_job\t1304\t13041\t0\t0\t", "workflow_run\t1301\t0\t1\t1\t", "workflow_run\t1302\t0\t1\t1\t"); got != want {
+		t.Errorf("with no field of deploy_state's jobs listed, its objects are\n%s\nwant no job to answer:\n%s", got, want)
+	}
+	if err := restore(t.Context()); err != nil {
+		t.Fatalf("put delivery_reader_fields back: %v", err)
+	}
+	if got := answers("deploy_state"); !strings.HasPrefix(got, "workflow_job\t1301\t13011\t1\t1\t\n") {
+		t.Errorf("control: with the migration's delivery_reader_fields back, deploy_state's objects are\n%s\nwant its whole job to answer", got)
 	}
 }
 
@@ -532,10 +602,12 @@ func TestReturnedObjectsChangeNoCheckAndNoCoverage(t *testing.T) {
 // An insert whose returned objects are not the listed objects at their places is refused
 // (VIOLATED_CONSTRAINT): fewer or more objects than listed, two swapped, a job of another attempt,
 // status, conclusion or run, or without its run_id, an in-progress job without its conclusion key, an
-// id given as text, a run created at another time, a run without its created_at, and text that is no
-// JSON object, or JSON's null. Controls: the same reads with the objects GitHub returned are taken,
-// once each, and so are an in-progress job whose conclusion is null and whose id is past 2^53, and a
-// queued run whose conclusion and created_at are null.
+// id given as text, a run created at another time, a run without its created_at, a job whose id,
+// run_id or run_attempt is -1 and a run whose id or run_attempt is -1 where 0 is listed
+// (JSONExtractUInt reads -1 as 0), and text that is no JSON object, or JSON's null. Controls: the
+// same reads with the objects GitHub returned are taken, once each, and so are an in-progress job
+// whose conclusion is null and whose id is past 2^53, a queued run whose conclusion and created_at
+// are null, and a job and a run whose listed and returned integers are all 0.
 func TestAReturnedObjectIsTheListedObjectAtItsPlace(t *testing.T) {
 	store := ledgerStore(t)
 	const repository = "cybermonklabs/ledger-returned-places"
@@ -544,8 +616,11 @@ func TestAReturnedObjectIsTheListedObjectAtItsPlace(t *testing.T) {
 	runs := runsRead(repository, "runs", base, base.Add(15*time.Minute-time.Second), ledgerRun(1501, 1, base.Add(time.Minute)))
 	inProgress := jobsRead(repository, "jobs-in-progress", 1502, 1, ledgerObject{id: 9007199254740993, attempt: 1, status: "in_progress"})
 	queued := runsRead(repository, "runs-created-null", base.Add(15*time.Minute), base.Add(30*time.Minute-time.Second), ledgerObject{id: 1503, attempt: 1, status: "queued"})
+	zeroJobs := jobsRead(repository, "jobs-zero", 0, 0, ledgerJob(0, 0, "success"))
+	zeroRuns := runsRead(repository, "runs-zero", base.Add(30*time.Minute), base.Add(45*time.Minute-time.Second), ledgerRun(0, 0, base.Add(31*time.Minute)))
 	jobObjects, runObjects := returnedObjects(t, jobs), returnedObjects(t, runs)
 	inProgressObjects, queuedObjects := returnedObjects(t, inProgress), returnedObjects(t, queued)
+	zeroJobObjects, zeroRunObjects := returnedObjects(t, zeroJobs), returnedObjects(t, zeroRuns)
 	for _, want := range []struct{ object, field string }{{inProgressObjects[0], `"conclusion":null`}, {inProgressObjects[0], `"id":9007199254740993,`},
 		{queuedObjects[0], `"conclusion":null`}, {queuedObjects[0], `"created_at":null`}} {
 		if !strings.Contains(want.object, want.field) {
@@ -582,16 +657,21 @@ func TestAReturnedObjectIsTheListedObjectAtItsPlace(t *testing.T) {
 		{"an array", returnedRead{jobs, []string{"[15011]", jobObjects[1]}}},
 		{"text that is no JSON", returnedRead{jobs, []string{"id 15011", jobObjects[1]}}},
 		{"null", returnedRead{jobs, []string{"null", jobObjects[1]}}},
+		{"a job whose id is -1 where 0 is listed", returnedRead{zeroJobs, []string{negative(t, zeroJobObjects[0], "id")}}},
+		{"a job whose run_id is -1 where the record's is 0", returnedRead{zeroJobs, []string{negative(t, zeroJobObjects[0], "run_id")}}},
+		{"a job whose run_attempt is -1 where 0 is listed", returnedRead{zeroJobs, []string{negative(t, zeroJobObjects[0], "run_attempt")}}},
+		{"a run whose id is -1 where 0 is listed", returnedRead{zeroRuns, []string{negative(t, zeroRunObjects[0], "id")}}},
+		{"a run whose run_attempt is -1 where 0 is listed", returnedRead{zeroRuns, []string{negative(t, zeroRunObjects[0], "run_attempt")}}},
 	} {
 		if err := spendLoader.Exec(t.Context(), returnedInsert(refused.read)); !telemetry.IsCode(err, violatedConstraint) {
 			t.Errorf("spend_loader's record with %s = %v, want exception %d", refused.name, err, violatedConstraint)
 		}
 	}
 	recordReturned(t, store, "spend_loader", returnedRead{jobs, jobObjects}, returnedRead{runs, runObjects},
-		returnedRead{inProgress, inProgressObjects}, returnedRead{queued, queuedObjects})
+		returnedRead{inProgress, inProgressObjects}, returnedRead{queued, queuedObjects}, returnedRead{zeroJobs, zeroJobObjects}, returnedRead{zeroRuns, zeroRunObjects})
 	if got, want := store.Query(t, telemetrytest.DispatchRows, "SELECT read_id, length(returned) FROM events.authoritative_reads FINAL WHERE repository = '"+repository+"' ORDER BY read_id"),
-		ledgerLines("jobs\t2", "jobs-in-progress\t1", "runs\t1", "runs-created-null\t1"); got != want {
-		t.Errorf("the records of %s are\n%s\nwant the four the controls recorded, each with its objects, and no refused one:\n%s", repository, got, want)
+		ledgerLines("jobs\t2", "jobs-in-progress\t1", "jobs-zero\t1", "runs\t1", "runs-created-null\t1", "runs-zero\t1"); got != want {
+		t.Errorf("the records of %s are\n%s\nwant the six the controls recorded, each with its objects, and no refused one:\n%s", repository, got, want)
 	}
 }
 
