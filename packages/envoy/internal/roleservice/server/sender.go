@@ -39,7 +39,7 @@ func (o Own) Send(ctx context.Context, caller Caller, request native.RoleSendReq
 	}
 	answer, err := engine.Send(ctx, callerOf(caller), roleservice.SendRequest{
 		Role: request.Role, Project: request.Project, ID: request.PublicationID, Origin: origin, Mode: request.DeliveryMode,
-		Envelope: request.Envelope,
+		Envelope: request.Envelope, FromListener: caller.Subject.Kind == native.RoleCallerListener,
 	})
 	switch {
 	case errors.Is(err, roleservice.ErrListenerServes) && caller.Subject.Kind == native.RoleCallerListener:
@@ -54,6 +54,11 @@ func (o Own) Send(ctx context.Context, caller Caller, request native.RoleSendReq
 		return native.RoleSendAnswer{}, err
 	case err != nil:
 		return native.RoleSendAnswer{}, err
+	}
+	if !engine.Stands() && answer.Result != rolelease.SendUnavailable {
+		answer = rolelease.SendAnswer{
+			Result: rolelease.SendUnavailable, Reason: native.RoleUnavailableMaybeStored, RetryAfterMs: native.RoleUnavailableRetryMS,
+		}
 	}
 	reason := answer.Reason
 	switch {

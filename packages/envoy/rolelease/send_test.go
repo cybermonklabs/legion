@@ -328,6 +328,70 @@ func TestAnOutcomeOfAnEarlierReleaseNamesNeitherEventNorWords(t *testing.T) {
 	}
 }
 
+func TestAnOutcomeKeepsWhomToTellOfTheEnd(t *testing.T) {
+	stored := rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored, EventID: "e-1"}, Mailbox: "stream-1"}
+	for _, row := range []struct {
+		from rolelease.Sender
+		want string
+	}{
+		{fromSession, `"sent":{"dedupe_key":"key","sender_kind":"session","sender_principal":"ann","sender_session":"s9","notice_to":"notifications.envoy.notice.ACME.s9","notice_id":"` + nonce + `","notice_event_id":"` + event + `"}`},
+		{fromDispatch, `"sent":{"dedupe_key":"key","source_event_id":"source","sender_kind":"dispatch","sender_principal":"` + fromDispatch.Principal + `","sender_session":null,"notice_to":"notifications.envoy.kept.expired.legion-acme-acme-12-architect","notice_id":"` + nonce + `","notice_event_id":"` + event + `"}`},
+	} {
+		o := stored
+		o.Sent = new(copyOf(t, message(row.from)).Sent("key", "source"))
+		text, err := rolelease.EncodeOutcome(o)
+		if err != nil || !strings.Contains(string(text), row.want) {
+			t.Errorf("the outcome of a %s is stored as %s (%v), want it to hold %s", row.from.Kind, text, err, row.want)
+			continue
+		}
+		if got, err := rolelease.DecodeOutcome(text); err != nil || !reflect.DeepEqual(got, o) {
+			t.Errorf("%s is read as %+v (%v)", text, got, err)
+		}
+	}
+
+	whole := copyOf(t, message(fromSession)).Sent("key", "")
+	for name, spoil := range map[string]func(o *rolelease.Outcome){
+		"a refusal": func(o *rolelease.Outcome) {
+			o.Answer = rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendTooLarge}
+		},
+		"no dedupe key":                 func(o *rolelease.Outcome) { o.Sent.DedupeKey = "" },
+		"an event of Dispatch":          func(o *rolelease.Outcome) { o.Sent.SourceEventID = "source" },
+		"a sender that reads no notice": func(o *rolelease.Outcome) { o.Sent.NoticeTo = "" },
+		"no random id":                  func(o *rolelease.Outcome) { o.Sent.NoticeID = "1" },
+		"an unknown sender":             func(o *rolelease.Outcome) { o.Sent.From.Kind = "other" },
+	} {
+		o := stored
+		o.Sent = new(whole)
+		spoil(&o)
+		if text, err := rolelease.EncodeOutcome(o); err == nil {
+			t.Errorf("%s is stored as %s", name, text)
+		}
+	}
+}
+
+func TestAnEndKeepsWhomItsMessageNames(t *testing.T) {
+	ofCopy, before := copyOf(t, message(fromSession)).Sent("key", ""), copyOf(t, message(fromSession)).Sent("key of an earlier record", "")
+	stored := func(mailbox string, sent *rolelease.Sent) *rolelease.Outcome {
+		return &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: mailbox, Sent: sent}
+	}
+	for _, row := range []struct {
+		what         string
+		prev         *rolelease.Outcome
+		brings, want *rolelease.Sent
+	}{
+		{"no outcome, and a copy", nil, &ofCopy, &ofCopy},
+		{"an outcome that knows nobody, and a copy", stored("stream-1", nil), &ofCopy, &ofCopy},
+		{"an outcome that knows the sender, and no copy", stored("stream-1", &before), nil, &before},
+		{"both", stored("stream-1", &before), &ofCopy, &ofCopy},
+		{"an outcome of a mailbox that is gone", stored("stream-0", &before), nil, nil},
+	} {
+		end := rolelease.Outcome{Mailbox: "stream-1", Ended: rolelease.EndExpired, Sequence: 3, EndedAt: endedAt, Sent: row.brings}
+		if got := rolelease.EndOutcome(row.prev, end).Sent; got != row.want {
+			t.Errorf("%s: the end keeps %+v, want %+v", row.what, got, row.want)
+		}
+	}
+}
+
 func TestTheOutcomeSaysHowTheMessageEnded(t *testing.T) {
 	stored := rolelease.SendAnswer{Result: rolelease.SendStored, EventID: "e-2"}
 	delivered := rolelease.SendAnswer{Result: rolelease.SendDelivered, EventID: "e-1"}

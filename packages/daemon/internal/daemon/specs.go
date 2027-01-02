@@ -248,6 +248,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			}
 			spec.Repository, spec.CurrentRepository = repo, s.currentRepositoryOf(ctx, repo)
 		}
+		if task.Worker == "" {
+			task.Worker = c.Token
+		}
 		if task.usesTaskWorktree() {
 			worktree := task.taskWorktree(c.Issue)
 			spec.TaskWorktree = &worktree

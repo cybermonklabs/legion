@@ -477,7 +477,7 @@ func TestACopyThatCannotBeReadStopsNoOther(t *testing.T) {
 		strings.Repeat("2", 64): {Meta: good.Meta, Body: []byte("{\"topic\":\"\xff\"}")},
 		"short":                 {Meta: good.Meta, Body: good.Body},
 	} {
-		if err := s.world.Mail.Put(t.Context(), "notifications.envoy.mailbox.role.ACME.reviewer."+id, bad.Meta, bad.Body); err != nil {
+		if err := s.world.Mail.Put(t.Context(), "notifications.envoy.mailbox.role.ACME.reviewer."+id, bad.Meta, bad.Body, rolemailbox.Cutoff{}); err != nil {
 			t.Fatal(err)
 		}
 	}

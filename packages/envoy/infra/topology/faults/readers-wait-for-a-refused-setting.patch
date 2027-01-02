@@ -1,10 +1,10 @@
 diff --git a/packages/envoy/infra/topology/command.go b/packages/envoy/infra/topology/command.go
 --- a/packages/envoy/infra/topology/command.go
 +++ b/packages/envoy/infra/topology/command.go
-@@ -426,7 +426,7 @@
+@@ -552,7 +552,7 @@
+ 			made = append(made, changes...)
+ 			err = errors.Join(err, rolesErr)
  		}
- 		changes, err := reconcile.Apply(g.held.work, g.held, stores)
- 		made = append(made, changes...)
 -		if reconcile.OnlyRefusals(err) {
 +		if err == nil {
  			changes, absent, readersErr := reconcile.ApplyReaders(g.held.work, g.held, readers)

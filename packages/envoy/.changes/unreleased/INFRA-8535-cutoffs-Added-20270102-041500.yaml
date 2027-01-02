@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The role service does nothing for a role any more once a move has stopped the role's group. Each claim, release,
+  send, page and answer holds to the cutoff that the move writes into the store, also if the write was on its way
+  then: the caller hears `unavailable` and repeats the call. A receipt and a refusal still count while the group
+  leaves the service. The record of a send also keeps whom to tell if the message ends unread.
+time: 2027-01-02T04:15:00Z
+custom:
+  Issue: INFRA-8535

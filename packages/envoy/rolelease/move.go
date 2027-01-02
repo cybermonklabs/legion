@@ -14,8 +14,9 @@ const (
 	ActRelease Act = "release"
 	// ActGiveOut gives waiting messages to the holder of a role.
 	ActGiveOut Act = "give_out"
-	// ActReceipt and ActRefusal end a copy for its holder. Where the copy is gone the answer is done, on either side,
-	// and nobody has to ask who serves.
+	// ActReceipt and ActRefusal end a copy for its holder, in the store where it lies. Each side takes them, also while
+	// the other one serves: a holder can confirm a copy after its group has moved. Whether the caller holds the role is
+	// then for the side that serves to say. Where the copy is gone the answer is done.
 	ActReceipt Act = "receipt"
 	ActRefusal Act = "refusal"
 	// ActHeartbeat names the roles that a session holds.
@@ -187,6 +188,8 @@ func RouteCall(call Act, own Side, passedOn bool, sight GroupSight) Route {
 		return RouteKeep
 	case GoOnElsewhere:
 		switch {
+		case call == ActReceipt, call == ActRefusal:
+			return RouteServe
 		case passedOn && sight.Note.AtLeader:
 			return RouteSideChanged
 		case passedOn:

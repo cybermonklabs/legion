@@ -163,27 +163,17 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 	}
 }
 
-func TestTheJobReachesEachNewStoreThatHasARow(t *testing.T) {
+func TestTheJobReachesEachNewStore(t *testing.T) {
 	t.Parallel()
-	rowComesWith := map[string]string{
-		"ENVOY_ROLE_MAILBOXES_0":   "dispatch://INFRA-8535",
-		"ENVOY_ROLE_MAILBOXES_1":   "dispatch://INFRA-8535",
-		"ENVOY_ROLE_MAILBOXES_2":   "dispatch://INFRA-8535",
-		"ENVOY_ROLE_MAILBOXES_3":   "dispatch://INFRA-8535",
-		"KV_envoy_role_leases":     "dispatch://INFRA-8535",
-		"KV_envoy_role_succession": "dispatch://INFRA-8535",
-		"KV_envoy_role_outcomes":   "dispatch://INFRA-8535",
-	}
 	job := mustAccount(t, declared(t, StepNative, Inputs{}), TopologyAccount)
 	for _, a := range reviewed.Native().Accounts {
 		for _, store := range a.Stores {
 			declared := slices.ContainsFunc(topology.Declared(), func(s topology.Store) bool { return s.Name() == store.Stream })
-			issue, missing := rowComesWith[store.Stream]
-			require.NotEqual(t, declared, missing, "%s has a row, or %q brings it", store.Stream, issue)
+			require.True(t, declared, "%s has a row", store.Stream)
 			creates := slices.ContainsFunc(job.ServiceImports, func(i ServiceImport) bool {
 				return i.Subject == "$JS.API.STREAM.CREATE."+store.Stream && i.From == a.Name
 			})
-			require.Equal(t, declared, creates, "the job can create %s", store.Stream)
+			require.True(t, creates, "the job can create %s", store.Stream)
 		}
 	}
 }

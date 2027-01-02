@@ -18,7 +18,7 @@ const perPod = gcp.DispatchConnectionsPerPod
 
 const exampleMaxConnections = 900
 
-const previousReplicasNamesNoWorkload = "connectionBudget.previousReplicas.%s names no workload: its keys are server, for the single app or the api entry, and the name of each other role entry"
+const previousReplicasNamesNoWorkload = "connectionBudget.previousReplicas.%s names no workload: its keys are server, for the single app or the api entry, the name of each other role entry, and signInFrontend's name"
 
 func exampleConnectionBudget(server, otherDatabases int) *gcp.DispatchConnectionBudgetArgs {
 	return &gcp.DispatchConnectionBudgetArgs{

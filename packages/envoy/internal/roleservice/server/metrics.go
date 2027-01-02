@@ -17,6 +17,16 @@ const SendsMetric = "envoy_role_service_sends_total"
 // ReadyMetric is 1 while /readyz answers 200, and 0 while it does not.
 const ReadyMetric = "envoy_role_service_ready"
 
+// ServersMetric is 1 for each set of NATS servers to which the replica has its connections and where it has opened the
+// stores. /readyz does not say it of the native servers: a replica without them is ready, unless the rule of the NATS
+// versions refuses their build. On one set both values are those of that set.
+const ServersMetric = "envoy_role_service_servers_connected"
+
+const (
+	logServers    = "log"
+	nativeServers = "native"
+)
+
 const outcomeError = "error"
 
 const unknownCaller = "unknown"

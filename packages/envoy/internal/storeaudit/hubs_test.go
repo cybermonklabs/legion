@@ -19,6 +19,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/testnats/processhub"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -63,6 +65,13 @@ func (c *cluster) applyTable(t testing.TB) {
 		return "", false
 	})
 	c.did("the table's Apply: %v", changes)
+	for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
+		written, err := rolestore.CreateGroup(ctx, conn, key, roles.Group{Side: roles.GroupListener})
+		if err = errors.Join(err, written.CopyError); err != nil {
+			t.Fatalf("write the first record of %s: %v", key, err)
+		}
+	}
+	c.did("the admin wrote the first records of both role groups, as a run with first:%s does", bus.RoleGroupsBucket)
 }
 
 func (c *cluster) runSessionListener(t testing.TB) {
