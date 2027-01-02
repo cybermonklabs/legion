@@ -97,6 +97,7 @@ type podUpdateRig struct {
 	wakePace   func(supervise.Clock) supervise.WakePace
 	pod        podFacts
 	podAwaited bool
+	sent       []notify.Message
 }
 
 type askedRow struct {

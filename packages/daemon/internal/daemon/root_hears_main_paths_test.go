@@ -2,10 +2,9 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -34,31 +32,6 @@ const (
 	mainPathAsk  = "ask-1"
 )
 
-type rootHearsCall struct {
-	claim claim.Token
-	hears bool
-}
-
-type rootHearsCalls struct {
-	mu    sync.Mutex
-	calls []rootHearsCall
-}
-
-func (a *rootHearsCalls) about(id string) []rootHearsCall {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	var asked []rootHearsCall
-	for _, call := range a.calls {
-	}
-	return asked
-}
-
-func (a *rootHearsCalls) all() []rootHearsCall {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]rootHearsCall(nil), a.calls...)
-}
-
 type mainPathRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -70,15 +43,14 @@ type mainPathRig struct {
 	trees     *store.Store
 	sup       *supervisor
 	runner    *outbox
-	conn      *fake.Conn
 	token     claim.Token
-	asked     *rootHearsCalls
+	sent      []string
 	ran       int64
 	seq       int64
 	tick      int
 }
 
-func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
+func newMainPathRig(t *testing.T) *mainPathRig {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -88,15 +60,12 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	trees := outboxTreeStore(t, pool, mainPathRoot)
 	sup.deps.Store = keptClaimStore{Store: trees}
-	asked := &rootHearsCalls{}
-	if wired {
-	}
-	conn := fake.NewConn()
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	token := mustClaimToken(t, mainPathRoot, claim.RoleArchitect)
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	return &mainPathRig{
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	rig := &mainPathRig{
 		t: t, ctx: ctx, key: mainPathRoot, pool: pool, records: records, engine: engine, admission: admission,
-		trees: trees, sup: sup, conn: conn, token: token, asked: asked, seq: 10,
+		trees: trees, sup: sup, token: token, seq: 10,
 		runner: &outbox{
 			log: quietLogger(), pool: pool, dispatchProject: mainPathProject, records: records, supervisor: sup,
 			notices: &outboxPublisher{}, handlers: []intake.Handler{engine, admission},
@@ -107,6 +76,11 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		},
 	}
+	rig.runner.reportSender = func(_ context.Context, msg notify.Message) error {
+		rig.sent = append(rig.sent, msg.Text)
+		return nil
+	}
+	return rig
 }
 
 func (r *mainPathRig) waitingRoot() record.Issue {
@@ -185,39 +159,36 @@ func (r *mainPathRig) handBack() {
 
 func (r *mainPathRig) runStarts() {
 	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
-		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect' and id > $2 order by id`,
-		r.key, r.ran)
-	if err != nil {
-		r.t.Fatalf("read the architect's start rows: %v", err)
-	}
-	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
-		var out record.OutboxRow
-		return out, row.Scan(&out.ID, &out.Kind, &out.Issue, &out.Payload)
-	})
-	if err != nil {
-		r.t.Fatalf("scan the architect's start rows: %v", err)
-	}
+	queued := r.rowsOf("kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect' and id > $2", r.ran)
 	if len(queued) == 0 {
 		r.t.Fatalf("no architect start row of %s past row %d: the path queued none", r.key, r.ran)
 	}
-	for _, row := range queued {
-		row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)
-		switch err := r.runner.execute(r.ctx, row); {
-		case errors.Is(err, wait.ErrWaiting):
-			r.waitMachine()
-			continue
-		case err != nil:
-			r.t.Fatalf("run the architect start row %d: %v", row.ID, err)
-		}
-		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.FinishOutbox(r.ctx, tx, row.ID, row.LeaseToken)
-		}); err != nil {
-			r.t.Fatalf("finish the architect start row %d: %v", row.ID, err)
-		}
-		r.ran = row.ID
+	for _, id := range queued {
+		runLeased(r.t, r.runner, id)
 		r.waitMachine()
+		r.ran = id
 	}
+}
+
+func (r *mainPathRig) heard() []string {
+	r.t.Helper()
+	for _, id := range r.rowsOf("kind = 'agent_message' and id > $2", 0) {
+		runLeased(r.t, r.runner, id)
+	}
+	return r.sent
+}
+
+func (r *mainPathRig) rowsOf(where string, after int64) []int64 {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, "select id from outbox where issue = $1 and "+where+" order by id", r.key, after)
+	if err != nil {
+		r.t.Fatalf("read the rows of %s: %v", r.key, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		r.t.Fatalf("scan the rows of %s: %v", r.key, err)
+	}
+	return ids
 }
 
 func (r *mainPathRig) runSuspend() {
@@ -274,8 +245,9 @@ func (r *mainPathRig) bringUp() {
 		}
 	}
 	r.waitMachine()
+	r.heard()
 	if got := machine.Claim().State; !supervise.SaidReady(got) {
-		r.t.Fatalf("the architect after its ready = %s, want a claim that can be prompted", got)
+		r.t.Fatalf("the architect after its ready = %s, want a claim that can be told", got)
 	}
 }
 
@@ -306,8 +278,6 @@ func (r *mainPathRig) waitMachine() {
 		testwait.Returns(r.t, "the architect's machine's decisions in flight to end", machine.Wait)
 	}
 }
-
-func (r *mainPathRig) prompts() []fake.Prompt { return r.conn.Prompts() }
 
 type mainPath struct {
 	name string
@@ -395,81 +365,45 @@ func toldInPlacePath(r *mainPathRig) string {
 	return fmt.Sprintf("A person answered or replied in the thread of ask %s on %s", "ask-a", r.key)
 }
 
-func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
+func TestAStartOfTheRootTellsItsArchitectTheDecision(t *testing.T) {
 	t.Parallel()
 	for _, path := range mainPaths {
 		t.Run(path.name, func(t *testing.T) {
-			sent := map[bool]int{}
-			for _, wired := range []bool{true, false} {
-				rig := newMainPathRig(t, wired)
-				want := path.run(rig)
-				prompts := rig.prompts()
-				carried := 0
-				for _, prompt := range prompts {
-					if strings.Contains(prompt.Message, want) {
-						carried++
-					}
-				}
-				if len(prompts) == 0 || carried != 1 || !strings.Contains(prompts[len(prompts)-1].Message, want) {
-					t.Fatalf("RootHears wired=%t: the architect was prompted %d times with %+v, want its last prompt, and only it, carrying %q",
-						wired, len(prompts), prompts, want)
-				}
-				sent[wired] = len(prompts)
-				if !wired {
-					if asked := rig.asked.all(); len(asked) != 0 {
-						t.Fatalf("main's own behaviour asked RootHears %+v, want nothing asked with no answer wired", asked)
-					}
-					continue
-				}
-				asked := rig.asked.about(prompts[len(prompts)-1].DeliveryID)
-				if len(asked) == 0 {
-					t.Fatalf("the task prompted as %s was never put to RootHears; every root architect's task of a run is",
-						prompts[len(prompts)-1].DeliveryID)
-				}
-				for _, call := range asked {
-					if !call.hears || call.claim != rig.token {
-						t.Fatalf("RootHears answered %#v, want yes for the root architect's phase-less task of a run", call)
-					}
+			rig := newMainPathRig(t)
+			want := path.run(rig)
+			heard, carried := rig.heard(), 0
+			for _, text := range heard {
+				if strings.Contains(text, want) {
+					carried++
 				}
 			}
-			if sent[true] != sent[false] {
-				t.Fatalf("the architect was prompted %d times with RootHears wired and %d times with main's own behaviour; "+
-					"a task of a root that has an architect to hear it is sent either way", sent[true], sent[false])
+			if carried != 1 || !strings.Contains(heard[len(heard)-1], want) {
+				t.Fatalf("the architect was sent %q, want its last message, and only it, to say %q", heard, want)
 			}
 		})
 	}
 
-	t.Run("a task of a parked root is held, then superseded by the start of the root's next run", func(t *testing.T) {
-		rig := newMainPathRig(t, true)
+	t.Run("the words for a parked root end unsent, and the start of the root's next run keeps its decision", func(t *testing.T) {
+		rig := newMainPathRig(t)
 		rig.put(rig.waitingRoot())
 		ref := rig.decide(mainPathAsk)
 		rig.admitPass()
 		rig.runStarts()
 		rig.park()
 		rig.bringUp()
-		if got := rig.prompts(); len(got) != 0 {
-			t.Fatalf("the architect of a parked root was prompted %+v, want nothing: no run of the root owns it", got)
+		if got := rig.heard(); len(got) != 0 {
+			t.Fatalf("the architect of a parked root was sent %q, want nothing: no run of the root owns it", got)
 		}
 
 		rig.handBack()
 		rig.runStarts()
-		prompts := rig.prompts()
-		if len(prompts) != 1 || !strings.Contains(prompts[0].Message, workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(prompts[0].Message, ref) {
-			t.Fatalf("after the re-admission the architect was prompted %+v, want generation 2's own task alone, not the held task",
-				prompts)
-		}
-		asked := rig.asked.about(prompts[0].DeliveryID)
-		if len(asked) == 0 {
-			t.Fatalf("the task prompted as %s was never put to RootHears; every root architect's task of a run is", prompts[0].DeliveryID)
-		}
-		for _, call := range asked {
-			if !call.hears {
-				t.Fatalf("RootHears answered no for %#v after the root was admitted again, want yes", call)
-			}
+		heard := rig.heard()
+		if len(heard) != 1 || !strings.Contains(heard[0], workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(heard[0], ref) {
+			t.Fatalf("after the re-admission the architect was sent %q, want the words of generation 2 alone, without %s", heard, ref)
 		}
 		kept := keptDecisions(t, rig.pool, rig.records, rig.key)
 		if len(kept) != 1 || kept[0].Ref != ref || kept[0].HeldBy.Claim != "" || kept[0].ClaimedBy == 0 {
-			t.Fatalf("%s keeps %#v, want %s held by no delivery and claimed by the catch-up that names it", rig.key, kept, ref)
+			t.Fatalf("%s keeps %#v, want %s held by no claim and claimed by the catch-up that names it", rig.key, kept, ref)
 		}
 		named := false
 		for _, row := range catchUpRows(t, rig.pool, rig.key) {

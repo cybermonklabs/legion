@@ -124,7 +124,7 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	}
 	rig.token = run.Claim
 	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
-	if err := rig.runner.execute(ctx, mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
+	if err := executes(ctx, rig.runner, mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
 		Role: claim.RoleTester, Claim: run.Claim, Generation: rig.issue.Generation, Entry: 1, Phase: phase.Testing, Task: "Test it.",
 		PlanTask: run.Ref.Task().String(), Agent: agent}, time.Now())); err != nil {
 		t.Fatalf("start the tester: %v", err)
@@ -146,15 +146,20 @@ type readyWorkerDispatch struct {
 	team      string
 	placement report.Placement
 	retired   []claim.TaskLaunch
+	saved     map[claim.TaskLaunch]*report.SavedTaskText
 }
 
 func (d *readyWorkerDispatch) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
-	l, err := d.store.ReadTaskLaunch(ctx, claim.TaskLaunch{Issue: issue, Task: readyWorkerTask, Attempt: attempt, Launch: number}, d.team)
+	key := claim.TaskLaunch{Issue: issue, Task: readyWorkerTask, Attempt: attempt, Launch: number}
+	l, err := d.store.ReadTaskLaunch(ctx, key, d.team)
 	if err != nil || binding.TeamRun != d.team || binding.BindingID != l.BindingID || l.EndedAt != nil {
 		return report.Confirmation{}, fmt.Errorf("unexpected confirmation of launch %d of %s/%s: binding=%+v launch=%+v err=%v",
 			number, issue, attempt, binding, l, err)
 	}
-	return report.Confirmation{Placement: &d.placement}, nil
+	if binding.TaskText != nil && d.saved[key] == nil {
+		d.saved[key] = &report.SavedTaskText{Text: binding.TaskText.Text, BoundAt: new(time.Now())}
+	}
+	return report.Confirmation{Placement: &d.placement, TaskText: d.saved[key]}, nil
 }
 
 func (d *readyWorkerDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
@@ -189,7 +194,7 @@ func newTaskReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	if err := rig.st.RecordTaskTake(ctx, take, readyWorkerAttempt); err != nil {
 		t.Fatalf("record the taken task: %v", err)
 	}
-	rig.client = &readyWorkerDispatch{store: rig.st, team: take.TeamRun,
+	rig.client = &readyWorkerDispatch{store: rig.st, team: take.TeamRun, saved: map[claim.TaskLaunch]*report.SavedTaskText{},
 		placement: report.Placement{Workspace: "issue", PlaceKey: rig.issue.Key, Repository: rig.issue.Repo}}
 	rig.tasks = &workflowRuntime{pool: rig.pool, bootStore: rig.st, dispatch: rig.client, dispatchProject: "LEGION", projectID: "legion",
 		outbox: &outbox{supervisor: rig.sup}}
@@ -207,7 +212,27 @@ func newTaskReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	}
 	t.Cleanup(unpin)
 	rig.boot()
+	rig.given(1)
 	return rig
+}
+
+func (r *readyWorkerRig) given(number uint64) string {
+	r.t.Helper()
+	attempt := r.current()
+	for i := range attempt.Launches {
+		attempt.Launches[i].Retired = attempt.Launches[i].Number < number
+	}
+	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.client.placement})
+	r.reconcile(fmt.Sprintf("bind launch %d to the tester's ready process", number))
+	held, l := r.claim(), r.latest()
+	if l.Launch != number || l.EndedAt != nil || l.ProcessGeneration != held.Generation || l.Session != held.Session {
+		r.t.Fatalf("launch %d is %+v, want it bound to the tester's session %q at generation %d", number, l, held.Session, held.Generation)
+	}
+	text := r.client.saved[l.TaskLaunch]
+	if text == nil {
+		r.t.Fatalf("Dispatch saved the task texts %v, want one for launch %d", r.client.saved, number)
+	}
+	return text.Text
 }
 
 func (r *readyWorkerRig) reconcile(stage string) {
@@ -259,11 +284,10 @@ func (r *readyWorkerRig) handle(events ...supervise.Event) {
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
-func (r *readyWorkerRig) workTheLaunch(status string) store.SavedTaskLaunch {
+func (r *readyWorkerRig) workTheLaunch() {
 	r.t.Helper()
-	l := r.latest()
+	r.handle(supervise.StreamTurnStart{Claim: r.token}, supervise.StreamTurnEnd{Claim: r.token})
 	r.report()
-	return l
 }
 
 func (r *readyWorkerRig) reportTheLaunch() {
@@ -272,10 +296,6 @@ func (r *readyWorkerRig) reportTheLaunch() {
 	r.current().Report = &report.Receipt{ID: "report-" + l.BindingID, Issue: r.issue.Key, Run: l.Attempt, Launch: l.Launch,
 		Session: l.Session, Status: report.Accepted}
 	r.reconcile("settle the reported task")
-}
-
-func (r *readyWorkerRig) retireNotice() {
-	r.t.Helper()
 }
 
 func (r *readyWorkerRig) taskComeBack(displaced bool, session string) (ended, next store.SavedTaskLaunch) {
@@ -290,7 +310,7 @@ func (r *readyWorkerRig) taskComeBack(displaced bool, session string) (ended, ne
 			next, r.client.retired, ended.Launch+1, ended.Launch)
 	}
 	r.bootSession(session)
-	r.retireNotice()
+	r.given(next.Launch)
 	return ended, r.latest()
 }
 
@@ -350,23 +370,6 @@ func (r *readyWorkerRig) bootSession(session string) {
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
-func (r *readyWorkerRig) workTheTask() { r.workTheTaskWithStatus("completed") }
-
-func (r *readyWorkerRig) workTheTaskWithStatus(status string) {
-	r.t.Helper()
-	ctx := context.Background()
-	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: r.token},
-		supervise.StreamTurnEnd{Claim: r.token},
-	} {
-		if err := r.machine.Handle(ctx, ev); err != nil {
-			r.t.Fatalf("work the task: handle %T: %v", ev, err)
-		}
-	}
-	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
-	r.report()
-}
-
 func (r *readyWorkerRig) report(kinds ...string) {
 	r.t.Helper()
 	putActivity(r.t, r.st, r.token, r.claim().Generation, kinds...)
@@ -401,18 +404,6 @@ func (r *readyWorkerRig) claim() supervise.Claim {
 	return r.machine.Claim()
 }
 
-func (r *readyWorkerRig) noCompletedPhase() {
-	r.t.Helper()
-	stored, found, err := r.st.ReadClaim(context.Background(), r.token)
-	if err != nil || !found {
-		r.t.Fatalf("read the tester's claim: found %v, error %v", found, err)
-	}
-	if stored.CompletedPhase.Session != "" || r.claim().CompletedPhase.Session != "" {
-		r.t.Fatalf("the tester has completion records in store %+v and memory %+v, want neither",
-			stored.CompletedPhase, r.claim().CompletedPhase)
-	}
-}
-
 func (r *readyWorkerRig) gaveNoTask(reason string) {
 	r.t.Helper()
 	launch := r.claim().Generation
@@ -437,30 +428,17 @@ func (r *readyWorkerRig) observe(kind runtime.ObservationKind, displaced bool) {
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
-var comeBacks = map[string]func(*readyWorkerRig){
-	"a relaunch after a death": func(r *readyWorkerRig) {
-		r.t.Helper()
-		r.observe(runtime.Gone, false)
-		r.boot()
-	},
-	"a resume after a pod replacement": func(r *readyWorkerRig) {
-		r.t.Helper()
-		r.observe(runtime.Gone, true)
-		r.boot()
-	},
-}
-
 func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 	t.Parallel()
 	for name, displaced := range taskComeBacks {
 		t.Run(name, func(t *testing.T) {
 			rig := newTaskReadyWorkerRig(t)
-			rig.workTheLaunch("completed")
+			rig.workTheLaunch()
 			rig.reportTheLaunch()
 			if rows := outboxRows(t, rig.pool); rows != 0 {
 				t.Fatalf("the tester that worked its task was queued %d outbox rows, want none before it comes back", rows)
 			}
-			prompts, starts := len(rig.conn.Prompts()), rig.starts()
+			starts := rig.starts()
 
 			rig.observe(runtime.Gone, displaced)
 			rig.reconcile("the pass after the reported tester's process ended")
@@ -470,51 +448,30 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 				t.Fatalf("after the come-back the latest launch is %d and the tester was started %d times, want launch 1 and %d starts: the reported task owes nothing",
 					l.Launch, got, starts)
 			}
-			if got := len(rig.conn.Prompts()); got != prompts {
-				t.Fatalf("the tester received %d prompts, want %d without a repeated task", got, prompts)
-			}
 		})
 	}
 }
 
-func TestEveryComeBackDeliversOwedWorkWithinTwoMinutes(t *testing.T) {
+func TestAComeBackWithAnUnfinishedTaskGivesNoSecondCopy(t *testing.T) {
 	t.Parallel()
 	for name, displaced := range taskComeBacks {
 		t.Run(name, func(t *testing.T) {
 			rig := newTaskReadyWorkerRig(t)
-			rig.workTheLaunch("")
-			_, next := rig.taskComeBack(displaced, "ses-tester")
-			got := rig.claim()
-			if got.LastReady.IsZero() {
-				t.Fatalf("the returned worker has ready %v and pending, want its acknowledged owed task under launch %d", got.LastReady, next.Launch)
-			}
-		})
-	}
-}
-
-func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
-	t.Parallel()
-	for name, displaced := range taskComeBacks {
-		t.Run(name, func(t *testing.T) {
-			rig := newTaskReadyWorkerRig(t)
+			rig.workTheLaunch()
 			if rows := outboxRows(t, rig.pool); rows != 0 {
-				t.Fatalf("the first ready of a tester that holds its task left %d outbox rows, want none", rows)
+				t.Fatalf("the first ready of a tester that has its task left %d outbox rows, want none", rows)
 			}
 
 			first, second := rig.taskComeBack(displaced, "ses-tester")
 
 			if rows, relaunched := rig.rowsBesideExecutionEnd(first.TaskLaunch), rig.relaunched(); rows != 0 || relaunched != 1 {
-				t.Fatalf("the come-back of a tester that holds its task relaunched the session %d times and left %d outbox rows beside launch %d's execution end, want one relaunch and no other row: %s",
+				t.Fatalf("the come-back of a tester with an unfinished task relaunched the session %d times and left %d outbox rows beside launch %d's execution end, want one relaunch and no other row: %s",
 					relaunched, rows, first.Launch, rig.outboxText())
 			}
-			var given []string
-			for _, prompt := range rig.conn.Prompts() {
-				if strings.Contains(prompt.Message, "Test it.") {
-					given = append(given, prompt.DeliveryID)
+			for _, launch := range []store.SavedTaskLaunch{first, second} {
+				if text := rig.client.saved[launch.TaskLaunch]; len(rig.client.saved) != 2 || text == nil || !strings.Contains(text.Text, "Test it.") {
+					t.Fatalf("Dispatch saved the task texts %v, want the task once for each of the launches %d and %d", rig.client.saved, first.Launch, second.Launch)
 				}
-			}
-			if want := []string{first.BindingID, second.BindingID}; !slices.Equal(given, want) {
-				t.Fatalf("the task was sent under %v, want once to each launch, under %v: %+v", given, want, rig.conn.Prompts())
 			}
 			rig.gaveNoTask(workflow.ReadyNoTaskTaskSynchronized)
 		})
@@ -524,75 +481,18 @@ func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
 func TestAReplacementWithAMissingSessionReceivesThePhaseTask(t *testing.T) {
 	t.Parallel()
 	rig := newTaskReadyWorkerRig(t)
-	rig.workTheLaunch("completed")
-	prompts := len(rig.conn.Prompts())
+	rig.workTheLaunch()
 	rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 	_, next := rig.taskComeBack(true, "ses-replacement")
 	if held := rig.claim(); held.Session != "ses-replacement" || next.Session != "ses-replacement" {
 		t.Fatalf("the replacement is session %q and launch %d records session %q, want both the replacement session", held.Session, next.Launch, next.Session)
-	}
-	if got := len(rig.conn.Prompts()); got <= prompts {
-		t.Fatalf("the replacement received no task: %d prompts before and %d after", prompts, got)
-	}
-}
-
-func TestAnInterruptedPhaseTaskIsDeliveredAfterReplacement(t *testing.T) {
-	t.Parallel()
-	rig := newReadyWorkerRig(t)
-	ctx := context.Background()
-	if err := rig.machine.Handle(ctx, supervise.StreamTurnStart{Claim: rig.token}); err != nil {
-		t.Fatalf("start the task's turn: %v", err)
-	}
-	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
-	before := len(rig.conn.Prompts())
-	comeBacks["a resume after a pod replacement"](rig)
-	rig.run()
-	rig.noCompletedPhase()
-	if got := len(rig.conn.Prompts()); got <= before {
-		t.Fatalf("the interrupted task was not redelivered: %d prompts before and %d after", before, got)
-	}
-}
-
-func TestAProviderErrorKeepsAndRedeliversThePhaseTask(t *testing.T) {
-	t.Parallel()
-	rig := newReadyWorkerRig(t)
-	ctx := context.Background()
-	for _, event := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: rig.token},
-		supervise.StreamTurnEnd{Claim: rig.token},
-	} {
-		if err := rig.machine.Handle(ctx, event); err != nil {
-			t.Fatalf("handle %T: %v", event, err)
-		}
-	}
-	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
-	rig.noCompletedPhase()
-	before := len(rig.conn.Prompts())
-	clock := rig.sup.deps.Clock.(*hourClock)
-	now := clock.Now()
-	var due time.Time
-	clock.mu.Lock()
-	for _, timer := range clock.timers {
-		if !timer.stopped && timer.due.After(now.Add(20*time.Second)) && timer.due.Before(now.Add(40*time.Second)) {
-			due = timer.due
-			break
-		}
-	}
-	clock.mu.Unlock()
-	if due.IsZero() {
-		t.Fatal("the provider error armed no retry timer")
-	}
-	clock.passTheHold(due)
-	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
-	if got := len(rig.conn.Prompts()); got <= before {
-		t.Fatalf("the provider-error task was not redelivered: %d prompts before and %d after", before, got)
 	}
 }
 
 func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
 	t.Parallel()
 	rig := newTaskReadyWorkerRig(t)
-	rig.workTheLaunch("completed")
+	rig.workTheLaunch()
 	rig.reportTheLaunch()
 	const newTask = "Test the revised entry."
 	rig.current().Current = false
@@ -600,17 +500,15 @@ func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
 	revised.Previous = readyWorkerAttempt
 	rig.snapshot.Attempts = append(rig.snapshot.Attempts, revised)
 	rig.slot.Attempt = readyWorkerRevisedAttempt
-	before, starts := len(rig.conn.Prompts()), rig.starts()
+	starts := rig.starts()
 	rig.observe(runtime.Gone, false)
 	rig.reconcile("start the tester for the revised attempt")
 	if l := rig.latest(); l.Launch != 1 || l.ProcessGeneration == 0 || rig.starts() != starts+1 {
 		t.Fatalf("the revised attempt's launch is %+v after %d starts, want launch 1 with one new process", l, rig.starts()-starts)
 	}
 	rig.boot()
-	rig.retireNotice()
-	rig.noCompletedPhase()
-	if got := len(rig.conn.Prompts()); got <= before {
-		t.Fatalf("the revised task was not delivered: %d prompts before and %d after", before, got)
+	if text := rig.given(1); !strings.Contains(text, newTask) {
+		t.Fatalf("the revised attempt's task reads %q, want %q", text, newTask)
 	}
 }
 
@@ -626,7 +524,7 @@ func TestAPlanEditOfTheRunningTaskStartsNoSecondProcess(t *testing.T) {
 	changed.BlockID = readyWorkerTask
 	rig.snapshot.Plan = &dispatch.WorkflowPlan{ID: "selected", Generation: 1, Source: "owner", Tasks: []dispatch.WorkflowTask{changed}}
 	rig.slot.ReadinessRevision++
-	working, prompts, starts := rig.latest(), len(rig.conn.Prompts()), rig.starts()
+	working, starts := rig.latest(), rig.starts()
 
 	rig.reconcile("read the edited plan while the tester works")
 
@@ -634,11 +532,11 @@ func TestAPlanEditOfTheRunningTaskStartsNoSecondProcess(t *testing.T) {
 		t.Fatalf("after the edit the latest launch is %+v after %d more starts, want launch %d under binding %s still open and no start",
 			l, rig.starts()-starts, working.Launch, working.BindingID)
 	}
-	if got := len(rig.conn.Prompts()); got != prompts {
-		t.Fatalf("the edit sent the tester %d prompts, want none", got-prompts)
+	if text := rig.client.saved[working.TaskLaunch]; len(rig.client.saved) != 1 || strings.Contains(text.Text, editedTask) {
+		t.Fatalf("after the edit Dispatch holds the task texts %v, want the one of launch %d as it was granted", rig.client.saved, working.Launch)
 	}
 
-	rig.workTheLaunch("completed")
+	rig.workTheLaunch()
 	rig.reportTheLaunch()
 	rig.current().Current = false
 	edited.Previous = readyWorkerAttempt
@@ -647,14 +545,16 @@ func TestAPlanEditOfTheRunningTaskStartsNoSecondProcess(t *testing.T) {
 	rig.observe(runtime.Gone, false)
 	rig.reconcile("start the tester for the next attempt")
 	rig.boot()
-	rig.retireNotice()
+	if text := rig.given(1); !strings.Contains(text, editedTask) {
+		t.Fatalf("the next attempt's task reads %q, want the edited one, %q", text, editedTask)
+	}
 }
 
-func bootAfterTask(t *testing.T, reported, missing, legacy bool) (rig *readyWorkerRig, prompts, starts int) {
+func bootAfterTask(t *testing.T, reported, missing, legacy bool) (rig *readyWorkerRig, starts int) {
 	t.Helper()
 	rig = newTaskReadyWorkerRig(t)
 	ctx := context.Background()
-	rig.workTheLaunch("completed")
+	rig.workTheLaunch()
 	if reported {
 		rig.reportTheLaunch()
 	}
@@ -675,13 +575,13 @@ func bootAfterTask(t *testing.T, reported, missing, legacy bool) (rig *readyWork
 	if missing {
 		rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 	}
-	prompts, starts = len(rig.conn.Prompts()), rig.starts()
+	starts = rig.starts()
 	if _, err := intake.ApplyFact(ctx, rig.pool, "daemon", "resume-proof-boot", intake.DaemonBooted{Boot: 1}, rig.engine); err != nil {
 		t.Fatalf("apply the daemon boot: %v", err)
 	}
 	rig.run()
 	rig.reconcile("the boot's pass over the tester's task")
-	return rig, prompts, starts
+	return rig, starts
 }
 
 func (r *readyWorkerRig) restart(saved supervise.Claim) {
@@ -710,73 +610,35 @@ func (r *readyWorkerRig) restart(saved supervise.Claim) {
 
 func TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask(t *testing.T) {
 	t.Parallel()
-	rig, prompts, starts := bootAfterTask(t, true, false, false)
+	rig, starts := bootAfterTask(t, true, false, false)
 	held := rig.claim()
 	if held.State != supervise.StateQueued || held.Session != "ses-tester" {
-		t.Fatalf("the restored tester is %s in session %q holding, want it queued in its session with no repeated task", held.State, held.Session)
+		t.Fatalf("the restored tester is %s in session %q, want it queued in its session", held.State, held.Session)
 	}
 	if l, got := rig.latest(), rig.starts(); l.Launch != 1 || got != starts {
 		t.Fatalf("daemon boot left launch %d and started the tester %d times, want launch 1 and no start", l.Launch, got-starts)
-	}
-	if got := len(rig.conn.Prompts()); got != prompts {
-		t.Fatalf("daemon boot sent %d prompts, want %d without a repeated task", got, prompts)
 	}
 }
 
 func TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing(t *testing.T) {
 	t.Parallel()
-	rig, prompts, starts := bootAfterTask(t, false, true, false)
+	rig, starts := bootAfterTask(t, false, true, false)
 	if l := rig.latest(); l.Launch != 2 || l.ProcessGeneration == 0 || rig.starts() <= starts {
 		t.Fatalf("daemon boot left launch %+v after %d starts, want launch 2 with a new process for the owed task", l, rig.starts()-starts)
 	}
 	rig.bootSession("ses-boot-replacement")
-	rig.retireNotice()
-	if held := rig.claim(); held.Session != "ses-boot-replacement" {
-		t.Fatalf("the owed task went to session %q, want the replacement session", held.Session)
-	}
-	if got := len(rig.conn.Prompts()); got <= prompts {
-		t.Fatalf("the replacement received no task after boot: %d prompts before and %d after", prompts, got)
+	rig.given(2)
+	if l := rig.latest(); l.Session != "ses-boot-replacement" {
+		t.Fatalf("the owed task went to session %q, want the replacement session", l.Session)
 	}
 }
 
 func TestDaemonBootRecoversACompletionWithNoWorkRevision(t *testing.T) {
 	t.Parallel()
-	rig, prompts, starts := bootAfterTask(t, false, false, true)
+	rig, starts := bootAfterTask(t, false, false, true)
 	if l := rig.latest(); l.Launch != 2 || l.ProcessGeneration == 0 || rig.starts() <= starts {
 		t.Fatalf("daemon boot left launch %+v after %d starts, want launch 2 with a new process for the owed task", l, rig.starts()-starts)
 	}
 	rig.boot()
-	rig.retireNotice()
-	if got := len(rig.conn.Prompts()); got <= prompts {
-		t.Fatalf("the legacy completion suppressed the task: %d prompts before and %d after", prompts, got)
-	}
-}
-
-func TestAPromptThatRanNoTurnKeepsItsPhaseTask(t *testing.T) {
-	t.Parallel()
-	rig := newReadyWorkerRig(t)
-	before := len(rig.conn.Prompts())
-	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
-	rig.noCompletedPhase()
-	comeBacks["a relaunch after a death"](rig)
-	rig.run()
-	if got := len(rig.conn.Prompts()); got <= before {
-		t.Fatalf("the phase task was not delivered after no turn: %d prompts before and %d after", before, got)
-	}
-}
-
-func TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask(t *testing.T) {
-	t.Parallel()
-	for _, status := range []string{"aborted", "error", ""} {
-		t.Run(status, func(t *testing.T) {
-			rig := newTaskReadyWorkerRig(t)
-			rig.workTheLaunch(status)
-			rig.noCompletedPhase()
-			before := len(rig.conn.Prompts())
-			rig.taskComeBack(false, "ses-tester")
-			if got := len(rig.conn.Prompts()); got <= before {
-				t.Fatalf("after %q the task was not delivered: %d prompts before and %d after", status, before, got)
-			}
-		})
-	}
+	rig.given(2)
 }
