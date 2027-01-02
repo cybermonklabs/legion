@@ -7,8 +7,9 @@ body: |-
   reads one of the eight from `events` reads it from the view `event_delivery` instead.
 
   Every Dispatch process has to run `legion-envoy-v102.3.0` or a later release before this upgrade. A
-  process of an older release can write no event on the new schema, even where it starts. Going back to
-  `legion-envoy-v102.3.0` needs no step, and going back further needs a backup from before the upgrade.
+  process of a release before `legion-envoy-v102.0.0` can write no event on the new schema, even where it
+  starts. Going back to `legion-envoy-v102.3.0` needs no step, and going back further needs a backup from
+  before the upgrade.
   A database that has not switched to search upkeep switches under `legion-envoy-v91.0.0` before it
   runs `legion-envoy-v102.3.0`, because `legion-envoy-v91.0.0` cannot write on this schema. Where such
   a database still holds search work that only `legion-envoy-v91.0.0` can move, the migration refuses it
