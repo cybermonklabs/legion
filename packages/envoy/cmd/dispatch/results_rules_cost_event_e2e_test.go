@@ -497,12 +497,14 @@ func (b *costBuildEvent) requireRan(t *testing.T) {
 }
 
 // costStatementsEvent is the most database operations each marked read may make in event serving: as
-// many for three checks as for one.
+// many for three checks as for one. A read of a before-merge check that names no CI job asks once
+// for the issue whether a test report binds any of its checks (checkkit.TestReports.Declares), as
+// costStatements says.
 var costStatementsEvent = map[string]int{
 	costStepProvedEvent:       48,
 	costStepProvedAtEvent:     48,
-	costStepNoneEvent:         11,
-	costStepNoneAtEvent:       9,
+	costStepNoneEvent:         12,
+	costStepNoneAtEvent:       10,
 	costStepSettingEvent:      30,
 	costStepFallbackEvent:     24,
 	costStepUnmarkedOneEvent:  25,
