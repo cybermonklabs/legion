@@ -5,10 +5,7 @@
       "items": {
         "$ref": "#/components/schemas/StatusChangeEntry"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     },
     "close": {
       "$ref": "#/components/schemas/IssueCloseState"
