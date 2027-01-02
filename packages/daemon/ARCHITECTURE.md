@@ -276,6 +276,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
   The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
   Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
+  So does the owed pass that reads every issue again because Dispatch asked for it, also where another pass ran meanwhile.
 
 - Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
 
@@ -501,6 +502,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The checks right before a side effect (`taskLaunchHold`, `taskTreeHold` and Dispatch's confirmation) may refuse the step and never choose another one.
   An agent goes on in the session that its claim recorded, and the recorded file says only where that conversation lies.
 
+- An agent that takes its tasks by command is given its next task in its open turn (`inTurn` in `internal/core/taskgraph/start.go`).
+  The report of its earlier task must be accepted first, and the running process and its session must fit the new task.
+  Every other task waits for the end of the turn: one in another checkout, for another model or role type, at a commit that only a new process checks out, or for an agent whose tasks are typed to it.
+  No decision about an agent in its turn starts, stops or replaces a process.
+  After the task is bound, the daemon reads the issue once more, because nothing else in the turn tells the holds of the pod that the agent can have begun it.
+
 - When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.
   It keeps a retro's task.
   It also keeps a task whose current attempt's launch the agent of an open retro after the close ran (`record.LingerRetroAgents`), until that retro ends, because the retro still uses that session (workflow's close spares that agent in `keptRetroAgents`); it starts nothing again for that retro.
@@ -544,6 +551,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
   Dispatch's typed answer alone decides whether a native issue takes a slot.
   Its visible unfinished blockers and their source revision are kept separately for display; no admission decision reads that copy.
+  A project that may turn private needs a database of its own: in a database that the daemons of two projects share, the row of a hidden child stays for its own project's daemon, so a parent in the other project still waits for that child.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.

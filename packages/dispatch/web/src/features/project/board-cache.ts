@@ -1,6 +1,6 @@
+import type { IssueSummary } from "@legion/contracts";
 import { hashKey, notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useSyncExternalStore } from "react";
-
 import {
   type BoardCellAddress,
   type BoardClaimWarning,
@@ -12,7 +12,6 @@ import {
   withTotalChanged,
 } from "../../api/board-reads";
 import { failedRead } from "../../api/query-client";
-import type { IssueSummary } from "../../api/types";
 import { issuePriority } from "../../components/list/issue-priority";
 import { issueStatuses } from "../../lib/issue-status";
 import { cardsInPages, withCardByRank } from "./board-lanes";

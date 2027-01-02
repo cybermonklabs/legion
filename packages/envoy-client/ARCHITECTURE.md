@@ -230,6 +230,17 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A frame that tells of a gap or a replaced stream moves the session's saved place at once only where the host answers that it stored the notice.
   A place saved before the notice would lose it at a kill, so a host that only holds the notice in memory, or cannot tell, answers nothing, and the place moves with the next message that it writes.
+  A loss without a listener key has its own notice ID.
+  The saved position keeps the waiting notice separate from the last confirmed loss.
+  On the first stream or the current stream, the client waits for that save before it answers `received`.
+  A failed write returns `nak` so the listener can send the frame again.
+  After a failed save, the client retries the write before it accepts another frame, even when the listener omits the gap flag.
+  The cursor stays before each refused frame until its redelivery.
+  After a restart the client uses the same ID, even if the listener no longer reports the loss.
+  Oh My Pi saves the notice in its replay journal.
+  Claude Code confirms it at the next turn after the write.
+  Codex keeps the line in the thread's inbox until a hook writes its full output.
+  An unread line starts no turn.
 
 - A host with durable records makes the effect durable, commits its completion record, then answers the relay `done`.
   A conversation effect names its original session, journal incarnation and exact saved entry or byte range.

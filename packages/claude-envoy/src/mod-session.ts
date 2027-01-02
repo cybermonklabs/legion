@@ -110,7 +110,7 @@ export interface ModSession extends ModStopSession {
     readonly sessionId?: string
   }): Promise<ShownCard>
   /** Hands the session a status line, which the mod appends as a row and starts no turn for. */
-  showStatus(text: string): Promise<void>
+  showStatus(text: string, eventId?: string): Promise<void>
   showLine(
     text: string,
     mayWrite?: () => Promise<void>,
@@ -720,8 +720,9 @@ export function modSession(options: ModSessionOptions): ModSession {
       endIfGivenUp(card)
       return { ...as, end: card.end.promise }
     },
-    async showStatus(text) {
+    async showStatus(text, eventId) {
       const answer = await written({
+        eventId,
         message: { kind: "status", text },
         content: [{ type: "text", text }],
       })
