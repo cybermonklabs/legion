@@ -164,7 +164,7 @@ func RestartOnReopen(ctx context.Context, tx pgx.Tx, issueKey string, now time.T
 			where issue_key = $1 and state = 'active'`,
 		model.CheckInChangeReopened, "", issueKey, now)
 	if err != nil {
-		return nil, fmt.Errorf("restart the check-ins of %s at its reopen: %w", issueKey, err)
+		return nil, fmt.Errorf("restart the check-ins of a reopened issue: %w", err)
 	}
 	return changes, nil
 }

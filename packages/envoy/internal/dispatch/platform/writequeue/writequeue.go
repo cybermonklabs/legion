@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -103,6 +104,33 @@ func (w *Writes) WithoutRunSince(mark Mark) {
 		for index, step := range steps {
 			steps[index] = func(b *store.WriteBatch) error { return b.WithoutRun(step) }
 		}
+	}
+}
+
+// AsOwner runs queue, and each step that it gives the queue runs as the tables' owner under rule (store.QueueAsOwner). The
+// queue runs its steps long after the call, when a role that the caller switched to for the call is gone. What queue itself
+// reads keeps the role that its transaction has.
+func (w *Writes) AsOwner(rule ownerrule.Rule, queue func() error) error {
+	if err := w.Refusal(); err != nil {
+		return err
+	}
+	mark := w.Mark()
+	if err := queue(); err != nil {
+		return err
+	}
+	for _, steps := range [][]Step{w.queue[mark.queued:], w.afterWrites[mark.afterWrites:]} {
+		for index, step := range steps {
+			steps[index] = StepAsOwner(rule, step)
+		}
+	}
+	return nil
+}
+
+// StepAsOwner is step, run as the tables' owner under rule.
+func StepAsOwner(rule ownerrule.Rule, step Step) Step {
+	return func(b *store.WriteBatch) (err error) {
+		store.QueueAsOwner(b, rule, func(b *store.WriteBatch) { err = step(b) })
+		return err
 	}
 }
 

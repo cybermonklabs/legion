@@ -191,7 +191,7 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 		}},
 		{name: "queued primary owners and their retake", hold: func(ctx context.Context, tx pgx.Tx) error {
 			return LockOwners(ctx, tx, owners.issueA)
-		}, want: "record attribution: lock owners [issue:FLT-2 issue:FLT-1]: ", wait: func(string) func(context.Context, pgx.Tx) error {
+		}, want: "record attribution: lock 2 owners: ", wait: func(string) func(context.Context, pgx.Tx) error {
 			return func(ctx context.Context, tx pgx.Tx) error {
 				return RunWrite(ctx, tx, func(b *WriteBatch) error {
 					QueueLockOwners(b, "record attribution", owners.issueB, owners.issueA)

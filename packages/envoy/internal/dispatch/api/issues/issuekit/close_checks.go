@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
@@ -295,6 +297,15 @@ func (s *Server) StartCloseCheckRead(ctx context.Context, q core.Queryer, key st
 		read.Refusal = closeBasisChanged(key)
 	}
 	return read, nil
+}
+
+// ConfirmCloseCheckReadIn is ConfirmCloseCheckRead in the transaction of the write, as the tables' owner.
+func (s *Server) ConfirmCloseCheckReadIn(ctx context.Context, tx pgx.Tx, key string, read *core.CloseCheckRead) (recheck bool, err error) {
+	err = store.AsOwner(ctx, tx, store.OwnerJudgesChecks, func(tx pgx.Tx) (err error) {
+		recheck, err = s.ConfirmCloseCheckRead(ctx, tx, key, read)
+		return err
+	})
+	return recheck, err
 }
 
 func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q core.Queryer, key string, read *core.CloseCheckRead) (recheck bool, err error) {

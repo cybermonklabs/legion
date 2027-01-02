@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -76,7 +77,12 @@ func failingAtCommit(b *store.WriteBatch) error {
 
 func begin(t *testing.T, database *store.Store, hooks Hooks) (pgx.Tx, *Writes) {
 	t.Helper()
-	tx, err := database.Pool.Begin(context.Background())
+	return beginAs(t, context.Background(), database, hooks)
+}
+
+func beginAs(t *testing.T, ctx context.Context, database *store.Store, hooks Hooks) (pgx.Tx, *Writes) {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
@@ -436,6 +442,73 @@ func TestAWriteAfterTheQueueWentRunsAtOnce(t *testing.T) {
 	}
 	if got := probedSteps(t, database); !slices.Equal(got, []int{1, 2}) {
 		t.Fatalf("committed rows %v, want [1 2]", got)
+	}
+}
+
+// TestTheStepsQueuedForTheOwnerRunAsTheTablesOwner: the queue goes long after AsOwner has returned, and a step that was queued
+// outside it keeps the role of the request.
+func TestTheStepsQueuedForTheOwnerRunAsTheTablesOwner(t *testing.T) {
+	t.Parallel()
+	const rule ownerrule.Rule = "record who writes"
+	requests := storetest.RequestAsReleased(t, storetest.Open(t))
+	reader := store.WithViewer(context.Background(), store.Viewer{Person: "alice@example.com", Open: true})
+	ctx := store.WithOwnerRules(reader, "PUT /probe", []ownerrule.Rule{rule})
+	type step struct {
+		name    string
+		asOwner bool
+	}
+	var ran []step
+	tells := func(name string) Step {
+		return func(b *store.WriteBatch) error {
+			b.Queue("the role of "+name, `select current_user::text`).QueryRow(func(row pgx.Row) error {
+				var role string
+				err := row.Scan(&role)
+				ran = append(ran, step{name, role != store.OpenRole})
+				return err
+			})
+			return nil
+		}
+	}
+	queue := func(t *testing.T, ctx context.Context) *Writes {
+		t.Helper()
+		ran = nil
+		_, writes := beginAs(t, ctx, requests, Hooks{})
+		queueAll(t, writes, tells("a step before"))
+		err := writes.AsOwner(rule, func() error {
+			queueAll(t, writes, tells("the owner's step"))
+			return writes.AfterWrites(tells("the owner's last step"))
+		})
+		if err != nil {
+			t.Fatalf("queue the owner's steps: %v", err)
+		}
+		queueAll(t, writes, tells("a step behind"))
+		if err := writes.AfterWrites(tells("a last step")); err != nil {
+			t.Fatalf("queue a last step: %v", err)
+		}
+		return writes
+	}
+
+	writes := queue(t, ctx)
+	if err := writes.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	want := []step{{"a step before", false}, {"the owner's step", true}, {"a step behind", false}, {"the owner's last step", true}, {"a last step", false}}
+	if !slices.Equal(ran, want) {
+		t.Errorf("the steps ran as %v, want %v", ran, want)
+	}
+	if err := writes.AsOwner(rule, func() error { t.Error("a queue that went took the owner's steps"); return nil }); !errors.Is(err, ErrSealed) {
+		t.Errorf("the owner's steps for a queue that went: %v, want ErrSealed", err)
+	}
+
+	undeclared := store.WithOwnerRules(reader, "PUT /probe", nil)
+	if err := queue(t, undeclared).Commit(undeclared); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Errorf("a commit of the owner's steps under a rule that the route does not declare: %v, want ErrOwnerRuleNotDeclared", err)
+	}
+
+	_, refused := beginAs(t, ctx, requests, Hooks{})
+	reason := errors.New("the repair is refused")
+	if err := refused.AsOwner(rule, func() error { return reason }); !errors.Is(err, reason) {
+		t.Errorf("AsOwner answers %v, want the refusal of what it ran", err)
 	}
 }
 

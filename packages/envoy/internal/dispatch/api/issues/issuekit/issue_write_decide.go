@@ -208,7 +208,10 @@ func (w *issueWrite) lockOwners(ctx context.Context) error {
 func (w *issueWrite) lockRest(ctx context.Context) error {
 	call, read, input, key, tx := w.call, w.read, w.call.Fields, w.call.Key, w.opened.Tx
 	var err error
-	if w.found.before, err = w.server.LoadIssue(ctx, tx, key); err != nil || !w.scope.commits() {
+	if w.found.before, err = w.server.LoadIssue(ctx, tx, key); err != nil {
+		return err
+	}
+	if w.found.recorded, err = w.server.loadRecordedIssue(ctx, tx, w.found.before); err != nil || !w.scope.commits() {
 		return err
 	}
 	before := w.found.before
@@ -222,11 +225,17 @@ func (w *issueWrite) lockRest(ctx context.Context) error {
 	if reopens {
 		changesAsks = append(changesAsks, w.owners.chain...)
 	}
-	if err := docs.ClaimIssueDocuments(ctx, tx, changesAsks...); err != nil {
+	claim := func(tx pgx.Tx) error { return docs.ClaimIssueDocuments(ctx, tx, changesAsks...) }
+	if reopens {
+		err = store.AsOwner(ctx, tx, store.OwnerRepairsIssueTree, claim)
+	} else {
+		err = claim(tx)
+	}
+	if err != nil {
 		return err
 	}
 	if statusChanged || input.Rank != nil || w.locks.restoresRank || read.PriorityProvided || read.Waits.Provided || read.ChangesBlockers || parentChanged {
-		seeds := slices.Concat([]string{key}, before.BlockedBy, read.Targets.Targets, w.locks.rankPlan.Owners)
+		seeds := slices.Concat([]string{key}, w.found.recorded.BlockedBy, read.Targets.Targets, w.locks.rankPlan.Owners)
 		if reopens {
 			seeds = append(seeds, w.owners.chain...)
 		}
@@ -377,7 +386,7 @@ func (w *issueWrite) decide(ctx context.Context) (*IssueWriteResult, error) {
 		}
 	}
 	if w.decided.closing && call.Close == nil && read.OrdinaryClose() {
-		w.decided.recheckCloseBasis, err = w.server.ConfirmCloseCheckRead(ctx, tx, key, call.CloseRead)
+		w.decided.recheckCloseBasis, err = w.server.ConfirmCloseCheckReadIn(ctx, tx, key, call.CloseRead)
 		if err != nil {
 			return nil, err
 		}
@@ -576,7 +585,7 @@ func (w *issueWrite) prepareRest(ctx context.Context) (*IssueWriteResult, error)
 	}
 	if w.decided.statusChanged || input.Rank != nil || w.locks.restoresRank || read.PriorityProvided ||
 		w.decided.parentChanged || read.Waits.Provided || w.columns.linksMoved || len(w.prepared.above.moves) > 0 {
-		seeds := slices.Concat([]string{key}, before.BlockedBy, read.Targets.Targets, w.prepared.above.keys())
+		seeds := slices.Concat([]string{key}, w.found.recorded.BlockedBy, read.Targets.Targets, w.prepared.above.keys())
 		for _, position := range w.columns.rankPlaced.Rewritten {
 			seeds = append(seeds, position.Key)
 		}

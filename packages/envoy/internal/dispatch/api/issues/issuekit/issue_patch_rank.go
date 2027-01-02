@@ -129,7 +129,7 @@ func (s *Server) appendRankRunEvents(
 		payload.Changed = []string{"rank"}
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
 		markParkUnchanged(&payload)
-		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(core.IssueOwner(key).Event(actor), actor, payload))
+		event, err := s.queueDerivedEvent(ledger, model.IssueUpdated.New(core.IssueOwner(key).Event(actor), actor, payload))
 		if err != nil {
 			return nil, err
 		}

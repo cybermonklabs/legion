@@ -112,6 +112,27 @@ func WatchedRoutesOnRequests(t *testing.T, database *store.Store, served *api.Se
 	})
 }
 
+// MovedToRequests is rest with the named routes of served on its request pool, as a declaration with OnRequestPool alone moves
+// them: what the server reads for no single caller stays on the tables' owner's pool. Each transaction that the routes run on
+// the request pool reports its database role to the RequestRoles that roles holds when the request comes.
+func MovedToRequests(t *testing.T, served *api.ServerForTest, rest http.Handler, roles *atomic.Pointer[storetest.RequestRoles], names ...string) http.Handler {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.Handle("/", rest)
+	for _, route := range api.ServerRoutesForTest(served) {
+		name := route.Method + " " + route.Pattern
+		if !slices.Contains(names, name) {
+			continue
+		}
+		route.OnRequestPool = true
+		handler := api.ServerRouteHandlerForTest(served, route)
+		mux.HandleFunc(name, func(w http.ResponseWriter, r *http.Request) {
+			handler(w, r.WithContext(roles.Load().Watch(r.Context(), name)))
+		})
+	}
+	return mux
+}
+
 // RoutesUnderViewer mounts the named routes of served with the handlers of answering, whose request pools need the viewer
 // of the caller.
 func RoutesUnderViewer(t *testing.T, served, answering *api.ServerForTest, names ...string) http.Handler {

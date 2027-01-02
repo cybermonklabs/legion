@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -43,7 +44,7 @@ func Allocate(ctx context.Context, tx pgx.Tx, visibility []byte, plan Plan) (Pla
 		lower, err = readRank(tx.QueryRow(ctx, lastStatement, plan.self.Project, self), "")
 	case plan.namedAfter != nil && plan.namedBefore != nil:
 		lower = now.After.Rank
-		upper, err = readRank(tx.QueryRow(ctx, gapStatement, self, lower, now.Before.Rank), now.Before.Rank)
+		upper, err = rankAbove(ctx, tx, self, lower, now.Before.Rank)
 	default:
 		if positionKey(now.After) != positionKey(plan.After) || positionKey(now.Before) != positionKey(plan.Before) {
 			return Placed{}, ErrPlanChanged
@@ -61,9 +62,17 @@ func Allocate(ctx context.Context, tx pgx.Tx, visibility []byte, plan Plan) (Pla
 	return Placed{Rank: rank.Between(lower, upper)}, nil
 }
 
+func rankAbove(ctx context.Context, tx pgx.Tx, self, lower, upper string) (above string, err error) {
+	err = store.AsOwnerIn(ctx, tx, store.OwnerPlacesIssueRanks, func(q Queryer) (err error) {
+		above, err = readRank(q.QueryRow(ctx, gapStatement, self, lower, upper), upper)
+		return err
+	})
+	return above, err
+}
+
 func placeRun(ctx context.Context, tx pgx.Tx, self string, plan Plan) (Placed, error) {
 	value := plan.Before.Rank
-	limit, err := readRank(tx.QueryRow(ctx, gapStatement, self, value, ""), "")
+	limit, err := rankAbove(ctx, tx, self, value, "")
 	if err != nil {
 		return Placed{}, fmt.Errorf("read the rank above %q: %w", value, err)
 	}
@@ -85,10 +94,12 @@ func WriteRun(ctx context.Context, tx pgx.Tx, rewritten []Position) error {
 	for i, issue := range rewritten {
 		keys[i], ranks[i] = issue.Key, issue.Rank
 	}
-	if _, err := tx.Exec(ctx, runWrite, keys, ranks); err != nil {
-		return fmt.Errorf("write the ranks of the run %v: %w", keys, err)
-	}
-	return nil
+	return store.AsOwner(ctx, tx, store.OwnerPlacesIssueRanks, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, runWrite, keys, ranks); err != nil {
+			return fmt.Errorf("write the ranks of a run of %d issues: %w", len(keys), err)
+		}
+		return nil
+	})
 }
 
 func sameIssues(a, b []Position) bool {

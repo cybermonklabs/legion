@@ -2,7 +2,8 @@ package store
 
 import "github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 
-// OwnerWalksIssueTree preserves full-path cycle, depth, status and inheritance checks through hidden issues.
+// OwnerWalksIssueTree preserves full-path cycle, depth, status and inheritance checks through hidden issues, and the check
+// of who started, parked or stopped a child, which reads every event of the child.
 const OwnerWalksIssueTree ownerrule.Rule = "check the whole issue tree"
 
 // OwnerRecordsIssueWrites preserves complete event ancestry and changed edges without returning hidden identities.
@@ -17,6 +18,11 @@ const OwnerRepairsIssueTree ownerrule.Rule = "reopen the closed issues above a c
 // OwnerJudgesSpecForm applies approved definitions across hidden spec ancestors without disclosing them, and tells a
 // write that gives a check a CI job whether the check holds a result, whoever may see it.
 const OwnerJudgesSpecForm ownerrule.Rule = "judge a document's form by the whole spec and every recorded result"
+
+// OwnerRunsTaskWorkflow moves the tasks of an issue's workflow on with a write of the issue, whoever makes it: a reopening,
+// a fold, a new repository or a design gate. It also tells whether the issue runs tasks at all. No request reads the
+// stored tasks with its own rights.
+const OwnerRunsTaskWorkflow ownerrule.Rule = "move the tasks of an issue on with a write of the issue"
 
 // OwnerFiltersIssueKeys distinguishes hidden keys from nonexistent keys without returning hidden content.
 const OwnerFiltersIssueKeys ownerrule.Rule = "withhold the issue keys a caller cannot see"

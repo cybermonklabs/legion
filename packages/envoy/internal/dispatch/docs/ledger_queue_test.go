@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -205,6 +207,52 @@ func TestAJoinedDocumentWriteHoldsNoTransactionIDUntilCommit(t *testing.T) {
 	}
 	if !named || markdown != "Beta paragraph cites dispatch://DOC-1.\n" {
 		t.Fatalf("committed version: named=%v markdown=%q", named, markdown)
+	}
+}
+
+// TestTheEndsOfARepairedDocumentAreWrittenAsTheTablesOwner: Commit writes the credit of a document's authors and the head of
+// its room behind the queue, where the role that the repair's caller switched to is gone.
+func TestTheEndsOfARepairedDocumentAreWrittenAsTheTablesOwner(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	requests := storetest.RequestAsReleased(t, service.store)
+	for _, role := range []string{store.OpenRole, store.RequestRole} {
+		if _, err := service.store.Pool.Exec(t.Context(), `revoke all on doc_room_state from `+role); err != nil {
+			t.Fatalf("close the heads of the rooms to %s: %v", role, err)
+		}
+	}
+	const rule = store.OwnerRepairsIssueTree
+	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Person: "alice@example.com", Open: true}), "PUT /probe", []ownerrule.Rule{rule})
+	write := func(t *testing.T, find, with string, queue func(*Ledger, func() error) error) error {
+		t.Helper()
+		tx, err := requests.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer tx.Rollback(context.Background())
+		joined, ledger := service.Join(ctx, tx)
+		defer ledger.Discard()
+		if err := store.AsOwner(joined, tx, rule, func(pgx.Tx) error {
+			return queue(ledger, func() error {
+				_, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}}, model.Actor{Kind: "user", ID: "alice@example.com"}, nil)
+				return err
+			})
+		}); err != nil {
+			t.Fatalf("replace %s with %s: %v", find, with, err)
+		}
+		return ledger.Commit(joined)
+	}
+	var refused *pgconn.PgError
+	err := write(t, "Alpha", "Beta", func(ledger *Ledger, edit func() error) error { return ledger.QueueAsOwner(rule, edit) })
+	if !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
+		t.Fatalf("a commit that writes the head of a room in the role of the request: %v, want PostgreSQL to refuse it", err)
+	}
+	if err := write(t, "Alpha", "Beta", func(ledger *Ledger, edit func() error) error { return ledger.RepairAsOwner(rule, edit) }); err != nil {
+		t.Fatalf("commit the repair: %v", err)
+	}
+	if got := documentText(t, service, artifactID); got != "Beta paragraph.\n" {
+		t.Errorf("the repaired document reads %q", got)
 	}
 }
 

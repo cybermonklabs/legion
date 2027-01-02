@@ -106,11 +106,11 @@ func (s *Server) queueDescendantStops(
 	}
 	queued := make([]*model.Event, 0, len(recipients))
 	for _, recipient := range recipients {
-		event, err := s.QueueEvent(ledger, model.IssueStopped.New(
+		event, err := s.queueDerivedEvent(ledger, model.IssueStopped.New(
 			core.IssueOwner(recipient).Event(actor), actor, model.IssueStoppedEventPayload{By: stopped, Cause: cause},
 		))
 		if err != nil {
-			return nil, fmt.Errorf("queue the stop of %s on %s: %w", stopped, recipient, err)
+			return nil, fmt.Errorf("queue the stop of %s on an issue below it: %w", stopped, err)
 		}
 		queued = append(queued, event)
 	}
