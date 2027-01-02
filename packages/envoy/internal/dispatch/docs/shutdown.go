@@ -102,7 +102,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 						mu.Unlock()
 					}
 					if owes {
-						s.followUpSettlement(room.name, s.settleRoomWithin(drainCtx, room.name, room.generation, room.armed))
+						s.settleAtStop(drainCtx, room.name, room.generation, room.armed)
 					}
 				})()
 			}
