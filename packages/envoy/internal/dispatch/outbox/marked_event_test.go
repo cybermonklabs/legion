@@ -689,7 +689,7 @@ func TestTheBatchThatReachesARoleLogsTheSubjectItLeavesOut(t *testing.T) {
 	scanWithRoleHeldBy := func(holder string) {
 		t.Helper()
 		deps.RoleClaims, deps.Sessions = liveClaim(holder), liveClaim(holder)
-		if _, err := scanBatch(ctx, deps, unfenced{}, instance); err != nil {
+		if _, err := scanBatch(ctx, withRoleService(deps), unfenced{}, instance); err != nil {
 			t.Fatalf("scan the batch with the role held by %s: %v", holder, err)
 		}
 	}
