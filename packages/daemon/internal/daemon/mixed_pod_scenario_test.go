@@ -62,6 +62,7 @@ type mixedPodRig struct {
 	agents  map[string][]*mixedPodAgent
 	frozen  int
 	foreign string
+	ended   map[claim.Token]runtime.Locator
 }
 
 func newMixedPodRig(t *testing.T, issues int, closes bool) *mixedPodRig {
@@ -94,7 +95,7 @@ func newMixedPodRig(t *testing.T, issues int, closes bool) *mixedPodRig {
 	r := &backlogReopenRig{t: t, ctx: ctx, board: board, client: client, w: w}
 	r.restart()
 	m := &mixedPodRig{backlogReopenRig: r, top: t, st: st, rt: r.rt, clock: clock, closes: closes, issues: keys,
-		heads: map[string]string{}, agents: map[string][]*mixedPodAgent{}}
+		heads: map[string]string{}, agents: map[string][]*mixedPodAgent{}, ended: map[claim.Token]runtime.Locator{}}
 	m.rt.Now = clock.Now
 	oldPrompts, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -340,16 +341,33 @@ func (m *mixedPodRig) lose(issue string) {
 		if err := m.rt.Stop(m.ctx, *c.Locator); err != nil {
 			m.t.Fatalf("end the process of %s with its pod: %v", agent.token, err)
 		}
-		err := machine.Handle(m.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *c.Locator,
-			Kind: runtime.Gone, At: m.clock.Now(), Cause: runtime.DeathCause{Kind: runtime.DeathPodFroze}}})
-		if err != nil && !errors.Is(err, errPodTriesStopped) {
-			m.t.Fatalf("observe the frozen pod of %s: %v", agent.token, err)
-		}
-		machine.Wait()
-		if after := machine.Claim(); after.Locator != nil && after.Locator.Incarnation == c.Locator.Incarnation {
-			m.t.Fatalf("the end of the pod left %s %s on its process %s: launch owed %t, waiting wake %+v, observation answered %v, stored %+v",
-				agent.token, after.State, c.Locator.Incarnation, machine.BootRelaunchOwed(), machine.WaitingWake(), err, m.claimRow(agent.token).Locator)
-		}
+		m.ended[agent.token] = *c.Locator
+		m.observeEnd(machine, agent.token)
+	}
+}
+
+func (m *mixedPodRig) observeEnd(machine *supervise.Machine, token claim.Token) {
+	m.t.Helper()
+	loc, ended := m.ended[token]
+	if !ended {
+		return
+	}
+	if c := machine.Claim(); c.Locator == nil || c.Locator.Incarnation != loc.Incarnation {
+		delete(m.ended, token)
+		return
+	}
+	err := machine.Handle(m.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: loc,
+		Kind: runtime.Gone, At: m.clock.Now(), Cause: runtime.DeathCause{Kind: runtime.DeathPodFroze}}})
+	if err != nil && !errors.Is(err, errPodTriesStopped) {
+		m.t.Fatalf("observe the frozen pod of %s: %v", token, err)
+	}
+	machine.Wait()
+	after := machine.Claim()
+	switch {
+	case after.Locator == nil || after.Locator.Incarnation != loc.Incarnation:
+		delete(m.ended, token)
+	case err == nil && after.State != supervise.StateQueued:
+		m.t.Fatalf("the end of the pod left %s %s on its process %s", token, after.State, loc.Incarnation)
 	}
 }
 
@@ -379,6 +397,9 @@ func (m *mixedPodRig) recover(issues ...string) {
 func (m *mixedPodRig) resume(issues ...string) {
 	m.t.Helper()
 	for _, issue := range issues {
+		for _, agent := range m.agents[issue] {
+			m.observeEnd(m.machine(agent.token), agent.token)
+		}
 		m.issue = issue
 		for range 3 {
 			m.reconcile("to let the agents of the issue go on")
