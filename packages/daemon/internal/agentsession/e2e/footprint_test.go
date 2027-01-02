@@ -1065,6 +1065,7 @@ func (r *rig) diagPreload(n int) func() {
 		}
 		for _, name := range []string{"legion-toolreap", "legion-toolwrap"} {
 			diagExecCost(t, name, binary(t, name))
+			diagExecCost(t, name+" GOMAXPROCS=1", binary(t, name), "GOMAXPROCS=1")
 		}
 		names := slices.Sorted(maps.Keys(turns))
 		for _, name := range names {
@@ -1113,7 +1114,7 @@ func (r *rig) diagPreload(n int) func() {
 // diagExecCost runs a binary with no arguments twenty times, so it starts, runs its package
 // initializers, refuses its empty command line and exits, and reports its CPU and the slowest
 // initializers from GODEBUG=inittrace=1. DIAGNOSTIC ONLY, never merge.
-func diagExecCost(t *testing.T, name, path string) {
+func diagExecCost(t *testing.T, name, path string, env ...string) {
 	t.Helper()
 	const runs = 20
 	var cpu, wall, inits time.Duration
@@ -1121,7 +1122,7 @@ func diagExecCost(t *testing.T, name, path string) {
 	for range runs {
 		var stderr bytes.Buffer
 		cmd := exec.Command(path)
-		cmd.Env = []string{"GODEBUG=inittrace=1"}
+		cmd.Env = append([]string{"GODEBUG=inittrace=1"}, env...)
 		cmd.Stderr = &stderr
 		began := time.Now()
 		_ = cmd.Run()
