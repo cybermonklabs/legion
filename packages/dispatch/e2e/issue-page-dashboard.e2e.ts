@@ -102,7 +102,7 @@ import {
   viewportAt,
 } from "./issue-page";
 import { focusThePage } from "./issue-page-g";
-import { childrenSection, focusedNodeId, identityBlockBottom } from "./issue-page-i";
+import { childrenSection, identityBlockBottom } from "./issue-page-i";
 import { planView } from "./issue-page-k";
 import { expectHandoffLanded, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
@@ -147,17 +147,6 @@ async function expectConversation(page: Page, where: string): Promise<void> {
   await expectOpenTab(page, PRESET_NAMES.conversation);
   await expect(viewPanel(page, "Conversation"), `${where} draws no conversation`).toBeVisible();
   await expect(waitingOf(issuePage(page)), `${where} draws Dashboard`).toBeHidden();
-}
-
-async function focusedBlock(page: Page): Promise<string> {
-  const node = await focusedNodeId(page);
-  if (node !== null) return node.split("#b-")[1] ?? `the row ${node}`;
-  return page.evaluate(() => {
-    const active = document.activeElement;
-    if (active === null) return "nothing";
-    const label = active.getAttribute("aria-label");
-    return `${active.localName}${active.id === "" ? "" : `#${active.id}`}${label === null ? "" : ` "${label}"`}`;
-  });
 }
 
 async function expectDashboardFirst(page: Page, width: number): Promise<void> {
@@ -390,11 +379,13 @@ test("the bare address opens Dashboard, a bare address naming a block opens Spec
 
       await gotoIssue(page, `/issues/${key}#b-r1`);
       await expectOpenTab(page, PRESET_NAMES.spec);
-      await expect
-        .poll(() => focusedBlock(page), {
-          message: "the bare address with #b-r1 does not put the focus on the spec's row r1",
-        })
-        .toBe("r1");
+      await expect(page, "the bare address with #b-r1 lost its block").toHaveURL(/#b-r1$/);
+      await expect(
+        viewPanel(page, "Spec").locator(
+          '.dispatch-mark-pulse:is([data-block-id="r1"], [data-dispatch-thread-anchor="r1"])'
+        ),
+        "the bare address with #b-r1 does not open the spec's document at its block r1"
+      ).toBeInViewport();
 
       for (const named of [
         { id: seed.asks.byOption.id, query: `?ask=${seed.asks.byOption.id}` },
