@@ -76,13 +76,14 @@ try {
   assert.notEqual(stack.env.DISPATCH_E2E_CONTROL_PORT, undefined);
   Object.assign(process.env, stack.env);
   const { ApiError, baseUrl, quiesceDocuments, userHeaders } = await import(${JSON.stringify(join(import.meta.dir, "api.ts"))});
-  const { resetDatabase } = await import(${JSON.stringify(join(import.meta.dir, "reset.ts"))});
+  const { resetDatabase, tablesTheResetMisses } = await import(${JSON.stringify(join(import.meta.dir, "reset.ts"))});
   const { sql } = await import(${JSON.stringify(join(import.meta.dir, "psql.ts"))});
   await assert.rejects(quiesceDocuments(), (error) => error instanceof ApiError && error.status === 410);
   const headers = await userHeaders("alice");
   const signedIn = await fetch(baseUrl + "/auth/whoami", { headers, redirect: "manual" });
   assert.equal(signedIn.status, 200, await signedIn.clone().text());
   assert.equal((await signedIn.json()).login, "alice");
+  assert.deepEqual(await tablesTheResetMisses(), [], "tables of the migrated schema that stand in none of the lists of e2e/reset.ts");
   const before = await sql("select instance::text from server_processes");
   assert.match(before, /^[0-9a-f-]{36}$/);
   const pids = () => readFileSync(${JSON.stringify(join(root, "pids"))}, "utf8").trim().split("\\n").map(Number);
