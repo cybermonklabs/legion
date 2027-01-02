@@ -168,10 +168,12 @@ func TestABareReferenceStandsInCodeWhereTheCodecSaysSo(t *testing.T) {
 	}
 	cited := apitest.CreateInteractionIssue(t, handler, "TEST", "The issue that the texts name", "cited").Key
 	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "TEST", "title": "The issue that holds the texts"}, "alice").Key
-	stored := func() (texts, references int) {
+	stored := func() (texts int, references []string) {
 		if err := database.Pool.QueryRow(t.Context(), `select
 			(select count(*) from comments) + (select count(*) from asks),
-			(select count(*) from refs where from_kind in ('comment', 'ask') and to_kind = 'issue' and to_id = $1)`, cited,
+			(select coalesce(array_agg(r.from_kind || ': ' || coalesce(c.body, a.question) order by coalesce(c.created_at, a.created_at)), '{}')
+				from refs r left join comments c on c.id::text = r.from_id left join asks a on a.id::text = r.from_id
+				where r.from_kind in ('comment', 'ask') and r.to_kind = 'issue' and r.to_id = $1)`, cited,
 		).Scan(&texts, &references); err != nil {
 			t.Fatal(err)
 		}
@@ -193,8 +195,8 @@ func TestABareReferenceStandsInCodeWhereTheCodecSaysSo(t *testing.T) {
 		texts, references := stored()
 		answer(doctext.ErrUnavailable)
 		requireBodyRefusal(t, write.name, write.send(body), apicode.DocServiceUnavailable)
-		if nowTexts, nowReferences := stored(); nowTexts != texts || nowReferences != references {
-			t.Errorf("%s without an answer left %d texts and %d references, want %d and %d", write.name, nowTexts, nowReferences, texts, references)
+		if nowTexts, nowReferences := stored(); nowTexts != texts || !slices.Equal(nowReferences, references) {
+			t.Errorf("%s without an answer left %d texts and the references %q, want %d and %q", write.name, nowTexts, nowReferences, texts, references)
 		}
 		answer(nil)
 		if written := write.send(body); written.Code != http.StatusCreated {
@@ -203,14 +205,15 @@ func TestABareReferenceStandsInCodeWhereTheCodecSaysSo(t *testing.T) {
 		if asked := answer(nil); asked != 1 {
 			t.Errorf("%s asked the codec for %d texts, want its text once", write.name, asked)
 		}
-		if _, now := stored(); now != references+1 {
-			t.Errorf("%s left %d references to %s, want %d", write.name, now, cited, references+1)
+		_, after := stored()
+		if len(after) != len(references)+1 {
+			t.Errorf("%s left the references %q, want one more than %q", write.name, after, references)
 		}
 		if written := write.send("What holds " + cited + " up, where " + onlyTheCodec + "?"); written.Code != http.StatusCreated {
 			t.Fatalf("%s in code: status=%d body=%s", write.name, written.Code, written.Body)
 		}
-		if _, now := stored(); now != references+1 {
-			t.Errorf("%s in code left %d references to %s, want %d as before it", write.name, now, cited, references+1)
+		if _, now := stored(); !slices.Equal(now, after) {
+			t.Errorf("%s in code left the references %q, want %q as before it", write.name, now, after)
 		}
 		answer(doctext.ErrUnavailable)
 		if written := write.send("What holds dispatch://" + issue + " up?"); written.Code != http.StatusCreated {
