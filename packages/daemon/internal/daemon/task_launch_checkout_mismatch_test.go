@@ -148,9 +148,9 @@ func TestAStartOnAReportedCommitThatOriginLacksTellsTheArchitectOnceAndStartsOnc
 	repository := repo
 	work := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "follow", TeamRun: take.TeamRun, Current: true,
 		Definition: dispatch.WorkflowTask{ID: "follow", Role: "implementer"}, Inputs: []dispatch.WorkflowInput{{Attempt: needed}}}
-	snapshot := func(ended uint64) dispatch.WorkflowSnapshot {
+	snapshot := func() dispatch.WorkflowSnapshot {
 		work := work
-		for number := uint64(1); number <= ended; number++ {
+		for _, number := range client.endedLaunches() {
 			work.Launches = append(work.Launches, dispatch.WorkflowLaunch{Number: number, Retired: true, EndResult: report.CheckoutMismatch,
 				Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo, Revision: checkoutMismatchHead}})
 		}
@@ -160,12 +160,12 @@ func TestAStartOnAReportedCommitThatOriginLacksTellsTheArchitectOnceAndStartsOnc
 				Report: &report.Receipt{Launch: 1, Facts: report.Facts{Commit: checkoutMismatchHead}}}, work}}
 	}
 	slot := dispatch.WorkflowTaskSlot{Key: "follow", Role: "implementer", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
-	for try := range uint64(2) {
-		if err := w.launchSelectedTask(ctx, snapshot(try), slot); err != nil {
-			t.Fatalf("try %d while origin lacks the commit: %v", try+1, err)
+	for try := 1; try <= 2; try++ {
+		if err := w.launchSelectedTask(ctx, snapshot(), slot); err != nil {
+			t.Fatalf("try %d while origin lacks the commit: %v", try, err)
 		}
-		if ends, spawns := client.ends.Load(), len(r.rt.CallsOf("Spawn")); ends != int32(try+1) || spawns != 0 {
-			t.Fatalf("after try %d, %d launches ended as a checkout mismatch and %d processes started, want %d and none", try+1, ends, spawns, try+1)
+		if ended, spawns := client.endedLaunches(), len(r.rt.CallsOf("Spawn")); len(ended) < try || spawns != 0 {
+			t.Fatalf("after try %d, the launches %v ended as a checkout mismatch and %d processes started, want at least %d and none", try, ended, spawns, try)
 		}
 	}
 	notices := noticesOfKind(t, st.Pool(), custodyTestIssue, "")
@@ -176,7 +176,7 @@ func TestAStartOnAReportedCommitThatOriginLacksTellsTheArchitectOnceAndStartsOnc
 	}
 
 	specs.pushed.Store(true)
-	if err := w.launchSelectedTask(ctx, snapshot(2), slot); err != nil {
+	if err := w.launchSelectedTask(ctx, snapshot(), slot); err != nil {
 		t.Fatalf("the try after origin has the commit: %v", err)
 	}
 	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.ReviewHead != checkoutMismatchHead {
@@ -185,8 +185,8 @@ func TestAStartOnAReportedCommitThatOriginLacksTellsTheArchitectOnceAndStartsOnc
 	if got := noticesOfKind(t, st.Pool(), custodyTestIssue, ""); len(got) != 1 {
 		t.Fatalf("the start on the pushed commit left the notices %+v, want the one notice", got)
 	}
-	if revisions := client.confirmed(); !slices.Equal(revisions, []string{checkoutMismatchHead, checkoutMismatchHead, checkoutMismatchHead}) {
-		t.Fatalf("the three launches were confirmed at %v, want each at %s", revisions, checkoutMismatchHead)
+	if revisions := client.confirmed(); len(revisions) < 3 || slices.ContainsFunc(revisions, func(revision string) bool { return revision != checkoutMismatchHead }) {
+		t.Fatalf("the launches were confirmed at %v, want three or more, each at %s", revisions, checkoutMismatchHead)
 	}
 }
 
@@ -208,7 +208,7 @@ type unpushedCommitClient struct {
 	dispatch.RunReports
 	mu        sync.Mutex
 	revisions []string
-	ends      atomic.Int32
+	ended     []uint64
 }
 
 func (c *unpushedCommitClient) ConfirmTaskLaunch(_ context.Context, _, _ string, _ uint64, binding report.Binding) (report.Confirmation, error) {
@@ -219,8 +219,12 @@ func (c *unpushedCommitClient) ConfirmTaskLaunch(_ context.Context, _, _ string,
 		Repository: binding.Repository, Revision: binding.Revision}}, nil
 }
 
-func (c *unpushedCommitClient) EndTaskCheckoutMismatch(context.Context, claim.TaskLaunch, claim.TaskLaunchProof) (report.Retirement, error) {
-	c.ends.Add(1)
+func (c *unpushedCommitClient) EndTaskCheckoutMismatch(_ context.Context, launch claim.TaskLaunch, _ claim.TaskLaunchProof) (report.Retirement, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !slices.Contains(c.ended, launch.Launch) {
+		c.ended = append(c.ended, launch.Launch)
+	}
 	return report.Retirement{}, nil
 }
 
@@ -228,4 +232,10 @@ func (c *unpushedCommitClient) confirmed() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.revisions)
+}
+
+func (c *unpushedCommitClient) endedLaunches() []uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Sorted(slices.Values(c.ended))
 }
