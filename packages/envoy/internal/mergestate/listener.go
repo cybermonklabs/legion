@@ -396,6 +396,9 @@ func (l *Listener) scanOne(p PullRequest) error {
 				r.Observed = append(r.Observed, session)
 			}
 		}
+		if !fresh && r.OwedSeq != 0 && r.InterestUntil > ms(l.now().Add(2*ScanInterval)) {
+			return ErrUnchanged
+		}
 		r.InterestUntil = ms(l.now().Add(3 * ScanInterval))
 		if r.OwedSeq == 0 || (fresh && r.Standing == nil) {
 			if p.TopicOnly && r.OwedSeq == 0 {

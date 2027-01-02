@@ -397,6 +397,43 @@ func TestAScanThatStoredNoRenewalStillOwesTheFreshRead(t *testing.T) {
 	}
 }
 
+func TestTwoListenersRenewAFollowAsOftenAsOneAndItNeverLapses(t *testing.T) {
+	t.Parallel()
+	now := time.UnixMilli(1_700_000_000_000)
+	bucket := newMemBucket()
+	var listeners [2]*Listener
+	for i := range listeners {
+		listeners[i], _, _ = newTestListener(staticSubscribers{testPR: {"s1"}})
+		listeners[i].Bucket = bucket
+		listeners[i].Now = func() time.Time { return now }
+		if err := listeners[i].Scan(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	started := bucket.writes()
+	const intervals = 20
+	for range intervals {
+		for _, listener := range listeners {
+			now = now.Add(ScanInterval / 2)
+			if r, _ := readRecord(t, bucket, testPR); r.InterestUntil <= ms(now) {
+				t.Fatalf("the follow lapsed at %d, and it is %d", r.InterestUntil, ms(now))
+			}
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if writes := bucket.writes() - started; writes > intervals {
+		t.Fatalf("two listeners wrote the record %d times in %d scan intervals, want once for each at most", writes, intervals)
+	}
+}
+
+func (b *memBucket) writes() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.revision
+}
+
 type laggingBucket struct {
 	*memBucket
 	behind map[string]memValue
