@@ -694,6 +694,207 @@ test("a long Markdown table sorts and filters all rows before paging", async ({
   });
 });
 
+const resizeSource = `| Stage | Owner |
+| --- | --- |
+| Prepare the shipment and record the verifier's observations in the release notes | Alice |
+| Review the open items and confirm the next delivery date | Bob |
+`;
+
+// SLOW(>=2s): resizes by clicks and keys with a second reader and a ten-second save observation.
+test("a reader resizes a column from Columns without a drag @phone", async ({ browser, page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: resizeSource, title: "Release stages" });
+  const artifactId = issue.primary_artifact_id;
+  const url = `/issues/${issue.key}/spec`;
+  await withPeer(browser, async (peer) => {
+    await Promise.all([page.goto(url), peer.goto(url)]);
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expect(connectedDot(peer)).toHaveText("connected");
+    const before = (await getArtifactText(artifactId)).markdown;
+    const versions = (await getArtifact(artifactId)).versions;
+    const frame = documentEditor(page).locator("[data-markdown-table-frame]");
+    const headers = frame.getByRole("columnheader");
+    const peerHeaders = documentEditor(peer).getByRole("columnheader");
+    await expect(headers).toHaveCount(2);
+    await expect(peerHeaders).toHaveCount(2);
+    await Promise.all(
+      [page, peer].map((reader) =>
+        reader.evaluate(() => document.fonts.ready.then(() => undefined))
+      )
+    );
+
+    const headerWidths = (columns: typeof headers) =>
+      columns.evaluateAll((cells) => cells.map((cell) => cell.getBoundingClientRect().width));
+    const stage = headers.first();
+    const startWidths = await headerWidths(headers);
+    const [startWidth] = startWidths;
+    if (startWidth === undefined) throw new Error("Stage has no measured start width");
+    const peerWidths = await headerWidths(peerHeaders);
+    const floor = await stage.evaluate((cell) => {
+      const style = getComputedStyle(cell);
+      return (
+        3 * Number.parseFloat(style.fontSize) +
+        Number.parseFloat(style.paddingInlineStart) +
+        Number.parseFloat(style.paddingInlineEnd) +
+        Number.parseFloat(style.borderInlineStartWidth) +
+        Number.parseFloat(style.borderInlineEndWidth)
+      );
+    });
+    expect(startWidth - floor, "fixture leaves room for a full Narrower step").toBeGreaterThan(25);
+
+    const expectWidth = async (width: number, action: string) => {
+      await expect
+        .poll(
+          async () => {
+            const actual = await stage.evaluate((cell) => cell.getBoundingClientRect().width);
+            return Math.abs(actual - width);
+          },
+          { message: `${action} leaves Stage ${width}px wide (within 1px)` }
+        )
+        .toBeLessThanOrEqual(1);
+      expect(await headerWidths(peerHeaders), `second reader after ${action}`).toEqual(peerWidths);
+    };
+    const columns = frame.getByRole("button", { exact: true, name: "Columns" });
+    const menu = page.getByRole("dialog", { exact: true, name: "Columns" });
+    const narrower = menu.getByRole("button", { exact: true, name: "Make Stage narrower" });
+    const wider = menu.getByRole("button", { exact: true, name: "Make Stage wider" });
+    const reset = menu.getByRole("button", { exact: true, name: "Stage default width" });
+
+    await test.step("change widths by clicks alone", async () => {
+      const pointerMoves = await page.evaluateHandle(() => {
+        const moves = { held: 0 };
+        document.addEventListener(
+          "pointermove",
+          (event) => {
+            if (event.buttons !== 0) moves.held += 1;
+          },
+          { capture: true }
+        );
+        return moves;
+      });
+      await expect(columns, "the resting table offers Columns").toBeVisible();
+      await columns.click();
+      await expect(narrower, "Columns offers a narrower width for Stage").toBeVisible();
+      await narrower.click();
+      await expectWidth(startWidth - 24, "clicking Narrower");
+      await wider.click();
+      await expectWidth(startWidth, "clicking Wider from the narrower width");
+      await wider.click();
+      await expectWidth(startWidth + 24, "clicking Wider from the start width");
+      await reset.click();
+      await expectWidth(startWidth, "clicking Default width");
+
+      const pressesToFloor = Math.ceil((startWidth - floor) / 24);
+      for (let press = 0; press < pressesToFloor && (await narrower.isEnabled()); press += 1) {
+        await narrower.click();
+      }
+      await expectWidth(floor, "clicking Narrower until it stops at 3em plus padding and borders");
+      await expect(narrower).toHaveAttribute("aria-disabled", "true");
+      await narrower.click({ force: true });
+      await expectWidth(floor, "clicking Narrower again at the floor");
+
+      await reset.click();
+      await expectWidth(startWidth, "resetting from the floor");
+      await columns.click();
+      await expect(columns).toBeFocused();
+      await expect(menu).toHaveCount(0);
+      expect(await pointerMoves.jsonValue(), "resizing by clicks makes no drag").toEqual({
+        held: 0,
+      });
+    });
+
+    await test.step("open Columns and change widths by keys alone", async () => {
+      const search = frame.getByRole("button", { name: "Search and filter" });
+      await page.keyboard.press("Tab");
+      await expect(search).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(columns).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(narrower).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expectWidth(startWidth - 24, "pressing Enter on Narrower");
+      await page.keyboard.press("ArrowRight");
+      await expect(wider, "ArrowRight from Narrower reaches Wider").toBeFocused();
+      await page.keyboard.press("Enter");
+      await expectWidth(startWidth, "pressing Enter on Wider from the narrower width");
+      await page.keyboard.press("Enter");
+      await expectWidth(startWidth + 24, "pressing Enter on Wider from the start width");
+      await page.keyboard.press("ArrowRight");
+      await expect(reset, "ArrowRight from Wider reaches Default width").toBeFocused();
+      await page.keyboard.press("Enter");
+      await expectWidth(startWidth, "pressing Enter on Default width");
+      await page.keyboard.press("ArrowLeft");
+      await expect(wider).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expectWidth(startWidth + 24, "leaving a custom width before reloading");
+    });
+
+    await page.waitForTimeout(10_000);
+    await expectWidth(startWidth + 24, "keeping the custom width open for ten seconds");
+    expect((await getArtifactText(artifactId)).markdown).toBe(before);
+    expect((await getArtifact(artifactId)).versions).toEqual(versions);
+    await page.reload();
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expect(headers).toHaveCount(2);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await expect
+      .poll(() => headerWidths(headers), { message: "reload restores all start widths" })
+      .toEqual(startWidths);
+  });
+});
+
+// SLOW(>=2s): opens a stored document at phone width and mounts its React header filter.
+test("a frame's controls keep their size on a phone @phone", async ({ hasTouch, page }) => {
+  test.skip(!hasTouch, "Requires a coarse pointer");
+  await page.setViewportSize({ height: 844, width: 390 });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: resizeSource, title: "Phone table" });
+  await page.goto(`/issues/${issue.key}/spec`);
+  expect(
+    await page.evaluate(() => ({
+      coarse: matchMedia("(any-pointer: coarse)").matches,
+      width: window.innerWidth,
+    }))
+  ).toEqual({ coarse: true, width: 390 });
+
+  const frame = documentEditor(page).locator("[data-markdown-table-frame]");
+  const header = frame.getByRole("columnheader", { name: /^Stage\b/ });
+  const filter = header.getByRole("button", { exact: true, name: "Filter Stage" });
+  await expect(header).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+  const readGeometry = () =>
+    header.evaluate((cell) => {
+      const controls = cell.querySelector("[data-markdown-table-header-controls]");
+      if (controls === null) throw new Error("Stage has no header controls slot");
+      const { height, width } = controls.getBoundingClientRect();
+      const { minHeight, minWidth } = getComputedStyle(controls);
+      return {
+        headerWidth: cell.getBoundingClientRect().width,
+        height,
+        reservedHeight: Number.parseFloat(minHeight),
+        reservedWidth: Number.parseFloat(minWidth),
+        width,
+      };
+    });
+  await expect(filter).toHaveCount(0);
+  const before = await readGeometry();
+  expect(before.width, "resting header controls slot width").toBeGreaterThanOrEqual(44);
+  expect(before.height, "resting header controls slot height").toBeGreaterThanOrEqual(44);
+  expect(before.reservedWidth, "width reserved by the slot itself").toBeGreaterThanOrEqual(44);
+  expect(before.reservedHeight, "height reserved by the slot itself").toBeGreaterThanOrEqual(44);
+
+  await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
+  await expect(filter, "Search and filter mounts Stage's React header control").toBeVisible();
+  const after = await readGeometry();
+  expect(after.width, "mounted header controls slot width").toBeGreaterThanOrEqual(44);
+  expect(after.height, "mounted header controls slot height").toBeGreaterThanOrEqual(44);
+  expect(
+    Math.abs(after.headerWidth - before.headerWidth),
+    "Stage header width shift"
+  ).toBeLessThanOrEqual(0.5);
+});
+
 // SLOW(>=2s): stores a later version, opens the first and drives the table with the keyboard.
 test("keyboard reaches search, sort and the scrolling table in an earlier document version", async ({
   page,
@@ -720,6 +921,8 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
   await expect(editor).toHaveAttribute("contenteditable", "false");
   await editor.getByRole("link", { name: "Earlier words" }).focus();
   await page.keyboard.press("Tab");
+  await expect(frame.getByRole("button", { exact: true, name: "Columns" })).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(trigger).toBeFocused();
   await page.keyboard.press("Enter");
   const search = frame.getByRole("searchbox", { name: "Search this table" });
@@ -729,6 +932,13 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
   const close = frame.getByRole("button", { exact: true, name: "Close" });
   await page.keyboard.press("Tab");
   await expect(frame.getByRole("button", { exact: true, name: "Clear" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  const activeColumns = frame.getByRole("button", { exact: true, name: "Columns" });
+  await expect(activeColumns).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { exact: true, name: "Columns" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(activeColumns).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(close).toBeFocused();
   await page.keyboard.press("Space");

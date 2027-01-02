@@ -853,6 +853,13 @@ html[data-issue-page-drawn]
   white-space: normal;
 }
 
+@media (width < 80rem) and (any-pointer: coarse) {
+  :is(.dispatch-doc .milkdown, .dispatch-markdown) [data-markdown-table-header-controls] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 @media (width < 48rem) and (any-pointer: coarse) {
   .dispatch-doc .milkdown [data-markdown-table-frame] {
     margin-left: var(--proof-table-menu-inset, 0px);
