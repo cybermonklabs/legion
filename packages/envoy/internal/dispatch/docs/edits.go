@@ -1400,11 +1400,10 @@ func refuseRepeatedWrittenBlockID(before pmdoc.ValidDocument, spliced, fragment 
 }
 
 func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string, kept *pmdoc.WrittenReadBack) *pmdoc.Node {
-	made := pmdoc.NodesMade(valid.Node(), next)
-	blocks := slices.DeleteFunc(slices.Clone(made), isNoBlock)
+	blocks := slices.DeleteFunc(pmdoc.NodesMade(valid.Node(), next), isNoBlock)
 	trimSplitEdges(splitHalves(valid, next, blocks, at, r, fragment), r, removed)
 	carryReplacedBlockIDs(valid, next, blocks, at, r, fragment)
-	valid.NodeReads().Forget(made)
+	valid.NodeReads().Forget(blocks)
 	return settleAccepted(valid, next, found, with, kept)
 }
 
