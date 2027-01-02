@@ -59,7 +59,8 @@ var acceptedMigrations = []acceptedMigration{{
 		"0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238",
 		"ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424", "399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d",
 		"ec8be675345123d635aa355dff5c707293223d75", "eeefd052746c32c9687397d1ceb36dc48f53b2e0",
-		"8cb167e785c52954d9a8638c13e8686293668d9c",
+		"8cb167e785c52954d9a8638c13e8686293668d9c", "c6949d6b015932c3c6a7d9e18ba8b613a96d874f", "a8446718f29aca8c88675b47cda82103f4bad78b",
+		"92a549c0021ce526f36df2d8d13949eaa24618f4", "3dcf7b911259ab95b87217c097ade9f32ad3ad36",
 	},
 	findings: []string{
 		"CREATE TRIGGER pod_update_room_tree_fence ON public.pod_update_room",
@@ -68,9 +69,9 @@ var acceptedMigrations = []acceptedMigration{{
 	reason: "both triggers run the existing legion_tree_fence on the newly created pod_update_room table only. " +
 		"The row trigger reads the issue tree and existing transaction fence. The truncate trigger rejects a truncate under that fence. " +
 		"The function writes no rows, sets no configuration, and changes no catalog objects. " +
-		"The table has no foreign keys or inheritance. The two added claim columns have no references in " +
-		"Legion 61.0.0, 61.0.1, 61.1.0, 61.2.0, 61.2.1, 61.2.2, 61.3.0, 61.3.1, 61.3.2, 61.4.0, or 61.4.1, and these releases have no references to the new table. " +
-		"All eleven releases compare the stored update round to pod:<uid> when reading the existing pod, which the daemon still stores for every opening of that pod's round.",
+		"The table has no foreign keys or inheritance. Legion 61.0.0, 61.0.1, 61.1.0, 61.2.0, 61.2.1, 61.2.2, 61.3.0, 61.3.1, 61.3.2, 61.4.0, 61.4.1, 61.5.0, 61.5.1, 61.6.0, and 61.6.1 " +
+		"do not reference the new table or either new claim column. Their claim inserts name the columns they write, so the new columns take their defaults of zero and NULL. " +
+		"These releases compare the stored update round to pod:<uid> when reading the existing pod. The daemon still stores that value for every opening of that pod's round.",
 }}
 
 type recordMatch struct {
