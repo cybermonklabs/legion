@@ -366,6 +366,7 @@ func TestANoticeThatAsksForAnActStaysQueued(t *testing.T) {
 		"a merge forward of an issue in accepting": {"notice", "checks-red", `{"kind":"checks-red","role":"architect","phase":"accepting","reason":"a conflict"}`},
 		"a missing pull request":                   {"notice", "pull-request-missing", `{"kind":"pull-request-missing","role":"architect","reason":"no pull request"}`},
 		"an escalated hold":                        {"controller_notice", "held", `{"kind":"held","phase":"planning","reason":"escalated"}`},
+		"a hold told to the architect":             {"notice", "held", `{"kind":"held","role":"architect","phase":"planning","reason":"escalated"}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

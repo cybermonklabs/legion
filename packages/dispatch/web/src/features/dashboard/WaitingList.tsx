@@ -1,3 +1,4 @@
+import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "@legion/contracts";
 import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import {
   type FocusEvent,
@@ -8,11 +9,10 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { primarySpec } from "../../api/issue-cache";
-import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
+import { focusIsLoose, watchFocusLeaving } from "../../lib/roving";
 import { pageHairBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
@@ -42,7 +42,6 @@ import { RowText } from "../issue-page/RowText";
 import { ShowNext } from "../issue-page/ShowNext";
 import { buildDispatchReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 import { DashboardAskBody } from "./DashboardAskBody";
 import { DashboardReplyFocus } from "./reply-focus";
 import { textMarks } from "./row-text";

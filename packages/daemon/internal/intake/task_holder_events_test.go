@@ -24,7 +24,7 @@ func TestDispatchWakesTheHolderOfATaskAtEachEventTheDaemonRereadsAnIssueFor(t *t
 		{"issue.updated", `{"changed":[],"status":"backlog","status_rights":false}`},
 		{"issue.updated", `{"changed":["title"],"status":"backlog"}`},
 	}
-	for _, kind := range slices.Concat(dispatchFactTypes, rereadEventTypes) {
+	for _, kind := range slices.Concat(dispatchFactTypes, rereadEventTypes, []string{"plan.recorded"}) {
 		if kind != "issue.updated" {
 			events = append(events, event{kind, `{}`})
 		}
@@ -53,7 +53,7 @@ func TestDispatchWakesTheHolderOfATaskAtEachEventTheDaemonRereadsAnIssueFor(t *t
 	want := []string{
 		"artifact.approved", "artifact.changes_requested", "issue.closed", StopReachedEventType,
 		`issue.updated {"changed":["blocked_by"]}`, `issue.updated {"changed":["status"],"status":"in_progress"}`,
-		report.Event,
+		"plan.recorded", report.Event,
 	}
 	slices.Sort(wakeAlone)
 	slices.Sort(want)

@@ -6,9 +6,9 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -220,9 +220,8 @@
+@@ -231,9 +231,8 @@
  	if info.handledBy != "" {
- 		call.handled = s.joinLocked(now, admitted.handled, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
+ 		call.handled = s.joinLocked(now, admitted.handled, info.grant, info.handledBy, call)
  	}
 -	if info.takesValue() {
 -		call.handled.carrying++
@@ -18,7 +18,7 @@
  	call.lost = s.clock.AfterFunc(call.lastGood().Add(s.lostContact).Sub(now), func() { s.loseContact(call) })
  	w.open++
  	w.settleLocked()
-@@ -272,9 +271,7 @@
+@@ -285,9 +284,7 @@
  	defer w.mu.Unlock()
  	call.left = true
  	call.lost.Stop()
