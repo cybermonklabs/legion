@@ -25,7 +25,7 @@ c. In `left.go`, do not compare the types of a function (`ofAnyTypes || true`). 
 
 Runs: 20270102T110845Z-7b9197f78171-a132, 20270102T112319Z-7b9197f78171-4071, 20270102T112428Z-7b9197f78171-55b4. `job/mutate.py` and `job/next.py` hold each break.
 d. In `left.go`, leave out sequences (`'f', 'S'` to `'f'`). Every test passes, because no declared `REVOKE` of the tests names a sequence.
-e. `c-no-silent-loss` asks that `baseline_test` takes "a clock value with an offset, the same one in the last file" through a whole cut. `cut_test.go` line 243 has only the one in the last file. A set that shows both repairs is in `zz_next_test.go` (`TestZZNextFile`): an offset of 1.5 s, and a next file that runs for 4 s. The head stops (run 20270102T112536Z-7b9197f78171-6b30). The command of #21983 proves it in silence (run 20270102T112536Z-77da914969b8-8c71).
+e. `c-no-silent-loss` asks that `baseline_test` takes "a clock value with an offset, the same one in the last file" through a whole cut. `cut_test.go` line 243 has only the one in the last file. A set that shows the repair of 3a is in `zz_next_test.go` (`TestZZNextFile`): an offset of 1.5 s, and a next file that runs for 4 s. It does not show 3b, because there the next file ends the run. For 3b, the offset in the last file must end after the replay and before the later check, so 1.5 s is too long: the command of #21983 stops there too. Runs with 200, 400 and 800 ms look for a length that works. The head stops (run 20270102T112536Z-7b9197f78171-6b30). The command of #21983 proves it in silence (run 20270102T112536Z-77da914969b8-8c71).
 
 ## 4. A REVOKE on two types or two schemas, of which one is left, prints no line (requirement 2)
 
@@ -42,3 +42,8 @@ Runs: 20270102T111127Z-7b9197f78171-eb88 (head), 20270102T111127Z-77da914969b8-5
 ## 6. A flaky test, from Full CI of the head (not of this change)
 
 `TestAnAgentFailureOfABusyIssueIsToldToTryAgain` failed at `issue_role_failures_test.go:191`. Its wait limit of 200 ms also holds for the write after `hold.Release()`, so a busy runner answers 429. This pull request does not change that file.
+
+## 7. Two more faults, read in the source after the verdict (not run)
+
+a. In `next_test.go`, `TestASetWithoutTheFormsThatACutStopsForGivesAProvenBaseline` ends with `requireNoWords(..., "are left: ")`. Its `REVOKE` is in neither list, and the cut looks only at a declared one, so this assertion cannot fail. `c-no-silent-loss` asks for the set without the form "and no such line". Declare the `REVOKE` there, with both functions dropped or with a later file that repeats it.
+b. In `prove.go`, `dropScratch` now writes `baseline: a database of this run is still on the server`, where the command of #21983 wrote `prove: `. During a cut the log of the proof is `verdicts{c.stdout}` (`next.go` line 299), which drops each entry that does not start with `prove: `. So a cut no longer names a database of the proof that stays on the server.
