@@ -16,6 +16,7 @@ func TestIntakeTrialReaderImageEntrypoint(t *testing.T) {
 		t.Fatal("provide -intake-trial-reader-image-archive with the trial-reader archive")
 	}
 	const entrypoint = "/usr/local/bin/envoy-intake-trial-reader"
+	t.Logf("reading trial-reader image archive %q", *intakeTrialReaderArchive)
 	image := testimage.Open(t, *intakeTrialReaderArchive)
 	assertIntakeImageConfig(t, image, entrypoint)
 	image.AssertExecutableEntrypoint(t)
