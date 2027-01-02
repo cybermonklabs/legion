@@ -36,6 +36,7 @@ CLUSTER_TEST_PARTS = [
     "start-tables-replay",
     "start-tables-replay-decisions",
     "start-tables-replay-held",
+    "start-tables-replay-object-pass",
     "start-tables-replay-other",
     "start-tables-replay-search-read",
     "start-tables-replay-search-read-old",

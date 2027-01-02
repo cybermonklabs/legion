@@ -66,12 +66,12 @@ local args
 FAKE_MIGRATE=carries FAKE_BUILD_SETTINGS=DISPATCH_SEARCH_KEYWORD_LIST replay_mix_setup "$tmp/root-start-tables-replay" --dispatch-env DISPATCH_SEARCH_INDEX_JOINS=writes --dispatch-env DISPATCH_SEARCH_PAGES_WARM_BYTES=1
 jq -n '{items: [{metadata: {name: "listener"}, spec: {template: {spec: {containers: [{name: "envoy-listener", env: []}]}}}},
   {metadata: {name: "dispatch"}, spec: {template: {spec: {containers: [{name: "envoy-dispatch", env: [{name: "DISPATCH_SEARCH_INDEX_JOINS", value: "steps"}]}]}}}}]}' >"$fake/deployments.json"
-start_tables_replay ready
+FAKE_OBJECT_PASS=writes start_tables_replay ready
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
-in_order "search-prepare=$(rline 'cat /work/logs/search-prepare-ready.rc')" "decisions-step=$(rline2 'server-log-read -dir /var/run/server-log -since-time=' ' -timestamps')" "wait=$(rline 'sh start-tables-ready sh -c')" "waited=$(rline 'cat /work/logs/start-tables-ready.rc')" \
+in_order "search-prepare=$(rline 'cat /work/logs/search-prepare-ready.rc')" "decisions-step=$(rline2 'server-log-read -dir /var/run/server-log -since-time=' ' -timestamps')" "object-pass=$(rline 'sh object-pass-ready sh -c')" "object-passed=$(rline 'cat /work/logs/object-pass-ready.rc')" "wait=$(rline 'sh start-tables-ready sh -c')" "waited=$(rline 'cat /work/logs/start-tables-ready.rc')" \
   "pg-statements=$(rline 'loadgen pg-statements')" "load=$(rline 'run -source mix')"
 args=$(grep -A12 -- '^start-tables-ready ' "$fake/runner-starts")
-grep -qE -- ' -limit 1800s -worker-start /work/worker-start-tables\.json -server-settings /work/steps/ready/server-settings\.json -scope-questions -decisions-step /work/steps/ready/decisions-step\.json -search-read /work/steps/ready/search-read\.json -out /work/steps/ready/start-tables\.json$' <<<"$args" ||
+grep -qE -- ' -limit 1800s -worker-start /work/worker-start-tables\.json -server-settings /work/steps/ready/server-settings\.json -scope-questions -decisions-step /work/steps/ready/decisions-step\.json -search-read /work/steps/ready/search-read\.json -out /work/steps/ready/start-tables\.json -object-pass /work/steps/ready/object-pass\.json -object-pass-lines \{"lines": 2, "object_nodes": 435, "orphans_gone": 4, "stale_lenses_gone": 0\}$' <<<"$args" ||
   fail "the wait before the load has no limit, does not carry the worker's start or reads no document_scope_questions: $args"
 grep -qE -- '^replay-mix-ready .* -load-start-tables 60s( |$)' "$fake/runner-starts" || fail "the load does not read both tables once more at its start: $(grep '^replay-mix-ready ' "$fake/runner-starts")"
 jq -e '. == {deployments: [{name: "dispatch", settings: {DISPATCH_SEARCH_INDEX_JOINS: "steps", DISPATCH_SEARCH_PAGES_WARM_BYTES: "not set"}}]}' "$run_dir/steps/ready/server-settings.json" >/dev/null &&
@@ -97,6 +97,36 @@ set -e
 [ -n "$(rline2 'server-log-read -dir /var/run/server-log -since-time=' ' -timestamps')" ] && [ -z "$(rline 'run -source mix')$(rline 'loadgen pg-statements')" ] || fail "replay-mix started a load after the failed wait"
 run_cluster down --namespace "$ns"
 pass "a worker that never logs a finished tick of its decisions step ends replay-mix with the worker named, before any load"
+}
+
+part_start_tables_replay_object_pass() {
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  RUN_DIR=$tmp/object-pass STATE=$tmp/object-pass/state.json
+  mkdir -p "$RUN_DIR/steps/split"
+  jq -n --arg c "$commit_ok" '{dispatch_commit: $c, deployments: [{name: "dispatch", roles: ["api", "rooms"]}, {name: "dispatch-worker", roles: ["worker"]}]}' >"$STATE"
+  jq -n '{servers: [{pod: "dispatch-a1", deployment: "dispatch", started_at: "2026-12-22T08:00:00Z"}, {pod: "dispatch-worker-w2", deployment: "dispatch-worker", started_at: "2026-12-22T09:02:00Z"},
+    {pod: "dispatch-worker-w1", deployment: "dispatch-worker", started_at: "2026-12-22T09:01:00Z"}]}' >"$RUN_DIR/steps/split/decisions-step.json"
+  start_tables_run() { printf '%s\n' "$*" >"$RUN_DIR/asked"; }
+  kube_read() {
+    local nodes=3
+    [[ $* != *" dispatch-worker-w1 "*" -since-time=2026-12-22T09:01:00Z "* ]] || nodes=400
+    printf '2026-12-22T09:05:00Z time=2026-12-22T09:05:00Z level=INFO msg="dispatch: %s" object_nodes=%s orphans_gone=2 stale_lenses_gone=1\n' "object pass" "$nodes" "another pass" 7
+  }
+  replay_object_pass split
+  printf '%s\n' "$OBJECT_PASS_LINES" >"$RUN_DIR/lines"
+) >"$tmp/out" 2>&1 || fail "the wait for the object pass of a split layout ended with $?: $(cat "$tmp/out")"
+[ "$(cat "$tmp/object-pass/asked")" = "object-pass-split $tmp/object-pass/steps/split -object-pass-since 2026-12-22T09:01:00Z -build-commit $commit_ok -limit 1800s -out /work/steps/split/object-pass.json" ] ||
+  fail "the wait does not count from the first worker's start, names another build or has no limit: $(cat "$tmp/object-pass/asked")"
+jq -e '. == {lines: 2, object_nodes: 403, orphans_gone: 4, stale_lenses_gone: 2}' "$tmp/object-pass/lines" >/dev/null || fail "the sums are not those of both workers' object passes: $(cat "$tmp/object-pass/lines")"
+FAKE_MIGRATE=carries replay_mix_setup "$tmp/root-start-tables-object-pass"
+FAKE_RC_FAIL_JOB=object-pass-nodes start_tables_replay nodes
+{ ((RC != 0)) && grep -qE "replay-mix nodes: after [0-9]+ s of waiting, block_index_event_cursors\.object_nodes_finished_at of build $commit_ok shows no end" "$tmp/out"; } ||
+  fail "replay-mix went on past an object pass that has not ended, or does not name the column and the build (exit $RC): $(cat "$tmp/out")"
+[ -n "$(rline 'cat /work/logs/object-pass-nodes.rc')" ] && [ -z "$(rline 'run -source mix')$(rline 'loadgen pg-statements')" ] || fail "replay-mix started a load after the failed wait"
+run_cluster down --namespace "$ns"
+pass "an object pass that has not ended within the limit ends replay-mix with the column and the build named, before any load"
 }
 
 readonly search_read_line="dispatch: read the pages of search_items into the memory of the database's machine"

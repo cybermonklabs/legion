@@ -750,6 +750,12 @@
 #       container's start: until then it walks whole tables. After 30 minutes the run ends, naming the
 #       server; it ends after 2 minutes where a server logged no line of its jobs. A server whose jobs
 #       hold no such step is not waited for. start-tables.json holds each server's seconds.
+#       Then the build's row of block_index_event_cursors must show in object_nodes_finished_at the end
+#       of an object pass, later than the worker's start or less than ten minutes old: a worker walks
+#       every issue, document, ask and message in its first one. After 30 minutes the run ends, naming
+#       the column and the build. A database without the column, --base-build and --fleet are not waited
+#       for. start-tables.json's object_pass says which end counted, its age and what the workers'
+#       lines "dispatch: object pass" say that the passes wrote, which is nothing on a finished copy.
 #       --expect-search-read TEXT, the message of the line that a server logs once it has read the pages
 #       of search_items into the database machine's memory, as a worker does once after each start of
 #       the database: the servers are rolled and the load starts only after one of them has logged it
@@ -2769,6 +2775,11 @@ START_TABLES_LIMIT_SECONDS=1800 START_TABLES_MARGIN_SECONDS=600 LOAD_START_TABLE
 DECISIONS_STEP_FILE=decisions-step.json
 SERVER_SETTINGS_FILE=server-settings.json SERVER_SETTINGS='["DISPATCH_SEARCH_INDEX_JOINS", "DISPATCH_SEARCH_PAGES_WARM_BYTES"]'
 DECISIONS_STEP_LIMIT_SECONDS=1800 DECISIONS_STEP_JOBS_SECONDS=120 DECISIONS_STEP_POLL_SECONDS=5
+OBJECT_PASS_FILE=object-pass.json OBJECT_PASS_COLUMN=block_index_event_cursors.object_nodes_finished_at OBJECT_PASS_LINES=null
+# shellcheck disable=SC2016 # awk's variables
+OBJECT_PASS_COUNTS='
+index($0, " msg=\"dispatch: object pass\" ") { lines++; for (i = 1; i <= NF; i++) { split($i, f, "="); sum[f[1]] += f[2] } }
+END { printf "{\"lines\": %d, \"object_nodes\": %d, \"orphans_gone\": %d, \"stale_lenses_gone\": %d}\n", lines, sum["object_nodes"], sum["orphans_gone"], sum["stale_lenses_gone"] }'
 SEARCH_READ_FILE=search-read.json SEARCH_READ_LIMIT_SECONDS=7200 SEARCH_READ_POLL_SECONDS=5
 SEARCH_READ_GIVEN_UP="dispatch: reading the pages of search_items failed too often for this start of the database; this process does not try again before the next one"
 SEARCH_READ_STOPS=(
@@ -5113,10 +5124,39 @@ replay_server_settings() {
   note "replay-mix $name: what each Dispatch Deployment of the cluster holds before the load: $(jq -r '[.deployments[] | "\(.name) \(if .settings == null then "was not read" else .settings | to_entries | map("\(.key): \(.value)") | join(", ") end)"] | join("; ")' "$file")"
 }
 
+object_pass_counts() {
+  local pod started
+  jq -r '.[] | "\(.pod)|\(.started_at // "")"' <<<"$1" | while IFS='|' read -r pod started; do
+    kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -since-time="$started" -timestamps </dev/null || return 1
+  done | awk "$OBJECT_PASS_COUNTS"
+}
+
+replay_object_pass() {
+  local name=$1 dir=$RUN_DIR/steps/$1 build workers since began waited rc=0
+  build=$(state .dispatch_commit) && workers=$(deployments_jq '[deployments[] | select(.roles | index("worker") != null or . == ["all"]) | .name] | tojson') &&
+    workers=$(jq -c --argjson w "$workers" '[.servers[] | select(.deployment | IN($w[]))]' "$dir/$DECISIONS_STEP_FILE") &&
+    since=$(jq -r '[.[].started_at // empty] | min // (now | todate)' <<<"$workers") ||
+    die "replay-mix $name: reading the run's build and its workers failed, so whether their first object pass has ended is unknown and no load was started"
+  note "replay-mix $name: the load starts once $OBJECT_PASS_COLUMN of build $build is later than the worker's start at $since or less than ten minutes old, within $START_TABLES_LIMIT_SECONDS s"
+  began=$(now)
+  start_tables_run "object-pass-$name" "$dir" -object-pass-since "$since" -build-commit "$build" -limit "${START_TABLES_LIMIT_SECONDS}s" -out "/work/steps/$name/$OBJECT_PASS_FILE" || rc=$?
+  waited=$(($(now) - began))
+  OBJECT_PASS_LINES=$(object_pass_counts "$workers") || OBJECT_PASS_LINES=null
+  ((rc == 0)) ||
+    die "replay-mix $name: after $waited s of waiting, $OBJECT_PASS_COLUMN of build $build shows no end of an object pass since the worker's start at $since, so the copy may lack nodes and no load was started; the workers' lines of their passes: $OBJECT_PASS_LINES; see $dir/object-pass-$name.log"
+  note "replay-mix $name: the wait for the object pass ended well after $waited s; the workers' lines of their passes: $OBJECT_PASS_LINES"
+}
+
 replay_start_tables() {
   local name=$1 dir=$RUN_DIR/steps/$1 args=(-server-settings "/work/steps/$1/$SERVER_SETTINGS_FILE" -scope-questions -decisions-step "/work/steps/$1/$DECISIONS_STEP_FILE" -search-read "/work/steps/$1/$SEARCH_READ_FILE" -out "/work/steps/$1/$START_TABLES_FILE")
   replay_server_settings "$name"
   replay_decisions_step "$name"
+  if [ -n "$REPLAY_BASE_BUILD${OPT[fleet]:-}" ]; then
+    note "replay-mix $name: the base's control build and the builds of a fleet are held to no object pass"
+  else
+    replay_object_pass "$name"
+    args+=(-object-pass "/work/steps/$name/$OBJECT_PASS_FILE" -object-pass-lines "$OBJECT_PASS_LINES")
+  fi
   if keyword_list_one; then
     note "replay-mix $name: the load starts once search_items_unwritten holds at most 500 rows (loadgen start-tables), within $START_TABLES_LIMIT_SECONDS s"
     start_tables_run "start-tables-$name" "$dir" -limit "${START_TABLES_LIMIT_SECONDS}s" -worker-start "$START_TABLES_WORKER" "${args[@]}" ||

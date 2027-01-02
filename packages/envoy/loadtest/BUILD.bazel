@@ -595,6 +595,7 @@ go_library(
         "neighbour_tier.go",
         "neighbour_trial.go",
         "neighbour_writes.go",
+        "object_pass.go",
         "oidcmint.go",
         "opendocs.go",
         "opendocs_day.go",
@@ -3847,6 +3848,7 @@ go_test_part(
 
 # gazelle:exclude search_lists_test.go
 # gazelle:exclude load_start_tables_test.go
+# gazelle:exclude object_pass_test.go
 # gazelle:exclude start_tables_test.go
 # keep
 go_test(
@@ -3854,6 +3856,7 @@ go_test(
     size = "small",
     srcs = [
         "load_start_tables_test.go",
+        "object_pass_test.go",
         "search_lists_test.go",
         "start_tables_test.go",
         "testmain_test.go",

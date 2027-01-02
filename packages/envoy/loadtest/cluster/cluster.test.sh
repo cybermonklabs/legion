@@ -3058,6 +3058,7 @@ case $verb in
         printf '%s time=%s level=INFO msg="dispatch: jobs" jobs="room sync, %s%s"\n' "$at" "$at" "${FAKE_SEARCH_WRITE_OUT:+search index write-out, }" "$jobs"
         [ "$jobs" = outbox ] || printf '%s time=%s level=INFO msg="dispatch: decisions step finished tick" tick_started=%s backfill_status=not_run succeeded=%s error=<nil>\n' \
           "$at" "$at" "$at" "$([ "${FAKE_DECISIONS_STEP:-done}" = failed ] && echo false || echo true)"
+        [ -z "${FAKE_OBJECT_PASS:-}" ] || printf '%s time=%s level=INFO msg="dispatch: object pass" object_nodes=%s orphans_gone=2 stale_lenses_gone=0\n' "$at" "$at" 400 "$at" "$at" 35
         echo read >>"$FAKE_DIR/server-log-reads"
         if [ -n "${FAKE_SEARCH_READ:-}" ] && [[ ! $FAKE_SEARCH_READ < $since ]] && (($(wc -l <"$FAKE_DIR/server-log-reads") >= ${FAKE_SEARCH_READ_FROM:-1})); then
           printf '%s time=%s level=INFO msg="%s" relations=2 bytes=7340032 seconds=288.4 unread=search_items_bm25\n' "$FAKE_SEARCH_READ" "$FAKE_SEARCH_READ" "${FAKE_SEARCH_READ_LINE:-}"
@@ -4503,7 +4504,7 @@ export LOADTEST_IMAGE=ghcr.io/example/loadtest@sha256:$(printf '%064d' 5) LOADTE
 export POD_UID=00000000-1111-2222-3333-444444444444 LEGION_ISSUE=TEST-1
 export PATH="$argument_checks:$bin:$PATH"
 unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
-  FAKE_FAST_SLEEP FAKE_TYPING_RC FAKE_DECISIONS_STEP \
+  FAKE_FAST_SLEEP FAKE_TYPING_RC FAKE_DECISIONS_STEP FAKE_OBJECT_PASS \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_HOLD FAKE_SCRATCH_DELETES_HELD FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD FAKE_SAMPLER_LOOKUP_GATE FAKE_DRIVING_SAMPLED \
