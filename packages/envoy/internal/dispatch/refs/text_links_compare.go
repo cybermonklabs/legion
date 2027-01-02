@@ -120,7 +120,7 @@ func differencesOf(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem)
 
 func (w textLinksCompareWalk) compare(ctx context.Context, tx pgx.Tx, statement string, after []string, limit int, text ...any) (compared store.TableCopyCompared, last []string, err error) {
 	compared.Counts = map[string]int64{}
-	if _, err := tx.Exec(ctx, `select set_config(name, 'off', true) from unnest(array['enable_seqscan', 'enable_hashjoin', 'enable_mergejoin']) as name`); err != nil {
+	if _, err := tx.Exec(ctx, `select set_config(name, 'off', true) from unnest(array['enable_seqscan', 'enable_sort', 'enable_incremental_sort', 'enable_hashjoin', 'enable_mergejoin']) as name`); err != nil {
 		return compared, nil, fmt.Errorf("keep the comparison of text_links to its indexes: %w", err)
 	}
 	fail := func(err error) (store.TableCopyCompared, []string, error) {
@@ -188,9 +188,10 @@ const (
 		) held on true`
 
 	// isLinkToTheTarget finds the rows b of text_links that lead from the text of p to its target through the index
-	// text_links_to alone. No other one begins with these columns.
-	isLinkToTheTarget = `(b.to_kind, b.to_id collate "C", b.from_kind, b.from_id) >= (p.to_kind, p.to_id, p.from_kind, p.from_id)
-				and (b.to_kind, b.to_id collate "C", b.from_kind, b.from_id) <= (p.to_kind, p.to_id, p.from_kind, p.from_id)`
+	// text_links_to. The planner takes a comparison of rows for one of their first column alone, so the target is
+	// named by equality, and every other index looks worse.
+	isLinkToTheTarget = `b.to_kind = p.to_kind and b.to_id collate "C" = p.to_id
+				and (b.from_kind, b.from_id) >= (p.from_kind, p.from_id) and (b.from_kind, b.from_id) <= (p.from_kind, p.from_id)`
 )
 
 func comparedLines(last, counts string) string {
@@ -298,7 +299,8 @@ func (s textLinkSource) compareLeft(ofText string) string {
 				select from text_links b where ` + isLinkToTheTarget + ` and b.block_id <> '' offset 0)
 				or p.block_id <> '' and p.kind <> '` + graphstore.TupleDecidedBy + `' and exists (
 				select from ` + s.links + ` l where (l.` + s.item + `, l.block_id, l.to_kind, l.to_id, l.kind) >= (p.from_id, p.block_id, p.old_kind, p.to_id, p.kind)
-					and (l.` + s.item + `, l.block_id, l.to_kind, l.to_id, l.kind) <= (p.from_id, p.block_id, p.old_kind, p.to_id, p.kind) offset 0)
+					and (l.` + s.item + `, l.block_id, l.to_kind, l.to_id, l.kind) <= (p.from_id, p.block_id, p.old_kind, p.to_id, p.kind)
+				order by l.` + s.item + `, l.block_id, l.to_kind, l.to_id, l.kind limit 1 offset 0)
 			then '{}'::text[] else array['left over'] end as columns
 		from part p
 	)` + comparedLines(`p.from_id::text, p.block_id, p.kind, p.to_kind, p.to_id`, `

@@ -679,10 +679,10 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 	document := newParentDocument(t, database, "HOLD", "notes")
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	decisions := []struct {
-		id                 string
-		row, link, current bool
-		unlinked           bool
-	}{{id: "d1", row: true}, {id: "d2"}, {id: "d3", link: true}, {id: "d4", current: true}, {id: "d5", row: true}, {id: "g5", current: true, unlinked: true}}
+		id                    string
+		row, decided, current bool
+		undecided             bool
+	}{{id: "d1", row: true}, {id: "d2"}, {id: "d3", decided: true}, {id: "d4", current: true}, {id: "d5", row: true}, {id: "g5", current: true, undecided: true}}
 	var markdown strings.Builder
 	for _, decision := range decisions[:4] {
 		fmt.Fprintf(&markdown, ":::decision{#%s}\nWe chose %s.\n:::\n\n", decision.id, decision.id)
@@ -693,16 +693,17 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 	indexWhole(t, database, document, 1, placed, first)
 	document.inTransaction(t, "take the facts that place the decisions", func(ctx context.Context, tx pgx.Tx) error {
 		for _, decision := range decisions {
-			for table, keeps := range map[string]bool{"document_blocks": decision.row, "block_refs": decision.link || decision.unlinked} {
-				if keeps {
-					continue
+			if !decision.row {
+				if taken, err := tx.Exec(ctx, `delete from document_blocks where artifact_id = $1::uuid and block_id = $2`, document.artifact, decision.id); err != nil || taken.RowsAffected() == 0 {
+					return fmt.Errorf("delete the row of %s: %d rows, %w", decision.id, taken.RowsAffected(), err)
 				}
-				taken, err := tx.Exec(ctx, `delete from `+table+` where artifact_id = $1::uuid and block_id = $2`, document.artifact, decision.id)
-				if err != nil {
-					return err
-				}
-				if taken.RowsAffected() == 0 {
-					return fmt.Errorf("%s held no row of %s", table, decision.id)
+			}
+			if !decision.decided && !decision.undecided {
+				if taken, err := tx.Exec(ctx, `
+					insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+					select from_kind, from_id, kind, to_kind, to_id, $2, who, 0, false from graph_tuples where from_kind = $3 and from_id = $1 and kind = $4
+				`, document.address(decision.id), first.at, BlockNodeKind, graphstore.TupleDecidedBy); err != nil || taken.RowsAffected() == 0 {
+					return fmt.Errorf("take back who decided %s: %d facts, %w", decision.id, taken.RowsAffected(), err)
 				}
 			}
 			if decision.current {

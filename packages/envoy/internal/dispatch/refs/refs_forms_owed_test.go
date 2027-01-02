@@ -113,6 +113,15 @@ func execAll(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
 	}
 }
 
+// execAsTheReleaseBefore runs statements that write the old tables as if a transaction of the release before held them
+// alone: none of this build stands before them, and text_links follows at their commit.
+func execAsTheReleaseBefore(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
+	t.Helper()
+	execAll(t, tx, nil, `select set_config('dispatch.text_links_queued', '', true)`)
+	execAll(t, tx, args, statements...)
+	execAll(t, tx, nil, `set constraints all immediate`, `set constraints all deferred`, `select set_config('dispatch.text_links_queued', '', true)`)
+}
+
 func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
 	t.Helper()
 	ctx := context.Background()
@@ -364,9 +373,7 @@ func TestAnOlderBuildsAnswerLeavesTheAskOwed(t *testing.T) {
 	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"ask " + ask.ID}) {
 		t.Fatalf("after an older build's answer wrote the ask's row the queue holds %v, want the ask owed", owed)
 	}
-	if _, err := tx.Exec(ctx, `delete from ask_block_refs where ask_id = $1::uuid`, ask.ID); err != nil {
-		t.Fatalf("re-index the parts as an older build does: %v", err)
-	}
+	execAsTheReleaseBefore(t, tx, []any{ask.ID}, `delete from ask_block_refs where ask_id = $1::uuid`)
 
 	listed, err := ListOwed(ctx, tx, RefsFormsOwed, 10)
 	if err != nil || len(listed) != 1 || listed[0].ID != ask.ID {
@@ -506,7 +513,7 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 		t.Fatalf("the queue holds %v after an edit whose parts dropped an edge, want it empty", owed)
 	}
 
-	insertReference(t, tx, "ask", ask.ID, "issue", "CORE-9")
+	execAsTheReleaseBefore(t, tx, []any{ask.ID}, `insert into refs (from_kind, from_id, to_kind, to_id) values ('ask', $1, 'issue', 'CORE-9')`)
 	writeAskAnswer(t, tx, &ask, "bob", []string{"No"}, "See dispatch://CORE-2/verification.")
 	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"ask " + ask.ID}) {
 		t.Fatalf("the answer's row write owes %v, want the ask", owed)

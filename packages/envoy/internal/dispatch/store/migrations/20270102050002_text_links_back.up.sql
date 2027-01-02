@@ -32,7 +32,12 @@
 -- PostgreSQL keeps the plan that a session made for its first call, and that call may have had one row. So the
 -- function joins by nested loops alone, each of which looks up one key in an index, and it brings no two lists of
 -- links together. A comparison of rows names the whole key of one index, so that no plan can take another one, whose
--- first columns find every link of the text or every link to its target.
+-- first columns find every link of the text or every link to its target. The planner takes such a comparison for one of
+-- the first column alone. Where an index can answer without the table, as for a link of the text to the same target, the
+-- target is named by equality, because a scan of a whole index would look as good. The tables of blocks have a second
+-- index that begins with the text, so there the first row in the order of the key is asked for. That index cannot give
+-- it without a sort, and sorts are off. Every writer of a text holds its lock, so the place of that row does not
+-- change before the delete.
 --
 -- A trigger with transition tables takes no list of columns. An update of the keys alone ends in the first query, and
 -- writes nothing.
@@ -58,7 +63,7 @@ $guards$;
 
 create function public.text_links_back() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
-set enable_seqscan = off set enable_hashjoin = off set enable_mergejoin = off as $$
+set enable_seqscan = off set enable_sort = off set enable_incremental_sort = off set enable_hashjoin = off set enable_mergejoin = off as $$
 declare
   mirrored constant text := coalesce(current_setting('dispatch.copy_mirrors', true), '');
   queued constant text := coalesce(current_setting('dispatch.text_links_queued', true), '');
@@ -88,9 +93,13 @@ begin
   if tg_op = 'DELETE' then
     with taken as (
       delete from public.block_refs r using gone g
-      where g.from_kind = 'artifact' and g.block_id <> ''
-        and (r.artifact_id, r.block_id, r.to_kind, r.to_id, r.kind) >= (g.from_id, g.block_id, public.text_link_old_kind(g.to_kind, g.to_id), g.to_id, g.kind)
-        and (r.artifact_id, r.block_id, r.to_kind, r.to_id, r.kind) <= (g.from_id, g.block_id, public.text_link_old_kind(g.to_kind, g.to_id), g.to_id, g.kind)
+      cross join lateral (
+        select k.ctid as place from public.block_refs k
+        where (k.artifact_id, k.block_id, k.to_kind, k.to_id, k.kind) >= (g.from_id, g.block_id, public.text_link_old_kind(g.to_kind, g.to_id), g.to_id, g.kind)
+          and (k.artifact_id, k.block_id, k.to_kind, k.to_id, k.kind) <= (g.from_id, g.block_id, public.text_link_old_kind(g.to_kind, g.to_id), g.to_id, g.kind)
+        order by k.artifact_id, k.block_id, k.to_kind, k.to_id, k.kind limit 1
+      ) k
+      where g.from_kind = 'artifact' and g.block_id <> '' and r.ctid = k.place
       returning r.artifact_id, r.node_kind, r.node_address, r.kind, r.to_kind, r.to_id
     ),
     version as materialized (
@@ -114,11 +123,15 @@ begin
     foreach of_kind in array array['comment', 'ask', 'message'] loop
       if strpos(texts, ',' || of_kind || ' ') > 0 then
         execute format('
-          delete from public.%I r using gone g
-          where g.from_kind = %L and g.block_id <> ''''
-            and (r.%I, r.block_id, r.to_kind, r.to_id, r.kind) >= (g.from_id, g.block_id, public.text_link_old_kind(g.to_kind, g.to_id), g.to_id, g.kind)
-            and (r.%I, r.block_id, r.to_kind, r.to_id, r.kind) <= (g.from_id, g.block_id, public.text_link_old_kind(g.to_kind, g.to_id), g.to_id, g.kind)',
-          of_kind || '_block_refs', of_kind, of_kind || '_id', of_kind || '_id');
+          delete from public.%1$I r using gone g
+          cross join lateral (
+            select k.ctid as place from public.%1$I k
+            where (k.%2$I, k.block_id, k.to_kind, k.to_id, k.kind) >= (g.from_id, g.block_id, public.text_link_old_kind(g.to_kind, g.to_id), g.to_id, g.kind)
+              and (k.%2$I, k.block_id, k.to_kind, k.to_id, k.kind) <= (g.from_id, g.block_id, public.text_link_old_kind(g.to_kind, g.to_id), g.to_id, g.kind)
+            order by k.%2$I, k.block_id, k.to_kind, k.to_id, k.kind limit 1
+          ) k
+          where g.from_kind = %3$L and g.block_id <> '''' and r.ctid = k.place',
+          of_kind || '_block_refs', of_kind || '_id', of_kind);
       end if;
     end loop;
 
@@ -127,8 +140,8 @@ begin
       and (r.from_kind, r.from_id, r.to_kind, r.to_id) <= (g.from_kind, g.from_id::text, g.old_kind, g.to_id)
       and not exists (
         select from public.text_links t
-        where (t.to_kind, t.to_id collate "C", t.from_kind, t.from_id) >= (g.to_kind, g.to_id, g.from_kind, g.from_id)
-          and (t.to_kind, t.to_id collate "C", t.from_kind, t.from_id) <= (g.to_kind, g.to_id, g.from_kind, g.from_id)
+        where t.to_kind = g.to_kind and t.to_id collate "C" = g.to_id
+          and (t.from_kind, t.from_id) >= (g.from_kind, g.from_id) and (t.from_kind, t.from_id) <= (g.from_kind, g.from_id)
           and (t.from_kind <> 'ask' or t.block_id = '' or exists (
             select from public.ask_blocks q where q.ask_id = t.from_id and q.block_id = t.block_id and q.type = 'question'))
         offset 0);

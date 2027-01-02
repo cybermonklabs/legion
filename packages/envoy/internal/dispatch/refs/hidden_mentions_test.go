@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-var laterClosed = []string{"issues", "refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples"}
+var laterClosed = []string{"issues", "text_links", "refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples"}
 
 // TestAWriterMentionsAnIssueThatTheyDoNotSee writes HID-1 in a comment and in a document, and takes it out again, by
 // a person who doesn't see its project. Each time the references change and the change names HID-1.
@@ -67,11 +67,11 @@ func TestAWriterMentionsAnIssueThatTheyDoNotSee(t *testing.T) {
 			var changes model.ReferenceChanges
 			if err := pgx.BeginFunc(ctx, request, func(tx pgx.Tx) error {
 				located := NewReader(ctx, tx, alice, row.kind, row.id, testOrigins).Mentions(body)
-				if err := row.index(tx, located); err != nil {
-					return err
-				}
 				replacement, err := PlanReplace(ctx, tx, row.kind, row.id, text.Refs(located), &at)
 				if err != nil {
+					return err
+				}
+				if err := row.index(tx, located); err != nil {
 					return err
 				}
 				if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error { replacement.Queue(b); return nil }); err != nil {

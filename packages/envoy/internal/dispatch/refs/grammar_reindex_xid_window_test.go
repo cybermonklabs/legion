@@ -93,8 +93,8 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 	}
 	for _, queued := range []string{
 		"insert into comment_block_state",
-		"delete from refs",
-		"insert into refs",
+		"delete from text_links",
+		"insert into text_links",
 		"delete from block_grammar_owed",
 	} {
 		if !strings.Contains(batch.String(), queued) {
