@@ -80,6 +80,7 @@ def dispatch_test_servers():
         gotags = [SERVER_TAG],
         race = "off",
         visibility = [
+            "//packages/contracts:__pkg__",
             "//packages/daemon/internal/daemon:__pkg__",
             "//packages/daemon/internal/intake:__pkg__",
             "//packages/daemon/internal/testbuild:__pkg__",

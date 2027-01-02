@@ -43,8 +43,8 @@ type messageRouteRig struct {
 func newMessageRouteRig(t *testing.T) *messageRouteRig {
 	t.Helper()
 	contracts := map[string]*testserver.TourContract{}
-	for _, path := range []string{api.OpenAPIDocumentPath, api.OpenAPIV2DocumentPath, api.OpenAPITestHooksDocumentPath} {
-		contracts[path] = testserver.NewDocumentContract(t, path)
+	for _, name := range []string{api.OpenAPIV1Document, api.OpenAPIV2Document, api.OpenAPITestHooksDocument} {
+		contracts[name] = testserver.NewDocumentContract(t, name)
 	}
 	return &messageRouteRig{
 		DirectPostRig: testserver.NewDirectPostRigOn(t, testserver.TestServerOptions{TestHooks: true}),
@@ -190,7 +190,7 @@ func (rig *messageRouteRig) requireHeld(t *testing.T, version core.ApiVersionFor
 		held.Body.Write(response.Body.Bytes())
 	}
 	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: pattern}, Version: version})
-	rig.contracts[testserver.OpenAPIPathOf(route)].Hold(t, route, held)
+	rig.contracts[testserver.OpenAPIDocumentOf(route)].Hold(t, route, held)
 	return decodedAnswer(t, method+" "+pattern, response)
 }
 

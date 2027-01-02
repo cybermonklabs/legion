@@ -31,7 +31,7 @@ _ALONE = [
 
 # What a test of these packages may read beside its own package's files.
 API_DATA = [
-    "//packages/contracts:files_schemas_dispatch_openapiany_all",
+    "//packages/contracts:api_documents",
     "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",
     "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",
     "//packages/envoy/cmd/listener:testdata/stalled-session-read-answer.json",
@@ -48,8 +48,7 @@ API_DATA = [
 ]
 
 # The fixtures and sources of //packages/contracts that the "contracts" and "no_database" tests read.
-# They are not in API_DATA, so an edit of one of them runs those parts and no shard. The OpenAPI
-# documents are in API_DATA: an edit of them edits package api too.
+# They are not in API_DATA, so an edit of one of them runs those parts and no shard.
 _CONTRACTS_DATA = [
     "//packages/contracts:files_fixtures_dispatch_api_all",
     "//packages/contracts:files_fixtures_dispatch_results_any",

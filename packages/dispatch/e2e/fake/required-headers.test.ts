@@ -103,7 +103,7 @@ test("a comment body answer needs a strong ETag: present, quoted, not weak and o
 });
 
 test("each header the fake requires is on a route and method Dispatch's contract declares", () => {
-  const routes = routeTable(readDocument("dispatch-openapi-v2.json"));
+  const routes = routeTable(readDocument("dispatch-api-v2/openapi.json"));
 
   expect(REQUIRED_HEADERS.length).toBeGreaterThan(0);
   for (const { method, route } of REQUIRED_HEADERS) {

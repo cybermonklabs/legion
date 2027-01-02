@@ -74,7 +74,7 @@ import (
 // listing each one (leftRoutePolicyViolations): a handler a server recovers, as an httptest.Server
 // does, still fails the run. It also holds the body of each refusal an /api/v2 route
 // answers (a status of 400 or more, or an application/problem+json answer) to the schema that the
-// route's committed document (OpenAPIPathOf: a test hook has the hooks' own) declares for its
+// route's built document (OpenAPIDocumentOf: a test hook has the hooks' own) declares for its
 // operation at that status (heldV2Answers, holdV2Answers): a request only keeps its body, and once
 // the tests end each distinct body is checked once, so no case's time pays for the check. It prints
 // how many bodies it held and how long the checks took, and fails the binary on a body that holds to

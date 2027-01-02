@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -23,11 +22,58 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+func TestEachDocumentDescriptionSaysTheBuildWritesIt(t *testing.T) {
+	const sentence = "Edit those, never this document: the build writes it, and git does not track it."
+	const v2Opening = "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes. " +
+		"It lists no test hook in any build: dispatchd-test's hooks are in the test hooks' own document alone. " +
+		"With x-dispatch-invocations false, the response matches the v2 build output byte for byte."
+	files, err := testserver.RenderedOpenAPI()
+	if err != nil {
+		t.Fatalf("RenderOpenAPI: %v", err)
+	}
+	var names []string
+	for _, file := range files {
+		names = append(names, file.Name)
+		var document struct {
+			Info struct {
+				Description string `json:"description"`
+			} `json:"info"`
+			Paths map[string]map[string]struct {
+				Description string `json:"description"`
+			} `json:"paths"`
+		}
+		if err := json.Unmarshal(file.Bytes, &document); err != nil {
+			t.Fatalf("read the emitted %s document: %v", file.Name, err)
+		}
+		if got := strings.Count(document.Info.Description, sentence); got != 1 {
+			t.Errorf("the %s document's info.description contains the build sentence %d times, want 1", file.Name, got)
+		}
+		for _, obsolete := range []string{"it is committed", "entries committed", "committed entries", "--check"} {
+			if strings.Contains(document.Info.Description, obsolete) {
+				t.Errorf("the %s document's info.description contains the obsolete clause %q", file.Name, obsolete)
+			}
+		}
+		if file.Name == api.OpenAPIV2Document {
+			description := document.Paths[requestkit.OpenAPIV2Path]["get"].Description
+			if !strings.HasPrefix(description, v2Opening+" ") || strings.Count(description, v2Opening) != 1 {
+				t.Error("GET /api/v2/openapi description does not begin with the build output wording exactly once")
+			}
+			if strings.Contains(description, "committed entries") {
+				t.Error(`GET /api/v2/openapi description contains the obsolete clause "committed entries"`)
+			}
+		}
+	}
+	if !slices.Equal(names, api.OpenAPIDocuments) {
+		t.Errorf("the testhooks build renders the documents %v, want %v", names, api.OpenAPIDocuments)
+	}
+}
 
 // Every reference resolves to a schema the document declares. An unresolved one is a type a
 // generator renders as `unknown` or refuses outright, and nothing else in the pipeline would say
@@ -110,7 +156,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	}
 	routes := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
 	for _, file := range files {
-		t.Run(filepath.Base(file.Path), func(t *testing.T) {
+		t.Run(file.Name, func(t *testing.T) {
 			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(file.Bytes))
 			if err != nil {
 				t.Fatal(err)
@@ -118,14 +164,14 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 			document := read.(map[string]any)
 			compiler := jsonschema.NewCompiler()
 			compiler.DefaultDraft(jsonschema.Draft2020)
-			location := "https://example.com/plain-refusals/" + filepath.Base(file.Path)
+			location := "https://example.com/plain-refusals/" + file.Name + ".json"
 			if err := compiler.AddResource(location, document); err != nil {
 				t.Fatal(err)
 			}
 			contract := &testserver.TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}
 			checked := 0
 			for _, route := range routes {
-				if testserver.OpenAPIPathOf(route) != file.Path {
+				if testserver.OpenAPIDocumentOf(route) != file.Name {
 					continue
 				}
 				for _, refusal := range core.ApiRouteRichRefusalsForTest(route, route.Shape) {
@@ -166,7 +212,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 			if checked == 0 {
 				t.Fatal("no route declares a refusal, so this test read nothing")
 			}
-			if file.Path != api.OpenAPIDocumentPath {
+			if file.Name != api.OpenAPIV1Document {
 				return
 			}
 			conflict := openAPIAnyOfRefs(apitest.OpenAPIAt(document, "paths", "/api/v1/issues/{key}", "patch", "responses", "409", "content", "application/json", "schema"))
@@ -350,8 +396,8 @@ func openAPIAnyOfRefs(schema map[string]any) []string {
 func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 	t.Parallel()
 	var document map[string]any
-	if err := json.Unmarshal(testserver.CommittedOpenAPIOf(t, core.ApiV2ForTest), &document); err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
+	if err := json.Unmarshal(testserver.RenderOpenAPI(t, core.ApiV2ForTest), &document); err != nil {
+		t.Fatalf("decode the /api/v2 document: %v", err)
 	}
 	resolve := func(schema map[string]any) map[string]any {
 		for {
@@ -691,7 +737,7 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 				testInvocationRequestHeaders(t, version, document)
 			})
 			if version == core.ApiV1ForTest {
-				read, err := jsonschema.UnmarshalJSON(bytes.NewReader(testserver.CommittedOpenAPIOf(t, core.ApiV1ForTest)))
+				read, err := jsonschema.UnmarshalJSON(bytes.NewReader(testserver.BuiltOpenAPIOf(t, core.ApiV1ForTest)))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -770,9 +816,9 @@ func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testin
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
-	at := slices.IndexFunc(files, func(file api.OpenAPIFile) bool { return file.Path == api.OpenAPITestHooksDocumentPath })
+	at := slices.IndexFunc(files, func(file api.OpenAPIFile) bool { return file.Name == api.OpenAPITestHooksDocument })
 	if at < 0 {
-		t.Fatalf("RenderOpenAPI rendered no %s", api.OpenAPITestHooksDocumentPath)
+		t.Fatalf("RenderOpenAPI rendered no %s", api.OpenAPITestHooksDocument)
 	}
 	var document map[string]any
 	if err := json.Unmarshal(files[at].Bytes, &document); err != nil {
@@ -780,7 +826,7 @@ func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testin
 	}
 	routes := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
 	hooks := slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRouteForTest) bool {
-		return testserver.OpenAPIPathOf(route) != api.OpenAPITestHooksDocumentPath
+		return testserver.OpenAPIDocumentOf(route) != api.OpenAPITestHooksDocument
 	})
 	if keyed := requireInvocationHeaders(t, document, hooks); keyed == 0 {
 		t.Fatal("no test hook is a keyed write, so this test read no header")

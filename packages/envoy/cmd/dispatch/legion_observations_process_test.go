@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -38,7 +37,6 @@ func TestLegionObservationsProcess(t *testing.T) {
 	}
 	proof := newObservationHistoryProof(t)
 	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" GOMAXPROCS=2 go test -tags testhooks -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")
-	t.Log("Generate contracts first: go run ./cmd/dispatch openapi; check them with: go run ./cmd/dispatch openapi --check")
 	database := storetest.Open(t)
 	binary, commit := observationsBuild(t)
 	dsn := databaseURLOf(t, database)
@@ -670,16 +668,11 @@ func observationHistoryPlanError(t *testing.T, statement string, plan json.RawMe
 
 func (proof *observationHistoryProof) contracts(t *testing.T) {
 	t.Helper()
-	root := filepath.Join("..", "..", "..", "..")
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(proof.primary))
 	if err != nil {
 		t.Fatalf("decode the real first-page response: %v", err)
 	}
-	raw, err := openapifilestest.Read(filepath.Join(root, api.OpenAPIV2DocumentPath))
-	if err != nil {
-		t.Fatalf("read the generated entries; run the OpenAPI producer before this scenario: %v", err)
-	}
-	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(renderedOpenAPI(t, api.OpenAPIV2Document)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -688,7 +681,7 @@ func (proof *observationHistoryProof) contracts(t *testing.T) {
 	paths := document["paths"].(map[string]any)
 	entry, ok := paths[route].(map[string]any)
 	if !ok {
-		t.Fatal("the generated document has no observation route; run the OpenAPI producer")
+		t.Fatal("the rendered document has no observation route")
 	}
 	operation := entry["get"].(map[string]any)
 	proof.keepJSON(t, "generated-operation.json", operation)
@@ -727,7 +720,7 @@ func (proof *observationHistoryProof) contracts(t *testing.T) {
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
-	location := "https://example.test/" + filepath.Base(api.OpenAPIV2DocumentPath)
+	location := "https://example.test/dispatch-api-v2.json"
 	if err := compiler.AddResource(location, document); err != nil {
 		t.Fatal(err)
 	}

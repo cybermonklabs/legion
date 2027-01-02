@@ -713,9 +713,9 @@ func requireScopedTreeCoverage(t *testing.T, reads []scopedRead) {
 	t.Helper()
 	documents := map[core.ApiVersionForTest]*answertreetest.Document{}
 	for _, version := range testserver.OpenAPIVersions {
-		document, err := answertreetest.Read(testserver.CommittedOpenAPIOf(t, version))
+		document, err := answertreetest.Read(testserver.RenderOpenAPI(t, version))
 		if err != nil {
-			t.Fatalf("read the committed /api/v%d document: %v", version, err)
+			t.Fatalf("read the /api/v%d document: %v", version, err)
 		}
 		documents[version] = document
 	}

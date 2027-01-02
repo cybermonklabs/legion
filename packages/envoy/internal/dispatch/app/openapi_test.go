@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 type statedDocument struct {
@@ -67,16 +69,16 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	stated := map[string]bool{}
 	for _, file := range joined {
 		for path, methods := range readDocument(t, file.Bytes).Paths {
-			if hook := strings.Contains(path, "/_test"); hook != (file.Path == api.OpenAPITestHooksDocumentPath) {
-				t.Errorf("%s states %s, whose path is a test hook's: %t", file.Path, path, hook)
+			if hook := strings.Contains(path, "/_test"); hook != (file.Name == api.OpenAPITestHooksDocument) {
+				t.Errorf("%s states %s, whose path is a test hook's: %t", file.Name, path, hook)
 			}
 			for method := range methods {
 				key := strings.ToUpper(method) + " " + path
 				if stated[key] {
-					t.Errorf("%s states %s, which another document states too", file.Path, key)
+					t.Errorf("%s states %s, which another document states too", file.Name, key)
 				}
 				if !composed[key] {
-					t.Errorf("%s states %s, which no module composes", file.Path, key)
+					t.Errorf("%s states %s, which no module composes", file.Name, key)
 				}
 				stated[key] = true
 			}
@@ -125,7 +127,7 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 		for _, want := range stated {
 			raw, held := after.Paths[want.path][want.method]
 			if !held {
-				t.Errorf("%s states no %s %s", joined[index].Path, want.method, want.path)
+				t.Errorf("%s states no %s %s", joined[index].Name, want.method, want.path)
 				continue
 			}
 			var got statedOperation
@@ -199,8 +201,39 @@ func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for index, file := range files {
-		if file.Version != rows[index].Version || file.Path != rows[index].Path || !bytes.Equal(file.Bytes, rows[index].Bytes) {
-			t.Errorf("%s is not the bytes package api renders", file.Path)
+		if file.Version != rows[index].Version || file.Name != rows[index].Name || !bytes.Equal(file.Bytes, rows[index].Bytes) {
+			t.Errorf("%s is not the bytes package api renders", file.Name)
+		}
+	}
+}
+
+// TestEachBuiltDocumentIsTheRender holds each document that the build writes
+// (//packages/contracts:api_documents), which the API tests read, to the bytes that the module list
+// renders in this build. go test has no runfiles, so there it holds only the list of documents.
+func TestEachBuiltDocumentIsTheRender(t *testing.T) {
+	t.Parallel()
+	files, err := app.RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, len(files))
+	for index, file := range files {
+		names[index] = file.Name
+	}
+	if !slices.Equal(names, api.OpenAPIDocuments) {
+		t.Fatalf("the testhooks build renders the documents %v, want %v", names, api.OpenAPIDocuments)
+	}
+	if os.Getenv("TEST_SRCDIR") == "" {
+		return
+	}
+	for _, file := range files {
+		path := testcheckout.Runfile("packages/contracts/generated/dispatch-api-" + file.Name + "/openapi.json")
+		built, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(built, file.Bytes) {
+			t.Errorf("%s is not the %s document this build renders: %d vs %d bytes", path, file.Name, len(built), len(file.Bytes))
 		}
 	}
 }

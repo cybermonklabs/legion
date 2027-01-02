@@ -1,8 +1,7 @@
-import { mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import openapiTS, { astToString, type OpenAPI3 } from "openapi-typescript";
-import { assembleOpenAPI } from "./openapi-files";
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
@@ -24,24 +23,32 @@ const OWNED_BY_THE_SPLIT: Record<string, true> = {
 
 const MODULES = [
   {
-    document: "schemas/dispatch-openapi.json",
+    name: "v1",
+    document: "generated/dispatch-api-v1/openapi.json",
     output: "src/dispatch-api.generated.ts",
     split: true,
+    tags: [],
   },
   {
-    document: "schemas/dispatch-openapi-v2.json",
+    name: "v2",
+    document: "generated/dispatch-api-v2/openapi.json",
     output: "src/dispatch-api-v2.generated.ts",
     split: false,
+    tags: [],
   },
   {
-    document: "schemas/dispatch-openapi-internal.json",
+    name: "internal",
+    document: "generated/dispatch-api-internal/openapi.json",
     output: "src/dispatch-api-internal.generated.ts",
     split: false,
+    tags: [],
   },
   {
-    document: "schemas/dispatch-openapi-test-hooks.json",
+    name: "test-hooks",
+    document: "generated/dispatch-api-test-hooks/openapi.json",
     output: "src/dispatch-api-test-hooks.generated.ts",
     split: false,
+    tags: ["-tags", "testhooks"],
   },
 ] as const;
 
@@ -82,17 +89,46 @@ ${renderAliases(document, module.split)}
 ${owned}`;
 }
 
-export async function buildApi(outputDir: string): Promise<string[]> {
-  const reads: string[] = [];
-  for (const module of MODULES) {
-    const input = resolve(import.meta.dir, "..", module.document);
-    const aggregate = resolve(outputDir, module.document);
-    mkdirSync(dirname(aggregate), { recursive: true });
-    const document = (await assembleOpenAPI(
-      input,
-      (file) => reads.push(file),
-      aggregate
-    )) as OpenAPI3;
+export async function buildApi(contractsDir: string, outputDir: string, prebuilt: boolean) {
+  if (!prebuilt) {
+    for (const { name, document, tags } of MODULES) {
+      const output = resolve(outputDir, document);
+      mkdirSync(dirname(output), { recursive: true });
+      const go = Bun.spawnSync(
+        ["go", "run", ...tags, "./cmd/dispatch", "openapi", "--document", name, "--out", output],
+        {
+          cwd: resolve(contractsDir, "../envoy"),
+          stdout: "inherit",
+          stderr: "inherit",
+        }
+      );
+      if (go.exitCode !== 0) {
+        throw new Error(`Dispatch OpenAPI ${name} emitter failed (exit ${go.exitCode})`);
+      }
+    }
+  }
+
+  const documents = await Promise.all(
+    MODULES.map(async (module) => {
+      const input = resolve(prebuilt ? contractsDir : outputDir, module.document);
+      let document: OpenAPI3;
+      try {
+        document = (await Bun.file(input).json()) as OpenAPI3;
+      } catch (cause) {
+        throw new Error(`Cannot read Dispatch OpenAPI ${module.name} document: ${input}`, {
+          cause,
+        });
+      }
+      return { module, input, document };
+    })
+  );
+
+  for (const { module, input, document } of documents) {
+    if (prebuilt && contractsDir !== outputDir) {
+      const output = resolve(outputDir, module.document);
+      mkdirSync(dirname(output), { recursive: true });
+      copyFileSync(input, output);
+    }
     const source = await renderModuleSource(document, module);
     const output = resolve(outputDir, module.output);
     const outputFile = Bun.file(output);
@@ -101,10 +137,14 @@ export async function buildApi(outputDir: string): Promise<string[]> {
       await Bun.write(output, source);
     }
   }
-  return reads;
 }
 
 if (import.meta.main) {
+  const contractsDir = resolve(import.meta.dir, "..");
   const root = process.argv[2];
-  await buildApi(root ? resolve(root, "packages/contracts") : resolve(import.meta.dir, ".."));
+  await buildApi(
+    contractsDir,
+    root ? resolve(root, "packages/contracts") : contractsDir,
+    process.env.DISPATCH_OPENAPI_PREBUILT === "1"
+  );
 }

@@ -57,7 +57,7 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.T
 // and holds each step to what every route answers alike:
 //
 //   - contract: each step answers with the expected status. The same response must match the
-//     committed /api/v2 document for that operation and status: required members, declared
+//     rendered /api/v2 document for that operation and status: required members, declared
 //     members and content type. An access read whose statement answers only yes or no is on the
 //     request's open timer (GateReads.UntimedQuestions), so a new route's gate cannot stay out of the
 //     auth series unseen. TestEachAccessReadOfARequestIsOnItsOpenTimer judges the other access reads.

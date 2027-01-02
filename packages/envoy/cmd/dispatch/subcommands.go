@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -22,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -186,27 +184,41 @@ func writeRouteIndex(args []string, stdout, stderr io.Writer) int {
 func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("openapi", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	version := flags.Int("version", 0, "the version of the API whose public document alone to write or check: 1 or 2; every document of this build where it is left out")
-	out := flags.String("out", "", "write the --version document to this path instead of its entries (- for stdout); with --check, compare this file")
-	check := flags.Bool("check", false, "compare committed entries with a fresh render, write nothing, and exit 1 on a difference")
+	version := flags.Int("version", 0, "the API version whose public document to write or check: 1 or 2")
+	document := flags.String("document", "", "the document to write or check, by name: "+strings.Join(api.OpenAPIDocuments, ", "))
+	out := flags.String("out", "", "write to this file (- for stdout); with --check, compare this file")
+	check := flags.Bool("check", false, "compare the output file to a fresh render without writing it")
 	against := flags.String("against", "", "compare the document in this file, the base's, with the head's in the file named after it, or with a fresh render of the same version; write nothing, exit 1 on a difference and 2 where they cannot be compared")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
+	name, selector := *document, "--document "+*document
+	if *version != 0 {
+		name, selector = fmt.Sprintf("v%d", *version), fmt.Sprintf("--version %d", *version)
+	}
 	switch {
-	case *against != "" && (*version != 0 || *out != "" || *check || flags.NArg() > 1):
+	case *against != "" && (*version != 0 || *document != "" || *out != "" || *check || flags.NArg() > 1):
 		fmt.Fprintln(stderr, "openapi: --against takes the base document and at most the head document, and no other flag")
 		return 2
 	case *against != "":
 		return compareOpenAPIDocuments(*against, flags.Args(), stdout, stderr)
 	case flags.NArg() > 0:
-		fmt.Fprintf(stderr, "openapi: unexpected argument %q; the flags are --version, --out, --check and --against\n", flags.Arg(0))
+		fmt.Fprintf(stderr, "openapi: unexpected argument %q; the flags are --version, --document, --out, --check and --against\n", flags.Arg(0))
 		return 2
-	case *version != 0 && *version != 1 && *version != 2:
-		fmt.Fprintf(stderr, "openapi: --version %d: the API's versions are 1 and 2\n", *version)
+	case *version != 0 && *document != "":
+		fmt.Fprintln(stderr, "openapi: name the document with --version or --document, not both")
 		return 2
-	case *out != "" && *version == 0:
-		fmt.Fprintln(stderr, "openapi: --out names one file: name the version of its document with --version 1 or 2")
+	case *document == "" && *version != 1 && *version != 2:
+		fmt.Fprintf(stderr, "openapi: name the API version with --version 1 or 2, or the document with --document %s\n", strings.Join(api.OpenAPIDocuments, ", "))
+		return 2
+	case *document != "" && !slices.Contains(api.OpenAPIDocuments, *document):
+		fmt.Fprintf(stderr, "openapi: --document %q: the documents are %s\n", *document, strings.Join(api.OpenAPIDocuments, ", "))
+		return 2
+	case *out == "":
+		fmt.Fprintln(stderr, "openapi: name the output with --out FILE or --out -")
+		return 2
+	case *check && *out == "-":
+		fmt.Fprintln(stderr, "openapi: --check requires --out FILE, not stdout")
 		return 2
 	}
 	files, err := app.RenderOpenAPI()
@@ -214,97 +226,48 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "openapi: %v\n", err)
 		return 1
 	}
-	stale := false
-	for _, file := range files {
-		if *version != 0 && file.Version != *version {
-			continue
-		}
-		path, fix := *out, "`envoy-dispatch openapi`"
-		if file.Path == api.OpenAPITestHooksDocumentPath {
-			fix = "`go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy"
-		}
-		if path == "" {
-			found, err := committedOpenAPIPath(file.Path)
-			if err != nil {
-				fmt.Fprintf(stderr, "openapi: %v\n", err)
-				return 1
-			}
-			path = found
-		} else {
-			fix = fmt.Sprintf("`envoy-dispatch openapi --version %d --out %s`", file.Version, path)
-		}
-		if *out == "" {
-			if *check {
-				if err := openapifiles.Check(path, file.Bytes); err != nil {
-					fmt.Fprintf(stderr, "%v\nRegenerate with %s and commit the entries.\n", err, fix)
-					stale = true
-				}
-				continue
-			}
-			if err := openapifiles.Write(path, file.Bytes); err != nil {
-				fmt.Fprintf(stderr, "openapi: %v\n", err)
-				return 1
-			}
-		}
-		switch {
-		case *check:
-			committed, err := os.ReadFile(path)
-			if err != nil {
-				fmt.Fprintf(stderr, "openapi: %v\n", err)
-				return 1
-			}
-			if bytes.Equal(committed, file.Bytes) {
-				continue
-			}
-			diff, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
-				A:        difflib.SplitLines(string(committed)),
-				B:        difflib.SplitLines(string(file.Bytes)),
-				FromFile: path,
-				ToFile:   "envoy-dispatch openapi",
-				Context:  3,
-			})
-			if err != nil {
-				fmt.Fprintf(stderr, "openapi: diff the committed document: %v\n", err)
-				return 1
-			}
-			fmt.Fprint(stdout, diff)
-			fmt.Fprintf(stderr, "%s is stale: run %s.\n", path, fix)
-			stale = true
-		case path == "-":
-			if _, err := stdout.Write(file.Bytes); err != nil {
-				fmt.Fprintf(stderr, "openapi: %v\n", err)
-				return 1
-			}
-		default:
-			if err := os.WriteFile(path, file.Bytes, 0o644); err != nil {
-				fmt.Fprintf(stderr, "openapi: %v\n", err)
-				return 1
-			}
-		}
-	}
-	if stale {
+	at := slices.IndexFunc(files, func(file api.OpenAPIFile) bool { return file.Name == name })
+	if at < 0 {
+		fmt.Fprintf(stderr, "openapi: this build renders no %s document; the testhooks build (dispatchd-test) renders it\n", name)
 		return 1
 	}
+	rendered, path := files[at].Bytes, *out
+	switch {
+	case *check:
+		existing, err := os.ReadFile(path)
+		if err != nil {
+			fmt.Fprintf(stderr, "openapi: %v\n", err)
+			return 1
+		}
+		if bytes.Equal(existing, rendered) {
+			return 0
+		}
+		diff, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
+			A:        difflib.SplitLines(string(existing)),
+			B:        difflib.SplitLines(string(rendered)),
+			FromFile: path,
+			ToFile:   "envoy-dispatch openapi",
+			Context:  3,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "openapi: diff the output file: %v\n", err)
+			return 1
+		}
+		fmt.Fprint(stdout, diff)
+		fmt.Fprintf(stderr, "%s is stale: run `envoy-dispatch openapi %s --out %s`.\n", path, selector, path)
+		return 1
+	case path == "-":
+		if _, err := stdout.Write(rendered); err != nil {
+			fmt.Fprintf(stderr, "openapi: %v\n", err)
+			return 1
+		}
+	default:
+		if err := os.WriteFile(path, rendered, 0o644); err != nil {
+			fmt.Fprintf(stderr, "openapi: %v\n", err)
+			return 1
+		}
+	}
 	return 0
-}
-
-func committedOpenAPIPath(relative string) (string, error) {
-	directory, err := os.Getwd()
-	if err != nil {
-		return "", fmt.Errorf("read the working directory: %w", err)
-	}
-	for {
-		candidate := filepath.Join(directory, filepath.FromSlash(relative))
-		if info, err := os.Stat(filepath.Dir(candidate)); err == nil && info.IsDir() {
-			return candidate, nil
-		}
-		parent := filepath.Dir(directory)
-		if parent == directory {
-			return "", fmt.Errorf("no %s in any directory above the working directory: run it "+
-				"inside the repository, or name the file with --version and --out", filepath.Dir(relative))
-		}
-		directory = parent
-	}
 }
 
 func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {

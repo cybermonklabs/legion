@@ -4,7 +4,10 @@ The Go server in `packages/envoy/cmd/dispatch` serves the production build from 
 
 ## Development
 
-Run commands from this package:
+After `bun install --frozen-lockfile` from the repository root, run these commands from this package.
+`bun run typecheck` and `bun run build:contracts` generate the OpenAPI documents and TypeScript
+declarations using the Go version in `go.work`. Installing dependencies, running a web test
+directly with `test:web`, and running `build:web` do not generate them.
 
 ```bash
 bun run ui

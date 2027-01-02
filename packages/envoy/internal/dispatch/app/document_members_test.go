@@ -37,18 +37,18 @@ func TestTheDocumentStatesEachMemberThatAnOperationWrites(t *testing.T) {
 	}
 	for _, file := range files {
 		version, stated := file.Version, operations
-		switch file.Path {
-		case api.OpenAPIInternalDocumentPath:
+		switch file.Name {
+		case api.OpenAPIInternalDocument:
 			continue
-		case api.OpenAPITestHooksDocumentPath:
+		case api.OpenAPITestHooksDocument:
 			version, stated = 2, hooks
 		}
 		faults, uncompared := humadoctest.MemberFaults(version, stated, readDocument(t, file.Bytes).Components.Schemas, api.SchemaNames())
 		for _, fault := range faults {
-			t.Errorf("%s: %s", file.Path, fault)
+			t.Errorf("%s: %s", file.Name, fault)
 		}
 		for _, left := range uncompared {
-			t.Logf("%s: not compared: %s", file.Path, left)
+			t.Logf("%s: not compared: %s", file.Name, left)
 		}
 	}
 }

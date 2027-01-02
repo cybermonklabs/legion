@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -257,60 +256,56 @@ func NewTourContract(t *testing.T) *TourContract {
 
 func NewTourContractOf(t *testing.T, version core.ApiVersionForTest) *TourContract {
 	t.Helper()
-	return NewDocumentContract(t, api.OpenAPIDocumentPathOfForTest(version))
+	return NewDocumentContract(t, OpenAPIVersionDocument(version))
 }
 
-func NewDocumentContract(t *testing.T, path string) *TourContract {
+func NewDocumentContract(t *testing.T, name string) *TourContract {
 	t.Helper()
-	contract, err := loadTourContract(path)
+	contract, err := loadTourContract(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return contract
 }
 
-// NewTourContractOver takes its document, since the committed one states no route of a module that a
+// NewTourContractOver takes its document, since the built one states no route of a module that a
 // test composes.
 func NewTourContractOver(t *testing.T, document []byte) *TourContract {
 	t.Helper()
-	contract, err := tourContractOver(api.OpenAPIV2DocumentPath, document)
+	contract, err := tourContractOver(api.OpenAPIV2Document, document)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return contract
 }
 
-func loadTourContract(path string) (*TourContract, error) {
-	document, err := committedOpenAPI[path]()
+func loadTourContract(name string) (*TourContract, error) {
+	document, err := builtOpenAPINamed(name)
 	if err != nil {
-		return nil, fmt.Errorf("read the committed %s: %w", path, err)
+		return nil, fmt.Errorf("render the %s document: %w", name, err)
 	}
-	return tourContractOver(path, document)
+	return tourContractOver(name, document)
 }
 
-func tourContractOver(path string, document []byte) (*TourContract, error) {
-	contract, err := tourContractAt(path, document)
-	if err != nil || path != api.OpenAPIV2DocumentPath {
+func tourContractOver(name string, document []byte) (*TourContract, error) {
+	contract, err := tourContractAt(name, document)
+	if err != nil || name != api.OpenAPIV2Document {
 		return contract, err
 	}
-	contract.internal, err = loadTourContractAt(api.OpenAPIInternalDocumentPath)
+	contract.internal, err = loadTourContractAt(api.OpenAPIInternalDocument)
 	return contract, err
 }
 
-func loadTourContractAt(path string) (*TourContract, error) {
-	document, err := committedOpenAPI[path]()
+func loadTourContractAt(name string) (*TourContract, error) {
+	document, err := builtOpenAPINamed(name)
 	if err != nil {
-		return nil, fmt.Errorf("read the committed %s: %w", path, err)
+		return nil, fmt.Errorf("render the %s document: %w", name, err)
 	}
-	return tourContractAt(path, document)
+	return tourContractAt(name, document)
 }
 
-func tourContractAt(path string, document []byte) (*TourContract, error) {
-	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
-	if err != nil {
-		return nil, err
-	}
-	return TourContractOf(location, document)
+func tourContractAt(name string, document []byte) (*TourContract, error) {
+	return TourContractOf("https://dispatch.invalid/openapi/"+name+".json", document)
 }
 
 func TourContractOf(location string, encoded []byte) (*TourContract, error) {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import v1Document from "../generated/dispatch-api-v1/openapi.json";
+import v2Document from "../generated/dispatch-api-v2/openapi.json";
 import { DISPATCH_SETTINGS, dispatchSettingWriteMethods } from "./dispatch-api-core";
 
 const OMITTED: Record<string, string> = {
@@ -43,20 +43,10 @@ const OMITTED: Record<string, string> = {
 
 type OpenApiPaths = Record<string, Record<string, unknown>>;
 
-const documents = new Map<string, unknown>();
+const documents = { v1: v1Document, v2: v2Document };
 
-function readOpenAPI(file: string): unknown {
-  if (!documents.has(file)) {
-    documents.set(
-      file,
-      JSON.parse(readFileSync(resolve(import.meta.dir, "../schemas", file), "utf8"))
-    );
-  }
-  return documents.get(file);
-}
-
-function readPaths(file: string): OpenApiPaths {
-  const document = readOpenAPI(file);
+function readPaths(version: keyof typeof documents): OpenApiPaths {
+  const document: unknown = documents[version];
   if (
     typeof document !== "object" ||
     document === null ||
@@ -65,7 +55,7 @@ function readPaths(file: string): OpenApiPaths {
     document.paths === null ||
     Array.isArray(document.paths)
   ) {
-    throw new Error(`${file}: paths must be an object`);
+    throw new Error(`OpenAPI ${version}: paths must be an object`);
   }
   return document.paths as OpenApiPaths;
 }
@@ -110,7 +100,7 @@ function undeclaredOperations(paths: OpenApiPaths, declared = declaredOperations
 }
 
 test("every v2 setting route and project write is declared or explicitly omitted", () => {
-  const v2 = readPaths("dispatch-openapi-v2.json");
+  const v2 = readPaths("v2");
   const operations = settingOperations(v2);
   expect(operations.length).toBeGreaterThan(10);
   expect(operations).toContain("GET /api/v2/settings/text-model");
@@ -137,8 +127,8 @@ test("every v2 setting route and project write is declared or explicitly omitted
 
 test("every declared operation is present in the server catalogue", () => {
   const paths = {
-    ...readPaths("dispatch-openapi.json"),
-    ...readPaths("dispatch-openapi-v2.json"),
+    ...readPaths("v1"),
+    ...readPaths("v2"),
   };
   const missing = (operations: Iterable<string>) =>
     [...operations].filter((operation) => {
@@ -152,7 +142,7 @@ test("every declared operation is present in the server catalogue", () => {
 });
 
 test("new-issue write schema requires non-null label and session strings", () => {
-  const doc = readOpenAPI("dispatch-openapi-v2.json") as {
+  const doc = documents.v2 as unknown as {
     components: {
       schemas: Record<
         string,
@@ -192,7 +182,7 @@ function schemaMembers(doc: SettingsOpenApi, schema: SchemaRef | undefined, labe
 }
 
 test("object settings declare the members their routes write and read", () => {
-  const doc = readOpenAPI("dispatch-openapi-v2.json") as SettingsOpenApi;
+  const doc = documents.v2 as unknown as SettingsOpenApi;
   for (const [name, entry] of Object.entries(DISPATCH_SETTINGS)) {
     if (entry.shape !== "object") continue;
     const read =
@@ -275,8 +265,8 @@ function gatedStepsWritesNeedingSettings(v1: OpenApiPaths, v2: OpenApiPaths): st
 }
 
 test("every write of a declared setting needs the settings scope, and gated steps do not", () => {
-  const v1 = readPaths("dispatch-openapi.json");
-  const v2 = readPaths("dispatch-openapi-v2.json");
+  const v1 = readPaths("v1");
+  const v2 = readPaths("v2");
   expect(settingsWritesWithoutScope({ ...v1, ...v2 })).toEqual([]);
   expect(gatedStepsWritesNeedingSettings(v1, v2)).toEqual([]);
 
@@ -327,7 +317,7 @@ test("every write of a declared setting needs the settings scope, and gated step
 });
 
 test("the new-issue write route declares INVALID_BODY", () => {
-  const doc = readOpenAPI("dispatch-openapi-v2.json") as {
+  const doc = documents.v2 as unknown as {
     paths: Record<string, { put?: { "x-refusal-codes"?: Record<string, number> } }>;
   };
   const put = doc.paths["/api/v2/settings/new-issue"]?.put;

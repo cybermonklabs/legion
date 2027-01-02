@@ -142,7 +142,6 @@ COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
 COPY scripts/codex-skill-transform.ts scripts/codex-skill-transform.ts
 RUN bun build --target=bun scripts/codex-skill-transform.ts --outfile /out/codex-skill-transform.js
-RUN bun packages/contracts/scripts/gen-api.ts
 
 ARG PI_ENVOY_VERSION
 WORKDIR /repo/packages/pi-envoy

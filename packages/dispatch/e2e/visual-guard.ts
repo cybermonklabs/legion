@@ -28,8 +28,8 @@ const listedAuthReads: readonly string[] = shotList.auth;
 const AUTH_PREFIX = "/auth/";
 
 const OPENAPI_FILES = [
-  new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url),
-  new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
+  new URL("../../contracts/generated/dispatch-api-v1/openapi.json", import.meta.url),
+  new URL("../../contracts/generated/dispatch-api-v2/openapi.json", import.meta.url),
 ];
 const getRoutes: readonly (readonly string[])[] = OPENAPI_FILES.flatMap((file) => {
   const routes = Object.entries(

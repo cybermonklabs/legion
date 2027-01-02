@@ -32,7 +32,7 @@ func withOpenAPIHooks(files []OpenAPIFile) ([]OpenAPIFile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("write the test hooks' document: %w", err)
 	}
-	return append(files, OpenAPIFile{Path: OpenAPITestHooksDocumentPath, Bytes: rendered}), nil
+	return append(files, OpenAPIFile{Name: OpenAPITestHooksDocument, Bytes: rendered}), nil
 }
 
 func openAPIHooksInfo() openapi31.Info {
@@ -41,13 +41,11 @@ func openAPIHooksInfo() openapi31.Info {
 	info.WithDescription(
 		"Generated from the route declarations of Dispatch's test hooks (one file per hook in " +
 			"internal/dispatch/api, each under the build tag testhooks) and the Go types each names, by " +
-			"`dispatchd-test openapi` (`go run -tags testhooks ./cmd/dispatch openapi`). Edit those, never " +
-			"this document: it is assembled from the entries committed under packages/contracts/schemas " +
-			"so the end-to-end client's types can be rendered from it, and " +
-			"`go run -tags testhooks ./cmd/dispatch openapi --check` refuses a tree where the entries are stale. " +
+			"`dispatchd-test openapi` (`go run -tags testhooks ./cmd/dispatch openapi --document test-hooks`). " +
+			openAPIBuildNotice + " The end-to-end client's types are rendered from it. " +
 			"dispatchd-test, the build with the tag testhooks, serves each hook at its /api/v1 path and at " +
 			"its /api/v2/_test path, and no deployment serves any: the production build mounts none, and " +
-			"the public documents (dispatch-openapi.json, dispatch-openapi-v2.json) describe none. Every " +
+			"the public documents (v1 and v2) describe none. Every " +
 			"operation is marked x-test-hook and lists no x-refusal-codes. components.x-refusal-codes lists " +
 			"every code only a test hook answers, once, with its status; the operations of the /api/v2 " +
 			"document leave out the codes of " + openAPIHookRefusalLayer + ", which a keyed write the " +

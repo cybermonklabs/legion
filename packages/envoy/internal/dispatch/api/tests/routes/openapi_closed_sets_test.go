@@ -173,12 +173,12 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		}
 	}
 	for _, document := range documents {
-		if document.Path == api.OpenAPIDocumentPath {
+		if document.Name == api.OpenAPIV1Document {
 			continue
 		}
 		var tree any
 		if err := json.Unmarshal(document.Bytes, &tree); err != nil {
-			t.Fatalf("read %s: %v", document.Path, err)
+			t.Fatalf("read %s: %v", document.Name, err)
 		}
 		apitest.WalkOpenAPI(tree, "", readMembers)
 	}

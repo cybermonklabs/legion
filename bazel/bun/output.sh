@@ -6,13 +6,20 @@ publisher=$2
 install=$3
 files=$4
 output=$PWD/$5
-shift 5
+generated=$6
+shift 6
 
 work=$(mktemp -d "$PWD/bun-output.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 ws=$work/ws
 mkdir -p "$ws" "$work/home" "$work/tmp" "$work/bin" "$output"
 tar -c -h -T "$files" -f - | tar -x -C "$ws" -f -
+if [[ -n "$generated" ]]; then
+  while IFS=$'\t' read -r input relative; do
+    mkdir -p -- "$(dirname -- "$ws/$relative")"
+    cp -L -- "$input" "$ws/$relative"
+  done < "$generated"
+fi
 
 bash "$publisher" publish "$install" "$ws"
 

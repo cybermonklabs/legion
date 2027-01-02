@@ -59,6 +59,21 @@ A report that is missing, empty or no test2json stream, one that holds no test o
 A failed test fails the count.
 It exits 0 only when tests ran, none skipped but the expected ones and none failed.
 
+## served-openapi.sh
+
+Starts one Dispatch executable on a held loopback port, with a scratch database, and writes the body of its `GET /api/v2/openapi` to a file.
+It captures the document that a particular build serves, such as a release; `bun run gen:api` in `packages/contracts` renders the checkout's.
+
+```bash
+DATABASE_URL=postgres://ADMIN@HOST/postgres packages/envoy/scripts/served-openapi.sh DISPATCH_BINARY 0|1 OUT_FILE
+```
+
+`DATABASE_URL` names a PostgreSQL administrator: the script creates the scratch database and drops it when it ends.
+The second argument is `1` to set `DISPATCH_TEST_HOOKS=1`, for a build with the tag `testhooks`, and `0` to leave the hooks off.
+It needs `curl`, `psql`, `python3` and `timeout` on the PATH.
+It exits 2 on a wrong argument.
+It exits 1 when Dispatch does not start, does not answer HTTP 200 with a body or does not stop on SIGTERM, or when the scratch database or directory cannot be removed.
+
 ## revocation-check.sh
 
 Runs token, airlock, tenfold and loss scenarios against isolated `cmd/cipherd` processes on a test

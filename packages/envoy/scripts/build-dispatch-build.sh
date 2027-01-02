@@ -221,6 +221,8 @@ else
 fi
 readonly src=$out/src
 
+unset GOWORK
+
 if [[ -n "$listener" ]]; then
   (cd -- "$src/packages/envoy" &&
     GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -o "$out/listener" ./cmd/listener) ||

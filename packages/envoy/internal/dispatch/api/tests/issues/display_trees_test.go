@@ -34,19 +34,19 @@ func readOpenAPIDocuments(t *testing.T) openAPIDocuments {
 		t.Fatalf("render the OpenAPI documents: %v", err)
 	}
 	roots := map[string]string{
-		api.OpenAPIDocumentPath:         core.VersionPrefix(core.ApiV1ForTest),
-		api.OpenAPIV2DocumentPath:       core.VersionPrefix(core.ApiV2ForTest),
-		api.OpenAPIInternalDocumentPath: core.InternalPrefix,
+		api.OpenAPIV1Document:       core.VersionPrefix(core.ApiV1ForTest),
+		api.OpenAPIV2Document:       core.VersionPrefix(core.ApiV2ForTest),
+		api.OpenAPIInternalDocument: core.InternalPrefix,
 	}
 	documents := openAPIDocuments{}
 	for _, file := range files {
-		root, described := roots[file.Path]
+		root, described := roots[file.Name]
 		if !described {
 			continue
 		}
 		var document map[string]any
 		if err := json.Unmarshal(file.Bytes, &document); err != nil {
-			t.Fatalf("read the emitted %s: %v", file.Path, err)
+			t.Fatalf("read the emitted %s: %v", file.Name, err)
 		}
 		documents[root] = document
 	}

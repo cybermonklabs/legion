@@ -129,7 +129,7 @@ func prepareJSRun(ctx context.Context, root string) error {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGenerator))); err == nil {
-		out, err = command(ctx, run.Work{Step: "js-generate"}, root, nil, "bun", prepareJSGenerator)
+		out, err = command(ctx, run.Work{Step: "js-generate"}, root, []string{"DISPATCH_OPENAPI_PREBUILT=0", "GOWORK=", "GOFLAGS="}, "bun", prepareJSGenerator)
 		if err != nil {
 			return err
 		}

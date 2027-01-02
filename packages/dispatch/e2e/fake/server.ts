@@ -114,7 +114,7 @@ let internalOffContract: typeof offContract | undefined;
 function internalCheck(): typeof offContract {
   internalOffContract ??= contractReader([
     {
-      document: readDocument("dispatch-openapi-internal.json"),
+      document: readDocument("dispatch-api-internal/openapi.json"),
       id: "dispatch-internal",
       root: INTERNAL_API_ROOT,
     },

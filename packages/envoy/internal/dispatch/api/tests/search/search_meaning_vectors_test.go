@@ -678,7 +678,7 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 }
 
 // TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlone holds every
-// description a client reads of search to what search does since the vector arms: the committed
+// description a client reads of search to what search does since the vector arms: the built
 // OpenAPI documents' GET /api/v1/search, GET /api/v1/search/results and GET /api/v2/search-results,
 // and the dispatch_search tool, each say comments and documents are found by meaning where their
 // project's meaning vector graph is read, and none says they are found by their words alone until
@@ -702,7 +702,7 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 				Description string `json:"description"`
 			} `json:"paths"`
 		}
-		if err := json.Unmarshal(testserver.CommittedOpenAPIOf(t, document.version), &read); err != nil {
+		if err := json.Unmarshal(testserver.BuiltOpenAPIOf(t, document.version), &read); err != nil {
 			t.Fatal(err)
 		}
 		for _, path := range document.paths {

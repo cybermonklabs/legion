@@ -47,6 +47,8 @@ The entry scripts that [`lib/proofs.bzl`](../lib/proofs.bzl) lists also run as B
 
 ## Running the proofs
 
+From the repository root, run `bun run test:e2e-lib` to generate the Dispatch API documents and types and run the library tests.
+
 Every `docker run` or `docker create` in these scripts or their Go drivers sets a CPU and a memory limit inline, and its container is removed when the run ends (an `EXIT` trap's `docker rm -f -v`, `--rm`, or a surviving reaper):
 the proofs run on a shared devbox, where an unbounded container takes cores and memory from every other run there.
 What an earlier run left stays for [`lib/leftovers.sh`](./lib/leftovers.md#libleftoverssh) to name to the operator.

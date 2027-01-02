@@ -15,7 +15,9 @@ A `404` can also stand for an item that the caller cannot see, and a short ID ne
 
 For the API's refusal codes and their comments, read [`apicode`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api/apicode) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
 [Problem types](/legion/dispatch/reference/problems/) lists each code that `/api/v2` answers, with its status, its meaning and the conditions the routes declare for it.
-For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes` in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
+For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes` in the document served at `GET /api/v2/openapi` on your Dispatch server.
+To read the document for a checkout instead, install the Bun dependencies, use the Go version in `go.work`, and run `bun run gen:api` in `packages/contracts`.
+The v2 document is written to `packages/contracts/generated/dispatch-api-v2/openapi.json`.
 
 Never change the name or the status that a code answers under `/api/v1`, because clients of that version read both.
 The Legion daemon ends some outbox rows by status and code together, for example on `STEP_WRITER` at 403 and on `STEP_OTHER_ISSUE` or `PLAN_OTHER_ISSUE` at 409 (`recordRefused` in `packages/daemon/internal/daemon/outbox.go`).

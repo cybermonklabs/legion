@@ -20,11 +20,12 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // TestTheBoardsWorkflowAnswerHoldsToDispatchsContract reads the live board's answer to GET
-// /api/v2/issues/{key}/workflow against the contract Dispatch publishes for it (contracts/schemas/dispatch-openapi-v2,
+// /api/v2/issues/{key}/workflow against the contract Dispatch publishes for it (its /api/v2 OpenAPI document,
 // IssueWorkflowSnapshot), and reads it again through the daemon's own client, while the board's state changes: an
 // issue it does not hold, an in-flight issue whose plan the daemon never published, the plan the daemon publishes, a
 // step record, the launches the daemon binds to its run and retires, a stored status event and a blocker that ends.
@@ -226,28 +227,35 @@ func dispatchRefusalIs(err error, status int, code string) bool {
 // keyword those schemas use and reports any other keyword as a fault, so a schema it cannot read fails the test
 // rather than passing unread.
 type workflowContract struct {
-	t      *testing.T
-	dir    string
-	loaded map[string]map[string]any
+	t       *testing.T
+	schemas map[string]any
 }
 
 func newWorkflowContract(t *testing.T) *workflowContract {
 	t.Helper()
-	return &workflowContract{t: t, dir: filepath.Join("..", "..", "..", "contracts", "schemas", "dispatch-openapi-v2", "components", "schemas"),
-		loaded: map[string]map[string]any{}}
+	path := filepath.Join("..", "..", "..", "contracts", "generated", "dispatch-api-v2", "openapi.json")
+	read := func() ([]byte, error) { return testbuild.DispatchDocument("v2") }
+	if os.Getenv("TEST_SRCDIR") != "" {
+		read = func() ([]byte, error) { return os.ReadFile(path) }
+	}
+	raw, err := read()
+	if err != nil {
+		t.Fatalf("read or render the contract, Dispatch's v2 document: %v", err)
+	}
+	components, _ := decodeAnswer(t, raw)["components"].(map[string]any)
+	schemas, _ := components["schemas"].(map[string]any)
+	if len(schemas) == 0 {
+		t.Fatalf("%s holds no component schema", path)
+	}
+	return &workflowContract{t: t, schemas: schemas}
 }
 
 func (c *workflowContract) schema(name string) map[string]any {
 	c.t.Helper()
-	if held, ok := c.loaded[name]; ok {
-		return held
+	schema, ok := c.schemas[name].(map[string]any)
+	if !ok {
+		c.t.Fatalf("the contract holds no schema %s", name)
 	}
-	raw, err := os.ReadFile(filepath.Join(c.dir, name+".json"))
-	if err != nil {
-		c.t.Fatalf("read the contract schema %s: %v", name, err)
-	}
-	schema := decodeAnswer(c.t, raw)
-	c.loaded[name] = schema
 	return schema
 }
 

@@ -28,7 +28,7 @@ export interface RouteTable {
 }
 
 export function readDocument(file: string): OpenApiDocument {
-  const path = fileURLToPath(new URL(`../../../contracts/schemas/${file}`, import.meta.url));
+  const path = fileURLToPath(new URL(`../../../contracts/generated/${file}`, import.meta.url));
   return JSON.parse(readFileSync(path, "utf8")) as OpenApiDocument;
 }
 
@@ -109,8 +109,8 @@ export function underRoot(path: string, root: string): boolean {
 }
 
 const DISPATCH_CONTRACTS = [
-  { file: "dispatch-openapi.json", id: "dispatch", root: "/api/v1" },
-  { file: "dispatch-openapi-v2.json", id: "dispatch-v2", root: "/api/v2" },
+  { file: "dispatch-api-v1/openapi.json", id: "dispatch", root: "/api/v1" },
+  { file: "dispatch-api-v2/openapi.json", id: "dispatch-v2", root: "/api/v2" },
 ] as const;
 
 export function coveredByContract(path: string): boolean {

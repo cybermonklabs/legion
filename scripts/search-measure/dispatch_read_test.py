@@ -15,7 +15,6 @@ from pathlib import Path
 import unittest.mock
 from http.server import ThreadingHTTPServer
 from unittest.mock import call, patch
-from urllib.parse import quote
 
 from dispatch_read import (SEARCH_USER_AGENT, _CLI_RETRY_CODES, _CLI_STATUSES, AnswerMalformed, DispatchRefused,
                            _cli_code, DispatchUnanswered, ReadOnlyDispatch, pmap, program_wrong, read_items)
@@ -331,19 +330,25 @@ class PoolTest(unittest.TestCase):
 
 
 def beside(name):
-    found = next((root / name for root in Path(__file__).resolve().parents if (root / name).exists()), None)
+    here = Path(__file__)
+    found = next((root / name for start in (here.absolute(), here.resolve()) for root in start.parents
+                  if (root / name).exists()), None)
     if found is None:
         raise AssertionError(f"{name} is not beside this test; it is this target's data, "
                              f"so a missing file is a fault, not a silent pass")
     return found
 
 
+def v2_document():
+    return json.loads(beside("packages/contracts/generated/dispatch-api-v2/openapi.json").read_text())
+
+
 class StandInTest(unittest.TestCase):
     def test_every_route_of_the_stand_in_is_a_read_the_server_declares(self):
-        paths = beside("packages/contracts/schemas/dispatch-openapi-v2/paths")
+        paths = v2_document()["paths"]
         for route in _ROUTES:
             with self.subTest(route=route.path):
-                read = json.loads((paths / f"{quote(route.path, safe='')}.json").read_text())["get"]
+                read = paths[route.path]["get"]
                 declared = {parameter["name"]: parameter for parameter in read["parameters"]
                             if parameter.get("in") == "query"}
                 self.assertLessEqual(route.keys, declared.keys())
@@ -361,12 +366,11 @@ class StandInTest(unittest.TestCase):
         server answers each of them on every read of an issue; exclude=artifacts leaves out the
         artifacts alone, which the server's schema does not hold to be answered and no step takes
         from an issue answer."""
-        read = json.loads((beside("packages/contracts/schemas/dispatch-openapi-v2/paths")
-                           / f"{quote('/api/v2/issues/{key}', safe='')}.json").read_text())["get"]
+        document = v2_document()
+        read = document["paths"]["/api/v2/issues/{key}"]["get"]
         excluded = next(parameter for parameter in read["parameters"] if parameter["name"] == "exclude")
         self.assertIn("artifacts", excluded["schema"]["items"]["enum"])
-        issue = json.loads((beside("packages/contracts/schemas/dispatch-openapi-v2/components/schemas")
-                            / "IssueReadV2.json").read_text())
+        issue = document["components"]["schemas"]["IssueReadV2"]
         self.assertLessEqual({"status", "title", "created_at", "primary_artifact_id"}, set(issue["required"]))
         self.assertIn("artifacts", issue["properties"])
         self.assertNotIn("artifacts", issue["required"])

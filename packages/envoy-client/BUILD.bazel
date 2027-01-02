@@ -549,15 +549,22 @@ bun_script_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
+    command = [
+        "bun",
+        "x",
+        "--no-install",
+        "tsgo",
+        "--noEmit",
+    ],
     data = _TEST_DATA + _TEST_SUPPORT + glob([
         "**/*.test.ts",
         "bin/**/*.ts",
     ]) + [
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
-        "//packages/contracts:api_documents",
         "//packages/pi-shared:test_support",
     ],
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 

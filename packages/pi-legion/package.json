@@ -28,7 +28,7 @@
     "postpack": "rm -rf dist/skills",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
     "analyze:patterns": "bun scripts/analyze-patterns.ts",
-    "test": "bun run test:main",
+    "test": "bun ../contracts/scripts/gen-api.ts && bun run test:main",
     "test:main": "bun test --parallel=4 --timings=test-timings.json",
     "lint": "bunx biome lint extensions/ src/ preload/"
   },

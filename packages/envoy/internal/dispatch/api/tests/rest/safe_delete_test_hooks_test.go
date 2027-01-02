@@ -209,7 +209,7 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 	v1 := "/api/v1/issues/" + issue.Key + "/_test/events"
 	v2Pattern := core.TestHookV2PatternForTest("/api/v1/issues/{key}/_test/events")
 	v2 := strings.Replace(v2Pattern, "{key}", issue.Key, 1)
-	contract, err := testserver.TourContractOf("https://dispatch.test/test-hooks.json", testserver.CommittedOpenAPIAt(t, api.OpenAPITestHooksDocumentPath))
+	contract, err := testserver.TourContractOf("https://dispatch.test/test-hooks.json", testserver.BuiltOpenAPIAt(t, api.OpenAPITestHooksDocument))
 	if err != nil {
 		t.Fatal(err)
 	}

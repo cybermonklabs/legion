@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -190,15 +189,7 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 				openAPILiveBodies(t, "server and in-process router", plain.body, recorder.Body.Bytes())
 			}
 			if mount.hooks {
-				path, err := committedOpenAPIPath(api.OpenAPIV2DocumentPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				committed, err := openapifilestest.Read(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				openAPILiveBodies(t, "hooked server and committed document", plain.body, committed)
+				openAPILiveBodies(t, "hooked server and rendered document", plain.body, renderedOpenAPI(t, api.OpenAPIV2Document))
 			} else {
 				proveOpenAPILinkAnswers(t, client, process, database, caller, host)
 				proveOpenAPIV1Index(t, client, process, host)
@@ -219,15 +210,7 @@ func TestOpenAPIDocumentRendersOnTheFirstRequest(t *testing.T) {
 		t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1 the process rendered its document %d times before a request for it, want 0", renders)
 	}
 	plain, _ := openAPILiveRepresentations(t, openAPILiveClient(t, "127.0.0.1"), process, host)
-	path, err := committedOpenAPIPath(api.OpenAPIV2DocumentPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	committed, err := openapifilestest.Read(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	openAPILiveBodies(t, "server rendering on the first request and committed document", plain.body, committed)
+	openAPILiveBodies(t, "server rendering on the first request and rendered document", plain.body, renderedOpenAPI(t, api.OpenAPIV2Document))
 	process.awaitLinesQueuedSoFarAt(t, host)
 	requireNoDiagnosticDrops(t, process)
 	if renders, beforeListening := process.openAPIRenders(); renders != 1 || beforeListening {

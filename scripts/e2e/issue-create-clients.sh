@@ -182,9 +182,16 @@ if [ "$baseline_only" = true ]; then
 fi
 stage=control-sources
 mkdir "$work/source" || fail 'create private control source tree'
-(set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=node_modules --exclude=.codegraph --exclude=e2e-evidence --exclude=dist -cf - . | tar -x -C "$work/source") || fail 'copy control build inputs'
+(
+  set -o pipefail
+  tar -C "$root" --exclude=.git --exclude=.jj --exclude=node_modules --exclude=.codegraph --exclude=e2e-evidence --exclude=dist \
+    --exclude=./packages/contracts/generated \
+    --exclude=./packages/contracts/src/dispatch-api.generated.ts \
+    --exclude=./packages/contracts/src/dispatch-api-v2.generated.ts \
+    -cf - . | tar -x -C "$work/source"
+) || fail 'copy control build inputs'
 (cd "$work/source" && timed control-dependencies bun install --frozen-lockfile --ignore-scripts) || fail 'install private control dependencies'
-(cd "$work/source" && timed control-gen-api bun packages/contracts/scripts/gen-api.ts) || fail 'generate private control API types'
+(cd "$work/source" && timed control-gen-api env -u GOWORK bun packages/contracts/scripts/gen-api.ts) || fail 'generate private control API types'
 for control in signin-scopes old-constraint edit-drops read-beside p0 mint-authority read-only settings-drops; do
   stage="control-$control"
   fixture=$root/scripts/e2e/testdata/issue-create-clients-$control.patch

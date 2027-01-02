@@ -885,29 +885,32 @@ class RequiredTest(RequiredFixture):
                 self.assertEqual(sorted([*checks, '//scripts:bun_test']),
                                  self.select(self.commit(), rows).stdout.splitlines())
 
-    def test_a_change_of_an_api_handler_selects_the_two_tests_that_render_the_documents_from_it(self):
+    def test_a_change_of_an_api_handler_selects_the_tests_that_read_the_documents_rendered_from_it(self):
         handlers = 'packages/envoy/internal/dispatch/api/checks'
         census, server = 'packages/envoy/internal/dispatch/api/tests/issues', 'packages/envoy/cmd/dispatch'
-        for package in (handlers, census, server, 'packages/envoy/cmd/merge-bot-check', 'packages/pi-legion',
-                        'scripts/search-measure'):
+        readers = {'packages/envoy/cmd/merge-bot-check': 'merge-bot-check_test',
+                   'packages/pi-legion': 'bun_test_controller_p0_api_fields',
+                   'scripts/search-measure': 'unittest_measure_test'}
+        for package in (handlers, census, server, *readers):
             self.write(package + '/BUILD.bazel')
         self.write(handlers + '/route.go')
         self.base = self.commit()
         self.write(handlers + '/route.go', 'changed')
         head = self.commit()
-        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (handlers, census, server))
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (handlers, census, server, *readers))
         rows += f'go_test rule //{census}:issue_key_census_test\n'
-        rendered = [f'//{server}:openapi_check', f'//{server}:openapi_hooks_check']
+        rendered = [f'//{server}:openapi_check', f'//{server}:openapi_hooks_check',
+                    *(f'//{package}:{name}' for package, name in readers.items())]
         rows += ''.join(f'sh_test rule {label}\n' for label in (*rendered, f'//{server}:other_test'))
         self.comparison(rows)
-        self.assertEqual(['//:gazelle_test', *rendered, f'//{census}:issue_key_census_test',
-                          '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+        self.assertEqual(sorted(['//:gazelle_test', *rendered, f'//{census}:issue_key_census_test',
+                                 '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
                          self.select(head, rows).stdout.splitlines())
 
-    def test_what_the_server_renders_the_documents_from_selects_the_two_tests_that_compare_them(self):
+    def test_what_the_server_renders_the_documents_from_selects_the_tests_that_read_them(self):
         readers = runpy.run_path(str(SCRIPT))['PATH_READERS']
         api = 'packages/envoy/internal/dispatch/api'
-        rendered = {'packages/envoy/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'}}
+        rendered = runpy.run_path(str(SCRIPT))['API_DOCUMENT_READERS']
         for path, expected in (
             (api + '/routes_release.go', True), (api + '/core/requestkit/body.go', True),
             (api + '/tests/access/hidden.go', True), ('packages/envoy/go.mod', True),

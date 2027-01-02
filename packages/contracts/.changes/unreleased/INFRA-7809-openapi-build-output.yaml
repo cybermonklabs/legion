@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The build generates Dispatch's OpenAPI documents (v1, v2, internal and test-hooks) from the Go route table,
+  at `generated/dispatch-api-<name>/openapi.json`.
+  No document is checked in, and installing Bun dependencies does not generate API types.
+time: 2026-12-23T00:18:15Z
+custom:
+  Issue: INFRA-7809

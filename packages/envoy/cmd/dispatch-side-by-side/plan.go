@@ -10,7 +10,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,7 +45,7 @@ func planMain(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	mix := flags.String("mix", "", "the mix's file")
 	out := flags.String("out", "", "the file the plan is written to")
-	checkout := flags.String("checkout", ".", "a checkout whose API documents name the routes a plan may hold")
+	checkout := flags.String("checkout", ".", "a checkout whose built API documents name the routes a plan may hold")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -133,21 +132,15 @@ func documentedRoutes(checkout string) (map[string]sidebyside.PlanRoute, error) 
 		method, pattern, _ := strings.Cut(name, " ")
 		add(method, pattern)
 	}
-	for _, document := range []string{"dispatch-openapi", "dispatch-openapi-v2", "dispatch-openapi-internal"} {
-		dir := filepath.Join(checkout, "packages", "contracts", "schemas", document, "paths")
-		files, err := os.ReadDir(dir)
-		if err != nil {
-			return nil, fmt.Errorf("read the checkout's API document: %w", err)
+	for _, document := range []string{"v1", "v2", "internal"} {
+		var read struct {
+			Paths map[string]map[string]json.RawMessage `json:"paths"`
 		}
-		for _, file := range files {
-			pattern, err := url.PathUnescape(strings.TrimSuffix(file.Name(), ".json"))
-			if err != nil {
-				return nil, fmt.Errorf("the API document's file %s names no path: %w", file.Name(), err)
-			}
-			var operations map[string]json.RawMessage
-			if err := readJSON(filepath.Join(dir, file.Name()), &operations); err != nil {
-				return nil, err
-			}
+		path := filepath.Join(checkout, "packages", "contracts", "generated", "dispatch-api-"+document, "openapi.json")
+		if err := readJSON(path, &read); err != nil {
+			return nil, fmt.Errorf("read the checkout's API document, which bun run gen:api in packages/contracts builds: %w", err)
+		}
+		for pattern, operations := range read.Paths {
 			for method := range operations {
 				add(strings.ToUpper(method), pattern)
 			}

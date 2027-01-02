@@ -358,7 +358,7 @@ func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string)
 			Schemas map[string]any `json:"schemas"`
 		} `json:"components"`
 	}
-	if err := json.Unmarshal(testserver.CommittedOpenAPIOf(t, core.ApiV1ForTest), &document); err != nil {
+	if err := json.Unmarshal(testserver.RenderOpenAPI(t, core.ApiV1ForTest), &document); err != nil {
 		t.Fatal(err)
 	}
 	covered := map[string]bool{}
@@ -369,7 +369,7 @@ func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string)
 		covered[operation] = true
 		method, path, _ := strings.Cut(operation, " ")
 		if _, ok := document.Paths[path][strings.ToLower(method)]; !ok {
-			t.Errorf("case %s has no committed contract", operation)
+			t.Errorf("case %s has no rendered contract", operation)
 		}
 	}
 	found := map[string]bool{}
@@ -392,7 +392,7 @@ func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string)
 				if v1MemberSchemaReaches(t, document.Components.Schemas, media["schema"], map[string]bool{}, key+" "+status) {
 					found[key] = true
 					if !covered[key] {
-						t.Errorf("committed contract %s %s reaches a document member but has no proof case", key, status)
+						t.Errorf("rendered contract %s %s reaches a document member but has no proof case", key, status)
 					}
 				}
 			}
@@ -401,7 +401,7 @@ func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string)
 	if strict {
 		for key := range covered {
 			if !found[key] {
-				t.Errorf("committed contract %s no longer reaches either document member", key)
+				t.Errorf("rendered contract %s no longer reaches either document member", key)
 			}
 		}
 	}

@@ -71,8 +71,13 @@ for label in expression():
 
 class ApiDocumentTest(RequiredFixture):
     contracts = 'packages/contracts'
-    route = contracts + '/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues.json'
-    v1_route = contracts + '/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues.json'
+    api = 'packages/envoy/internal/dispatch/api/issues'
+    route = api + '/route_api_v2_issues+get.go'
+    v1_route = api + '/route_api_v1_issues+get.go'
+    row = 'Method: http.MethodGet, Pattern: "/issues", Versions: routing.V1AndV2,\nDescription: "old",\n'
+    census = 'packages/envoy/internal/dispatch/api/tests/issues'
+    census_test = f'//{census}:issue_key_census_test'
+    go_change = ['//:gazelle_test', census_test, '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
     documents, generated = '//packages/contracts:api_documents', '//packages/contracts:api_generated'
     readers = [
         '//packages/envoy/cmd/dispatch:openapi_check',
@@ -91,11 +96,11 @@ class ApiDocumentTest(RequiredFixture):
         self.write('.git/info/exclude', '/base\n/present\n/query\n/results\n/rules.json\n')
         self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test']
         self.packages = sorted({label[2:].partition(':')[0] for label in self.tests})
-        for package in (self.contracts, *self.packages):
+        for package in (self.contracts, self.api, self.census, *self.packages):
             self.write(package + '/BUILD.bazel')
         self.write('packages/envoy-client/BUILD.bazel', f'sh_test(data = ["{self.documents}", "{self.generated}"])')
-        self.write(self.route, '{"get": {"summary": "old"}, "post": {}}')
-        self.write(self.v1_route, '{"get": {}}')
+        self.write(self.route, self.row)
+        self.write(self.v1_route, 'Method: http.MethodGet, Pattern: "/issues", Versions: routing.OnlyV1,\n')
         self.write('rule-bazel', RULE_BAZEL)
         (self.root / 'rule-bazel').chmod(0o755)
         client = '//packages/envoy-client:'
@@ -117,7 +122,7 @@ class ApiDocumentTest(RequiredFixture):
 
     def rows(self, packages, without=''):
         return ''.join(f'source file //{package}:BUILD.bazel\n' for package in packages) + ''.join(
-            f'sh_test rule {label}\n' for label in self.tests
+            f'sh_test rule {label}\n' for label in (*self.tests, self.census_test)
             if label != without and label[2:].partition(':')[0] in packages)
 
     def change(self, path, text):
@@ -129,43 +134,70 @@ class ApiDocumentTest(RequiredFixture):
         return self.commit()
 
     def selected(self, path, text, packages):
-        rows = self.rows([self.contracts, *packages])
+        rows = self.rows(packages)
         self.results(rows, path=self.workspace / 'results')
         return self.select(self.change(path, text), rows).stdout.splitlines()
 
-    def test_each_file_of_the_api_documents_selects_the_tests_that_read_them_whole(self):
-        for path in ('schemas/dispatch-openapi/paths/new.json', 'schemas/dispatch-openapi-v2/components/new.json',
-                     'schemas/dispatch-openapi-test-hooks/paths/new.json',
-                     'schemas/dispatch-openapi-internal/paths/new.json', 'scripts/gen-api.ts',
-                     'scripts/openapi-files.ts'):
-            with self.subTest(path=path):
-                self.assertEqual(sorted([*self.readers, self.schemas]),
-                                 self.selected(f'{self.contracts}/{path}', '{}', self.packages))
+    def test_the_script_that_writes_types_from_the_api_documents_selects_the_tests_that_read_them_whole(self):
+        self.assertEqual(sorted([*self.readers, self.schemas]),
+                         self.selected(self.contracts + '/scripts/gen-api.ts', '{}', [self.contracts, *self.packages]))
 
     def test_another_file_of_the_contracts_selects_no_test_that_reads_the_documents(self):
-        self.assertEqual(sorted([self.schemas]),
-                         self.selected(self.contracts + '/fixtures/new.json', '{}', ['packages/pi-legion']))
+        self.assertEqual(sorted([self.schemas]), self.selected(
+            self.contracts + '/fixtures/new.json', '{}', [self.contracts, 'packages/pi-legion']))
 
     def test_only_a_removed_route_selects_the_tests_that_use_single_routes(self):
-        whole = sorted([*self.readers, self.schemas])
+        whole = sorted([*self.readers, *self.go_change])
         every = sorted([*whole, self.checkout, *self.holders])
         for change, text, tests in (
-            ('the path file is deleted', None, every),
-            ('an operation is gone', '{"get": {"summary": "old"}}', every),
-            ('an operation is added', '{"get": {"summary": "old"}, "post": {}, "put": {}}', whole),
-            ('an operation is edited', '{"get": {"summary": "new"}, "post": {}}', whole),
+            ('the route file is deleted', None, every),
+            ('an operation is gone', self.row.replace('V1AndV2', 'OnlyV2'), every),
+            ('its pattern is another', self.row.replace('"/issues"', '"/tasks"'), every),
+            ('an operation is added', self.row + 'Method: http.MethodPost, Pattern: "/issues",\n', whole),
+            ('an operation is edited', self.row.replace('old', 'new'), whole),
         ):
             with self.subTest(change=change):
-                self.assertEqual(tests, self.selected(self.route, text, self.packages))
+                self.assertEqual(tests, self.selected(self.route, text, [self.api, self.census, *self.packages]))
 
-    def test_a_path_file_that_leaves_the_v1_document_or_gets_a_new_name_is_a_removed_route(self):
+    def test_only_a_route_file_that_goes_or_gets_a_new_name_is_a_removed_route(self):
         routes_removed = runpy.run_path(str(SCRIPT))['routes_removed']
-        left = self.change(self.v1_route, None)
+        moved = 'dispatch/internal/api/issues/route_api_v2_notes+get.go'
+        for path in (self.api + '/route_api_v2_issues+get_test.go', self.api + '/cases.go', moved):
+            self.write(path, self.row)
+        self.base = self.commit()
+        heads = {'went': self.change(self.v1_route, None), 'went from the moved module': self.change(moved, None)}
         self.git('checkout', '-q', '--detach', self.base)
-        self.git('mv', self.route, self.route.replace('issues', 'tasks'))
-        for change, head in (('left the /api/v1 document', left), ('got a new name', self.commit())):
+        self.git('mv', self.route, self.route.replace('issues+', 'tasks+'))
+        heads['got a new name'] = self.commit()
+        heads['was added'] = self.change(self.api + '/route_api_v2_tasks+get.go', self.row)
+        heads['of a test lost its pattern'] = self.change(self.api + '/route_api_v2_issues+get_test.go', '')
+        heads['of no route row lost its pattern'] = self.change(self.api + '/cases.go', '')
+        for change, head in heads.items():
             with self.subTest(change=change), contextlib.chdir(self.root):
-                self.assertTrue(routes_removed(self.base, head))
+                self.assertEqual(change.startswith(('went', 'got')), routes_removed(self.base, head))
+
+    def test_a_mount_that_leaves_the_list_or_a_pattern_that_changes_after_a_parameter_is_a_removed_route(self):
+        routes_removed = runpy.run_path(str(SCRIPT))['routes_removed']
+        mounts = 'packages/envoy/internal/dispatch/api/internal_mounts.go'
+        mounted = ('var RUMForward = InternalMount{\n\tMethod:      http.MethodPost,\n'
+                   '\tPattern:     core.InternalPrefix + "/rum/forward",\n\tDescription: "old",\n}\n\n'
+                   'func internalMounts() []InternalMount { return []InternalMount{RUMForward} }\n')
+        results = self.api + '/route_api_v1_issues_{key}_results+get.go'
+        row = 'Method: http.MethodGet, Pattern: "/issues/{key}/results", Versions: routing.OnlyV1,\n'
+        self.write(mounts, mounted)
+        self.write(results, row)
+        self.base = self.commit()
+        for change, path, text, removed in (
+            ('a mount leaves the list', mounts, mounted.replace('{RUMForward}', '{}'), True),
+            ('the mounts file goes', mounts, None, True),
+            ('a mount gets another pattern', mounts, mounted.replace('/rum/forward', '/rum/sent'), True),
+            ('a pattern changes after its parameter', results, row.replace('/results', '/checks'), True),
+            ('a mount joins the list', mounts, mounted.replace('{RUMForward}', '{RUMForward, Other}'), False),
+            ("a mount's description changes", mounts, mounted.replace('"old"', '"new"'), False),
+            ('a row after its parameter is edited', results, row + 'Description: "new",\n', False),
+        ):
+            with self.subTest(change=change), contextlib.chdir(self.root):
+                self.assertEqual(removed, routes_removed(self.base, self.change(path, text)))
 
     def test_the_packages_that_name_the_documents_are_those_of_the_head(self):
         before, after = '//packages/envoy-client:before_test', '//packages/pi-legion:after_test'
@@ -173,12 +205,12 @@ class ApiDocumentTest(RequiredFixture):
             label: {'kind': 'sh_test', 'size': 'small', 'data': [self.generated]} for label in (before, after)}))
         self.write('packages/envoy-client/BUILD.bazel')
         self.write('packages/pi-legion/BUILD.bazel', f'sh_test(data = ["{self.documents}", "{self.generated}"])')
-        self.assertEqual(sorted(['//:gazelle_test', *self.tests, after]),
-                         self.selected(self.route, None, [*self.packages, 'packages/envoy-client']))
+        packages = [self.api, self.census, *self.packages, 'packages/envoy-client']
+        self.assertEqual(sorted([*self.go_change, *self.tests, after]), self.selected(self.route, None, packages))
 
     def test_a_removed_route_that_no_test_would_notice_fails_selection(self):
         self.write('rules.json', '{}')
-        rows = self.rows([self.contracts, *self.packages])
+        rows = self.rows([self.api, self.census, *self.packages])
         self.results(rows, path=self.workspace / 'results')
         self.assertIn('No small test holds the API documents',
                       self.select(self.change(self.route, None), rows, fails=True).stderr)

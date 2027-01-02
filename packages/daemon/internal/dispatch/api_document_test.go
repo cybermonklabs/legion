@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -16,12 +15,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
-var apiDocumentDirs = []string{
-	"../../../contracts/schemas/dispatch-openapi-v2",
-	"../../../contracts/schemas/dispatch-openapi-internal",
-}
+var apiDocumentNames = []string{"v2", "internal"}
 
 type apiDocument struct {
 	paths   map[string]map[string]*apiOperation
@@ -104,11 +102,32 @@ func (t *apiTypes) UnmarshalJSON(raw []byte) error {
 func readAPIDocument(t *testing.T) *apiDocument {
 	t.Helper()
 	document := &apiDocument{paths: map[string]map[string]*apiOperation{}, schemas: map[string]*apiSchema{}}
-	for _, dir := range apiDocumentDirs {
-		readEach(t, filepath.Join(dir, "paths"), document.paths, reflect.DeepEqual)
-		readEach(t, filepath.Join(dir, "components", "schemas"), document.schemas, sameButForRecipients)
+	for _, name := range apiDocumentNames {
+		file := "../../../contracts/generated/dispatch-api-" + name + "/openapi.json"
+		raw, err := readDispatchDocument(file, name)
+		if err != nil {
+			t.Fatalf("read or render Dispatch's %s document: %v", name, err)
+		}
+		var read struct {
+			Paths      map[string]json.RawMessage `json:"paths"`
+			Components struct {
+				Schemas map[string]json.RawMessage `json:"schemas"`
+			} `json:"components"`
+		}
+		if err := json.Unmarshal(raw, &read); err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		readEach(t, file, read.Paths, document.paths, reflect.DeepEqual)
+		readEach(t, file, read.Components.Schemas, document.schemas, sameButForRecipients)
 	}
 	return document
+}
+
+func readDispatchDocument(file, name string) ([]byte, error) {
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return os.ReadFile(file)
+	}
+	return testbuild.DispatchDocument(name)
 }
 
 // sameButForRecipients compares what the two documents state of one answer. Only the public document has
@@ -123,21 +142,12 @@ func sameButForRecipients(known, stated any) bool {
 	return reflect.DeepEqual(without(known), without(stated))
 }
 
-func readEach[T any](t *testing.T, dir string, into map[string]T, same func(known, stated any) bool) {
+func readEach[T any](t *testing.T, file string, entries map[string]json.RawMessage, into map[string]T, same func(known, stated any) bool) {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("Dispatch's document has no file in %s: %v", dir, err)
+	if len(entries) == 0 {
+		t.Fatalf("Dispatch's document %s states no paths or no schemas", file)
 	}
-	for _, file := range files {
-		raw, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		name, err := url.PathUnescape(strings.TrimSuffix(filepath.Base(file), ".json"))
-		if err != nil {
-			t.Fatal(err)
-		}
+	for name, raw := range entries {
 		var value T
 		if err := json.Unmarshal(raw, &value); err != nil {
 			t.Fatalf("read %s of Dispatch's document: %v", name, err)

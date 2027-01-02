@@ -126,13 +126,18 @@ _PACKED_OMP_TEST = "extensions/ask-form-packed-omp.test.ts"
 bun_output(
     name = "omp_test_cache",
     testonly = True,
-    srcs = _TEST_DATA + ["//packages/contracts:api_documents"],
+    srcs = [
+        label
+        for label in _TEST_DATA
+        if label != "//packages/pi-shared:test_support"
+    ] + ["//packages/pi-shared:test_sources"],
     command = [
         "bash",
         "-ec",
-        'bun packages/contracts/scripts/gen-api.ts; bun packages/pi-envoy/test/build-omp-cache.ts "$1"',
+        'DISPATCH_OPENAPI_PREBUILT=1 bun packages/contracts/scripts/gen-api.ts; bun packages/pi-envoy/test/build-omp-cache.ts "$1"',
         "omp-test-cache",
     ],
+    generated_srcs = ["//packages/contracts:api_documents"],
     tags = ["x86_64"],
     tools = ["//bazel/tools:omp"],
 )

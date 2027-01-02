@@ -13,13 +13,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/openapi", Caller: routing.Caller{Kind: routing.CallerNone}, Versions: routing.OnlyV2,
 		Sight: routing.SightDeployment,
 		Read:  core.ReadNoHistory, CallerIntrospection: true,
-		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes, from the emitter that " +
-			"writes the committed entries. It lists no test hook in any build: dispatchd-test's hooks are in the test " +
-			"hooks' own document alone. The whole-document x-dispatch-invocations member is false in the static " +
-			"entries; the served document sets it from DISPATCH_INVOCATIONS before rendering JSON, gzip and ETags. " +
+		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes. " +
+			"It lists no test hook in any build: dispatchd-test's hooks are in the test hooks' own document alone. " +
+			"With x-dispatch-invocations false, the response matches the v2 build output byte for byte. " +
+			"The whole-document x-dispatch-invocations member is false in the build output; the served document " +
+			"sets it from DISPATCH_INVOCATIONS before rendering JSON, gzip and ETags. " +
 			"The setting defaults to off, accepts on or off, and changes advertising only, never invocation " +
-			"handling. Enable it only once every replica handles invocations. With the declaration false, every " +
-			"server answers the document its committed /api/v2 entries assemble to, byte for byte. " +
+			"handling. Enable it only once every replica handles invocations. " +
 			"The route is public: a request with no credential reads the same bytes as every credential class, " +
 			"and it declares no query key but session. The server renders the document once, before it listens, " +
 			"and refuses to start when the render fails. " +

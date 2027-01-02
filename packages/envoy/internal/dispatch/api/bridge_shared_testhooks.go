@@ -128,8 +128,6 @@ func NewServerForTest(f core.ServerFieldsForTest) *server {
 	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, Lifetime: f.Lifetime, ServerQuestionsState: core.ServerQuestionsState{QuestionMapSeal: f.ServerQuestionsState.QuestionMapSeal}, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
 }
 
-var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
-
 func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failures }
 
 // RawFieldGoTypeForTest gives the Go type that rawFieldSchemas names for the member name of owner,

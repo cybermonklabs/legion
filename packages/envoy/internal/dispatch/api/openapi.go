@@ -13,8 +13,7 @@
 // routes name are the whole input of these three documents, in both builds. The testhooks build
 // renders a fourth, the test hooks' own (openapi_testhooks.go), which the production build holds
 // no line of.
-// `envoy-dispatch openapi` writes the ignored aggregates and their committed per-path/component
-// entries for the documents of its build; --check holds those entries to the emitter.
+// `envoy-dispatch openapi --document NAME --out FILE` writes one whole document.
 package api
 
 import (
@@ -50,24 +49,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// OpenAPIDocumentPath, OpenAPIV2DocumentPath and OpenAPIInternalDocumentPath are the ignored
-// aggregate outputs for /api/v1, /api/v2 and /api/internal, from the repository root.
-// OpenAPITestHooksDocumentPath is the test hooks' aggregate, which only the testhooks build renders
-// (RenderOpenAPI). Each document's committed entries live in the directory with the same name
-// without .json.
+// OpenAPIV1Document, OpenAPIV2Document, OpenAPIInternalDocument and OpenAPITestHooksDocument name
+// the documents that RenderOpenAPI renders, the names `envoy-dispatch openapi --document` takes.
+// Only the testhooks build renders the test hooks' document.
 const (
-	OpenAPIDocumentPath          = "packages/contracts/schemas/dispatch-openapi.json"
-	OpenAPIV2DocumentPath        = "packages/contracts/schemas/dispatch-openapi-v2.json"
-	OpenAPIInternalDocumentPath  = "packages/contracts/schemas/dispatch-openapi-internal.json"
-	OpenAPITestHooksDocumentPath = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
+	OpenAPIV1Document        = "v1"
+	OpenAPIV2Document        = "v2"
+	OpenAPIInternalDocument  = "internal"
+	OpenAPITestHooksDocument = "test-hooks"
 )
 
-// OpenAPIFile is one document `envoy-dispatch openapi` writes: the version of the API it
-// describes (0 for /api/internal and for the test hooks of both versions), its aggregate output
-// path, and its bytes.
+// OpenAPIDocuments is every document name, in the order RenderOpenAPI renders them.
+var OpenAPIDocuments = []string{OpenAPIV1Document, OpenAPIV2Document, OpenAPIInternalDocument, OpenAPITestHooksDocument}
+
+// OpenAPIFile is one document `envoy-dispatch openapi` writes: its name, the version of the API it
+// describes (0 for /api/internal and for the test hooks of both versions), and its bytes.
 type OpenAPIFile struct {
+	Name    string
 	Version int
-	Path    string
 	Bytes   []byte
 }
 
@@ -89,7 +88,7 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 		if err != nil {
 			return nil, fmt.Errorf("write the %s document: %w", document.root, err)
 		}
-		files = append(files, OpenAPIFile{Version: document.version, Path: document.path, Bytes: rendered})
+		files = append(files, OpenAPIFile{Name: document.name, Version: document.version, Bytes: rendered})
 	}
 	return withOpenAPIHooks(files)
 }
@@ -103,13 +102,6 @@ func encodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {
 		return nil, err
 	}
 	return rendered.Bytes(), nil
-}
-
-func openAPIDocumentPathOf(version core.ApiVersion) string {
-	if version == core.ApiV2 {
-		return OpenAPIV2DocumentPath
-	}
-	return OpenAPIDocumentPath
 }
 
 type openAPIEmitter struct {

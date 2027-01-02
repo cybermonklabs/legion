@@ -62,9 +62,9 @@ export const OWN_BODY_LIMITS: Readonly<Record<string, true>> = {
 };
 
 const MOUNTS = [
-  { file: "dispatch-openapi.json", root: "/api/v1" },
-  { file: "dispatch-openapi-v2.json", root: "/api/v2" },
-  { file: "dispatch-openapi-internal.json", root: "/api/internal" },
+  { file: "dispatch-api-v1/openapi.json", root: "/api/v1" },
+  { file: "dispatch-api-v2/openapi.json", root: "/api/v2" },
+  { file: "dispatch-api-internal/openapi.json", root: "/api/internal" },
 ] as const;
 
 interface Mount extends RouteTable {

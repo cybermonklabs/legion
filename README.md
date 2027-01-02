@@ -41,6 +41,7 @@ bunx biome check . --skip=plugin                             # lint, format and 
 bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # warnings and errors for one package
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
+bun run test:e2e-lib                                         # end-to-end library tests
 bun test scripts/<file or directory>                         # scripts/ is a workspace of its own, with scripts/package.json
 bun run --cwd packages/contracts gen:api && bun x --no-install tsgo --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
 go -C packages/daemon test $(packages/envoy/scripts/nats-server-stamp.sh) ./...  # the Legion daemon; its leanlink package needs `lean` and `lake` on PATH
@@ -56,6 +57,9 @@ bazel/test-inventory.sh                                      # check every track
 go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change (needs Docker and Bun; its tsc row copies each side's tree, untracked files and installed node_modules included, the head's beside it, which for --head HEAD is beside the checkout, whose parent must be writable, and the base's beside its worktree in the report's temporary directory, so both places need room for a copy; the row removes each copy when it ends, but an interrupted run, or a row the report stops waiting for, leaves the head's copy behind, a .quality-tsc-twin-* directory, which `rm -rf ../.quality-tsc-twin-*` run in the checkout removes, and an interrupted run also leaves that temporary directory, a quality-run-* directory under $TMPDIR, else /tmp, with the base worktree and the base's copy in it, which `rm -rf "${TMPDIR:-/tmp}"/quality-run-*` and then `git worktree prune` in the checkout remove)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
+
+To capture the OpenAPI document served by a Dispatch executable, see
+[`served-openapi.sh`](packages/envoy/scripts/README.md#served-openapish).
 
 For heavy runs, use the deployment's runner: `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"`.
 Set `commit` to the full pushed commit ID and `label` to the Bazel test label.

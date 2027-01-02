@@ -35,7 +35,7 @@ func Render(composed []core.Route, sets []*routing.Set) ([]api.OpenAPIFile, erro
 // declare and that file's version serves. The document of /api/internal stays as it is: an operation
 // has no address there.
 func Join(file api.OpenAPIFile, composed []core.Route, sets []*routing.Set) ([]byte, error) {
-	if file.Path == api.OpenAPIInternalDocumentPath {
+	if file.Name == api.OpenAPIInternalDocument {
 		return file.Bytes, nil
 	}
 	declared := map[core.RouteRef]bool{}
@@ -52,11 +52,11 @@ func Join(file api.OpenAPIFile, composed []core.Route, sets []*routing.Set) ([]b
 	}
 	part, err := Part(file.Version, stamped)
 	if err != nil {
-		return nil, fmt.Errorf("state the modules' operations in %s: %w", file.Path, err)
+		return nil, fmt.Errorf("state the modules' operations in %s: %w", file.Name, err)
 	}
 	joined, err := humadoc.Join(file.Bytes, part, humadoc.Places())
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", file.Path, err)
+		return nil, fmt.Errorf("%s: %w", file.Name, err)
 	}
 	return joined, nil
 }

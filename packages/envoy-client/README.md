@@ -2,6 +2,9 @@
 
 ## Running the suite
 
+`bun run test` first generates the OpenAPI documents from this checkout's Go routes.
+Before running one test directly, generate them with `bun ../contracts/scripts/gen-api.ts`.
+
 `bun run test` runs two `bun test` commands, each with the row-deadline preload (which
 `bunfig.toml` loads for every `bun test` here) and one
 `--timeout`, the command's guard: 45000 ms for the first, and 120000 ms for the second, which runs

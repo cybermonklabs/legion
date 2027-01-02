@@ -19,16 +19,16 @@ type openAPIEmit struct {
 	emit    func() (*openAPIEmitter, *openapi31.Spec, error)
 	version int
 	root    string
-	path    string
+	name    string
 	spec    *openapi31.Spec
 	emitter *openAPIEmitter
 }
 
 func openAPIDocuments() ([]openAPIEmit, error) {
 	documents := []openAPIEmit{
-		{emit: emitVersion(core.ApiV1), version: int(core.ApiV1), root: core.VersionPrefix(core.ApiV1), path: openAPIDocumentPathOf(core.ApiV1)},
-		{emit: emitVersion(core.ApiV2), version: int(core.ApiV2), root: core.VersionPrefix(core.ApiV2), path: openAPIDocumentPathOf(core.ApiV2)},
-		{emit: emitInternalCalls, root: core.InternalPrefix, path: OpenAPIInternalDocumentPath},
+		{emit: emitVersion(core.ApiV1), version: int(core.ApiV1), root: core.VersionPrefix(core.ApiV1), name: OpenAPIV1Document},
+		{emit: emitVersion(core.ApiV2), version: int(core.ApiV2), root: core.VersionPrefix(core.ApiV2), name: OpenAPIV2Document},
+		{emit: emitInternalCalls, root: core.InternalPrefix, name: OpenAPIInternalDocument},
 	}
 	var failures []string
 	for index := range documents {
@@ -145,8 +145,7 @@ func internalOpenAPIInfo() openapi31.Info {
 			"programs that it is for (x-programs). A name gives no right: the operation's x-auth says who may call. " +
 			"Requests, answers, refusals and Idempotency-Key work as at /api/v2. " +
 			"Generated from the rows of Dispatch's route declarations that state an internal address, and from " +
-			"the calls that no row declares (internal_mounts.go), by `envoy-dispatch openapi`. Edit those, never this document: it is assembled from the entries committed " +
-			"under packages/contracts/schemas, and `envoy-dispatch openapi --check` refuses a tree where the entries are stale.")
+			"the calls that no row declares (internal_mounts.go), by `envoy-dispatch openapi`. " + openAPIBuildNotice)
 	return info
 }
 
@@ -165,6 +164,8 @@ func openAPIDocumentFor(version core.ApiVersion, routes []core.ApiRoute) (*openA
 	return emitter, spec, nil
 }
 
+const openAPIBuildNotice = "Edit those, never this document: the build writes it, and git does not track it."
+
 func openAPIInfo(version core.ApiVersion) openapi31.Info {
 	info := openapi31.Info{Title: "Dispatch HTTP API"}
 	switch version {
@@ -173,9 +174,7 @@ func openAPIInfo(version core.ApiVersion) openapi31.Info {
 		info.WithDescription(
 			"Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in " +
 				"internal/dispatch/api) and the query, body and answer types each row " +
-				"declares, by `envoy-dispatch openapi`. Edit those, never this document: it is assembled " +
-				"from the entries committed under packages/contracts/schemas so a client's types can be " +
-				"rendered from it, and `envoy-dispatch openapi --check` refuses a tree where the entries are stale. " +
+				"declares, by `envoy-dispatch openapi`. " + openAPIBuildNotice + " " +
 				"Each operation of a /api/v2 row lists " +
 				"the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and " +
 				"those of the layers the server runs it behind, but the router's origin, host and forwarded-address " +
@@ -191,9 +190,7 @@ func openAPIInfo(version core.ApiVersion) openapi31.Info {
 		info.WithDescription(
 			"Generated from Dispatch's route declarations (one file per route in " +
 				"internal/dispatch/api) and the Go types they name (routes_shapes.go) by " +
-				"`envoy-dispatch openapi`. Edit those, never this document: it is assembled from the " +
-				"entries committed under packages/contracts/schemas so a client's types can be rendered " +
-				"from it, and `envoy-dispatch openapi --check` refuses a tree where the entries are stale.")
+				"`envoy-dispatch openapi`. " + openAPIBuildNotice)
 	}
 	return info
 }

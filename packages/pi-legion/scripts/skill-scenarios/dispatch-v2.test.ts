@@ -1027,7 +1027,7 @@ test("each include value the document declares names a member of the route's ans
   }
   const { paths, components } = JSON.parse(
     readFileSync(
-      new URL("../../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
+      new URL("../../../contracts/generated/dispatch-api-v2/openapi.json", import.meta.url),
       "utf8"
     )
   );

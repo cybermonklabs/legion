@@ -22,7 +22,7 @@ import (
 // body's order; a target past that bound stays text in the stored body, with no mention, no attempt
 // and no intent (the architect's decision, dispatch://INFRA-7343/comment/29cb30a4-2047-401c-911b-181b34bd74f6).
 // So an edit whose body names more delivery targets than a comment's create takes is stored, on
-// /api/v1 and on /api/v2, is not answered 400 MENTION_INPUT - a code the committed /api/v2 document
+// /api/v1 and on /api/v2, is not answered 400 MENTION_INPUT - a code the rendered /api/v2 document
 // does not list for PATCH /api/v2/comments/{id} - and leaves the comment holding the first
 // maxCommentMentions of them as its mentions, which the edit's own answer names too.
 func TestACommentEditNamingMoreTargetsThanACreateTakesIsStoredAsAtTheBase(t *testing.T) {

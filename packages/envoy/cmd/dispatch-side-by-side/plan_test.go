@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -41,18 +40,23 @@ const smallMix = `{
 func planCheckout(t *testing.T, paths ...string) string {
 	t.Helper()
 	root := t.TempDir()
-	for document, prefix := range map[string]string{"dispatch-openapi": "/api/v1/", "dispatch-openapi-v2": "/api/v2/", "dispatch-openapi-internal": "/api/internal/"} {
-		dir := filepath.Join(root, "packages", "contracts", "schemas", document, "paths")
+	for document, prefix := range map[string]string{"v1": "/api/v1/", "v2": "/api/v2/", "internal": "/api/internal/"} {
+		dir := filepath.Join(root, "packages", "contracts", "generated", "dispatch-api-"+document)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		held := map[string]map[string]any{}
 		for _, path := range paths {
-			if !strings.HasPrefix(path, prefix) {
-				continue
+			if strings.HasPrefix(path, prefix) {
+				held[path] = map[string]any{"get": map[string]any{}}
 			}
-			if err := os.WriteFile(filepath.Join(dir, url.PathEscape(path)+".json"), []byte(`{"get": {}}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
+		}
+		text, err := json.Marshal(map[string]any{"openapi": "3.1.0", "paths": held})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "openapi.json"), text, 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
 	return root

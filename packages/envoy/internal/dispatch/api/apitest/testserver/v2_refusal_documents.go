@@ -46,7 +46,7 @@ func holdV2Answers(w http.ResponseWriter, r *http.Request, route core.ApiRouteFo
 }
 
 func holdV2RefusalBody(route core.ApiRouteForTest, status int, header http.Header, body []byte) {
-	refusal := HeldV2Refusal{route.Method, route.Pattern, OpenAPIPathOf(route), status, header.Get("Content-Type"), header.Get("Content-Encoding"), string(body)}
+	refusal := HeldV2Refusal{route.Method, route.Pattern, OpenAPIDocumentOf(route), status, header.Get("Content-Type"), header.Get("Content-Encoding"), string(body)}
 	HeldV2Refusals.Lock()
 	defer HeldV2Refusals.Unlock()
 	HeldV2Refusals.Bodies[refusal]++
@@ -160,6 +160,6 @@ func HeldV2Report(bodies map[HeldV2Refusal]int, load func(document string) (*Tou
 		fmt.Fprintf(&out, "  %s, %d answer(s); the first: %s\n", key, mismatch.Count, strings.ReplaceAll(mismatch.First, "\n", "\n    "))
 	}
 	out.WriteString("A row declares each refusal body its handler answers in its shape (routeShape.Refusals), at each status it answers it;\n")
-	out.WriteString("the documents are regenerated with `go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy.\n")
+	out.WriteString("the documents are regenerated with `bun run gen:api` in packages/contracts.\n")
 	return out.String(), true
 }

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
-import apiDocument from "../schemas/dispatch-openapi.json";
-import apiDocumentV2 from "../schemas/dispatch-openapi-v2.json";
+import apiDocument from "../generated/dispatch-api-v1/openapi.json";
+import apiDocumentV2 from "../generated/dispatch-api-v2/openapi.json";
 import { DISPATCH_TIMING_GET_ROUTES, DISPATCH_TIMING_POST_ROUTES } from "./dispatch-api-limits";
 
 const paths: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
