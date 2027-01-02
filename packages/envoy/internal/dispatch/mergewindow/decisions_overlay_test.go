@@ -2046,3 +2046,65 @@ func TestTheMergeBotAndTheWindowShareTheBotsRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestFinalReviewStackQueueReads(t *testing.T) {
+	const (
+		upper  = "the queue of #2"
+		bottom = "the queue of #3"
+		middle = "the queue of #4"
+		cause  = "the middle queue read failed"
+	)
+	for _, row := range []struct {
+		name           string
+		upperPlace     string
+		middleExcluded bool
+		kind           mergewindow.VerdictKind
+		facts          []string
+		middleCause    bool
+	}{
+		{name: "control upper queued at current head", upperPlace: headOf(2), middleExcluded: true, kind: mergewindow.Held},
+		{name: "control upper outside queue", middleExcluded: true, kind: mergewindow.NotJudged, facts: []string{bottom, middle}, middleCause: true},
+		{name: "stale upper place hides lower reads", upperPlace: "old-upper", middleExcluded: true, kind: mergewindow.NotJudged, facts: []string{upper, bottom, middle}, middleCause: true},
+		{name: "stale lower place with affirmative bot eligibility", kind: mergewindow.NotJudged, facts: []string{bottom, middle}, middleCause: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := window(
+				pull(1, issueAt("ACME", 30)),
+				pull(2, issueAt("ACME", 10), layerOf(7, "b4")),
+				pull(3, issueAt("ACME", 40), layerOf(7, "main")),
+				pull(4, issueAt("ACME", 50), layerOf(7, "b3")),
+			)
+			p2, p3, p4 := &s.PullRequests[1], &s.PullRequests[2], &s.PullRequests[3]
+			p3.Unread = []string{mergewindow.UnreadQueue}
+			p4.Queued, p4.QueueHead = true, "old-middle"
+			p4.UnreadCauses = map[string]string{mergewindow.UnreadQueue: cause}
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, 3: {}, 4: {Unread: middle}}}
+			if row.middleExcluded {
+				s.Bot.Excluded = []mergewindow.HeadRef{{Number: 4, Head: headOf(4)}}
+				delete(s.Bot.Takes, 4)
+			}
+			if row.upperPlace != "" {
+				p2.Queued, p2.QueueHead = true, row.upperPlace
+				if mergewindow.QueuePlaceUnread(*p2) {
+					s.Bot.Takes[2] = mergewindow.BotTake{Unread: upper}
+				} else {
+					delete(s.Bot.Takes, 2)
+				}
+			}
+			a := answer(s, conflictEdges(headOf(1), headOf(2))...)
+			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+			t.Logf("title=%q line=%q kind=%d unread=%v asked=%v causes=%v replayed=%v", h.Title, v.Line, v.Kind, v.Unread, v.Asked, v.Causes, mergewindow.ReplayedFacts(s, a, 1))
+			if v.Kind != row.kind {
+				t.Errorf("kind = %d, want %d", v.Kind, row.kind)
+			}
+			for _, fact := range row.facts {
+				if !strings.Contains(v.Line, fact) || v.Asked[fact] != 2 {
+					t.Errorf("line must name %q for #2", fact)
+				}
+			}
+			if row.middleCause && !strings.Contains(v.Line, middle+" ("+cause+")") {
+				t.Errorf("line must include the queue read failure beside the unread queue of #4")
+			}
+		})
+	}
+}
