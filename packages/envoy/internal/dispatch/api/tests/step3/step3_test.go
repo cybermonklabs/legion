@@ -265,6 +265,9 @@ func (b *step3Bench) build(workers int) {
 	for _, key := range keys {
 		b.exec(key, `set maintenance_work_mem = '1GB'; `+key+`; reset maintenance_work_mem`)
 	}
+	for _, cut := range b.plan.folded {
+		b.lists(cut)
+	}
 	for _, table := range step3List[string](b, "the tables", `select format('%I.%I', schemaname, tablename) from pg_tables where schemaname = 'proof' order by 1`) {
 		b.exec("vacuum "+table, `vacuum (analyze) `+table)
 	}
@@ -274,6 +277,26 @@ func (b *step3Bench) build(workers int) {
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'proof' and c.relkind = 'r' order by c.relname`) {
 		b.t.Log(size)
 	}
+}
+
+// lists puts each folded version's list into the version's own row of artifact_version_forms, and makes that row where there is none.
+func (b *step3Bench) lists(cut int) {
+	b.t.Helper()
+	with := func(sql string) string { return step3Filled(sql, "proof.", cut, b.plan.fold) }
+	started, size := time.Now(), `select pg_total_relation_size('public.artifact_version_forms') >> 20`
+	before := step3One[int64](b, "the size of the versions' rows", size)
+	missing := step3One[int64](b, "the folded versions without a row", with(`select count(*) from proof.lists_@ l join public.artifact_versions v using (artifact_id, number) where not exists (select 1 from public.artifact_version_forms f where f.version_id = v.id)`))
+	b.exec("the lists' columns", with(`alter table public.artifact_version_forms add column if not exists pieces_@ smallint[], add column if not exists starts_@ smallint[];
+		update public.artifact_version_forms set pieces_@ = null, starts_@ = null where pieces_@ is not null`))
+	b.exec("the lists in the versions' rows", with(`insert into public.artifact_version_forms (version_id, pieces_@, starts_@)
+		select v.id, l.pieces, l.starts from proof.lists_@ l join public.artifact_versions v using (artifact_id, number) order by l.artifact_id, l.number
+		on conflict (version_id) do update set pieces_@ = excluded.pieces_@, starts_@ = excluded.starts_@`))
+	b.exec("vacuum the versions' rows", `vacuum (analyze) public.artifact_version_forms`)
+	if other := step3One[int64](b, "the lists that differ", with(`select count(*) from proof.lists_@ l join public.artifact_versions v using (artifact_id, number) left join public.artifact_version_forms f on f.version_id = v.id
+		where (f.pieces_@, f.starts_@) is distinct from (l.pieces, l.starts)`)); other > 0 {
+		b.t.Errorf("%d lists in the versions' rows aren't the ones of their sections", other)
+	}
+	b.t.Logf("lists of %d bytes put into the versions' rows in %.1f s; %d folded versions had no row; the table takes %d MB, %d before", cut, time.Since(started).Seconds(), missing, step3One[int64](b, "the size of the versions' rows", size), before)
 }
 
 // wrong names the versions, of most drawn at random, that don't come back from their pieces.

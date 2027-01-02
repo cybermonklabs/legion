@@ -60,7 +60,7 @@ const step3SectionHeld = `coalesce(coalesce((select array_to_tsvector(array_agg(
 const step3SectionRead = `(select coalesce(string_agg('''' || replace(replace(x.word, '\', '\\'), '''', '''''') || ''':' || t.at, ' '), '')::tsvector` + step3Packed + `
                        cross join lateral (select string_agg(least((e.at & 16383) + u.start, 16383)::text || (array['D', 'C', 'B', 'A'])[1 + ((e.at >> 14) & 3)], ',') as at
                                              from unnest(p.at[p.starts[f.i] + 1 : coalesce(p.starts[f.i + 1], cardinality(p.at))]) e(at)
-                                             join (select u.piece, u.start from proof.lists_@CUT@ l cross join lateral @LISTED@ where l.artifact_id = a.id and l.number = o.number) u on u.piece = (e.at >> 16)) t` + step3PackedSpan + ` and t.at is not null)`
+                                             join (select u.piece, u.start from public.artifact_version_forms l cross join lateral @LISTED@ where l.version_id = o.id) u on u.piece = (e.at >> 16)) t` + step3PackedSpan + ` and t.at is not null)`
 
 const step3Stored = `artifact_version_search(o.stored)`
 
@@ -71,9 +71,13 @@ func step3ChangedVersion() string {
                          where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
                          order by n.number desc limit 1)`
 	}
-	listed := `unnest(l.pieces, l.starts) u(piece, start)`
+	pieces, starts := `l.pieces`, `l.starts`
+	if form.Fold > 0 {
+		pieces, starts = fmt.Sprintf(`l.pieces_%d`, form.Cut), fmt.Sprintf(`l.starts_%d`, form.Cut)
+	}
+	listed := `unnest(` + pieces + `, ` + starts + `) u(piece, start)`
 	if form.Control == Step3WithoutStarts {
-		listed = `(select e.piece, 0 as start from unnest(l.pieces) e(piece)) u`
+		listed = `(select e.piece, 0 as start from unnest(` + pieces + `) e(piece)) u`
 	}
 	filled := func(sql string) string {
 		return strings.NewReplacer("@LISTED@", listed, "@CUT@", fmt.Sprint(form.Cut), "@FOLD@", fmt.Sprint(form.Fold), "@LEX@", step3Lexemes, "@ANY@", step3AnyWord, "@LOOSE@", step3Loose).Replace(sql)
@@ -86,7 +90,7 @@ func step3ChangedVersion() string {
 	}
 	return fmt.Sprintf(`(
       select o.number, o.created_at, %s as search
-        from (select n.number, n.created_at, n.search as stored from artifact_versions n
+        from (select n.id, n.number, n.created_at, n.search as stored from artifact_versions n
                where n.artifact_id = a.id and %s
                order by n.number desc limit 1) o
       offset 0)`, search, versions.IsDocument("n"))
