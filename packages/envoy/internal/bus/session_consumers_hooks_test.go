@@ -880,6 +880,7 @@ func TestACreateThatFailedBeforeItsPublishLeavesNoneUnderWay(t *testing.T) {
 			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, row.session)))
 			client := relayedClient(t, relay)
 			consumers, conn := sessionConsumersOn(client, 0, nil), client.Connection()
+			subscriptions := conn.NumSubscriptions()
 			_, create, err := consumers.PrepareAt(testwait.Context(t), row.session, []string{contracts.LegacyAgentSubject(row.session)}, 0, false, AtOwnStart)
 			if err != nil || create == nil {
 				t.Fatalf("plan the consumer = %+v, %v; want a create to send", create, err)
@@ -903,10 +904,12 @@ func TestACreateThatFailedBeforeItsPublishLeavesNoneUnderWay(t *testing.T) {
 				close(reached)
 			}
 			client.beforeConfirmedPublish.Store(&before)
-			subscriptions := conn.NumSubscriptions()
 			sending := runCall(func() (SessionConsumerStart, error) { return create.Send(ctx) })
 			testwait.Receive(t, "the create to stand before its publish", reached)
-			untilSubscriptions(t, conn, subscriptions, "the create's try to end its reply subscription")
+			testwait.Until(t, "the create's try and the plan's read to end their reply subscriptions, which end in the background (the last read is the connection's subscription count)", func() (int, bool) {
+				n := conn.NumSubscriptions()
+				return n, n <= subscriptions
+			})
 			end()
 			if start, err := sending.await(t, "the create to end"); err == nil || relay.Sent() != 0 || consumers.CreateUnderWay(row.session) {
 				t.Fatalf("a create that failed before its publish = %+v, %v with %d sent, under way %t; want an error, none sent and none under way",
