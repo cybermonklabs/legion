@@ -141,7 +141,7 @@ func TestAMovedOwedRowStaysOwedAndIsNotIndexed(t *testing.T) {
 		t.Fatalf("move the comment's enqueued_at: %v", err)
 	}
 
-	indexed, err := ReindexOwed(ctx, database.Pool.Begin, listed[0], testOrigins)
+	indexed, err := ReindexOwed(ctx, database.Pool.Begin, nil, listed[0], testOrigins)
 	if err != nil {
 		t.Fatalf("re-index the comment: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestAMovedOwedRowStaysOwedAndIsNotIndexed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list what is owed again: %v", err)
 	}
-	if indexed, err := ReindexOwed(ctx, database.Pool.Begin, listed[0], testOrigins); err != nil || !indexed {
+	if indexed, err := ReindexOwed(ctx, database.Pool.Begin, nil, listed[0], testOrigins); err != nil || !indexed {
 		t.Fatalf("re-index the comment on the next pass = %v (%v), want it indexed", indexed, err)
 	}
 	if owed := owedRows(t, database.Pool); len(owed) != 0 {
@@ -220,7 +220,7 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 	if err := edit.Rollback(ctx); err != nil {
 		t.Fatalf("release the owner lock: %v", err)
 	}
-	if indexed, err := ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, "comment", citing, testOrigins, ScopeChange{WholeBecause: "a test"}); err != nil || !indexed {
+	if indexed, err := ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, nil, "comment", citing, testOrigins, ScopeChange{WholeBecause: "a test"}); err != nil || !indexed {
 		t.Fatalf("the scope drain of a comment that writes a `#id` = %v (%v), want it re-indexed", indexed, err)
 	}
 }
@@ -276,7 +276,7 @@ func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 func scopeDrainInBackground(ctx context.Context, database *store.Store, id string) <-chan drainAnswer {
 	drained := make(chan drainAnswer, 1)
 	go func() {
-		indexed, err := ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, "comment", id, testOrigins, ScopeChange{WholeBecause: "a test"})
+		indexed, err := ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, nil, "comment", id, testOrigins, ScopeChange{WholeBecause: "a test"})
 		drained <- drainAnswer{indexed: indexed, err: err}
 	}()
 	return drained

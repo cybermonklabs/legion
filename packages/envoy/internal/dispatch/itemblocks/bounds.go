@@ -1,12 +1,13 @@
 package itemblocks
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -47,8 +48,13 @@ func (e *DecisionBlock) Error() string {
 		e.Field, e.Position, e.Type)
 }
 
-func Check(field, body string) error {
-	blocks, doc := split(body)
+// Check refuses a body of too many blocks or with too long a block, and one that holds a question
+// (DecisionBlock). Any other error is that of texts, which then read nothing.
+func Check(ctx context.Context, texts *doctext.Texts, field, body string) error {
+	blocks, err := Split(ctx, texts, body)
+	if err != nil {
+		return err
+	}
 	if len(blocks) > contracts.DispatchItemBlocks {
 		return &CountExceeded{Field: field, Blocks: len(blocks), Limit: contracts.DispatchItemBlocks}
 	}
@@ -63,52 +69,28 @@ func Check(field, body string) error {
 			}
 		}
 	}
-	if doc == nil && len(blocks) == 0 {
-		return nil
-	}
-	return checkDecisionBlocks(field, body, doc)
+	return CheckDecisionBlocks(ctx, texts, field, body)
 }
 
 // CheckDecisionBlocks checks decision semantics without imposing source bounds.
-func CheckDecisionBlocks(field, body string) error {
+func CheckDecisionBlocks(ctx context.Context, texts *doctext.Texts, field, body string) error {
 	if !strings.Contains(body, ":::") {
 		return nil
 	}
-	_, doc := split(body)
-	return checkDecisionBlocks(field, body, doc)
-}
-
-func checkDecisionBlocks(field, body string, doc *pmdoc.Node) error {
-	if !strings.Contains(body, ":::") {
-		return nil
+	bodies := []string{body}
+	if asTheReaderReadsIt, readDifferently := readerCopy(body); readDifferently {
+		bodies = append(bodies, asTheReaderReadsIt)
 	}
-	if card, holds := decisionCard(body, doc); holds {
-		return &DecisionBlock{Field: field, Position: card.Position, Type: card.Type}
-	}
-	asTheReaderReadsIt, readDifferently := readerCopy(body)
-	if !readDifferently {
-		return nil
-	}
-	reread, err := pmdoc.Parse(asTheReaderReadsIt)
+	read, err := texts.Places(ctx, doctext.Whole, bodies...)
 	if err != nil {
-		reread = nil
+		return err
 	}
-	if card, holds := decisionCard(asTheReaderReadsIt, reread); holds {
-		return &DecisionBlock{Field: field, Position: card.Position, Type: card.Type}
-	}
-	return nil
-}
-
-func decisionCard(body string, doc *pmdoc.Node) (pmdoc.DecisionCard, bool) {
-	if doc == nil {
-		return pmdoc.FindDecisionCard(body)
-	}
-	for index, child := range doc.Children {
-		if pmdoc.HoldsAskBlock(child) {
-			return pmdoc.DecisionCard{Position: index + 1, Type: child.Type}, true
+	for _, places := range read {
+		if card := places.Decision; card.Position > 0 {
+			return &DecisionBlock{Field: field, Position: card.Position, Type: card.Type}
 		}
 	}
-	return pmdoc.DecisionCard{}, false
+	return nil
 }
 
 func readerCopy(body string) (string, bool) {

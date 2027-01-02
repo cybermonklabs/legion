@@ -1,0 +1,93 @@
+//go:build testhooks
+
+package conversations_test
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestAWriteReadsItsTextOnceAndStoresNothingWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	var guard sync.Mutex
+	var failure error
+	var read []string
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		DocumentsTestOptions: apitest.DocumentsTestOptions{Text: doctexttest.Codec{
+			ReadFunc: func(ctx context.Context, pieces []doctext.Piece) ([]doctext.Reading, error) {
+				guard.Lock()
+				defer guard.Unlock()
+				for _, piece := range pieces {
+					read = append(read, piece.Markdown)
+				}
+				if failure != nil {
+					return nil, failure
+				}
+				return doctext.Go().Read(ctx, pieces)
+			},
+		}},
+	})
+	answer := func(err error) []string {
+		guard.Lock()
+		defer guard.Unlock()
+		asked := read
+		failure, read = err, nil
+		return asked
+	}
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Texts the codec reads", "before")
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "The first comment."}, "alice")
+	sent := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
+		map[string]any{"body": "The first message."}, "alice")
+	if sent.Code != http.StatusCreated {
+		t.Fatalf("send a message: status=%d body=%s", sent.Code, sent.Body)
+	}
+	message := apitest.DecodeBody[model.Message](t, sent)
+	stored := func() []string {
+		var texts []string
+		if err := database.Pool.QueryRow(t.Context(), `select array_agg(stored order by stored) from (
+			select 'comment: ' || body as stored from comments
+			union all select 'message: ' || body from messages
+			union all select 'block: ' || excerpt from comment_blocks where position is not null
+			union all select 'block: ' || excerpt from message_blocks where position is not null
+			union all select 'event: ' || type from events where type like 'comment.%' or type like 'message.%'
+		) everything`).Scan(&texts); err != nil {
+			t.Fatal(err)
+		}
+		return texts
+	}
+	for _, write := range []struct{ name, method, path, body string }{
+		{"a new comment", http.MethodPost, "/api/v1/issues/" + issue.Key + "/comments", "The second comment."},
+		{"an edited comment", http.MethodPatch, "/api/v1/comments/" + comment.ID, "The first comment, edited."},
+		{"a new message", http.MethodPost, "/api/v1/issues/" + issue.Key + "/messages", "The second message."},
+		{"an edited message", http.MethodPatch, "/api/v1/messages/" + message.ID, "The first message, edited."},
+	} {
+		before := stored()
+		answer(doctext.ErrUnavailable)
+		refused := apitest.DispatchRequest(t, handler, write.method, write.path, map[string]any{"body": write.body}, "alice")
+		requireBodyRefusal(t, write.name, refused, apicode.DocServiceUnavailable)
+		if after := stored(); !slices.Equal(after, before) {
+			t.Errorf("%s without an answer stored %q, want what stood before it, %q", write.name, after, before)
+		}
+		answer(nil)
+		written := apitest.DispatchRequest(t, handler, write.method, write.path, map[string]any{"body": write.body}, "alice")
+		if written.Code != http.StatusOK && written.Code != http.StatusCreated {
+			t.Fatalf("%s: status=%d body=%s", write.name, written.Code, written.Body)
+		}
+		if asked := answer(nil); !slices.Equal(asked, []string{write.body}) {
+			t.Errorf("%s asked the codec for %q, want its text once", write.name, asked)
+		}
+		if after := stored(); !slices.Contains(after, "block: "+write.body) {
+			t.Errorf("%s stored %q, want its block", write.name, after)
+		}
+	}
+}

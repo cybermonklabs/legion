@@ -4,8 +4,12 @@ package docs
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -78,5 +82,47 @@ func TestTheCopyIsDoneOnlyAfterItsLastBatch(t *testing.T) {
 	}
 	if !done() {
 		t.Error("after the pass's drain and mark the copy reads not done")
+	}
+}
+
+// TestACopiedMessageKeepsTheBlocksItWasStoredWith copies an old message whose stored blocks another
+// reader made, and indexes its comment again: the comment holds the message's blocks, with their ids,
+// though this build divides the text otherwise.
+func TestACopiedMessageKeepsTheBlocksItWasStoredWith(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMovedPostsBase(t)
+	post := movedID(91)
+	const lead, table = "See #q1:", "| a |\n|---|\n| 1 |"
+	writeIndexedBaseMessage(t, database, post, lead+"\n"+table+"\n\nDone.")
+	movedExec(t, database.Pool, `update message_blocks set position = 2 where message_id = $1 and block_id = 'b2'`, post)
+	movedExec(t, database.Pool, `update message_blocks set text_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex') where message_id = $1 and block_id = 'b1'`, post, lead)
+	movedExec(t, database.Pool, `
+		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+		values ($1::uuid, 'b3', 'message/' || $1::text || '#b3', 1, 'table', encode(sha256(convert_to($2, 'UTF8')), 'hex'), '| a |', now(), now())`, post, table)
+	blocks := func(kind string) string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `
+			select block_id || ' ' || type || ' ' || text_sha256 from `+kind+`_blocks
+			where `+kind+`_id = $1 and position is not null order by position`, post)
+		if err != nil {
+			t.Fatalf("read the blocks of the %s: %v", kind, err)
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the blocks of the %s: %v", kind, err)
+		}
+		return strings.Join(held, ", ")
+	}
+	want := blocks("message")
+	migrateMovedPosts(t, database)
+	if got := blocks("comment"); got != want {
+		t.Errorf("the copy's blocks = %q, want the message's, %q", got, want)
+	}
+	if indexed, err := refs.ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, nil, "comment", post, testOrigins, refs.ScopeChange{WholeBecause: "a test"}); err != nil || !indexed {
+		t.Fatalf("index the copy again = %v (%v), want it indexed", indexed, err)
+	}
+	if got := blocks("comment"); got != want {
+		t.Errorf("the copy's blocks after another index = %q, want the message's, %q", got, want)
 	}
 }

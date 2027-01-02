@@ -311,7 +311,7 @@ func (w listedWrite) commentIndex(t *testing.T, ctx context.Context) []explainte
 		t.Fatalf("read the comment's block index: %v", err)
 	}
 	body := listedBody("Said", half+1, half+w.links)
-	indexing, err := PlanItemIndex(index, ItemComment, w.comment, body, text.Origins{}, w.at, text.ExtractAt(body, text.Origins{}), nil)
+	indexing, err := PlanItemIndex(ctx, nil, index, ItemComment, w.comment, body, text.Origins{}, w.at, text.ExtractAt(body, text.Origins{}), nil)
 	if err != nil {
 		t.Fatalf("plan the comment's block index: %v", err)
 	}

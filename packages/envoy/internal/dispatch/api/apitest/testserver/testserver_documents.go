@@ -12,5 +12,5 @@ import (
 )
 
 func documentsTestInput(t testing.TB, options apitest.DocumentsTestOptions, origins text.Origins, documentService docs.API) documents.DocumentsDepsInput {
-	return documents.DocumentsDepsInput{SpecForm: SpecFormOn(t, options.SpecRoots, origins, documentService)}
+	return documents.DocumentsDepsInput{SpecForm: SpecFormOn(t, options.SpecRoots, origins, documentService), Text: options.Text}
 }

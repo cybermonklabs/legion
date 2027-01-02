@@ -33,6 +33,17 @@ func TestEveryReaderReadsNulAsReplacement(t *testing.T) {
 	}
 }
 
+// ParseWithSourceStarts is the reading of a stored text and where each of its top-level blocks starts.
+func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
+	read := ReadPiece(markdown, PieceForm{Stored: true, Whole: true})
+	if read.Refused != nil {
+		return nil, nil, read.Refused
+	}
+	doc := documentOf(read.Blocks)
+	EnsureBlockIDs(doc)
+	return doc, read.Starts, nil
+}
+
 func TestParseWithSourceStartsCountsTheCallersBytes(t *testing.T) {
 	t.Parallel()
 	markdown := "\x00\x00\x00\n\nshort\nline two of para long\n\n# heading long\n"

@@ -1,14 +1,26 @@
 package itemblocks
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
+
+func splitOf(t testing.TB, body string) []Block {
+	t.Helper()
+	blocks, err := Split(t.Context(), nil, body)
+	if err != nil {
+		t.Fatalf("Split(%q): %v", body, err)
+	}
+	return blocks
+}
 
 type typed struct{ Type, Text string }
 
@@ -26,7 +38,7 @@ func typesAndTexts(t *testing.T, body string, blocks []Block) []typed {
 
 func assertSplit(t *testing.T, body string, want []typed) {
 	t.Helper()
-	if got := typesAndTexts(t, body, Split(body)); !reflect.DeepEqual(got, want) {
+	if got := typesAndTexts(t, body, splitOf(t, body)); !reflect.DeepEqual(got, want) {
 		t.Errorf("Split(%q)\n got: %q\nwant: %q", body, got, want)
 	}
 }
@@ -58,7 +70,7 @@ func TestSplitReadsCRLFBodies(t *testing.T) {
 
 func TestSplitOfAnEmptyBodyIsNoBlocks(t *testing.T) {
 	for _, body := range []string{"", " \n\n\t", "\r\n\r\n"} {
-		if blocks := Split(body); blocks != nil {
+		if blocks := splitOf(t, body); blocks != nil {
 			t.Errorf("Split(%q) = %+v, want no blocks", body, blocks)
 		}
 	}
@@ -66,28 +78,28 @@ func TestSplitOfAnEmptyBodyIsNoBlocks(t *testing.T) {
 
 func TestSplitCutsTheBodysByteOrderMarkIntoItsFirstBlock(t *testing.T) {
 	refused := "\ufeff<div>\nx\n</div>\n\nNext."
-	if _, _, err := pmdoc.ParseWithSourceStarts(refused); err == nil {
-		t.Fatalf("pmdoc.ParseWithSourceStarts(%q) accepted the body this test needs refused", refused)
+	if _, err := pmdoc.Parse(refused); err == nil {
+		t.Fatalf("pmdoc.Parse(%q) accepted the body this test needs refused", refused)
 	}
 	for _, test := range []struct {
 		body string
 		want []Block
 	}{
-		{"\ufeff# Heading\ntext", []Block{{Type: "paragraph", Text: "\ufeff# Heading\ntext", From: 0, To: 17}}},
+		{"\ufeff# Heading\ntext", []Block{
+			{Type: "heading", Text: "\ufeff# Heading", From: 0, To: 12},
+			{Type: "paragraph", Text: "text", From: 13, To: 17},
+		}},
 		{"\ufeff# Heading\n\nWords.\n", []Block{
-			{Type: "paragraph", Text: "\ufeff# Heading", From: 0, To: 12},
+			{Type: "heading", Text: "\ufeff# Heading", From: 0, To: 12},
 			{Type: "paragraph", Text: "Words.", From: 14, To: 20},
 		}},
-		{"\ufeff- a\n- b", []Block{
-			{Type: "paragraph", Text: "\ufeff- a", From: 0, To: 6},
-			{Type: "bullet_list", Text: "- b", From: 7, To: 10},
-		}},
+		{"\ufeff- a\n- b", []Block{{Type: "bullet_list", Text: "\ufeff- a\n- b", From: 0, To: 10}}},
 		{"\ufeff---\ntitle: x\n---\nBody.", []Block{
-			{Type: "heading", Text: "\ufeff---\ntitle: x\n---", From: 0, To: 19},
+			{Type: "frontmatter", Text: "\ufeff---\ntitle: x\n---", From: 0, To: 19},
 			{Type: "paragraph", Text: "Body.", From: 20, To: 25},
 		}},
 		{"\ufeff\ufeff# H", []Block{{Type: "paragraph", Text: "\ufeff\ufeff# H", From: 0, To: 9}}},
-		{"\ufeff \n\n", []Block{{Type: "paragraph", Text: "\ufeff", From: 0, To: 3}}},
+		{"\ufeff \n\n", []Block{}},
 		{refused, []Block{
 			{Type: "text", Text: "\ufeff<div>\nx\n</div>", From: 0, To: 17},
 			{Type: "text", Text: "Next.", From: 19, To: 24},
@@ -101,7 +113,7 @@ func TestSplitCutsTheBodysByteOrderMarkIntoItsFirstBlock(t *testing.T) {
 		for index := range test.want {
 			test.want[index].Hash = Hash(test.want[index].Text)
 		}
-		if got := Split(test.body); !reflect.DeepEqual(got, test.want) {
+		if got := splitOf(t, test.body); !reflect.DeepEqual(got, test.want) {
 			t.Errorf("Split(%q)\n got: %+v\nwant: %+v", test.body, got, test.want)
 		}
 	}
@@ -123,6 +135,19 @@ func TestSplitKeepsTheTextAsWritten(t *testing.T) {
 		t.Fatalf("pmdoc.Render(%q) = %q, which no longer rewrites the table and the list this test needs", body, rendered)
 	}
 	assertSplit(t, body, []typed{{"table", table}, {"bullet_list", list}})
+}
+
+func TestABodyThatNothingReadsIsNeitherDividedNorPassed(t *testing.T) {
+	texts := doctext.NewTexts(doctexttest.Failing(doctext.ErrLimit))
+	if blocks, err := Split(t.Context(), texts, "Words."); blocks != nil || !errors.Is(err, doctext.ErrNoAnswer) {
+		t.Errorf("Split = %+v, %v; want ErrNoAnswer and no blocks", blocks, err)
+	}
+	if err := Check(t.Context(), texts, "body", "Words."); !errors.Is(err, doctext.ErrNoAnswer) {
+		t.Errorf("Check = %v, want ErrNoAnswer", err)
+	}
+	if err := CheckDecisionBlocks(t.Context(), texts, "body", theAsk); !errors.Is(err, doctext.ErrNoAnswer) {
+		t.Errorf("CheckDecisionBlocks = %v, want ErrNoAnswer", err)
+	}
 }
 
 func TestHashReadsCRLFAsLF(t *testing.T) {
@@ -157,7 +182,7 @@ func FuzzSplit(f *testing.F) {
 	f.Add("<div>\n\n</div>\r\n \t\r\n x")
 	f.Fuzz(func(t *testing.T, body string) {
 		to := 0
-		for index, block := range Split(body) {
+		for index, block := range splitOf(t, body) {
 			if block.From < to || block.To <= block.From || block.To > len(body) {
 				t.Fatalf("block %d spans [%d, %d) after %d in a body of %d bytes", index, block.From, block.To, to, len(body))
 			}

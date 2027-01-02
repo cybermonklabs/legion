@@ -30,5 +30,5 @@ func NewDocumentsDeps(input DocumentsDepsInput, origins text.Origins, documents 
 	if codec == nil {
 		codec = doctext.Go()
 	}
-	return core.DocumentsDeps{SpecForm: *specForm, Text: codec}, nil
+	return core.DocumentsDeps{SpecForm: *specForm, Text: codec, Texts: doctext.NewTexts(codec)}, nil
 }

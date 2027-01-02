@@ -1,0 +1,89 @@
+package itemblocks
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func hashesOf(texts ...string) []string {
+	hashes := make([]string, len(texts))
+	for index, text := range texts {
+		hashes[index] = Hash(text)
+	}
+	return hashes
+}
+
+func TestPlaceFindsTheBlocksABodyWasStoredWith(t *testing.T) {
+	underParagraph := "Results:\n| a |\n|---|\n| 1 |\n\nDone."
+	for _, test := range []struct {
+		name, body string
+		stored     []string
+		want       []string
+	}{
+		{"blocks that Split reads otherwise", underParagraph, []string{"Results:", "| a |\n|---|\n| 1 |", "Done."}, nil},
+		{"the blank lines that Split read", underParagraph, []string{"Results:\n| a |\n|---|\n| 1 |", "Done."}, nil},
+		{"a definition before the first block", "[1]: /u\n\nSee [a][1].\n| a |\n|---|", []string{"See [a][1].", "| a |\n|---|"}, nil},
+		{"a definition on the line above the first block", "[1]: /u\n  \"title\"\nSee [a][1].\n| a |\n|---|", []string{"See [a][1].", "| a |\n|---|"}, nil},
+		{"definitions in two paragraphs", "[1]: /u\n\n[2]: /v\n\nSee.", []string{"See."}, nil},
+		{"many definitions", strings.Repeat("[1]: /u\n", 20_000) + "\nSee.", []string{"See."}, nil},
+		{"nothing but a definition", "[1]: /u\n", nil, nil},
+		{"the same text two times", "a\n\na\n\na", []string{"a", "a", "a"}, nil},
+		{"line feeds stored from a body of carriage returns", "- a\r\n- b\r\n\r\nLast.\r\n", []string{"- a\n- b", "Last."}, []string{"- a\r\n- b", "Last."}},
+		{"carriage returns stored before an edit", "- a\n- b\n\nLast.", []string{"- a\r\n- b", "Last."}, []string{"- a\n- b", "Last."}},
+		{"blanks at the end of a text", "\n\n<div>\n  indented  \n \t\nx", []string{"<div>\n  indented  ", "x"}, nil},
+		{"no block", " \n\n", nil, nil},
+	} {
+		want := test.want
+		if want == nil {
+			want = test.stored
+		}
+		spans, ok := Place(test.body, hashesOf(test.stored...))
+		var texts []string
+		for _, span := range spans {
+			texts = append(texts, test.body[span.From:span.To])
+		}
+		if !ok || !slices.Equal(texts, want) {
+			t.Errorf("%s: Place(%.99q) = %q, %v, want %q", test.name, test.body, texts, ok, want)
+		}
+	}
+}
+
+func TestPlaceRefusesBlocksThatAreNotTheBodys(t *testing.T) {
+	for _, test := range []struct {
+		name, body string
+		stored     []string
+	}{
+		{"a changed text", "First.\n\nSecond.", []string{"First.", "Another."}},
+		{"text after the last block", "First.\n\nSecond.", []string{"First."}},
+		{"a block too many", "First.", []string{"First.", "Second."}},
+		{"another order", "First.\n\nSecond.", []string{"Second.", "First."}},
+		{"no block of a body that has one", "First.", nil},
+		{"another text under many definitions", strings.Repeat("[1]:\n/u\n", 20_000) + "\nSee.", []string{"Another."}},
+	} {
+		if spans, ok := Place(test.body, hashesOf(test.stored...)); ok {
+			t.Errorf("%s: Place(%.99q) = %v, want no answer", test.name, test.body, spans)
+		}
+	}
+	if spans, ok := Place("First.", []string{"no hash"}); ok {
+		t.Errorf("Place reads %v from a hash that is none", spans)
+	}
+}
+
+func FuzzPlaceFindsWhatSplitReadsAtItsFirstTry(f *testing.F) {
+	for _, body := range []string{
+		"", "\f", "a\n\nb", "[1]: /u\n\n[a][1]", "a\r\n\r\n- b\r\n- c", "a\rb\r\rc", "\ufeff# H\n\nx", "P\n| a |\n|---|\n| 1 |", "<div>\n  x  \n</div>\n\n  y", "```\n\n```\n\nz",
+	} {
+		f.Add(body)
+	}
+	f.Fuzz(func(t *testing.T, body string) {
+		var hashes []string
+		var want []Span
+		for _, block := range splitOf(t, body) {
+			hashes, want = append(hashes, block.Hash), append(want, Span{From: block.From, To: block.To})
+		}
+		if spans, ok := placeFrom(body, 0, hashes); !ok || !slices.Equal(spans, want) {
+			t.Errorf("placeFrom(%q) = %v, %v, want %v", body, spans, ok, want)
+		}
+	})
+}

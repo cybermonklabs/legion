@@ -165,7 +165,7 @@ func seedDeletedPost(t *testing.T, database *store.Store, kind refs.ItemKind, id
 		if err != nil {
 			return err
 		}
-		indexing, err := refs.PlanItemIndex(index, kind, id, lockOrderPost, text.Origins{}, time.Now(), nil, nil)
+		indexing, err := refs.PlanItemIndex(context.Background(), nil, index, kind, id, lockOrderPost, text.Origins{}, time.Now(), nil, nil)
 		if err != nil {
 			return err
 		}

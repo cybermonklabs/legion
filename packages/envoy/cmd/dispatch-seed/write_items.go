@@ -451,11 +451,11 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				if err := flush(index); err != nil {
 					return err
 				}
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, beforeEdit, seedOrigins,
+				if _, err := refs.IndexItem(ctx, tx, nil, refs.ItemComment, comment.ID, beforeEdit, seedOrigins,
 					comment.CreatedAt, text.ExtractAt(beforeEdit, seedOrigins), nil); err != nil {
 					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
 				}
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins,
+				if _, err := refs.IndexItem(ctx, tx, nil, refs.ItemComment, comment.ID, body, seedOrigins,
 					comment.CreatedAt.Add(time.Hour), located, nil); err != nil {
 					return fmt.Errorf("index comment %s: %w", comment.ID, err)
 				}
@@ -464,7 +464,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				}
 				windowFrom = index + 1
 			} else {
-				indexing, err := refs.PlanItemIndex(refs.NeverIndexed(), refs.ItemComment, comment.ID, body, seedOrigins,
+				indexing, err := refs.PlanItemIndex(ctx, nil, refs.NeverIndexed(), refs.ItemComment, comment.ID, body, seedOrigins,
 					comment.CreatedAt, located, nil)
 				if err != nil {
 					return fmt.Errorf("index comment %s: %w", comment.ID, err)
@@ -574,14 +574,14 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 			if post.Reindexed {
 				indexedBody, indexedLocated = beforeReindex, text.ExtractAt(beforeReindex, seedOrigins)
 			}
-			indexing, err := refs.PlanItemIndex(refs.NeverIndexed(), refs.ItemComment, post.ID, indexedBody, seedOrigins,
+			indexing, err := refs.PlanItemIndex(ctx, nil, refs.NeverIndexed(), refs.ItemComment, post.ID, indexedBody, seedOrigins,
 				post.CreatedAt, indexedLocated, nil)
 			if err != nil {
 				return fmt.Errorf("index thread post %s: %w", post.ID, err)
 			}
 			indexing.Queue(&batch)
 			if post.Reindexed {
-				reindexed, err := refs.PlanItemIndex(indexing.Held(), refs.ItemComment, post.ID, body, seedOrigins,
+				reindexed, err := refs.PlanItemIndex(ctx, nil, indexing.Held(), refs.ItemComment, post.ID, body, seedOrigins,
 					post.CreatedAt, located, nil)
 				if err != nil {
 					return fmt.Errorf("reindex thread post %s: %w", post.ID, err)

@@ -276,7 +276,7 @@ func markWindowsOwed(t *testing.T, database *store.Store, kind ItemKind, id stri
 
 func indexOwedItem(t *testing.T, database *store.Store, kind ItemKind, id, what string) {
 	t.Helper()
-	indexed, err := IndexOwedItemBlocks(context.Background(), database.Pool.Begin, OwedItemBlock{Kind: kind, ID: id}, testOrigins)
+	indexed, err := IndexOwedItemBlocks(context.Background(), database.Pool.Begin, nil, OwedItemBlock{Kind: kind, ID: id}, testOrigins)
 	if err != nil || !indexed {
 		t.Fatalf("index the %s owed a block index after %s = %v, %v; want it indexed", kind, what, indexed, err)
 	}

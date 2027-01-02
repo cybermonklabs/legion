@@ -13,7 +13,7 @@ func TestSplitAndCheckReadTheSmallTexts(t *testing.T) {
 	for _, c := range smalltextcases.Read(t, "../text/testdata/cases/small-texts.json") {
 		want := c.GoCopy
 		var blocks [][2]string
-		for _, block := range Split(c.Text) {
+		for _, block := range splitOf(t, c.Text) {
 			blocks = append(blocks, [2]string{block.Type, block.Text})
 		}
 		if !slices.Equal(blocks, want.Blocks) {
@@ -21,7 +21,7 @@ func TestSplitAndCheckReadTheSmallTexts(t *testing.T) {
 		}
 		var decision [2]string
 		var held *DecisionBlock
-		if errors.As(Check("body", c.Text), &held) {
+		if errors.As(Check(t.Context(), nil, "body", c.Text), &held) {
 			decision = [2]string{strconv.Itoa(held.Position), held.Type}
 		}
 		if decision != want.Decision {

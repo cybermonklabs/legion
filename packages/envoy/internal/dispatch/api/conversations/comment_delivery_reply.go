@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -104,7 +103,7 @@ func (s *Server) replyComment(w http.ResponseWriter, r *http.Request) {
 
 // commentReplyRefusal is what refuses a reply by its own members. body says whether the reply has a
 // body: a check judges a call whose body its caller left out as one that has it.
-func CommentReplyRefusal(actor model.Actor, input CommentReplyInput, body bool) error {
+func (s *Server) CommentReplyRefusal(ctx context.Context, actor model.Actor, input CommentReplyInput, body bool) error {
 	const oneAnswer = "reply requires one body or error for a delivery attempt"
 	if actor.Kind != "session" || body == (input.Error != nil) {
 		return core.Errorf(apicode.ReplyForbidden, oneAnswer)
@@ -116,7 +115,7 @@ func CommentReplyRefusal(actor model.Actor, input CommentReplyInput, body bool) 
 		if strings.TrimSpace(*input.Body) == "" {
 			return core.Errorf(apicode.MentionInput, "comment body is required")
 		}
-		if err := core.BlockBoundError(itemblocks.Check("body", *input.Body)); err != nil {
+		if err := s.CheckBody(ctx, "body", *input.Body); err != nil {
 			return err
 		}
 	}
@@ -202,7 +201,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	input.Body, input.Error = core.LineFeedsOf(input.Body), core.LineFeedsOf(input.Error)
-	if err := CommentReplyRefusal(actor, input, input.Body != nil); err != nil {
+	if err := s.CommentReplyRefusal(r.Context(), actor, input, input.Body != nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

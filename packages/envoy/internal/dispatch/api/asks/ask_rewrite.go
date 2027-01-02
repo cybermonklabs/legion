@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -322,7 +321,7 @@ func (s *Server) sendRewriteSideQuestion(ctx, waiting context.Context, run AskRe
 
 func (s *Server) postRewriteSideQuestion(ctx context.Context, run AskRewriteRun, writer, question string, stored func()) (string, error) {
 	question = lineending.ToLF(question)
-	if err := core.BlockBoundError(itemblocks.Check("body", question)); err != nil {
+	if err := s.CheckBody(ctx, "body", question); err != nil {
 		return "", err
 	}
 	tx, err := s.Begin(ctx)

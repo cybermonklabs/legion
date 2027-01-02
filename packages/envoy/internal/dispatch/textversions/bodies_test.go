@@ -53,7 +53,10 @@ func TestACutCommentBodyIsRebuiltFromItsFirstRevision(t *testing.T) {
 		t.Fatalf("the comment.created event does not carry the cut body it should test (truncated %v, the version's body_truncated %v)",
 			truncated, created.BodyTruncated)
 	}
-	blocks := itemblocks.Split(first)
+	blocks, err := itemblocks.Split(t.Context(), nil, first)
+	if err != nil {
+		t.Fatal(err)
+	}
 	texts := make([]string, 0, len(blocks))
 	for _, block := range blocks {
 		texts = append(texts, block.Text)
@@ -570,7 +573,7 @@ func writeOwnedComment(t *testing.T, database *store.Store, broker *events.Broke
 			t.Fatalf("insert the comment: %v", err)
 		}
 		if indexed {
-			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.id, body, noOrigins, createdAt, nil, nil); err != nil {
+			if _, err := refs.IndexItem(ctx, tx, nil, refs.ItemComment, comment.id, body, noOrigins, createdAt, nil, nil); err != nil {
 				t.Fatalf("index the comment's blocks: %v", err)
 			}
 		}
@@ -600,7 +603,7 @@ func indexComment(t *testing.T, database *store.Store, id, body string) {
 		if err := tx.QueryRow(ctx, `select created_at from comments where id = $1::uuid`, id).Scan(&createdAt); err != nil {
 			t.Fatalf("read the comment: %v", err)
 		}
-		if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, body, noOrigins, createdAt, nil, nil); err != nil {
+		if _, err := refs.IndexItem(ctx, tx, nil, refs.ItemComment, id, body, noOrigins, createdAt, nil, nil); err != nil {
 			t.Fatalf("index the comment's blocks: %v", err)
 		}
 	})
@@ -623,7 +626,7 @@ func writeEdit(t *testing.T, tx pgx.Tx, broker *events.Broker, id, body string) 
 	`, id, body).Scan(&editedAt, &owner.issue, &owner.document); err != nil {
 		t.Fatalf("edit the comment: %v", err)
 	}
-	if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, body, noOrigins, editedAt, nil, nil); err != nil {
+	if _, err := refs.IndexItem(ctx, tx, nil, refs.ItemComment, id, body, noOrigins, editedAt, nil, nil); err != nil {
 		t.Fatalf("index the edited comment's blocks: %v", err)
 	}
 	return appendOwnedCommentEvent(t, tx, broker, owner, "comment.edited", id, body, editedAt)

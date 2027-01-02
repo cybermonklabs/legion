@@ -10,8 +10,8 @@ import (
 func TestTheBlockScanReadsTheAsksOfTheSmallTexts(t *testing.T) {
 	for _, c := range smalltextcases.Read(t, "../text/testdata/cases/small-texts.json") {
 		want := c.GoCopy
-		if _, err := Parse(c.Text); (err != nil) != c.Refused {
-			t.Errorf("%s: Parse(%q) = %v, want it refused %t", c.Name, c.Text, err, c.Refused)
+		if _, err := Parse(c.Text); (err != nil) != c.GoRefuses {
+			t.Errorf("%s: Parse(%q) = %v, want it refused %t", c.Name, c.Text, err, c.GoRefuses)
 		}
 		var questions [][2]string
 		for _, block := range QuestionBlocks(c.Text) {

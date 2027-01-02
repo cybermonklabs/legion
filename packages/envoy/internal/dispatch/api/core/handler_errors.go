@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -265,7 +266,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
-	if docs.IsTransactionSchemaChanged(err) {
+	if docs.IsTransactionSchemaChanged(err) || errors.Is(err, doctext.ErrNoAnswer) {
 		WriteError(w, r, apicode.DocServiceUnavailable, docs.ErrServiceUnavailable.Error())
 		return
 	}

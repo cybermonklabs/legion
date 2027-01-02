@@ -172,7 +172,9 @@ func drainCopiedPosts(ctx context.Context, tx pgx.Tx, after string, limit int) (
 		}
 		var blocks []itemblocks.Block
 		if revision.body != nil {
-			blocks = itemblocks.Split(*revision.body)
+			if blocks, err = itemblocks.Split(ctx, nil, *revision.body); err != nil {
+				return drainedBatch{}, fmt.Errorf("divide the text of post %s: %w", revision.post, err)
+			}
 		}
 		ids, recorded := movedBlockTexts(blocks, revision.blocks)
 		for range ids {

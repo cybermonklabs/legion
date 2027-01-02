@@ -57,7 +57,10 @@ func IndexBaseMessage(ctx context.Context, w BaseMessageWriter, id string, at ti
 	if err := w.QueryRow(ctx, `select body_sha256 from message_block_state where message_id = $1::uuid`, id).Scan(&sum); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("read the block state of base message %s: %w", id, err)
 	}
-	next := itemblocks.Split(body)
+	next, err := itemblocks.Split(ctx, nil, body)
+	if err != nil {
+		return fmt.Errorf("divide the body of base message %s: %w", id, err)
+	}
 	ids, _ := itemblocks.Align(stored, next, counter, nil)
 	bodySum := itemblocks.BodySHA256(body)
 	first := sum == nil
@@ -169,7 +172,10 @@ func WindowBaseMessage(ctx context.Context, w BaseMessageWriter, id string) erro
 		id).Scan(&body, &title); err != nil {
 		return fmt.Errorf("read the text of base message %s: %w", id, err)
 	}
-	next := itemblocks.Split(body)
+	next, err := itemblocks.Split(ctx, nil, body)
+	if err != nil {
+		return fmt.Errorf("divide the body of base message %s: %w", id, err)
+	}
 	rows, err := w.Query(ctx, `
 		select block_id from message_blocks where message_id = $1::uuid and position is not null order by position`, id)
 	if err != nil {
