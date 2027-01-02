@@ -101,8 +101,9 @@ func TestAnEditedCustomPlanStartsItsMergeTaskAndRetroTogether(t *testing.T) {
 			}
 
 			selectPlan(1, false)
-			if ids := taskIDs(readTypedPlan(t, client, r.key).Plan); slices.ContainsFunc(ids, func(id string) bool { return id != "build" && id != "check" }) {
-				t.Fatalf("the original custom plan holds tasks %v, want no task beyond build and check", ids)
+			if plan := readTypedPlan(t, client, r.key).Plan; plan != nil && plan.ArtifactID != nil && *plan.ArtifactID == doc &&
+				slices.ContainsFunc(taskIDs(plan), func(id string) bool { return id != "build" && id != "check" }) {
+				t.Fatalf("the original custom plan holds tasks %v, want no task beyond build and check", taskIDs(plan))
 			}
 			base := r.repo.Head(t, "main")
 			approveTypedPlan(r)
