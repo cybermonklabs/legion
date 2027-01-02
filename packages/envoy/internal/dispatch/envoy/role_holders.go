@@ -145,7 +145,7 @@ func (d *Direct) Role(ctx context.Context, role string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	holder, _, err := d.running(ctx, held.SessionID, &held.ClientInstanceID, d.absenceKnown(ctx))
+	holder, _, err := d.running(ctx, held.SessionID, &held.ClientInstanceID, true)
 	err = d.sessionFailure(held.SessionID, err)
 	if errors.Is(err, ErrNotFound) {
 		holder, err = Session{SessionID: held.SessionID, State: StateGone}, nil
@@ -183,7 +183,7 @@ func (h *HolderSessions) Holder(ctx context.Context, sessionID string) (rolereso
 // for the next holder where the holder is known to be gone, and waits where nothing dates it. It waits too where
 // nothing can say that the holder stopped (ErrAbsenceUnknown), which is a read that failed.
 func (h *HolderSessions) HolderProcess(ctx context.Context, sessionID, clientInstanceID string) (roleresolution.SessionEntry, error) {
-	found, _, err := h.direct.running(ctx, sessionID, &clientInstanceID, true)
+	found, _, err := h.direct.running(ctx, sessionID, &clientInstanceID, h.direct.absenceKnown(ctx))
 	var absent lookupNotFoundError
 	switch {
 	case err == nil:
