@@ -617,6 +617,77 @@ func TestASuggestionWhoseDocumentChangesInsideItsWriteWaitsForAFreshApproval(t *
 	})
 }
 
+// TestASecondAcceptWhoseQuoteChangesAsTheFirstCommitsWaitsForApprovalAgain: a plan accepts two
+// suggestions on one document. Bob changes the words that the second suggestion quotes once the
+// first accept has committed and before the run has its answer. The second accept waits for a new
+// approval and Bob's words stay: the first accept's landing keeps the text its write stored, not
+// the document as a read after that write finds it.
+func TestASecondAcceptWhoseQuoteChangesAsTheFirstCommitsWaitsForApprovalAgain(t *testing.T) {
+	t.Parallel()
+	f := testserver.SeedCommandDocument(t, testserver.NewCommandWitness(t))
+	ctx := testwait.Context(t)
+	first := f.PostSuggestion(t, "North gate opens at eight.", "North gate opens at nine.")
+	second := f.PostSuggestion(t, "Keep the tide notice here.", "Keep the tide notice at the end.")
+
+	committed, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	var held sync.Once
+	writes := testserver.GoingWritesOf(f.Server)
+	canonical := writes.Handler()
+	gate := http.NewServeMux()
+	gate.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		canonical.ServeHTTP(w, r)
+		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/comments/"+first+"/state") {
+			held.Do(func() {
+				close(committed)
+				<-release
+			})
+		}
+	})
+	writes.Put(gate)
+
+	accept := func(id string) agentwire.PlanChange {
+		return apitest.CommandCall(t, http.MethodPut, "/api/v2/comments/"+id+"/state", map[string]any{"state": "accepted"})
+	}
+	path, client := f.Propose(t, "Accept both suggestions on the harbour access plan.", accept(first), accept(second))
+	plan := f.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve both accepts", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0, 1})
+	call := func(at int) (agentwire.CallAnswer, error) {
+		row := run.Rows[at]
+		return client.Call(ctx, agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step + at, Call: 1,
+			Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	}
+	type callResult struct {
+		answer agentwire.CallAnswer
+		err    error
+	}
+	done := make(chan callResult, 1)
+	go func() {
+		answer, err := call(0)
+		done <- callResult{answer, err}
+	}()
+	select {
+	case <-committed:
+	case got := <-done:
+		t.Fatalf("the first accept answered HTTP %d %s (%v) before its write was held", got.answer.Status, got.answer.Body, got.err)
+	case <-ctx.Done():
+		t.Fatalf("the first accept did not reach its write: %v", ctx.Err())
+	}
+	apitest.RequireCommandStatus(t, "Bob changes the words the second suggestion quotes once the first accept committed", apitest.DispatchRequest(t, f.Bob, http.MethodPost, "/api/v2/artifacts/"+f.Artifact+"/edits", map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": "the tide notice", "with": "both notices of Bob"}}}, ""), http.StatusOK)
+	resume()
+	if got := testwait.Receive(t, "the first accept to answer", done); got.err != nil || got.answer.Status != http.StatusOK {
+		t.Fatalf("the first accept answered HTTP %d %s (%v), want 200", got.answer.Status, got.answer.Body, got.err)
+	}
+	_, err := call(1)
+	apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+	if got := f.Document(t).Markdown; !strings.Contains(got, "North gate opens at nine.") || !strings.Contains(got, "Keep both notices of Bob here.") || strings.Contains(got, "at the end") {
+		t.Fatalf("the document reads %q after the second accept waited, want the first replacement and Bob's words", got)
+	}
+}
+
 func TestAnApprovedRemovalOfADocumentWrittenInSinceIsRefusedAndKeepsItsText(t *testing.T) {
 	t.Parallel()
 	f := newCommandDocument(t)

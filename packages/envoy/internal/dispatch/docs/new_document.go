@@ -259,6 +259,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 		return WrittenText{}, err
 	}
 	ledger.WroteVersion(artifactID, version)
+	keepWrittenVersion(ctx, version.Number)
 	if err := RecordTaskProgress(ctx, tx, artifactID, stored.Tree); err != nil {
 		return WrittenText{}, err
 	}

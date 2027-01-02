@@ -194,14 +194,12 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 // stands at, its count of deletes, the token of the document with its marks, and the sha256 of its
 // markdown. A change of its text after the row showed it makes the row wait for approval again; a
 // mark, such as the suggestion of an earlier row, does not. The write of the row is refused where
-// the document changed after the row's own read. It keeps the path it was read from, so the
-// landing of the row's write reads the document there again (DocumentAgain).
+// the document changed after the row's own read.
 type DocumentAt struct {
 	Version     int    `json:"version"`
 	DeleteCount int64  `json:"delete_count"`
 	Token       string `json:"token"`
 	Text        string `json:"text"`
-	read        string
 }
 
 // documentReads are the reads, in order, of the document whose text a call edits or whose quote a
@@ -266,8 +264,7 @@ func documentAt(ctx context.Context, lookups Lookups, reads []string) (*Document
 		if status != http.StatusOK || json.Unmarshal(body, &read) != nil || read.Token == "" || read.Markdown == nil {
 			continue
 		}
-		text := sha256.Sum256([]byte(*read.Markdown))
-		at := DocumentAt{Version: read.LatestVersion, DeleteCount: read.DeleteCount, Token: read.Token, Text: hex.EncodeToString(text[:]), read: path}
+		at := DocumentAt{Version: read.LatestVersion, DeleteCount: read.DeleteCount, Token: read.Token, Text: documentText(*read.Markdown)}
 		if read.Version != nil {
 			at.Version = *read.Version
 		}
@@ -276,18 +273,19 @@ func documentAt(ctx context.Context, lookups Lookups, reads []string) (*Document
 	return nil, nil
 }
 
-// DocumentAgain is the document read, as the person reads it now, where a row read it as shown: the
-// landing of the row's write keeps it (Effect.Document) as where the write left the document. It is
-// nil for a row with no document, one whose document was not read here, or a read that fails.
-func DocumentAgain(ctx context.Context, lookups Lookups, shown *DocumentAt) *DocumentAt {
-	if shown == nil || shown.read == "" {
+// DocumentWritten is where the write of a row that read its document as read left it, as the write
+// handed it over: the sha256 of the markdown it stored, the version it made, else the one read
+// shows, and the count of deletes read shows. The landing of the row keeps it (Effect.Document).
+func DocumentWritten(read *DocumentAt, markdown string, version int) *DocumentAt {
+	if read == nil {
 		return nil
 	}
-	again, err := documentAt(ctx, lookups, []string{shown.read})
-	if err != nil {
-		return nil
-	}
-	return again
+	return &DocumentAt{Version: cmp.Or(version, read.Version), DeleteCount: read.DeleteCount, Text: documentText(markdown)}
+}
+
+func documentText(markdown string) string {
+	text := sha256.Sum256([]byte(markdown))
+	return hex.EncodeToString(text[:])
 }
 
 // sameDocument says whether a document's text reads as it did when a row showed it. A row shown
