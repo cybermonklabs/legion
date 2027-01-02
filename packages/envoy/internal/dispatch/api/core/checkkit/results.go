@@ -143,10 +143,6 @@ func (s *Server) DiscoverIssueChecks(
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
-	blocks := make([]string, 0, len(checks))
-	for _, check := range checks {
-		blocks = append(blocks, check.BlockID)
-	}
 	for _, node := range nodes {
 		checks = append(checks, node.Block())
 	}
@@ -155,11 +151,11 @@ func (s *Server) DiscoverIssueChecks(
 		selected = core.CheckResultSelectWithoutObserved
 	}
 	filter := checknodes.FilterOf(nodes)
-	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, blocks, selected, filter)
+	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, selected, filter)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
-	retracted, err := loadCheckResultRetractions(ctx, s.Deps.Store.Pool, artifact.ID, blocks, filter)
+	retracted, err := loadCheckResultRetractions(ctx, s.Deps.Store.Pool, artifact.ID, filter)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}

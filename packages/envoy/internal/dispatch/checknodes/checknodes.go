@@ -457,21 +457,14 @@ type Lookup struct {
 	Moved bool
 }
 
-// Lookups are the lookups of the results of the document artifactID ("" for none), by its blocks
-// where blocks is not nil, of each node's own results, and of those of the blocks moved to the nodes.
+// Lookups are the lookups of the results of the document artifactID ("" for none), of each node's
+// own results, and of those of the blocks moved to the nodes.
 // Each is a statement of its own, chosen here, since PostgreSQL plans a generic plan of two lookups
 // joined by or with a scan of the whole table.
-func (f Filter) Lookups(table, artifactID string, blocks []string) []Lookup {
+func (f Filter) Lookups(table, artifactID string) []Lookup {
 	var lookups []Lookup
-	switch {
-	case artifactID == "":
-	case blocks == nil:
+	if artifactID != "" {
 		lookups = append(lookups, Lookup{Where: table + ".check_artifact_id = $1::uuid", Args: []any{artifactID}})
-	case len(blocks) > 0:
-		lookups = append(lookups, Lookup{
-			Where: table + ".check_artifact_id = $1::uuid and " + table + ".check_block_id = any($2::text[])",
-			Args:  []any{artifactID, blocks},
-		})
 	}
 	if len(f.addresses) > 0 {
 		lookups = append(lookups, Lookup{Where: table + ".check_artifact_id is null and " + table + ".check_block_id = any($1::text[])", Args: []any{f.addresses}})
