@@ -93,8 +93,8 @@ type Slice interface {
 type History interface {
 	// At returns each entry that route needs to judge the session's mail from mark.LogSeq on: the session's
 	// own, which the mark holds, those of every name whose replacement chain can lead to it, and those of the
-	// names to which its own handover leads. Each one's Seq is the number from which it counts. Entries above
-	// mark.LogSeq are not needed: the pass reads them.
+	// names to which its own handover leads. Each one's CountsFrom is the number from which it counts. Entries
+	// above mark.LogSeq are not needed: the pass reads them.
 	At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error)
 }
 

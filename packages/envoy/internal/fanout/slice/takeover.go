@@ -338,7 +338,7 @@ func (s *Start) readAges(ctx context.Context, cfg Config, d Takeover) error {
 func newestPassed(lists []StoredList, place uint64) map[string]StoredList {
 	newest := make(map[string]StoredList)
 	for _, list := range lists {
-		if list.Entry.Seq <= place && list.Entry.Seq >= newest[list.Entry.Session].Entry.Seq {
+		if from := list.Entry.InForceFrom(); from <= place && from >= newest[list.Entry.Session].Entry.InForceFrom() {
 			newest[list.Entry.Session] = list
 		}
 	}

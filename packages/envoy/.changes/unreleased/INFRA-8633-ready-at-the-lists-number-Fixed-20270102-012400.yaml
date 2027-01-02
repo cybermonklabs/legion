@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  After fan-out starts again, it says that a session's new topics are ready only once it has passed the
+  session's newest list. For a list that counts from an earlier number than its own, it could say so too early.
+time: 2027-01-02T01:24:00Z
+custom:
+  Issue: INFRA-8633
