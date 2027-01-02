@@ -75,10 +75,7 @@ func readMergeBotStagingMembers(ctx context.Context, reads core.MergeBotJournalR
 	return reads.StagingMembers(ctx, repo, stagings)
 }
 
-func readMergeBotDayMembers(ctx context.Context, records mergebotstore.Reader, viewer model.Viewer, repo string, day time.Time, byEnd bool) ([]mergebot.Member, error) {
-	if viewer.All {
-		return nil, nil
-	}
+func readMergeBotDayMembers(ctx context.Context, records mergebotstore.Reader, repo string, day time.Time, byEnd bool) ([]mergebot.Member, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	return records.DayStagingMembers(ctx, repo, day, byEnd)
 }

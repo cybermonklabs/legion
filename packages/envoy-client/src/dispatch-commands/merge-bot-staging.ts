@@ -1,12 +1,12 @@
-import type { MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
+import type { MergeBotStagingV2 } from "@legion/contracts/dispatch-api-internal";
 import type { CommandContext, DispatchToolResult } from "./context";
 import { optionalBoolean, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
 
-function stagingText(repo: string, day: string, report: MergeBotStagingsV2): string {
+function stagingText(repo: string, day: string, stagings: readonly MergeBotStagingV2[]): string {
   const lines = [`Merge bot staging: ${repo} on ${day}`];
-  if (report.stagings.length === 0) lines.push("No staging started on this day.");
-  for (const staging of report.stagings) {
+  if (stagings.length === 0) lines.push("No staging started on this day.");
+  for (const staging of stagings) {
     lines.push(`staging ${staging.id}: ${staging.verdict || "in flight"}`);
     lines.push(`  commit: ${staging.sha.slice(0, 12) || "not built"}`);
     lines.push(
@@ -31,17 +31,17 @@ export async function mergeBotStagingCommand(context: CommandContext): Promise<D
   const { args, client } = context;
   const repo = stringArg(args, "repo");
   const day = stringArg(args, "day");
-  let report: MergeBotStagingsV2;
+  let stagings: MergeBotStagingV2[];
   try {
-    report = await client.mergeBotStaging(repo, day);
+    stagings = await client.mergeBotStaging(repo, day);
   } catch (error) {
     throw refusalWithCode(error);
   }
   return {
     text:
       optionalBoolean(args, "json") === true
-        ? JSON.stringify(report, null, 2)
-        : stagingText(repo, day, report),
-    details: { repo, day, stagings: report.stagings.length },
+        ? JSON.stringify({ stagings }, null, 2)
+        : stagingText(repo, day, stagings),
+    details: { repo, day, stagings: stagings.length },
   };
 }

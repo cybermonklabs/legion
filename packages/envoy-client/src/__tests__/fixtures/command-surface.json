@@ -2265,7 +2265,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/merge-bot/staging?day=2026-12-07&repo=acme/widgets",
+          "path": "/api/internal/merge-bot/staging?day=2026-12-07&limit=200&repo=acme/widgets",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

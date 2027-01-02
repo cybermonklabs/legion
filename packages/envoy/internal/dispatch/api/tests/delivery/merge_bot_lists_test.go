@@ -163,7 +163,8 @@ func TestTheMergeBotsRecordListsPageTheRecordsOfTheWholeAnswer(t *testing.T) {
 // TestAPageOfTheMergeBotsRecordsJudgesAPullRequestByTheWholeDay reads records that rank one pull
 // request by an issue of HUB's and by one of another project, each on a page of its own. Each page
 // answers each person what the whole answer of the day does: where the other project is VAULT, which
-// alice alone sees, and where it is GONE, which Dispatch does not hold.
+// alice alone sees, and where it is GONE, which Dispatch does not hold. So does each page of the
+// stagings that ended on the day, where the staging of the other project started on the day before.
 func TestAPageOfTheMergeBotsRecordsJudgesAPullRequestByTheWholeDay(t *testing.T) {
 	t.Parallel()
 	for _, other := range []struct {
@@ -187,16 +188,33 @@ func TestAPageOfTheMergeBotsRecordsJudgesAPullRequestByTheWholeDay(t *testing.T)
 				stagingDayRow(t, db, "acme/widgets", day.Add(time.Duration(i)*time.Hour), []mergebot.Member{
 					{Number: 7, Head: "head-seven", Rank: outsiderRank(key)}, {Number: 8, Head: "head-eight", Rank: outsiderRank("HUB-2")}})
 			}
-			for _, list := range []recordList{stagingList} {
+			for _, staging := range []struct {
+				key            string
+				started, ended time.Duration
+			}{{"HUB-1", time.Hour, 2 * time.Hour}, {other.key, -time.Hour, 3 * time.Hour}} {
+				id := stagingDayRow(t, db, "acme/ended", day.Add(staging.started), []mergebot.Member{
+					{Number: 7, Head: "head-seven", Rank: outsiderRank(staging.key)}, {Number: 8, Head: "head-eight", Rank: outsiderRank("HUB-2")}})
+				apitest.SeedExec(t, db, "the staging's end", `update merge_bot_stagings set ended_at=$2 where id=$1`, id, day.Add(staging.ended))
+			}
+			for _, read := range []struct {
+				list  recordList
+				query string
+				total int
+			}{
+				{stagingList, "?repo=acme/widgets&day=2026-12-07", 3},
+				{stagingList, "?repo=acme/ended&day=2026-12-07&by=ended", 2},
+			} {
 				for login, names := range other.names {
 					as := func(target string) *http.Request {
 						return apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
 					}
-					const query = "?repo=acme/widgets&day=2026-12-07"
-					whole := list.wholeRecords(t, outsiderAnswer(t, handler, as(list.whole+query)))
-					requireSameRecords(t, list.address+" as "+login, pagedRecords(t, handler, 1, list.address+query, as), whole)
+					whole := read.list.wholeRecords(t, outsiderAnswer(t, handler, as(read.list.whole+read.query)))
+					if len(whole) != read.total {
+						t.Fatalf("%s%s holds %d records, want %d", read.list.whole, read.query, len(whole), read.total)
+					}
+					requireSameRecords(t, read.list.address+read.query+" as "+login, pagedRecords(t, handler, 1, read.list.address+read.query, as), whole)
 					if named := strings.Contains(whole[0], "HUB-1"); named != names || !strings.Contains(whole[0], "HUB-2") {
-						t.Errorf("%s as %s names HUB-1: %t, want %t, and HUB-2 beside it: %s", list.whole, login, named, names, whole[0])
+						t.Errorf("%s%s as %s names HUB-1: %t, want %t, and HUB-2 beside it: %s", read.list.whole, read.query, login, named, names, whole[0])
 					}
 				}
 			}
