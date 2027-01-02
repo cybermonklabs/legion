@@ -1252,6 +1252,10 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 		return
 	}
+	if strings.HasPrefix(request.Message, "inbound-keep-") && strings.HasSuffix(request.Message, "-listener-publish") {
+		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "Task E restored refusal listener-publish")
+		return
+	}
 	if vouched == nil && isTaskSubagentAddress(strings.TrimSpace(request.SourceSession)) {
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "task subagent addresses are only for plain direct agent messages", "source_session")
 		return
