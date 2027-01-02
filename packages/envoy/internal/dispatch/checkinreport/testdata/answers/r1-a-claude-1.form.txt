@@ -1,0 +1,34 @@
+# Check-in for ACME-3570: Legion: Allow architects to decide the workflow (no more child issues?)
+# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.
+# Deadline: none set. No forecast: the plan has no estimates. 0 of 7 tasks done.
+Overall: No, not all of it by your morning. We are late, and I cannot yet say by how many hours. The main reason: the fix that lets a check on the merged code count is still a draft that conflicts with main. 11 other fixes that I follow are still open.
+# Finished since your last check-in (1 Jan 00:16Z), by Dispatch's record: no task.
+Finished: Merged to main: Dispatch now finds an agent's pull request from GitHub's events. When an issue's agent fails, Dispatch and the parent architect are told.
+Doing: That merged-code check fix; refusing a plan in which no task checks the work; reviewer as the default role of a check task. I give a time when the first fix passes a real run.
+# One line for each thing that waits: "Blocked <task or thing>: <what it waits for>". If nothing waits: "Blocked: nothing".
+Blocked: nothing
+# What Pat must decide or do, with your recommendation; or "nothing".
+From you: Nothing. Your answers tonight settled how checks work.
+
+# One line for each task under way. Dispatch shows the task's name and these facts above your line.
+# provider-delivery: "Provider delivery"
+#   no run records · PRs: #13966 open, #15817 merged, #16930 merged, #17813 merged, #17949 closed, #18053 merged
+Task provider-delivery: Staging Dispatch can read GitHub, and that is deployed. Left: prove that its short-lived grant accepts a later commit and refuses an unrelated one.
+# event-progress: "Event progress"
+#   no run records · PRs: #16858 merged, #17147 open
+Task event-progress: The fix that stops a slow statistics read from holding up events is still open. At the last report it conflicted with main.
+# issue-through-close: "Run one issue through verified close"
+#   no run records · PRs: #16319 merged, #16320 merged, #16804 merged, #17212 open, #18019 merged, #18177 open
+Task issue-through-close: On staging, one issue went from Todo to merged and closed in 22 minutes with no person's help. Left: the check on merged code must count.
+# parallel-delivery: "Deliver two changes in parallel without losing work"
+#   no run records · PRs: #16704 merged, #16967 merged, #16989 merged, #17198 merged, #17594 closed, #17637 merged
+Task parallel-delivery: Workspace fixes merged. A check of two changes together can start on the wrong revision. Its three fixes are open.
+# shared-task: "Finish another team's task in its original issue"
+#   no run records · PRs: #13847 merged, #16226 merged, #16477 merged, #16869 merged, #16969 merged
+Task shared-task: Its changes merged. Known fault: a stopped child issue moved to Todo can stay stopped if one Dispatch read fails. I have not seen its fix yet.
+# live-upgrade: "Recover work after a restart or outage"
+#   no run records · PRs: #16852 merged, #16966 merged, #17710 open, #17736 open, #18193 open, #18203 open
+Task live-upgrade: Open fixes: after a daemon restart a task can stay waiting and never start, and an import can drop earlier results.
+# deployed-proof: "Test and merge the new daemon"
+#   no run records · PRs: #16737 merged, #17182 merged, #17199 merged, #17532 merged, #17928 merged, #18089 merged
+Task deployed-proof: When the open fixes merge, we run each check's tests once on main and record the results. If they pass, the work is done.

@@ -26,6 +26,7 @@ type FanoutArgs struct {
 	NatsAudience      string                      `pulumi:"natsAudience"`
 	InstructionsFrom  *string                     `pulumi:"instructionsFrom,optional"`
 	QuietCopies       *int                        `pulumi:"quietCopies,optional"`
+	SourceCheck       bool                        `pulumi:"sourceCheck,optional"`
 	Replicas          *int                        `pulumi:"replicas,optional"`
 	Cpu               *string                     `pulumi:"cpu,optional"`
 	Memory            *string                     `pulumi:"memory,optional"`
@@ -104,7 +105,7 @@ func newFanoutSettings(args *FanoutArgs) (fanoutSettings, error) {
 	}
 	workload, err := core.FanoutConfig{
 		Name: args.Name, Image: args.Image, Replicas: args.Replicas, CPU: args.Cpu, Memory: args.Memory,
-		InstructionsFrom: args.InstructionsFrom, QuietCopies: args.QuietCopies,
+		InstructionsFrom: args.InstructionsFrom, QuietCopies: args.QuietCopies, SourceCheck: args.SourceCheck,
 	}.Workload()
 	if err != nil {
 		return fanoutSettings{}, err

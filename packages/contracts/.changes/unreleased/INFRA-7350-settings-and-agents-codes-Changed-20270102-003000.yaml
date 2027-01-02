@@ -2,8 +2,6 @@ kind: Changed
 body: |-
   The `/api/v2` document lists the refusal codes that these operations answer:
 
-  - `GET /agents` lists `ACTOR_SESSION_MISMATCH` under 403. `include=asks` answers it for a `session`
-    that the caller's credential may not use.
   - Sixteen writes no longer list `PROJECT_SCOPE_DEPLOYMENT`, because a scope check comes before the
     project check and no credential that is scoped to a project passes it. Such a credential gets
     `OAUTH_SCOPE_REQUIRED`, or `READ_ONLY_TOKEN` or `RESULTS_ONLY_TOKEN` where it is a token of that

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The events of an issue name in `components.inherited_from` the issue that its components come from, and a reader who can't see that issue now gets `null` there, as in the issue's own answers. This holds for the event lists, the live page and what the listener gives an agent.
+time: 2027-01-02T04:15:00Z
+custom:
+  Issue: INFRA-7344

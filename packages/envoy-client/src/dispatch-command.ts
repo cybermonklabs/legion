@@ -31,6 +31,7 @@ import {
 } from "./dispatch-retired-commands";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
+import { printable } from "./runner-log";
 import { shellQuote } from "./shell-quote";
 import { realZodSchemaApi } from "./zod-schema-api";
 
@@ -41,6 +42,9 @@ export interface CommandOutsideTheSpecs {
   readonly name: string;
   readonly sentence: string;
   readonly help: () => string;
+  readonly nearest?: { readonly name: string; readonly why: string };
+  readonly replaces?: string;
+  readonly until?: { readonly ends: string; readonly deletedBy: string };
 }
 
 export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
@@ -168,6 +172,7 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
       "       set also takes [--issue-member KEY ... | --clear-issues]",
       "                     [--wait-for-milestone ID ... --wait-for-issue KEY ... --wait-for-ask ID ... | --clear-waits]",
       "                     [--expected-at TIME | --clear-expected]",
+      "                     [--status STATUS [--status-note NOTE] | --clear-status]",
       "       dispatch milestone done --issue KEY --id ID",
       "       dispatch milestone reopen --issue KEY --id ID",
       "       dispatch milestone due --issue KEY --id ID --due-date DAY",
@@ -175,7 +180,7 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
     ],
     refusal: "Choose list, set, done, reopen, due or remove.",
     introduction:
-      "While Legion holds the plan, its architect can change milestones, and anyone who can set the issue's due date can set a milestone deadline.",
+      "While Legion holds the plan, only its architect can change milestones, and anyone who can set the issue's due date can set a milestone deadline.",
   },
 };
 
@@ -829,6 +834,8 @@ export function parseCommand(
         problem = `${flag} is empty, so the call names no ${noun}: a variable that gives it may be empty or unset`;
       } else if (goBlankPattern.test(value)) {
         problem = `${flag} is only white space, so the call names no ${noun}`;
+      } else if (/\p{Cc}/u.test(value.trimEnd())) {
+        problem = `${flag} is "${printable(value)}", which holds a control character, so the call names no ${noun}`;
       } else if (path === true && pathNamesNothingPattern.test(value)) {
         problem = `${flag} is "${value.replace(goSpaceAtEnds, "")}", only dots and slashes, so the call names no ${noun}`;
       }
@@ -980,11 +987,11 @@ function namedSession(caller: RetiredCommandCaller): string | undefined {
   return goTrimSpace(caller.sessionId) === "" ? undefined : caller.sessionId;
 }
 
-function sessionFirst(command: RetiredCommand, caller: RetiredCommandCaller): string {
+function sessionFirst(command: RetiredCommand, tool: string, caller: RetiredCommandCaller): string {
   const again = `run \`dispatch ${command.name}\` again`;
   if ("problem" in caller) {
     const sentence = caller.problem.replace(/^dispatch: /, "").replace(/\.?$/, ".");
-    return `\`dispatch api\` is refused here too: ${sentence} Set that right first, and ${again}. `;
+    return `\`dispatch ${commandName(tool)}\` is refused here too: ${sentence} Set that right first, and ${again}. `;
   }
   if (namedSession(caller) !== undefined || command.method === undefined) return "";
   return `If you call with a token and not with your own sign-in, first set DISPATCH_SESSION_ID to the id of your session and ${again}: the call then names that session. `;
@@ -994,9 +1001,9 @@ export function retiredCommandRefusal(
   command: RetiredCommand,
   caller: RetiredCommandCaller
 ): string {
-  const call = commandLine("dispatch_api", retiredCommandCall(command, namedSession(caller)));
+  const { tool, args, does } = retiredCommandCall(command, namedSession(caller));
   const rule = command.rule === undefined ? "" : `${command.rule} `;
-  return `dispatch ${command.name} was not called: this command is gone. ${rule}${sessionFirst(command, caller)}With your own values in it, this call does the job: ${call}`;
+  return `dispatch ${command.name} was not called: this command is gone. ${rule}${sessionFirst(command, tool, caller)}With your own values in it, ${does}: ${commandLine(tool, args)}`;
 }
 
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {

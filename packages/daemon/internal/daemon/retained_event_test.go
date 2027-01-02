@@ -108,7 +108,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 	}
 	token := sharedScratchBroker().mint(session, project, false, keyThumbprint(t, proofKey))
 	writer := &http.Client{Transport: cipherclient.NewDPoPTransport(proofKey, http.DefaultTransport)}
-	path := "/api/v1/issues/" + key
+	path := "/api/v2/issues/" + key
 	patchAsSession := func(fields map[string]any) (int, []byte) {
 		t.Helper()
 		return dispatchAnswerWithClient(t, writer, board.base, http.MethodPatch, path, fields, func(req *http.Request) {

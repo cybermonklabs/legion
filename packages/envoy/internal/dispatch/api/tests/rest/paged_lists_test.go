@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -133,7 +134,6 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/projects/{key}/plans",
 	"/api/v2/projects/{key}/spec-check-results",
 	"/api/v2/projects/{key}/spec-check-run-reads",
-	"/api/v2/projects/{key}/spec-sources",
 	"/api/v2/reference-reads",
 	"/api/v2/reference-rows",
 	"/api/v2/reference-targets",
@@ -152,7 +152,7 @@ type declaredList struct {
 
 func declaredLists(t *testing.T) map[string]declaredList {
 	t.Helper()
-	return listsOf(t, requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})))
+	return listsOf(t, requestkit.ServedAtForTest(core.ApiV2ForTest, apptest.Table(false)))
 }
 
 func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredList {
@@ -162,7 +162,7 @@ func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredLis
 		if route.Query == nil || !route.Decoded() {
 			return
 		}
-		query, err := core.CompileV2Query(route.Query)
+		query, err := route.QuerySchema()
 		if err != nil {
 			t.Fatalf("GET %s: %v", name, err)
 		}

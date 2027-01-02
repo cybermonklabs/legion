@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -118,14 +116,7 @@ func TestAWriteThatWaitedMayGiveP0ByWhatItFindsThen(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			parent := rig.Issue(t, apitest.OtherControllerProject, "Parent where "+test.name, map[string]any{"priority": test.priority}).Key
 			issue := rig.Issue(t, project, "Child where "+test.name, nil).Key
-			held, err := rig.Database.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
-				return store.LockOwner(ctx, tx, store.IssueOwner(issue))
-			})
-			if err != nil {
-				t.Fatalf("hold the issue: %v", err)
-			}
-			release := sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
-			testcleanup.Add(t, release)
+			release := storetest.HoldInTurn(t, rig.Database, store.IssueOwner(issue))
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				answered <- rig.Send(t, "writer", http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"parent": parent})

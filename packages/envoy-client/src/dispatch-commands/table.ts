@@ -4,6 +4,7 @@ import { apiCommand } from "./api";
 import { architectureSourceCommand } from "./architecture-source";
 import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
 import { issueBlockerAddCommand, issueBlockerRemoveCommand } from "./blockers";
+import { checkInCommand } from "./check-in";
 import { configCommand } from "./config";
 import type {
   CommandContext,
@@ -66,7 +67,6 @@ import { resultCommand, resultsCommand } from "./result-commands";
 import { reviewCommand } from "./reviews";
 import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./session";
 import { specFormCommand } from "./spec-form";
-import { specSourceCommand } from "./spec-source";
 import { stepsCommand } from "./steps";
 
 export type DispatchToolName = (typeof dispatchToolSpecs)[number]["name"];
@@ -138,7 +138,6 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_priorities: acting(prioritiesCommand),
   dispatch_architecture_sync: acting(architectureSyncCommand),
   dispatch_architecture_source: acting(architectureSourceCommand),
-  dispatch_spec_source: acting(specSourceCommand),
   dispatch_ask: acting(askCommand),
   dispatch_edit_ask: acting(editAskCommand),
   dispatch_resolve_ask: acting(resolveAskCommand),
@@ -148,6 +147,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_followers: acting(followersCommand),
   dispatch_open_asks: readingOnSession(openAsksCommand),
   dispatch_comment: acting(commentCommand),
+  dispatch_check_in: acting(checkInCommand),
   dispatch_suggest: acting(suggestCommand),
   dispatch_accept_suggestion: acting(acceptSuggestionCommand),
   dispatch_reject_suggestion: acting(rejectSuggestionCommand),

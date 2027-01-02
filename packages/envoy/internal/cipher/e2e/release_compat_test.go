@@ -87,8 +87,11 @@ func TestTheReleaseOfANameBehindAKindDecodesWithTheR1Client(t *testing.T) {
 			if !named || len(r1.Airlock.Names) != 1 {
 				t.Fatalf("airlock names = %+v; want PROXIED_TOKEN alone", r1.Airlock.Names)
 			}
-			if held.Value == "" || held.Slots["value"] != held.Value || len(held.Slots) != 1 || r1.Airlock.ProxyPassword != held.Value {
-				t.Errorf("PROXIED_TOKEN = %+v with password %q; want one value slot holding its placeholder, which is the password", held, r1.Airlock.ProxyPassword)
+			if held.Value == "" || held.Slots["value"] != held.Value || len(held.Slots) != 1 {
+				t.Error("want one slot holding PROXIED_TOKEN's placeholder")
+			}
+			if password := r1.Airlock.ProxyPassword; password == held.Value || len("agent-secrets:"+password) > 57 || password == "" {
+				t.Error("want the older decoder to read the separate compact proxy password")
 			}
 			if !slices.Equal(held.Hosts, row.hosts) {
 				t.Errorf("PROXIED_TOKEN's hosts = %v; want the %s kind's %v, which the client keeps off NO_PROXY", held.Hosts, row.kind, row.hosts)

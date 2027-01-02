@@ -201,7 +201,7 @@ func (f *fixture) upload(t *testing.T, key, name, body string) {
 
 func (f *fixture) named(t *testing.T, issue model.Issue) {
 	t.Helper()
-	f.request(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Checkpoint"}, http.StatusCreated)
+	f.request(t, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Checkpoint"}, http.StatusCreated)
 }
 
 func (f *fixture) worker(t *testing.T) (*upkeep.TestWorker, *duty.Hold) {

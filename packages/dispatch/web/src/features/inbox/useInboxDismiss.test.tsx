@@ -17,7 +17,7 @@ import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusal
 import { ApiError, api, inboxDismissRequest } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { InboxShow } from "../refs/routes";
-import { replyRow } from "../threads/replies-fixture";
+import { agentRow, plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SendInterruptedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
@@ -26,6 +26,7 @@ import {
   dismissKeptText,
   dismissThreadRow,
   inboxDismissBody,
+  offersMute,
   useInboxDismiss,
 } from "./useInboxDismiss";
 
@@ -72,6 +73,18 @@ async function keptLine(): Promise<HTMLElement> {
     return line;
   });
 }
+
+test("Mute is offered on an issue's thread whose row says it is not muted, never on a row that does not say, and never on an Agent conversation", () => {
+  expect(offersMute(replyRow("c1", { muted: false }))).toBe(true);
+  expect(offersMute(replyRow("ask-1", { ask_type: "question", kind: "ask", muted: false }))).toBe(
+    true
+  );
+  expect(offersMute(replyRow("m1", { kind: "message", muted: false }))).toBe(true);
+  expect(offersMute(replyRow("c2", { muted: true }))).toBe(false);
+  expect(offersMute(replyRow("c3"))).toBe(false);
+  expect(offersMute(agentRow("a1"))).toBe(false);
+  expect(offersMute({ ...plannerAgentRow(), muted: false })).toBe(false);
+});
 
 test("nothing went out: a dismissal a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry makes it", async () => {
   const dismissed = answerInboxDismisses();
@@ -266,7 +279,9 @@ test("a Dismiss of another thread while a kept dismissal is out waits behind it 
     dismissed.mockImplementation(() => pressLanded.promise);
     const press = dismissThreadRow(replyRow("c9"));
     await act(async () => hook.result.current.submit({ rows: [press] }));
-    expect(hook.result.current.pending).toEqual(new Set(["reply:c9"]));
+    expect(hook.result.current.pending).toEqual(
+      new Map([["reply:c9", { action: "dismiss", takesRow: true }]])
+    );
     await waitFor(() =>
       expect(writes.rows()).toMatchObject([
         { key, status: "sending" },
@@ -282,7 +297,9 @@ test("a Dismiss of another thread while a kept dismissal is out waits behind it 
       inboxDismissBody({ rows: [press] }),
     ]);
     expect(dismissed.mock.calls[2]?.[1].key).not.toBe(key);
-    expect(hook.result.current.pending).toEqual(new Set(["reply:c9"]));
+    expect(hook.result.current.pending).toEqual(
+      new Map([["reply:c9", { action: "dismiss", takesRow: true }]])
+    );
 
     await act(async () => pressLanded.resolve({ dismissed: 1 } as InboxDismissResponse));
     await waitFor(() => expect(hook.result.current.pending.size).toBe(0));
