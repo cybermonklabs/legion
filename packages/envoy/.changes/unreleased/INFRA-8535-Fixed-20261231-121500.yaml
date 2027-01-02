@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A newer nats-server can answer the read of a damaged message with an error of its store (500, `err_code`
+  10051), where 2.15.4 answers "no message found". With such a server, `envoy-role-service` goes on: a damaged
+  lease or role message stops its own role alone.
+time: 2026-12-31T12:15:00Z
+custom:
+  Issue: INFRA-8535

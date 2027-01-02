@@ -400,7 +400,7 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatchOnTheOneKeywordList(t *testi
 
 func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testserver.TestServerOptions, depth int) {
 	t.Helper()
-	if options.MeaningVectorArms {
+	if options.MeaningVectorArms != core.MeaningVectorArmsOff {
 		options.Embedder = &apitest.FakeEmbedder{Vectors: map[string][]float32{"sextant": apitest.QueryVector()}}
 	}
 	handler, database, _ := testserver.NewTestServer(t, options)
