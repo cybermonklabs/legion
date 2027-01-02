@@ -783,22 +783,30 @@ EOF
   }
 
   test_pods() {
-    local held what who wanted
-    while IFS='|' read -r what who wanted; do
+    local held what who claims wanted
+    while IFS='|' read -r what who claims wanted; do
       held=$(
-        issue=STG-1 STAGING_RUN_PROJECT=STG client=/dev/null
+        at=$(mktemp -d) issue=STG-1 STAGING_RUN_PROJECT=STG client=/dev/null each=''
+        operator() {
+          jq -nc --arg claims "$each" '{claims: [$claims | splits(" ") | split(":") | {token: "legion-stg-stg-1-\(.[0])", role: .[1], state: .[2]}]}'
+        }
         cluster() {
           case "$1 $2" in
             'get pods') asked_for=$4 && jq -nc --arg name "$asked_for" '{items: [{metadata: {name: $name}, status: {phase: "Running"}}]}' ;;
-            'exec -i') echo "$3 $5" ;;
+            'exec -i') echo "$3 $5 ${11}" ;;
           esac
         }
-        talk "$who" read
+        while IFS= read -r -d ';' each; do talk "$who" read >"$at/said" || echo nowhere >"$at/said"; done <<<"$claims;"
+        cat "$at/said" && rm -r "$at"
       ) || held=failed
       gives "$what" . "$(jq -nc --arg held "$held" '$held')" "\"$wanted\""
     done <<'EOF'
-the pod of an agent of the issue|implementer|legion.dev/issue=STG-1 roles
-the pod of the controller of this project|controller|legion.dev/project=stg,legion.dev/role=controller controller
+an agent with a directory of its role|architect|architect:architect:running place-1:planner:running|legion.dev/issue=STG-1 roles architect
+an agent in a place of the pod|implementer|architect:architect:running place-1:planner:running place-3:implementer:running|legion.dev/issue=STG-1 roles place-3
+two agents of one role|implementer|place-1:implementer:ended place-2:implementer:running place-3:implementer:ended|legion.dev/issue=STG-1 roles place-2
+an agent that starts again beside another one of its role|implementer|place-3:implementer:running;place-2:implementer:running place-3:implementer:queued|legion.dev/issue=STG-1 roles place-3
+a role without an agent|implementer|architect:architect:running|nowhere
+the controller of this project|controller||legion.dev/project=stg,legion.dev/role=controller controller controller
 EOF
   }
 
@@ -1188,9 +1196,20 @@ pod_of() {
   if [ "$1" = controller ]; then pod_with "legion.dev/project=${STAGING_RUN_PROJECT,,},legion.dev/role=controller"; else pod_with "legion.dev/issue=$issue"; fi
 }
 container_of() { if [ "$1" = controller ]; then echo controller; else echo roles; fi; }
+claim_of() {
+  local claim held=$at/claim-$1
+  claim=$(operator claims list --issue "$issue" --json | jq -ec --arg role "$1" --arg held "$(cat "$held" 2>/dev/null)" '
+    [.claims[] | select(.role == $role)]
+    | [.[] | select(.token == $held)][0] // [.[] | select(.state == "running")][0] // .[-1] | select(. != null)') || return
+  [ "$(jq -r .state <<<"$claim")" != running ] || jq -r .token <<<"$claim" >"$held"
+  echo "$claim"
+}
+home_of() {
+  if [ "$1" = controller ]; then echo controller; else claim_of "$1" | jq -er --arg of "-${issue,,}-" '.token | split($of)[1] // empty'; fi
+}
 talk() {
-  local where
-  where=$(pod_of "$1") && cluster exec -i "$where" -c "$(container_of "$1")" -- bun run - "$2" "$1" "${@:3}" <"$client"
+  local where home
+  where=$(pod_of "$1") && home=$(home_of "$1") && cluster exec -i "$where" -c "$(container_of "$1")" -- bun run - "$2" "$home" "${@:3}" <"$client"
 }
 in_pod() { in_container "$1" roles "${@:2}"; }
 in_container() {
@@ -1293,7 +1312,7 @@ lacks() {
 workflow() { dispatch_as_run api --path "/api/v2/issues/$issue/workflow" >"$at/workflow.new" && mv "$at/workflow.new" "$at/workflow.json"; }
 in_workflow() { workflow && jq -e "$@" "$at/workflow.json" >/dev/null; }
 in_state() { operator state --json | jq -e "$1" >/dev/null; }
-token_of() { operator claims list --issue "$issue" --json | jq -er --arg role "$1" --arg field "${2:-token}" '[.claims[] | select(.role == $role)][-1][$field] | select(. != "")'; }
+token_of() { claim_of "$1" | jq -er --arg field "${2:-token}" '.[$field] | select(. != null and . != "")'; }
 
 join_agent() {
   within 3600 "the implementer runs" read_of implementer || lack "no implementer takes an ACP client, so nobody can read its conversation" || return 1
