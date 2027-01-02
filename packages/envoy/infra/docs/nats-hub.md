@@ -1175,11 +1175,34 @@ The servers' file has the way for it in every stack, and one for the topics of p
 | `allowed` | the right, at its next sign-in at the new servers |
 | `announced` | the right, and the field `envoy_sends=own` in the answer to its token, which has its program use it |
 
+With the right, an agent writes to the log with no listener between.
+So set neither value on a stack before all of this is true there:
+
+- The log stands on the new servers.
+
+- Every reader takes a source that only one program may state, such as Dispatch or GitHub, only from that program's own subjects.
+  The read service does so with `ENVOY_CATCHUP_SOURCE_CHECK=true`, and each listener of the hub with `ENVOY_LISTENER_SOURCE_CHECK=true`.
+  Fan-out has no such check in this release, so no stack meets this yet.
+  Without it an agent can store a message that its readers show as Dispatch's or GitHub's.
+
+- No agent can work out the id under which another program stores a message.
+  Dispatch and the listener make theirs with a key that no agent holds, and a program beside the agents takes random ones.
+  Otherwise an agent can make such a message vanish, since the log drops the second message under one id for 72 hours.
+
+- The broker's wakes come on their own subject.
+
+- No header on a message can stop a program that reads the log, hide a message from it, or have it publish or confirm something.
+
+- An alert fires when the log takes no more messages.
+
+Then:
+
 1. Set `allowed` in every program that answers the new servers.
 2. Ten minutes after the last of them has started, set `announced` in every copy of the broker that gives out tokens.
    By then each connection of a session has signed in again.
 
 To go back, set `allowed` again, and empty the setting once each session has a new token, which is after 15 minutes.
+Turn a source check off only 72 hours after that.
 A session writes to agents under its own projects and under `_`, which stands for no project.
 To a team's topics it writes only for a full member, and never to those under `notifications.team.program.`.
 A session whose token may not send gets no right.

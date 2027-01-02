@@ -1444,7 +1444,8 @@ type Config struct {
 	// BROKER_NATS_SESSION_SENDS lets a session on native store its own messages at the servers of
 	// BROKER_NATIVE_NATS_URLS: empty, the default, gives no such right; allowed gives it; announced gives it
 	// and says so in the answer to the session's token. Every program that answers those servers holds allowed
-	// before a broker that gives out tokens holds announced.
+	// before a broker that gives out tokens holds announced. Neither is set before what infra/docs/nats-hub.md
+	// lists under "A session's own messages" is true on the stack.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
