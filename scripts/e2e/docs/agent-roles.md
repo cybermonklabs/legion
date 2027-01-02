@@ -14,6 +14,7 @@ There, a line that begins with `go` needs Go and no copy of the system.
 
 [`agent-roles-client.ts`](../agent-roles-client.ts) runs in the agent's pod, on the socket that the launcher opens for more ACP clients.
 It reads the conversation, writes messages as a person, and reads the name that the program gives itself.
+An agent in a turn refuses a message of a person, so the client sends the message again when that turn is over.
 That name must be exactly the one of the program.
 For another program than `claude`, `codex` and `omp`, `AGENT_ROLES_AGENT_NAME` gives it.
 So the script needs no code for the files of one program.
@@ -32,6 +33,9 @@ The issue texts are in `scripts/e2e/agent-roles-texts/`: `whole-issue.md` for th
 
 The script finds the daemon by its namespace and its Deployment, and the pods by their labels `legion.dev/issue` and `legion.dev/role=controller`.
 It needs exactly one running pod for each, with a container `roles` that has Bun.
+An agent that starts while the pod runs takes a free place of it, and its directory has the name of that place.
+The script finds the place of a role in the daemon's claims, and stays with that agent when a second one of the role starts.
+It takes an implementer that has run for 90 seconds, because Legion stops one that started just before the architect registered the plan.
 
 The script finds out what the system can do, and keeps no list of it:
 
@@ -57,11 +61,8 @@ When a command gets another name, change it there.
 |`model-errors`|The model answers 529 until the last try, three times: plainly, with the daemon down for one try, and with a new pod between two tries. Then it answers 429, and then 401|The gateway has an answer 529 to the same agent for each try, each try names that status as its reason, the number of tries is the same in the three runs, the architect is told once each time with the error (a second message that names neither the error nor the agent is not seen), and both refusals have their reason in the daemon's record: 429 from the provider, and the failed authentication from the adapter|
 |`model-and-cost`|It has the implementer end a few turns|The daemon has each completed turn of the implementer's conversation, with the model of the configuration and a cost, and the gateway has a request with that model in the time of the turn|
 |`missing-capability`|It takes one entry after another out of the program's configuration file|The program does not start, and the error names the entry. Without `session/load`, the architect does not start|
-|`role-mail`|`moved`: it gives the implementer a new conversation, while another session claims its role each second without force. `dead`: it ends the implementer's pod from outside, so that nobody stops its session at Envoy, has Legion give it a new conversation, and writes to its role before the first turn of that conversation ends. `moved` and `dead` share one issue when both run. The other runs are those of the test `TestRoleMail`|`moved`: the implementer's newest session has the role at the end. The other session never got it, and at least one of its claims came after the old `envoy-agent` ended and before the new session had the role. `dead`: the daemon saw the pod end from outside, the old session was still registered at Envoy when the message was sent, and the message is in the first turn of the new conversation, at most 60 seconds after it was sent. If that turn ended before the message was sent, the run is `UNKNOWN`. Each test ran to its end and passed|
+|`role-mail`|`moved`: it gives the implementer a new conversation, while another session claims its role each second without force. `dead`: it ends the implementer's pod from outside, so that nobody stops its session at Envoy, has Legion give it a new conversation, and writes to its role as soon as that conversation is there. `moved` and `dead` share one issue when both run. The other runs are those of the test `TestRoleMail`|`moved`: the implementer's newest session has the role at the end. The other session never got it, and at least one of its claims came after the old `envoy-agent` ended and before the new session had the role. `dead`: the daemon saw the pod end from outside, the old session was still registered at Envoy when the message was sent, and the message is in the new conversation at most 120 seconds after it was sent. For up to 300 seconds Envoy takes the dead session for a live one, and a message that comes only after that does not count. Each test ran to its end and passed|
 |`fourth-program`|It asks the daemon about the program with its one new file and without it, and a person watches the agent, writes to it and stops a turn|The daemon takes the program with the file and refuses it without, its configuration names a file with the same content, no file of ours names the program, the report counts, and the live view shows, writes and stops|
-
-An agent can run in a free place of the issue's pod, and then the directory of its home has the name of the place or of the task, not of the role.
-The script reads that name from the claim that the daemon has for the role.
 
 A turn that fails its authentication is refused by the ACP adapter and not by the provider, so the status 401 stands for a refusal of the adapter.
 The judge reads the code and the words of the error to see that it was so.
