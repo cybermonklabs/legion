@@ -66,7 +66,9 @@ func TestTheCloseReadNamesNoRequestForAFoldAndTheRequestOfAReasonedCancellation(
 	path := "/api/v2/issues/" + cancelled + "/close"
 	requestID := uuid.NewString()
 	body := map[string]any{"request_id": requestID, "expected_revision": apitest.IssueLastSeq(t, rig.Database, cancelled)}
-	testserver.WantCloseError(t, managing.Send(t, http.MethodPost, path, body), apicode.CloseCallerForbidden)
+	testserver.WantCloseRefused(t, managing.Send(t, http.MethodPost, path, map[string]any{
+		"request_id": uuid.NewString(), "expected_revision": body["expected_revision"],
+	}), apicode.CloseDeliveryMissing)
 	const reason = "The child will not deliver its work."
 	body["reason"] = reason
 	stranger := rig.ProvenSession(t, "ses-not-the-parents-architect")

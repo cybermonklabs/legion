@@ -600,12 +600,15 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
       recordText(write, eligible, true);
     }
     const recorded = recordText(write, written);
-    if (
-      key === reportKey &&
-      text.route[1].endsWith("/issues/{key}/messages") &&
-      !isText(fieldValue(body, "in_reply_to")) &&
-      !isText(fieldValue(body, "target"))
-    ) {
+    const reportPost = text.route[1].endsWith("/issues/{key}/messages")
+      ? !isText(fieldValue(body, "in_reply_to")) && !isText(fieldValue(body, "target"))
+      : text.route[1].endsWith("/issues/{key}/comments") &&
+        ["reply_to", "ask_id", "quote", "reply_to_block"].every(
+          (field) => !isText(fieldValue(body, field))
+        ) &&
+        (fieldValue(body, "anchor") ?? null) === null &&
+        (fieldValue(body, "suggestion") ?? null) === null;
+    if (key === reportKey && reportPost) {
       reportMessages++;
       reportText = recorded;
     }

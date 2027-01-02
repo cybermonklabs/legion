@@ -39,7 +39,7 @@ func TestTheOrderOfAnOhMyPiPane(t *testing.T) {
 			spec := testSpec()
 			spec.Backend, spec.AgentProgram, spec.Model = runtime.BackendOmp, shimwire.AgentProgramOhMyPi, "gateway/a-model"
 			spec.ResumeSession, spec.ResumeSessionFile, spec.ResumeSessionID = tc.resume, tc.resumeFile, tc.resumeID
-			launcher := NewOmpAgentLauncher([]string{"nice", "-n", "5"}, "mise x omp -- omp", "/opt/omp/bin/omp").(ompLauncher)
+			launcher := NewOmpAgentLauncher([]string{"nice", "-n", "5"}, "mise x omp -- omp", "/opt/omp/bin/omp", "/opt/legion/bin/activate-role").(ompLauncher)
 			start, err := launcher.agentRun(spec, Host{StateDir: state}, paneRun{promptFile: prompt, workDir: "/work", providerEnvDir: "/keys", stateHome: tc.stateHome, sessionDatabase: tc.database})
 			if tc.environment == "" {
 				if err == nil {
@@ -67,7 +67,7 @@ func TestTheOrderOfAnOhMyPiPane(t *testing.T) {
 			want := shimwire.LauncherAgentOrder{
 				Program: shimwire.AgentProgramOhMyPi, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(cmp.Or(spec.ServesAs, spec.Role)),
 				Directory: "/work", Conversation: tc.want, Executable: "/opt/omp/bin/omp", Model: "gateway/a-model", RoleTextFile: prompt,
-				ProviderEnvDir: "/keys", NewTries: start.Agent.NewTries,
+				SkillInstaller: "/opt/legion/bin/activate-role", ProviderEnvDir: "/keys", NewTries: start.Agent.NewTries,
 			}
 			if !reflect.DeepEqual(*start.Agent, want) || start.Agent.NewTries == 0 {
 				t.Errorf("the order is %+v, want %+v", *start.Agent, want)

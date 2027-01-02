@@ -36,7 +36,7 @@ func TestADispatchRequestEndsAtItsDeadlineDuringAHeldHandshake(t *testing.T) {
 				_, err := client.Follows(ctx, "notifications.example")
 				return err
 			}
-			_, err := client.Resolve(ctx, listenerwire.SendsResolveRequest{SessionID: "ses_a"})
+			_, err := client.Resolve(ctx, listenerwire.SendsResolveRequest{SessionID: "ses_a"}, nil)
 			return err
 		})[0]
 		var unavailable *envoybus.ErrUnavailable
@@ -94,7 +94,7 @@ func TestDispatchRefusesAnOversizedRequestBeforeItActs(t *testing.T) {
 	client := connectSessions(t, hub.AdminURL, "")
 	_, err = client.Follows(testwait.Context(t), strings.Repeat("x", 2<<20))
 	require.ErrorIs(t, err, envoybus.ErrTooLarge)
-	_, err = client.Resolve(testwait.Context(t), listenerwire.SendsResolveRequest{SessionID: strings.Repeat("x", 2<<20)})
+	_, err = client.Resolve(testwait.Context(t), listenerwire.SendsResolveRequest{SessionID: strings.Repeat("x", 2<<20)}, nil)
 	require.ErrorIs(t, err, envoybus.ErrTooLarge)
 	var maybe *envoybus.ErrMayHaveActed
 	require.NotErrorAs(t, err, &maybe)
@@ -114,7 +114,7 @@ func TestClosingAnUnsentResolveDoesNotReportAnAct(t *testing.T) {
 	client := connectSessions(t, link.URL(), "")
 	answered := make(chan error, 1)
 	go func() {
-		_, err := client.Resolve(testwait.Context(t), listenerwire.SendsResolveRequest{SessionID: "ses_a"})
+		_, err := client.Resolve(testwait.Context(t), listenerwire.SendsResolveRequest{SessionID: "ses_a"}, nil)
 		answered <- err
 	}()
 	testwait.Eventually(t, "the unsent Resolve to wait for its connection", func() bool {

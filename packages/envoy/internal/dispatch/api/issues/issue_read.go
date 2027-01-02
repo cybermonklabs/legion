@@ -247,7 +247,8 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.DesignGates && !atCut {
-		first.Queue(core.IssueDesignGatesStatement, key, model.GatedStepsKnown).Query(func(rows pgx.Rows) error {
+		statement, arguments := core.SeenIssueDesignGates(ctx, key)
+		first.Queue(statement, arguments...).Query(func(rows pgx.Rows) error {
 			scanned, err := core.ScanIssueDesignGates(rows)
 			read.DesignGates = scanned
 			return err

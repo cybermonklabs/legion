@@ -23,7 +23,11 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDelegationAPIRigOn(t, nil, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "One JSON value")
-	operations := delegationOperations("/api/v2", rig.Scene(t, own))
+	scene := rig.Scene(t, own)
+	operations := append(delegationOperations("/api/v2", scene), apitest.DelegationOperation{
+		Name: "direct post reply", Method: http.MethodPost, Path: "/api/v2/comments/" + scene.Conversation + "/direct-replies",
+		Kind: "comment", Event: "comment.answered", Body: map[string]any{"attempt": 1, "body": "The subject's conversation answer."},
+	})
 	operationOf := func(route core.ApiRouteForTest) (operation apitest.DelegationOperation, reached bool) {
 		mux := http.NewServeMux()
 		mux.HandleFunc(route.Method+" "+route.Pattern, func(http.ResponseWriter, *http.Request) { reached = true })
