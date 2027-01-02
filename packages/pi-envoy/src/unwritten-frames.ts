@@ -11,6 +11,15 @@ import {
 import type { TakenBack } from "@legion/envoy-client/host/session-mail-host";
 import { handledAttemptKey, isTargetedPost } from "@legion/pi-shared/dispatch-user-turn";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
+import {
+  type CardForm,
+  cardBytes,
+  cardForm,
+  eventCardForm,
+  fitCard,
+  isEventCardIdentity,
+  isPersonCardIdentity,
+} from "./card-room";
 import type { CardIdentity, HandledOutcome } from "./host-records";
 import { type HeldReplayNotice, type ReplayNotices, writtenNoticeId } from "./missed-messages";
 
@@ -44,14 +53,27 @@ type StopState = "saving" | "saved" | "asked-back" | undefined;
 type HostAnswer = "given-back" | "taken" | "gone";
 
 interface UnwrittenCard extends Unwritten {
+  readonly originalClaim: FrameClaim;
+  readonly bytes: number;
   readonly content: string | readonly ContentBlock[];
   readonly deliverAs: CardDelivery;
   readonly delivery: DispatchDelivery | undefined;
   readonly isPersons: boolean;
+  readonly byPerson: boolean;
   readonly turn: HandedTurn | undefined;
   readonly tag: string | undefined;
   readonly hostTag: string | undefined;
-  readonly handedAt: number | undefined;
+  readonly topic: string | undefined;
+  readonly isCurrent: (() => boolean) | undefined;
+  readonly handed:
+    | {
+        readonly at: number;
+        readonly atMs: number;
+        readonly bytes: number;
+        readonly orderUntilPass: number;
+        pending: boolean;
+      }
+    | undefined;
   isStopped: boolean;
   stop: StopState;
 }
@@ -100,7 +122,7 @@ export interface UnwrittenFramesHost {
     identity: HandledIdentity,
     dispatchMessageId: string | undefined,
     tag: string | undefined
-  ): void;
+  ): void | PromiseLike<void>;
   cardNotShown(sessionID: string, identity: HandledIdentity): void;
   handNotice(notice: HeldReplayNotice): void | PromiseLike<void>;
   cardOf(message: unknown): HandledIdentity | undefined;
@@ -111,7 +133,7 @@ export interface UnwrittenFramesHost {
   takesCardsBack(): boolean;
   cardTag(): string | undefined;
   withdraw(tag: string, forStop: boolean): HostAnswer;
-  linesUnder(tag: string): readonly unknown[];
+  linesUnder(tag: string | undefined): readonly unknown[];
   turnWithdrawn(sessionID: string, messageID: string): void;
   handBackFailed(identity: HandledIdentity, error: unknown): void;
   tellStoppedFailed(messageID: string, error: unknown): void;
@@ -120,17 +142,55 @@ export interface UnwrittenFramesHost {
   noticeHanded(id: string): void;
   recordNoticeFailed(error: unknown): void;
   scheduleHandBack?(run: () => void): (() => void) | undefined;
+  keepWholeCard(sessionID: string, identity: HandledIdentity, text: string): string | undefined;
 }
 
 function cardMessageId(delivery: DispatchDelivery | undefined): string | undefined {
   return isTargetedPost(delivery) ? delivery.id : undefined;
 }
 
+type EventCardBudget = "turn" | "inert";
+type CardLines = Map<string | undefined, readonly HandledIdentity[]>;
+
+const ORDER_WAIT_PASSES = 2;
+
+const RESERVED: FrameClaim = { settle: async () => true, release: () => undefined };
+
+function eventBudget({
+  deliverAs,
+  isPersons,
+  byPerson,
+  turn,
+  identity,
+}: UnwrittenCard): EventCardBudget | undefined {
+  if (
+    deliverAs === "notice" ||
+    isPersons ||
+    turn !== undefined ||
+    !isEventCardIdentity(identity, byPerson)
+  ) {
+    return undefined;
+  }
+  return deliverAs === "inert" ? "inert" : "turn";
+}
+
+function waitsForRoom(card: UnwrittenCard): boolean {
+  return (
+    card.handed === undefined &&
+    card.stop === undefined &&
+    !card.isStopped &&
+    eventBudget(card) !== undefined
+  );
+}
+
 const noticeKey = (sessionID: string, id: string): string => JSON.stringify([sessionID, id]);
 
 export class UnwrittenFrames {
   readonly #host: UnwrittenFramesHost;
-  #cards: UnwrittenCard[] = [];
+  readonly #cards = new Map<FrameClaim, UnwrittenCard>();
+  readonly #handedBytes = new Map<string, number>();
+  readonly #inertSinceRun = new Map<string, { bytes: number }>();
+  readonly #drainingCards = new Set<EventCardBudget>();
   readonly #turns = new Map<string, UnwrittenTurn>();
   readonly #untold = new Set<WithdrawnFrame>();
   readonly #stopReports = new Map<string, Promise<HandledOutcome>>();
@@ -140,6 +200,7 @@ export class UnwrittenFrames {
   readonly #handedNotices = new Set<string>();
   readonly #unwrittenNotices = new Set<string>();
   #moments = 0;
+  #handBackPass = 0;
   #cancelHandBack: (() => void) | undefined;
 
   constructor(host: UnwrittenFramesHost) {
@@ -154,30 +215,42 @@ export class UnwrittenFrames {
     claim: FrameClaim,
     delivery?: DispatchDelivery,
     isPersons = false,
-    taken?: HandedTurn | { readonly tag: string }
+    handoff?:
+      | HandedTurn
+      | {
+          readonly tag?: string | undefined;
+          readonly topic?: string | undefined;
+          readonly byPerson?: boolean | undefined;
+          readonly turn?: HandedTurn | undefined;
+          readonly isCurrent?: (() => boolean) | undefined;
+        }
   ): "queued" | "closed" {
     if (!this.#host.hostIsOn(session)) {
       this.#host.cardNotShown(session, identity);
       claim.release();
       return "closed";
     }
-    const turn = taken !== undefined && "claim" in taken ? taken : undefined;
+    const options = handoff !== undefined && "claim" in handoff ? { turn: handoff } : handoff;
+    const turn = options?.turn;
     const tag =
-      taken !== undefined && "tag" in taken
-        ? taken.tag
-        : turn && handledAttemptKey(turn.delivery.id, turn.delivery.attempt);
+      options?.tag ?? (turn && handledAttemptKey(turn.delivery.id, turn.delivery.attempt));
     const card: UnwrittenCard = {
       sessionID: session,
       identity,
       claim,
+      originalClaim: claim,
+      bytes: cardBytes(content),
       content,
       deliverAs,
       delivery,
       isPersons,
+      byPerson: options?.byPerson === true,
       turn,
       tag,
       hostTag: tag ?? this.#host.cardTag(),
-      handedAt: undefined,
+      topic: options?.topic,
+      isCurrent: options?.isCurrent,
+      handed: undefined,
       isStopped: false,
       stop: undefined,
     };
@@ -185,8 +258,11 @@ export class UnwrittenFrames {
     const isInert = deliverAs === "inert" || deliverAs === "notice";
     if (isInert && !this.#host.settled()) return "queued";
     try {
-      this.#hand(card);
+      const budget = eventBudget(card);
+      if (budget !== undefined) this.#handWaiting(budget, card);
+      else this.#hand(card);
     } catch (error) {
+      this.#stopAwaitingWrite(card);
       claim.release();
       throw error;
     }
@@ -261,16 +337,22 @@ export class UnwrittenFrames {
       turn.claim = claim;
       return messageID;
     }
-    const card = this.#cards.find((waiting) => isWaiting(waiting) && !waiting.isStopped);
+    const card = this.#findCard((waiting) => isWaiting(waiting) && !waiting.isStopped);
     if (card === undefined) return undefined;
+    if (card.handed === undefined && card.isCurrent?.() === false) {
+      this.#stopAwaitingWrite(card);
+      card.claim.release();
+      return undefined;
+    }
     const adopted = {
       ...card,
       claim,
       tag: card.tag ?? card.hostTag ?? tag,
       turn: undefined,
       isPersons: false,
+      isCurrent: undefined,
     };
-    this.#cards = this.#cards.map((waiting) => (waiting === card ? adopted : waiting));
+    this.#awaitWrite(adopted);
     return adopted.tag;
   }
 
@@ -299,7 +381,7 @@ export class UnwrittenFrames {
     for (const [messageID, turn] of this.#turns) {
       if (turn.via === "typed" && turn.sessionID === sessionID) tagged.set(messageID, turn);
     }
-    for (const card of this.#cards) {
+    for (const card of this.#cards.values()) {
       const { tag, turn } = card;
       if (tag === undefined || turn === undefined || card.sessionID !== sessionID) continue;
       tagged.set(tag, turn);
@@ -329,7 +411,7 @@ export class UnwrittenFrames {
     sessionID: string,
     save: (card: StoppedFrame) => Promise<void>
   ): readonly Promise<void>[] {
-    return this.#cards.flatMap((card) => {
+    return [...this.#cards.values()].flatMap((card) => {
       const { identity, claim, delivery } = card;
       if (card.sessionID !== sessionID || !card.isPersons || card.isStopped) return [];
       if (delivery === undefined || card.tag !== undefined) return [];
@@ -358,6 +440,7 @@ export class UnwrittenFrames {
     const found = this.#tagged(tag);
     this.#takeTurn(tag);
     for (const { waiting } of found) this.#stopAwaitingWrite(waiting);
+    this.#handWaiting();
     const mayBeRepeat = found.some(({ turn }) => turn.mayBeRepeat === true);
     const ends = await Promise.all(
       found.map(({ turn }) =>
@@ -408,15 +491,21 @@ export class UnwrittenFrames {
   }
 
   takeBackTagged(tag: string, forStop: boolean): TakenBack {
-    const card = this.#cards.find((waiting) => waiting.tag === tag);
+    const card = this.#findCard((waiting) => waiting.tag === tag);
     const turn = this.#turns.get(tag);
     if (card === undefined && turn === undefined) return "seen";
-    const isWithProgram = card === undefined || card.handedAt !== undefined;
+    const isWithProgram = card === undefined || card.handed !== undefined;
     if (isWithProgram && this.#host.withdraw(tag, forStop) !== "given-back") {
       if (card !== undefined) card.stop = "asked-back";
       return "not-known";
     }
-    if (card !== undefined) this.#stopAwaitingWrite(card);
+    if (card !== undefined) {
+      this.#stopAwaitingWrite(card);
+      if (!forStop) {
+        this.#handWaiting();
+        if (eventBudget(card) === "inert") this.#handWaiting("inert");
+      }
+    }
     if (turn !== undefined) {
       this.#takeTurn(tag);
       this.#host.turnWithdrawn(turn.sessionID, tag);
@@ -428,15 +517,14 @@ export class UnwrittenFrames {
     const card = this.#host.cardOf(message);
     const noticeId = writtenNoticeId(message);
     if (noticeId !== undefined) this.#noticeWritten(this.#host.sessionID(), noticeId);
-    const waiting =
-      card === undefined
-        ? undefined
-        : (this.#cards.find(({ identity }) => joins(identity, card)) ??
-          this.#cards.find(({ identity }) => repeats(heldAs(identity, STILL_HELD), card, 0)));
+    const waiting = card === undefined ? undefined : this.#writtenCard(card);
     if (waiting !== undefined) {
       this.#stopAwaitingWrite(waiting);
       if (waiting.turn !== undefined && this.#host.settled()) this.#unread.add(waiting.turn);
-      if (!waiting.isStopped) await this.#settleWritten(waiting);
+      const settled = waiting.isStopped ? undefined : this.#settleWritten(waiting);
+      this.#handWaiting();
+      if (eventBudget(waiting) === "inert") this.#handWaiting("inert");
+      if (settled !== undefined) await settled;
     }
     if (this.#turns.size === 0) return;
     const messageID = this.#host.matchTurn(message);
@@ -454,6 +542,7 @@ export class UnwrittenFrames {
   }
 
   requestSent(sessionID: string): void {
+    this.#inertSinceRun.delete(sessionID);
     for (const card of this.#unread) if (card.sessionID === sessionID) this.#unread.delete(card);
   }
 
@@ -467,6 +556,38 @@ export class UnwrittenFrames {
       told.add(attempt);
       void this.#tellUnreadStopped(card);
     }
+  }
+
+  contextCleared(sessionID: string, resetAtMs: number | undefined): void {
+    if (sessionID !== this.#host.sessionID() || this.#host.takesCardsBack()) return;
+    if (resetAtMs === undefined) return;
+    const admits = this.#host.admitsTurns?.() !== false;
+    const lines: CardLines = new Map();
+    for (const card of [...this.#cards.values()]) {
+      if (card.sessionID !== sessionID || this.#cards.get(card.originalClaim) !== card) continue;
+      if (card.handed === undefined || card.handed.pending || card.stop !== undefined) continue;
+      if (card.isStopped && card.claim !== RESERVED) continue;
+      if (card.handed.atMs > resetAtMs) continue;
+      try {
+        if (this.#savedLine(card.hostTag, card.identity, lines)) {
+          this.#settleShown(card);
+          continue;
+        }
+        if (card.claim === RESERVED || card.isCurrent?.() === false) {
+          this.#stopAwaitingWrite(card);
+          card.claim.release();
+          continue;
+        }
+        if (!admits && card.deliverAs !== "inert" && card.deliverAs !== "notice") continue;
+        const waiting = { ...card, handed: undefined };
+        this.#awaitWrite(waiting);
+        if (eventBudget(waiting) === undefined) this.#hand(waiting);
+      } catch (error) {
+        this.#host.handBackFailed(card.identity, error);
+      }
+    }
+    this.#handWaiting();
+    this.#handWaiting("inert");
   }
 
   runAborted(): void {
@@ -485,15 +606,24 @@ export class UnwrittenFrames {
   handBackWithdrawn(): void {
     const since = this.#moments;
     this.#moments += 1;
-    if (!this.#host.settled()) return;
-    this.handNotices();
+    this.#handBackPass += 1;
     const sessionID = this.#host.sessionID();
     const canHand = this.#host.recordsAnswer();
+    const lines: CardLines = new Map();
+    if (!this.#host.settled()) {
+      if (canHand && this.#host.hostIsOn(sessionID)) {
+        this.#confirmCardsWhileBusy(sessionID, lines);
+        this.#handWaiting();
+      }
+      return;
+    }
+    this.handNotices();
     const answers = new Map<string, HostAnswer>();
     const admits = this.#host.admitsTurns?.() !== false;
-    for (const card of [...this.#cards]) {
-      if (card.sessionID !== sessionID) continue;
-      if (card.handedAt !== undefined && card.handedAt >= since) continue;
+    for (const card of [...this.#cards.values()]) {
+      if (card.sessionID !== sessionID || this.#cards.get(card.originalClaim) !== card) continue;
+      if (waitsForRoom(card)) continue;
+      if (card.handed !== undefined && card.handed.at >= since) continue;
       if (card.stop === "saved" && card.turn !== undefined) {
         void this.#tellUnplacedCard(card, card.turn);
       }
@@ -502,17 +632,22 @@ export class UnwrittenFrames {
       if (!isAskedBack && !admits && card.deliverAs !== "inert" && card.deliverAs !== "notice")
         continue;
       try {
-        const place = this.#takeBackCard(card, answers);
+        const place = this.#takeBackCard(card, answers, lines);
         if (place === "in-session") this.#settleShown(card);
-        else if (place === "free" && isAskedBack) {
+        else if (place === "free" && (isAskedBack || card.isCurrent?.() === false)) {
           this.#stopAwaitingWrite(card);
           card.claim.release();
-        } else if (place === "free") this.#hand(card);
+        } else if (place === "free") {
+          const waiting = { ...card, handed: undefined };
+          this.#awaitWrite(waiting);
+          if (eventBudget(waiting) === undefined) this.#hand(waiting);
+        }
       } catch (error) {
-        this.#awaitWrite(card);
         this.#host.handBackFailed(card.identity, error);
       }
     }
+    this.#handWaiting();
+    this.#handWaiting("inert");
     const givesBack = this.#host.takesCardsBack();
     for (const [messageID, turn] of this.#turns) {
       if (turn.sessionID !== sessionID || turn.handedAt === undefined || turn.handedAt >= since) {
@@ -545,15 +680,33 @@ export class UnwrittenFrames {
 
   /** Cards waiting for the host to write them and turns waiting for their outcome. */
   waiting(): number {
-    return this.#cards.length + this.#turns.size;
+    let cards = 0;
+    for (const card of this.#cards.values()) if (card.claim !== RESERVED) cards += 1;
+    return cards + this.#turns.size;
+  }
+
+  waitingForRequest(): readonly {
+    readonly claim: FrameClaim;
+    readonly identity: HandledIdentity;
+  }[] {
+    const sessionID = this.#host.sessionID();
+    const waiting: { readonly claim: FrameClaim; readonly identity: HandledIdentity }[] = [];
+    let isFull = false;
+    for (const card of this.#cards.values()) {
+      if (card.sessionID !== sessionID || eventBudget(card) !== "inert") continue;
+      if (!waitsForRoom(card) || card.isCurrent?.() === false) continue;
+      isFull ||= this.#formFor(card) === "wait";
+      if (isFull) waiting.push({ claim: card.originalClaim, identity: card.identity });
+    }
+    return waiting;
   }
 
   releaseOtherSessions(sessionID: string): void {
     const leaves = (frame: Unwritten): boolean => frame.sessionID !== sessionID;
-    const cards = this.#cards.filter(leaves);
+    const cards = [...this.#cards.values()].filter(leaves);
     const turns = [...this.#turns].filter(([, turn]) => leaves(turn));
     const withdrawn = [...this.#untold].filter(leaves);
-    this.#cards = this.#cards.filter((card) => !leaves(card));
+    for (const card of cards) this.#stopAwaitingWrite(card);
     for (const [messageID] of turns) this.#turns.delete(messageID);
     for (const turn of withdrawn) this.#untold.delete(turn);
     for (const cards of [this.#unread, this.#unreadStopped]) {
@@ -586,7 +739,14 @@ export class UnwrittenFrames {
       if (notice.once) this.#unwrittenNotices.add(key);
       let result: void | PromiseLike<void>;
       try {
-        result = this.#host.handNotice(notice);
+        const identity = { sessionId: notice.sessionID, source: "envoy", eventId: notice.id };
+        const fitted = fitCard(
+          notice.content,
+          cardForm(cardBytes(notice.content)),
+          (text) => this.#host.keepWholeCard(notice.sessionID, identity, text),
+          { eventId: notice.id, topic: "envoy notice" }
+        );
+        result = this.#host.handNotice({ ...notice, content: fitted });
       } catch (error) {
         this.#unwrittenNotices.delete(key);
         this.#host.handNoticeFailed(error);
@@ -637,7 +797,7 @@ export class UnwrittenFrames {
   #syncHandBack(): void {
     if (this.#host.scheduleHandBack === undefined) return;
     const pending =
-      this.#cards.length > 0 ||
+      this.#cards.size > 0 ||
       this.#notices.length > 0 ||
       this.#untold.size > 0 ||
       this.#unreadStopped.size > 0 ||
@@ -658,20 +818,47 @@ export class UnwrittenFrames {
   }
 
   #takeBackCard(
-    { hostTag, handedAt, identity }: UnwrittenCard,
-    answers: Map<string, HostAnswer>
+    { hostTag, handed, identity, claim }: UnwrittenCard,
+    answers: Map<string, HostAnswer>,
+    lines: CardLines
   ): "free" | "in-session" | "with-run" {
-    if (hostTag === undefined || handedAt === undefined) return "free";
+    if (handed === undefined) return "free";
+    if (hostTag === undefined || handed.pending) {
+      if (this.#savedLine(hostTag, identity, lines)) return "in-session";
+      return handed.pending || claim === RESERVED ? "with-run" : "free";
+    }
     const answer = answers.get(hostTag) ?? this.#host.withdraw(hostTag, false);
     answers.set(hostTag, answer);
     if (answer === "taken") return "with-run";
-    const isShown =
-      answer === "gone" &&
-      this.#host.linesUnder(hostTag).some((line) => {
+    return answer === "gone" && this.#savedLine(hostTag, identity, lines) ? "in-session" : "free";
+  }
+
+  #savedLine(tag: string | undefined, identity: HandledIdentity, lines: CardLines): boolean {
+    let cards = lines.get(tag);
+    if (cards === undefined) {
+      cards = this.#host.linesUnder(tag).flatMap((line) => {
         const shown = this.#host.cardOf(line);
-        return shown !== undefined && joins(identity, shown);
+        return shown === undefined ? [] : [shown];
       });
-    return isShown ? "in-session" : "free";
+      lines.set(tag, cards);
+    }
+    return cards.some((shown) => joins(identity, shown));
+  }
+
+  #confirmCardsWhileBusy(sessionID: string, lines: CardLines): void {
+    const waiting = this.#findCard(
+      (card) => card.sessionID === sessionID && waitsForRoom(card) && eventBudget(card) === "turn"
+    );
+    if (waiting === undefined) return;
+    for (const card of this.#cards.values()) {
+      const { handed, hostTag, identity } = card;
+      if (card.sessionID !== sessionID || handed === undefined) continue;
+      try {
+        if (this.#savedLine(hostTag, identity, lines)) this.#settleShown(card);
+      } catch (error) {
+        this.#host.handBackFailed(identity, error);
+      }
+    }
   }
 
   #settleShown(card: UnwrittenCard): void {
@@ -682,20 +869,128 @@ export class UnwrittenFrames {
     );
   }
 
-  #hand(card: UnwrittenCard): void {
-    const handed: UnwrittenCard = { ...card, handedAt: this.#moments };
+  #hand(card: UnwrittenCard): boolean {
+    const form = this.#formFor(card);
+    if (form === "wait") return false;
+    const content = fitCard(
+      card.content,
+      form,
+      (text) => this.#host.keepWholeCard(card.sessionID, card.identity, text),
+      { eventId: card.identity.eventId, topic: card.topic, sender: card.identity.sender }
+    );
+    const budget = eventBudget(card);
+    const placement = {
+      at: this.#moments,
+      atMs: Date.now(),
+      bytes: content === card.content ? card.bytes : cardBytes(content),
+      orderUntilPass: this.#handBackPass + ORDER_WAIT_PASSES,
+      pending: budget !== undefined,
+    };
+    const inertRoom =
+      budget === "inert" ? (this.#inertSinceRun.get(card.sessionID) ?? { bytes: 0 }) : undefined;
+    if (inertRoom !== undefined) {
+      inertRoom.bytes += placement.bytes;
+      this.#inertSinceRun.set(card.sessionID, inertRoom);
+    }
+    const handed = { ...card, handed: placement };
     this.#awaitWrite(handed);
+    const retry = () => {
+      const latest = this.#cards.get(card.originalClaim);
+      if (latest?.handed !== placement) return;
+      if (inertRoom !== undefined) inertRoom.bytes -= placement.bytes;
+      if (latest.claim === RESERVED) this.#stopAwaitingWrite(latest);
+      else this.#awaitWrite(latest === handed ? card : { ...latest, handed: undefined });
+    };
     try {
-      this.#host.handCard(
-        card.content,
+      const sent = this.#host.handCard(
+        content,
         card.deliverAs,
         card.identity,
         cardMessageId(card.delivery),
         card.hostTag
       );
+      if (sent === undefined) {
+        placement.pending = false;
+      } else {
+        void Promise.resolve(sent).then(
+          () => {
+            placement.pending = false;
+            if (
+              budget !== undefined &&
+              this.#host.sessionID() === card.sessionID &&
+              this.#cards.get(card.originalClaim)?.handed === placement
+            ) {
+              this.#handWaiting(budget);
+            }
+          },
+          (error: unknown) => {
+            retry();
+            this.#host.handBackFailed(card.identity, error);
+          }
+        );
+      }
     } catch (error) {
-      this.#stopAwaitingWrite(handed);
+      retry();
       throw error;
+    }
+    return !placement.pending || this.#cards.get(card.originalClaim)?.handed !== placement;
+  }
+
+  #formFor(card: UnwrittenCard): CardForm | "wait" {
+    if (
+      card.isPersons ||
+      card.turn !== undefined ||
+      isPersonCardIdentity(card.identity, card.byPerson)
+    ) {
+      return { kind: "whole" };
+    }
+    const budget = eventBudget(card);
+    if (budget === undefined) return cardForm(card.bytes);
+    const bytes =
+      budget === "inert"
+        ? this.#inertSinceRun.get(card.sessionID)?.bytes
+        : this.#handedBytes.get(card.sessionID);
+    return eventCardForm(card.bytes, bytes ?? 0) ?? "wait";
+  }
+
+  #handWaiting(budget: EventCardBudget = "turn", arrived?: UnwrittenCard): void {
+    if (this.#drainingCards.has(budget)) return;
+    const sessionID = this.#host.sessionID();
+    this.#drainingCards.add(budget);
+    try {
+      for (const card of this.#cards.values()) {
+        if (card.sessionID !== sessionID || eventBudget(card) !== budget) continue;
+        const pending = card.handed?.pending ? card.handed : undefined;
+        if (pending === undefined && !waitsForRoom(card)) continue;
+        if (card.isCurrent?.() === false) {
+          if (card.claim === RESERVED) continue;
+          if (pending !== undefined)
+            this.#awaitWrite({ ...card, claim: RESERVED, isStopped: true });
+          else this.#stopAwaitingWrite(card);
+          card.claim.release();
+          continue;
+        }
+        if (pending !== undefined) {
+          if (this.#handBackPass < pending.orderUntilPass) return;
+          continue;
+        }
+        if (
+          !this.#host.hostIsOn(sessionID) ||
+          !this.#host.recordsAnswer() ||
+          (budget === "inert" ? !this.#host.settled() : this.#host.admitsTurns?.() === false)
+        ) {
+          return;
+        }
+        try {
+          if (!this.#hand(card)) return;
+        } catch (error) {
+          if (card === arrived) throw error;
+          this.#host.handBackFailed(card.identity, error);
+          return;
+        }
+      }
+    } finally {
+      this.#drainingCards.delete(budget);
     }
   }
 
@@ -805,7 +1100,7 @@ export class UnwrittenFrames {
   ): readonly { readonly turn: HandedTurn; readonly waiting: UnwrittenCard | UnwrittenTurn }[] {
     const typed = this.#turns.get(tag);
     if (typed !== undefined) return [{ turn: typed, waiting: typed }];
-    return this.#cards.flatMap((card) =>
+    return [...this.#cards.values()].flatMap((card) =>
       card.tag !== tag || card.turn === undefined ? [] : [{ turn: card.turn, waiting: card }]
     );
   }
@@ -823,18 +1118,63 @@ export class UnwrittenFrames {
   }
 
   async #settleWritten({ identity, claim }: Unwritten): Promise<void> {
-    await claim.settle(await this.#host.written(identity));
+    try {
+      await claim.settle(await this.#host.written(identity));
+    } catch (error) {
+      claim.release();
+      throw error;
+    }
+  }
+
+  #findCard(matches: (card: UnwrittenCard) => boolean): UnwrittenCard | undefined {
+    for (const card of this.#cards.values()) if (matches(card)) return card;
+    return undefined;
+  }
+
+  #writtenCard(card: HandledIdentity): UnwrittenCard | undefined {
+    const matches = [
+      (identity: HandledIdentity) => joins(identity, card),
+      (identity: HandledIdentity) => repeats(heldAs(identity, STILL_HELD), card, 0),
+    ];
+    for (const match of matches) {
+      for (const isReserved of [false, true]) {
+        const found = this.#findCard(
+          (held) =>
+            held.handed !== undefined &&
+            (held.claim === RESERVED) === isReserved &&
+            match(held.identity)
+        );
+        if (found !== undefined) return found;
+      }
+    }
+    return undefined;
   }
 
   #awaitWrite(card: UnwrittenCard): void {
-    const earlier = this.#cards.findIndex(({ claim }) => claim === card.claim);
-    if (earlier === -1) this.#cards.push(card);
-    else this.#cards[earlier] = card;
+    const previous = this.#cards.get(card.originalClaim);
+    this.#cards.set(card.originalClaim, card);
+    const before =
+      previous !== undefined && eventBudget(previous) !== "inert"
+        ? (previous.handed?.bytes ?? 0)
+        : 0;
+    const after = eventBudget(card) === "inert" ? 0 : (card.handed?.bytes ?? 0);
+    this.#adjustHandedBytes(card.sessionID, after - before);
     this.#syncHandBack();
   }
 
-  #stopAwaitingWrite(card: Unwritten): void {
-    this.#cards = this.#cards.filter((waiting) => waiting !== card);
+  #stopAwaitingWrite(frame: UnwrittenCard | UnwrittenTurn): void {
+    if (!("originalClaim" in frame) || this.#cards.get(frame.originalClaim) !== frame) return;
+    this.#cards.delete(frame.originalClaim);
+    if (eventBudget(frame) !== "inert") {
+      this.#adjustHandedBytes(frame.sessionID, -(frame.handed?.bytes ?? 0));
+    }
     this.#syncHandBack();
+  }
+
+  #adjustHandedBytes(session: string, delta: number): void {
+    if (delta === 0) return;
+    const bytes = (this.#handedBytes.get(session) ?? 0) + delta;
+    if (bytes === 0) this.#handedBytes.delete(session);
+    else this.#handedBytes.set(session, bytes);
   }
 }
