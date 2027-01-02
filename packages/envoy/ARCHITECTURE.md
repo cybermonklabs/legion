@@ -2301,6 +2301,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The router has put the caller into that context: the viewer that the server's own checks judge the request by, and the one project that the caller's token writes to, which triggers store as `writer_project`.
   After a wait, `CallerAfterWait` and `ViewerAfterWait` read the viewer again, for the server's own checks and for the policies, so both judge what follows by what the caller sees then.
   The project that the token writes to stays.
+  A request's write that waited for its turn in memory (`BeginInTurn`, `BeginInTurnLoading`, `BeginInTurnAt`) reads its caller again in this way before it tries again, at most once a second.
+  A write that waits for its lock in Postgres keeps the caller that it read before that wait.
   Only the handler moves.
   The layers in front of it, the one that keeps an `Idempotency-Key` among them, and the server's work for no single caller stay on the system pool (`Deps.Store`).
   So do two reads of what the caller may see: the router's before the handler, and `ViewerAfterWait`'s after a wait.

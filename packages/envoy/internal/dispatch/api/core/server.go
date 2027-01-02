@@ -1839,7 +1839,8 @@ func (s *Server) BeginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 
 // BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn), on the store that the
 // request's statements use (StoreOf). Under WithTransactionBound each transaction that it opens has Postgres's limits from
-// before its first lock.
+// before its first lock. After a wait the write reads its caller again (CallerAfterWait), so its opening and the row policies
+// judge by what the caller sees then.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	pool, err := s.openingPool(ctx)
 	if err != nil {
@@ -1847,9 +1848,9 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 	}
 	bound, bounded := ctx.Value(turnBoundKey{}).(*TransactionBound)
 	if !bounded {
-		return fencedInTurn(ctx, opening, pool.BeginInTurn)
+		return s.fencedInTurn(ctx, opening, pool.BeginInTurn)
 	}
-	tx, err := fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+	tx, err := s.fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
 		return pool.BeginInTurnWithin(ctx, bound.Start, opening)
 	})
 	if err != nil && bound.Passed {
@@ -1865,7 +1866,7 @@ func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, op
 	if err != nil {
 		return nil, err
 	}
-	return fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+	return s.fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
 		return pool.BeginInTurnLoading(ctx, load, opening)
 	})
 }
@@ -1879,7 +1880,7 @@ func (s *Server) BeginInTurnAt(
 	if err != nil {
 		return nil, err
 	}
-	return fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+	return s.fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
 		return pool.BeginInTurnAt(ctx, level, opening)
 	})
 }
@@ -1893,7 +1894,12 @@ func (s *Server) openingPool(ctx context.Context) (*store.Pool, error) {
 
 type turnOpening = func(ctx context.Context, tx pgx.Tx) error
 
-func fencedInTurn(ctx context.Context, opening turnOpening, begin func(ctx context.Context, opening turnOpening) (pgx.Tx, error)) (pgx.Tx, error) {
+func (s *Server) fencedInTurn(
+	ctx context.Context, opening turnOpening, begin func(ctx context.Context, opening turnOpening) (pgx.Tx, error),
+) (pgx.Tx, error) {
+	if _, read := ViewerFrom(ctx); read {
+		ctx = store.WithTurnCaller(ctx, s.CallerAfterWait)
+	}
 	var fenced pgx.Tx
 	if _, err := begin(ctx, func(turn context.Context, tx pgx.Tx) error {
 		fenced = docs.FenceTransactionSchema(ctx, tx)

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A write of a request that waited in the server for its turn on an issue, a document or a project reads its caller's access again before it goes on. A caller who cannot see the issue any more gets the answer of an issue that does not exist, and nothing is stored.
+time: 2027-01-02T11:00:00Z
+custom:
+  Issue: INFRA-7284
