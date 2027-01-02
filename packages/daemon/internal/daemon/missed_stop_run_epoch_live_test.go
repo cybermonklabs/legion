@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,13 +30,13 @@ Test the main line.
 `
 
 // TestAMissedStopEndsTheOriginalWriterBeforeOneReplacementTakesTheTask cuts the daemon off from
-// Dispatch and the bus while a person moves the issue to backlog. While the issue sits there, the
-// webhook of a merged pull request reaches Dispatch, which records the merge, starts no attempt and
-// keeps the stopped run's report historical. After the move back to todo and the reconnect, a
-// connection held since before the stop at the receipt of its first prompt is refused, the agent's
-// once-a-second writer begins no write after the daemon's first read that shows the stop while the
-// write it was in ends, the runtime stops the agent, the task stays closed while the writer lives,
-// and only once both have exited does one new attempt of the task get its prompt and its receipt.
+// Dispatch and the bus while a person moves the issue to backlog. There the webhook of a merged
+// pull request reaches Dispatch, which records the merge, starts no attempt and keeps the stopped
+// run's report historical. After the move back to todo and the reconnect, a connection held at the
+// receipt of its first prompt is refused, the writer begins no write after the daemon's first read
+// that shows the stop while its current write ends, the runtime stops the agent, the task stays
+// closed while the writer lives, and only after both exit does one new attempt get its prompt and
+// receipt; the architect started after the resume reads the merge's record under its own session.
 func TestAMissedStopEndsTheOriginalWriterBeforeOneReplacementTakesTheTask(t *testing.T) {
 	t.Parallel()
 	paused := &missedStopPause{}
@@ -93,6 +94,7 @@ func TestAMissedStopEndsTheOriginalWriterBeforeOneReplacementTakesTheTask(t *tes
 	}) {
 		t.Errorf("before the resume Dispatch holds no protected merge %s of #%d, want it recorded while the issue is stopped", merge.merge, number)
 	}
+	recorded, _ := missedStopFinalized(scratchEventsOf(t, m.dispatch.base, m.key), merge)
 	if status := m.issueStatus(); status != "backlog" {
 		t.Errorf("before the resume the issue is %q, want it still stopped in backlog", status)
 	}
@@ -247,9 +249,42 @@ func TestAMissedStopEndsTheOriginalWriterBeforeOneReplacementTakesTheTask(t *tes
 	if seq, kept := m.protectedFinalization(merge); !kept || seq != finalized {
 		t.Errorf("after the replacement Dispatch holds the protected merge %s of #%d %t at sequence %d, want it kept at %d", merge.merge, number, kept, seq, finalized)
 	}
-	t.Logf("read at %s revealed the stop; last write started %s before it; the writer idled at %s and exited at %s; the replacement attempt %s started at %s",
+	architect, started := m.architectStartedAfter(t, restored)
+	read := m.readAs(t, architect.session)
+	status, raw := read("/api/v2/issues/" + m.key + "/events?limit=200")
+	var record struct {
+		Items []scratchEvent `json:"items"`
+	}
+	var held scratchEvent
+	var found bool
+	if err := json.Unmarshal(raw, &record); status == http.StatusOK && err == nil {
+		held, found = missedStopFinalized(record.Items, merge)
+	}
+	if !found || held.ID != recorded.ID || held.Seq != finalized {
+		t.Errorf("the architect started at %s reads as session %s the protected merge %s of #%d in event %d at sequence %d (found %t, HTTP %d); want event %d at sequence %d, recorded while the issue was stopped",
+			started.Format(time.RFC3339Nano), architect.session, merge.merge, number, held.ID, held.Seq, found, status, recorded.ID, finalized)
+	}
+	status, raw = read("/api/v2/issues/" + m.key + "/pull-requests")
+	type creditedPull struct {
+		Repo   string `json:"repo"`
+		Number int    `json:"number"`
+		State  string `json:"state"`
+	}
+	var credited struct {
+		Items []creditedPull `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &credited); status != http.StatusOK || err != nil ||
+		!slices.Contains(credited.Items, creditedPull{Repo: liveRepo, Number: number, State: "merged"}) {
+		t.Errorf("the architect started at %s reads as session %s the issue's pull requests %d %s, want #%d merged", started.Format(time.RFC3339Nano), architect.session, status, raw, number)
+	}
+	status, raw = read("/api/v2/issues/" + m.key + "/workflow")
+	var snapshot dispatch.WorkflowSnapshot
+	_ = json.Unmarshal(raw, &snapshot)
+	_, listed := m.retainedMerge(snapshot, merge)
+	t.Logf("read at %s revealed the stop; last write started %s before it; the writer idled at %s and exited at %s; the replacement attempt %s started at %s; the architect started at %s as session %s reads the merge in event %d at sequence %d, and its workflow read (HTTP %d) lists it %t among %d pull requests",
 		check.at.Format(time.RFC3339Nano), check.at.Sub(inProgress.at), idle.at.Format(time.RFC3339Nano),
-		writerExit.Format(time.RFC3339Nano), next.identity.Run, runs[len(runs)-1].at.Format(time.RFC3339Nano))
+		writerExit.Format(time.RFC3339Nano), next.identity.Run, runs[len(runs)-1].at.Format(time.RFC3339Nano),
+		started.Format(time.RFC3339Nano), architect.session, held.ID, held.Seq, status, listed, len(snapshot.PullRequests))
 }
 
 const missedStopPodPlan = `:::plan_task{#work role="implementer" workspace="worktree"}

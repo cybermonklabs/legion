@@ -7,7 +7,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -33,6 +36,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -315,7 +319,12 @@ func (m *missedStopWriterRig) deliverMergedPull(branch, head string, number int)
 }
 
 func (m *missedStopWriterRig) protectedFinalization(merge missedStopMerge) (int64, bool) {
-	for _, event := range scratchEventsOf(m.t, m.dispatch.base, m.key) {
+	event, found := missedStopFinalized(scratchEventsOf(m.t, m.dispatch.base, m.key), merge)
+	return event.Seq, found
+}
+
+func missedStopFinalized(events []scratchEvent, merge missedStopMerge) (scratchEvent, bool) {
+	for _, event := range events {
 		if event.Type != "pull_request.finalized" {
 			continue
 		}
@@ -327,10 +336,56 @@ func (m *missedStopWriterRig) protectedFinalization(merge missedStopMerge) (int6
 		}
 		if json.Unmarshal(event.Payload, &final) == nil && final.Number == merge.number && final.Head == merge.head &&
 			final.Merge == merge.merge && final.Protected {
-			return event.Seq, true
+			return event, true
 		}
 	}
-	return 0, false
+	return scratchEvent{}, false
+}
+
+func (m *missedStopWriterRig) architectStartedAfter(t *testing.T, after time.Time) (*stepClaimant, time.Time) {
+	t.Helper()
+	token := m.tokenOf(m.key, claim.RoleArchitect)
+	var architect *stepClaimant
+	var started time.Time
+	testwait.Eventually(t, "an architect started after "+after.Format(time.RFC3339Nano)+" to hold its role in Dispatch", func() bool {
+		m.procs.mu.Lock()
+		i := slices.IndexFunc(m.procs.calls, func(call missedStopCall) bool {
+			return (call.method == "Spawn" || call.method == "Resume") && call.claim == token && call.at.After(after)
+		})
+		if i >= 0 {
+			started = m.procs.calls[i].at
+		}
+		m.procs.mu.Unlock()
+		if i < 0 {
+			return false
+		}
+		m.attach()
+		c, ok := m.claims[token]
+		if !ok || m.ended[token] {
+			return false
+		}
+		architect = c
+		return slices.ContainsFunc(scratchRoleHolders(t, m.dispatch.base, m.dispatch.token, m.key), func(h dispatch.RoleHolder) bool {
+			return h.Role == string(claim.RoleArchitect) && h.Session == c.session
+		})
+	})
+	return architect, started
+}
+
+func (m *missedStopWriterRig) readAs(t *testing.T, session string) func(path string) (int, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().mint(session, m.cfg.Project, false, keyThumbprint(t, key))
+	client := &http.Client{Timeout: 5 * time.Second, Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+	return func(path string) (int, []byte) {
+		t.Helper()
+		return dispatchAnswerWithClient(t, client, m.dispatch.base, http.MethodGet, path, nil, func(r *http.Request) {
+			r.Header.Set("Authorization", "DPoP "+token)
+		})
+	}
 }
 
 func (m *missedStopWriterRig) retainedMerge(snapshot dispatch.WorkflowSnapshot, merge missedStopMerge) (dispatch.WorkflowPull, bool) {
