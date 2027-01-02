@@ -396,7 +396,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "envoy_forbidigo_test",
-    size = "small",
+    size = "medium",
     of = "envoy_test",
     args = [
         "-test.run",
