@@ -246,6 +246,8 @@ type Store interface {
 
 	OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
 	OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error)
+	ServesTask(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token) (bool, error)
+	ServesRetroTask(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token) (bool, error)
 
 	TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)
 	RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error)

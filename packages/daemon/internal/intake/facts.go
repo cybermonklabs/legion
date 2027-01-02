@@ -115,6 +115,7 @@ type DispatchIssue struct {
 	CancelledCloseSeq int64
 	VerifiedCloseAt   *time.Time
 	TaskRootHistory   *TaskRootHistoryRead `json:",omitempty"`
+	TaskBound         bool                 `json:",omitempty"`
 	TaskCloseWorkers  []TaskCloseWorker    `json:"-"`
 	// DeliveredCommits are the commits the issue's Dispatch workflow, read at a close, shows delivered:
 	// the reported commit of each delivered attempt and the head of each merged pull request on a
@@ -129,6 +130,7 @@ type DispatchIssue struct {
 	Recorded bool `json:"-"`
 
 	TodoMoveSeq        int64
+	FirstLabelSeq      int64
 	ListedTodoByPerson bool
 
 	AncestorReopenSeq int64
@@ -159,9 +161,11 @@ type TaskCloseWorker struct {
 	claim.TaskLaunch
 	TeamRun string
 	Session string
+	Claim   claim.Token
 }
 
-// TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.
+// TaskRootHistoryRead bounds a read of a root's history that leaves the status after it to apply as it stands: the
+// history shows no verified close, or the status is a stop and the history before it does not settle.
 type TaskRootHistoryRead struct {
 	After   int64
 	Through int64

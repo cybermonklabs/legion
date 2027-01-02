@@ -192,7 +192,7 @@ func issueRLSOwnerLogin(t *testing.T, database *store.Store) (string, string) {
 		}
 	})
 	migrateSQL(t, database, `grant usage, create on schema public to `+quoted)
-	migrateSQL(t, database, `grant dispatch_app to `+quoted+` with set true, inherit false`)
+	migrateSQL(t, database, `grant dispatch_app, dispatch_open to `+quoted+` with set true, inherit false`)
 	statements := migrateRead[[]string](t, database, `select coalesce(array_agg(statement order by ordering, statement), '{}') from (
 		select 1 as ordering, format('alter %s %s owner to %I', case c.relkind when 'v' then 'view' when 'm' then 'materialized view' when 'S' then 'sequence' else 'table' end, c.oid::regclass, $1::text) as statement
 		from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r','p','v','m','S','f')

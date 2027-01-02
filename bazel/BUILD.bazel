@@ -32,6 +32,11 @@ exports_files(
 )
 
 exports_files(
+    ["check-inventory.sh"],
+    visibility = ["//:__pkg__"],
+)
+
+exports_files(
     ["control_run.sh"],
     visibility = [
         "//bazel/controltest:__pkg__",

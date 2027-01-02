@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -105,6 +106,62 @@ func TestAResumeByIDNamesTheSessionToALauncherThatCanLookItUp(t *testing.T) {
 			t.Errorf("the start command resumes session %q, want %s", start.ResumeSession, resumeSessionID)
 		}
 	})
+}
+
+func TestNativeTaskResumeAndFreshStartHaveDistinctLauncherRequestIDs(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := byIDSpec(t)
+	spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error { return nil }
+	resume := launcherCommand(launchOf(t, g.r, spec), g.r)
+	spec.ResumeSession = ""
+	fresh := launcherCommand(launchOf(t, g.r, spec), g.r)
+	if resume.Generation != fresh.Generation || resume.ResumeSession != resumeSessionID || fresh.ResumeSession != "" {
+		t.Fatalf("want a saved-session resume and a fresh start for one generation, got generation %d and %d with sessions %q and %q",
+			resume.Generation, fresh.Generation, resume.ResumeSession, fresh.ResumeSession)
+	}
+	if resume.ID == fresh.ID {
+		t.Fatalf("the native resume and fresh start reuse launcher request %q with different payloads", resume.ID)
+	}
+}
+
+func TestNativeTaskCanStartFreshAfterTheLauncherRefusesItsSavedSession(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withResumesBySession())
+	original := g.spawn(workerSpec(t))
+	refused := ""
+	launcher := g.scriptedStartLauncher(workerToken, 1, func(start shimwire.LauncherStart) *shimwire.LauncherStartResult {
+		result := &shimwire.LauncherStartResult{ID: start.ID}
+		switch {
+		case start.ResumeSession != "":
+			refused = start.ID
+			result.Session = shimwire.SessionGone
+			result.Disposition = shimwire.StartNotStarted
+			result.Error = "the session table holds no such session"
+		case start.ID == refused:
+			result.Error = "launcher_start reused an id with a different payload"
+		default:
+			result.OK, result.RunningGeneration = true, start.Generation
+		}
+		return result
+	})
+	spec := byIDSpec(t)
+	spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error { return nil }
+	if _, err := g.r.Resume(g.ctx, &original, spec); !errors.Is(err, runtime.ErrSessionFileMissing) {
+		t.Fatalf("resume without the original session: %v", err)
+	}
+	resume := launcher.start(t, spec.Generation)
+	spec.ResumeSession = ""
+	fresh, err := g.r.Spawn(g.ctx, spec)
+	if err != nil {
+		t.Fatalf("fresh start after the launcher refused the saved session: %v", err)
+	}
+	start := launcher.start(t, spec.Generation)
+	if resume.ID == start.ID || start.ResumeSession != "" || fresh.Sandbox == nil ||
+		fresh.Sandbox.PodUID != original.Sandbox.PodUID || fresh.Sandbox.Generation != spec.Generation {
+		t.Fatalf("fresh start lost its prepared pod or reused its saved session request: resume ID %q, fresh ID %q, fresh session %q, locator %+v",
+			resume.ID, start.ID, start.ResumeSession, fresh.Sandbox)
+	}
 }
 
 func TestAResumeByIDThroughALauncherWithoutTheLookupStartsOhMyPiWithTheSessionID(t *testing.T) {

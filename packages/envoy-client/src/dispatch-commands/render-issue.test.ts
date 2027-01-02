@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { type IssueDetails, NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
+import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { BEFORE_THE_FILTER, WITH_THE_FILTER } from "../../test/check-in-answers";
-import { issueBody } from "../__tests__/dispatch-command-surface-responses";
+import { issueReadBody } from "../__tests__/dispatch-command-surface-responses";
 import { bearerCredential } from "../bearer";
 import { DispatchClient, type IssueCheckIn } from "../dispatch-http";
 import { LEFT_OUT, ReadCut } from "./as-of";
@@ -18,7 +18,12 @@ const THREADS = [
 ] as const;
 const NOT_GIVEN = "Check-in: not shown: this Dispatch does not give an issue's check-in";
 
-const issue = issueBody("ABC-1") as unknown as IssueDetails;
+const issue = issueReadBody("ABC-1", [
+  "artifacts",
+  "open_asks",
+  "progress",
+  "reach",
+]) as unknown as Parameters<typeof issueSummary>[0];
 
 function checkIn(fields: Partial<IssueCheckIn>): IssueCheckIn {
   return {

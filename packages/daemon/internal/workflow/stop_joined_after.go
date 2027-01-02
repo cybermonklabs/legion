@@ -109,11 +109,9 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 			targets = append(targets, key)
 		}
 	}
-	if move > 0 {
-		for _, key := range recorded {
-			if _, seen := places.parents[key]; !seen {
-				joined = append(joined, key)
-			}
+	for _, key := range recorded {
+		if _, seen := places.parents[key]; !seen {
+			joined = append(joined, key)
 		}
 	}
 	return targets, walked, joined, nil

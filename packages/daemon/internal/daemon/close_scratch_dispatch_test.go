@@ -1249,8 +1249,8 @@ func testScratchDispatchRootReadmission(t *testing.T, controller, missed, direct
 		t.Fatalf("attribute promotion at %d to a different session: %v", promoted.LastSeq, err)
 	}
 	w.dispatch = client
-	if err := w.checkArchitectProcessStart(ctx, start); !errors.Is(err, supervise.ErrLaunchWaits) {
-		t.Fatalf("a different session's promotion should fall back and prevent a verified start: %v", err)
+	if err := w.checkArchitectProcessStart(ctx, start); err != nil {
+		t.Fatalf("a different session's move to in_progress after the person's Todo held the start: %v", err)
 	}
 }
 

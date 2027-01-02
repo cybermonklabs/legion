@@ -52,6 +52,7 @@ go_test(
         "legion_model_test.go",
         "node_changed_payload_test.go",
         "person_words_test.go",
+        "record_subjects_test.go",
         "reference_changes_test.go",
         "second_issue_test.go",
         "stand_in_test.go",
@@ -69,6 +70,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-event-body.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/node-changed.json",  # keep
+        "//packages/contracts:fixtures/subject-project.json",  # keep
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
         "//packages/envoy/internal/dispatch/asof:testdata/payload_shapes.tsv",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep

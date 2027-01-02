@@ -111,6 +111,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
+        "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/dispatchwire/documents",

@@ -266,14 +266,6 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		}
 		reads[key] = issue
 	}
-	if relist {
-		if err := w.readRankOrder(ctx); err != nil {
-			if ctx.Err() == nil {
-				w.log.Warn("could not read the committed order during issue reconciliation", "cause", cause, "error", err)
-			}
-			return failed()
-		}
-	}
 	if w.taskIssues != nil {
 		if err := w.reconcileReadTaskAdmission(ctx, issues, reads, false, owe); err != nil {
 			w.log.Warn("could not reconcile current admission work", "cause", cause, "error", err)

@@ -30,8 +30,7 @@ func (on TestHooks) state() *testHooks {
 }
 
 type faultDeps struct {
-	RoomFaults        roombus.FaultSettings
-	NoCompactionQueue bool
+	RoomFaults roombus.FaultSettings
 }
 
 func (deps faultDeps) roomFaults(on TestHooks) *roombus.Faults {
@@ -46,12 +45,6 @@ func (deps faultDeps) roomFaults(on TestHooks) *roombus.Faults {
 		panic(err)
 	}
 	return faults
-}
-
-func (deps faultDeps) shutCompactions(queue *compactionQueue) {
-	if deps.NoCompactionQueue {
-		queue.shutDown()
-	}
 }
 
 func (s *Service) parkCompactions(pg *PgVersioned) {
@@ -191,6 +184,10 @@ func runHook[T any](hook func(T), value T) {
 // LeaveOwedSettlementsAtStopForTest makes Shutdown end without the settlements that the open documents owe,
 // as a process that is killed leaves them.
 func (s *Service) LeaveOwedSettlementsAtStopForTest() { s.leaveOwedOnStop = true }
+
+// ShutCompactionQueueForTest ends the compaction queue, so that no compaction runs on its timer during what the
+// test measures. A room that closes still folds its updates.
+func (s *Service) ShutCompactionQueueForTest() { s.compactions.shutDown() }
 
 func (h *serviceSeams) excerptHooks() duty.WokenHooks {
 	return duty.WokenHooks{Waiting: h.excerptWaiting, Idle: h.excerptIdle}

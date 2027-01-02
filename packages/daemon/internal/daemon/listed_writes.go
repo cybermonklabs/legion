@@ -61,19 +61,20 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 // applies first (applyStoppedTodo). It also names the sequence of the issue's move back to todo
 // that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
 // event log up to the listing shows no such move.
-func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, int64, error) {
-	change, todo, err := w.listingProof(ctx, recorded, listed)
-	return change, todo.move, err
+func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
+	return w.listingProof(ctx, recorded, listed, nil)
 }
 
 type todoProof struct {
-	move    int64
-	refused bool
-	replay  []intake.IssueHint
+	move          int64
+	label         int64
+	refused       bool
+	replay        []intake.IssueHint
+	orderedReplay bool
 }
 
-func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
-	if unprovenTodoChild(*recorded, listed) {
+func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue, replay taskSnapshotRead) (*intake.StatusChange, todoProof, error) {
+	if unprovenTodoChild(*recorded, listed) || firstLabelOf(*recorded, listed) && staleTodoChild(*recorded, listed) {
 		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
 		return nil, todo, err
 	}
@@ -118,8 +119,42 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 			return nil, todoProof{}, err
 		}
 	}
-	todo, err := w.authorizedTodoMove(*recorded, events, listed.Seq)
+	if replay != nil && !w.taskIssues.statusReplayedThrough(recorded.Key, listed.Seq) {
+		moves, err := intake.ListedTaskStatusReplay(events, recorded.Key, recorded.LastDispatchSeq, listed.Seq, listed.Parent != "")
+		if err != nil {
+			return nil, todoProof{}, err
+		}
+		if len(moves) > 0 {
+			todo, err := w.listedTodoAfterParentStop(ctx, replay, *recorded, listed, change, events)
+			if err != nil || todo.move != 0 {
+				return change, todo, err
+			}
+			return nil, todoProof{replay: moves, orderedReplay: true}, nil
+		}
+	}
+	todo, err := w.authorizedTodoMove(ctx, *recorded, events, listed.Seq)
 	return change, todo, err
+}
+
+// Replaying the stop before the final todo can spend that todo while the closed root is held.
+// When the listed todo supersedes that stop, admission must apply the move and its proof together.
+func (w *workflowRuntime) listedTodoAfterParentStop(ctx context.Context, read taskSnapshotRead, recorded record.Issue, listed intake.DispatchIssue, change *intake.StatusChange, events []json.RawMessage) (todoProof, error) {
+	if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus ||
+		!claim.IsTreeRoot(recorded.Key, recorded.Tree) || !claim.KeyOfProject(recorded.Project, listed.Parent) ||
+		intake.ParentKey(recorded.Parent) != listed.Parent || listed.Status != "todo" || change == nil || change.Person() == "" {
+		return todoProof{}, nil
+	}
+	passes, err := intake.ListedTodoPassesParentStop(events, recorded.Key, listed.Parent, recorded.LastDispatchSeq, change.Seq, listed.Seq)
+	if err != nil || !passes {
+		return todoProof{}, err
+	}
+	snapshot, err := read(ctx)
+	if err != nil || snapshot.Issue != listed.Key || snapshot.Project != recorded.Project ||
+		snapshot.Revision != listed.Seq || !snapshot.Open || !snapshot.Labeled ||
+		snapshot.Status != "todo" || snapshot.Parent != nil {
+		return todoProof{}, err
+	}
+	return w.authorizedTodoMove(ctx, recorded, events, listed.Seq)
 }
 
 func (w *workflowRuntime) listedRootTodoReceipt(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) *intake.StatusChange {
@@ -144,26 +179,52 @@ func (w *workflowRuntime) listedRootTodoReceipt(ctx context.Context, recorded re
 	return &intake.StatusChange{Seq: todo.Issue.Seq, Changed: true, Actor: dispatch.Actor{Kind: "user", ID: todo.Issue.DispatchUser()}}
 }
 
-func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []json.RawMessage, upTo int64) (todoProof, error) {
+func (w *workflowRuntime) authorizedTodoMove(ctx context.Context, recorded record.Issue, events []json.RawMessage, upTo int64) (todoProof, error) {
 	moved, err := intake.NewestStatusChangeUpTo(events, upTo)
 	if err != nil || moved == nil || moved.Status != "todo" {
 		return todoProof{}, err
 	}
-	return w.todoMoveProof(recorded, events, moved.Seq, upTo)
+	return w.todoMoveProof(ctx, recorded, events, moved.Seq, upTo)
 }
 
-func (w *workflowRuntime) todoMoveProof(recorded record.Issue, events []json.RawMessage, move, upTo int64) (todoProof, error) {
+func (w *workflowRuntime) todoMoveProof(ctx context.Context, recorded record.Issue, events []json.RawMessage, move, upTo int64) (todoProof, error) {
 	outdates, err := w.todoOutdatesStops(recorded, events, move)
 	if err != nil {
 		return todoProof{}, err
 	}
+	if outdates {
+		missed, err := w.missedStopBefore(recorded, events, move)
+		if err != nil {
+			return todoProof{}, err
+		}
+		outdates = !missed
+	}
 	if !outdates {
-		w.log.Info("workflow: a listing re-admits no issue on a todo that cannot resume it past a stop sent before that todo; the stop applies on its own notice",
+		w.log.Info("workflow: a listing re-admits no issue on a todo that cannot resume it past a stop sent before that todo; the stop applies on its own event",
 			"issue", recorded.Key, "todo", move, "listed", upTo, "recorded", recorded.LastDispatchSeq)
 		return todoProof{refused: true}, nil
 	}
 	replay, err := stopsAfterTodo(recorded, events, move, upTo)
+	if err != nil || len(replay) > 0 || !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return todoProof{move: move, replay: replay}, err
+	}
+	held, err := intake.TaskRootStartHeldBy(ctx, func(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
+		return eventsOfPageAfter(dispatch.EventPage{Events: events}, after)
+	}, recorded.Key, move, upTo)
+	if errors.Is(err, intake.ErrTaskLogUnusable) {
+		return todoProof{move: move}, nil
+	}
+	if held != nil {
+		replay = []intake.IssueHint{held.Event}
+	}
 	return todoProof{move: move, replay: replay}, err
+}
+
+func (w *workflowRuntime) missedStopBefore(recorded record.Issue, events []json.RawMessage, move int64) (bool, error) {
+	if w.taskIssues == nil || !record.InWorkflow(recorded) || claim.IsTreeRoot(recorded.Key, recorded.Tree) || move <= recorded.LastDispatchSeq {
+		return false, nil
+	}
+	return intake.StoppedBetween(events, recorded.LastDispatchSeq, move)
 }
 
 func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo int64) ([]intake.IssueHint, error) {
@@ -266,35 +327,52 @@ func todoChildMayReadmit(recorded record.Issue, listed intake.DispatchIssue) boo
 }
 
 func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (todoProof, error) {
-	handedOver := listed.HandedOver && !recorded.HandedOver
-	if recorded.StrandedTodo() && !handedOver {
+	firstLabel := firstLabelOf(recorded, listed)
+	if recorded.StrandedTodo() && !firstLabel {
 		root, err := w.recordOf(ctx, recorded.Tree)
 		if err != nil || root == nil || root.Readmittable() {
 			return todoProof{}, err
 		}
 	}
-	if recorded.TodoMoveSeq > 0 {
-		return w.storedTodoMove(ctx, recorded, listed)
+	after := recorded.LastDispatchSeq
+	if recorded.TodoMoveSeq == 0 || firstLabel {
+		after = 0
 	}
-	events, err := w.listedEvents(ctx, recorded, 0)
+	events, err := w.listedEvents(ctx, recorded, after)
 	if err != nil {
 		return todoProof{}, err
 	}
-	if !handedOver {
-		return w.authorizedTodoMove(recorded, events, listed.Seq)
+	var todo todoProof
+	switch {
+	case recorded.TodoMoveSeq > 0:
+		todo, err = w.storedTodoMove(ctx, recorded, listed, events)
+	case firstLabel:
+		var move int64
+		if move, err = intake.TodoPeriodOpenedUpTo(events, listed.Seq); err == nil && move > 0 {
+			todo, err = w.todoMoveProof(ctx, recorded, events, move, listed.Seq)
+		}
+	default:
+		todo, err = w.authorizedTodoMove(ctx, recorded, events, listed.Seq)
 	}
-	move, err := intake.TodoPeriodOpenedUpTo(events, listed.Seq)
-	if err != nil || move == 0 {
-		return todoProof{}, err
+	if err != nil || todo.move == 0 || !firstLabel {
+		return todo, err
 	}
-	return w.todoMoveProof(recorded, events, move, listed.Seq)
+	label, err := intake.LegionLabelAddedAfter(events, todo.move, listed.Seq)
+	if err != nil || label == 0 {
+		return todo, err
+	}
+	stopped, err := intake.StopNoticeBetween(events, todo.move, label)
+	if stopped {
+		todo.label = label
+	}
+	return todo, err
 }
 
-func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (todoProof, error) {
-	events, err := w.listedEvents(ctx, recorded, recorded.LastDispatchSeq)
-	if err != nil {
-		return todoProof{}, err
-	}
+func firstLabelOf(recorded record.Issue, listed intake.DispatchIssue) bool {
+	return listed.HandedOver && !recorded.HandedOver && !claim.IsTreeRoot(recorded.Key, recorded.Tree)
+}
+
+func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, events []json.RawMessage) (todoProof, error) {
 	changed, err := intake.NewestStatusChange(events, listed.Seq)
 	if err != nil {
 		return todoProof{}, err
@@ -303,7 +381,7 @@ func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Is
 		replay, err := stopsAfterTodo(recorded, events, recorded.TodoMoveSeq, listed.Seq)
 		return todoProof{move: recorded.TodoMoveSeq, replay: replay}, err
 	}
-	todo, err := w.authorizedTodoMove(recorded, events, listed.Seq)
+	todo, err := w.authorizedTodoMove(ctx, recorded, events, listed.Seq)
 	todo.refused = todo.refused || todo.move == 0
 	return todo, err
 }
@@ -332,16 +410,21 @@ func (w *workflowRuntime) untakenEvents(ctx context.Context, events []intake.Iss
 }
 
 type listedReplay struct {
-	events []intake.IssueHint
-	listed intake.IssueHint
+	events  []intake.IssueHint
+	listed  intake.IssueHint
+	ordered bool
 }
 
-func (w *workflowRuntime) replayListedStops(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint) {
+func (w *workflowRuntime) replayListedEvents(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint, ordered bool) {
 	if w.taskIssues == nil {
 		return
 	}
-	w.log.Info("workflow: a listing takes no issue whose event log holds a stop notice after its record that the listing would pass; the issue worker applies each event at its own sequence",
+	w.log.Info("workflow: a listing leaves the issue's history to the issue worker, which applies each event at its own sequence",
 		"issue", listed.Issue, "listed", listed.Revision, "events", len(events))
+	if ordered {
+		w.taskIssues.startListedStatusReplay(ctx, listedReplay{events: events, listed: listed, ordered: true})
+		return
+	}
 	w.offerListedEvents(ctx, events, listed, func(rest []intake.IssueHint) { w.taskIssues.deferReplay(rest, listed) })
 }
 
@@ -399,6 +482,128 @@ func (w *workflowRuntime) listingPassesOwnStop(ctx context.Context, recorded rec
 		}
 	}
 	return w.untakenEvents(ctx, events)
+}
+
+type eventPageRead = func(context.Context, string, int64) (dispatch.EventPage, error)
+
+func (w *workflowRuntime) rootLogReadOnce(recorded *record.Issue) eventPageRead {
+	if recorded == nil || !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return w.dispatch.EventsPage
+	}
+	from := rootLogUnread(*recorded)
+	var first *dispatch.EventPage
+	return func(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+		if after >= from {
+			if first == nil {
+				page, err := w.dispatch.EventsPage(ctx, key, from)
+				if err != nil {
+					return dispatch.EventPage{}, err
+				}
+				first = &page
+			}
+			if !first.More || after < first.Last {
+				return eventsOfPageAfter(*first, after)
+			}
+		}
+		return w.dispatch.EventsPage(ctx, key, after)
+	}
+}
+
+func rootLogUnread(recorded record.Issue) int64 {
+	if recorded.Parent != nil && recorded.ReadmittedSeq > 0 {
+		return min(recorded.LastDispatchSeq, recorded.ReadmittedSeq)
+	}
+	return recorded.LastDispatchSeq
+}
+
+func eventsOfPageAfter(page dispatch.EventPage, after int64) (dispatch.EventPage, error) {
+	for i, raw := range page.Events {
+		var event struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return dispatch.EventPage{}, fmt.Errorf("read the sequence of an event after %d: %w", after, err)
+		}
+		if event.Seq > after {
+			return dispatch.EventPage{Events: page.Events[i:], Last: page.Last, More: page.More}, nil
+		}
+	}
+	return dispatch.EventPage{Last: max(page.Last, after), More: page.More}, nil
+}
+
+// takenPastGap returns those of a root's missed events that the issue worker can take where the log lacks an event before
+// them. After a stop from above it leaves out a todo of the daemon that does not pass the gap, and reports false where
+// such a todo comes last: the listing then decides as if no stop came.
+func (w *workflowRuntime) takenPastGap(ctx context.Context, read eventPageRead, root record.Issue, missed []intake.TaskMissedEvent) ([]intake.TaskMissedEvent, bool, error) {
+	var events []intake.TaskMissedEvent
+	fromAbove, ownTodo := false, false
+	for _, event := range missed {
+		life, passes := event.Lifecycle, false
+		if life != nil {
+			var err error
+			if passes, err = w.todoPassesGap(ctx, read, root, rootLogUnread(root), life.Change, life.Issue); err != nil {
+				return nil, false, err
+			}
+		}
+		switch {
+		case life == nil:
+			fromAbove, ownTodo = true, false
+		case life.Change.Parked, life.Change.RemovedLabel, passes:
+			fromAbove, ownTodo = false, false
+		case fromAbove:
+			ownTodo = ownTodo || life.Change.OwnTodo
+			continue
+		}
+		events = append(events, event)
+	}
+	return events, !ownTodo, nil
+}
+
+func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read eventPageRead, recorded record.Issue, listed intake.DispatchIssue) ([]intake.IssueHint, error) {
+	linked := recorded.Parent != nil && recorded.ReadmittedSeq > 0
+	atTodo := listed.Status == "todo" && recorded.Phase != phase.Done
+	if recorded.StoppedBy != "" || !linked && !atTodo {
+		return nil, nil
+	}
+	missed, _, unread := intake.ReadTaskMissedStops(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq, intake.IssueHint{})
+	if unread != nil {
+		unread = fmt.Errorf("read the event log of the root %s after %d for a stop the listing would pass: %w", recorded.Key, rootLogUnread(recorded), unread)
+		if !atTodo || !linkedRootPastLog(&recorded, unread) {
+			return nil, unread
+		}
+		var err error
+		if missed, _, err = missedBehindGap(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq, intake.IssueHint{}); err != nil {
+			return nil, err
+		}
+		var takes bool
+		if missed, takes, err = w.takenPastGap(ctx, read, recorded, missed); err != nil {
+			return nil, err
+		}
+		if !takes {
+			return nil, unread
+		}
+	}
+	var events []intake.IssueHint
+	for _, event := range missed {
+		if notice := event.Notice; notice != nil {
+			if notice.Fact.Seq > recorded.ReadmittedSeq {
+				events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: notice.Event, Revision: notice.Fact.Seq})
+			}
+			continue
+		}
+		life := event.Lifecycle
+		if life.Change.SessionResume && !listed.TaskBound {
+			continue
+		}
+		if atTodo && life.Hint.Revision > recorded.LastDispatchSeq && (life.Change.Parked || life.Change.RemovedLabel || len(events) > 0) {
+			events = append(events, life.Hint)
+		}
+	}
+	passed, err := w.untakenEvents(ctx, events)
+	if err == nil && len(passed) == 0 {
+		return nil, unread
+	}
+	return passed, err
 }
 
 func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {
@@ -577,12 +782,17 @@ func (w *workflowRuntime) sessionOwnTodo(ctx context.Context, recorded record.Is
 	return actor, nil
 }
 
-// sessionTodoActor is the stop actor of a session whose own move of the child recorded to todo, at
-// seq, may clear that session's own stop of it: a child of a tree, as the issue worker resumes only
-// a child bound to a task of its parent's plan (sessionResumesOwnStop), held by itself at a stop
-// older than the move. It is empty for any other fact, a person's or the controller's move included.
+// sessionTodoActor is the stop actor of a session whose own move of the issue recorded to todo, at
+// seq, may clear that session's own stop of it: a child of a tree, or a root that a task binds, since
+// the issue worker resumes only an issue bound to a task of its parent's plan
+// (sessionResumesOwnStop), held by itself at a stop older than the move. It is empty for any other
+// fact, a person's or the controller's move included.
 func sessionTodoActor(recorded record.Issue, fact intake.DispatchIssue, seq int64) string {
-	if recorded.Parent == nil || claim.IsTreeRoot(recorded.Key, recorded.Tree) || recorded.StoppedBy != recorded.Key || recorded.StopSeq >= seq {
+	bound := recorded.Parent != nil
+	if claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		bound = fact.TaskBound
+	}
+	if !bound || recorded.StoppedBy != recorded.Key || recorded.StopSeq >= seq {
 		return ""
 	}
 	return sessionTodoMover(fact)

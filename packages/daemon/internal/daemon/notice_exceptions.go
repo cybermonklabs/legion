@@ -66,6 +66,9 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	}
 	state := held.State
 	if ended := architectEnded(tree, state); ended != "" {
+		if payload.WorkerWarningFor(architect) && record.InWorkflow(tree.issues[row.Issue]) && !tree.root.Lingers() {
+			return wait.Routine(fmt.Errorf("%w: the worker warning for %s waits for %s: %w", errNoticeWaits, row.Issue, architect, published))
+		}
 		coming, err := r.architectComing(ctx, tree, architect, state)
 		if err != nil {
 			return err

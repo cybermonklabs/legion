@@ -34,32 +34,33 @@ import (
 
 func TestABoardReopenGivesTheRootArchitectItsTurnBeforeAnotherClose(t *testing.T) {
 	t.Parallel()
-	t.Run("all-ended", func(t *testing.T) { exerciseBoardReopen(t, true, false, "") })
+	t.Run("all-ended", func(t *testing.T) { exerciseBoardReopen(t, true, false, false, "") })
+	t.Run("linked", func(t *testing.T) { exerciseBoardReopen(t, true, false, true, "") })
 }
 
 func TestABoardReopenWithARunningRetroGivesTheRootArchitectItsTurn(t *testing.T) {
 	t.Parallel()
-	exerciseBoardReopen(t, false, false, "")
+	exerciseBoardReopen(t, false, false, false, "")
 }
 
 func TestABoardReopenViaBacklogGivesTheRootArchitectItsTurnBeforeAnotherClose(t *testing.T) {
 	t.Parallel()
-	exerciseBoardReopen(t, true, true, "")
+	exerciseBoardReopen(t, true, true, false, "")
 }
 
 func TestAPersonCanStopAReopenedRootDuringItsArchitectsTurn(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{record.DoneStatus, "icebox"} {
-		t.Run(status, func(t *testing.T) { exerciseBoardReopen(t, true, false, status) })
+		t.Run(status, func(t *testing.T) { exerciseBoardReopen(t, true, false, false, status) })
 	}
 }
 
 func TestAReopenedRootStillRetriesWhenItsArchitectCannotReturn(t *testing.T) {
 	t.Parallel()
-	exerciseBoardReopen(t, true, false, "architect-died")
+	exerciseBoardReopen(t, true, false, false, "architect-died")
 }
 
-func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
+func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog, linked bool, exit string) {
 	t.Helper()
 	var listener *idleRigListener
 	var workflowReads, closeReads, closeRechecks atomic.Uint64
@@ -132,6 +133,14 @@ Review the change.
 		t.Fatalf("register plan = %d %s", status, body)
 	}
 	approveTypedPlan(r)
+	if linked {
+		var parent, child scratchIssue
+		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "The larger widget"}, http.StatusCreated, &parent)
+		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"parent": parent.Key}, http.StatusOK, &child)
+		if child.Parent == nil || *child.Parent != parent.Key {
+			t.Fatalf("%s is not linked under %s: %+v", issue, parent.Key, child)
+		}
+	}
 	work := takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
 	workReceipt := work.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull}})
@@ -407,11 +416,16 @@ func wantReopenedArchitectRetry(r *tasksRig, architect *stepClaimant, assertNoCl
 		}
 		return queued > 0
 	})
-	if got := controllerNoticeRows(t, r.st.Pool()); got != 0 {
-		t.Fatalf("the root architect's failed restart queued %d controller notices", got)
+	var told int
+	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from processed_events where source = $1 and event_id = $2`,
+		record.PodTroubleToldSource, r.key).Scan(&told); err != nil {
+		t.Fatal(err)
+	}
+	if got := controllerNoticeRows(t, r.st.Pool()); told != 1 || got > 1 {
+		t.Fatalf("the root architect's failed restart was told to the controller %d times and has %d controller notices in the outbox, want it told once", told, got)
 	}
 	assertNoClose()
-	t.Log("the root architect died, its launch was retried and refused, and its notice waited for it without a controller copy")
+	t.Log("the root architect died, its launch was retried and refused, its notice waited for it, and the controller was told once")
 }
 
 const reopenMergeSecret = "reopen-merge-fixture"

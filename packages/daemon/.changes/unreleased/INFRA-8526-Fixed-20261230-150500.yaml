@@ -1,0 +1,29 @@
+kind: Fixed
+body: |-
+  A root that a person linked under another issue starts its architect again after a verified close or a stop, once a person sets it to `todo`. Before, the start waited without an end.
+  A link that a person sets or removes after that `todo` no longer holds the start back.
+  A `todo`, a stop or a verified close of a linked root that the daemon missed is read from Dispatch's log and taken, as for a root with no parent. Before, a root that a person parked, linked and set back to `todo` could stay stopped, with no line in the log.
+  When a person links a running root under an issue whose tree is live, the root and the architect of that tree are told once that the root stays its own tree. Before, nobody was told.
+  The start waits for a stop that Dispatch holds and the daemon has not taken yet. The refusal names that stop, and the daemon then reads and takes it, so the root gives its slot back.
+  A stop of a root is taken also when the history before it does not settle, for example a verified close that a person reopened straight to `in_progress`. Before, the root kept running.
+  A person's `todo` after a verified close is taken also when a session moved the issue out of `done` before it. Before, that `todo` was lost.
+  A parent whose last open child a person unlinks goes back to its step. Before, each admission pass failed on it, or the parent kept waiting where that child was in progress.
+  A root that waits for a slot and that a person links under another issue waits for the live tree above it at once, and keeps its newest parent when an older `todo` is read later.
+  When a listing is the first to show that the `legion` label is gone, the run of the root and the runs beneath it end, whatever status the listing shows. Before, the root's agents kept running.
+  A person's `todo` of a stopped root starts it again also when the daemon had already read past it, and when its event never arrives. Before, the root could stay still while Dispatch showed `todo`.
+  At its start the daemon logs each root that an older version left in that state and that it still records at `backlog` or `icebox`, with what a person does to start it.
+  A move forward after a person's `todo`, such as one to `in_progress`, no longer holds the start back. Before, the architect waited after such a move once the root had closed on its checks.
+  A person's `todo` after a later close or stop frees the start also when only a listing showed them. Before, the architect waited without an end.
+  A `todo` whose event never arrives is taken also when the root moved on to `in_progress` after it. Before, the root stayed stopped.
+  A session's `todo` no longer reopens a root with a parent once the daemon has taken its verified close, also where only a listing showed that close; a person's `todo` does. Before, it started such a root.
+  A listing that shows an edit of a root closed on its checks keeps the record of those checks. Before, that record was lost, and a check that failed after the close was missing from the root's next change.
+  A session's `todo` that ends its own park of a root which a parent task binds is taken also when its event never arrives. Before, the root stayed stopped.
+  A listing no longer starts a waiting root over a stop that the daemon has not taken yet. Before, the listing moved the record past the stop, and the root started although an issue above it was parked.
+  A root at work stops too when only a listing shows that someone parked it, or removed its label, and then an agent set it to `todo`. Before, it kept running.
+  A park that follows a `todo` which the daemon wrote for a person stops the root whole. Before, the run ended and the root kept its slot.
+  A person's stop of a root that an issue above it already stopped counts also when the daemon reads an older `todo` later. Before, that `todo` started the root.
+  A park, a removed label and a close stop a root also where Dispatch refuses the root's event log. Before, a root with a parent could run on.
+  The retro of a closed root goes on when the daemon reads that close late, unless the root was parked or stopped in between, or when a session sets the closed root to `todo`. Before, its agent and its pod could be taken away.
+time: 2026-12-30T15:05:00Z
+custom:
+  Issue: INFRA-8526

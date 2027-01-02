@@ -699,7 +699,7 @@ func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 		rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) {
 			issue.Status = "needs_review"
 		})
-		rig.client.logErrs = map[string]error{reconcileRunning: errors.New("Dispatch history is unavailable")}
+		rig.client.logErrs = map[string]error{reconcileRunning: &dispatch.TransientError{Err: errors.New("Dispatch history is unavailable")}}
 
 		left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 		if got := readIssue(t, rig.w.pool, reconcileRunning); got.LastDispatchSeq != 1 || !left.issues[reconcileRunning] {
@@ -1170,7 +1170,16 @@ func TestThePriorityOfTheNewerRevisionStandsInEveryOrder(t *testing.T) {
 // to todo that commits meanwhile.
 func TestAListingRecordsThePriorityOfAnIssueThatComesBackWhileItIsRead(t *testing.T) {
 	t.Parallel()
-	rig, _ := listingOfP1(t, reconcileWaiting)
+	rig, hooked := listingOfP1(t, reconcileWaiting)
+	queue, err := newTaskIssueQueue(rig.w, hooked, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue.prepare = func(ctx context.Context, _ string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	rig.w.taskIssues = queue
 	rig.deliver(t, "backlog", rig.client.move(t, reconcileWaiting, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }))
 	if got := readIssue(t, rig.w.pool, reconcileWaiting); !record.OutOfWorkflow(got.Status) {
 		t.Fatalf("%s after its backlog stands at %s, want it out of the workflow", reconcileWaiting, got.Status)

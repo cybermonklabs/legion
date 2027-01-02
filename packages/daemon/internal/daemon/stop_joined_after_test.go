@@ -235,7 +235,7 @@ func testAListingKeepsAParkAndItsOriginalDescendants(t *testing.T, cause gcLocal
 				r.board.mu.Lock()
 				listed := r.board.summaryLocked(gcStopped)
 				r.board.mu.Unlock()
-				if err := r.queue.work.applyUnseenListedStatus(t.Context(), intake.ListedIssue(listed)); err != nil {
+				if err := r.queue.work.applyUnseenListedStatus(t.Context(), r.queue.work.taskSnapshotOnce(gcStopped), intake.ListedIssue(listed)); err != nil {
 					t.Fatal(err)
 				}
 				r.board.mu.Lock()
@@ -309,7 +309,7 @@ func testALaterLabelStopAfterARecoveredParkReachesWorkThatJoinedBeforeIt(t *test
 				r.board.mu.Lock()
 				listed := r.board.summaryLocked(gcStopped)
 				r.board.mu.Unlock()
-				if err := r.queue.work.applyUnseenListedStatus(t.Context(), intake.ListedIssue(listed)); err != nil {
+				if err := r.queue.work.applyUnseenListedStatus(t.Context(), r.queue.work.taskSnapshotOnce(gcStopped), intake.ListedIssue(listed)); err != nil {
 					t.Fatal(err)
 				}
 				r.settle()
@@ -431,7 +431,7 @@ func (r *gcRig) readStopFirst(read string) {
 			r.t.Fatalf("the listing shows %s at %d with status %s, which the listing pass does not take as a status no delivered event applied (record %+v)",
 				gcStopped, fact.Seq, fact.Status, local)
 		}
-		if err := r.queue.work.applyUnseenListedStatus(r.t.Context(), fact); err != nil {
+		if err := r.queue.work.applyUnseenListedStatus(r.t.Context(), r.queue.work.taskSnapshotOnce(fact.Key), fact); err != nil {
 			r.t.Fatal(err)
 		}
 		r.settle()

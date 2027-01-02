@@ -352,6 +352,47 @@ func TestAStopNoticeLeavesAnIndependentRootAbleToReopenFromItsListing(t *testing
 	}
 }
 
+func TestAStopNoticeOfARootWithItsLabelEndsTheTodoBeforeIt(t *testing.T) {
+	t.Parallel()
+	log := []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, true),
+		listedProofComment(4),
+		listedProofMove(5, listedProofPerson, "todo", true),
+		listedProofNotice(6, 9),
+		listedProofMove(7, listedProofPerson, "todo", true, "title"),
+		listedProofMove(8, listedProofPerson, "todo", true),
+	}
+	child := closedWriteChild()
+	child.Tree, child.DispatchStatus, child.LastDispatchSeq = writeChild, record.DoneStatus, 3
+	child.ReadmittedSeq, child.ReadmittedGeneration, child.HandedOver = 2, child.Generation, true
+	r := newListedProofRig(t, log, child, lingeringProofRoot())
+	r.w.dispatch.(listedProofLog).issues = map[string]dispatch.Issue{writeRoot: {Key: writeRoot, Project: "CAPTURE", Title: writeRoot,
+		Status: record.DoneStatus, Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 1}}
+
+	for listing := range 4 {
+		before, _ := r.snaps.counts(writeChild)
+		r.listing(7, true)
+		if after, _ := r.snaps.counts(writeChild); listing > 0 && after-before > 1 {
+			t.Errorf("listing %d reads the unchanged root %d times, want once", listing+1, after-before)
+		}
+	}
+	id := intake.DispatchEventID(1006)
+	taken, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.child(); !taken[id] || got.StoppedBy != listedProofSource || record.InWorkflow(got) || slotHeld(t, r.w.pool, writeChild) {
+		t.Fatalf("after four listings %s took the stop: %t, stopped by %q, in the workflow %t, slot %t; want it stopped by %q, out of the workflow, with no slot",
+			writeChild, taken[id], got.StoppedBy, record.InWorkflow(got), slotHeld(t, r.w.pool, writeChild), listedProofSource)
+	}
+	r.listing(8, true)
+	seedFixtureRank(t, r.w.pool, "CAPTURE", nil, []string{writeChild}, []string{writeChild})
+	r.listing(8, true)
+	if got := r.child(); got.StoppedBy != "" || got.ReadmittedSeq != 8 || !slotHeld(t, r.w.pool, writeChild) {
+		t.Fatalf("after a person's later todo %s is stopped by %q, re-admitted at %d, slot %t; want it started by that todo", writeChild, got.StoppedBy, got.ReadmittedSeq, slotHeld(t, r.w.pool, writeChild))
+	}
+}
+
 // TestAStopNoticeInACycleOfStoredParentsDoesNotRereadItsRecipient: writeChild is done at 3 and
 // gets its notice at 5, before a person's in_progress at 6. The issue worker takes the notice at
 // once (no move out of done comes before it) and wakes the other issue of the stored cycle once,

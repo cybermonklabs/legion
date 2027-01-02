@@ -3,6 +3,8 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -264,6 +267,101 @@ func TestARootThatNeverRanIsToldNothingWhenItIsReparented(t *testing.T) {
 	}
 	if got := toldParent(t, pool, "LEGION-501"); got != "" {
 		t.Fatalf("the parent recorded as told = %q, want none", got)
+	}
+}
+
+func TestANewParentOfARootWritesTheParentAlone(t *testing.T) {
+	t.Parallel()
+	const ran = "it carries a run handed over to it as a root of its own"
+	ranRoot := record.Issue{Key: "LEGION-500", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-500", Project: "LEGION", Title: "a tree of its own", Phase: phase.Done, Generation: 2, Status: "todo",
+		DispatchStatus: "todo", HandedOver: true, TakenBack: true, Rank: "Z", LastDispatchSeq: 4, Priority: record.P1}
+	queuedRoot := record.Issue{Key: "LEGION-501", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-501", Project: "LEGION", Title: "a root waiting for a slot", Phase: phase.Admitted, Generation: 1,
+		Status: "todo", DispatchStatus: "todo", HandedOver: true, Rank: "Z", LastDispatchSeq: 4}
+	member := record.Issue{Key: "LEGION-502", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "a member of a live tree", Phase: phase.Admitted, Generation: 1,
+		Status: "todo", DispatchStatus: "todo", HandedOver: true, Rank: "Y", LastDispatchSeq: 4, Parent: record.ParentOf("LEGION-208"),
+		Ancestry: []string{"LEGION-208"}}
+	type read struct {
+		id   string
+		fact intake.DispatchIssue
+	}
+	for _, tc := range []struct {
+		name     string
+		seed     record.Issue
+		at       phase.Phase
+		reads    []read
+		parent   string
+		ancestry []string
+		told     string
+		seeds    []record.ReparentSeed
+	}{
+		{"a root that ran, linked under a live tree, read twice", ranRoot, phase.Done, []read{
+			{"link", intake.DispatchIssue{Key: "LEGION-500", Parent: "LEGION-208", Ancestry: []string{"LEGION-208"}, Seq: 6}},
+			{"link-again", intake.DispatchIssue{Key: "LEGION-500", Parent: "LEGION-208", Ancestry: []string{"LEGION-208"}, Seq: 7}},
+		}, "LEGION-208", nil, "LEGION-208", []record.ReparentSeed{{Parent: "LEGION-208", Tree: "LEGION-208", Ran: ran}}},
+		{"a root that ran, linked, unlinked and linked again", ranRoot, phase.Done, []read{
+			{"link", intake.DispatchIssue{Key: "LEGION-500", Parent: "LEGION-208", Ancestry: []string{"LEGION-208"}, Seq: 6}},
+			{"unlink", intake.DispatchIssue{Key: "LEGION-500", ParentKnown: true, Seq: 7}},
+			{"link-again", intake.DispatchIssue{Key: "LEGION-500", Parent: "LEGION-208", Ancestry: []string{"LEGION-208"}, Seq: 8}},
+		}, "LEGION-208", nil, "LEGION-208", []record.ReparentSeed{{Parent: "LEGION-208", Tree: "LEGION-208", Ran: ran}, {Parent: "LEGION-208", Tree: "LEGION-208", Ran: ran}}},
+		{"a root that ran, linked, then read with a parent that Dispatch does not show", ranRoot, phase.Done, []read{
+			{"link", intake.DispatchIssue{Key: "LEGION-500", Parent: "LEGION-208", Ancestry: []string{"LEGION-208"}, Seq: 6}},
+			{"hidden", intake.DispatchIssue{Key: "LEGION-500", Seq: 7}},
+			{"link-again", intake.DispatchIssue{Key: "LEGION-500", Parent: "LEGION-208", Ancestry: []string{"LEGION-208"}, Seq: 8}},
+		}, "LEGION-208", nil, "LEGION-208", []record.ReparentSeed{{Parent: "LEGION-208", Tree: "LEGION-208", Ran: ran}}},
+		{"a queued root, linked", queuedRoot, phase.Admitted, []read{
+			{"link", intake.DispatchIssue{Key: "LEGION-501", Parent: "LEGION-208", Ancestry: []string{"LEGION-208"}, Seq: 5}},
+		}, "LEGION-208", []string{"LEGION-208"}, "", nil},
+		{"a queued root, linked and unlinked", queuedRoot, phase.Admitted, []read{
+			{"link", intake.DispatchIssue{Key: "LEGION-501", Parent: "LEGION-208", Ancestry: []string{"LEGION-208"}, Seq: 5}},
+			{"unlink", intake.DispatchIssue{Key: "LEGION-501", Seq: 6}},
+		}, "", nil, "", nil},
+		{"a queued root, read older than its record", queuedRoot, phase.Admitted, []read{
+			{"older", intake.DispatchIssue{Key: "LEGION-501", Parent: "LEGION-208", Ancestry: []string{"LEGION-208"}, Seq: 3}},
+		}, "", nil, "", nil},
+		{"a member of a tree", member, phase.Admitted, []read{
+			{"moved", intake.DispatchIssue{Key: "LEGION-502", Parent: "LEGION-300", Ancestry: []string{"LEGION-300"}, Seq: 9}},
+		}, "LEGION-208", []string{"LEGION-208"}, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedLiveRoot(t, pool, "LEGION-208", 0)
+			seedLiveRoot(t, pool, "LEGION-300", 1)
+			if tc.at == phase.Done {
+				seedAt(t, pool, tc.seed, tc.at)
+			} else {
+				seedIssue(t, pool, tc.seed)
+			}
+			before := storedIssue(t, pool, tc.seed.Key)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			for _, r := range tc.reads {
+				if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+					return engine.ReparentRoot(ctx, tx, r.fact)
+				}); err != nil {
+					t.Fatalf("%s: %v", r.id, err)
+				}
+			}
+			after := storedIssue(t, pool, tc.seed.Key)
+			if got := intake.ParentKey(after.Parent); got != tc.parent {
+				t.Fatalf("the recorded parent of %s = %q, want %q", tc.seed.Key, got, tc.parent)
+			}
+			if !slices.Equal(after.Ancestry, tc.ancestry) {
+				t.Fatalf("the recorded ancestry of %s = %q, want %q", tc.seed.Key, after.Ancestry, tc.ancestry)
+			}
+			if after.ToldParent != tc.told {
+				t.Fatalf("the parent recorded as told to %s = %q, want %q", tc.seed.Key, after.ToldParent, tc.told)
+			}
+			if got := reparentSeeds(t, pool, tc.seed.Key); !slices.Equal(got, tc.seeds) {
+				t.Fatalf("the re-parent seeds of %s = %#v, want %#v", tc.seed.Key, got, tc.seeds)
+			}
+			before.Parent, before.Ancestry, before.ToldParent, before.RowVersion = after.Parent, after.Ancestry, after.ToldParent, after.RowVersion
+			if !reflect.DeepEqual(before, after) {
+				t.Fatalf("the read of the parent changed more of %s than its parent:\nbefore %+v\nafter  %+v", tc.seed.Key, before, after)
+			}
+		})
 	}
 }
 

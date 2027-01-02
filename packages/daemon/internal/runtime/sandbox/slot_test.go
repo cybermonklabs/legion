@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -222,6 +223,38 @@ func TestAnIssuePodHasASlotForEachUnretiredClaimItsPlanNoLongerSteps(t *testing.
 	}
 	if _, lack := g.r.PodLacks(testTree, "implementer-2", claim.RoleImplementer); lack.Any() {
 		t.Errorf("the start of implementer-2 still waits for its pod (%+v), and its wait opens another round", lack)
+	}
+}
+
+func TestTheNewPodOfAClosedIssueHasASlotForEachRetroThatStillWaits(t *testing.T) {
+	t.Parallel()
+	const first, second, ended = claim.Token("legion-legion-legion-208-task-a1"), claim.Token("legion-legion-legion-208-task-b2"), claim.Token("legion-legion-legion-208-task-c3")
+	for name, tc := range map[string]struct {
+		unread error
+		want   []claim.Role
+	}{
+		"both wait":                   {want: []claim.Role{"task-a1", "task-b2"}},
+		"the waits could not be read": {unread: errors.New("the store is down"), want: []claim.Role{"task-a1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			g.store.mu.Lock()
+			for _, token := range []claim.Token{first, second, ended} {
+				g.store.claims = append(g.store.claims, supervise.Claim{Token: token, Project: testProject, Tree: testTree, Issue: testTree,
+					Role: claim.RoleImplementer, State: supervise.StateQueued, Over: true, Generation: 2})
+			}
+			g.store.openRetros, g.store.retrosErr = []claim.Token{first, second}, tc.unread
+			g.store.mu.Unlock()
+			loc := g.spawn(testSpec(t, first, claim.RoleImplementer, testTree))
+			if got, want := builtRoles(g.pod(loc.Sandbox.Name).Spec), append(slices.Clone(claim.Roles), tc.want...); !slices.Equal(got, want) {
+				t.Errorf("the pod's slots = %v, want %v", got, want)
+			}
+			_, lack := g.r.PodLacks(testTree, "task-b2", claim.RoleImplementer)
+			if lack.Any() != (tc.unread != nil) {
+				t.Errorf("the pod that the first retro started lacks %+v for the second, want a lack only after a failed read", lack)
+			}
+		})
 	}
 }
 

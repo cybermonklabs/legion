@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -192,6 +193,96 @@ func TestCheckLaunchSelectsUndeliveredWorkWhenAnInputHasLanded(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckLaunchUsesTheReportingRepositoryOfAForkInput(t *testing.T) {
+	t.Parallel()
+	fork := "fork/widgets"
+	const upstream = "upstream/widgets"
+	const forkHead = "1111111111111111111111111111111111111111"
+	const otherHead = "2222222222222222222222222222222222222222"
+	snapshot := dispatch.WorkflowSnapshot{Repository: &fork, Attempts: []dispatch.WorkflowAttempt{
+		{ID: "a", Task: "fork-work", Definition: dispatch.WorkflowTask{Repository: fork},
+			Report:   &report.Receipt{Launch: 1, Facts: report.Facts{Commit: forkHead, PullRequest: &report.ResultPullRequest{Repository: upstream, Number: 7}}},
+			Launches: []dispatch.WorkflowLaunch{{Number: 1, Placement: &report.Placement{Repository: fork, Revision: forkHead}}}},
+		{ID: "b", Task: "other-work", Definition: dispatch.WorkflowTask{Repository: "another/widgets"},
+			Report:   &report.Receipt{Launch: 1, Facts: report.Facts{Commit: otherHead}},
+			Launches: []dispatch.WorkflowLaunch{{Number: 1, Placement: &report.Placement{Repository: "another/widgets", Revision: otherHead}}}},
+	}}
+	check := dispatch.WorkflowAttempt{Task: "test", Definition: dispatch.WorkflowTask{Role: "tester"},
+		Inputs: []dispatch.WorkflowInput{{Attempt: "a", Attests: true}}}
+	t.Run("upstream pull does not change the checkout", func(t *testing.T) {
+		binding, err := taskLaunchBinding(snapshot, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "tester")
+		if err != nil || binding.Repository != fork || binding.PullRequest != 0 || binding.Revision != forkHead {
+			t.Fatalf("fork work binds %s#%d at %q (%v), want %s without a pull at %s",
+				binding.Repository, binding.PullRequest, binding.Revision, err, fork, forkHead)
+		}
+	})
+	t.Run("a real second repository is refused", func(t *testing.T) {
+		check := check
+		check.Inputs = append(check.Inputs, dispatch.WorkflowInput{Attempt: "b", Attests: true})
+		binding, err := taskLaunchBinding(snapshot, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "tester")
+		if binding.Revision != "" || err == nil || !strings.Contains(err.Error(), "different repositories") {
+			t.Fatalf("work from two checkouts binds %q (%v), want a refusal naming the repository conflict", binding.Revision, err)
+		}
+	})
+}
+
+func TestTaskLaunchBindsTheJoinThatConsumedItsAttestedInputs(t *testing.T) {
+	t.Parallel()
+	const headA = "1111111111111111111111111111111111111111"
+	const headB = "2222222222222222222222222222222222222222"
+	const joined = "3333333333333333333333333333333333333333"
+	repo := "example/widgets"
+	inputs := dispatch.WorkflowSnapshot{Repository: &repo, Attempts: []dispatch.WorkflowAttempt{
+		{ID: "a", Definition: dispatch.WorkflowTask{Role: "implementer"}, Report: &report.Receipt{Facts: report.Facts{Commit: headA}}},
+		{ID: "b", Definition: dispatch.WorkflowTask{Role: "implementer"}, Report: &report.Receipt{Facts: report.Facts{Commit: headB}}},
+		{ID: "join", Definition: dispatch.WorkflowTask{Role: "joiner"}, Report: &report.Receipt{Facts: report.Facts{Commit: joined}},
+			Inputs: []dispatch.WorkflowInput{{Attempt: "a"}, {Attempt: "b"}}},
+	}}
+	for _, role := range []string{"tester", "reviewer"} {
+		for _, order := range [][]string{{"join", "a", "b"}, {"b", "join", "a"}, {"a", "b", "join"}} {
+			check := dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{Role: role}}
+			for _, id := range order {
+				check.Inputs = append(check.Inputs, dispatch.WorkflowInput{Attempt: id, Attests: true})
+			}
+			got, err := taskLaunchBinding(inputs, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, role)
+			if err != nil || got.Repository != repo || got.Revision != joined {
+				t.Errorf("%s with attested inputs %v binds %s at %s (%v), want %s at the joined revision %s", role, order, got.Repository, got.Revision, err, repo, joined)
+			}
+		}
+	}
+	check := dispatch.WorkflowAttempt{Task: "test", Definition: dispatch.WorkflowTask{Role: "tester"}}
+	check.Inputs = []dispatch.WorkflowInput{{Attempt: "join"}, {Attempt: "a", Attests: true}, {Attempt: "b", Attests: true}}
+	t.Run("needed join", func(t *testing.T) {
+		got, err := taskLaunchBinding(inputs, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "tester")
+		if err != nil || got.Repository != repo || got.PullRequest != 0 || got.Revision != joined {
+			t.Fatalf("tester needing join and attesting a and b binds %s#%d at %s (%v), want %s without a pull at %s",
+				got.Repository, got.PullRequest, got.Revision, err, repo, joined)
+		}
+	})
+	t.Run("no covering input", func(t *testing.T) {
+		check := check
+		check.Inputs = check.Inputs[1:]
+		got, err := taskLaunchBinding(inputs, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "tester")
+		if got.Revision != "" || err == nil || !strings.Contains(err.Error(), `task "test" attests inputs a, b`) ||
+			!strings.Contains(err.Error(), "different revisions and none contains the others") {
+			t.Fatalf("tester with divergent inputs a and b binds %q (%v), want a refusal naming the task, inputs and cause", got.Revision, err)
+		}
+	})
+	t.Run("incomparable covering inputs", func(t *testing.T) {
+		snapshot := inputs
+		second := inputs.Attempts[2]
+		second.ID = "second-join"
+		second.Report = &report.Receipt{Facts: report.Facts{Commit: "4444444444444444444444444444444444444444"}}
+		snapshot.Attempts = append(snapshot.Attempts, second)
+		check := check
+		check.Inputs = append(check.Inputs, dispatch.WorkflowInput{Attempt: second.ID})
+		got, err := taskLaunchBinding(snapshot, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "tester")
+		if got.Revision != "" || err == nil || !strings.Contains(err.Error(), "different revisions and none contains the others") {
+			t.Fatalf("tester needing two incomparable joins binds %q (%v), want a refusal naming the lack of a unique revision", got.Revision, err)
+		}
+	})
 }
 
 func TestDefaultCheckLaunchWaitsForTheOpeningPullRequestHead(t *testing.T) {
@@ -537,7 +628,7 @@ func TestFailedTesterReportStartsTheReturnedImplementerOnItsConfirmedPull(t *tes
 	if _, err := st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION",
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION",
 		projectID: r.project, outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
 	read := func() dispatch.WorkflowSnapshot { return readTypedPlan(t, client, issue) }
 	take := func(task string) (dispatch.WorkflowSnapshot, dispatch.WorkflowTaskSlot) {
@@ -658,13 +749,21 @@ func TestFailedTesterReportStartsTheReturnedImplementerOnItsConfirmedPull(t *tes
 	observePull(renamed, secondHead, observedAt.Add(time.Second))
 	// A pull update wakes check publication. Read the launch offer after that work
 	// changes readiness, as the daemon does on the resulting check-state event.
-	var returned dispatch.WorkflowSnapshot
 	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "Dispatch to publish checks for the renamed pull", func() bool {
-		returned = read()
-		return slices.ContainsFunc(returned.Checks, func(check dispatch.WorkflowCheckSet) bool {
+		return slices.ContainsFunc(read().Checks, func(check dispatch.WorkflowCheckSet) bool {
 			return check.Repository == renamed && check.Head == secondHead && check.Current
 		})
 	})
+	taken := read()
+	facts, slots, _ := taskGraphInputs(taken, taskIssueFacts{admitted: true}, typedPlanSlot(t, taken, "work").TeamRun, time.Now())
+	returns := slices.DeleteFunc(taskgraph.Decide(facts), func(action taskgraph.Action) bool { return action.Kind != taskgraph.Return })
+	if len(returns) != 1 || returns[0].Attempt != first.Run {
+		t.Fatalf("the daemon decided the returns %+v after tester report %s, want one of attempt %s", returns, failed.ID, first.Run)
+	}
+	if err := w.returnSelectedTask(ctx, taken, slots[returns[0].Task], returns[0]); err != nil {
+		t.Fatalf("return the failed implementation: %v", err)
+	}
+	returned := read()
 	offered := typedPlanSlot(t, returned, "work")
 	next, found := taskAttemptOf(returned, offered.Attempt)
 	if !found || !offered.LaunchReady || !next.Current || next.ID == first.Run || next.Previous != first.Run ||

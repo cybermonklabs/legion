@@ -1639,9 +1639,44 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 	return w.prepareIssueOn(ctx, issue, recorded, observe)
 }
 
+func (w *workflowRuntime) taskSnapshotOnce(issue string) taskSnapshotRead {
+	var read *dispatch.WorkflowSnapshot
+	return func(ctx context.Context) (dispatch.WorkflowSnapshot, error) {
+		if read == nil {
+			snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue)
+			if err != nil {
+				return snapshot, err
+			}
+			read = &snapshot
+		}
+		return *read, nil
+	}
+}
+
+type taskSnapshotRead func(context.Context) (dispatch.WorkflowSnapshot, error)
+
+func (w *workflowRuntime) readTaskBinding(ctx context.Context, read taskSnapshotRead, issue intake.DispatchIssue, recorded record.Issue) (intake.DispatchIssue, error) {
+	if issue.TaskBoundKnown || w.taskIssues == nil || w.engine == nil || issue.Parent == "" || !w.engine.LeavesTaskRootStatus(recorded, issue) {
+		return issue, nil
+	}
+	snapshot, err := read(ctx)
+	if err != nil {
+		return issue, fmt.Errorf("read whether a task of its parent binds the root %s: %w", issue.Key, err)
+	}
+	if snapshot.Issue != issue.Key || snapshot.Project != w.dispatchProject || snapshot.Revision < issue.Seq {
+		return issue, fmt.Errorf("Dispatch workflow of %s at revision %d does not cover the root %s at revision %d",
+			snapshot.Issue, snapshot.Revision, issue.Key, issue.Seq)
+	}
+	err = setReopenTaskBinding(&issue, admit.TaskBoundParent(snapshot))
+	return issue, err
+}
+
 func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
 	var err error
 	if recorded != nil {
+		if issue, err = w.readTaskBinding(ctx, w.taskSnapshotOnce(issue.Key), issue, *recorded); err != nil {
+			return issue, err
+		}
 		if !issue.StatusChanged && issue.FoldedCloseSeq == 0 && canReadFold(*recorded, issue.Status) {
 			// A later edit can arrive before the close. Read the status event before
 			// applying the edit so it cannot be mistaken for an ordinary close.
@@ -2051,7 +2086,7 @@ func (w *workflowRuntime) listingAncestry(ctx context.Context, listed []dispatch
 	records := recordsByKey(issues)
 	walk := make(ancestry, len(listed))
 	for _, summary := range listed {
-		walk[summary.Key] = intake.ParentKey(summary.Parent)
+		walk[summary.Key] = dispatch.Issue{Key: summary.Key, Parent: summary.Parent, Status: summary.Status, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq}
 	}
 	return records, walk, nil
 }
@@ -2077,7 +2112,7 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 		return issue, fmt.Errorf("read the queued roots whose chain holds %s: %w", issue.Key, err)
 	}
 	if len(roots) != 0 && recorded != nil {
-		walk[issue.Key] = issue.Parent
+		walk[issue.Key] = dispatch.Issue{Key: issue.Key, Parent: record.ParentOf(issue.Parent)}
 	}
 	for i := range roots {
 		root := &roots[i]
@@ -2098,7 +2133,7 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 	return issue, nil
 }
 
-type ancestry map[string]string
+type ancestry map[string]dispatch.Issue
 
 func (w *workflowRuntime) chainOf(ctx context.Context, walk ancestry, key, parent string) ([]string, error) {
 	return dispatchChain(ctx, walk, key, parent, w.dispatch.IssueRow)
@@ -2114,16 +2149,15 @@ func dispatchChain(ctx context.Context, walk ancestry, key, parent string,
 			break
 		}
 		chain = append(chain, ancestor)
-		next, ok := walk[ancestor]
+		shown, ok := walk[ancestor]
 		if !ok {
-			shown, err := readRow(ctx, ancestor)
-			if err != nil {
+			var err error
+			if shown, err = readRow(ctx, ancestor); err != nil {
 				return nil, fmt.Errorf("read %s from Dispatch, an ancestor of %s: %w", ancestor, key, err)
 			}
-			next = intake.ParentKey(shown.Parent)
-			walk[ancestor] = next
+			walk[ancestor] = shown
 		}
-		ancestor = next
+		ancestor = intake.ParentKey(shown.Parent)
 	}
 	return chain, nil
 }

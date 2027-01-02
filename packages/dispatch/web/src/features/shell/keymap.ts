@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
+import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { MODIFIER_KEYS } from "../../lib/modifier-keys";
 
@@ -218,9 +219,7 @@ function chordText(
   return { prefixes, whole: presses.join(" ") };
 }
 
-export const PANEL_ATTRIBUTE = "data-anchored-panel";
 const IN_PANEL = `[${PANEL_ATTRIBUTE}]`;
-export const WAITING_PANEL_ATTRIBUTE = "data-waiting-panel";
 const WAITING_PANEL = `[${WAITING_PANEL_ATTRIBUTE}]`;
 export const LIST_TRIGGER = '[aria-haspopup="listbox"]';
 

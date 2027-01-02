@@ -420,11 +420,17 @@ const ASK_RESPONDS_TO_RULE =
   "responds_to places the ask beside an earlier ask or comment of its issue's conversation tree: name no project, artifact or anchor with it.";
 const COMMENT_RESPONDS_TO_RULE =
   "responds_to places the comment beside an earlier ask or comment of its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
+const ASK_REFUSAL_RULE =
+  "Give refusal (--refusal) only with force (--force): it names the refusal that you read before you ask again.";
 const AFTER_RULE =
   "after goes with under: it names the node right above the new place among the nodes right under under's node, or the under address itself for the first place.";
 
 function afterHasUnder(input: Readonly<Record<string, unknown>>): boolean {
   return input["after"] === undefined || input["under"] !== undefined;
+}
+
+function refusalHasForce(input: Readonly<Record<string, unknown>>): boolean {
+  return input["refusal"] === undefined || input["force"] === true;
 }
 
 function standsUnderAlone(
@@ -451,10 +457,11 @@ function askProblem(value: unknown): string | undefined {
       ASK_RESPONDS_TO_RULE,
     ],
     [afterHasUnder(value as Readonly<Record<string, unknown>>), AFTER_RULE],
+    [refusalHasForce(value as Readonly<Record<string, unknown>>), ASK_REFUSAL_RULE],
   ]);
 }
 
-const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${ASK_RESPONDS_TO_RULE} ${AFTER_RULE}`;
+const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${ASK_RESPONDS_TO_RULE} ${AFTER_RULE} ${ASK_REFUSAL_RULE}`;
 
 const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => askProblem(value) === undefined,

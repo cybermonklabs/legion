@@ -250,8 +250,34 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - Different issues can reconcile at the same time, with work for one issue ordered by that issue's revision and key.
   Admission, pause and release keep their own records.
-  Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
+  Task reconciliation takes no shared project lock, except to apply a fact, or to record a changed priority, the new parent of a root or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
+
+- A pass of admission gives a starting slot only to an issue that it has read at Dispatch.
+  Two passes read the waiting issues, the owed pass and the pass over a listing.
+  Each also reads the project's order there, last and right before its transaction (`readOrderForPass`), because the event that carries the order can come after the event that freed the slot.
+  So the order is never older than what the pass knows of the issues, and no transaction waits for Dispatch.
+  The pass over the listing at the daemon's start reads the order after its transaction, because that transaction marks the stored order as unread.
+  For a session's `todo` of a child, a pass reads the child's parent alone, and it can give the parent a slot by the order the daemon has.
+
+- A read of the order that fails or takes too long holds no slot back: the daemon writes a warning, and the pass goes by the order it has.
+  The owed pass waits for the order at most `owedPassOrderLimit`, and a listing at most `listingOrderLimit`.
+  The listing's limit is shorter, because an issue is in the line only after its listing and the listings run one after another.
+  No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
+  A Dispatch without the route has no order to give, so there the daemon writes no warning.
+
+- Three cases can cost an issue its place for one slot.
+  Nothing else is lost, but the issue can then wait long, because a slot is held for the whole run of a tree.
+  A slot that comes free between the read of the order and the transaction goes by the order that was read.
+  An issue that goes to `todo` is not in the line until its listing has read the order, and the listing that runs before it: at most about two seconds, however many issues wait, because one listing takes all of them.
+  A slot that comes free in that time can go to an issue below it.
+  An issue that becomes ready after the owed pass has read the issues, by a person's answer or because its blocker ended, can be passed over by that pass.
+
+- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
+  The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+  Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
+
+- Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
 
 - When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.
   The issue worker applies events with separate workflow effects.
@@ -491,6 +517,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An `issue.stopped` notice can leave out the stopped ancestor, where the daemon may not know that issue.
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
+  A listing newer than the record of a root that waits or runs at `todo` offers each stop in the log between them to the issue worker and leaves the record where it stands, so the root neither starts nor runs on over that stop (`listingPassesStopOfRoot` in `internal/daemon/listed_writes.go`).
+  It reads that log once for each newer revision (`rootLogReadOnce`), because a queue can hold many roots and each comment raises a revision.
+  Of a running root it reads the log only at `todo`, so a park that another actor moves on to `in_progress` before the daemon reads either stops nothing.
   A listing that shows a stopped issue at `todo` records that status at the move it proves, and no later than a `todo` the record shows whose event has not arrived; that event still resumes the stop, once.
   On the task route, a stopped root's own `todo` whose event never arrives reaches the issue worker's custody write from the read that shows it, a snapshot reload or a listing; that write clears the stop on it only where no later stop of the root (a move to a parked status or the removal of the `legion` label) follows it in the root's own log.
   Resuming a parent does not resume its stopped descendants.
@@ -507,6 +536,60 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
   Dispatch's typed answer alone decides whether a native issue takes a slot.
   Its visible unfinished blockers and their source revision are kept separately for display; no admission decision reads that copy.
+
+- A root of its own tree stays one when a person links it under another issue: the link alone binds it to nothing, and a parent task that Dispatch serves holds its start only after a verified close.
+  So its architect starts after a readmission whatever parent link the root has, and an edit of that link after the `todo` takes nothing back.
+  The architect waits while Dispatch's log holds a stop, a close, a park, a move to triage or the removal of the `legion` label after that `todo`, also one the daemon has not taken yet.
+  Such a wait hands that change to the issue worker at its own event (`checkArchitectProcessStart` in `internal/daemon/launchgate.go`): no listing reads the log of a root at `in_progress`, so the root would keep its slot and never start.
+  A close is taken so too where Dispatch shows the root open again by a move that is no `todo`, such as one to `in_progress`: the root stands closed, in whatever order its events are read, until the next `todo` (`takeCloseThatHoldsStart` in `internal/daemon/task_reconcile.go`).
+  A listing that would readmit a root asks the same function first: where it names a stop, the listing hands that stop to the issue worker and readmits nothing (`todoMoveProof` in `internal/daemon/listed_writes.go`).
+  Where Dispatch answers with a log that cannot be used, the architect of a root with no verified close starts and the daemon logs a warning, because no later read repairs such a log; after a verified close the start waits, unless Dispatch's workflow read names that `todo`.
+  A later `todo` frees the start once the label is set: any `todo` where only a close holds it, else one of a person or one that the daemon writes for a person.
+  A move forward after the `todo`, such as one to `in_progress`, holds no start, whoever made it (`TaskRootStartHeldBy` in `internal/intake/task_issue.go`).
+
+- A link of a root to a parent makes the daemon record that parent, in its copy of Dispatch's issues too, which decides whether a parent waits for a child.
+  For a root that waits in the queue it records the chain above it as well, which holds the root while a tree above it is live.
+  An older event that the daemon reads after a newer edit of the parent leaves that newer parent in place (`applyRootParent` in `internal/daemon/task_reparent.go`).
+  It also makes the daemon tell the root and the architect of that parent's live tree once that the root stays its own tree.
+  It moves nothing else of the record: a close, a stop or a `todo` in Dispatch's log that the daemon has not taken is still read and taken later, as for a root with no parent (`TaskRootNeedsHistory` in `internal/record/record.go`).
+  The catch-up of one of the daemon's own status writes reads the events of the issue alone, and no result of a check.
+  So the daemon first takes a verified close below that write, with the failed checks of its closed period (`catchUpRootOwnWrite` in `internal/daemon/task_reconcile.go`).
+  A stop is taken also when the log before it shows a history that the daemon cannot settle; only a read that Dispatch may still answer makes it wait.
+  A log that Dispatch refuses, or that the daemon cannot decode, is an answer too: the stop is taken without what came before it (`TaskLogUnanswered` in `internal/intake/task_issue.go`), since a person must be able to stop every root.
+  A close that the daemon missed below a removed label is taken first, so the retro of that close goes on; before any other stop it is not taken, since its proof would hold a later `todo` of a person (`takeCloseBeforeStop` in `internal/daemon/task_reconcile.go`).
+  A listing decides on a root in full: where Dispatch does not answer a read that the decision needs, the listing applies nothing to the root, and the issue reconcile decides on it again.
+  Where Dispatch answers with a log that no later read repairs, such as one with a gap, the listing takes the close it shows with no word of its checks (`ErrTaskLogUnusable` in `internal/intake/task_issue.go`).
+  The daemon reads no such history for a root that a parent task binds: it takes a stop or a `todo` at that event alone, which a listing hands to the issue worker where the event was lost, and a session's `todo` never ends a verified close from before the binding (`NeedsTaskRootReopen` in `internal/workflow/task_root_reopen.go`).
+  A `todo` by the project's controller reopens the verified close of a root only straight from `done`; a person's `todo` does so from any status.
+  A close of a root with no parent that only a listing showed carries no such proof, so there any `todo` starts the root.
+  A `todo` that reopens nothing still leaves the close before it to be taken: the root stops, and the daemon logs why it stays closed.
+
+- A listing that shows the `legion` label gone stops the issue and releases every issue beneath it, as the delivered removal does, though a listing names nobody: Dispatch lets only a person or the project's controller remove that label.
+  Where the same listing shows the issue parked or closed too, the daemon takes the removal first and then the status, so the issues beneath are released (`labelRemoved` in `internal/workflow/engine_dispatch.go`).
+  A root that lost its label is stopped also where the listing shows it at `todo`, with a parent link or without one.
+  The removal is taken at its own event also where the issue has closed since, so a stop from above that came later does not hide it.
+  A label that comes back starts nothing by itself, also where the daemon never read its removal: a person sets the label and a new `todo`.
+  An issue in its parent's tree that gets its first label after a stop of that parent is readmitted at the event of that label, so the older stop does not end the new run (`LegionLabelAddedAfter` in `internal/intake/status_change.go`).
+  A stop that the issue worker has not taken yet goes first, also where one listing shows both.
+
+- A stop that the daemon takes from a listing or another read applies only while the record is behind that read: the events that moved the record past it carry whatever stop still holds.
+  A later stop raises the place in the log of the stop that already holds a root, whoever set that one, so a `todo` older than either stop clears nothing (`HoldStopSeq` in `internal/record/store_issue_writes.go`).
+  The walk of a stop marks it as taken on each issue that it reaches, also on a root that another stop holds.
+  The notice of that stop still ends the run of a root where it is newer than the `todo` that started the root since (`noticeEndsReadmission` in `internal/workflow/linger.go`).
+  A notice that the daemon reads while the issue stands closed is used up only once the daemon knows that no move out of `done` waits before it, so it still ends the run that an older `todo`, read later, starts.
+  A root without its `legion` label uses the notice up at once, because no such move gives it a slot (`WithStopNoticeHistory` in `internal/workflow/linger.go`).
+
+- A `todo` that clears the stop of a root brings the root back in the same transaction, also where the record has already read past that `todo`; admission then takes the title, the parent and the rank from the record (`applyObservation` in `internal/admit/admit.go`).
+  Two steps would leave a root with no stop and no run, which no later read can tell from a finished one.
+  Where the record has read a close after that `todo`, the stop goes and the root stays closed.
+  A close without proof that a later `todo` reopened takes nothing from a missed `todo` before it (`TaskRootTodoSuperseded` in `internal/intake/task_issue.go`).
+  A listing that shows a stopped root at `todo` compares from the last stop that the record applied and not from how far the record has read, so a `todo` whose event never arrives still counts, and a stop after it wins.
+  It does so also where the listing shows a status that the root moved on to after that `todo`; there it reads no log for a root that runs with no stop.
+
+- A close of a root with a parent that only a listing shows is recorded with the proof of its checks, which the daemon reads once from the event of that close (`listedVerifiedClose` in `internal/daemon/task_admission.go`).
+  For a root with no parent the listing reads no log: it takes the close without that proof, and Dispatch's workflow read then names the verified close and the `todo` that may reopen it (`rootTodoAfterListedClose` in `internal/daemon/task_lifecycle_snapshot.go`).
+  Where Dispatch answers that read with a log that cannot be used, the close is taken without the proof and the daemon logs a warning, because a root that Dispatch shows closed must not run on; a session's `todo` can then reopen it.
+  Where Dispatch does not answer, the listing applies nothing to the root, and the issue reconcile decides on it again.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
@@ -583,6 +666,17 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A defect found after delivery is a new task of the issue's plan.
   Cancellation and manual close convey neither delivery nor a pass.
 
+- After an issue's close, the daemon starts one kind of queued task worker alone: the issue's own retro, where that retro is a task in Dispatch whose attempt is current and whose team holds its plan.
+  It starts none once the cleanup of the issue's tree is reserved, and asks for that again right before the process (`TreeCleanupBegun`).
+  Every close spares the retros that the daemon would start after it and a retro already at work, whoever made the close and also where the daemon first sees it in the project's list, and a verified close spares an agent still running a previously taken Dispatch production task too (`heldTaskCloseWorkers` in `internal/daemon/task_reconcile.go`).
+  A close that reaches the engine without that list, as `close_root` does on a root that Dispatch already shows `done`, stops the retro's worker once, and the next read of the issue starts it again.
+  A root that leaves the workflow, by a close, a park or the loss of its label, passes over each child that the daemon's own record holds as closed, so such a child's retro goes on (`beginLinger` in `internal/workflow/linger.go`).
+  On tmux, where no pod pass runs, an agent that such a child still holds stays until a linger of the tree ends.
+  A start that the wake pacing holds says at that moment whether it is the issue's own retro (`supervise.TaskStart`), and a close before its turn then leaves its machine in memory until the turn is spent.
+  Each waiting retro of the issue keeps its machine too while its pod waits for an update round, since a sweep opens that round only for a machine in memory; it goes once a read of the issue succeeds (`keepWaitingRetro` in `internal/daemon/task_launch.go`).
+  Whichever launch builds the issue's next pod gives a slot to each retro whose launch is open then, so one round serves them all (`OpenRetroClaims` in `internal/store/tree_lifecycle.go`).
+  The grant route mints for that retro after the close, only for the process that runs its open launch (`lingerKeeps` in `internal/api/credentials.go`).
+
 - The daemon submits no pull request merge and changes no merge setting.
   A merger report can lead the daemon to read GitHub.
   The protected merge evidence comes from GitHub.
@@ -619,6 +713,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
+  Launcher warnings about a worker's overdue call, unsaved conversation or unanswered report wait for the executing team's architect when the team has that role.
 
 - The settings list (`PI_CONFIG_FILES`) of a role that the daemon starts on Oh My Pi is never empty, and neither is that of a check that reads the settings of these roles.
   Oh My Pi fills an empty list from an `.env` file, the checkout's among them, so a repository could name settings that count as the operator's.
@@ -694,8 +789,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A pod-update message is no news.
   The lifecycle outbox delivers deadline wakes under tmux and Kubernetes.
   When the wake time comes and the process that declared the wait is gone, the daemon ends the wait and sends no wake, so that the next launch of the attempt starts.
-  For an agent whose launcher says its turns, the start of a turn after the one that declared the wait ends the wait, and a compaction is no such turn.
-  The daemon compares the two at each read of the issue, and reads it when a turn starts and when the end of a turn is saved.
+  For an agent whose launcher says its turns, the start of a turn after the one that declared the wait ends the wait, unless the turn is no work of the agent.
+  The daemon compares the two at each read of the issue, and reads it when a turn starts, when that turn first asks the model and when the end of a turn is saved.
   A wait for the agent's own background job (`own_job`) ends as soon as its process is gone.
   While the wait stands, the daemon also holds the message that a task waits for this agent, because that message would start a turn and so end the wait.
   It asks Dispatch again every 30 seconds and sends the message when the wait has ended, however it ended.
@@ -705,9 +800,24 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Otherwise, releasing the slot would hold starts for tasks that are not waiting.
   A release for declared waits writes its time on each of them, and that time on any run of the issue's current generation lets the slot come back without a free one.
 
+- A declared wait does not end while a person's stop holds the worker that declared it: neither its time nor the end of its blockers starts a stopped worker.
+  `legion claims retry` queues a start of the worker behind the stop.
+  From then on the stop keeps no wait: the same transaction ends a wait whose time came or whose blockers are done, and the worker hears of it once.
+  So the issue gets back the admission slot that it gave up for the wait, and the start of the retry, which lifts the stop, can need that slot.
+  The word of a wait that ended just before the stop stays in the outbox until then.
+
+- A turn is no work of the agent when it is a compaction or when its program asks the model nothing in it, such as `/context`, which Claude Code answers itself.
+  The agent hears nothing of such a turn, so a declared wait stands and still wakes the agent, and the time since which the issue is quiet goes on.
+  The launcher says so with `unasked` in its state and in the end of the turn, and says the state again without it at the first request to the model.
+  A turn that a person stopped is work, also before its first request: its end never says `unasked`, so it ends the wait.
+  A launcher that does not send the field counts each turn except a compaction as work.
+
 - An agent that takes its tasks by command gets one message for each launch, and the daemon repeats none on a timer (`taskwayNotices`).
   The idempotency key names the issue, the attempt and the launch, and Envoy gives a message whose key it knows to nobody a second time.
   The daemon publishes the same message again, with the same key, when the publish failed, when the daemon starts, and when a pause of the project ends.
+  It can know the session of a launch before the agent registers it, and Envoy then refuses the message and keeps nothing of it.
+  A refused message goes out again when the session registers, and every 30 seconds until Envoy takes it.
+  Each message that Envoy takes has a line in the daemon's log, with the session, the launch and the cause.
   It sends nothing to an agent that has read its task, which Dispatch says.
   Envoy's report `delivery_ready` says that messages reach a session again after they may not have, so a message from before it can be lost.
   The daemon then sends the message again at once, under a key that also carries the time of the report (`taskwayNotices.reached`).
@@ -930,7 +1040,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Task text follows the receiving pod's recorded checkout.
   For a scoped issue, the daemon waits for the ready owner's verified checkout before saving the first acceptance notice.
   Before displacing a live pod that needs a new clone, the daemon checks the destination repository cache.
-  This includes replacement for a changed worker stream and relabelling a carried issue for its new tree.
+  This includes replacement for a changed worker stream, and the relabel of a Sandbox whose issue has no home tree.
   An unavailable repository cache holds the replacement too if the new pod needs it.
   A role that needs a different checkout waits for that pod's update round before it starts.
 
@@ -955,13 +1065,22 @@ Where the disk lacks entries of that list and the transcript there holds no word
   If the Event write fails in another way, or the mark cannot be written, a later daemon tells the refusal again.
   A launch under `codex_issues` that waits at the limit adds one to the counter `legion_kept_volume_limit_refusals_total` once for each wait, not at each try.
 
+- An issue's Sandbox belongs to the tree where the issue lives now (`sandboxHome`, `internal/runtime/sandbox/cleanup.go`).
+  The cleanup of the tree that the issue left keeps that Sandbox, with its pod and its disk.
+  The Sandbox gets the new tree's label only once no worker of the issue can still run outside that tree.
+  A Sandbox labelled with its issue's own key while no tree of that key is live has no old tree to wait for, so it gets the label at once.
+  A root that is back in todo and waits for its slot keeps its tree's Sandboxes, also after that tree's last cleanup is confirmed.
+  If it leaves that wait for backlog, icebox or a close, the orphan sweep deletes them once that cleanup is confirmed.
+  A launch that still names the old tree is refused before it takes, makes or relabels a Sandbox (`refuseLeftTree` and `launchOfLeftTree`, `internal/runtime/sandbox/relaunch.go`).
+
 - No pod is released for idle time.
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
-  A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless it keeps an agent running (`leave`, `beginLinger`, `internal/workflow/linger.go`).
-  At verified close, a retro or an agent still running a previously taken Dispatch production task can keep its pod to finish and report.
+  A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless it keeps an agent running or a retro that has yet to start (`leave`, `beginLinger`, `internal/workflow/linger.go`).
+  After any close a retro can keep its pod to finish and report, and after a verified close so can an agent still running a previously taken Dispatch production task.
   A close as `done` closes any open production check in the daemon as `not_run`.
   A merged child leaving the workflow without closing can still have a worker for an open daemon check.
-  While its tree runs on, a separate cleanup pass closes such a pod that still stands, without reading its workspace either.
+  A separate cleanup pass closes such a pod that still stands while the child's tree runs on, and the pod of each issue that closed in a tree that lingers, without reading its workspace either.
+  It asks Dispatch whether a retro that is a task there still stands, and keeps the pod where it gets no answer.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.
@@ -1291,6 +1410,19 @@ When the daemon sees the `max-deliver-one` line gone after it set the limit, it 
 A release build opens its wake readers with no delivery limit, even where a test build left one, and never sets one.
 Each of these two lines does this to one wake, and to another only after the daemon has seen the line gone and then back.
 Like a hold, each takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.
+While a line `hold-all-wakes <reader>` names one of the daemon's own wake readers, the daemon holds every wake of that reader that it would acknowledge, each apart from the others, and reports each in progress (`+WPI`) at once and at each heartbeat.
+Like a hold, it takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge, and while it is in the file the one-wake lines of that reader take no wake.
+A cue line `answer-wake <reader> <wake> <answer> [<time>]` gives one of these held wakes its answer.
+`<wake>` is the wake's stream sequence, or `first`: the reader's oldest held wake.
+A `first` cue answers one wake, and another only after the daemon has seen the line gone and then back, so the reader's next wake stays held while the cue stays.
+`<answer>` is `+ACK`, `+OK`, `empty`, `+NXT`, `+TERM`, `-NAK` or `+WPI`, sent on the wake's reply subject.
+The daemon sends `+ACK` and `+TERM` as it does for its own acknowledgement and give-up, and publishes the other payloads itself, because `jetstream.Msg` sends no `+OK`, empty payload or `+NXT`, and after its `Nak` it refuses the acknowledgement that ends the hold.
+`+ACK`, `+OK`, an empty payload, `+NXT` and `+TERM` settle the wake, and the daemon does nothing more with it; the `+NXT` names no reply subject, so no next message goes to one.
+After `-NAK` the daemon ignores the wake's deliveries again and sends it nothing more, and a `+WPI` cue keeps the wake in progress, also after the `hold-all-wakes` line goes.
+A `-NAK` cue first sets the reader's delivery limit to 1 while a `max-deliver-one` line of that reader is in the file, and the daemon lifts the limit when that line goes, as for `max-deliver-one` alone.
+`<time>` is an RFC 3339 time, such as `2027-01-02T01:09:00Z`: the cue names no wake before it, so the daemon gives the answer at the first heartbeat at or after it, and at once where the time is past or absent.
+When no `hold-all-wakes` line and no cue holds a held wake, the daemon acknowledges it.
+A test changes the file in one step, as a ConfigMap update does, so that no read sees it half written.
 
 `cmd/legion-store-check` rehearses a project's move to this build on a dump of its store.
 It restores the dump on the scratch PostgreSQL server that `SCRATCH_DSN` names, runs the build's migration and the store-only part of its boot on copies, and compares every row before and after.

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -53,6 +54,8 @@ type workflowRuntime struct {
 	architectStarts                                         sync.Map
 	admissionWaits                                          sync.Map
 	stopReleases                                            sync.Map
+	lostRetros                                              sync.Map
+	waitingRetros                                           sync.Map
 	engine                                                  *workflow.Engine
 	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
 	admission                                               *admit.Admission
@@ -138,6 +141,7 @@ type workflowRuntime struct {
 	owedPasses                                              *owedPassTimer
 	retainedRelist                                          *retainedRelist
 	owedRest                                                time.Duration
+	orderReadLimit                                          time.Duration
 	outboxSweep                                             time.Duration
 	holdWarnAfter, holdWarnEvery                            time.Duration
 	reconnectPollInterval, reconnectWarnEvery               time.Duration
@@ -438,6 +442,20 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 	return nil
 }
 
+const (
+	owedPassOrderLimit = 4 * time.Second
+	listingOrderLimit  = time.Second
+)
+
+func (w *workflowRuntime) readOrderForPass(ctx context.Context, limit time.Duration) {
+	limit = cmp.Or(w.orderReadLimit, limit)
+	read, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	if err := w.readRankOrder(read); err != nil && ctx.Err() == nil {
+		w.log.Warn("could not read Dispatch's committed order before an admission pass, so the pass goes by the order the daemon has", "limit", limit, "error", err)
+	}
+}
+
 func (w *workflowRuntime) readRankOrder(ctx context.Context) error {
 	reader, ok := w.dispatch.(dispatch.RankOrderClient)
 	if !ok {
@@ -504,6 +522,11 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 		labelledTriageRoot := fact.LabelledTriageRoot()
 		switch {
 		case records[summary.Key] != nil || fact.Status == "todo":
+			if recorded := records[summary.Key]; recorded != nil {
+				if fact, err = w.readTaskBinding(ctx, w.taskSnapshotOnce(fact.Key), fact, *recorded); err != nil {
+					w.log.Warn("could not read whether a task binds the listed root; its status waits for the next read", "issue", fact.Key, "error", err)
+				}
+			}
 			prepared, err := w.prepareListed(ctx, records, walk, fact, boot)
 			if err != nil {
 				return nil, nil, fmt.Errorf("prepare the repository of %s for admission: %w", summary.Key, err)
@@ -512,7 +535,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 			fact.RepositoryRefusal, fact.RepositoryRefusalKind = prepared.RepositoryRefusal, prepared.RepositoryRefusalKind
 			fact.PreparedAgainst = prepared.PreparedAgainst
 			if recorded := records[summary.Key]; recorded != nil {
-				change, moved, err := w.listingWrite(ctx, recorded, fact)
+				change, todo, err := w.listingWrite(ctx, recorded, fact)
 				if w.listedWriteLeftOut(summary.Key, err, reconcile, reconcile && !issueStale(*recorded, summary)) {
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
@@ -520,33 +543,14 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 				if err != nil {
 					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
 				}
-				if moved == 0 && listingReadmits(*recorded, fact) {
+				if todo.move == 0 && listingReadmits(*recorded, fact) {
 					w.log.Info("workflow: a listing re-admits no issue whose Dispatch event log proves no move back to todo; the retry after the boot reads it again",
 						"issue", summary.Key, "listed", summary.LastSeq, "recorded", recorded.LastDispatchSeq)
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
 				}
-				fact.TodoMoveSeq = moved
-				if change != nil {
-					fact.DaemonActor = change.DaemonActor
-					fact.CancelledCloseSeq = change.CancelledCloseSeq
-					fact.FoldedCloseSeq = change.FoldedCloseSeq
-					if change.Actor.Person() {
-						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
-					}
-					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
-						if change.Parks {
-							fact.StatusMoveSeq = change.Seq
-						}
-					}
-					if change.Requester != "" {
-						fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
-					}
-					if change.Parks {
-						fact.ParkSeq = change.Seq
-					}
-				}
+				fact.TodoMoveSeq, fact.FirstLabelSeq = todo.move, todo.label
+				attributeListedChange(&fact, change)
 			}
 		case labelledTriageRoot:
 			fact.LabelSetter, err = w.labelSetter(ctx, summary.Key)
@@ -632,6 +636,30 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 		w.reclaimRecoveryOrOweIt(parent)
 	}
 	return refused, leftOut, nil
+}
+
+func attributeListedChange(fact *intake.DispatchIssue, change *intake.StatusChange) {
+	if change == nil {
+		return
+	}
+	fact.DaemonActor = change.DaemonActor
+	fact.CancelledCloseSeq = change.CancelledCloseSeq
+	fact.FoldedCloseSeq = change.FoldedCloseSeq
+	if change.Actor.Person() {
+		fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
+	}
+	if change.Actor.Kind == "session" && !change.DaemonActor {
+		fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
+		if change.Parks {
+			fact.StatusMoveSeq = change.Seq
+		}
+	}
+	if change.Requester != "" {
+		fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
+	}
+	if change.Parks {
+		fact.ParkSeq = change.Seq
+	}
 }
 
 const recoveryMirrorBatchSize = 1024

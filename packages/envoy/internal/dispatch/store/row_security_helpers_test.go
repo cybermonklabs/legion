@@ -63,6 +63,11 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 		}
 	}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if event, owed := contentSeedEvents[table.name]; owed {
+			if _, err := tx.Exec(ctx, event); err != nil {
+				return fmt.Errorf("seed the event behind %s: %w", table.name, err)
+			}
+		}
 		for i, values := range rows {
 			row := maps.Clone(values)
 			if row == nil {
@@ -84,6 +89,12 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 		}
 		return facts.Follow(ctx, tx)
 	})
+}
+
+var contentSeedEvents = map[string]string{
+	"comment_thread_follows": `insert into events (issue_key, type, actor, payload, notify, seq)
+		select issue_key, 'thread.follower_added', '{"kind":"user","id":"carol"}', jsonb_build_object('comment_id', id, 'session_id', 'catalog-session'), false,
+			(select max(seq) + 1 from events) from comments where id = (select id from comments order by id limit 1)`,
 }
 
 func (l RowSecurityList) fillStatement(name string) (string, error) {

@@ -190,6 +190,7 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 	}
 	events = slices.DeleteFunc(events, func(event *report.TaskLifecycleEvent) bool { return event == nil })
 	slices.SortFunc(events, func(a, b *report.TaskLifecycleEvent) int { return cmp.Compare(a.Seq, b.Seq) })
+	root := claim.IsTreeRoot(local.Key, local.Tree)
 	var current *dispatch.Issue
 	for _, event := range events {
 		if event.Seq <= local.LastDispatchSeq || event.Seq > through || event.ID == applied {
@@ -199,6 +200,9 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 			if err := q.applyTaskCloseFact(ctx, snapshot, observedClose.Event, observedClose.Fact); err != nil {
 				return err
 			}
+			continue
+		}
+		if root && !snapshot.Open && (event.Cause != string(record.StopLabelRemoved) || event.By != snapshot.Issue) {
 			continue
 		}
 		if event == lifecycle.Resumed {
@@ -236,7 +240,13 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 			if stop.By == "" {
 				stop.By, stop.BySeq = record.HiddenAncestor, event.Seq
 			}
-			waiting, err := q.takeStopNotice(ctx, event.ID, stop)
+			if root && !snapshot.Labeled {
+				if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, stop); err != nil {
+					return err
+				}
+				continue
+			}
+			waiting, err := q.takeStopNotice(ctx, event.ID, stop, snapshot.Labeled)
 			if err != nil {
 				return err
 			}
@@ -444,7 +454,7 @@ func (q *taskIssueQueue) recoverSnapshotRootReopen(ctx context.Context, snapshot
 	if knownClose {
 		observed = intake.TaskCloseObservation{}
 	}
-	if err := q.applyRecoveredTaskClosedPeriod(ctx, observed, recovered); err != nil {
+	if err := q.applyRecoveredTaskClosedPeriod(ctx, snapshot, observed, recovered); err != nil {
 		return nil, false, err
 	}
 	resumed, err := q.applyTaskLifecycleFact(ctx, snapshot, recovered.Hint, recovered.Change, recovered.Issue, true,

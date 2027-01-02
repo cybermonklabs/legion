@@ -24,7 +24,8 @@ import (
 // issue keeps that first stop and still reaches what runs beneath it, and its claim keeps a replay of
 // it from applying after the issue's own todo. The local walk of a stop and Dispatch's notice of it
 // claim the same pair, byKey and the sequence of byKey's own event, so of the two, whichever comes
-// second applies nothing. It is no fence for the mark, which is first-writer-wins already; it fences
+// second applies nothing, except that the workflow still takes a notice that a root's own log holds
+// after the todo that started it. It is no fence for the mark, which is first-writer-wins already; it fences
 // the effects that run before the mark.
 //
 // A seq of zero or less is refused rather than claimed. A stop whose producer left out the source

@@ -215,6 +215,49 @@ func TodoPeriodOpenedUpTo(events []json.RawMessage, upTo int64) (int64, error) {
 	return 0, nil
 }
 
+// StoppedBetween reports whether the event log parks the issue or takes its legion label after after and before before.
+func StoppedBetween(events []json.RawMessage, after, before int64) (bool, error) {
+	for i, raw := range events {
+		var event dispatchEvent
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return false, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
+		}
+		if event.Type != "issue.updated" || event.Seq <= after || event.Seq >= before {
+			continue
+		}
+		change, _, err := decodeTaskIssueLifecycle(event)
+		if err != nil {
+			return false, &dispatch.EventLogError{Event: i + 1, Err: err}
+		}
+		if change.Parked || change.RemovedLabel {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// LegionLabelAddedAfter is the sequence of the newest event after after and up to upTo that gave the
+// issue its legion label, where the issue still carries it at upTo. It is 0 where no event did: an edit
+// of an issue that carried the label before it gives none.
+func LegionLabelAddedAfter(events []json.RawMessage, after, upTo int64) (int64, error) {
+	var added int64
+	carried := false
+	for event, err := range walkIssueEventsWhere(events, &eventBounds{after: after - 1, upTo: upTo}) {
+		if err != nil {
+			return 0, err
+		}
+		labeled := dispatch.CarriesLegionLabel(event.Labels)
+		switch {
+		case !labeled:
+			added = 0
+		case !carried && event.Seq > after:
+			added = event.Seq
+		}
+		carried = labeled
+	}
+	return added, nil
+}
+
 // StopNoticeBetween reports whether the event log holds a stop notice (issue.stopped) after after and
 // up to upTo.
 func StopNoticeBetween(events []json.RawMessage, after, upTo int64) (bool, error) {

@@ -82,8 +82,26 @@ func stopNeedsRelease(ctx context.Context, issue record.Issue) bool {
 	if issue.StoppedBy == "" {
 		return true
 	}
+	return taskStopMarked(ctx, issue.Key)
+}
+
+type clearedStopKey struct{}
+
+// WithClearedStop identifies the issue whose stop the task custody write clears earlier in the same
+// fact, on an authorized move back to todo.
+func WithClearedStop(ctx context.Context, cleared func(string) bool) context.Context {
+	return context.WithValue(ctx, clearedStopKey{}, cleared)
+}
+
+// StopCleared reports whether the task custody write of this fact cleared the stop of key.
+func StopCleared(ctx context.Context, key string) bool {
+	cleared, ok := ctx.Value(clearedStopKey{}).(func(string) bool)
+	return ok && cleared(key)
+}
+
+func taskStopMarked(ctx context.Context, key string) bool {
 	marked, ok := ctx.Value(taskStopMarksKey{}).(func(string) bool)
-	return ok && marked(issue.Key)
+	return ok && marked(key)
 }
 
 // fenced holds the members of the issue's tree the stop leaves as they stand: those whose claim of it
@@ -736,6 +754,14 @@ func taskCloseWorkerClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		if worker.Issue != issue.Key {
 			continue
 		}
+		if worker.Session == "" {
+			token, err := queuedCloseRetroClaim(ctx, tx, worker)
+			if err != nil {
+				return nil, err
+			}
+			kept = spareClaim(kept, token)
+			continue
+		}
 		var token claim.Token
 		err := tx.QueryRow(ctx, `
 			select c.token
@@ -744,7 +770,7 @@ func taskCloseWorkerClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 			join issues i on i.key = team.issue
 			join claims c on c.token = l.claim_token and c.issue = i.key
 			left join pending_task_deliveries d on d.claim_token = c.token
-			where l.issue = $1 and c.tree = $8 and c.project = $2
+			where l.issue = $1 and c.project = $2
 			  and l.task_key = $3 and l.attempt = $4::uuid and l.launch = $5 and l.team_run = $6::uuid
 			  and l.session = $7 and c.session = l.session and l.session <> '' and l.ended_at is null
 			  and i.stopped_by = '' and not c.over and c.state in ('ready', 'idle', 'working')
@@ -753,7 +779,7 @@ func taskCloseWorkerClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 			  and (d.claim_token is null or (d.delivery_id = l.binding_id::text and
 			       d.task_launch @> jsonb_build_object('delivery_id', d.delivery_id, 'issue', l.issue, 'task', l.task_key,
 			           'attempt', l.attempt, 'launch', l.launch, 'team_run', l.team_run, 'binding_id', l.binding_id)))`,
-			issue.Key, project, worker.Task, worker.Attempt, worker.Launch, worker.TeamRun, worker.Session, issue.Tree).Scan(&token)
+			issue.Key, project, worker.Task, worker.Attempt, worker.Launch, worker.TeamRun, worker.Session).Scan(&token)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
@@ -763,6 +789,23 @@ func taskCloseWorkerClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		kept = spareClaim(kept, token)
 	}
 	return kept, nil
+}
+
+func queuedCloseRetroClaim(ctx context.Context, tx pgx.Tx, retro intake.TaskCloseWorker) (claim.Token, error) {
+	var token claim.Token
+	err := tx.QueryRow(ctx, `
+		select coalesce(open.claim_token, $4)
+		from task_issue_custody team
+		join issues i on i.key = team.issue
+		left join lateral (select l.claim_token, l.launch from task_agent_launches l
+			where l.issue = team.issue and l.team_run = team.team_run and l.task_key = $2 and l.attempt = $3::uuid and l.ended_at is null
+			order by l.launch desc limit 1) open on true
+		where team.issue = $1 and team.team_run = $5::uuid and i.stopped_by = '' and (open.launch is null or open.launch >= $6)`,
+		retro.Issue, retro.Task, retro.Attempt, retro.Claim, retro.TeamRun, retro.Launch).Scan(&token)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return token, err
 }
 
 // stopsWork says whether a leave with this status stops the issue's work rather than closing it. It
@@ -810,6 +853,9 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		}
 	}
 	for _, member := range members {
+		if member.Key != root.Key && member.Closed() {
+			continue
+		}
 		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) || fenced[member.Key] {
 			continue
 		}
@@ -1062,8 +1108,9 @@ func stopEligibleForRelease(ctx context.Context, issue record.Issue, reaches map
 // fenceStop claims a stop that knows By's own sequence on one issue it reaches. The pair (By,
 // BySeq) is the one Dispatch's notice of the stop carries to each open descendant of By, so of the
 // local walk, that notice and a replay of either, whichever comes after the first finds the claim
-// and leaves the issue as it stands, also after the issue's own todo resumed it. It answers false
-// where the claim already stands. A stop with no sequence claims nothing and reaches each issue:
+// and leaves the issue as it stands, also after the issue's own todo resumed it, unless the notice
+// stands after the todo that started a root (noticeEndsReadmission). It answers false where the
+// claim already stands. A stop with no sequence claims nothing and reaches each issue:
 // ClaimStopSeen refuses a sequence of zero or less.
 func (e *Engine) fenceStop(ctx context.Context, tx pgx.Tx, key string, in record.StopInput) (bool, error) {
 	if in.BySeq <= 0 {
@@ -1324,8 +1371,9 @@ type stopNoticeHistory struct {
 	after int64
 }
 
-// WithStopNoticeHistory records that the issue worker found no pending move away
-// from done through the event before this notice, starting at the record's cursor.
+// WithStopNoticeHistory records that no move away from done waits before this notice: the issue
+// worker found none through the event before it, starting at the record's cursor, or the recipient is
+// a root without its legion label, which no such move starts.
 func WithStopNoticeHistory(ctx context.Context, notice intake.StopReached, after int64) context.Context {
 	history := stopNoticeHistory{issue: notice.Issue, seq: notice.Seq, after: after}
 	return context.WithValue(ctx, stopNoticeHistoryKey{}, history)
@@ -1354,15 +1402,17 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 	if reach := reaches[issue.Key]; reach != stopReachesIssue {
 		history, checked := ctx.Value(stopNoticeHistoryKey{}).(stopNoticeHistory)
 		checked = checked && history.issue == fact.Issue && history.seq == fact.Seq && issue.LastDispatchSeq >= history.after
-		closedBeforeNotice := reach == stopShownDone && !held && ClosedHere(*issue) &&
-			!claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Behind(fact.Seq)
-		return intake.Result{Unspent: closedBeforeNotice && !checked}, nil
+		closed := ClosedHere(*issue) && issue.Behind(fact.Seq)
+		if claim.IsTreeRoot(issue.Key, issue.Tree) {
+			closed = issue.Phase == phase.Done && issue.Status == record.DoneStatus
+		}
+		return intake.Result{Unspent: reach == stopShownDone && !held && closed && !checked}, nil
 	}
 	if fact.BySeq <= 0 {
 		return intake.Result{}, unsequencedStop(fact)
 	}
 	claimed, err := e.claimStop(ctx, tx, fact, fact.Issue)
-	if err != nil || !claimed {
+	if err != nil || !claimed && !noticeEndsReadmission(*issue, fact) {
 		return intake.Result{}, err
 	}
 	if held {
@@ -1376,6 +1426,14 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, receivedLeave(fact.Cause), fact.By, in)
+}
+
+// noticeEndsReadmission says a stop that already holds the claim of a root must still end its run. The
+// local walk of the stop claims it at the source's own sequence, also where the root stood at an
+// earlier stop, and only the notice's own sequence tells that the stop came after the todo that has
+// started the root since.
+func noticeEndsReadmission(issue record.Issue, fact intake.StopReached) bool {
+	return issue.StoppedBy == "" && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.ReadmittedSeq > 0 && fact.Seq > issue.ReadmittedSeq
 }
 
 func (e *Engine) claimStop(ctx context.Context, tx pgx.Tx, fact intake.StopReached, key string) (bool, error) {

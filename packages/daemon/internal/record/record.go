@@ -234,13 +234,16 @@ func (i Issue) LingersAt(generation uint64) bool {
 // TaskRootNeedsHistory reports whether a newer status could pass an unseen close of a previously admitted root.
 func (i Issue) TaskRootNeedsHistory(revision int64) bool {
 	began := i.HandoutSeq > 0 || i.CarriesRun() || i.Status == "in_progress" || i.DispatchStatus == "in_progress"
-	return i.HandedOver && i.Parent == nil && claim.IsTreeRoot(i.Key, i.Tree) && i.Status != DoneStatus &&
+	return i.HandedOver && claim.IsTreeRoot(i.Key, i.Tree) && i.Status != DoneStatus &&
 		i.LastDispatchSeq > 0 && i.Behind(revision) && began
 }
 
+// Closed says that the daemon's own record holds the issue as done.
+func (i Issue) Closed() bool { return i.Phase == phase.Done && i.Status == DoneStatus }
+
 // VerifiedClosedRoot reports whether the root still stands at its verified close.
 func (i Issue) VerifiedClosedRoot() bool {
-	return claim.IsTreeRoot(i.Key, i.Tree) && i.Parent == nil && i.ClosedOnChecksAt != nil && i.Status == DoneStatus
+	return claim.IsTreeRoot(i.Key, i.Tree) && i.ClosedOnChecksAt != nil && i.Status == DoneStatus
 }
 
 // StrandedTodo says the issue is a child left at done with status todo while its tree was not live.

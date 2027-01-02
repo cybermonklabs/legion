@@ -11,8 +11,8 @@ import (
 )
 
 // A root's stop reads the root's history for a verified close it must not overtake, and a parent the root
-// gained and lost in that history is part of it. An admission refuses the same history: its root moved.
-func TestAStopsHistoryReadReadsPastAParentChangeThatAnAdmissionRefuses(t *testing.T) {
+// gained and lost in that history is part of it.
+func TestAStopsHistoryReadReadsPastAParentChange(t *testing.T) {
 	t.Parallel()
 	const key = "ACME-1"
 	closedAt := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -73,7 +73,7 @@ func TestAStopsHistoryReadReadsPastAParentChangeThatAnAdmissionRefuses(t *testin
 				}
 				return page, nil
 			}
-			observed, err := ReadUnobservedTaskCloseBeforeStop(t.Context(), read, key, 11, 16)
+			observed, err := ReadUnobservedTaskClose(t.Context(), read, key, 11, 16)
 			if err != nil || observed.Event != 100+tc.close {
 				t.Fatalf("the stop's read of revisions 12-16 found %+v, %v; want the verified close at %d", observed, err, tc.close)
 			}
@@ -82,9 +82,6 @@ func TestAStopsHistoryReadReadsPastAParentChangeThatAnAdmissionRefuses(t *testin
 				len(recovered.Failures) != 1 || recovered.Failures[0].Event != 115 {
 				t.Fatalf("the stop's read of the closed period from %d = %+v, %v; want the close at %d, the failure at 15 and the reopen at 16",
 					tc.close, recovered, err, tc.close)
-			}
-			if _, err := ReadUnobservedTaskClose(t.Context(), read, key, 11, 16); !errors.Is(err, ErrTaskRootMembershipChanged) {
-				t.Fatalf("the admission's read of revisions 12-16 = %v, want %v", err, ErrTaskRootMembershipChanged)
 			}
 		})
 	}
@@ -102,7 +99,7 @@ func TestAStopsHistoryReadRejectsAMalformedUpdate(t *testing.T) {
 			Last:   12,
 		}, nil
 	}
-	_, err := ReadUnobservedTaskCloseBeforeStop(t.Context(), read, key, 11, 12)
+	_, err := ReadUnobservedTaskClose(t.Context(), read, key, 11, 12)
 	var payloadErr *json.UnmarshalTypeError
 	if !errors.As(err, &payloadErr) || payloadErr.Field != "changed" {
 		t.Fatalf("the stop's read of a malformed update returned %v, want a JSON type error for changed", err)

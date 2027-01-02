@@ -48,6 +48,7 @@ type session struct {
 
 	lists  []StoredList
 	behind *behind
+	turn   uint64
 	again  string
 	starts []*starting
 	stood  *asking
@@ -195,10 +196,10 @@ func (c *core) send(s *session) {
 			c.gapAnswered(s, o)
 			continue
 		}
-		s.sent, o.flight = o, c.front.beginCopy()
-		if s.tell {
-			s.tell = !c.d.Writer.Known(s.name, s.row.Copy, s.row.StoredAt)
+		if s.tell && !c.tellWriter(s) {
+			return
 		}
+		s.sent, o.flight = o, c.front.beginCopy()
 		c.r.holds.copyDue(s.name, o.m.Seq)
 		c.d.Writer.Send(o.copy, o.m, func(r copywrite.Result) {
 			c.r.holds.copyAnswered(s.name, o.m.Seq)
@@ -206,6 +207,21 @@ func (c *core) send(s *session) {
 		})
 	}
 	c.forgetProof(s)
+}
+
+// tellWriter reports whether the writer took the number of the session's newest copy. It takes none while a copy that
+// an earlier run of the slice gave it has no result. That copy can be the next one here, and a second one sent behind
+// it would be stored too, so the session waits.
+func (c *core) tellWriter(s *session) bool {
+	s.tell = !c.d.Writer.Known(s.name, s.row.Copy, s.row.StoredAt)
+	if s.tell {
+		s.settling = true
+		c.later(func() {
+			s.settling = false
+			c.send(s)
+		})
+	}
+	return !s.tell
 }
 
 func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
@@ -485,7 +501,7 @@ type standingRow struct {
 func (c *core) standingRow(ctx context.Context, w *rowWrite, answer state.Answer) (standingRow, error) {
 	row, revision, err := c.d.State.ReadRow(ctx, c.cfg.Slice, w.s.name)
 	stands := standingRow{row: &row, revision: revision}
-	if errors.Is(err, nats.ErrKeyNotFound) {
+	if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, bus.ErrUnreadableSubject) {
 		stands.row, stands.revision, err = nil, answer.Seq, nil
 	}
 	if err != nil && revision == 0 {

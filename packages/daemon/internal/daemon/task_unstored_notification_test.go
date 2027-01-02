@@ -103,7 +103,7 @@ func checkMissingEventKeepsCloseReadFailure(t *testing.T, hint intake.IssueHint)
 	closeReadErr := errors.New("could not read the issue for the committed close")
 	board := &countedEventBoard{}
 	client := laggingWorkflowClient{snapshot: dispatch.WorkflowSnapshot{
-		Issue: issue, Project: project, Revision: 5, Status: record.DoneStatus,
+		Issue: issue, Project: project, Revision: 5, Status: record.DoneStatus, Labeled: true,
 	}}
 	q := &taskIssueQueue{client: client, work: &workflowRuntime{
 		pool: isolatedOutboxPool(t), records: failedCloseIssueRead{err: closeReadErr},

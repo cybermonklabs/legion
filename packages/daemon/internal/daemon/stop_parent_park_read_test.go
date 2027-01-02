@@ -94,7 +94,7 @@ func (r *gcRig) applyListed(key string) {
 	r.board.mu.Lock()
 	summary := r.board.summaryLocked(key)
 	r.board.mu.Unlock()
-	if err := r.queue.work.applyUnseenListedStatus(r.t.Context(), intake.ListedIssue(summary)); err != nil {
+	if err := r.queue.work.applyUnseenListedStatus(r.t.Context(), r.queue.work.taskSnapshotOnce(key), intake.ListedIssue(summary)); err != nil {
 		r.t.Fatalf("the listing's read of %s at revision %d: %v", key, summary.LastSeq, err)
 	}
 }

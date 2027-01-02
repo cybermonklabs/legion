@@ -7,7 +7,13 @@ import { createComment, createIssue, createProject } from "./api";
 import { issueCheckIn, moveCheckInClock, recordReminder, turnOnCheckIn } from "./check-ins";
 import { control, controlRow } from "./filters";
 import { backToList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import { OTHER_SESSION, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  holdReadMarks,
+  OTHER_SESSION,
+  replyRowId,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { openField } from "./inbox-view";
 import { threadsView } from "./issue-page-threads";
 import { expect, test } from "./test";
@@ -375,6 +381,7 @@ test("hiding Check-ins persists and Mark all read preserves their unread status"
   });
   try {
     const page = await context.newPage();
+    await holdReadMarks(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     const checkedRow = inboxRow(page, replyRowId(checked));
     const plainRow = inboxRow(page, replyRowId(plain));

@@ -36,7 +36,7 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 	if err := a.endTreeGeneration(ctx, tx, stored.Tree, oldGeneration); err != nil {
 		return err
 	}
-	started, err := a.engine.StartRequestedChange(ctx, tx, stored.Key, request, workflow.ChangePlace{Tree: stored.Key, Carry: carry})
+	started, err := a.engine.StartRequestedChange(ctx, tx, stored.Key, request, workflow.ChangePlace{Tree: stored.Key, Parent: record.ParentOf(o.Parent), Carry: carry})
 	if err != nil {
 		return fmt.Errorf("start the next change of %s: %w", stored.Key, err)
 	}

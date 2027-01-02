@@ -296,6 +296,7 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		row["ok"] = "true"
 		row["kind"] = "'read'"
 	case "outbox_role_copy_expiries":
+		row["event_id"] = "(select id from events t where " + contentPolicySeedWhere("events", side) + " order by id limit 1)"
 		row["settled_at"] = "'2026-01-02'"
 	case "document_edit_notices":
 		row["editors"], row["last_editor"], row["due_at"] = "'[]'", "null", "null"
@@ -359,6 +360,11 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		t.Fatalf("prepare %s policy marker %d: %v", table.name, side, err)
 	}
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if event, owed := contentSeedEvents[table.name]; owed {
+			if _, err := tx.Exec(ctx, replace.Replace(event)); err != nil {
+				return fmt.Errorf("seed the event behind it: %w", err)
+			}
+		}
 		if _, err := tx.Exec(ctx, statement, args...); err != nil {
 			return err
 		}

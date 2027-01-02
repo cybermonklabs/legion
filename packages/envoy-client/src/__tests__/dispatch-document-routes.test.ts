@@ -83,7 +83,10 @@ function review(version: number) {
 }
 
 async function dispatchAnswer(request: Request): Promise<Response> {
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
+  if (searchParams.has("dry_run")) {
+    return Response.json({ id: (await request.json()).comparison, outcome: "passed" });
+  }
   switch (`${request.method} ${pathname}`) {
     case "GET /api/v1/projects/DSP/artifacts/runbook-md":
       return Response.json({ ...RUNBOOK, versions: [VERSION] });
@@ -117,13 +120,17 @@ async function dispatchAnswer(request: Request): Promise<Response> {
       );
     case "POST /api/v2/artifacts/runbook-3/asks":
       return Response.json(
-        routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-          id: "ask-1",
-          artifact_id: RUNBOOK.id,
-          issue_key: null,
-          question: (await request.json()).question,
-          urgency: "med",
-        }),
+        routeAnswer(
+          "POST /api/v2/artifacts/{id}/asks",
+          {
+            id: "ask-1",
+            artifact_id: RUNBOOK.id,
+            issue_key: null,
+            question: (await request.json()).question,
+            urgency: "med",
+          },
+          201
+        ),
         { status: 201 }
       );
     case "POST /api/v2/artifacts/runbook-3/comments":
@@ -233,7 +240,10 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     [
       "ask",
       ["ask", ...RUNBOOK_FLAGS, "--question", "The runbook is ready. How should we publish it?"],
-      ["POST /api/v2/artifacts/runbook-3/asks"],
+      [
+        "POST /api/v2/artifacts/runbook-3/asks?dry_run=true",
+        "POST /api/v2/artifacts/runbook-3/asks",
+      ],
       [
         "Asked ask-1 on DSP/runbook-md (urgency med): The runbook is ready. How should we publish it?",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'runbook ready should'",

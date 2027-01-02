@@ -1400,11 +1400,32 @@ func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found m
 	if len(fragment.Children) > 0 {
 		named = append(named, fragment.Children[0].ID())
 	}
-	next = found.ownBlocks(next, named...)
+	next = ownBlocksNamed(next, named)
 	trimSplitEdges(splitHalves(valid.Node(), next, writtenBlockOrder(next), at, r, fragment), r, removed)
 	next = settleAccepted(valid, next, found, with, kept)
 	carryReplacedBlockIDs(next, at, r, fragment)
 	return next
+}
+
+func ownBlocksNamed(tree *pmdoc.Node, ids []string) *pmdoc.Node {
+	own := *tree
+	own.Children = slices.Clone(tree.Children)
+	for index, block := range tree.Children {
+		if holdsBlockNamed(block, ids) {
+			own.Children[index] = block.Clone()
+		}
+	}
+	return &own
+}
+
+func holdsBlockNamed(block *pmdoc.Node, ids []string) bool {
+	holds := false
+	pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+		id := node.ID()
+		holds = holds || id != "" && slices.Contains(ids, id)
+		return !holds
+	})
+	return holds
 }
 
 func splitHalves(before, next *pmdoc.Node, blocks []*pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) []*pmdoc.Node {

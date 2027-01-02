@@ -172,43 +172,50 @@ func TestAStopAfterAStoppedRootsTodoInItsOwnLogHoldsItAgain(t *testing.T) {
 	}
 }
 
-// TestAListingOfAStoppedRootPastAMissedTodoTheIssueWorkerWouldNotTakeAppliesAsBefore: a person's
-// backlog stops the root, the person moves it back to todo and then closes it, or moves a root that
-// began (its handout recorded) on to in_progress or under a parent, and no notification arrives. The
-// issue worker takes no such todo: the close leaves the root closed, and a begun root's later move
-// supersedes its todo (applyLifecycleEventShown). So the task admission's listing offers the todo to
-// no one and applies as before: the close is recorded, and the begun root stays stopped at its
-// generation. A listing that offered the todo instead would skip the close at every pass, or clear the
-// begun root's stop with no re-admission. The same holds for the issue worker's own reads of the begun
-// root under a parent task: the reload a later retitle runs, and the todo's delivered notification.
-func TestAListingOfAStoppedRootPastAMissedTodoTheIssueWorkerWouldNotTakeAppliesAsBefore(t *testing.T) {
+// TestOnlyAPersonsMissedTodoResumesAStoppedRootPastALaterMove: a person's backlog stops the root, and
+// the person moves it back to todo and then on: closed, to in_progress, or under a parent. No
+// notification arrives in time. A close after the todo leaves the root closed. The other moves are no
+// stop, so the todo resumes the root once, whichever read shows it: the task admission's listing, the
+// reload a later retitle runs, or the todo's delivered notification. In the controls no person set todo
+// after the backlog: an in_progress or a parent alone, or a todo the daemon wrote on its own account,
+// leaves the root stopped.
+func TestOnlyAPersonsMissedTodoResumesAStoppedRootPastALaterMove(t *testing.T) {
 	t.Parallel()
-	beganReparent := func(t *testing.T, rig *backlogStopRig) intake.DispatchIssue {
+	person := backlogStopPerson
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(backlogStopRoot)}
+	reparent := func(t *testing.T, rig *backlogStopRig) intake.DispatchIssue {
 		parent := backlogStopWaiting
-		return rig.client.move(t, backlogStopRoot, "parent", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Parent = &parent })
+		return rig.client.move(t, backlogStopRoot, "parent", person, func(summary *dispatch.IssueSummary) { summary.Parent = &parent })
+	}
+	to := func(status string) func(*testing.T, *backlogStopRig) intake.DispatchIssue {
+		return func(t *testing.T, rig *backlogStopRig) intake.DispatchIssue {
+			return rig.client.move(t, backlogStopRoot, "status", person, backlogStopTo(status))
+		}
 	}
 	for _, tc := range []struct {
 		name  string
 		begun bool
+		// todo is who moves the root back to todo before the later move; nil says nobody does.
+		todo  *dispatch.Actor
 		later func(*testing.T, *backlogStopRig) intake.DispatchIssue
 		// retitle adds a later retitle whose notification alone arrives; delivered delivers the todo's
 		// and the later move's notifications in place of the listings.
 		retitle, delivered bool
+		resumes            bool
 	}{
-		{name: "a close after the todo", later: func(t *testing.T, rig *backlogStopRig) intake.DispatchIssue {
-			return rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo(record.DoneStatus))
-		}},
-		{name: "a begun root's in_progress after the todo", begun: true, later: func(t *testing.T, rig *backlogStopRig) intake.DispatchIssue {
-			return rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("in_progress"))
-		}},
-		{name: "a begun root's reparent after the todo", begun: true, later: beganReparent},
-		{name: "a begun root's reparent after the todo, then the retitle's notification alone", begun: true, later: beganReparent, retitle: true},
-		{name: "a begun root's reparent after the todo, both notifications delivered", begun: true, later: beganReparent, delivered: true},
+		{name: "a close after the todo", todo: &person, later: to(record.DoneStatus)},
+		{name: "a begun root's in_progress after the todo", begun: true, todo: &person, later: to("in_progress"), resumes: true},
+		{name: "a begun root's reparent after the todo", begun: true, todo: &person, later: reparent, resumes: true},
+		{name: "a begun root's reparent after the todo, then the retitle's notification alone", begun: true, todo: &person, later: reparent, retitle: true, resumes: true},
+		{name: "a begun root's reparent after the todo, both notifications delivered", begun: true, todo: &person, later: reparent, delivered: true, resumes: true},
+		{name: "control: a begun root's in_progress alone", begun: true, later: to("in_progress")},
+		{name: "control: a begun root's reparent alone", begun: true, later: reparent},
+		{name: "control: a begun root's reparent after the daemon's own todo", begun: true, todo: &daemon, later: reparent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newBacklogStopRig(t, false)
-			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", person, backlogStopTo("backlog")))
 			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
 			if stopped == nil || stopped.StoppedBy != backlogStopRoot || stopped.StopSeq == 0 {
 				t.Fatalf("premise: %s after the person's backlog = %+v, want it stopped by itself at that event's sequence", backlogStopRoot, stopped)
@@ -218,11 +225,14 @@ func TestAListingOfAStoppedRootPastAMissedTodoTheIssueWorkerWouldNotTakeAppliesA
 					t.Fatal(err)
 				}
 			}
-			todo := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("todo"))
+			var todo intake.DispatchIssue
+			if tc.todo != nil {
+				todo = rig.client.move(t, backlogStopRoot, "status", *tc.todo, backlogStopTo("todo"))
+			}
 			later := tc.later(t, rig)
 			switch {
 			case tc.retitle:
-				rig.receive(t, rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" }))
+				rig.receive(t, rig.client.move(t, backlogStopRoot, "title", person, func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" }))
 			case tc.delivered:
 				rig.receive(t, todo)
 				rig.receive(t, later)
@@ -231,8 +241,16 @@ func TestAListingOfAStoppedRootPastAMissedTodoTheIssueWorkerWouldNotTakeAppliesA
 				rig.pass(t)
 			}
 			got := readIssue(t, rig.w.pool, backlogStopRoot)
+			if tc.resumes {
+				if got.StoppedBy != "" || got.Generation != stopped.Generation+1 || got.ReadmittedSeq != todo.Seq {
+					t.Fatalf("%s after its person's todo at %d and a later move at %d stands at %s/%s, generation %d, re-admitted at %d, stopped by %q; "+
+						"want it resumed once by that todo at generation %d with no stop", backlogStopRoot, todo.Seq, later.Seq, got.Phase, got.Status,
+						got.Generation, got.ReadmittedSeq, got.StoppedBy, stopped.Generation+1)
+				}
+				return
+			}
 			if got.Generation != stopped.Generation || tc.begun && got.StoppedBy != backlogStopRoot || !tc.begun && got.Status != record.DoneStatus {
-				t.Fatalf("%s after its person's todo at %d and a later move at %d, both missed, and two listings stands at %s/%s, generation %d, stopped by %q; "+
+				t.Fatalf("%s after a todo at %d and a later move at %d stands at %s/%s, generation %d, stopped by %q; "+
 					"want generation %d, closed or still stopped by itself", backlogStopRoot, todo.Seq, later.Seq, got.Phase, got.Status,
 					got.Generation, got.StoppedBy, stopped.Generation)
 			}

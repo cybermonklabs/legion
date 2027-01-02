@@ -172,6 +172,10 @@ type scriptedCompactor struct {
 	reads      int
 	asked      []string
 	stepped    []string
+	looks      int
+	beforeLook int // what the process had asked of the database before its latest look
+	ended      bool
+	lookErr    error
 
 	savedInAStep int
 	wroteAfter   []int
@@ -219,6 +223,12 @@ func (c *scriptedCompactor) CompactSearchIndex(_ context.Context, index string) 
 		c.owing = slices.DeleteFunc(slices.Clone(c.owing), func(owed string) bool { return owed == index })
 	}
 	return store.SearchIndexStep{Ran: step.err == nil, Took: step.took, LevelsBefore: []int32{8}, Levels: []int32{0, 1}}, step.err
+}
+
+func (c *scriptedCompactor) EndSearchIndexStepWaitedFor(context.Context) (bool, error) {
+	c.looks++
+	c.beforeLook = c.reads + c.joinsLeft + c.scriptedWriter.reads
+	return c.ended, c.lookErr
 }
 
 func (c *scriptedCompactor) WriteOutSearchIndexes(ctx context.Context, unwritten store.SearchItemsUnwritten, besideSteps bool) ([]string, error) {
@@ -365,6 +375,48 @@ func TestAPassLeavesAnIndexToAVacuum(t *testing.T) {
 	run("half an hour into the third", 3, []string{"first"}, vacuum)
 	if failed := compactionLines(records, search.SearchIndexStepFailedLineForTest); len(failed) != 0 {
 		t.Errorf("the passes beside a VACUUM say %v, want no failure", failed)
+	}
+}
+
+// A step that was cancelled before its limit says one INFO line, and the index after it still gets
+// its step. However often that comes in a row, it pauses no index, and between two cuts it does not
+// start their count again.
+//
+// Negative controls: a pass that counts it as a cut pauses the first index at the second of them;
+// one that lets it start the count again does not pause after the second cut.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the passes.
+func TestAStepThatGaveWayIsNoCut(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	compactor := &scriptedCompactor{t: t}
+	pass := search.NewSearchIndexCompactionForTest(clocktest.New(time.Unix(0, 0)), compactor)
+	gave := scriptedStep{"first", 3 * time.Minute, fmt.Errorf("%w: the cancel", store.ErrSearchIndexStepGaveWay)}
+	cut := scriptedStep{"first", 15 * time.Minute, fmt.Errorf("%w: the limit", store.ErrSearchIndexStepCut)}
+	run := func(when string, owing []string, steps ...scriptedStep) {
+		t.Helper()
+		compactor.expect(owing, steps...)
+		if !search.SearchIndexCompactionRunForTest(pass, t.Context()) {
+			t.Fatalf("%s the pass failed", when)
+		}
+		compactor.requireDone(when)
+	}
+
+	run("with a join of the second index after the step that gave way", []string{"first", "second"}, gave, scriptedStep{index: "second"}, gave)
+	run("with a third step that gave way", []string{"first"}, gave)
+	if lines := compactionLines(records, search.SearchIndexStepGaveWayLineForTest); len(lines) != 3 || lines[0]["level"] != "INFO" || lines[0]["index"] != "first" || lines[0]["took"] != "3m0s" {
+		t.Errorf("three steps that gave way say %v, want an INFO line each with the index and its time", lines)
+	}
+	if lines := compactionLines(records, search.SearchIndexStepCutLineForTest); len(lines) != 0 {
+		t.Errorf("the steps that gave way say %v, want no line of a cut", lines)
+	}
+	run("with a cut before a step that gave way", []string{"first"}, cut, gave)
+	if paused := compactionLines(records, search.SearchIndexCompactionPausedLineForTest); len(paused) != 0 {
+		t.Fatalf("after one cut the pass says %v", paused)
+	}
+	run("with a second cut", []string{"first"}, cut)
+	if paused := compactionLines(records, search.SearchIndexCompactionPausedLineForTest); len(paused) != 1 {
+		t.Errorf("after the second cut the pass says %v, want one line of the pause", paused)
 	}
 }
 
@@ -822,6 +874,54 @@ func TestAPassThatFindsTheLeaseHeldAsksNoFurther(t *testing.T) {
 	compactor.requireDone("beside another process's step")
 	if want := []string{"first"}; !slices.Equal(compactor.asked, want) {
 		t.Errorf("beside another process's step the pass asks %q, want %q", compactor.asked, want)
+	}
+}
+
+// Each pass looks once, before all else, whether a session waits for another process's step: also where
+// none owes a join, where the pass has paused them all and where they cannot be read, and where the joins
+// are left to the steps. It says so where it ended a step or the look failed, and goes on.
+//
+// Negative controls: a pass that looks only where its own step finds the lease held, or only where it
+// writes the indexes out itself, leaves the step of a process that is gone to its limit; one that looks at
+// its end leaves it there for as long as the pass joins.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the passes.
+func TestEachPassLooksAfterTheStepOfAnotherProcess(t *testing.T) {
+	away := errors.New("the database is away")
+	for _, row := range []struct {
+		name       string
+		ended      bool
+		lookErr    error
+		unreadable error
+		want       map[string]int
+	}{
+		{name: "nobody waits for a step, and nothing is owed"},
+		{name: "a session waits for a step", ended: true, want: map[string]int{search.SearchIndexStepEndedLineForTest: 1}},
+		{name: "the look fails", lookErr: away, want: map[string]int{search.SearchIndexStepLookLineForTest: 1}},
+		{name: "the indexes cannot be read", ended: true, unreadable: away, want: map[string]int{search.SearchIndexStepEndedLineForTest: 1}},
+	} {
+		for _, joinsInSteps := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, joins in steps %t", row.name, joinsInSteps), func(t *testing.T) {
+				records := &logtest.Recorder{}
+				logtest.SetDefault(t, records)
+				compactor := &scriptedCompactor{t: t, ended: row.ended, lookErr: row.lookErr, unreadable: row.unreadable}
+				pass := search.NewSearchIndexCompactionForTest(clocktest.New(time.Unix(0, 0)), compactor)
+				if joinsInSteps {
+					pass = search.NewSearchIndexCompactionInStepsForTest(clocktest.New(time.Unix(0, 0)), compactor)
+				}
+				if ok := search.SearchIndexCompactionRunForTest(pass, t.Context()); ok != (row.unreadable == nil) {
+					t.Errorf("the pass answers %v, want %v", ok, row.unreadable == nil)
+				}
+				if compactor.looks != 1 || compactor.beforeLook != 0 || compactor.reads != 1 {
+					t.Errorf("the pass looks %d times, after %d questions, and reads the indexes %d times, want one look before all else and one read", compactor.looks, compactor.beforeLook, compactor.reads)
+				}
+				for _, line := range []string{search.SearchIndexStepEndedLineForTest, search.SearchIndexStepLookLineForTest} {
+					if got := len(compactionLines(records, line)); got != row.want[line] {
+						t.Errorf("the pass writes %d lines %q, want %d", got, line, row.want[line])
+					}
+				}
+			})
+		}
 	}
 }
 

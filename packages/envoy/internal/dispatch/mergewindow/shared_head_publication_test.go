@@ -433,7 +433,9 @@ func stCheck(c stCase) stOutcome {
 	return o
 }
 
-func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
+var stNoHeads = []stNoHead{noHeadNone, noHeadQueued, noHeadQueueUnread}
+
+func stRequireRule(t *testing.T, queueCap stCap, ties []bool, noHeads []stNoHead) {
 	t.Helper()
 	defer debug.SetGCPercent(debug.SetGCPercent(400))
 	members := make([]stMember, 0, 72)
@@ -451,7 +453,7 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	}
 	var cases []stCase
 	for _, tie := range ties {
-		for noHead := noHeadNone; noHead <= noHeadQueueUnread; noHead++ {
+		for _, noHead := range noHeads {
 			for _, top := range members {
 				for _, sib := range members {
 					cases = append(cases, stCase{tie: tie, queueCap: queueCap, noHead: noHead, top: top, sib: sib})
@@ -558,7 +560,7 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 		{"#1's base conflict with everything read", stCase{top: stMember{landing: landUpper}, sib: stMember{landing: landUpper}},
 			func(o stOutcome) bool { return o.v1 == "ConflictsWithBase" && o.v4 == "ConflictsWithBase" }},
 	} {
-		if !slices.Contains(ties, check.c.tie) {
+		if !slices.Contains(ties, check.c.tie) || !slices.Contains(noHeads, check.c.noHead) {
 			continue
 		}
 		if o := byKey[check.c.key()]; !check.ok(o) {
@@ -584,36 +586,80 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 //
 //nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementWithoutACap(t *testing.T) {
-	stRequireRule(t, capNone, []bool{false})
+	stRequireRule(t, capNone, []bool{false}, stNoHeads)
 }
 
 //nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementWithoutACapAtTiedRanks(t *testing.T) {
-	stRequireRule(t, capNone, []bool{true})
+	stRequireRule(t, capNone, []bool{true}, stNoHeads)
 }
 
 // TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom: the same rule under a queue
-// cap with places free, in the combinations whose ranks do not tie.
+// cap with places free, in the combinations whose ranks do not tie, with no pull request that has
+// no head. The tests after it take the combinations beside a queued pull request with no head and
+// beside one with no head whose queue place is unread, and each of the three at tied ranks, so that
+// each table stays well under the time a test may take.
 //
 //nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom(t *testing.T) {
-	stRequireRule(t, capRoom, []bool{false})
+	stRequireRule(t, capRoom, []bool{false}, []stNoHead{noHeadNone})
+}
+
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoomBesideAQueuedPullRequestWithNoHead(t *testing.T) {
+	stRequireRule(t, capRoom, []bool{false}, []stNoHead{noHeadQueued})
+}
+
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoomBesideAnUnreadQueuePlaceWithNoHead(t *testing.T) {
+	stRequireRule(t, capRoom, []bool{false}, []stNoHead{noHeadQueueUnread})
 }
 
 //nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoomAtTiedRanks(t *testing.T) {
-	stRequireRule(t, capRoom, []bool{true})
+	stRequireRule(t, capRoom, []bool{true}, []stNoHead{noHeadNone})
+}
+
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoomAtTiedRanksBesideAQueuedPullRequestWithNoHead(t *testing.T) {
+	stRequireRule(t, capRoom, []bool{true}, []stNoHead{noHeadQueued})
+}
+
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoomAtTiedRanksBesideAnUnreadQueuePlaceWithNoHead(t *testing.T) {
+	stRequireRule(t, capRoom, []bool{true}, []stNoHead{noHeadQueueUnread})
 }
 
 // TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap: the same rule under a full queue
-// cap, in the combinations whose ranks do not tie.
+// cap, in the combinations whose ranks do not tie, with no pull request that has no head; the tests
+// after it take the other combinations, as under a cap with room.
 //
 //nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap(t *testing.T) {
-	stRequireRule(t, capFull, []bool{false})
+	stRequireRule(t, capFull, []bool{false}, []stNoHead{noHeadNone})
+}
+
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCapBesideAQueuedPullRequestWithNoHead(t *testing.T) {
+	stRequireRule(t, capFull, []bool{false}, []stNoHead{noHeadQueued})
+}
+
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCapBesideAnUnreadQueuePlaceWithNoHead(t *testing.T) {
+	stRequireRule(t, capFull, []bool{false}, []stNoHead{noHeadQueueUnread})
 }
 
 //nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCapAtTiedRanks(t *testing.T) {
-	stRequireRule(t, capFull, []bool{true})
+	stRequireRule(t, capFull, []bool{true}, []stNoHead{noHeadNone})
+}
+
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCapAtTiedRanksBesideAQueuedPullRequestWithNoHead(t *testing.T) {
+	stRequireRule(t, capFull, []bool{true}, []stNoHead{noHeadQueued})
+}
+
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCapAtTiedRanksBesideAnUnreadQueuePlaceWithNoHead(t *testing.T) {
+	stRequireRule(t, capFull, []bool{true}, []stNoHead{noHeadQueueUnread})
 }

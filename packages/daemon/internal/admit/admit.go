@@ -52,6 +52,7 @@ type Admission struct {
 	taskWorkNeedsSlot func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskWaitOwned     func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskGrantCurrent  func(context.Context, record.SlotReservation) (int64, error)
+	judgedTaskReads   atomic.Pointer[map[string]taskAdmissionRead]
 
 	mu                             sync.Mutex
 	pending                        map[string]heldSummary
@@ -1127,8 +1128,7 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 		return summaryApplied, fmt.Errorf("read reconciled issue %s: %w", summary.Key, err)
 	}
 	if stored != nil && !listedAncestorReopen(*stored, summary) && !boundAncestorReopen(stored, summary) &&
-		(a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
-			a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
+		a.engine.LeavesTaskRootStatus(*stored, summary) {
 		return summaryAwaitingReopen, nil
 	}
 	if stored == nil {
@@ -1502,7 +1502,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			a.logUnprovenReadmission(ctx, *stored, summary)
 			return nil
 		}
-		o.ReadmittedSeq, o.TodoMove = move, move
+		o.ReadmittedSeq, o.TodoMove = max(move, summary.FirstLabelSeq), move
 		pg.OnCommit(ctx, func() {
 			a.log.Info("admission orphan", "issue", stored.Key, "parent", summary.Parent, "via", "listing")
 		})
@@ -1644,9 +1644,14 @@ func (a *Admission) summaryOutdated(summary intake.DispatchIssue, applied int64)
 // passed applies only as the listed resume of a stopped issue (workflow.DispatchResumeAtListedSeq).
 // Where that todo is older than the record, a listing recorded the root after it: the root runs again
 // on the todo's move, and keeps the newer title, parent, ancestry, rank, priority, resolution and
-// sequence the listing recorded.
+// sequence the listing recorded. Where the record shows a close since that todo, the root stays closed
+// without the stop.
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
-	if stored.Outdates(record.EventSeq, observation.Seq) && !workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq) {
+	older := observation.Seq > 0 && observation.Seq < stored.LastDispatchSeq
+	listed := workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq)
+	passed := stored.Outdates(record.EventSeq, observation.Seq) && (older || !listed)
+	cleared := workflow.StopCleared(ctx, stored.Key) && claim.IsTreeRoot(stored.Key, stored.Tree)
+	if passed && !cleared && !listed {
 		if !workflow.DispatchEventFirstInFact(ctx, stored.Key, observation.Seq) {
 			return nil
 		}
@@ -1662,18 +1667,33 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved, PrioritySeq: observation.Seq,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq, ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
 	}
-	if observation.Seq > 0 && observation.Seq < stored.LastDispatchSeq {
-		o.Title, o.Parent, o.Ancestry = stored.Title, intake.ParentKey(stored.Parent), stored.Ancestry
-		o.Rank, o.Priority, o.Resolved, o.Seq = stored.Rank, stored.Priority, stored.Resolved, stored.LastDispatchSeq
+	if passed {
+		status := observation.Status
+		if stored.Status == record.DoneStatus {
+			status = stored.Status
+		}
+		o = observed{
+			Title: stored.Title, Parent: deref(stored.Parent), Rank: stored.Rank, Priority: stored.Priority, Resolved: stored.Resolved,
+			Status: status, Shown: stored.DispatchStatus, Ancestry: stored.Ancestry, HandedOver: stored.HandedOver, Seq: observation.Seq,
+			ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
+		}
+		if !cleared {
+			o.Shown, o.Seq = observation.Status, stored.LastDispatchSeq
+		}
 	}
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(observation.Status) {
 		o.Status = stored.Status
 		return a.recordObservation(ctx, tx, stored, o)
 	}
-	if a.engine.NeedsTaskRootReopen(stored) && observation.Status != record.DoneStatus {
-		if observation.Status != "todo" || !handed || observation.Parent != "" || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
-			return nil
-		}
+	if passed && cleared && stored.Status == record.DoneStatus && stored.DispatchStatus == record.DoneStatus {
+		o.Seq = stored.LastDispatchSeq
+		return a.recordObservation(ctx, tx, stored, o)
+	}
+	needsReopen := a.engine.NeedsTaskRootReopen(stored, observation)
+	if needsReopen && (observation.Status != "todo" || !handed || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq)) {
+		return nil
+	}
+	if needsReopen || observation.TaskBound && handed && observation.Status == "todo" && stored.VerifiedClosedRoot() {
 		if !proven {
 			return a.leaveUnproven(ctx, stored, observation)
 		}
@@ -1790,8 +1810,7 @@ func (a *Admission) leaveUnproven(ctx context.Context, stored record.Issue, obse
 func NativeOrdinaryRootAdmission(stored record.Issue, observation intake.DispatchIssue) bool {
 	history := observation.TaskRootHistory
 	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() &&
-		stored.Parent == nil && claim.IsTreeRoot(stored.Key, stored.Tree) &&
-		observation.Parent == "" && observation.HandedOver && observation.Status == "todo" &&
+		claim.IsTreeRoot(stored.Key, stored.Tree) && observation.HandedOver && observation.Status == "todo" &&
 		history != nil && history.After == stored.LastDispatchSeq && history.Through == observation.Seq &&
 		stored.Behind(observation.Seq)
 }
@@ -3397,8 +3416,44 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 	if err := rows.Err(); err != nil {
 		return facts, fmt.Errorf("read stopped issues and native teams for admission: %w", err)
 	}
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	judged := a.carriedTaskReads(readings, issues)
+	a.judgedTaskReads.Store(&judged)
+	a.suppressImplicitChildWaits(context.WithValue(ctx, taskAdmissionReadKey{}, judged), &facts, issues)
+	return facts, nil
+}
+
+func (a *Admission) carriedTaskReads(readings map[string]taskAdmissionRead, issues []record.Issue) map[string]taskAdmissionRead {
+	previous := a.judgedTaskReads.Load()
+	judged := make(map[string]taskAdmissionRead, len(issues))
+	for _, issue := range issues {
+		if read, found := readings[issue.Key]; found {
+			judged[issue.Key] = read
+		} else if previous != nil {
+			if read, found := (*previous)[issue.Key]; found {
+				judged[issue.Key] = read
+			}
+		}
+	}
+	return judged
+}
+
+// SuppressImplicitChildWaits removes from facts the waits on open children that admission does not judge
+// (record.LineFacts.SuppressImplicitChildWaits), by the last Dispatch read of each live issue that live
+// admission judged with, which a pass that reads no Dispatch carries on: those of every issue it reads through
+// the task workflow, unless that read found Dispatch without the workflow route or a plan whose tasks name no
+// role (taskAdmissionRead.fromOlderWire). The state's projection applies it to the facts it shows
+// (projection.Inputs), whose request holds no read of Dispatch.
+func (a *Admission) SuppressImplicitChildWaits(ctx context.Context, facts *record.LineFacts, issues []record.Issue) {
+	if judged := a.judgedTaskReads.Load(); judged != nil {
+		ctx = context.WithValue(ctx, taskAdmissionReadKey{}, *judged)
+	}
+	a.suppressImplicitChildWaits(ctx, facts, issues)
+}
+
+func (a *Admission) suppressImplicitChildWaits(ctx context.Context, facts *record.LineFacts, issues []record.Issue) {
 	if a.taskAdmission == nil {
-		return facts, nil
+		return
 	}
 	facts.TaskTrees, facts.ApprovedTrees = make(map[string]bool), make(map[string]bool)
 	mark := func(root record.Issue) {
@@ -3418,7 +3473,6 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 	for _, root := range facts.Roots {
 		mark(root)
 	}
-	return facts, nil
 }
 
 // runsAsTasks reports a root whose current Dispatch read shows its work as tasks. A root that

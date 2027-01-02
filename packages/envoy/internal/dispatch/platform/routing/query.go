@@ -19,6 +19,12 @@ type PageQuery struct {
 	Offset int `query:"offset"`
 }
 
+// ListQuery is the part of a list's query that names a page of it by the token that the page before it gave.
+type ListQuery struct {
+	Limit     int     `query:"limit"`
+	PageToken *string `query:"page_token"`
+}
+
 // QuerySort is the order that a list's query names.
 type QuerySort struct {
 	Field      string
@@ -451,8 +457,9 @@ func (schema QuerySchema) HoldIncludedPage(query reflect.Value, values map[strin
 	limit := query.FieldByIndex(field.Index)
 	switch _, given := values["limit"]; {
 	case given && limit.Int() > IncludedPageMax:
-		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer from 1 to %d with %s%s",
-			IncludedPageMax, includeMembersText(named, "and"), RendersEachRowText(named))
+		least, _, _ := bounds.Limits()
+		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer from %d to %d with %s%s",
+			least, IncludedPageMax, includeMembersText(named, "and"), RendersEachRowText(named))
 	case !given:
 		limit.SetInt(int64(IncludedPageDefault(bounds)))
 	}

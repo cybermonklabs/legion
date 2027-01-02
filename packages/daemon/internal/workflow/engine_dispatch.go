@@ -39,7 +39,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
 	if e.TaskRootStatusWaitsForHistory(*issue, fact) ||
-		e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq) {
+		e.NeedsTaskRootReopen(*issue, fact) && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq) {
 		return intake.Result{}, nil
 	}
 	listedTodo := listedTodoTaken(ctx, *issue, fact)
@@ -133,8 +133,14 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left {
+	removed := false
+	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left && !(taskStopMarked(ctx, issue.Key) && record.OutOfWorkflow(fact.Status)) {
 		return intake.Result{}, err
+	} else if left {
+		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {
+			return intake.Result{}, err
+		}
+		removed = true
 	}
 	resumed := false
 	if issue.StoppedBy != "" {
@@ -228,7 +234,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			}
 		}
 		var kept []claim.Token
-		if verifiedTaskClose && len(fact.TaskCloseWorkers) > 0 {
+		if taskClose && len(fact.TaskCloseWorkers) > 0 {
 			kept, err = taskCloseWorkerClaims(ctx, tx, left, fact.TaskCloseWorkers)
 			if err != nil {
 				return intake.Result{}, err
@@ -248,7 +254,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if parked, err := e.managingParentPark(ctx, tx, left, fact); err != nil || parked {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), holds, stopSeq(fact), actor, kept...)
+		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), removed || holds, stopSeq(fact), actor, kept...)
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
@@ -341,10 +347,11 @@ func (e *Engine) recordManualRootClose(ctx context.Context, tx pgx.Tx, issue, pe
 	return e.enqueue(ctx, tx, issue, record.MessagePost{Body: body.String()})
 }
 
-// labelRemoved stops an issue whose legion label a person or its controller removed. Dispatch sends the issue with
-// handed_over false where it stood handed over, and the issue is still in the workflow, so the
-// removal is a stop of the same shape as a backlog move: it takes the leave of the labelRemovedLeave
-// status, which reaches the members and the trees beneath and releases each agent's process.
+// labelRemoved stops an issue whose legion label a person or its controller removed, or one whose
+// stop the task custody write of the same fact marked. Dispatch sends the issue with handed_over
+// false where it stood handed over, and the issue is still in the workflow, so the removal is a stop
+// of the same shape as a backlog move: it takes the leave of the labelRemovedLeave status, which
+// reaches the members and the trees beneath and releases each agent's process.
 //
 // A tree root the admission still has in its waiting line is left to the admission, which drops an
 // unlabelled root from the line by itself. A root whose tree has run is stopped here: leaving that
@@ -353,7 +360,9 @@ func (e *Engine) recordManualRootClose(ctx context.Context, tx pgx.Tx, issue, pe
 // An issue a park already took out of the workflow is stopped too (parkedLabelStop), and answers
 // false: it has nothing of its own left to leave.
 func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.PersonActor == "" && !controllerStatusWrite(fact) && fact.LabelSetter != string(claim.RoleController) {
+	proven := fact.PersonActor != "" || controllerStatusWrite(fact) || fact.LabelSetter == string(claim.RoleController) ||
+		taskStopMarked(ctx, issue.Key) && !record.OutOfWorkflow(issue.Status)
+	if !proven {
 		return false, nil
 	}
 	if !issue.HandedOver || fact.HandedOver {
@@ -450,6 +459,11 @@ func TodoMoveClearsStop(issue record.Issue, fact intake.DispatchIssue) bool {
 	return fact.Status == "todo" && !fact.Observed && fact.OutdatedBy == 0 && !staleOwnEcho(fact) &&
 		(fact.StatusChanged || statusMoved(&issue, fact)) &&
 		(fact.DispatchUser() != "" || fact.PersonAskedOwnStatus() || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
+}
+
+// ControllerMovesToTodo reports whether the project's controller moved the issue to todo.
+func ControllerMovesToTodo(fact intake.DispatchIssue) bool {
+	return fact.Status == "todo" && fact.StatusChanged && controllerStatusWrite(fact)
 }
 
 // authorizedStoppedTodo is a todo that clears a stop: an authorized move back to todo of a stopped
@@ -708,5 +722,5 @@ func ParkNotTaken(issue record.Issue, fact intake.DispatchIssue) bool {
 // ClosedHere says whether this daemon records the issue closed with its run ended: done, at done,
 // and not a root whose tree still lingers.
 func ClosedHere(issue record.Issue) bool {
-	return issue.Phase == phase.Done && issue.Status == record.DoneStatus && !issue.Lingers()
+	return issue.Closed() && !issue.Lingers()
 }

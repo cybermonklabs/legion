@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -101,43 +100,6 @@ func ReadOnlyPersonalTokens(t *testing.T, rig *BrokerTokenRig) []ReadOnlyWalkTok
 	}
 	return tokens
 }
-
-// DeclaredClass is the read class that the declaration of route states. It panics for a route with
-// cases, whose entries each state their own.
-func DeclaredClass(route core.ApiRouteForTest) core.ReadEntryForTest {
-	if route.HasCases() {
-		panic(route.Method + " " + route.Pattern + " states no read class: ask its entries (core.RoutesAndEntries)")
-	}
-	if core.ApiRouteColumnsForTest(&route) {
-		return declaredRowReads()[route.RowAddress().Method+" "+route.RowAddress().Pattern]
-	}
-	name := route.Method + " " + route.Pattern
-	for _, declaration := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
-		if declaration.Method+" "+declaration.Pattern == name ||
-			(declaration.TestHook && declaration.Method+" "+core.TestHookV2PatternForTest(declaration.Pattern) == name) {
-			return declaration.Read
-		}
-	}
-	return core.ReadEntryForTest{}
-}
-
-var declaredRowReads = sync.OnceValue(func() map[string]core.ReadEntryForTest {
-	reads := map[string]core.ReadEntryForTest{}
-	rows := api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}}))
-	for _, build := range MadeUpCases() {
-		rows = append(rows, build(&core.Server{}))
-	}
-	for _, row := range rows {
-		stated := row.EntriesOfCases()
-		if !row.HasCases() {
-			stated = append(stated, row)
-		}
-		for _, one := range stated {
-			reads[one.Method+" "+one.Pattern] = one.Read
-		}
-	}
-	return reads
-})
 
 func RegisterRefusalOf(t *testing.T, registries core.RouteRegistriesForTest) (refusal string) {
 	t.Helper()

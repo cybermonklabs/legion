@@ -20,8 +20,8 @@ var authorizedStopDoors = map[string]int{
 	"dispatchIssue: labelRemoved":                         1, // reached once per issue fact
 	"dispatchIssue: verificationPark":                     1, // reached once per issue fact
 	"dispatchIssue: managingParentPark":                   1, // reached once per issue fact; checks Dispatch's managing_parent role itself
-	"dispatchIssue: leaveHolding(fact.Status)":            1, // holds where a person, the controller or a session made the park Dispatch accepted (R36)
-	"labelRemoved: leaveHolding(labelRemovedLeave, true)": 1, // a person or the controller removed the label; checked first
+	"dispatchIssue: leaveHolding(fact.Status)":            1, // holds where a person, the controller or a session made the park Dispatch accepted (R36), or the removed label of the same read already held the issue
+	"labelRemoved: leaveHolding(labelRemovedLeave, true)": 1, // a person or the controller removed the label, or task custody marked its stop; checked first
 	"labelRemoved: parkedLabelStop":                       1, // the same removal on an issue a park took out of the workflow; checked first
 	"leaveHolding: stopLeaving(status)":                   1, // the holding leave of an authorized writer
 	"stopLeaving: ApplyStop":                              1, // apply the stop before leaving its issue

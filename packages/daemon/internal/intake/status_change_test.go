@@ -384,3 +384,33 @@ func TestStatusReachedBetweenNamesTheEventItCannotDecode(t *testing.T) {
 		})
 	}
 }
+
+func TestLegionLabelAddedAfterIsTheEventThatGaveTheLabel(t *testing.T) {
+	t.Parallel()
+	labeled := func(seq int, labels string) json.RawMessage {
+		return logEvent(seq, "issue.updated", "user", fmt.Sprintf(`{"key":"LEGION-755","status":"todo","title":"an issue","labels":[%s],"changed":["labels"]}`, labels))
+	}
+	const on, off = `"legion"`, ""
+	for _, tc := range []struct {
+		name   string
+		events []json.RawMessage
+		want   int64
+	}{
+		{name: "a label after the todo", events: []json.RawMessage{labeled(4, off), labeled(6, on), labeled(7, on)}, want: 6},
+		{name: "no label", events: []json.RawMessage{labeled(4, off), labeled(6, off)}},
+		{name: "a label that was taken away", events: []json.RawMessage{labeled(5, on), labeled(6, off)}},
+		{name: "a label that was taken away and came back", events: []json.RawMessage{labeled(5, on), labeled(6, off), labeled(7, on)}, want: 7},
+		{name: "a label newer than the listing", events: []json.RawMessage{labeled(5, off), labeled(9, on)}},
+		{name: "a todo without the label, then the label", events: []json.RawMessage{labeled(3, off), labeled(5, on)}, want: 5},
+		{name: "a todo that carried the label, then an edit", events: []json.RawMessage{labeled(2, on), labeled(3, on), labeled(5, on)}},
+		{name: "a todo that carried the label, which was taken away and came back", events: []json.RawMessage{labeled(3, on), labeled(5, off), labeled(6, on)}, want: 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := LegionLabelAddedAfter(tc.events, 3, 8)
+			if err != nil || got != tc.want {
+				t.Errorf("LegionLabelAddedAfter(log, 3, 8) = %d, %v; want %d", got, err, tc.want)
+			}
+		})
+	}
+}

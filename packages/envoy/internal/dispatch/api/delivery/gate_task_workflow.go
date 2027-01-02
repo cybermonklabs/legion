@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -201,14 +203,17 @@ func (g *GateReader) settleJoinedTaskMerges(ctx context.Context, issue string) e
 
 func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue string) error {
 	type candidate struct {
-		repo, head, base string
-		number           int
+		repo, head, base, branch string
+		number                   int
+		outside                  bool
 	}
 	rows, err := g.S.Deps.Store.Pool.Query(ctx, `
-		select h.repo, h.head_sha, b.base_sha as base, h.number
+		select h.repo, h.head_sha, coalesce(r.base_sha, ''), h.base_ref, h.number, r.repo is null
 		from pull_request_heads h
-		join merge_window_repositories b on b.repo = lower(h.repo) and b.default_branch = h.base_ref
+		left join merge_window_repositories r on r.repo = lower(h.repo)
+		left join repository_default_branches b on b.repo = lower(h.repo)
 		where h.issue_key = $1 and h.state in ('open', 'merged') and h.attribution_complete
+		  and (r.repo is not null and r.default_branch = h.base_ref or r.repo is null and b.default_branch = h.base_ref)
 		  and exists (select from workflow_task_attempt_inputs i where i.issue_key = $1)
 		order by h.repo, h.number`, issue)
 	if err != nil {
@@ -216,7 +221,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 	}
 	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
 		var c candidate
-		err := row.Scan(&c.repo, &c.head, &c.base, &c.number)
+		err := row.Scan(&c.repo, &c.head, &c.base, &c.branch, &c.number, &c.outside)
 		return c, err
 	})
 	if err != nil || len(candidates) == 0 {
@@ -231,6 +236,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		return nil
 	}
 	openJoined := legionkit.HasJoinedMerge(w)
+	var unread error
 	for _, c := range candidates {
 		pull := w.Pull(c.repo, c.number)
 		if pull == nil || pull.Head != c.head {
@@ -254,11 +260,62 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID) || w.AwaitsJoinedApproval(source, pull)) {
 			continue
 		}
-		if _, err := g.ResultsAt(ctx, issue, c.head, c.repo, c.base, c.number); err != nil {
+		base := c.base
+		if c.outside {
+			var err error
+			if base, err = g.readJoinedBaseTip(ctx, issue, c.repo, c.branch); err != nil {
+				unread = errors.Join(unread, fmt.Errorf("read the head of %s's %s: %w", c.repo, c.branch, err))
+				continue
+			}
+		}
+		if _, err := g.ResultsAt(ctx, issue, c.head, c.repo, base, c.number); err != nil {
 			return err
 		}
 	}
-	return nil
+	return unread
+}
+
+func (g *GateReader) readJoinedBaseTip(ctx context.Context, issue, repo, branch string) (string, error) {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok {
+		return "", fmt.Errorf("read the default branch's head: %q is not a repository", repo)
+	}
+	token, err := g.contentsToken(ctx, owner, name, repo)
+	if err != nil {
+		return "", err
+	}
+	var readAt time.Time
+	if err := g.S.Deps.Store.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&readAt); err != nil {
+		return "", err
+	}
+	tip, err := g.S.Deps.GitHub.Branch(ctx, token, owner, name, branch)
+	if err != nil {
+		return "", err
+	}
+	if !commitid.Valid(tip) {
+		return "", fmt.Errorf("GitHub answered %q as the head of %s's %s, which is not a commit", tip, repo, branch)
+	}
+	tx, err := g.S.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	repo = strings.ToLower(repo)
+	moved, err := delivery.RecordTaskBaseTip(ctx, tx, repo, branch, tip, readAt)
+	if err != nil {
+		return "", err
+	}
+	if moved {
+		if err := delivery.OweOpenTaskPullIssues(ctx, tx, repo, branch, issue); err != nil {
+			return "", err
+		}
+	}
+	var held string
+	if err := tx.QueryRow(ctx, `select sha from workflow_task_readiness_base_tips where repo = $1 and base_ref = $2`,
+		repo, branch).Scan(&held); err != nil {
+		return "", err
+	}
+	return held, tx.Commit(ctx)
 }
 
 // settleMergedJoinedInputs proves, after the protected merge, the joined inputs that the merged
@@ -383,14 +440,16 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 			join workflow_task_slots s on s.issue_key = a.issue_key and s.task_key = a.task_key
 			  and coalesce(s.attempt, s.result_attempt) = a.id
 			join pull_request_heads p on p.issue_key = a.issue_key and lower(p.repo) = lower($3) and p.number = $4
-			join merge_window_repositories b on b.repo = lower(p.repo)
+			left join merge_window_repositories b on b.repo = lower(p.repo)
+			left join repository_default_branches d on d.repo = lower(p.repo)
 			where r.issue_key = $1 and r.id = any($2::text[]::uuid[]) and r.state in ('accepted', 'applied') and r.task_decision = 'pass'
 			  and not s.cancelled and p.attribution_complete and p.head_sha = $6
 			  and (s.closed_at is null or not exists (
 			      select from workflow_task_failure_rounds round
 			      where round.issue_key = s.issue_key and round.merged_into is null and a.id = any(round.failed)
 			  ))
-			  and p.state = 'open' and (b.default_branch <> p.base_ref or b.base_sha = $5) and p.base_ref = $7
+			  and p.state = 'open' and p.base_ref = $7 and (b.repo is not null or d.repo is not null)
+			  and (coalesce(b.default_branch, d.default_branch) <> p.base_ref or `+store.RecordedDefaultBranchTipOf("b", "d")+` = $5)
 		), recorded as (
 			insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha, joined_scopes)
 			select e.issue_key, e.receipt_id, e.repository, e.pull_request, e.base_ref, $5, e.head_sha,
