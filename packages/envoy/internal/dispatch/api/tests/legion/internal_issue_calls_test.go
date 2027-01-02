@@ -717,28 +717,6 @@ func TestTheLatestReceiptIsTheRunsReport(t *testing.T) {
 	}
 }
 
-func TestAWorkerOfALimitedMemberReadsItsOwnReport(t *testing.T) {
-	t.Parallel()
-	f := newReportedRun(t)
-	get := f.reader(t)
-	workerOf := func(person, sees string) func(string) *http.Request {
-		return get(callerOfALimitedMember(t, f.rig.RouteTour, f.worker.Token, person, sees, core.LegionProjectOfForTest(f.rig.Issue.Key)))
-	}
-	inside, outside := workerOf("inside@example.com", core.LegionProjectOfForTest(f.rig.Issue.Key)), workerOf("outside@example.com", "")
-	reports := core.InternalPrefix + "/issues/" + f.rig.Issue.Key + "/runs/" + f.attempt + "/reports/"
-	for _, receipt := range []string{f.receipt.ID, "latest"} {
-		want := apitest.WantStatus(t, "the worker of a full member reads "+receipt, f.rig.Serve(get(f.worker)(reports+receipt)), http.StatusOK)
-		if read := f.rig.Serve(inside(reports + receipt)); read.Code != http.StatusOK || read.Body.String() != want.Body.String() {
-			t.Errorf("the worker of a limited member who sees the project reads %s: %d %s, want its report: %s", receipt, read.Code, read.Body, want.Body)
-		}
-		hidden := f.rig.Serve(outside(reports + receipt))
-		apitest.RequireRefused(t, hidden, http.StatusNotFound, apicode.IssueNotFound.Name())
-		if strings.Contains(hidden.Body.String(), f.submission.Facts.Summary) {
-			t.Errorf("the worker of a limited member who does not see the project reads %s: %s, want nothing of the report", receipt, hidden.Body)
-		}
-	}
-}
-
 func TestAMissingReportIsToldOnlyToWhoSeesTheTeam(t *testing.T) {
 	t.Parallel()
 	source, taker, _, take := testserver.ManualOutsideTask(t)

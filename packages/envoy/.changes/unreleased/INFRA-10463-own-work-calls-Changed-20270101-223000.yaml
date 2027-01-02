@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  A worker can read its own run report at `GET /api/internal/issues/{key}/runs/{run}/reports/{receipt}`, under the rule
-  that the call which sends the report has.
-time: 2027-01-01T22:30:00Z
-custom:
-  Issue: INFRA-10463
