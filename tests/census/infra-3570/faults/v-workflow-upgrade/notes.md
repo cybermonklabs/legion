@@ -1,0 +1,3 @@
+# v-workflow-upgrade and v-workflow-upgrade-combined: notes
+The two checks have the same negative control, so each patch here gives one row in each check's file.
+- Fault 1 (main sentence, one child view of the original work): the patch removes the write that binds the continued legacy step to its task slot, so the continuation answers 200 but the task view does not hold that run as its attempt. The two views then disagree, and the original tester's report is refused in case native-take-first=false. In case native-take-first=true the native take still wins, so that case stays green under this patch; the row names only the failing case.

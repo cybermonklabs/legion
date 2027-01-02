@@ -1,0 +1,17 @@
+Fault: the continued legacy step gets no canonical binding to its task slot, so the imported run and the task view disagree about which attempt is current
+Expect: original tester reports: status=409 .*the run or launch is not current
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_import.go b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+index 2f8be5075689..7f2c4f37da84 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_import.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+@@ -705,10 +705,2 @@ func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input Task
+ 	}
+-	updated, err := tx.Exec(ctx, `update workflow_task_slots set attempt = $3::uuid
+-		where issue_key = $1 and task_key = $2 and attempt is null and closed_at is null and not cancelled`, w.Issue, slot.Key, a.ID)
+-	if err != nil {
+-		return answer, false, err
+-	}
+-	if updated.RowsAffected() != 1 {
+-		return answer, false, ErrTaskStale
+-	}
+ 	if _, err := tx.Exec(ctx, `insert into workflow_task_import_continuations (issue_key, run_id, contents)
