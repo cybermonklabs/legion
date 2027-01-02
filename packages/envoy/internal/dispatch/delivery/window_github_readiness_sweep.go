@@ -259,6 +259,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx, sweep context.Cont
 	if err != nil {
 		return err
 	}
+	scope.wakesRepair = true
 	candidates := make([]int, 0, windowReadinessCheckBatch)
 	listed := make(map[int]windowReadinessCensusHead, windowReadinessCheckBatch)
 	uncovered := map[int]error{}
@@ -546,6 +547,7 @@ type windowReadinessRepo struct {
 	trunk         string
 	taskSubjects  map[int]windowReadinessTaskSubject
 	mergedReviews map[int]*mergewindow.GitHubReadiness
+	wakesRepair   bool
 }
 
 type windowReadinessTaskSubject struct {
@@ -1046,7 +1048,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if !checksUnchanged {
 		return false, tx.Commit(ctx)
 	}
-	if fence != nil && fence.Retry {
+	if repo.wakesRepair && fence != nil && fence.Retry {
 		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, MergeWindowRefreshChannel); err != nil {
 			return false, err
 		}

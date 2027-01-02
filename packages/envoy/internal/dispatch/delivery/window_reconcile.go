@@ -300,8 +300,8 @@ const (
 //     paces itself after each answer on its own. Each read that comes to the end of its full read
 //     renews repository coverage, also where each confirming list saw the open pull requests
 //     move, though some of them stay unread: each open pull request it did not answer is made
-//     unread, and the repair reads it again. A read wakes the repair in the transaction that
-//     stores what the repair owes, so a read that the sweep cuts short loses no wake.
+//     unread, and the repair reads it again. A read of the sweep wakes the repair in the transaction
+//     that stores what the repair owes, so a read that the sweep cuts short loses no wake.
 func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return
