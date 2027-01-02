@@ -39,6 +39,7 @@ Set `protectedConsumers {projects, listenerMachineIds}` for a generated static l
   A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 - [`envoy-infra census readers`](#census-readers): name each reader whose deliveries a store of the hub takes, before a NATS server build refuses such readers.
 - [`envoy-infra fanout sign`](#a-lost-message-stops-fan-out): find out which NATS servers still hold a message that fan-out found lost, and let fan-out go on once all of them show it.
+- [`envoy-infra fanout recover`](#no-server-holds-the-messages): let fan-out go on where no NATS server holds the lost messages any more, by new identities of its stores.
 - <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
 ## Install
@@ -490,11 +491,111 @@ A younger entry can be that of a run that still goes on, so the command leaves i
 ### No server holds the messages
 
 The messages are gone from every server.
-The command does not remove the note, because fan-out may not go on in the same stores: their numbers will come again with other messages.
-The way on is a recovery without a restore, which gives the log and the mailboxes new identities.
-Then the note counts for nothing, and fan-out goes on behind the loss.
-No command of this release does that recovery.
-Leave fan-out stopped, keep the disk of every server, and ask the owner of the NATS hub.
+`fanout sign` does not remove the note then, because fan-out may not go on in the same stores: their numbers will come again with other messages.
+`envoy-infra fanout recover` ends this stop.
+It gives the stores a new identity in place, and writes beside it up to which number the old one still counts.
+Then the note counts for nothing, and fan-out can go on behind the loss.
+The command copies no message back, unlike the recovery that the [guide of the NATS hub](docs/nats-hub.md#closing-the-servers-while-lost-stores-are-copied-back) describes.
+
+Use it only where the last run of `fanout sign` says `stays: no server has the noted messages` of a note, and no server and no disk of a server is still to come back.
+The command does not check that `fanout sign` ran before, and asks no server for the noted messages.
+For every other answer, go by [the table](#what-an-answer-means): the messages can still be there, and a new identity gives them up.
+It is for production and for the servers of a rehearsal.
+Staging has no operator's login, so make its stores anew there instead.
+
+| The notes are about | Stores that get a new identity | Who hears that messages are gone |
+| --- | --- | --- |
+| The log, with or without the mailboxes | The mailboxes, then the log | Every agent, also one on today's path |
+| The mailboxes alone | The mailboxes | The agents of the native path |
+
+What agents notice:
+
+- An agent can get some mail twice, and each agent that hears of the loss hears once that mail may be missing.
+
+- After a loss of the log, an agent on today's path that is stopped at the moment of the change loses its place.
+  When it comes back, it can get up to 72 hours of mail again, or miss what came on its topics while it was away.
+  So let such agents come back before you run the command, where you can.
+
+- After a loss of the log, an agent on today's path hears again that mail may be missing each time that it registers after a new message, which it does at least every 90 seconds.
+  That ends when the listener has been restarted.
+
+Before you run it, see that nothing else changes these stores, and keep it so until the command has ended:
+
+- no `envoy-infra topology apply`, and so no deploy of the NATS hub;
+
+- no `envoy-infra fanout sign`;
+
+- no deploy and no restart of a listener;
+
+- no writer hold.
+
+Fan-out and the read service may go on.
+
+The command signs in twice on each set of servers, because no login may do both:
+
+| Flag | Login | Who has it |
+| --- | --- | --- |
+| `--token-file` | The operator, who reads the notes and the messages | The person who runs `fanout sign`, with the same token |
+| `--topology-token-file` | The one of `envoy-infra topology apply`, which reads and changes the settings of a store | The Kubernetes service account of the provisioning Job, as the broker's entry `topology/-/*=` names it. Who may make a token for that account can run the command |
+
+```sh
+kubectl -n <namespace of the Job> create token <service account of the Job> \
+  --audience <natsAudience of the hub> --duration 10m > <topology token file>
+
+export NATS_URLS=<the servers of the log>
+export NATIVE_NATS_URLS=<the servers of the mailboxes, where those are others>
+envoy-infra fanout recover \
+  --token-file <an operator's token> \
+  --topology-token-file <topology token file>
+```
+
+Without `--write` the command changes nothing.
+It prints each note, and the four values that it would write for each store: `envoy_stream_id`, `envoy_recovery.before`, `envoy_recovery.through` and `envoy_recovery.at`.
+A store that lost messages counts as whole until ten minutes before the first of them.
+See that `through` and its time fit to what you know of the loss, and run the command again with `--write`.
+It removes no note and changes nothing but these values.
+
+After an interruption, run it again.
+Between the two stores fan-out still waits, and the next run goes on with the store that is left.
+A run after the last one ends with `nothing is left to do`.
+
+After the command, go through these in order:
+
+1. Restart fan-out, and wait until `/readyz` of each replica answers 200.
+   Each replica then reads the identities of the stores anew.
+
+   ```sh
+   kubectl -n <namespace of fan-out> rollout restart deployment/<fan-out>
+   ```
+
+2. Where the log got a new identity, restart the listener in the same way.
+3. After a loss of the log, wait until the read service has compared the lists of all sessions with the log.
+   Until then an agent whose list went with the log gets no new message, and only hears that some may be missing.
+   The one replica that does this work then writes `catch-up has compared the lists`, with the number of sessions.
+   Ask both replicas, and count only a line from after the command's end:
+
+   ```sh
+   kubectl -n <namespace of the read service> logs <pod> --since=1h | grep 'the lists'
+   ```
+
+   While it still waits, it writes `catch-up waits before it compares the lists`, with the reason.
+   Where the first line does not come and [`envoy_catchup_lists_uncompared`](../alerts/README.md#envoy_catchup_lists_uncompared) is above 0, the lists of that many sessions could not be compared.
+   A 0 alone proves nothing, because the number is also 0 before the work has begun.
+   For one agent, the [`report`](../cmd/catchup/README.md) of the read service no longer names `list_unchecked`.
+4. See that a message to an agent of the native path arrives.
+
+Nobody removes a note before that, also not by hand: as long as a note of the log stands, fan-out knows that the log's new identity is still to come.
+After it the notes may stay, since they count for nothing.
+
+| The command says | What to do |
+| --- | --- |
+| `no note of a loss stands` | Nothing stops fan-out for a loss. `/readyz` of a replica names what it waits for |
+| `no note is about a store that these servers hold` | Give the addresses that fan-out itself has |
+| `has led it for less than 1m0s` | Wait a minute, and run the command again |
+| `its settings changed since they were read` | Something else writes to this store. End that first, and run the command again |
+| `a note changed after it was read` | Fan-out has found an older loss. Run the command again |
+| `and only one of them can be right` | Two notes name one store by two identities. Leave both, and ask the owner of fan-out |
+| `every note has to be readable first` | The line says which note it cannot read. Put that right, and run the command again |
 
 ## Census readers
 

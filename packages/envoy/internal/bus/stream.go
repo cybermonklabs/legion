@@ -29,9 +29,10 @@ import (
 const Stream = consumernames.NotificationStream
 
 // StreamIDMetadataKey is the stream configuration's metadata key holding the stream's identity:
-// set once, when the stream is created or when a start first finds it without one, and never
-// changed after. It lives in the configuration, so a backup and restore, a reconcile and a leader
-// election all keep it. The stream's Created time is no identity: a restore changes it, and after
+// set when the stream is created or when a start first finds it without one. After that only an
+// operator's recovery from a loss changes it (envoy-infra fanout recover), and writes the identity
+// before beside it under topology.RecoveryMetadataPrefix. It lives in the configuration, so a
+// backup and restore, a reconcile and a leader election all keep it. The stream's Created time is no identity: a restore changes it, and after
 // a clustered restore the servers can report different Created times (per nats-server's clustered
 // restore code), so it can change again at a later leader election. Every relay frame carries the
 // key's value in its Envoy-Stream-Id header (RelayFrameHeader), so a session can tell a cursor

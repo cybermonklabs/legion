@@ -137,6 +137,7 @@ type heldConfig struct {
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	Now     time.Time              `json:"ts"`
 	State   struct {
+		FirstSeq  uint64 `json:"first_seq"`
 		LastSeq   uint64 `json:"last_seq"`
 		Consumers int    `json:"consumer_count"`
 	} `json:"state"`

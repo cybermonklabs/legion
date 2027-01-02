@@ -53,7 +53,7 @@ type Identities struct {
 // neither of its identities proves the note an earlier one's. A copy from before the note proves
 // nothing against it.
 func (i Identities) StoreOf(note native.FanoutSign, notedAt time.Time) Store {
-	copied := streamOf(i.LogID) == i.LogStream && i.MailboxID != ""
+	copied := StreamOf(i.LogID) == i.LogStream && i.MailboxID != ""
 	switch {
 	case copied && note.Store == i.LogID:
 		return Log
@@ -61,15 +61,16 @@ func (i Identities) StoreOf(note native.FanoutSign, notedAt time.Time) Store {
 		return Mailboxes
 	case copied && i.CopiedAt.After(notedAt):
 		return Earlier
-	case streamOf(note.Store) == i.LogStream:
+	case StreamOf(note.Store) == i.LogStream:
 		return Log
-	case copied && streamOf(note.Store) == streamOf(i.MailboxID):
+	case copied && StreamOf(note.Store) == StreamOf(i.MailboxID):
 		return Mailboxes
 	}
 	return Unsettled
 }
 
-func streamOf(storeID string) string {
+// StreamOf is the part of a store identity that its stream carries.
+func StreamOf(storeID string) string {
 	stream, _, _ := strings.Cut(storeID, ".")
 	return stream
 }

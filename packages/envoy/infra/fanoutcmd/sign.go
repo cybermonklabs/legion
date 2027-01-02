@@ -284,7 +284,7 @@ func connectByToken(urls, user, file, named, inbox string) (*nats.Conn, error) {
 }
 
 func connectOptions(inbox string, credential nats.Option) []nats.Option {
-	options := []nats.Option{credential, nats.Name("envoy-infra-fanout-sign"), nats.Timeout(10 * time.Second), nats.ReconnectBufSize(-1), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {})}
+	options := []nats.Option{credential, nats.Name("envoy-infra-fanout"), nats.Timeout(10 * time.Second), nats.ReconnectBufSize(-1), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {})}
 	if inbox != "" {
 		options = append(options, nats.CustomInboxPrefix(inbox))
 	}

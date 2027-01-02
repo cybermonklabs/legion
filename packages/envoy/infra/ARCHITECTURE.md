@@ -55,7 +55,9 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Its own rules are the decision over one or three servers, and which of them gets an entry for a wrong message.
   That entry is a person's, because a comparison of counts finds such a server equal to the others and may end an entry of any other kind but a recovery's.
   Each set of servers has its own namespace and its own `envoy-lacking-servers`, whose readers refuse an entry that names a server of another set.
+  It takes the new identities for a loss that no server can make good from `newidentity`, which chooses the stores, their order and their values, and has the plays of fan-out's own tests.
   It imports nothing else of fan-out, because every package that `cmd/envoy-infra` reaches is an input of its release.
+  `fanout recover` signs in twice, because the operator may not change a store's settings and the topology login may not read a message.
   The operator may ask for no information of the mailboxes or of `envoy_fanout`, so the command reads from the refusal of a step-down which server leads, and takes the names of the servers from their StatefulSet or from `--servers`.
   No answer to a read names its server, so a reading counts only between two such refusals that lie closer together than an election.
   Its entry goes out before a note does: an interruption between the two leaves a note, and the next run asks the servers again.
