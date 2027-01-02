@@ -1,16 +1,22 @@
 name: Publish the Envoy Listener release
 run-name: >-
   ${{ github.event.workflow_run.event == 'workflow_dispatch' &&
-      format('Publish test images · build {0}', github.event.workflow_run.id) || '' }}
+      format('Publish test images v2 · build {0} · attempt {1}', github.event.workflow_run.id, github.event.workflow_run.run_attempt) || '' }}
 on:
   workflow_call:
     inputs:
       version:
         required: true
         type: string
+      tag_object:
+        required: true
+        type: string
       notes:
         required: true
         type: boolean
+      notes_attempt:
+        required: true
+        type: string
   workflow_run:
     workflows: [Release Packages]
     types: [completed]
@@ -38,6 +44,7 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
       MERGE_PROOFS_ARCHIVE: envoy-merge-proofs-amd64.oci.tar
+      PACKAGE_TAG_OBJECT: ${{ inputs.tag_object }}
     outputs:
       image: ${{ steps.image.outputs.name }}
       digest: ${{ steps.listener.outputs.digest }}
@@ -60,7 +67,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-envoy-v --tag "legion-envoy-v$VERSION")
+          result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-envoy-v \
+            --tag "legion-envoy-v$VERSION" --tag-object "$PACKAGE_TAG_OBJECT")
           case "$result" in
             current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;
             *) exit 1 ;;
@@ -151,12 +159,19 @@ jobs:
           tag_commit "$IMAGE-intake-receiver" "$INTAKE_DIGEST" "$INTAKE_SIGNED"
           tag_commit "$IMAGE-merge-proofs" "$MERGE_PROOFS_DIGEST" "$MERGE_PROOFS_SIGNED"
 
+  freshness:
+    if: github.event_name == 'push' && inputs.version != ''
+    uses: ./.github/workflows/release-sibling-freshness.yaml
+    permissions:
+      contents: read
+
   # The version tag, the release and the latest image run after the guard in the Listener's own
   # queue, so a run that a newer release supersedes writes none of them.
   publish:
-    needs: publish_indexes
+    needs: [publish_indexes, freshness]
     if: >-
       always() && !cancelled() && github.event_name == 'push' && inputs.version != '' &&
+      needs.freshness.result == 'success' &&
       needs.publish_indexes.result == 'success' && needs.publish_indexes.outputs.digest != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -175,6 +190,8 @@ jobs:
       id-token: write
     env:
       VERSION: ${{ inputs.version }}
+      PACKAGE_TAG_OBJECT: ${{ inputs.tag_object }}
+      FRESHNESS_RESULT: ${{ needs.freshness.result }}
     steps:
       - name: Check the caller
         run: |
@@ -187,13 +204,16 @@ jobs:
           fetch-depth: 1
           filter: blob:none
           persist-credentials: false
-          sparse-checkout: .github
+          sparse-checkout: |
+            .github
+            tools/worker-release
       - name: Check the release source before publishing
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-envoy-v --tag "legion-envoy-v$VERSION")
+        run: &versioned_source |
+          result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-envoy-v \
+            --tag "legion-envoy-v$VERSION" --tag-object "$PACKAGE_TAG_OBJECT" --shared-freshness)
           case "$result" in
             current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;
             *) exit 1 ;;
@@ -204,6 +224,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Tag the verified Listener image
+        id: version_tag
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -212,8 +233,16 @@ jobs:
         run: |
           held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$IMAGE:$VERSION" release-envoy-listener.yaml "$DIGEST")
           if [ -z "$held" ]; then
+            result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-envoy-v \
+              --tag "legion-envoy-v$VERSION" --tag-object "$PACKAGE_TAG_OBJECT" --shared-freshness)
+            case "$result" in
+              current=true) ;;
+              current=false) exit 0 ;;
+              *) exit 1 ;;
+            esac
             docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           fi
+          echo ready=true >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.version != ''
         with:
@@ -228,14 +257,24 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.notes
         with:
-          name: envoy-release-notes
+          name: envoy-release-notes-${{ inputs.notes_attempt }}
           path: notes
+      - name: Recheck the release source before Listener provenance
+        id: provenance_source
+        if: steps.source.outcome == 'success' && steps.source.outputs.current == 'true' && steps.version_tag.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *versioned_source
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        if: >-
+          inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' &&
+          steps.provenance_source.outputs.current == 'true'
         with:
           subject-path: assets/agent-secrets-*.tar.gz
       - name: Publish the Listener archives and grants
-        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        if: >-
+          inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' &&
+          steps.provenance_source.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -244,8 +283,11 @@ jobs:
           touch notes/release-notes.md
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-envoy-v$VERSION" "$GITHUB_WORKSPACE/notes/release-notes.md" assets/*
       - name: Advance the latest Listener image
-        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        if: >-
+          inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' &&
+          steps.provenance_source.outputs.current == 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ needs.publish_indexes.outputs.image }}
           DIGEST: ${{ needs.publish_indexes.outputs.digest }}
         run: |
@@ -282,40 +324,38 @@ jobs:
             printf '\n::%s::\n' "$stop_token" >&2 || :
             exit 1
           fi
+          result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-envoy-v \
+            --tag "legion-envoy-v$VERSION" --tag-object "$PACKAGE_TAG_OBJECT" --shared-freshness)
+          case "$result" in
+            current=true) ;;
+            current=false) exit 0 ;;
+            *) exit 1 ;;
+          esac
           docker buildx imagetools create --tag "$ref" "$IMAGE@$DIGEST"
-          manifests="https://ghcr.io/v2/${IMAGE#ghcr.io/}/manifests"
-          for attempt in {1..12}; do
-            if stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref" 2>"$errors"); then
-              cat -- "$errors" >&2
-              if [ "$stored" = "$DIGEST" ]; then
-                exit 0
-              fi
-            else
-              cat -- "$errors" >&2
-              if [ "$attempt" -eq 12 ] ||
-                ! [[ $(tail -n 1 "$errors") =~ ^"ERROR: "("$ref"|(.*": ")?"content at $manifests/sha256:"[0-9a-f]{64}" not found")": not found"$ ]]; then
-                exit 1
-              fi
-            fi
-            if [ "$attempt" -lt 12 ]; then
-              printf 'The registry does not show %s at %s yet; the next read follows in 5 seconds.\n' "$ref" "$DIGEST" >&2
-              sleep 5
-            fi
-          done
-          printf '%s holds digest %s after 12 reads; expected %s.\n' "$ref" "$stored" "$DIGEST" >&2
-          exit 1
+          stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
+          if [ "$stored" != "$DIGEST" ]; then
+            printf '%s holds digest %s; expected %s.\n' "$ref" "$stored" "$DIGEST" >&2
+            exit 1
+          fi
 
   # GitHub loads workflow_run receivers from the default branch.
   publish_test_images:
     if: >-
-      github.event_name == 'workflow_run' &&
+      !cancelled() && github.event_name == 'workflow_run' &&
       github.event.workflow_run.path == '.github/workflows/release.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.event == 'workflow_dispatch'
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      (startsWith(github.event.workflow_run.display_title, 'Test images v2 · ') ||
+       startsWith(github.event.workflow_run.display_title, 'Dispatch images v2 · ') ||
+       startsWith(github.event.workflow_run.display_title, 'Loadtest images v2 · '))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    concurrency:
+      group: release-publish-test-images
+      cancel-in-progress: false
+      queue: max
     cache-mode: none
     permissions:
       actions: read
@@ -325,29 +365,35 @@ jobs:
       images: ${{ steps.source.outputs.images }}
       envoy: ${{ steps.publish.outputs.envoy }}
       merge_window: ${{ steps.publish.outputs.merge_window }}
+      attempt: ${{ format('{0}/{1}/{2}/{3}/{4}/{5}', github.event.workflow_run.id, github.event.workflow_run.run_attempt, github.event.workflow_run.head_sha, github.run_id, github.run_attempt, github.workflow_sha) }}
     steps:
       - name: Read the source commit selected by the main workflow
         id: source
         shell: bash
         env:
           BUILD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          BUILD_RUN: ${{ github.event.workflow_run.id }}
+          BUILD_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           BUILD_TITLE: ${{ github.event.workflow_run.display_title }}
           BUILD_URL: ${{ github.event.workflow_run.html_url }}
         run: |
-          title_pattern='^(Test|Dispatch|Loadtest) images · ([0-9a-f]{40})( · .*)?$'
-          if [[ $BUILD_BRANCH != main || ! $BUILD_TITLE =~ $title_pattern ]]; then
-            echo "::error::The build run does not identify a test image source selected on main."
+          title_pattern='^(Test|Dispatch|Loadtest) images v2 · ([0-9a-f]{40})( · .*)?$'
+          number='^[1-9][0-9]{0,14}$'
+          if [[ $BUILD_BRANCH != main || ! $BUILD_RUN =~ $number || ! $BUILD_ATTEMPT =~ $number ||
+                ! $BUILD_TITLE =~ $title_pattern ]]; then
+            echo "::error::The build run does not identify a test image source and producer attempt on main."
             exit 1
           fi
-          case "${BASH_REMATCH[1]}" in
-            Dispatch) images=dispatch ;;
-            Loadtest) images=loadtest ;;
-            *) images=all ;;
-          esac
-          printf 'commit=%s\nimages=%s\n' "${BASH_REMATCH[2]}" "$images" >> "$GITHUB_OUTPUT"
-          printf "[Image build](%s) selected \`%s\`.\n\n" "$BUILD_URL" "${BASH_REMATCH[2]}" >> "$GITHUB_STEP_SUMMARY"
+          kind=${BASH_REMATCH[1]}
+          commit=${BASH_REMATCH[2]}
+          images=all
+          if [[ $kind == Dispatch ]]; then images=dispatch; fi
+          if [[ $kind == Loadtest ]]; then images=loadtest; fi
+          printf 'commit=%s\ntag=test-v2-%s-%s-%s\nimages=%s\n' \
+            "$commit" "$commit" "$BUILD_RUN" "$BUILD_ATTEMPT" "$images" >> "$GITHUB_OUTPUT"
+          printf "[Image build](%s), attempt %s, selected \`%s\`.\n\n" "$BUILD_URL" "$BUILD_ATTEMPT" "$commit" >> "$GITHUB_STEP_SUMMARY"
           target_pattern=' · checked against (legion-v[0-9]+\.[0-9]+\.[0-9]+)$'
-          if [[ $images == all && $BUILD_TITLE =~ $target_pattern ]]; then
+          if [[ $kind == Test && $BUILD_TITLE =~ $target_pattern ]]; then
             printf "The daemon rollback check ran against \`%s\`, the release that the build's \`rollback_target\` names.\n\n" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Require the build run's daemon rollback check
@@ -369,7 +415,7 @@ jobs:
           RELEASE_SHA: ${{ steps.source.outputs.commit }}
           IMAGES: ${{ steps.source.outputs.images }}
         run: |
-          case "$IMAGES" in
+          case "${IMAGES:-all}" in
             dispatch)
               printf 'postgres=false\nloadtest=false\ndist=false\n' >> "$GITHUB_OUTPUT"
               exit 0
@@ -381,14 +427,14 @@ jobs:
           esac
           # Read only Git object metadata from this public repository, without a token.
           recipe_required() {
-            local tree=$RELEASE_SHA component metadata entry kind
+            local tree=$RELEASE_SHA component entry kind
             while (($#)); do
               component=$1
               shift
-              metadata=$(curl --fail --silent --show-error --max-time 20 \
-                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/trees/$tree") || return
-              entry=$(jq -ers --arg sha "$tree" --arg name "$component" '
-                select(length == 1) | .[0]
+              entry=$(curl --fail --silent --show-error --max-time 20 \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/trees/$tree" |
+                jq -Rser --arg sha "$tree" --arg name "$component" '
+                select(contains("\u0000") | not) | fromjson
                 | select(type == "object" and .sha == $sha and .truncated == false and (.tree | type == "array"))
                 | if all(.tree[];
                     type == "object"
@@ -403,7 +449,7 @@ jobs:
                   elif length == 1 then .[0] | [.type, .sha] | @tsv
                   else error("Ambiguous Git tree path")
                   end
-              ' <<< "$metadata") || return
+              ') || return
               if [[ $entry == missing ]]; then
                 echo false
                 return
@@ -421,13 +467,208 @@ jobs:
           loadtest=$(recipe_required packages envoy docker loadtest.Dockerfile)
           dist=$(recipe_required bazel images legion-dist BUILD.bazel)
           printf 'postgres=%s\nloadtest=%s\ndist=%s\n' "$postgres" "$loadtest" "$dist" >> "$GITHUB_OUTPUT"
-      # Consume only archives from the identified build run; do not check out its source.
+      - name: Identify OCI archives from the successful producer jobs
+        id: archives
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ github.event.workflow_run.id }}
+          BUILD_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BUILD_SHA: ${{ github.event.workflow_run.head_sha }}
+          BUILD_TITLE: ${{ github.event.workflow_run.display_title }}
+          IMAGES: ${{ steps.source.outputs.images }}
+          POSTGRES_REQUIRED: ${{ steps.recipes.outputs.postgres }}
+          LOADTEST_REQUIRED: ${{ steps.recipes.outputs.loadtest }}
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN"
+          for record in "$endpoint" "$endpoint/attempts/$BUILD_ATTEMPT"; do
+            gh api "$record" |
+              jq -Rse --argjson run "$BUILD_RUN" --argjson attempt "$BUILD_ATTEMPT" \
+                --arg sha "$BUILD_SHA" --arg title "$BUILD_TITLE" --arg repo "$GITHUB_REPOSITORY" '
+                select(contains("\u0000") | not) | fromjson |
+                .id == $run and .run_attempt == $attempt and .head_sha == $sha and .head_branch == "main" and
+                .head_repository.full_name == $repo and .display_title == $title and
+                .path == ".github/workflows/release.yaml" and .event == "workflow_dispatch" and
+                .status == "completed" and .conclusion == "success"
+              ' >/dev/null
+          done
+          [[ $POSTGRES_REQUIRED =~ ^(true|false)$ && $LOADTEST_REQUIRED =~ ^(true|false)$ ]]
+          required=()
+          if [[ ${IMAGES:-all} == dispatch ]]; then
+            [[ $BUILD_TITLE == 'Dispatch images v2 · '* && $POSTGRES_REQUIRED == false && $LOADTEST_REQUIRED == false ]]
+          elif [[ ${IMAGES:-all} == loadtest ]]; then
+            [[ $BUILD_TITLE == 'Loadtest images v2 · '* && $POSTGRES_REQUIRED == false && $LOADTEST_REQUIRED == true ]]
+          else
+            [[ ${IMAGES:-all} == all && $BUILD_TITLE == 'Test images v2 · '* ]]
+            required+=(worker_image_test worker-oci nats_hub_build nats-hub-oci)
+            if [[ $POSTGRES_REQUIRED == true ]]; then required+=(postgres_fixture_test postgres-fixture-oci); fi
+          fi
+          for arch in amd64 arm64; do
+            if [[ ${IMAGES:-all} == loadtest ]]; then
+              required+=("Loadtest image ($arch)" "loadtest-oci-$arch")
+              continue
+            fi
+            required+=("envoy_image_test / Listener test image ($arch)" "envoy-image-oci-$arch"
+                       "merge window docker ($arch)" "merge-window-image-oci-$arch")
+            if [[ ${IMAGES:-all} == all ]]; then
+              required+=("intake receiver docker ($arch)" "intake-receiver-image-oci-$arch")
+              if [[ $LOADTEST_REQUIRED == true ]]; then required+=("Loadtest image ($arch)" "loadtest-oci-$arch"); fi
+            fi
+          done
+          pending=$(jq -cn --args '
+            $ARGS.positional as $pairs |
+            [range(0; ($pairs | length); 2) as $i | {key:$pairs[$i], value:$pairs[$i + 1]}] | from_entries
+          ' -- "${required[@]}")
+          ids=()
+          declare -A seen_ids=() seen_jobs=()
+          for ((attempt=BUILD_ATTEMPT; attempt>0; attempt--)); do
+            jobs=$(gh api --paginate --slurp "$endpoint/attempts/$attempt/jobs?per_page=100" |
+              jq -Rsec --argjson run "$BUILD_RUN" --argjson attempt "$attempt" --arg sha "$BUILD_SHA" \
+                --argjson pending "$pending" '
+                def id: type == "number" and . > 0 and . <= 999999999999999 and . == floor;
+                select(contains("\u0000") | not) | fromjson |
+                select(type == "array" and length > 0 and all(.[]; (.jobs | type == "array"))) |
+                [.[].jobs[]] as $rows |
+                select(($rows | length) > 0 and all(.[]; .total_count == ($rows | length)) and
+                  ($rows | length) == ($rows | map(.id) | unique | length) and
+                  all($rows[]; (.id | id) and .run_id == $run and .run_attempt == $attempt and .head_sha == $sha)) |
+                [$rows[] | select(.name as $name | $pending | has($name))] |
+                select(length == (map(.name) | unique | length) and
+                  all(.[]; .status == "completed" and .conclusion == "success")) |
+                map({id, name, archive:$pending[.name]})
+              ')
+            if [[ ${IMAGES:-all} == dispatch ]]; then
+              [[ $attempt == "$BUILD_ATTEMPT" ]] && jq -e 'length == 4' <<< "$jobs" >/dev/null || {
+                echo '::error::Both Dispatch indexes require successful jobs from the selected producer attempt.' >&2
+                exit 1
+              }
+            fi
+            if [[ $jobs == '[]' ]]; then continue; fi
+            rows=$(jq -er '.[] | [.id, .archive] | @tsv' <<< "$jobs")
+            while IFS=$'\t' read -r job archive; do
+              [[ ! -v seen_jobs[$job] ]]
+              seen_jobs[$job]=1
+              upload=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" |
+                jq -Rnce --arg archive "$archive" '
+                  [inputs | if contains("\u0000") then error("Invalid upload log") else . end |
+                    sub("\r$"; "") | sub("^[^ ]+ "; "") |
+                    select(startswith("Artifact \($archive) has been successfully uploaded!"))] |
+                  select(length == 1) | .[0] |
+                  capture("^Artifact \($archive) has been successfully uploaded! Final size is (?<size>[1-9][0-9]{0,14}) bytes[.] Artifact ID is (?<id>[1-9][0-9]{0,14})$")
+                ')
+              artifact=$(jq -er '.id' <<< "$upload")
+              [[ ! -v seen_ids[$artifact] ]]
+              seen_ids[$artifact]=1
+              gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact" |
+                jq -Rse --arg name "$archive" --argjson origin "$upload" \
+                  --argjson run "$BUILD_RUN" --arg sha "$BUILD_SHA" '
+                  select(contains("\u0000") | not) | fromjson |
+                  .id == ($origin.id | tonumber) and .name == $name and .size_in_bytes == ($origin.size | tonumber) and
+                  .expired == false and (.digest | strings | test("\\Asha256:[0-9a-f]{64}\\z")) and
+                  .workflow_run.id == $run and .workflow_run.head_sha == $sha and .workflow_run.head_branch == "main"
+                ' >/dev/null
+              ids+=("$artifact")
+            done <<< "$rows"
+            pending=$(jq -c --argjson jobs "$jobs" 'delpaths($jobs | map([.name]))' <<< "$pending")
+            if [[ $pending == '{}' ]]; then break; fi
+          done
+          if [[ $pending != '{}' ]]; then
+            echo "::error::The producer attempts do not identify all required OCI archives."
+            exit 1
+          fi
+          (IFS=,; printf 'ids=%s\n' "${ids[*]}") >> "$GITHUB_OUTPUT"
+      # Download the exact uploads, including successful jobs retained from a prior attempt.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '*-oci*'
+          artifact-ids: ${{ steps.archives.outputs.ids }}
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/oci
+          digest-mismatch: error
+      - name: Identify the distribution pair from the producing job
+        id: dist
+        if: steps.recipes.outputs.dist == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ github.event.workflow_run.id }}
+          BUILD_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BUILD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RELEASE_SHA: ${{ steps.source.outputs.commit }}
+        run: |
+          number='^[1-9][0-9]{0,14}$'
+          [[ $BUILD_RUN =~ $number && $BUILD_ATTEMPT =~ $number && $BUILD_SHA =~ ^[0-9a-f]{40}$ &&
+             $RELEASE_SHA =~ ^[0-9a-f]{40}$ ]]
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN"
+          gh api "$endpoint/attempts/$BUILD_ATTEMPT" |
+            jq -Rse --argjson run "$BUILD_RUN" --argjson attempt "$BUILD_ATTEMPT" --arg sha "$BUILD_SHA" '
+              select(contains("\u0000") | not) | fromjson |
+              .id == $run and .run_attempt == $attempt and .head_sha == $sha and .head_branch == "main" and
+              .path == ".github/workflows/release.yaml" and .event == "workflow_dispatch" and
+              .status == "completed" and .conclusion == "success"
+            ' >/dev/null
+          producer=
+          for ((candidate=BUILD_ATTEMPT; candidate>0; candidate--)); do
+            producer=$(gh api --paginate --slurp "$endpoint/attempts/$candidate/jobs?per_page=100" |
+              jq -Rser --argjson run "$BUILD_RUN" --argjson attempt "$candidate" --arg sha "$BUILD_SHA" '
+                def id: type == "number" and . > 0 and . <= 999999999999999 and . == floor;
+                def utc: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z");
+                select(contains("\u0000") | not) | fromjson |
+                select(type == "array" and length > 0 and all(.[]; (.jobs | type == "array"))) |
+                [.[].jobs[]] as $rows |
+                select(($rows | length) > 0 and all(.[]; .total_count == ($rows | length)) and
+                  ($rows | length) == ($rows | map(.id) | unique | length) and
+                  all($rows[]; (.id | id) and .run_id == $run and .run_attempt == $attempt and .head_sha == $sha)) |
+                [$rows[] | select(.name == "dist_build / dist_build")] |
+                if length == 0 then ""
+                else select(length == 1) | .[0] | select(.status == "completed" and .conclusion == "success") |
+                  . as $job | [.steps[] | select(.name == "Verify both distribution uploads")] |
+                  select(length == 1) | .[0] | select(.status == "completed" and .conclusion == "success" and
+                    (.started_at | utc) and (.completed_at | utc) and .started_at <= .completed_at) |
+                  [$job.id, $job.run_attempt, .started_at, .completed_at] | @tsv
+                end
+              ')
+            if [[ -n $producer ]]; then break; fi
+          done
+          [[ -n $producer ]]
+          IFS=$'\t' read -r job attempt started completed <<< "$producer"
+          origin=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" |
+            jq -Rnce --arg start "$started" --arg end "$completed" '
+              [inputs | if contains("\u0000") then error("Invalid distribution upload log") else . end |
+                capture("^(?<stamp>[0-9:T.-]+Z) distribution-origin=(?<receipt>.*)$") |
+                (.stamp[:19] + "Z") as $clock | select($clock >= $start and $clock <= $end) | .receipt] |
+              select(length == 1) | .[0] | fromjson
+            ')
+          pair=$(gh api --paginate --slurp "$endpoint/artifacts?per_page=100" |
+            jq -Rsec --argjson origin "$origin" --arg run "$BUILD_RUN" --arg attempt "$attempt" \
+              --arg source "$RELEASE_SHA" --arg sha "$BUILD_SHA" '
+              select(contains("\u0000") | not) | fromjson |
+              [.[].artifacts[]] as $rows | select(all(.[]; .total_count == ($rows | length))) |
+              "legion-dist-\($run)-\($attempt)" as $stem |
+              $origin | select(.run == $run and .attempt == $attempt and .source == $source and
+                .archive.name == "\($stem).tar" and .inventory.name == "\($stem).txt" and .archive.id != .inventory.id) |
+              select(all(.archive, .inventory; . as $item |
+                (.id | type == "string" and test("\\A[1-9][0-9]{0,14}\\z")) and
+                (.digest | type == "string" and test("\\A[0-9a-f]{64}\\z")) and
+                ([$rows[] | select(.name == $item.name or .id == ($item.id | tonumber))] |
+                  length == 1 and (.[0] |
+                    .name == $item.name and .id == ($item.id | tonumber) and .expired == false and
+                    .digest == "sha256:\($item.digest)" and
+                    .workflow_run.id == ($run | tonumber) and .workflow_run.head_sha == $sha and .workflow_run.head_branch == "main"))))
+            ')
+          mkdir "$RUNNER_TEMP/oci/dist-pair"
+          ids=$(jq -er '[.archive.id, .inventory.id] | join(",")' <<< "$pair")
+          printf 'ids=%s\norigin=%s\n' "$ids" "$pair" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.dist.outcome == 'success'
+        with:
+          artifact-ids: ${{ steps.dist.outputs.ids }}
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/oci/dist-pair
+          merge-multiple: true
+          skip-decompress: true
+          digest-mismatch: error
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -438,11 +679,27 @@ jobs:
         shell: bash
         env:
           RELEASE_SHA: ${{ steps.source.outputs.commit }}
+          TEST_TAG: ${{ steps.source.outputs.tag }}
           IMAGES: ${{ steps.source.outputs.images }}
+          BUILD_RUN: ${{ github.event.workflow_run.id }}
+          BUILD_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           POSTGRES_REQUIRED: ${{ steps.recipes.outputs.postgres }}
           LOADTEST_REQUIRED: ${{ steps.recipes.outputs.loadtest }}
           DIST_REQUIRED: ${{ steps.recipes.outputs.dist }}
+          DIST_ORIGIN: ${{ steps.dist.outputs.origin }}
         run: |
+          [[ $RELEASE_SHA =~ ^[0-9a-f]{40}$ ]]
+          number='^[1-9][0-9]{0,14}$'
+          [[ $BUILD_RUN =~ $number && $BUILD_ATTEMPT =~ $number &&
+             $TEST_TAG == "test-v2-$RELEASE_SHA-$BUILD_RUN-$BUILD_ATTEMPT" ]]
+          images=$IMAGES
+          if [[ $images == dispatch ]]; then
+            [[ $POSTGRES_REQUIRED == false && $LOADTEST_REQUIRED == false && $DIST_REQUIRED == false && -z $DIST_ORIGIN ]]
+          elif [[ $images == loadtest ]]; then
+            [[ $POSTGRES_REQUIRED == false && $LOADTEST_REQUIRED == true && $DIST_REQUIRED == false && -z $DIST_ORIGIN ]]
+          else
+            [[ $images == all ]]
+          fi
           digest_of() {
             local archive="$RUNNER_TEMP/oci/$1"
             if ! tar --quoting-style=escape -tf "$archive" |
@@ -457,10 +714,10 @@ jobs:
               return 1
             fi
             tar --no-recursion --occurrence=1 --to-command=cat -xf "$archive" "$2" |
-              jq -ers '
+              jq -Rser '
                 def unambiguous($key):
                   [keys_unsorted[] | select(test("\\A" + $key + "\\z"; "i"))] == [$key];
-                select(length == 1) | .[0] | select(type == "object" and unambiguous("manifests"))
+                select(contains("\u0000") | not) | fromjson | select(type == "object" and unambiguous("manifests"))
                 | .manifests | select(type == "array" and length == 1)
                 | .[0] | select(type == "object" and unambiguous("digest"))
                 | .digest | select(test("\\Asha256:[0-9a-f]{64}\\z"))
@@ -469,7 +726,7 @@ jobs:
           }
           staging=$(mktemp -d "$RUNNER_TEMP/checked-images.XXXXXXXX")
           trap 'rm -rf -- "$staging"' EXIT
-          declare -A archive_digests=() archive_sources=() index_digests=()
+          declare -A archive_digests=() archive_sources=()
           stage_archive() {
             local archive=$1 index=$2
             shift 2
@@ -478,7 +735,8 @@ jobs:
             expected=$(digest_of "$archive" "$index")
             mkdir -p "$layout"
             skopeo copy --all --preserve-digests "$@" --digestfile "$layout/digest" "oci-archive:$tarball" "$source"
-            copied=$(< "$layout/digest")
+            copied=$(read_digest "$layout/digest") ||
+              { printf 'Invalid staged digest for %s.\n' "$archive" >&2; return 1; }
             if [[ $copied != "$expected" ]]; then
               printf '%s copied digest %s; expected %s.\n' "$archive" "$copied" "$expected" >&2
               return 1
@@ -489,6 +747,24 @@ jobs:
           }
           copy_image() {
             skopeo copy --all --preserve-digests "${archive_sources[$1]}" "docker://$2"
+          }
+          read_digest() {
+            jq -Rser 'select(test("\\Asha256:[0-9a-f]{64}\n?\\z")) | rtrimstr("\n")' "$1"
+          }
+          read_ref() {
+            local ref=$1 status=0
+            local out="$staging/inspect-output" errors="$staging/inspect-errors"
+            docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref" >"$out" 2>"$errors" || status=$?
+            if [[ $status == 0 && ! -s $errors ]] && read_digest "$out"; then
+              return 0
+            fi
+            if [[ $status == 1 && ! -s $out ]] &&
+              { printf 'ERROR: %s: not found\n' "$ref" | cmp -s - "$errors" ||
+                printf 'ERROR: %s: not found' "$ref" | cmp -s - "$errors"; }; then
+              return 0
+            fi
+            printf 'Could not read the registry digest for %s.\n' "$ref" >&2
+            return 1
           }
           registry_errors="$staging/registry-errors"
           await_manifest() {
@@ -502,12 +778,28 @@ jobs:
             printf 'The registry does not show a manifest of %s yet; the next try follows in %s seconds.\n' "$image" "${waits[tries - 1]}" >&2
             sleep "${waits[tries - 1]}"
           }
-          record() {
-            local image=$1 tag=$2 expected=$3 stored tries=0
-            until stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$tag" 2> "$registry_errors"); do
-              await_manifest "$image" "$((++tries))" || return
+          visible_manifest() {
+            local image=$1 tries=0 status
+            shift
+            while true; do
+              if "$@" > "$staging/manifest-response" 2> "$registry_errors"; then
+                [[ ! -s $registry_errors ]] || { cat -- "$registry_errors" >&2; return 1; }
+                cat -- "$staging/manifest-response" || return
+                return 0
+              else
+                status=$?
+              fi
+              [[ ! -s $staging/manifest-response ]] || return "$status"
+              await_manifest "$image" "$((++tries))" || return "$status"
             done
-            cat -- "$registry_errors" >&2
+          }
+          published_digest() {
+            local image=$1 tag=$2
+            visible_manifest "$image" docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$tag" > "$staging/published" || return
+            read_digest "$staging/published"
+          }
+          record() {
+            local image=$1 tag=$2 expected=$3 stored=$4
             if [[ $stored != "$expected" ]]; then
               printf '%s holds digest %s; expected %s.\n' "$image:$tag" "$stored" "$expected" >&2
               return 1
@@ -515,33 +807,97 @@ jobs:
             printf "\`%s\` → \`%s@%s\`\n\n" "$image:$tag" "$image" "$stored" >> "$GITHUB_STEP_SUMMARY"
           }
           publish_archive() {
-            local image=$1 tag=$2 archive=$3
-            copy_image "$archive" "$image:$tag"
-            record "$image" "$tag" "${archive_digests[$archive]}"
+            local image=$1 tag=$2 archive=$3 stored
+            stored=$(read_ref "$image:$tag")
+            if [[ -z $stored ]]; then
+              copy_image "$archive" "$image:$tag"
+              stored=$(published_digest "$image" "$tag")
+            fi
+            record "$image" "$tag" "${archive_digests[$archive]}" "$stored"
+          }
+          index_descriptors() {
+            local path=$1 arch=$2 digest=$3 layout blob sum size manifest
+            layout=${archive_sources[$path]#oci:}
+            blob="${layout%:verified}/blobs/sha256/${digest#sha256:}"
+            sum=$(sha256sum < "$blob") || return
+            [[ sha256:${sum%% *} == "$digest" ]] || return 1
+            size=$(wc -c < "$blob") || return
+            if IFS= read -r -d '' manifest < "$blob"; then return 1; fi
+            printf '%s' "$manifest" | jq -en --stream --arg digest "$digest" --arg arch "$arch" --argjson size "$size" '
+              def image:
+                .mediaType == "application/vnd.oci.image.manifest.v1+json" or
+                .mediaType == "application/vnd.docker.distribution.manifest.v2+json";
+              def platform: .platform.os == "linux" and .platform.architecture == $arch;
+              [inputs] as $tokens | [fromstream($tokens[])] | select(length == 1) | .[0] |
+              select([tostream] == $tokens and .schemaVersion == 2) |
+              if image then
+                [{digest:$digest, size:$size, mediaType, platform:{os:"linux", architecture:$arch}}]
+              else
+                select(.mediaType == "application/vnd.oci.image.index.v1+json" or
+                  .mediaType == "application/vnd.docker.distribution.manifest.list.v2+json") |
+                .manifests | select(type == "array") |
+                map(select(image and platform)) as $images | select($images | length == 1) |
+                select(all(.[]; image and (.digest | test("\\Asha256:[0-9a-f]{64}\\z")) and
+                  (.size | type == "number" and . > 0 and floor == .) and
+                  (platform or (.platform.os == "unknown" and .platform.architecture == "unknown" and
+                    .annotations["vnd.docker.reference.type"] == "attestation-manifest" and
+                    .annotations["vnd.docker.reference.digest"] == $images[0].digest))))
+              end
+            '
           }
           publish_index() {
-            local image=$1 tag=$2 artifact=$3 archive=$4 arch path digest annotation manifest sum tries=0
-            local -a refs=()
+            local image=$1 tag=$2 artifact=$3 archive=$4 arch path digest annotation manifest sum stored child
+            local -a refs=() descriptors=()
+            stored=$(read_ref "$image:$tag")
             for arch in amd64 arm64; do
               path="$artifact-$arch/$archive-$arch.oci.tar"
               digest=${archive_digests[$path]}
               refs+=("$image@$digest")
-              copy_image "$path" "$image@$digest"
+              descriptors+=("$(index_descriptors "$path" "$arch" "$digest")") || return 1
+              if [[ -z $stored ]]; then
+                child=$(read_ref "$image@$digest")
+                if [[ -z $child ]]; then
+                  copy_image "$path" "$image@$digest"
+                elif [[ $child != "$digest" ]]; then
+                  printf '%s returned digest %s; expected %s.\n' "$image@$digest" "$child" "$digest" >&2
+                  return 1
+                fi
+              fi
             done
             annotation="index:org.opencontainers.image.revision=$RELEASE_SHA"
-            until manifest=$(docker buildx imagetools create --dry-run --annotation "$annotation" "${refs[@]}" 2> "$registry_errors"); do
-              await_manifest "$image" "$((++tries))" || return
-            done
-            cat -- "$registry_errors" >&2
+            visible_manifest "$image" docker buildx imagetools create --dry-run --annotation "$annotation" "${refs[@]}" > "$staging/dry-run" || return
+            # Buildx prints its manifest bytes with one additional newline.
+            if IFS= read -r -d '' manifest < "$staging/dry-run" || [[ $manifest != *$'}\n' ]]; then
+              printf 'Invalid dry-run index for %s.\n' "$image" >&2
+              return 1
+            fi
+            manifest=${manifest%$'\n'}
+            if ! printf '%s' "$manifest" | jq -en --stream --arg revision "$RELEASE_SHA" \
+              --argjson amd64 "${descriptors[0]}" --argjson arm64 "${descriptors[1]}" '
+              def normalized:
+                map(if .platform.architecture == "arm64" and .platform.variant == "v8"
+                    then del(.platform.variant) else . end) | sort_by(.digest);
+              [inputs] as $tokens | [fromstream($tokens[])] |
+              length == 1 and (.[0] |
+                [tostream] == $tokens and . == {
+                  schemaVersion:2, mediaType:"application/vnd.oci.image.index.v1+json",
+                  annotations:{"org.opencontainers.image.revision":$revision}, manifests
+                } and (.manifests | type == "array" and
+                  (map(.digest) | length == (unique | length)) and
+                  normalized == ($amd64 + $arm64 | normalized)))
+            ' > /dev/null; then
+              printf 'Invalid dry-run index for %s.\n' "$image" >&2
+              return 1
+            fi
             sum=$(printf '%s' "$manifest" | sha256sum)
-            tries=0
-            until docker buildx imagetools create --tag "$image:$tag" --annotation "$annotation" "${refs[@]}" 2> "$registry_errors"; do
-              await_manifest "$image" "$((++tries))" || return
-            done
-            cat -- "$registry_errors" >&2
-            record "$image" "$tag" "sha256:${sum%% *}"
-            index_digests[$archive]="sha256:${sum%% *}"
+            if [[ -z $stored ]]; then
+              visible_manifest "$image" docker buildx imagetools create --tag "$image:$tag" --annotation "$annotation" "${refs[@]}"
+              stored=$(published_digest "$image" "$tag")
+            fi
+            record "$image" "$tag" "sha256:${sum%% *}" "$stored" || return
+            index_digests[$archive]=$stored
           }
+          declare -A index_digests=()
 
           worker_archive=worker-oci/worker.oci.tar
           nats_archive=nats-hub-oci/nats-hub.oci.tar
@@ -551,22 +907,18 @@ jobs:
             [envoy-merge-window]=merge-window-image-oci
             [envoy-intake-receiver]=intake-receiver-image-oci
           )
-          native_images=(envoy envoy-merge-window)
+          native_images=(envoy)
           case "$LOADTEST_REQUIRED" in
             true) native_images+=(loadtest) ;;
             false) ;;
             *) echo "::error::Loadtest recipe applicability was not determined."; exit 1 ;;
           esac
-          case "$IMAGES" in
-            all)
-              native_images+=(envoy-intake-receiver)
-              stage_archive "$worker_archive" index.json --dest-oci-accept-uncompressed-layers
-              stage_archive "$nats_archive" ./index.json --dest-oci-accept-uncompressed-layers
-              ;;
-            dispatch) ;;
-            loadtest) native_images=(loadtest) ;;
-            *) echo "::error::The set of images was not determined."; exit 1 ;;
-          esac
+          if [[ $images == loadtest ]]; then native_images=(loadtest); else native_images+=(envoy-merge-window); fi
+          if [[ $images == all ]]; then
+            native_images+=(envoy-intake-receiver)
+            stage_archive "$worker_archive" index.json --dest-oci-accept-uncompressed-layers
+            stage_archive "$nats_archive" ./index.json --dest-oci-accept-uncompressed-layers
+          fi
 
           postgres_archive=postgres-fixture-oci/postgres-fixture.oci.tar
           case "$POSTGRES_REQUIRED" in
@@ -586,9 +938,21 @@ jobs:
             *) echo "::error::PostgreSQL recipe applicability was not determined."; exit 1 ;;
           esac
 
-          dist_archive=legion-dist-oci/dist.oci.tar
           case "$DIST_REQUIRED" in
             true)
+              pair="$RUNNER_TEMP/oci/dist-pair"
+              entries=$(jq -er '.archive, .inventory | [.name, .digest] | @tsv' <<< "$DIST_ORIGIN")
+              while IFS=$'\t' read -r name digest; do
+                [[ $name =~ ^legion-dist-[1-9][0-9]*-[1-9][0-9]*\.(tar|txt)$ && $digest =~ ^[0-9a-f]{64}$ ]]
+                [[ -f $pair/$name && ! -L $pair/$name && -s $pair/$name ]] ||
+                  { printf 'Missing distribution file %s.\n' "$name" >&2; exit 1; }
+                sum=$(sha256sum < "$pair/$name")
+                [[ ${sum%% *} == "$digest" ]] || { printf 'Invalid distribution digest for %s.\n' "$name" >&2; exit 1; }
+              done <<< "$entries"
+              shopt -s dotglob nullglob
+              files=("$pair"/*)
+              [[ -d $pair && ! -L $pair && ${#files[@]} == 2 ]]
+              dist_archive="dist-pair/$(jq -er '.archive.name' <<< "$DIST_ORIGIN")"
               stage_archive "$dist_archive" ./index.json
               skopeo inspect --config "${archive_sources[$dist_archive]}" |
                 jq -e --arg commit "$RELEASE_SHA" '
@@ -606,9 +970,9 @@ jobs:
             done
           done
 
-          tag="test-$RELEASE_SHA"
+          tag=$TEST_TAG
           registry="ghcr.io/$GITHUB_REPOSITORY"
-          if [[ $IMAGES == all ]]; then
+          if [[ $images == all ]]; then
             publish_archive "$registry-worker" "$tag" "$worker_archive"
           fi
           if [[ $DIST_REQUIRED == true ]]; then
@@ -617,11 +981,13 @@ jobs:
           for image in "${native_images[@]}"; do
             publish_index "$registry/$image" "$tag" "${native_artifacts[$image]}" "$image"
           done
-          printf 'envoy=%s\nmerge_window=%s\n' "${index_digests[envoy]}" "${index_digests[envoy-merge-window]}" >> "$GITHUB_OUTPUT"
-          if [[ $IMAGES == all ]]; then
+          if [[ $images != loadtest ]]; then
+            printf 'envoy=%s\nmerge_window=%s\n' "${index_digests[envoy]}" "${index_digests[envoy-merge-window]}" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ $images == all ]]; then
             publish_archive "$registry/ci" "$tag" "$nats_archive"
           fi
-          # NATS already uses ci:test-<commit>, so the fixture needs its own package.
+          # NATS uses the CI package, so the fixture needs its own package.
           if [[ $POSTGRES_REQUIRED == true ]]; then
             publish_archive "$registry/postgres-fixture" "$tag" "$postgres_archive"
           fi
@@ -631,6 +997,7 @@ jobs:
     if: >-
       always() && !cancelled() && needs.publish_test_images.result == 'success' &&
       needs.publish_test_images.outputs.images != 'loadtest' &&
+      needs.publish_test_images.outputs.attempt == format('{0}/{1}/{2}/{3}/{4}/{5}', github.event.workflow_run.id, github.event.workflow_run.run_attempt, github.event.workflow_run.head_sha, github.run_id, github.run_attempt, github.workflow_sha) &&
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.path == '.github/workflows/release.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
@@ -660,3 +1027,57 @@ jobs:
           subject-digest: ${{ needs.publish_test_images.outputs.merge_window }}
           predicate-type: https://github.com/${{ github.repository }}/test-image/v1
           predicate: ${{ env.STATEMENT }}
+
+  report_worker_timeout:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.path == '.github/workflows/release.yaml' &&
+      contains(fromJSON('["failure", "cancelled", "timed_out"]'), github.event.workflow_run.conclusion) &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    cache-mode: none
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Report the worker deadline from the original attempt
+        id: timeout_report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          ISSUER: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          status=0
+          minutes=$(bash "$GITHUB_WORKSPACE/.github/scripts/release-worker-timeout.sh" \
+            "$GITHUB_REPOSITORY" "$RUN_ID" "$ATTEMPT" "$ISSUER" --report) || status=$?
+          case $status in
+            0|3)
+              if [[ $minutes =~ ^upload:([1-3])$ ]]; then
+                echo "::error::GitHub reported the ${BASH_REMATCH[1]}-minute worker archive upload deadline on a release run."
+              elif [[ $minutes =~ ^[1-9][0-9]?$ ]]; then
+                echo "::error::GitHub reported the $minutes-minute worker image export deadline on a release run."
+              else
+                echo '::error::GitHub reported the 30-minute worker deadline on a release run.'
+              fi
+              printf 'GitHub reported the worker deadline on [release run %s, attempt %s](%s/%s/actions/runs/%s/attempts/%s). The workflow concluded with `%s`.\n' \
+                "$RUN_ID" "$ATTEMPT" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RUN_ID" "$ATTEMPT" "$RUN_CONCLUSION" >> "$GITHUB_STEP_SUMMARY"
+              if [[ $status -eq 3 ]]; then
+                echo 'Conflicting or incomplete evidence makes this attempt ineligible for worker recovery.' >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo 'Recovery requires the guarded release workflow and confirmation that no one deliberately cancelled the run.' >> "$GITHUB_STEP_SUMMARY"
+              fi
+              exit 1 ;;
+            1|4|5|6) exit 0 ;;
+            *) echo '::error::Could not read the worker timeout evidence.' >&2; exit 1 ;;
+          esac
+      - run: .github/scripts/release-push.sh no-credential

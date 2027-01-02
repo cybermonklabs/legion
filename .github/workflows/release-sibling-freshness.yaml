@@ -1,0 +1,39 @@
+name: Check versioned release inputs
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  freshness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      WORKER_RELEASE_SECONDS: '240'
+    cache-mode: none
+    permissions:
+      contents: read
+    steps:
+      - name: Start the worker proof budget
+        shell: bash
+        run: |
+          IFS=. read -r started _ < /proc/uptime
+          printf '%s\n' "$started" > "$RUNNER_TEMP/worker-release-start"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            tools/worker-release
+      - uses: ./.github/actions/setup-worker-release
+        id: worker_setup
+        continue-on-error: true
+      - id: proof
+        shell: bash
+        env:
+          WORKER_SETUP: ${{ steps.worker_setup.outcome }}
+        run: .github/scripts/release-worker-notices.sh proof "$GITHUB_SHA" --release-key >> "$GITHUB_OUTPUT"
+      - run: .github/scripts/release-push.sh no-credential

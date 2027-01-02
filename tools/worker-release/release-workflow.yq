@@ -1,0 +1,8 @@
+. as $document ireduce ([]; . + [$document]) |
+select(length == 1) | .[0] | explode(.) |
+select(tag == "!!map") |
+select(length == (keys | unique | length)) |
+select(.jobs | tag == "!!map") |
+select(.jobs | length == (keys | unique | length)) |
+select(.jobs | to_entries | all_c((.key | tag == "!!str") and (.value | tag == "!!map"))) |
+select(.jobs | to_entries | all_c(.value | length == (keys | unique | length)))

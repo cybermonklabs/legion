@@ -1019,6 +1019,7 @@ add_run_step() {
 
 mkdir -p "$green/.github/scripts" "$green/.github/workflows"
 ln -s "$check_script" "$green/.github/scripts/check-release-credentials.sh"
+ln -s "$script_dir/check-release-publication.sh" "$green/.github/scripts/check-release-publication.sh"
 ln -s "$script_dir/shell_commands.py" "$green/.github/scripts/shell_commands.py"
 ln -s "$script_dir/workflow_conditions.py" "$green/.github/scripts/workflow_conditions.py"
 write_green "$green/.github/workflows"

@@ -1,0 +1,14 @@
+name: Set up the worker release planner
+description: Build the checkout's planner for this read-only job.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GOWORK: 'off'
+      run: |
+        version=$(awk '$1 == "go" {print $2}' tools/go.mod)
+        [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        .github/scripts/release-worker-notices.sh within-budget 90 env GOTOOLCHAIN="go$version" \
+          go -C tools build -mod=readonly -buildvcs=false -trimpath -o "$RUNNER_TEMP/worker-tools/worker-release" ./worker-release
+        printf '%s\n' "$RUNNER_TEMP/worker-tools" >> "$GITHUB_PATH"
