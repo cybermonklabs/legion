@@ -285,6 +285,7 @@ type laneMigrate struct { //nolint:unused,nolintlint // used by the twobuild row
 
 func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string, fixtureEnv map[string]string) *laneMigrate { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
+	dispatchSlots.stopWhereTemplatesOnly(t)
 	environment := map[string]string{
 		"DATABASE_URL": dsn, "DISPATCH_WEB_DIST": webDist,
 		"DISPATCH_AGENT_TOKEN": dispatchTestAgentToken, "DISPATCH_IDENTITY": "header:X-Dispatch-User",
