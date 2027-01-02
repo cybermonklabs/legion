@@ -14651,13 +14651,14 @@ part_shape_kept_instance() {
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-kept
-FAKE_JUDGE_INPUT_FAIL=1 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_core[@]}" --wave 1 --run-kind control-delay \
+FAKE_JUDGE_INPUT_FAIL=1 FAKE_SCRATCH_SETS_LOST=2 FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 300" run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_core[@]}" --wave 1 --run-kind control-delay \
   --fault-delay 'GET /api/v1/search=2s' --drop-neighbours --keep-instance
 ((RC == 1)) || fail "shape --keep-instance whose replay stopped exited $RC, not 1: $(cat "$tmp/out")"
 in_order "delay=$(kline 'DISPATCH_TEST_ROUTE_DELAY=GET /api/v1/search=2s')" "replay=$(kline 'run -source mix -allow-foreign -name shape ')"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set" ] || fail "shape --keep-instance deleted its clone: $(scratch_verbs)"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set set set" ] ||
+  fail "shape --keep-instance deleted its clone, or did not ask again for the change that Cloud SQL refused twice: $(scratch_verbs)"
 grep -qF -- "delete $inst" "$tmp/out" || fail "shape --keep-instance does not name the kept clone's delete command: $(cat "$tmp/out")"
-pass "unless --keep-instance (a control-delay run with its search delay here), shape deletes the clone after a replay that stopped the run; with it, it keeps the clone and names its delete command"
+pass "unless --keep-instance (a control-delay run with its search delay here), shape deletes the clone after a replay that stopped the run; with it, it keeps the clone and names its delete command; a change of the clone that Cloud SQL refuses twice is asked for again"
 }
 
 # shape_stopped NAME HOW WANT VERBS: the last shape run ended naming WANT, a pattern of grep HOW, before
@@ -15584,6 +15585,12 @@ FAKE_SCRATCH_CLONES_LOST=1 FAKE_SCRATCH_LOG_LOST=1 run_cluster derive "${up_args
   fail "derive exited $RC and asked for another clone though it could not read whether the failed one left an instance: $(scratch_verbs)"
 
 reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-refused-move
+FAKE_SCRATCH_SETS_LOST=2 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
+((RC == 0)) && [ "$(scratch_verbs | cut -d' ' -f1,2 | paste -sd';')" = "clone $prep;set $inst;set $inst;set $inst" ] ||
+  fail "derive whose move Cloud SQL refused twice exited $RC or did not ask for it on the same clone until it was made: $(scratch_verbs); $(tail -n 20 "$tmp/out")"
+
+reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-endless-move
 FAKE_SCRATCH_SET_TAKES=999999999 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
 waited=$(sed -n "s/.*operation 0a1b on $inst is not done after \\([0-9]*\\)s.*/\\1/p" "$tmp/out" | head -n1)
@@ -15591,7 +15598,7 @@ left=$(($(date -u -d "$da" +%s) - EPOCHSECONDS))
 ((RC == 1)) && [ -n "$waited" ] && ((waited > 8 * 3600 && waited < left)) ||
   fail "derive (exit $RC) did not give up a move that never ends after more than a slow day's hours and before its instance's end, $left s ahead: $(cat "$tmp/out")"
 
-pass "derive clones the prepared instance, sets its shape, waits for a move of three hours and gives up one that never ends before its instance does, brings the copy up on it behind its guard, reads the dump's snapshot the clone holds, freezes and checkpoints, reads the copy server's now() as frozen_at, ships instance.json and derive.json (with dump_snapshot, finished_at, frozen_at, disk_type and --shapes) and no copy.json, writes no ready time, runs down and keeps the clone until its delete-after; it refuses a missing, malformed or repeated --shapes; a refused guard stops it before the freeze and leaves the clone with its delete command; it takes no --variant-sql; it clones a copy whose --prepare-record keeps the search index rule, refuses by name one whose build failed, whose search_items_search is not the head's definition or that left search_items_search_next or search_items_search_old, before the tool runs, and clones it given INFRA-7302's fix (--search-index-fix)"
+pass "derive clones the prepared instance, sets its shape, asks again for a move that Cloud SQL refuses, waits for a move of three hours and gives up one that never ends before its instance does, brings the copy up on it behind its guard, reads the dump's snapshot the clone holds, freezes and checkpoints, reads the copy server's now() as frozen_at, ships instance.json and derive.json (with dump_snapshot, finished_at, frozen_at, disk_type and --shapes) and no copy.json, writes no ready time, runs down and keeps the clone until its delete-after; it refuses a missing, malformed or repeated --shapes; a refused guard stops it before the freeze and leaves the clone with its delete command; it takes no --variant-sql; it clones a copy whose --prepare-record keeps the search index rule, refuses by name one whose build failed, whose search_items_search is not the head's definition or that left search_items_search_next or search_items_search_old, before the tool runs, and clones it given INFRA-7302's fix (--search-index-fix)"
 }
 
 calibrate_setup() {
