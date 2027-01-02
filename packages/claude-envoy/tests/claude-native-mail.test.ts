@@ -255,6 +255,8 @@ const wishesOf = ({ options, changes }: StandInEnvoy["library"]) => [
   ...options.start.changes,
   ...changes,
 ]
+const asksFromStart = ({ envoy }: NativeRun): readonly string[] =>
+  wishesOf(envoy.library).map(({ kind, topic }) => `${kind} ${topic}`)
 
 async function servesOnRelay(
   { envoy, machine }: NativeRun,
@@ -1192,7 +1194,7 @@ test.each([
     const native = startsAgain ? await startNative({ machine: first.machine }) : first
     if (startsAgain)
       await until("the new start to ask Envoy", () =>
-        asksOf(native).includes(`follow ${TEAM_TOPIC}`),
+        asksFromStart(native).includes(`follow ${TEAM_TOPIC}`),
       )
     await native.envoy.library.save({
       ...listWritten("b"),
@@ -1201,7 +1203,7 @@ test.each([
     for (const run of [native, second])
       await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
     const asked = [...new Set([first, native])]
-      .flatMap(asksOf)
+      .flatMap(asksFromStart)
       .filter((ask) => ask.includes(TEAM_TOPIC))
     if (stays) expect(asked.length).toBeGreaterThan(1)
     expect({
