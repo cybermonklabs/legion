@@ -8,7 +8,9 @@ body: |-
   or the stored head of the pull request whose head branch the base is. Each carried record names
   the earlier commit in `carried.from` and the answer in the new field `carried.answer`. A carry
   that the worker refuses or cannot read, or that has a base that Dispatch cannot read, counts
-  nothing, and the missing item says why. A check's pass still needs a result at the head.
+  nothing, and the missing item says why. A task's report on a joined input also counts only where
+  the worker carries it: the decision no longer reads the joined head or the merge candidate from
+  GitHub. A check's pass still needs a result at the head.
 time: 2027-01-02T06:25:47Z
 custom:
   Issue: INFRA-4843

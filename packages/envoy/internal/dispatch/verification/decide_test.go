@@ -101,14 +101,6 @@ func (f *fakeReader) Carries(_ context.Context, _, _ string, pairs []conflicts.F
 	return answers, f.err("carries")
 }
 
-func (f *fakeReader) JoinedContains(context.Context, string, string, string, string) (bool, error) {
-	return false, f.err("joined contains")
-}
-
-func (f *fakeReader) JoinedTree(context.Context, PR, string, string, []workflowstore.JoinedContentScope) (string, error) {
-	return "", f.err("joined tree")
-}
-
 func needs(ids ...string) *[]string {
 	return &ids
 }

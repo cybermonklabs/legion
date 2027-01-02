@@ -149,8 +149,7 @@ func (v *VerificationReader) TaskWorkflow(ctx context.Context, issueKey string) 
 // CarryBase answers the base that a carry to pr's head is read against, from the one base lookup
 // of such a carry (workflowstore.ReadCarryBase).
 func (v *VerificationReader) CarryBase(ctx context.Context, pr verification.PR) (verification.Base, error) {
-	base, err := workflowstore.ReadCarryBase(ctx, v.gate.S.Deps.Store.Pool, pr.Repo, pr.Number)
-	return verification.Base{Ref: base.Ref, SHA: base.SHA, Unread: base.Unread}, err
+	return workflowstore.ReadCarryBase(ctx, v.gate.S.Deps.Store.Pool, pr.Repo, pr.Number)
 }
 
 // Carries asks the conflict worker, in one ForwardMerges call against base with a contents token of
@@ -191,14 +190,4 @@ func (v *VerificationReader) Carries(ctx context.Context, repo, base string, pai
 		}
 	}
 	return answers, nil
-}
-
-// JoinedContains is the merge gate's joined ancestry read (joinedHeadContains).
-func (v *VerificationReader) JoinedContains(ctx context.Context, repo, base, joinedHead, commit string) (bool, error) {
-	return v.gate.joinedHeadContains(ctx, repo, base, joinedHead, commit)
-}
-
-// JoinedTree is the merge gate's read of the protected merge candidate's tree (joinedMergeTree).
-func (v *VerificationReader) JoinedTree(ctx context.Context, pr verification.PR, base, joinedHead string, scopes []workflowstore.JoinedContentScope) (string, error) {
-	return v.gate.joinedMergeTree(ctx, pr.Repo, pr.Number, base, pr.Head, joinedHead, scopes)
 }

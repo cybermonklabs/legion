@@ -17,21 +17,14 @@ const (
 	CarryForwardMergeOnly = "forward_merge_only"
 	// CarryBaseMergesOnly is the conflict worker's BaseMergesOnly answer, where ForwardMergeOnly is false.
 	CarryBaseMergesOnly = "base_merges_only"
-	// CarryJoinedInput is a joined component's report that the merge gate's joined reads hold.
-	CarryJoinedInput = "joined_input"
 	// CarryAgent is a check result an agent recorded at the head with dispatch result --carried-from.
 	CarryAgent = "agent"
 )
 
 // Base is the commit that a carry to a pull request's head is read against (spec R41: main, or,
-// for a pull request whose base is another branch, that branch). Ref is the base branch that the
-// stored head row names, SHA the commit of that branch that the reader found, and Unread says why
-// the reader found none.
-type Base struct {
-	Ref    string
-	SHA    string
-	Unread string
-}
+// for a pull request whose base is another branch, that branch), as the one base lookup of such a
+// carry reads it (workflowstore.ReadCarryBase).
+type Base = workflowstore.CarryBase
 
 // CarryAnswer is the conflict worker's answer for the range from an earlier commit to the head.
 // Unread says why no answer decides the range: the base is unread, the call failed or was refused,
@@ -97,8 +90,8 @@ func (d *decider) readBase() (Base, error) {
 }
 
 // ask reads the conflict worker's answer for every range of pairs, each from an earlier commit to
-// the head, in one Carries call in commit order, so one decision always asks the same request, and
-// records each answer. A pair the reader leaves out is unread.
+// the head, in one Carries call in the order of their commits' text, so one decision always makes
+// the same request, and records each answer. A pair the reader leaves out is unread.
 // Where the base is unread, every pair is unread and the worker is not asked.
 func (d *decider) ask(pairs []conflicts.ForwardMergePair) error {
 	if d.answers == nil {
@@ -176,65 +169,38 @@ func (d *decider) addPair(pairs []conflicts.ForwardMergePair, commit string) []c
 	return pairs
 }
 
-// taskReads answers TaskWorkflow.MergeEvidence's revision reads for Decide with the merge gate's
-// rules: a report at an earlier commit carries to the head where the conflict worker's answer for
-// the range carries it, asked in one Carries call for every standing report of the workflow at
-// another commit; a joined component's report counts where the reader's joined reads, the merge
-// gate's own, hold it.
+// taskReads answers TaskWorkflow.MergeEvidence's revision reads for Decide with the carry of spec
+// R41 alone: a report at an earlier commit counts at the head only where the conflict worker's answer
+// for the range from its commit to the head carries it, a joined component's report included. It
+// makes none of the merge gate's GitHub reads of the joined head and its merge candidate (spec R32),
+// so it answers no joined tree. With record set, it answers each carry read true and records its
+// range, so a first pass of MergeEvidence names every range the decision can ask, for one Carries call.
 type taskReads struct {
 	d      *decider
-	asked  bool
-	joined map[string]bool
+	record bool
+	pairs  []conflicts.ForwardMergePair
 }
 
 func (t *taskReads) Carries(_ context.Context, from, head string) (bool, error) {
 	if head != t.d.pr.Head {
 		return false, fmt.Errorf("the task evidence asked a carry to %s, not to the head %s", short(head), t.d.head10())
 	}
-	if !t.asked {
-		t.asked = true
-		var pairs []conflicts.ForwardMergePair
-		for i := range t.d.workflow.Attempts {
-			a := &t.d.workflow.Attempts[i]
-			if a.PassStands && a.Report != nil {
-				pairs = t.d.addPair(pairs, a.Report.Commit)
-			}
-		}
-		if err := t.d.ask(pairs); err != nil {
-			return false, err
-		}
-	}
-	_, carries := t.d.carry(from)
-	return carries, nil
+	return t.carries(from), nil
 }
 
-func (t *taskReads) JoinedContains(ctx context.Context, base, joinedHead, commit string) (bool, error) {
-	holds, err := t.d.r.JoinedContains(ctx, t.d.pr.Repo, base, joinedHead, commit)
-	if err == nil && holds {
-		if t.joined == nil {
-			t.joined = map[string]bool{}
-		}
-		t.joined[commit] = true
-	}
-	return holds, err
+func (t *taskReads) JoinedContains(_ context.Context, _, _, commit string) (bool, error) {
+	return t.carries(commit), nil
 }
 
-func (t *taskReads) JoinedTree(ctx context.Context, _, joinedHead string, scopes []workflowstore.JoinedContentScope) (string, error) {
-	base, err := t.d.readBase()
-	if err != nil || base.Unread != "" {
-		return "", err
-	}
-	return t.d.r.JoinedTree(ctx, t.d.pr, base.SHA, joinedHead, scopes)
+func (t *taskReads) JoinedTree(context.Context, string, string, []workflowstore.JoinedContentScope) (string, error) {
+	return "", nil
 }
 
-// carriedReport names how a deciding report at commit counts at the head: through the worker's
-// carry, or as a joined component that the joined reads hold.
-func (t *taskReads) carriedReport(commit string) *Carry {
-	if carried, ok := t.d.carry(commit); ok {
-		return carried
+func (t *taskReads) carries(commit string) bool {
+	if t.record {
+		t.pairs = t.d.addPair(t.pairs, commit)
+		return true
 	}
-	if t.joined[commit] {
-		return &Carry{From: commit, Answer: CarryJoinedInput}
-	}
-	return nil
+	_, carries := t.d.carry(commit)
+	return carries
 }

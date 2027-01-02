@@ -498,8 +498,8 @@ func TestTheVerificationDecisionCountsNoAcceptanceOfWorkItDidNotTake(t *testing.
 	}
 }
 
-// atTheHeadAlone answers each revision question of the task evidence no, as the decision does: a
-// report counts only at the head.
+// atTheHeadAlone answers each revision question of the task evidence no, so a report counts only at
+// the head, as the decision counts it where no answer of the conflict worker carries it.
 type atTheHeadAlone struct{}
 
 func (atTheHeadAlone) Carries(context.Context, string, string) (bool, error) { return false, nil }

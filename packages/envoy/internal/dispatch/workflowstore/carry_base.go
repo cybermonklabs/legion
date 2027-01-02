@@ -26,7 +26,7 @@ type CarryBase struct {
 // readiness reader takes it (workflow_task_readiness_base_tip: the window's base_sha unless a newer
 // pushed tip of the branch is kept); whether a pushed tip of the base branch is kept and which; and
 // the heads of the open pull requests of the repository whose head branch is the base branch and
-// whose row holds a repository proof at its current head and event.
+// whose row, the spelling that wins, holds a repository proof at its current head and event.
 const carryBaseQuery = `
 	with pr as (
 		select h.repo, h.base_ref from pull_request_heads h
@@ -41,6 +41,8 @@ const carryBaseQuery = `
 	       tip.repo is not null, coalesce(tip.sha, ''),
 	       array(select h.head_sha from pull_request_heads h` + taskPullRepositoryJoins + `
 	             where lower(h.repo) = lower(pr.repo) and h.state = 'open' and h.head_ref = pr.base_ref
+	               and not exists (select from pull_request_heads other
+	                               where lower(other.repo) = lower(h.repo) and other.number = h.number and other.repo < h.repo)
 	               and (` + taskPullRepositoryProof + `) is true
 	             order by h.number)
 	from pr

@@ -51,8 +51,8 @@ type Record struct {
 
 // Carry names the earlier commit a counted record comes from and the answer that carries it (spec
 // R31, R41): for an attestation or an acceptance, or a task's report, the conflict worker's answer
-// for the range from that commit to the head (CarryForwardMergeOnly, CarryBaseMergesOnly), or the
-// merge gate's joined reads for a joined component (CarryJoinedInput); for a check result, the
+// for the range from that commit to the head (CarryForwardMergeOnly, CarryBaseMergesOnly); for a
+// check result, the
 // agent that recorded it at the head as carried from that commit (CarryAgent), which Dispatch
 // stores in the result's carried_from and never reads from its observed text. A carried record is
 // never a new attestation or acceptance.
@@ -89,8 +89,7 @@ type CheckResult struct {
 }
 
 // Reader reads the records a decision is made of. Every read answers its error; Decide answers no
-// decision where a read fails. Decide makes each read at most once, but for JoinedContains, which
-// it makes once for each joined component.
+// decision where a read fails. Decide makes each read at most once.
 type Reader interface {
 	DesignGateOpen(ctx context.Context, issueKey string) (bool, error)
 	Checks(ctx context.Context, issueKey string, pr PR) ([]Check, error)
@@ -104,9 +103,6 @@ type Reader interface {
 	// in one call of conflicts.Client.ForwardMerges. A failed or refused call answers each pair
 	// unread, with no error: an error is a read of Dispatch's own records that failed.
 	Carries(ctx context.Context, repo, base string, pairs []conflicts.ForwardMergePair) (map[conflicts.ForwardMergePair]CarryAnswer, error)
-	// JoinedContains and JoinedTree are the merge gate's joined reads (MergeEvidenceReads).
-	JoinedContains(ctx context.Context, repo, base, joinedHead, commit string) (bool, error)
-	JoinedTree(ctx context.Context, pr PR, base, joinedHead string, scopes []workflowstore.JoinedContentScope) (string, error)
 }
 
 // Decide decides pr at pr.Head for the issue (spec R25). pr is a Legion pull request where the
@@ -115,9 +111,11 @@ type Reader interface {
 // launch placed on it or a report, in any state, whose result names it). On a Legion pull request
 // Decide reads the task workflow once and decides from its plan; the design gate must stand open.
 // Under a task plan it reads the task evidence the merge gate reads (TaskWorkflow.MergeEvidence),
-// with the merge gate's carry, so a report counts only where the merge gate counts it: at the head,
-// at an earlier commit where the conflict worker's answer carries it, or as a joined component that
-// the merge gate's joined reads hold. A checking task's report other than an acceptance is missing where its attempt was made for another
+// and counts a report only where the merge gate counts it: at the head, or at an earlier commit
+// where the conflict worker's answer carries it to the head, a joined component's report included.
+// It reads nothing from GitHub (spec R32), so a joined delivery whose evidence needs the tree of its
+// protected merge candidate reads that content missing. A checking task's report other than an
+// acceptance is missing where its attempt was made for another
 // role or type than its task has now, where the attempt did not have as attested inputs the work
 // its task attests now, or where the report or its launch names another pull request (spec R25: a
 // run that names another pull request decides nothing for it). Only a testing or review task attests
@@ -297,11 +295,13 @@ func (d *decider) legionEvidence() error {
 }
 
 // wantedAttestation is the newest attestation record of one attester of one task that counts for
-// the pull request, nil where there is none.
+// the pull request, nil where there is none. noAttesters marks a task whose plan records no
+// attesters, so its item keeps its place in task order.
 type wantedAttestation struct {
-	task     string
-	attester workflowstore.PlanAttester
-	newest   *workflowstore.Attestation
+	task        string
+	attester    workflowstore.PlanAttester
+	newest      *workflowstore.Attestation
+	noAttesters bool
 }
 
 func (d *decider) attestations(plan *workflowstore.Plan) ([]wantedAttestation, error) {
@@ -325,7 +325,7 @@ func (d *decider) attestations(plan *workflowstore.Plan) ([]wantedAttestation, e
 	var wanted []wantedAttestation
 	for _, task := range carried {
 		if task.Attesters == nil {
-			d.miss(KindAttestation, "the plan records no attesters for task %s", task.ID)
+			wanted = append(wanted, wantedAttestation{task: task.ID, noAttesters: true})
 			continue
 		}
 		for _, attester := range *task.Attesters {
@@ -335,6 +335,7 @@ func (d *decider) attestations(plan *workflowstore.Plan) ([]wantedAttestation, e
 	}
 	return wanted, nil
 }
+
 func (d *decider) ownTasks(plan *workflowstore.Plan, steps []workflowstore.StepRead) []string {
 	named := map[string]bool{}
 	for _, step := range steps {
@@ -406,6 +407,10 @@ func (d *decider) newestAttestation(plan *workflowstore.Plan, attestations []wor
 
 func (d *decider) attestation(sessions map[string]string, want wantedAttestation) {
 	task, attester, newest := want.task, want.attester, want.newest
+	if want.noAttesters {
+		d.miss(KindAttestation, "the plan records no attesters for task %s", task)
+		return
+	}
 	step := "step " + strconv.Itoa(attester.Place) + " of task " + attester.Task
 	id := task + "/" + attester.Task + "." + strconv.Itoa(attester.Place)
 	if newest == nil {

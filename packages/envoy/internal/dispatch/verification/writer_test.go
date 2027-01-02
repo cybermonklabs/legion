@@ -140,14 +140,6 @@ func (r *writerReader) Carries(context.Context, string, string, []conflicts.Forw
 	return nil, nil
 }
 
-func (r *writerReader) JoinedContains(context.Context, string, string, string, string) (bool, error) {
-	return false, nil
-}
-
-func (r *writerReader) JoinedTree(context.Context, PR, string, string, []workflowstore.JoinedContentScope) (string, error) {
-	return "", nil
-}
-
 // recordingPublisher wraps the real publisher and keeps each batch the writer hands it. before,
 // where set, runs before the real publisher posts.
 type recordingPublisher struct {

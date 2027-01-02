@@ -30,8 +30,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A check result an agent recorded at the head as carried from an earlier commit names that commit in carried.from and agent in carried.answer. " +
 			"An attestation or acceptance at an earlier commit counts at the head only where the conflict worker answers, in one read for every such range, that only merges of the base lead from that commit to the head: " +
 			"forward_merge_only for clean merges, or base_merges_only where a merge resolved a conflict, which carried.answer names beside the earlier commit in carried.from. " +
-			"The base is the repository's default branch at the commit Dispatch holds for it, or, for a pull request on another branch, the stored head of the one open pull request of the same repository whose head branch that is and whose head repository Dispatch has proven. " +
-			"A joined input's report counts where the merge gate's joined reads hold it, with joined_input in carried.answer. " +
+			"The base is the repository's default branch at the commit Dispatch holds for it (the merge window's base_sha, unless a newer pushed tip of that branch is kept), " +
+			"or, for a pull request on another branch, the stored head of the one open pull request of the same repository whose head branch that is and whose head repository Dispatch has proven, where no newer push of that branch is kept. " +
+			"A joined input's report counts only where the worker's answer carries it to the head: the decision reads no joined head or merge candidate from GitHub, so a joined delivery whose evidence needs its merge candidate's tree reads that content missing. " +
 			"A carry the worker refuses, leaves unanswered or cannot read, or against a base Dispatch cannot read, counts nothing, and the missing item names why. " +
 			"missing lists each item the decision found missing, with its kind and a detail that names it. pass is true when missing is empty. " +
 			"Any other record at another commit than the head counts nothing. " +
@@ -44,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A pull request with no open or merged stored head, or that no issue owns, returns 404 NOT_FOUND. " +
 			"The stored head row, open or merged, places the pull request among its issue's heads for the check read, with no merge bot claim filter. " +
 			"Its check read is read-only, as a read-only credential's results read is: it refreshes no stored head. " +
-			"It reads Dispatch's stored records, and asks GitHub only where the check read needs a fact they lack.",
+			"It reads Dispatch's stored records and the conflict worker's answers, and asks GitHub only for the contents token the worker's read takes and where the check read needs a fact the records lack.",
 		Handler:  (&server{Server: s}).getVerification,
 		Query:    verificationQuery{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: verificationV2{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}}},

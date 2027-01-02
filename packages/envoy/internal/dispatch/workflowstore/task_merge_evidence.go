@@ -563,9 +563,7 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 		}
 		a := w.TaskResultAttempt(slot)
 		if task.Role == RoleAcceptance {
-			if w.Plan.Group != "owner-alone" && (a == nil || a.LatestLaunch() == nil || a.LatestLaunch().Placement == nil ||
-				a.LatestLaunch().Placement.PullRequest != number || !strings.EqualFold(a.LatestLaunch().Placement.Repository, repo)) &&
-				!slices.ContainsFunc(plannedChecks, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) {
+			if !w.MergeReadsAcceptance(task, a, plannedChecks, repo, number) {
 				continue
 			}
 			pass, err := carries(a, false)
@@ -650,6 +648,16 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	decided.Carried, decided.JoinedProof = carried, joinedProof
 	decided.Basis = w.EvidenceBasis(repo, number, deciding)
 	return decided, nil
+}
+
+// MergeReadsAcceptance reports whether MergeEvidence reads the acceptance task task, whose result
+// attempt is a, for repo#number, where planned is the producer's planned checks (MergePlanChecks):
+// under an owner-alone plan always, and otherwise where a's latest launch was placed on that pull
+// request or the producer's plan checks name the task.
+func (w *TaskWorkflow) MergeReadsAcceptance(task PlanTask, a *TaskAttempt, planned []PlanTask, repo string, number int) bool {
+	return w.Plan.Group == "owner-alone" || (a != nil && a.LatestLaunch() != nil && a.LatestLaunch().Placement != nil &&
+		a.LatestLaunch().Placement.PullRequest == number && strings.EqualFold(a.LatestLaunch().Placement.Repository, repo)) ||
+		slices.ContainsFunc(planned, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() })
 }
 
 // checksJoinedComponents reports whether check attests only joined inputs of producer, each

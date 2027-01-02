@@ -1,9 +1,9 @@
 kind: Changed
 body: |-
   The verification answer's `carried` holds `answer` beside `from` again, now filled: `agent` for a
-  check result an agent carried, `forward_merge_only` or `base_merges_only` for the conflict
-  worker's carry across merges of the base, or `joined_input` for a joined input. `dispatch
-  verification` prints it as `(carried from <commit10>: <answer>)`.
+  check result an agent carried, or `forward_merge_only` or `base_merges_only` for the conflict
+  worker's carry across merges of the base. `dispatch verification` prints it as
+  `(carried from <commit10>: <answer>)`.
 time: 2027-01-02T06:48:13Z
 custom:
   Issue: INFRA-4843

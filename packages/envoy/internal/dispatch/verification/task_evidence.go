@@ -10,10 +10,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+// taskEvidence decides the task evidence in two passes of MergeEvidence, which reads only the
+// workflow snapshot and its reads: the first answers every carry read true and records its range, so
+// the one Carries call asks exactly the ranges the second pass can read, and the second decides with
+// the worker's answers.
 func (d *decider) taskEvidence() error {
 	w := d.workflow
-	reads := &taskReads{d: d}
-	decided, err := w.MergeEvidence(d.ctx, reads, d.pr.Head, d.pr.Repo, "", d.pr.Number)
+	recorded := &taskReads{d: d, record: true}
+	if _, err := w.MergeEvidence(d.ctx, recorded, d.pr.Head, d.pr.Repo, "", d.pr.Number); err != nil {
+		return err
+	}
+	if err := d.ask(recorded.pairs); err != nil {
+		return err
+	}
+	decided, err := w.MergeEvidence(d.ctx, &taskReads{d: d}, d.pr.Head, d.pr.Repo, "", d.pr.Number)
 	if err != nil {
 		return err
 	}
@@ -27,7 +37,8 @@ func (d *decider) taskEvidence() error {
 		a := w.Attempt(deciding.Attempt)
 		made := a.Definition.Role == task.Role && a.Definition.Type == task.Type
 		named, elsewhere := workflowstore.ResultPullRequest(a), d.namedElsewhere(a, deciding.Launch)
-		record := Record{ID: deciding.Receipt, Commit: deciding.Commit, Source: reportSource(a, deciding), Carried: reads.carriedReport(deciding.Commit)}
+		record := Record{ID: deciding.Receipt, Commit: deciding.Commit, Source: reportSource(a, deciding)}
+		record.Carried, _ = d.carry(deciding.Commit)
 		role, acceptance := cmp.Or(task.Role, task.Type), task.Role == workflowstore.RoleAcceptance
 		var unattested []string
 		if !acceptance {
@@ -66,7 +77,7 @@ func (d *decider) taskEvidence() error {
 	}
 	for _, item := range workflowstore.ValidMissingEvidence(decided.Missing) {
 		detail := evidenceDetail(w, item)
-		if _, asked := d.answers[d.carryPair(item.Found)]; asked && item.Found != "" {
+		if answer, asked := d.answers[d.carryPair(item.Found)]; asked && !answer.Carries() && item.Found != "" {
 			detail += ": " + d.noCarry("the report", item.Found)
 		}
 		d.miss(KindAttestation, "%s", detail)
@@ -82,7 +93,7 @@ func (d *decider) taskEvidence() error {
 	}
 	if !decided.Accepted && decided.Producer != nil {
 		detail := fmt.Sprintf("an acceptance task the merge gate needs has no standing pass for #%d at %s", d.pr.Number, d.head10())
-		for _, refused := range d.uncarriedAcceptances() {
+		for _, refused := range d.uncarriedAcceptances(decided.Producer) {
 			detail += ": " + refused
 		}
 		d.miss(KindAcceptance, "%s", detail)
@@ -93,20 +104,22 @@ func (d *decider) taskEvidence() error {
 	return nil
 }
 
-// uncarriedAcceptances names each acceptance task's standing report at an earlier commit that the
-// worker's answer did not carry to the head.
-func (d *decider) uncarriedAcceptances() []string {
+// uncarriedAcceptances names each standing report at an earlier commit, of an acceptance task that
+// the merge gate reads for producer's work, that the worker's answer did not carry to the head.
+func (d *decider) uncarriedAcceptances(producer *workflowstore.TaskAttempt) []string {
 	var refused []string
-	for _, task := range d.workflow.Plan.Tasks {
+	w := d.workflow
+	planned := w.MergePlanChecks(workflowstore.PlanTask(producer.Definition))
+	for _, task := range w.Plan.Tasks {
 		if task.Role != workflowstore.RoleAcceptance {
 			continue
 		}
-		slot := d.workflow.Slot(task.TaskKey())
+		slot := w.Slot(task.TaskKey())
 		if slot == nil || slot.Cancelled {
 			continue
 		}
-		a := d.workflow.TaskResultAttempt(slot)
-		if a == nil || !a.PassStands || a.Report == nil {
+		a := w.TaskResultAttempt(slot)
+		if !w.MergeReadsAcceptance(task, a, planned, d.pr.Repo, d.pr.Number) || a == nil || !a.PassStands || a.Report == nil {
 			continue
 		}
 		if _, asked := d.answers[d.carryPair(a.Report.Commit)]; asked {
