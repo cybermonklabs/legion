@@ -80,7 +80,10 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 		{name: "a retro", task: retro, claude: all, byCommand: []claim.Role{claim.RoleImplementer},
 			servesAs: claim.RoleImplementer, roleType: "review", own: "skill://legion-retro"},
 		{name: "today's way: a type of the deployment", task: ofPlan("curator", "curation"), claude: all, byCommand: all, own: planRolePrompt},
-		{name: "today's way: a designer of the plan", task: ofPlan("drafter", stepplan.TypeDesign), claude: all, byCommand: all, own: planRolePrompt},
+		{name: "a designer of the plan", task: ofPlan("drafter", stepplan.TypeDesign), claude: all, byCommand: []claim.Role{claim.RoleArchitect},
+			servesAs: claim.RoleArchitect, own: planRolePrompt},
+		{name: "today's way: a designer where the architect is not set", task: ofPlan("drafter", stepplan.TypeDesign), claude: all,
+			byCommand: []claim.Role{claim.RolePlanner}, own: planRolePrompt},
 		{name: "today's way: a reviewer where only the tester is set", task: ofPlan("checker", stepplan.TypeReview), claude: all,
 			byCommand: []claim.Role{claim.RoleTester}, own: planRolePrompt},
 		{name: "today's way: a retro where only the reviewer is set", task: retro, claude: all, byCommand: []claim.Role{claim.RoleReviewer},
@@ -239,6 +242,27 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 				t.Errorf("the saved claim serves as %q after the start, want %q for the daemon that reads it after a restart", c.ServedRole(), tc.servesAs)
 			}
 		})
+	}
+}
+
+func TestAnAcceptanceByAnArchitectByCommandSavesItsText(t *testing.T) {
+	t.Parallel()
+	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "acceptance", BlockID: "acceptance", Role: "acceptance", Agent: "owner",
+		Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}, func(s *dispatch.WorkflowSnapshot) {
+		s.PullRequests = openPullAt(pacedLaunchHead)
+		grantOwnTeamPlan(s)
+	})
+	board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
+	p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.RolesByCommand, []claim.Role{claim.RoleArchitect})
+	p.w.dispatch, p.w.agentProgramOf = board, agentPrograms(func(role claim.Role) bool { return role == claim.RoleArchitect }, onClaudeCode)
+	p.deliverSettled()
+	calls := p.rt.CallsOf("Spawn")
+	if len(calls) != 1 || calls[0].Spec.Role != claim.RoleArchitect || calls[0].Spec.AgentProgram != shimwire.AgentProgramClaudeCode {
+		t.Fatalf("the acceptance started %+v, want one architect by command\n%s", calls, p.logs.String())
+	}
+	texts := board.texts()
+	if len(texts) != 1 || !strings.Contains(texts[0], "### Report your result") || !strings.Contains(texts[0], `"verdict"`) {
+		t.Fatalf("the start saved the texts %q, want one that asks for a verdict\n%s", texts, p.logs.String())
 	}
 }
 

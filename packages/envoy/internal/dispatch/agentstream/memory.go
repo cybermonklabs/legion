@@ -94,7 +94,7 @@ func (m *Memory) ResetAnswers() {
 	clear(m.interrupt)
 }
 
-func (m *Memory) Interrupt(send, _ context.Context, sessionID, turnID string) (Frame, error) {
+func (m *Memory) Interrupt(send, _ context.Context, sessionID, turnID, _ string) (Frame, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := send.Err(); err != nil {

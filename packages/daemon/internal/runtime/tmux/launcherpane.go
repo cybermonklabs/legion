@@ -40,6 +40,8 @@ func launcherShellCommand(c shimCommand, loc runtime.Locator, role claim.Role, s
 		" --pod-uid " + shellprefix.Word(loc.LauncherID()) + " --" + shimwire.ReapOrphansFlag + " --stop-grace " + stopGrace.String()
 }
 
+const processKeyFile = "legion-process-key.pem"
+
 // agentRun is the order that starts the agent program in the launcher of a pane.
 func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, promptFile, workDir, providerEnvDir string) (shimwire.LauncherStart, error) {
 	// The launcher reads and makes the agent's files through no symlink, and state_dir may lie behind one.
@@ -77,7 +79,8 @@ func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, promptFile, 
 	return shimwire.LauncherStart{
 		ID: "start-" + strconv.FormatUint(spec.Generation, 10), Generation: spec.Generation, Claim: string(spec.Claim),
 		TaskScope: spec.TaskScope, Argv: l.launch.Adapter,
-		Env: append(claudelaunch.Environment(configDir), "XDG_STATE_HOME="+configDir), Agent: order,
+		Env: append(claudelaunch.Environment(configDir), "XDG_STATE_HOME="+configDir,
+			shimwire.ProcessKeyFileVariable+"="+filepath.Join(configDir, processKeyFile)), Agent: order,
 	}, nil
 }
 

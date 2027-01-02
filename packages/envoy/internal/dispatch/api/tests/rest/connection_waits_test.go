@@ -28,7 +28,7 @@ func TestAWriteWhoseClientLeavesWhileItWaitsForAConnectionCountsAsNoRefusal(t *t
 	issue := apitest.CreateInteractionIssue(t, handler, "GONE", "A client that leaves", "Plain spec.")
 	registry := metrics.New()
 	logged := apitest.CaptureDebugLog(t)
-	client, leave := context.WithCancel(accesslog.WithObserver(t.Context(), accesslog.NewObserver(registry, []string{http.MethodPost})))
+	client, leave := context.WithCancel(accesslog.WithObserver(t.Context(), accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}})))
 	defer leave()
 	client, waiting := connwait.RefuseWait(client, 0)
 	release := storetest.HoldConnections(t, database.Pool, 0)
@@ -62,7 +62,7 @@ func TestEachRefusedWaitCountsOnceUnderItsRouteAndWritesNoErrorLine(t *testing.T
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateInteractionIssue(t, handler, "BUSY", "A busy pool", "Plain spec.")
 	registry := metrics.New()
-	observed := accesslog.WithObserver(t.Context(), accesslog.NewObserver(registry, []string{http.MethodPost}))
+	observed := accesslog.WithObserver(t.Context(), accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}}))
 	logged := apitest.CaptureDebugLog(t)
 	for nth := range 2 {
 		ctx, _ := connwait.RefuseWait(observed, nth+1)

@@ -1014,12 +1014,20 @@ function toolChild(subagent: AgentStreamSubagent, seq: number): AgentStreamToolC
   };
 }
 
-function keptSubagents(subagents: readonly AgentStreamSubagent[]): AgentStreamSubagent[] {
+export function activeSubagentsFirst(
+  subagents: readonly AgentStreamSubagent[]
+): AgentStreamSubagent[] {
   const active = subagents.filter((subagent) => !agentStreamSubagentEnded(subagent));
   const ended = subagents
     .filter(agentStreamSubagentEnded)
     .sort((left, right) => (right.endedAt ?? 0) - (left.endedAt ?? 0));
-  const kept = new Set([...active, ...ended].slice(0, AGENT_STREAM_WORK_LIMITS.subagents));
+  return [...active, ...ended];
+}
+
+function keptSubagents(subagents: readonly AgentStreamSubagent[]): AgentStreamSubagent[] {
+  const kept = new Set(
+    activeSubagentsFirst(subagents).slice(0, AGENT_STREAM_WORK_LIMITS.subagents)
+  );
   return subagents.filter((subagent) => kept.has(subagent));
 }
 

@@ -239,7 +239,7 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 		return first, nil, nil, nil
 	}
 	if needsDecodeCapCheck(doc) {
-		doc = doc.Clone(documentCopyOptions(maxPending)...)
+		doc = joinedCopy(doc, needsDecodeCapCheck, documentCopyOptions(maxPending)...)
 	}
 	state = crdt.EncodeStateAsUpdateV1(doc, nil)
 	made := doc.StateVector()
@@ -354,8 +354,9 @@ func (p *PgVersioned) loadDocumentThrough(ctx context.Context, room string, end 
 // LoadForEdit decodes the stored history into the document an edit can own, with the head, the
 // history generation and the record of its reading of the same read. A nil document asks the caller
 // to use LoadRoom instead.
-// The document can retain run boundaries between rows, so a write that crosses the decode-cap
-// bound is judged on a clone of its document, which joins them.
+// The document can retain run boundaries between rows. Where it then holds too many items for an
+// edit, LoadForEdit answers a clone that joins them. A write that crosses the decode-cap bound is
+// judged on such a clone too.
 func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
 	var doc *crdt.Doc
 	stored, err := p.loadStored(ctx, room, nil, true, refuseUncutRows, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
@@ -384,7 +385,12 @@ func editDocument(ctx context.Context, updates updateSource, client crdt.ClientI
 		return nil, nil
 	case err != nil:
 		return nil, err
-	case !eligibleEditDocument(doc, maxItems):
+	}
+	tooMany := func(doc *crdt.Doc) bool { return doc.StructCount() > maxItems }
+	if !parks(doc) && tooMany(doc) {
+		doc = joinedCopy(doc, tooMany, forkOptions(doc.ClientID())...)
+	}
+	if !eligibleEditDocument(doc, maxItems) {
 		return nil, nil
 	}
 	return doc, nil

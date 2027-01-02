@@ -402,7 +402,7 @@ func TestAnExactCloseThatFindsNoFreeConnectionIsToldToTryAgain(t *testing.T) {
 	t.Parallel()
 	rig := newStarvedClose(t, 2)
 	registry := metrics.New()
-	answered := rig.startClose(t, accesslog.WithObserver(t.Context(), accesslog.NewObserver(registry, []string{http.MethodPost})), rig.handler)
+	answered := rig.startClose(t, accesslog.WithObserver(t.Context(), accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}})), rig.handler)
 	rig.tryAgain(t, rig.outwaitSample(t))
 	rig.outwaitSample(t)
 	response := testwait.Receive(t, "the close while the server's connection is held", answered)

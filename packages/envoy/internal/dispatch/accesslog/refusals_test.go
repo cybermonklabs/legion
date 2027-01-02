@@ -20,7 +20,7 @@ func TestTheServerLogsOneLineAMinuteWhileItRefusesConnectionWaits(t *testing.T) 
 		before := slog.Default()
 		slog.SetDefault(slog.New(slog.NewJSONHandler(&logged, nil)))
 		defer slog.SetDefault(before)
-		observer := NewObserver(metrics.New(), []string{http.MethodGet})
+		observer := NewObserver(metrics.New(), []TimedRoute{{Method: http.MethodGet, Pattern: "/r"}})
 		refuse := func(wait RefusedWait) {
 			observer.refused(http.MethodGet, "/r", http.StatusServiceUnavailable, overloadRefusal{code: "DATABASE_BUSY", wait: wait})
 		}

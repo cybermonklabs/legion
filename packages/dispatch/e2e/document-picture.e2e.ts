@@ -1,6 +1,6 @@
 /** @stack real uploads, numbered versions and the pending picture's relay to another reader are
  *  the server's, which no recording answers */
-import type { Artifact } from "../web/src/api/types";
+import type { Artifact } from "@legion/contracts";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getArtifact, latestVersion, listIssueArtifacts, patchIssue } from "./api";
