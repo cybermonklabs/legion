@@ -34,7 +34,7 @@ import (
 
 // What makes the copies, so that those of another plug-in are never taken for its own.
 //
-//go:embed flags.go decls.go marks.go
+//go:embed flags.go decls.go marks.go goroutine.go
 var ownGo embed.FS
 
 const (
@@ -103,14 +103,19 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 			}
 		}
 	}
+	form, err := markForm()
+	if err != nil {
+		return "", nil, err
+	}
 	maker := sha256.New()
-	for _, name := range []string{"flags.go", "decls.go", "marks.go"} {
+	for _, name := range []string{"flags.go", "decls.go", "marks.go", "goroutine.go"} {
 		text, err := ownGo.ReadFile(name)
 		if err != nil {
 			return "", nil, err
 		}
 		maker.Write(text)
 	}
+	maker.Write([]byte(form))
 	used := map[string]bool{goCopies: true, freeFile: true, overlayFile: true, tablesFile: true}
 	tables = &Tables{IDs: map[string][]string{}}
 	tables.symbols = map[string]string{}
@@ -126,7 +131,7 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			name, c, err := copied(out, maker.Sum(nil), g, files[g], cgo)
+			name, c, err := copied(out, maker.Sum(nil), g, files[g], cgo, form)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -157,7 +162,7 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 	if err != nil {
 		return "", nil, err
 	}
-	if made, root, err := hears(filepath.Join(out, goCopies), b); err != nil {
+	if made, root, err := hears(filepath.Join(out, goCopies), b, form); err != nil {
 		tables.Deaf = err.Error()
 	} else {
 		maps.Copy(replace, made)
@@ -197,7 +202,7 @@ type copies struct {
 
 // copied gives the copies of a group, which stand in out in a directory with a name made of all that they come from. The file that says
 // what they are is written last, so a directory without it is not whole.
-func copied(out string, maker []byte, g group, paths []string, cgo map[string]bool) (string, *copies, error) {
+func copied(out string, maker []byte, g group, paths []string, cgo map[string]bool, form string) (string, *copies, error) {
 	of := sha256.New()
 	fmt.Fprintf(of, "%x %q\n", maker, []string{g.path, g.pkg, g.dir, g.variable, g.file})
 	var sources []*source
@@ -218,7 +223,7 @@ func copied(out string, maker []byte, g group, paths []string, cgo map[string]bo
 	if err := errors.Join(os.RemoveAll(at), os.MkdirAll(at, 0o755)); err != nil {
 		return "", nil, err
 	}
-	c, err := rewrite(at, g, sources)
+	c, err := rewrite(at, g, sources, form)
 	if err != nil {
 		return "", nil, err
 	}
@@ -227,7 +232,7 @@ func copied(out string, maker []byte, g group, paths []string, cgo map[string]bo
 }
 
 // rewrite makes the copies of one group's files and the file with their bytes.
-func rewrite(out string, g group, sources []*source) (*copies, error) {
+func rewrite(out string, g group, sources []*source, form string) (*copies, error) {
 	fset := token.NewFileSet()
 	for _, s := range sources {
 		file, err := parser.ParseFile(fset, s.path, s.src, parser.ParseComments|parser.SkipObjectResolution)
@@ -250,7 +255,11 @@ func rewrite(out string, g group, sources []*source) (*copies, error) {
 				continue
 			}
 			for _, body := range d.bodies {
-				marks = append(marks, mark{s.at.Offset(body.Lbrace) + 1, fmt.Sprintf("%s[%d] = 1; ", g.variable, len(c.IDs))})
+				text := fmt.Sprintf("%s[%d] = 1; ", g.variable, len(c.IDs))
+				if form != "" {
+					text = goroutineMark(g.variable, len(c.IDs))
+				}
+				marks = append(marks, mark{s.at.Offset(body.Lbrace) + 1, text})
 			}
 			c.IDs = append(c.IDs, d.id)
 		}
@@ -266,9 +275,13 @@ func rewrite(out string, g group, sources []*source) (*copies, error) {
 	// Where the compiler is told of counters it looks for what gives the package's variables their first values, and there has to be something.
 	// The linker leaves this one out.
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "%spackage %s\n\nvar __legionHas%s = true\n", generated, g.pkg, strings.TrimPrefix(g.variable, marksPrefix))
+	imports, decls := "", ""
+	if form != "" && len(c.IDs) > 0 {
+		imports, decls = goroutineGroup(g.variable)
+	}
+	fmt.Fprintf(&b, "%spackage %s\n\n%svar __legionHas%s = true\n", generated, g.pkg, imports, strings.TrimPrefix(g.variable, marksPrefix))
 	if len(c.IDs) > 0 {
-		fmt.Fprintf(&b, "\nvar %s [%d]byte\n", g.variable, len(c.IDs))
+		fmt.Fprintf(&b, "\nvar %s [%d]byte\n%s", g.variable, len(c.IDs), decls)
 	}
 	to := filepath.Join(out, "0-legion_ran.txt")
 	c.Made[filepath.Join(g.dir, g.file)] = to
