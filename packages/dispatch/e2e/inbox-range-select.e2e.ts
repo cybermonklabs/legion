@@ -1,7 +1,7 @@
 /** @stack real each range ends in a dismiss, a restore or a snooze the server takes and the list
  *  reads again; a thread arrives live inside a run, and another tab's dismiss reaches the open
  *  page */
-import type { MyRepliesResponse } from "../web/src/api/types";
+import type { MyRepliesResponse } from "@legion/contracts";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,

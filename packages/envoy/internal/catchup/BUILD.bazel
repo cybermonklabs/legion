@@ -160,6 +160,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/sessionmail",
+        "//packages/envoy/internal/sessionmove/live",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/visible",
@@ -239,6 +240,7 @@ _LIVE_PARTS = {
         "TestOldMailComesFromTheReplicaThatMayReadIt",
         "TestOldMailComesFromTheServersOfTheMail",
     ],
+    "operator_fanout": ["TestAnOperatorSeesTheMailOfASessionThatIsAway"],
     "orders_fanout": [
         "TestTheOrdersOfTheHandoverModel",
         "TestTheOrdersOfTheStoresBesideFanout",

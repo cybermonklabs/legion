@@ -1231,6 +1231,8 @@ func TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement(t *testing.T) {
 		{"held membership", func(grant *ciphertoken.Introspection) { grant.Held = true }, http.StatusUnauthorized},
 		{"changed projects", func(grant *ciphertoken.Introspection) { grant.Projects = []string{"OTHER", "PRIV"} }, http.StatusUnauthorized},
 		{"changed proof key", func(grant *ciphertoken.Introspection) { grant.Thumbprint += "-changed" }, http.StatusUnauthorized},
+		{"a path stored during the wait", func(grant *ciphertoken.Introspection) { grant.StoredPath = "legacy" }, http.StatusOK},
+		{"a later check of the same projects", func(grant *ciphertoken.Introspection) { grant.ProjectsCheckedAt += 31_000 }, http.StatusOK},
 		{"unavailable broker", nil, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1238,6 +1240,7 @@ func TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement(t *testing.T) {
 			token := "token-" + session
 			grant := sessionAnswer(session, "outside@example.com", rig.caller.JKT())
 			grant.Projects = []string{"PRIV"}
+			grant.StoredPath, grant.IssuedProjects, grant.ProjectsCheckedAt = "none", grant.Projects, time.Now().UnixMilli()
 			grant.ExpiresAt = time.Now().Add(time.Minute).Unix()
 			rig.broker.Says(token, grant)
 			const repo = "acme/private_repo"
@@ -1260,7 +1263,7 @@ func TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement(t *testing.T) {
 				t.Fatalf("HTTP %d %s, want %d after %s", reply.Code, reply.Body, tc.want, tc.name)
 			}
 			if tc.want == http.StatusOK && strings.TrimSpace(reply.Body.String()) != payload {
-				t.Fatalf("unchanged grant received %s, want %s", reply.Body, payload)
+				t.Fatalf("%s: received %s, want %s", tc.name, reply.Body, payload)
 			}
 			if tc.want != http.StatusOK && strings.Contains(reply.Body.String(), `"check_runs"`) {
 				t.Fatalf("the refused request received settlement data: %s", reply.Body)
