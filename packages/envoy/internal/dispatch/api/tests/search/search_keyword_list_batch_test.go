@@ -68,7 +68,9 @@ func readBatched(t *testing.T, database *store.Store, recorder *storetest.Statem
 // 350th. The best rows of one search stand in another readable project, so its batch must come from the
 // counts of its words: one from the projects' sizes needs a second look at the index. A small project
 // reads the index of each kind, each with the batch that holds the rows of one kind. Where more than
-// 100 titles hold every word of a search, it also looks at the two indexes of titles.
+// 100 titles hold every word of a search, it also looks at the two indexes of titles. In one search of
+// the small project the rows of AWAY hold a commoner word three times and stand before those of the
+// rarest word, so the batch is too small: it looks at each index once more, and its list is the same.
 //
 // Then a project that the reader may not read gains more and better rows than the batch holds. The
 // reader's search sends the same statements, looks at the index again, and answers the same.
@@ -88,6 +90,7 @@ func TestACountedBatchChangesNoRowOfTheKeywordList(t *testing.T) {
 		countedRows([]countedWord{{"ruby", 1200, 1200}, {"garnet", 600, 0}}, "AWAY", awayRows, draw)...))
 	searches := []string{"garnet", "quartz", "cobalt", "ruby garnet", "ruby cobalt quartz", "borealis garnet"}
 	titleIndexes := map[string]int{"garnet": 2, "quartz": 2, "cobalt": 2, "ruby garnet": 2}
+	looksAgain := map[string]int{"one small project: ruby cobalt quartz": 1}
 	home := core.SearchParametersFieldsForTest{Viewer: readerOf("HOME", "AWAY"), Project: "HOME", WideRows: 1}
 	both, small := home, home
 	both.Project, both.Projects, small.WideRows = "", []string{"HOME", "AWAY"}, 0
@@ -128,8 +131,10 @@ func TestACountedBatchChangesNoRowOfTheKeywordList(t *testing.T) {
 	before := compare("without hidden rows")
 	for _, reader := range readers {
 		for _, text := range searches {
-			if answer, once := before[reader.name+": "+text], reader.indexes+titleIndexes[text]; answer.passes != once*len(answer.scans) {
-				t.Errorf("%s: %s looked at the indexes %d times in the scans %q with the batches %q, want %d times for each scan, once at each index", reader.name, text, answer.passes, answer.scans, answer.batches, once)
+			name := reader.name + ": " + text
+			answer, once := before[name], reader.indexes+titleIndexes[text]
+			if want := once * (len(answer.scans) + looksAgain[name]); answer.passes != want {
+				t.Errorf("%s: %d looks at the indexes in the scans %q with the batches %q, want %d: %d for each scan and %d more", name, answer.passes, answer.scans, answer.batches, want, once, once*looksAgain[name])
 			}
 		}
 	}

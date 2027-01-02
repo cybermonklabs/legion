@@ -180,6 +180,7 @@ The scan of a kind names no limit to pg_textsearch, which then scores the 1,000 
 An index tests no status, author or date, so a search that names one passes many rows before it has its hundred.
 So does a search that names kinds without comments in the index over every kind, because most of the rows there are comments.
 Each of these searches takes 16,000 rows at first (`searchKeywordListFirstBatch`), and one that names both such kinds and a status, an author or a date takes 100,000 (`searchKeywordListLargeFirstBatch`): few rows have most statuses, and the index of a kind other than comments is small.
+With `DISPATCH_SEARCH_KEYWORD_BATCH=counted`, a search for words alone in projects with few rows takes the number that the kept counts give for 100 rows of those projects, by the same rule as the scan of 350 rows.
 A search that names kinds without comments takes these rows from the own index of a kind too, where comments are not in its way.
 What decides is only what the reader typed, and the setting for it ends with the keyword read.
 So a search with the scan over every kind sends no count of its own.
