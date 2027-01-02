@@ -61,8 +61,9 @@ const undeliveredSendersQuery = `
 
 // undeliveredTriesQuery reads the first try of the post to its role, at whichever attempt, and whether the intent of
 // an attempt that does not end now says, or leaves open (rolesend.EarlierCause), that a try of it may have arrived.
+// An attempt that an older build tried has a count and no time, so the time of a later one is not the first.
 var undeliveredTriesQuery = `
-	select min(first_tried_at),
+	select case when not bool_or(attempt_count > 0 and first_tried_at is null) then min(first_tried_at) end,
 	       coalesce(bool_and(attempt_count = 0 and last_error is null), false),
 	       coalesce(bool_or(` + rolesend.MayHaveArrivedSQL("last_error") + ` or ` + rolesend.OpenIntentTrySQL("delivery_intents") + `)
 	           filter (where attempt <> all($4::int[])), false)

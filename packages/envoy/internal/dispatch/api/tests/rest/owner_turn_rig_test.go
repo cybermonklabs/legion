@@ -61,6 +61,7 @@ type turnRequest struct {
 	body                 any
 	login, key           string
 	file                 string
+	request              *http.Request
 }
 
 type commitHold struct {
@@ -232,7 +233,7 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 		config.ConnConfig.RuntimeParams["application_name"] = application
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, observer)
 	})
-	options.Store, options.DocumentTestHooks = pooled, true
+	options.Store, options.TestHooks, options.DocumentTestHooks = pooled, true, true
 	if options.DocumentClock == nil {
 		options.Settle = time.Hour
 	}
@@ -245,7 +246,7 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 	return &turnProcess{
 		application: application, handler: handler, served: served, documents: documents, subscribe: deps.Events.Subscribe,
 		store: pooled, seen: database, observer: observer,
-		metrics: registry, requests: accesslog.NewObserver(registry, []string{http.MethodPost}),
+		metrics: registry, requests: accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}}),
 	}
 }
 
@@ -294,7 +295,10 @@ func (p *turnProcess) sendHeld(t *testing.T, request turnRequest) *turnCall {
 
 func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 	t.Helper()
-	request := apitest.NewDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	request := call.request
+	if request == nil {
+		request = apitest.NewDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	}
 	if call.file != "" {
 		body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": call.file}, call.file, "text/plain", []byte("the text of "+call.file))
 		if err != nil {
@@ -413,6 +417,14 @@ func (p *turnProcess) awaitPlaces(t *testing.T, what string, calls ...*turnCall)
 	return testwait.Until(t, what, func() (turnCount, bool) {
 		count := p.count(t, calls)
 		return count, len(count.Running) == 0
+	})
+}
+
+func (p *turnProcess) awaitOneAtLock(t *testing.T, what string, calls ...*turnCall) {
+	t.Helper()
+	testwait.Until(t, what, func() (turnCount, bool) {
+		count := p.count(t, calls)
+		return count, count.AtLock == 1 && count.InMemory == len(calls)-1
 	})
 }
 

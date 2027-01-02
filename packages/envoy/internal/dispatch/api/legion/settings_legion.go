@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -149,7 +149,7 @@ func (s *Server) legionProject(w http.ResponseWriter, r *http.Request) (string, 
 }
 
 func legionStateURL(raw string) (string, string) {
-	stateURL, refusal := statetoken.StateURL(raw)
+	stateURL, refusal := dispatchsettings.StateURL(raw)
 	if refusal != "" {
 		return "", "state_url " + refusal
 	}

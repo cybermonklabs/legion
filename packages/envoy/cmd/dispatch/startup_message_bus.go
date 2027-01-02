@@ -133,10 +133,11 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		}
 		clients = append(clients, natsExitClient{"role-service", client.Close})
 		state.natsAccess = append(state.natsAccess, natsAccess{name: roleServiceReplies, right: client})
+		sender, holders := dispatchenvoy.NewRoleClients(boot.RoleCaller, client, clk, logger)
 		if runner.allows(jobOutboxPublisher) {
-			state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
+			state.roleSender = sender
 		}
-		state.roleHolders = dispatchenvoy.NewRoleReader(boot.RoleCaller, client, clk, logger)
+		state.roleHolders = holders
 	}
 	if asksEnvoyOfSessions {
 		sessions, sends, err := connectSessions(boot.MachineID, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential, state.natsLogger())

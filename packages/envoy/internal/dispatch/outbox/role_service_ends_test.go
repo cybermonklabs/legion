@@ -738,6 +738,26 @@ func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
 			}
 		}
 	})
+
+	for _, earlier := range []struct{ name, left, began string }{
+		{"an older build tried it and recorded no time", `attempt_count = 3, first_tried_at = null`, "The time of its first try is not known, and Dispatch stopped at "},
+		{"it was never tried", `attempt_count = 0, first_tried_at = null`, "It was first tried at "},
+	} {
+		t.Run(earlier.name+", and the Retry was refused", func(t *testing.T) {
+			t.Parallel()
+			rig := newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told })
+			for _, write := range []func(*servedRig, *testing.T) sentPost{comment, message} {
+				post := write(rig, t)
+				rig.told.tell(taken)
+				rig.pass(t)
+				rig.requirePostTold(t, post)
+				rig.exec(t, `update delivery_intents set `+earlier.left+` where post_id = $1`, post.id)
+				retry(t, rig, post, "steer")
+				relay(t, rig)
+				rig.requireTold(t, post.reference(), func() int { return len(rig.askedFor(post)) }, notDelivered, "(`key_taken`)", earlier.began)
+			}
+		})
+	}
 }
 
 func (rig *servedRig) requireNewAttempt(t *testing.T, post sentPost) {

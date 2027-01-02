@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/images:tags.bzl", "built_image_tag")
 load("//bazel/sh:biome_tree.bzl", "biome_tree_tests")  # keep
@@ -977,6 +977,37 @@ bun_script_test(
     ]),
     directory = "",
     tools = ["node"],
+)
+
+bun_script_test(
+    name = "typecheck_readers_test",
+    size = "small",
+    command = [
+        "bun",
+        "scripts/typecheck-readers.ts",
+        "--check",
+    ],
+    data = ["//:tree"],
+    directory = "",
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:4",
+        "resources:memory:3600",
+    ],
+    tools = ["node"],
+)
+
+bun_test(
+    name = "bun_test_typecheck_readers",
+    size = "small",
+    srcs = ["typecheck-readers.test.ts"],
+    bun_args = ["scripts/typecheck-readers.test.ts"],
+    data = [
+        "typecheck-readers.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
 )
 
 bun_test(

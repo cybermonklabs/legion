@@ -16,11 +16,7 @@ type undeliveredCopy struct {
 
 type tellCopy func(doubt bool, reason string) rolesend.Account
 
-func endedFor(why string) tellCopy {
-	return func(doubt bool, _ string) rolesend.Account { return rolesend.TellCopy(doubt, why) }
-}
-
-// endedInOwnWords is endedFor with a why that holds no text of Envoy or of the bus.
+// endedInOwnWords tells why a copy ended, in words that hold no text of Envoy or of the bus.
 func endedInOwnWords(why string) tellCopy {
 	return func(doubt bool, _ string) rolesend.Account {
 		known := rolesend.TellCopy(doubt, why)

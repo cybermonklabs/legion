@@ -304,6 +304,8 @@ func TestAFollowedWakeWaitsForTheDamagedRecordOfItsOwnSessionAlone(t *testing.T)
 	}
 	rig.requireWoken(t, privEvent, wakeMember)
 
+	forNoLogin := contracts.DispatchIssueSubject("INFRA", "INFRA-2", "comment.created")
+	rig.hand(t, forNoLogin, protectedBy(t, dispatchComment(t, "INFRA", "public", forNoLogin, "asks-no-login"), `["login:"]`))
 	rig.handEvent(t, contracts.DispatchIssueSubject("PRIV", "PRIV-2", "comment.created"), wakeMember)
 	lines := slices.Collect(strings.Lines(harness.logs.Lines(followedWakeNotStored)))
 	if len(lines) != 1 || !strings.Contains(lines[0], moved) || !strings.Contains(lines[0], errRecordUnread.Error()) {

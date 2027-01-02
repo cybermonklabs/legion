@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// answered is what a caller can tell of an answer: the kinds of its error, or its value.
 func answered(t *testing.T, value any, err error) string {
 	t.Helper()
 	if err != nil {
@@ -135,7 +134,6 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 	follows := func(id string, topics ...string) string {
 		return answered(t, listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: id, Topics: append([]string{}, topics...)}}, nil)
 	}
-	// Each of these is a difference that no caller of a Directory acts on.
 	type pair struct{ client, direct string }
 	meant := map[string]pair{
 		"SessionsByID " + running:          {byID(client, running, live), byID(client, live)},
@@ -148,9 +146,8 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 		"Interest " + unfit:                {notFound, follows(unfit)},
 	}
 	for _, method := range []struct {
-		name string
-		ask  func(ctx context.Context, directory Directory, id string) string
-		// holds is what the Client's answer about a session holds, so that the two are not equal for want of an answer.
+		name  string
+		ask   func(ctx context.Context, directory Directory, id string) string
 		holds map[string]string
 	}{
 		{"Session", func(ctx context.Context, directory Directory, id string) string {
@@ -230,7 +227,6 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 		row, err := client.Interest(t.Context(), id, subject)
 		return answered(t, row.Topics, err)
 	}
-	// A removal answers the topics that it was asked to end, also where the session did not follow them.
 	for _, step := range []struct {
 		name  string
 		topic string
@@ -353,7 +349,6 @@ func TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry(t *testing.T
 			if sent, err := direct.Send(t.Context(), input); !errors.Is(err, ErrStoreUnconfirmed) {
 				t.Fatalf("control: the first try is %+v (%v), want %v", sent, err, ErrStoreUnconfirmed)
 			}
-			// The listener hands off each copy that it takes from the stream for a stopped agent, so it takes this one first.
 			testwait.Until(t, "the listener to take the copy while the session runs", func() (string, bool) {
 				taken, err := stream.ConsumerInfo(bus.Stream, bus.ListenerDurable("test-machine"))
 				if err != nil {

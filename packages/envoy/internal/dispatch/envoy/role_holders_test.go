@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/roleservicetest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -191,7 +192,7 @@ func TestEachReadAnswerIsReadAsItIsMeant(t *testing.T) {
 		"a released lease has no holder and the epoch of its last holder":                                                                           {nobody: true},
 		"a role that nobody has claimed, ever or since its leases were lost, or whose holder's session the caller may not see in a project it sees": {nobody: true},
 		"a role in a project the caller's token does not see":                                                                                       {lines: 1},
-		"an unavailable read, to ask again after a second":                                                                                          {},
+		"an unavailable read, to ask again after a second":                                                                                          {lines: 1},
 	}
 	for name, want := range wants {
 		t.Run(name, func(t *testing.T) {
@@ -251,7 +252,7 @@ func TestEachReadAnswerIsReadAsItIsMeant(t *testing.T) {
 			_, err := reader.Holder(t.Context(), role)
 			requireUnread(t, err)
 			require.ErrorIs(t, err, failure)
-			require.Empty(t, logged.Records())
+			requireLastRoleLine(t, logged, 1, "", 1, name)
 		})
 	}
 	t.Run("no answer", func(t *testing.T) {
@@ -318,4 +319,128 @@ func TestAReadThatIsNotAllowedIsNamedOnceAMinute(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAFailedReadAndAFailedSendCountInOneOutage(t *testing.T) {
+	t.Parallel()
+	const role, outage = "INFRA.reviewer", "outage"
+	taken, _ := leaseReadExamples(t)
+	type service struct {
+		toldRoleService
+		toldRoleReads
+	}
+	type rig struct {
+		clock  *clocktest.Fake
+		logged *logtest.Recorder
+		send   func(outcome string)
+		read   func(ctx context.Context, answer []byte, err error)
+	}
+	newRig := func(t *testing.T) rig {
+		t.Helper()
+		var sent, read envoybus.RoleServiceAnswer
+		var readErr error
+		fake, logged := clocktest.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)), &logtest.Recorder{}
+		sender, reader := envoy.NewRoleClients(roleCaller(t), service{
+			toldRoleService{roleConnectionMax, func(context.Context, []byte) (envoybus.RoleServiceAnswer, error) { return sent, nil }},
+			func(context.Context, []byte) (envoybus.RoleServiceAnswer, error) { return read, readErr },
+		}, fake, slog.New(logged))
+		return rig{fake, logged, func(outcome string) {
+			answer := native.RoleSendAnswer{Outcome: outcome}
+			if outcome == native.RoleSendOutcomeStored {
+				answer.EventID = "evt-stored"
+			}
+			sent = roleAnswer(t, answer)
+			sender.Send(testwait.Context(t), roleRequest(role, "publish.waits", ""))
+		}, func(ctx context.Context, answer []byte, err error) {
+			read, readErr = envoybus.RoleServiceAnswer{Body: answer}, err
+			_, _ = reader.Holder(ctx, role)
+		}}
+	}
+	lease, nobody := taken["a lease a live holder's client instance holds"], taken["a released lease has no holder and the epoch of its last holder"]
+	unavailable := taken["an unavailable read, to ask again after a second"]
+	require.NotEmpty(t, lease)
+	require.NotEmpty(t, nobody)
+	require.NotEmpty(t, unavailable)
+
+	for name, failed := range map[string]struct {
+		answer []byte
+		err    error
+	}{
+		"the service answers unavailable": {answer: unavailable},
+		"the service does not answer":     {err: envoybus.ErrNobodyListens},
+		"its answer cannot be read":       {answer: []byte(`{`)},
+	} {
+		t.Run("nothing but reads, and "+name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRig(t)
+			began := rig.clock.Now()
+			rig.read(t.Context(), failed.answer, failed.err)
+			requireLastRoleLine(t, rig.logged, 1, "", 1, "the first failed read")
+			rig.clock.Advance(5 * time.Minute)
+			rig.read(t.Context(), failed.answer, failed.err)
+			line := requireLastRoleLine(t, rig.logged, 2, outage, 1, "five minutes of failed reads")
+			require.True(t, began.Equal(line.attrs["since"].(time.Time)), "%v", line)
+			require.Contains(t, line.attrs["error"], "the role service did not say who holds the role "+role)
+			require.NotContains(t, line.attrs["error"], "listener unavailable")
+		})
+	}
+	for name, answer := range map[string][]byte{"a lease": lease, "nobody": nobody} {
+		t.Run("a read that is answered with "+name+" ends the wait of a read", func(t *testing.T) {
+			t.Parallel()
+			rig := newRig(t)
+			rig.read(t.Context(), unavailable, nil)
+			rig.clock.Advance(4 * time.Minute)
+			rig.read(t.Context(), answer, nil)
+			rig.clock.Advance(time.Minute)
+			rig.read(t.Context(), unavailable, nil)
+			requireLastRoleLine(t, rig.logged, 2, "", 1, "the failed read after the answered one")
+		})
+		t.Run("a read that is answered with "+name+" does not end the wait of a send", func(t *testing.T) {
+			t.Parallel()
+			rig := newRig(t)
+			began := rig.clock.Now()
+			rig.send(native.RoleSendOutcomeUnavailable)
+			rig.clock.Advance(4 * time.Minute)
+			rig.read(t.Context(), answer, nil)
+			rig.clock.Advance(time.Minute)
+			rig.send(native.RoleSendOutcomeUnavailable)
+			line := requireLastRoleLine(t, rig.logged, 2, outage, 1, "five minutes in which no message was taken")
+			require.True(t, began.Equal(line.attrs["since"].(time.Time)), "%v", line)
+		})
+	}
+	t.Run("a send that is taken ends the wait of a read", func(t *testing.T) {
+		t.Parallel()
+		rig := newRig(t)
+		rig.read(t.Context(), unavailable, nil)
+		rig.clock.Advance(4 * time.Minute)
+		rig.send(native.RoleSendOutcomeStored)
+		rig.clock.Advance(time.Minute)
+		rig.read(t.Context(), unavailable, nil)
+		requireLastRoleLine(t, rig.logged, 2, "", 1, "the read after the send that was taken")
+	})
+	t.Run("a failed read and a failed send stand in one line", func(t *testing.T) {
+		t.Parallel()
+		rig := newRig(t)
+		rig.read(t.Context(), unavailable, nil)
+		rig.send(native.RoleSendOutcomeUnavailable)
+		rig.clock.Advance(time.Minute)
+		rig.read(t.Context(), unavailable, nil)
+		requireLastRoleLine(t, rig.logged, 2, "", 2, "the next minute: the send held back and the read that it tells")
+	})
+	t.Run("two failed reads with no try between them are no outage", func(t *testing.T) {
+		t.Parallel()
+		rig := newRig(t)
+		rig.read(t.Context(), unavailable, nil)
+		rig.clock.Advance(2*retry.MaxDelay + time.Second)
+		rig.read(t.Context(), unavailable, nil)
+		requireLastRoleLine(t, rig.logged, 2, "", 1, "a read long after the failed one")
+	})
+	t.Run("a read that its caller stopped counts for nothing", func(t *testing.T) {
+		t.Parallel()
+		rig := newRig(t)
+		stopped, stop := context.WithCancel(t.Context())
+		stop()
+		rig.read(stopped, nil, context.Canceled)
+		require.Empty(t, rig.logged.Records())
+	})
 }

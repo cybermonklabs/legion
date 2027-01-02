@@ -421,6 +421,11 @@ func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer(t *t
 }
 
 //nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswer(t *testing.T) {
+	playOrders(t, beforeRouteLost, true)
+}
+
+//nolint:paralleltest // see above.
 func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower(t *testing.T) {
 	playEveryOrder(t, endedFollower)
 }
@@ -442,10 +447,15 @@ func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswe
 
 var ordersPlayed = orderCounts{ofMessages: 1208, besideFollower: 470, besideFollowerLost: 737, besideRoute: 470, besideRouteLost: 737, beforeFollower: 568, beforeFollowerLost: 743, beforeRoute: 568, beforeRouteLost: 737, endedFollower: 571, endedFollowerLost: 739, endedRoute: 568, endedRouteLost: 737}
 
-// playEveryOrder plays the orders of part side by side in a few worlds. It fails where another number of orders
-// ran, or where a reason leaves out or a limit excuses another number than it says, so that no change of them
-// takes orders away unseen.
+// playEveryOrder plays the orders of part side by side in a few worlds, with the comment's recipients recorded by
+// its write. It fails where another number of orders ran, or where a reason leaves out or a limit excuses another
+// number than it says, so that no change of them takes orders away unseen.
 func playEveryOrder(t *testing.T, part orderPart) {
+	t.Helper()
+	playOrders(t, part, false)
+}
+
+func playOrders(t *testing.T, part orderPart, byLookup bool) {
 	t.Helper()
 	const worlds = 4
 	orders, left := everyOrder(part)
@@ -462,6 +472,9 @@ func playEveryOrder(t *testing.T, part orderPart) {
 			t.Run(fmt.Sprint(first+1), func(t *testing.T) {
 				t.Parallel()
 				world := newOrderWorld(t)
+				if byLookup {
+					world.broker.LeaveRecipients()
+				}
 				for index := first; index < len(orders); index += worlds {
 					wrong := world.run(t, orders[index])
 					mu.Lock()

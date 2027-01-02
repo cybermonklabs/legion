@@ -1062,9 +1062,6 @@ func (h *privateHold) hidesSessionIn(records session.KnownLook, sessions *sessio
 }
 
 func (h *privateHold) hidesNamed(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
-	if !h.mayHide() {
-		return false, nil
-	}
 	records := known.Look()
 	hidden, err := h.hidesSessionIn(records, sessions, sessionID)
 	if (hidden || errors.Is(err, errPrivateProjectsUnknown)) && records.Err() != nil {
@@ -1120,7 +1117,7 @@ func (h *privateHold) hidesEntry(records session.KnownLook, sessions *session.Se
 	if entry.MachineID != "" && notGone(sessions.EntryState(entry)) {
 		return h.hidesSessionScope(sessionID, entryScope(entry))
 	}
-	read, _ := records.LookupUnread(sessionID)
+	read, _ := records.Lookup(sessionID)
 	return h.hidesRecorded(records, sessionID, entry, read, true)
 }
 

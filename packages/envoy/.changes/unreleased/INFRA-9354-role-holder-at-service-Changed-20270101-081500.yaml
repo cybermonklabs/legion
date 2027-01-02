@@ -9,6 +9,10 @@ body: |-
   Dispatch or a later one first: with an older one of either, events for a role that a listener serves wait,
   and a reply that needs its holder gets a 503.
 
+  While the role service does not say who holds a role, an event for it waits. Dispatch logs that as it
+  does a send that the role service does not take: the warning `dispatch outbox: role sends wait`, and
+  after five minutes the error `dispatch outbox: role sends are not taken` with `reason=outage`.
+
   When nobody can say who holds a role, the 503 `ENVOY_UNAVAILABLE` says "Envoy did not say who holds
   <role>", where it said "the Envoy listener did not say who holds <role>".
 
@@ -18,7 +22,8 @@ body: |-
 
   After a Retry of a comment or a message, Dispatch's comment about it now gives the first try of all its
   attempts. Before, it could say that the message was never tried, and also that an agent may have received
-  it.
+  it. Where an older build tried an attempt and kept no time, it says that the time of the first try is not
+  known.
 time: 2027-01-01T08:15:00Z
 custom:
   Issue: INFRA-9354

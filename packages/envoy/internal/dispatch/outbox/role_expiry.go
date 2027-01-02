@@ -332,7 +332,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			fail(held, nil)
 			continue
 		case event == nil:
-			cannot = append(cannot, cannotKeep{held: held, tell: endedFor("the event's row is gone")})
+			cannot = append(cannot, cannotKeep{held: held, tell: endedInOwnWords("the event's row is gone")})
 			continue
 		case taken:
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})

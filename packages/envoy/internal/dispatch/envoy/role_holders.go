@@ -45,14 +45,15 @@ type RoleReader struct {
 	service RoleReadClient
 	clock   clock.Clock
 	log     *slog.Logger
+	waits   *roleWaits
 
 	mu    sync.Mutex
 	lines roleLines
 }
 
-// NewRoleReader reads as caller on service, whose connection the RoleSender of the same process can share.
+// NewRoleReader reads as caller on service.
 func NewRoleReader(caller RoleCaller, service RoleReadClient, clk clock.Clock, log *slog.Logger) *RoleReader {
-	return &RoleReader{caller: caller, service: service, clock: clk, log: log, lines: roleLines{}}
+	return &RoleReader{caller: caller, service: service, clock: clk, log: log, waits: newRoleWaits(clk, log), lines: roleLines{}}
 }
 
 // Holder asks for the holder of role, for at most CallWindow. Its error matches ErrNoRoleHolder where nobody
@@ -68,21 +69,27 @@ func (r *RoleReader) Holder(ctx context.Context, role string) (RoleHolder, error
 		return RoleHolder{}, nobodyHolds(role)
 	}
 	read, err := askRoleService(ctx, r, r.service.Read, request, native.DecodeRoleLeaseRead)
-	switch {
-	case err != nil:
-	case read.Result == native.LeaseResultNoLease, read.Result == native.LeaseResultLease && read.Holder == nil:
-		return RoleHolder{}, nobodyHolds(role)
-	case read.Result == native.LeaseResultLease:
-		return RoleHolder{
-			SessionID: read.Holder.Session, ClientInstanceID: read.Holder.ClientInstanceID, Epoch: read.HolderEpoch,
-		}, nil
-	default:
+	if err == nil && read.Result != native.LeaseResultLease && read.Result != native.LeaseResultNoLease {
 		err = fmt.Errorf("the role service answered %s", read.Result)
-		if read.Result == native.LeaseResultNotAllowed {
-			r.fault(string(read.Result), err.Error())
-		}
 	}
-	return RoleHolder{}, unreachable(fmt.Errorf("%w: who holds the role %s cannot be read: %w", ErrUnavailable, role, err))
+	if err != nil {
+		unread := roleUnreadError{fmt.Errorf("the role service did not say who holds the role %s: %w", role, err)}
+		switch {
+		case read.Result == native.LeaseResultNotAllowed:
+			r.fault(string(read.Result), err.Error())
+		case r.rightRefused(err):
+		case !errors.Is(ctx.Err(), context.Canceled):
+			r.waits.unavailable(roleMessage{role: role}, unread.Error())
+		}
+		return RoleHolder{}, unreachable(unread)
+	}
+	r.waits.answered()
+	if read.Result == native.LeaseResultNoLease || read.Holder == nil {
+		return RoleHolder{}, nobodyHolds(role)
+	}
+	return RoleHolder{
+		SessionID: read.Holder.Session, ClientInstanceID: read.Holder.ClientInstanceID, Epoch: read.HolderEpoch,
+	}, nil
 }
 
 // RoleClaim is Holder for a reader of claims (roleresolution.ClaimStore): a role that nobody holds has an empty claim
@@ -141,7 +148,8 @@ func (r *RoleReader) page(ctx context.Context, after string) (native.RoleHolders
 		err = fmt.Errorf("the role service answered %s", page.Result)
 	}
 	if err != nil {
-		return native.RoleHoldersAnswer{}, unreachable(fmt.Errorf("%w: who holds each role cannot be read: %w", ErrUnavailable, err))
+		r.rightRefused(err)
+		return native.RoleHoldersAnswer{}, unreachable(roleUnreadError{fmt.Errorf("the role service did not say who holds each role: %w", err)})
 	}
 	return page, nil
 }
@@ -155,9 +163,6 @@ func askRoleService[T any](
 	defer cancel()
 	answer, err := ask(asking, r.caller.stated, request)
 	if err != nil {
-		if words, refused := envoybus.ServerRefusal(err); refused || errors.Is(err, envoybus.ErrRefused) {
-			r.fault(roleRightRefused, cmp.Or(words, err.Error()))
-		}
 		return none, err
 	}
 	if _, words, failed := roleServiceError(answer); failed {
@@ -170,6 +175,15 @@ func askRoleService[T any](
 	return read, nil
 }
 
+func (r *RoleReader) rightRefused(err error) bool {
+	words, refused := envoybus.ServerRefusal(err)
+	if !refused && !errors.Is(err, envoybus.ErrRefused) {
+		return false
+	}
+	r.fault(roleRightRefused, cmp.Or(words, err.Error()))
+	return true
+}
+
 func (r *RoleReader) fault(reason, words string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -177,6 +191,13 @@ func (r *RoleReader) fault(reason, words string) {
 		r.log.Error("dispatch: Envoy does not let Dispatch read who holds a role", "reason", reason, "count", count, "error", words)
 	}
 }
+
+// roleUnreadError is an ErrUnavailable whose text names the role service, which ErrUnavailable's own does not.
+type roleUnreadError struct{ error }
+
+func (roleUnreadError) Is(target error) bool { return target == ErrUnavailable }
+
+func (e roleUnreadError) Unwrap() error { return e.error }
 
 func (r *RoleReader) role(ctx context.Context, role string, session func(ctx context.Context, held RoleHolder) (Session, error)) (Session, error) {
 	held, err := r.Holder(ctx, role)

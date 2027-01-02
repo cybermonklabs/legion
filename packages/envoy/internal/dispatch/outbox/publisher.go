@@ -118,7 +118,7 @@ type Deps struct {
 	// until ctx ends or the watch does, so that project's pending controller feeds are sent at
 	// the claim rather than at their next timed retry (startControllerWakes). It only wakes the
 	// outbox and decides no send, so cmd/dispatch runs it on the shared client
-	// (roles.WatchControllerClaims). A watch that ends while its turn as the holder goes on, as one
+	// (roleresolution.WatchControllerClaims). A watch that ends while its turn as the holder goes on, as one
 	// does when that client replaces a closed connection, is called again after
 	// controllerWatchRetry, and one that keeps failing, as while the role bucket does not exist, at
 	// waits that double up to controllerWatchRetryBound. Nil watches nothing, and each turn as the
@@ -594,7 +594,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			event.outcome.accountedIntents = event.accountedIntents
 			event.outcome.recipients = deps.recipientsOf(event)
-			event.outcome.unrecorded = unrecordedCopies(event)
 			event.outcome.unmarked = !event.marked
 			event.outcome.earlierTrace = event.earlierTrace
 			part.outcomes = append(part.outcomes, event.outcome)
@@ -979,12 +978,9 @@ type outcome struct {
 	state outcomeState
 	// reached is every destination the batch reached, in the order of the event's destinations,
 	// and refused every one NATS refused for good, with its error (sendState refused).
-	reached []string
-	refused []refusedDestination
-	// unrecorded are those of reached that the record leaves out of published_destinations
-	// (unrecordedCopies).
-	unrecorded []unrecordedCopy
-	whileHeld  []string
+	reached   []string
+	refused   []refusedDestination
+	whileHeld []string
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -1393,9 +1389,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		delays = append(delays, delay)
 		until = append(until, result.until)
 		for _, topic := range result.reached {
-			if slices.ContainsFunc(result.unrecorded, func(left unrecordedCopy) bool { return left.subject == topic }) {
-				continue
-			}
 			reachedIDs = append(reachedIDs, result.id)
 			reachedTopics = append(reachedTopics, topic)
 			reachedBatched = append(reachedBatched, slices.Contains(result.whileHeld, topic))
@@ -1550,13 +1543,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	}
 	for _, id := range recordedWarnings {
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
-	}
-	for _, result := range outcomes {
-		// Logged whatever the event's state: the batch that publishes it may send that subject nothing.
-		for _, left := range result.unrecorded {
-			deps.log().Warn("dispatch outbox: a subject is too long for published_destinations, so the event's record leaves it out",
-				"event_id", result.id, "kind", left.kind, "reason", left.reason, "bytes", len(left.subject), "copy", left.copied)
-		}
 	}
 	return holds, events, nil
 }
