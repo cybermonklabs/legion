@@ -9,6 +9,7 @@ import "github.com/sjawhar/envoy/internal/dispatchcli"
 func Add(r dispatchcli.Registrar) {
 	issue := r.Group("issue", "Create, update and claim issues")
 	addIssueCreate(r, issue)
+	addIssueUpdate(r, issue)
 	addIssueClaim(r, issue)
 	addIssueRelease(r, issue)
 }
