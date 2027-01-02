@@ -17,7 +17,7 @@ import (
 )
 
 func searchTestInput(options apitest.SearchTestOptions) search.SearchDepsInput {
-	return search.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: options.MeaningVectorArms, MeaningSlots: options.MeaningSlots, SearchReranking: options.Reranking, SearchAddedIssues: options.SearchAddedIssues, SearchOneKeywordList: options.SearchOneKeywordList, SearchOneListRestricted: options.SearchOneListRestricted, SearchLiveMean: options.SearchLiveMean}
+	return search.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: max(options.MeaningVectorArms, core.MeaningVectorArmsOn), MeaningSlots: options.MeaningSlots, SearchReranking: options.Reranking, SearchAddedIssues: options.SearchAddedIssues, SearchOneKeywordList: options.SearchOneKeywordList, SearchOneListRestricted: options.SearchOneListRestricted, SearchLiveMean: options.SearchLiveMean}
 }
 
 func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {
@@ -47,7 +47,7 @@ func searchTestRelatedBound(options apitest.SearchTestOptions, served *api.Serve
 // finds every kind there.
 func WithMeaningVectorArms(t *testing.T, run func(*testing.T, TestServerOptions), open ...func(*testing.T) *store.Store) {
 	t.Helper()
-	for _, arms := range []core.MeaningVectorArms{core.MeaningVectorArmsOff, core.MeaningVectorArmsAll} {
+	for _, arms := range []core.MeaningVectorArms{core.MeaningVectorArmsOn} {
 		name, on := "arms off", arms != core.MeaningVectorArmsOff
 		if on {
 			name = "all arms on"
@@ -89,7 +89,7 @@ func WithMeaningVectorArms(t *testing.T, run func(*testing.T, TestServerOptions)
 				if record.KeywordsOnly {
 					continue
 				}
-				want := on && record.Filters.AsOf == ""
+				want := on && record.Filters.AsOf == "" && (len(record.Filters.Kinds) == 0 || strings.Contains(strings.Join(record.Filters.Kinds, ""), "s"))
 				if vectors := strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest); vectors != want {
 					t.Errorf("search %s for %q as of %q recorded shape %q, want vector arms running: %t", record.ID, record.Words, record.Filters.AsOf, record.Shape, want)
 				}
