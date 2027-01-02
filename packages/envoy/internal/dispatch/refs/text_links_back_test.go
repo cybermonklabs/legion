@@ -141,6 +141,60 @@ func TestBothBuildsSaveTheSameTextsInTurn(t *testing.T) {
 	w.requireEqualAfterTheJob(t, "after the saves of both builds")
 }
 
+// A document that a session owns records no event, so its links keep no position. The build before reads a row of
+// block_refs that names a node from its fact alone, and there is no fact before the stamp. So the row names its node
+// with the stamp. A node that the build before gave the row stays, or the delete of the link could not end its fact.
+//
+// Controls: a row that names its node at once is missing in the first read; a row that loses its node leaves the
+// fact after the last delete.
+func TestTheBuildBeforeReadsALinkThatHasNoPosition(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	w.mustRun(t)
+	document := w.texts[1]
+	address := w.refKeys[document.ID] + "#b1"
+	requireRead := func(after string, edges, facts []string) {
+		t.Helper()
+		if got := w.lines(t, `select concat_ws(' ', kind, to_id, coalesce(source_seq::text, '-')) from graph_edges where from_kind = 'block' and from_id = $1 and kind <> 'part_of' order by 1`, address); !slices.Equal(got, edges) {
+			t.Errorf("%s: the build before reads %q, want %q", after, got, edges)
+		}
+		if got := w.lines(t, `select concat_ws(' ', kind, to_id, source_event, asserted) from graph_tuples where from_kind = 'block' and from_id = $1 order by seq`, address); !slices.Equal(got, facts) {
+			t.Errorf("%s: the facts are %q, want %q", after, got, facts)
+		}
+	}
+	const add = `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version) values ('artifact', $1, 'b1', 'mentions', 'issue', 'LNK-1', now(), 1)`
+	const drop = `delete from text_links where from_id = $1 and block_id = 'b1'`
+
+	w.save(t, add, document.ID)
+	requireRead("a link without a position", []string{"mentions LNK-1 -"}, nil)
+	w.save(t, drop, document.ID)
+	requireRead("its delete", nil, nil)
+
+	w.save(t, add, document.ID)
+	tx := w.begin(t)
+	if err := Stamp(t.Context(), tx, document.Kind, document.ID, w.events[0]); err != nil {
+		t.Fatal(err)
+	}
+	w.commit(t, tx)
+	event := strconv.FormatInt(w.events[0], 10)
+	stamped := []string{"mentions LNK-1 " + event + " true"}
+	requireRead("the stamp", []string{"mentions LNK-1 " + event}, stamped)
+	w.save(t, drop, document.ID)
+	ended := append(stamped, "mentions LNK-1 0 false")
+	requireRead("the delete of a link with a position", nil, ended)
+
+	tx = w.begin(t)
+	w.exec(t, tx, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values ('block', $1, 'mentions', 'issue', 'LNK-1', now(), '{"kind":"user","id":"alice"}', 0)`, address)
+	w.exec(t, tx, `insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, created_version) values ($1, 'b1', $2, 'block', $2, 'issue', 'LNK-1', 'mentions', 1)`, document.ID, address)
+	w.commit(t, tx)
+	stated := append(ended, "mentions LNK-1 0 true")
+	requireRead("a save of the build before", []string{"mentions LNK-1 -"}, stated)
+	w.save(t, `update text_links set created_at = created_at + interval '1 second' where from_id = $1 and block_id = 'b1'`, document.ID)
+	requireRead("a change of that link by this build", []string{"mentions LNK-1 -"}, stated)
+	w.save(t, drop, document.ID)
+	requireRead("its delete by this build", nil, append(stated, "mentions LNK-1 0 false"))
+}
+
 // The fill of the access keys updates every link of a text, and no other table may have a written row from it: neither
 // the old tables and the facts through text_links_back, nor the marks of the kept counts.
 //
