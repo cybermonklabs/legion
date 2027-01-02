@@ -100,7 +100,12 @@ export type Message = {
   calls: string[];
   results: { id: string; text: string }[];
 };
-export type Tool = { name: string; properties: Record<string, unknown> };
+export type Tool = {
+  name: string;
+  properties: Record<string, unknown>;
+  kind?: "function" | "custom" | "local_shell";
+  namespace?: string;
+};
 export type Asked = { model: string; system: string; messages: Message[]; tools: Tool[] };
 
 type Block = {
@@ -142,6 +147,73 @@ export function askedOfAnthropic(body: string): Asked {
       name,
       properties: input_schema?.properties ?? {},
     })),
+  };
+}
+
+type Item = {
+  type?: string;
+  role?: string;
+  content?: string | { type?: string; text?: string }[];
+  call_id?: string;
+  output?: unknown;
+};
+const wordsOfItem = (content: Item["content"] = []): string =>
+  typeof content === "string"
+    ? content
+    : content.flatMap(({ text }) => (typeof text === "string" ? text : [])).join("\n");
+function outputOf(output: unknown): string {
+  if (typeof output === "string") return output;
+  if (Array.isArray(output)) return wordsOfItem(output);
+  if (typeof output === "object" && output !== null && "content" in output)
+    return outputOf(output.content);
+  return output === undefined ? "" : JSON.stringify(output);
+}
+type OpenAITool = {
+  type?: string;
+  name?: string;
+  parameters?: { properties?: Record<string, unknown> };
+  tools?: OpenAITool[];
+};
+function toolsOf(tools: OpenAITool[], namespace?: string): Tool[] {
+  return tools.flatMap((tool): Tool[] => {
+    if (Array.isArray(tool.tools)) return toolsOf(tool.tools, tool.name);
+    const kind = tool.type === "custom" || tool.type === "local_shell" ? tool.type : "function";
+    const name = kind === "local_shell" ? "local_shell" : tool.name;
+    if (!name) return [];
+    const properties = tool.parameters?.properties ?? {};
+    return [{ name, properties, kind, ...(namespace ? { namespace } : {}) }];
+  });
+}
+const inSystem = ({ type = "message", role }: Item) =>
+  type === "message" && (role === "developer" || role === "system");
+
+export function askedOfOpenAI(body: string): Asked {
+  const { model, instructions, input, tools } = JSON.parse(body) as {
+    model?: string;
+    instructions?: string;
+    input?: string | Item[];
+    tools?: OpenAITool[];
+  };
+  const items: Item[] = typeof input === "string" ? [{ role: "user", content: input }] : (input ?? []);
+  return {
+    model: model ?? "scripted",
+    system: [instructions ?? "", ...items.filter(inSystem).map(({ content }) => wordsOfItem(content))]
+      .filter((each) => each !== "")
+      .join("\n"),
+    messages: items.flatMap((item): Message[] => {
+      const { type = "message", role, content, call_id: id, output } = item;
+      if (type === "message" && !inSystem(item))
+        return [
+          { from: role === "assistant" ? "model" : "outside", text: wordsOfItem(content), calls: [], results: [] },
+        ];
+      if (!id) return [];
+      if (["function_call", "custom_tool_call", "local_shell_call"].includes(type))
+        return [{ from: "model", text: "", calls: [id], results: [] }];
+      if (["function_call_output", "custom_tool_call_output"].includes(type))
+        return [{ from: "outside", text: "", calls: [], results: [{ id, text: outputOf(output) }] }];
+      return [];
+    }),
+    tools: toolsOf(tools ?? []),
   };
 }
 
@@ -284,23 +356,38 @@ export function answerOf(next: Next, names: string[], tools: Tool[]): Answer {
   const tool =
     step.bash === undefined
       ? toolFor(tools, step.tool ?? "")
-      : toolFor(tools, "bash", "exec_command");
+      : toolFor(tools, "bash", "exec_command", "shell", "local_shell");
   const input: Record<string, unknown> = { ...(filled(step.input ?? {}, names, values) as object) };
   if (step.bash !== undefined) {
-    input["cmd" in tool.properties ? "cmd" : "command"] = filled(step.bash, names, values);
-    if (step.timeout !== undefined)
+    const command = filled(step.bash, names, values);
+    const many =
+      tool.kind === "local_shell" ||
+      (tool.properties.command as { type?: string } | undefined)?.type === "array";
+    if (many) input.command = ["bash", "-lc", command];
+    else input["cmd" in tool.properties ? "cmd" : "command"] = command;
+    if (step.timeout !== undefined && tool.kind !== undefined) {
+      if ("timeout_ms" in tool.properties || tool.kind === "local_shell")
+        input.timeout_ms = step.timeout * 1000;
+    } else if (step.timeout !== undefined)
       input.timeout = tool.name === "Bash" ? step.timeout * 1000 : step.timeout;
     if (step.pty !== undefined && "pty" in tool.properties) input.pty = step.pty;
+    if (step.pty !== undefined && "tty" in tool.properties) input.tty = step.pty;
   }
   if ("i" in tool.properties && input.i === undefined) input.i = `Step ${number}`;
   return { call: { name: tool.name, input } };
 }
 
-const summaries = ["Write a handoff document for another instance of yourself.", "Summarize user"];
-export function asideOf({ system, messages, tools }: Asked, list: Step[]): string | undefined {
+const summaries = [
+  "Write a handoff document for another instance of yourself.",
+  "Summarize user",
+  "CONTEXT CHECKPOINT COMPACTION",
+];
+export const summaryOf = ({ messages }: Asked, list: Step[]) =>
+  `The session so far: the task, what was done and what is still open.\n${placeMark(placeIn(list, messages))}`;
+export function asideOf(asked: Asked, list: Step[]): string | undefined {
+  const { system, messages, tools } = asked;
   const words = [system, ...heardIn(messages).map(({ text }) => text)].join("\n");
-  if (summaries.some((each) => words.includes(each)))
-    return `The session so far: the task, what was done and what is still open.\n${placeMark(placeIn(list, messages))}`;
+  if (summaries.some((each) => words.includes(each))) return summaryOf(asked, list);
   if (words.includes("Compress into one routing hint")) return "";
   if (words.includes("<btw>")) return "PROCEEDING";
   if (tools.length === 0) return "A scripted agent";
@@ -342,7 +429,68 @@ function restOfAnthropic({ text, call }: Answer, mark: string): Event[] {
   ];
 }
 
-function streamed(head: Event[], rest: Event[], pause: number, left: AbortSignal): Response {
+function headOfOpenAI(model: string, id: string): Event[] {
+  const response = { id, object: "response", model, status: "in_progress", output: [] };
+  return [{ type: "response.created", response }];
+}
+function itemOf({ text, call }: Answer, mark: string, tools: Tool[]): Record<string, unknown> {
+  const id = unique();
+  if (!call) {
+    const content = [{ type: "output_text", text: text ?? "", annotations: [] }];
+    return { type: "message", id: `msg_${id}`, role: "assistant", status: "completed", content };
+  }
+  const call_id = `step_${mark}_${id}`;
+  const tool = tools.find(({ name }) => name === call.name);
+  const input = call.input as Record<string, unknown>;
+  if (tool?.kind === "local_shell") {
+    const action = { type: "exec", command: input.command, timeout_ms: input.timeout_ms ?? null };
+    return { type: "local_shell_call", id: `lsh_${id}`, call_id, status: "completed", action };
+  }
+  if (tool?.kind === "custom") {
+    const words = typeof input.input === "string" ? input.input : JSON.stringify(input);
+    return { type: "custom_tool_call", id: `ctc_${id}`, call_id, name: call.name, input: words };
+  }
+  return {
+    type: "function_call",
+    id: `fc_${id}`,
+    call_id,
+    name: call.name,
+    arguments: JSON.stringify(input),
+    status: "completed",
+    ...(tool?.namespace ? { namespace: tool.namespace } : {}),
+  };
+}
+function restOfOpenAI(answer: Answer, mark: string, asked: Asked, id: string): Event[] {
+  const item = itemOf(answer, mark, asked.tools);
+  const added =
+    item.type === "message"
+      ? [
+          { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } },
+          {
+            ...{ type: "response.output_text.delta", item_id: item.id, output_index: 0 },
+            ...{ content_index: 0, delta: answer.text ?? "" },
+          },
+        ]
+      : [{ type: "response.output_item.added", output_index: 0, item }];
+  const usage = {
+    ...{ input_tokens: 1000, input_tokens_details: { cached_tokens: 0 } },
+    ...{ output_tokens: 16, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 1016 },
+  };
+  const response = { id, object: "response", model: asked.model, status: "completed", output: [item], usage };
+  return [
+    ...added,
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response },
+  ];
+}
+
+function streamed(
+  head: Event[],
+  rest: Event[],
+  pause: number,
+  left: AbortSignal,
+  ping: Event = { type: "ping" }
+): Response {
   const encoder = new TextEncoder();
   const words = (event: Event) =>
     encoder.encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
@@ -352,7 +500,7 @@ function streamed(head: Event[], rest: Event[], pause: number, left: AbortSignal
       for (const event of head) stream.enqueue(words(event));
       while (Date.now() < until && !left.aborted) {
         await Bun.sleep(Math.min(5000, until - Date.now()));
-        if (!left.aborted) stream.enqueue(words({ type: "ping" }));
+        if (!left.aborted) stream.enqueue(words(ping));
       }
       if (left.aborted) return;
       for (const event of rest) stream.enqueue(words(event));
@@ -371,9 +519,11 @@ export function serve(listen: { hostname: string; port: number }, steps: string,
     async fetch(request, server) {
       const { pathname } = new URL(request.url);
       if (request.method !== "POST") return Response.json({ data: [] });
-      if (!pathname.endsWith("/v1/messages")) return Response.json({ input_tokens: 1000 });
+      const openAI = /\/responses(\/compact)?$/.exec(pathname);
+      if (!openAI && !pathname.endsWith("/v1/messages"))
+        return Response.json({ input_tokens: 1000 });
       const body = await request.text();
-      const asked = askedOfAnthropic(body);
+      const asked = openAI ? askedOfOpenAI(body) : askedOfAnthropic(body);
       const who = whoIs(asked.system);
       let list: [string, Step[]] | undefined;
       let answer: Answer = { text: nothingLeft };
@@ -398,7 +548,9 @@ export function serve(listen: { hostname: string; port: number }, steps: string,
       try {
         list = listFor(stepsIn(readFileSync(steps, "utf8")), who);
         line.list = list?.[0] ?? null;
-        const aside = asideOf(asked, list?.[1] ?? []);
+        const aside = openAI?.[1]
+          ? summaryOf(asked, list?.[1] ?? [])
+          : asideOf(asked, list?.[1] ?? []);
         line.aside = aside !== undefined;
         const next = aside === undefined && list ? nextOf(list[1], asked.messages) : undefined;
         if (aside !== undefined) answer = { text: aside };
@@ -417,8 +569,22 @@ export function serve(listen: { hostname: string; port: number }, steps: string,
       appendFileSync(log, `${JSON.stringify(line)}\n`);
       if (answer.fail !== undefined) {
         await Bun.sleep(pause * 1000);
+        if (openAI) {
+          const error = { type: "server_error", message: "the list says that this call fails" };
+          return Response.json({ error }, { status: answer.fail });
+        }
         const error = { type: "overloaded_error", message: "the list says that this call fails" };
         return Response.json({ type: "error", error }, { status: answer.fail });
+      }
+      if (openAI?.[1]) {
+        const content = [{ type: "input_text", text: answer.text ?? "" }];
+        return Response.json({ output: [{ type: "message", role: "user", content }] });
+      }
+      if (openAI) {
+        const id = `resp_${unique()}`;
+        const ping = { type: "response.in_progress", response: { id, status: "in_progress" } };
+        const head = headOfOpenAI(asked.model, id);
+        return streamed(head, restOfOpenAI(answer, mark, asked, id), pause, request.signal, ping);
       }
       const head = headOfAnthropic(asked.model);
       return streamed(head, restOfAnthropic(answer, mark), pause, request.signal);

@@ -257,3 +257,99 @@ test.each([
 ])("a list with %s is refused", (_, list) => {
   expect(() => stepsIn(JSON.stringify({ implementer: list }))).toThrow();
 });
+
+const exec = { type: "function", name: "exec_command", parameters: { properties: { cmd: {}, tty: {} } } };
+const envoy = { type: "namespace", name: "mcp__envoy", tools: [{ type: "function", name: "envoy_whoami" }] };
+type Item = Record<string, unknown> & { type: string };
+function codex(server: Bun.Server<undefined>, instructions: string, tools: object[] = [exec, envoy]) {
+  const input: Record<string, unknown>[] = [
+    { type: "message", role: "developer", content: [{ type: "input_text", text: "sandbox" }] },
+  ];
+  const ask = async (items: Record<string, unknown>[], path = "v1/responses"): Promise<Got & { item?: Item }> => {
+    input.push(...items);
+    const response = await fetch(`${server.url}${path}`, {
+      method: "POST",
+      body: JSON.stringify({ model: "gpt", instructions, input, tools, stream: true }),
+    });
+    if (!response.ok) return { status: response.status, text: await response.text() };
+    if (path.endsWith("/compact")) {
+      const { output } = await response.json();
+      input.splice(1, input.length, ...output);
+      return { status: 200, text: output[0].content[0].text };
+    }
+    const events = (await response.text())
+      .split("\n")
+      .flatMap((line) => (line.startsWith("data: ") ? JSON.parse(line.slice(6)) : []));
+    expect(events.at(-1).type).toBe("response.completed");
+    const { item } = events.find(({ type }) => type === "response.output_item.done");
+    input.push(item);
+    if (item.type === "message") return { status: 200, text: item.content[0].text, item };
+    const given = item.arguments === undefined ? item.action : JSON.parse(item.arguments);
+    return { status: 200, id: item.call_id, name: item.name, input: given, item };
+  };
+  return {
+    prompt: (text: string) =>
+      ask([{ type: "message", role: "user", content: [{ type: "input_text", text }] }]),
+    result: (id: string | undefined, output: string) =>
+      ask([{ type: "function_call_output", call_id: id, output }]),
+    compact: () => ask([], "v1/responses/compact"),
+  };
+}
+
+test("Codex walks its list through the responses API, with its shell tool and the tools of a server", async () => {
+  const { log } = world({
+    implementer: [
+      { bash: "git rev-parse HEAD", save: { HEAD: "^[0-9a-f]+$" }, pty: true },
+      { tool: "envoy_whoami" },
+      { say: `done with \${HEAD}` },
+    ],
+  });
+  const one = codex(servers.at(-1) as Bun.Server<undefined>, roleText("implementer"));
+  const first = await one.prompt("Begin.");
+  expect(first).toMatchObject({ name: "exec_command", input: { cmd: "git rev-parse HEAD", tty: true } });
+  expect(first.id).toMatch(/^step_1_/);
+  const second = await one.result(first.id, "abc123\n");
+  expect(second.item).toMatchObject({ type: "function_call", name: "envoy_whoami", namespace: "mcp__envoy" });
+  expect((await one.result(second.id, "{}")).text).toBe("done with abc123\n[step 3]");
+  expect(log().map(({ step, slot, issue }) => [step, slot, issue])).toEqual([
+    [1, "implementer", "SMOKE-7"],
+    [2, "implementer", "SMOKE-7"],
+    [3, "implementer", "SMOKE-7"],
+  ]);
+});
+
+test("a shell that takes a list of words gets milliseconds, and a local shell gets a call of its own", async () => {
+  world({ implementer: [{ bash: "sleep 5", timeout: 30 }, { bash: "ls" }] });
+  const server = servers.at(-1) as Bun.Server<undefined>;
+  const properties = { command: { type: "array" }, timeout_ms: {} };
+  const shell = { type: "function", name: "shell", parameters: { properties } };
+  const first = await codex(server, roleText("implementer"), [shell]).prompt("Go.");
+  expect(first.input).toEqual({ command: ["bash", "-lc", "sleep 5"], timeout_ms: 30000 });
+  const local = await codex(server, roleText("implementer"), [{ type: "local_shell" }]).prompt("Go.");
+  expect(local.item).toMatchObject({
+    type: "local_shell_call",
+    action: { type: "exec", command: ["bash", "-lc", "sleep 5"], timeout_ms: 30000 },
+  });
+});
+
+test("Codex's compaction keeps the place in the list, and a call that fails gets OpenAI's error", async () => {
+  const { write } = world({ implementer: [{ bash: "a" }, { bash: "b" }, { say: "end" }] });
+  const server = servers.at(-1) as Bun.Server<undefined>;
+  const one = codex(server, roleText("implementer"));
+  const first = await one.prompt("Go.");
+  expect(first.input).toEqual({ cmd: "a" });
+  await one.result(first.id, "done");
+  expect((await one.compact()).text).toContain('"step":"1"');
+  expect((await one.prompt("Go on.")).input).toEqual({ cmd: "b" });
+  write({ implementer: [{ fail: 503 }] });
+  const failed = await codex(server, roleText("implementer")).prompt("Go.");
+  expect(failed.status).toBe(503);
+  expect(JSON.parse(failed.text ?? "")).toMatchObject({ error: { type: "server_error" } });
+});
+
+test("Codex's own request for a summary takes no step", async () => {
+  world({ implementer: [{ bash: "a" }] });
+  const one = codex(servers.at(-1) as Bun.Server<undefined>, roleText("implementer"));
+  const said = await one.prompt("You are performing a CONTEXT CHECKPOINT COMPACTION. Write it.");
+  expect(said.text).toContain("[steps so far:");
+});
