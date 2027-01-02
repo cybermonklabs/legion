@@ -84,7 +84,7 @@ func MessageDeliveryReceiptRows(t *testing.T, database *store.Store, messageID s
 	rows, err := database.Pool.Query(context.Background(), `
 		select (payload ->> 'attempt')::int, payload ->> 'state'
 		from events
-		where type = 'message.delivery' and payload ->> 'message_id' = $1
+		where type = 'comment.delivery' and payload ->> 'comment_id' = $1
 		order by id
 	`, messageID)
 	if err != nil {
@@ -100,21 +100,6 @@ func MessageDeliveryReceiptRows(t *testing.T, database *store.Store, messageID s
 		receipts = append(receipts, receipt)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read delivery receipts: %v", err)
-	}
-	return receipts
-}
-
-func MessageDeliveryReceipts(t *testing.T, database *store.Store, messageID string, attempt int) string {
-	t.Helper()
-	var receipts string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(string_agg(
-			(payload ->> 'state') || '/' || coalesce(payload ->> 'error', ''), ' | ' order by id
-		), '')
-		from events
-		where type = 'message.delivery' and payload ->> 'message_id' = $1 and (payload ->> 'attempt')::int = $2
-	`, messageID, attempt).Scan(&receipts); err != nil {
 		t.Fatalf("read delivery receipts: %v", err)
 	}
 	return receipts

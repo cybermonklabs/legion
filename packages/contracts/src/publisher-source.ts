@@ -5,7 +5,7 @@ export const PUBLISHER_SOURCE_TABLE_VERSION = 10;
 
 export const FORGED_SOURCE_REASON = "forged_source" as const;
 
-const PROGRAM_TOPIC_PREFIX = "notifications.team.program.";
+export const PROGRAM_TOPIC_PREFIX = "notifications.team.program.";
 export const PUBLISHER_SOURCE_LANES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   dispatch: Object.freeze([
     "notifications.dispatch.",

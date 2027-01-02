@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -20,6 +21,8 @@ type ServerLiveState struct {
 	AccessWake          <-chan struct{}     `json:"-" dispatch:"private"`
 	SocketAccessRefresh duty.Work           `json:"-" dispatch:"private"`
 	LiveKinds           map[string]LiveKind `json:"-" dispatch:"private"`
+
+	Restrictions LaterRead[access.Restrictions] `json:"-" dispatch:"private"`
 
 	NatsExit NatsExitWait `json:"-" dispatch:"private"`
 
