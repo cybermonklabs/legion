@@ -14,35 +14,16 @@ import (
 
 const envoyModulePath = "github.com/sjawhar/envoy"
 
-// TestContractReadsForbidigoLinux is c-contract-reads part (1) for GOOS=linux with no build tag:
-// golangci-lint with the forbidigo rule of the root .golangci.yml over each package of this module
-// that the envoy program links (go list -deps ./cmd/envoy, with and without -tags testhooks, on
-// linux and darwin), and the rule's path list names exactly those packages. The other GOOS and tag
-// sets are the tests that follow, one golangci-lint run each, so that each fits the test budget
-// alone. Each needs go and golangci-lint on PATH; where either is missing, or go list names no
-// package, it fails as UNKNOWN. Bazel runs each as its own target, envoy_forbidigo_<part>_test.
-func TestContractReadsForbidigoLinux(t *testing.T) { contractReadsForbidigo(t, "linux", "") }
-
-// TestContractReadsForbidigoLinuxTesthooks is TestContractReadsForbidigoLinux with -tags testhooks.
-func TestContractReadsForbidigoLinuxTesthooks(t *testing.T) {
-	contractReadsForbidigo(t, "linux", "testhooks")
-}
-
-// TestContractReadsForbidigoDarwin is TestContractReadsForbidigoLinux for GOOS=darwin.
-func TestContractReadsForbidigoDarwin(t *testing.T) { contractReadsForbidigo(t, "darwin", "") }
-
-// TestContractReadsForbidigoDarwinTesthooks is TestContractReadsForbidigoDarwin with -tags testhooks.
-func TestContractReadsForbidigoDarwinTesthooks(t *testing.T) {
-	contractReadsForbidigo(t, "darwin", "testhooks")
-}
-
-func contractReadsForbidigo(t *testing.T, goos, tags string) {
+// TestContractReadsForbidigoPaths is the path list of c-contract-reads part (1): the forbidigo rule
+// of the root .golangci.yml holds exactly the packages of this module that the envoy program links
+// (go list -deps ./cmd/envoy, with and without -tags testhooks, on linux and darwin). The lint itself
+// runs as the Bazel actions envoy_forbidigo_<GOOS and tags> (forbidigo.bzl), one golangci-lint run
+// for each GOOS and tag set, which the build_test targets envoy_forbidigo_<GOOS and tags>_test build.
+// It needs go on PATH; where go list names no package, or the packages hold no Go file, it fails as
+// UNKNOWN. Bazel runs it as envoy_forbidigo_paths_test.
+func TestContractReadsForbidigoPaths(t *testing.T) {
 	module := filepath.Join(testcheckout.Dir(t), "..", "..")
 	config := filepath.Join(module, "..", "..", ".golangci.yml")
-	lint, err := exec.LookPath("golangci-lint")
-	if err != nil {
-		t.Fatalf("UNKNOWN: golangci-lint is not on PATH (%v), so no package was linted", err)
-	}
 	dirs := linkedPackageDirs(t, module)
 	text, err := os.ReadFile(config)
 	if err != nil {
@@ -59,24 +40,9 @@ func contractReadsForbidigo(t *testing.T, goos, tags string) {
 	for _, dir := range dirs {
 		files += len(goFiles(t, filepath.Join(module, dir), false))
 	}
-	t.Logf("forbidigo reads %d packages, %d non-test Go files", len(dirs), files)
+	t.Logf("the forbidigo path list names %d packages, %d non-test Go files", len(dirs), files)
 	if files == 0 {
 		t.Fatal("UNKNOWN: the packages hold no Go file, so the lint would read nothing")
-	}
-	args := []string{"run", "--config", config, "--enable-only", "forbidigo", "--allow-parallel-runners"}
-	if tags != "" {
-		args = append(args, "--build-tags", tags)
-	}
-	for _, dir := range dirs {
-		args = append(args, "./"+dir)
-	}
-	cmd := exec.Command(lint, args...)
-	cmd.Dir = module
-	cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0", "GOLANGCI_LINT_CACHE="+t.TempDir())
-	out, err := cmd.CombinedOutput()
-	t.Logf("golangci-lint run --enable-only forbidigo, GOOS=%s, build tags %q: %v", goos, tags, err)
-	if err != nil {
-		t.Errorf("forbidigo, GOOS=%s, build tags %q, failed: %v\n%s", goos, tags, err, out)
 	}
 }
 

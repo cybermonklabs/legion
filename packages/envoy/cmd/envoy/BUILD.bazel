@@ -1,4 +1,7 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
+load(":forbidigo.bzl", "forbidigo_report")  # keep
 
 # gazelle:build_tags envoyrefgen
 # gazelle:build_tags testhooks
@@ -292,11 +295,16 @@ _STRACE = [
 
 # keep
 _LINT = [
-    "TestContractReadsForbidigoLinux",
-    "TestContractReadsForbidigoLinuxTesthooks",
-    "TestContractReadsForbidigoDarwin",
-    "TestContractReadsForbidigoDarwinTesthooks",
+    "TestContractReadsForbidigoPaths",
     "TestTestFilesOfTheLinkedPackagesStayShort",
+]
+
+# keep
+_FORBIDIGO = [
+    ("linux", "linux", ""),
+    ("linux_testhooks", "linux", "testhooks"),
+    ("darwin", "darwin", ""),
+    ("darwin_testhooks", "darwin", "testhooks"),
 ]
 
 go_test(
@@ -402,13 +410,44 @@ go_test_part(
 )
 
 # keep
-[go_test_part(
+go_module_seed(
+    name = "envoy_forbidigo_seed",
+    flags = [
+        "-trimpath",
+        "-vet=off",
+    ],
+    module = "packages/envoy",
+    deps = [":envoy_lib"],
+)
+
+# keep
+[forbidigo_report(
+    name = "envoy_forbidigo_%s" % part,
+    srcs = [
+        "//:.golangci.yml",
+        "//:go_work",
+        "//packages/envoy:go_tree",
+    ],
+    build_tags = tags,
+    goos = goos,
+    seed = ":envoy_forbidigo_seed" if goos == "linux" else None,
+) for part, goos, tags in _FORBIDIGO]
+
+# keep
+[build_test(
     name = "envoy_forbidigo_%s_test" % part,
+    size = "small",
+    targets = [":envoy_forbidigo_%s" % part],
+) for part, _, _ in _FORBIDIGO]
+
+# keep
+go_test_part(
+    name = "envoy_forbidigo_paths_test",
     size = "small",
     of = "envoy_test",
     args = [
         "-test.run",
-        anchored([test]),
+        anchored(["TestContractReadsForbidigoPaths"]),
     ],
     data = _ENVOY_TEST_DATA + [
         "//:.golangci.yml",
@@ -417,15 +456,9 @@ go_test_part(
     ],
     tools = [
         "go",
-        "golangci_lint",
         "source_tree",
     ],
-) for part, test in [
-    ("linux", "TestContractReadsForbidigoLinux"),
-    ("linux_testhooks", "TestContractReadsForbidigoLinuxTesthooks"),
-    ("darwin", "TestContractReadsForbidigoDarwin"),
-    ("darwin_testhooks", "TestContractReadsForbidigoDarwinTesthooks"),
-]]
+)
 
 # keep
 go_test_part(
