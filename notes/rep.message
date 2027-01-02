@@ -1,0 +1,25 @@
+test(dispatch): the settings readers test no longer runs out of room (INFRA-10507)
+
+dispatch_settings_readers_test failed at random with "No space left on device"
+(SQLSTATE 53100), twice on 2 January 2027 in the required check. A remote worker
+gives a test 1 GiB of /dev/shm. The test ran eight cases at a time, and a case
+keeps its databases, up to six of 42 MiB each, until it ends. In the failed run
+21 of them were alive when the next clone failed.
+
+It now runs two cases at a time, on the server that reserves 1,024 MiB. Every
+case stays, and so does the limit of 60 s.
+
+Peak of /dev/shm in three runs each, sampled every 5 ms in a pod with 8 GiB of it:
+
+    cases at a time   peak              time of the test
+    8                 820 to 868 MiB    15.2 to 16.2 s
+    4                 498 to 622 MiB    16.2 to 16.3 s
+    3                 450 to 520 MiB    16.9 to 18.5 s
+    2                 409 to 450 MiB    18.6 to 19.3 s
+
+Which cases meet is random. With eight, these runs held at most 17 databases at
+once, four fewer than the failed one. The two cases with the most databases have
+ten together, which is about 560 MiB, so the reservation of 512 MiB is too small.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer
