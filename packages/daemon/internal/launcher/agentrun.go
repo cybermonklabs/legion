@@ -766,7 +766,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Sessions:    sessions,
 			SeesFiles:   m.inPane(),
 		})
-	case shimwire.AgentProgramFromFile:
+	case shimwire.AgentProgramFromFile + "-taken-out":
 		program, err = fromfile.Prepare(fromfile.Settings{
 			Command:     command.Argv,
 			File:        order.File,
