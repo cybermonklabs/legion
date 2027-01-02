@@ -104,6 +104,30 @@ function retiredRollback(attach, dir, base) {
   assert.equal(fs.existsSync(container), false);
 }
 
+function relocatedLink(loader, attach, dir, base) {
+  const staging = join(dir, 'staging');
+  const installed = join(dir, 'relocated');
+  fs.mkdirSync(staging);
+  const receipt = JSON.parse(attach.get(join(staging, 'codegraph.db'), base).receipt);
+  assert.equal(receipt.base_ref, 'link');
+  fs.renameSync(staging, installed);
+  const pointer = join(installed, 'codegraph.db');
+  const cow = new DatabaseSync(pointer);
+  assert.equal(row(cow), 42);
+  cow.close();
+  const info = loader.prepare('SELECT cgcow_info(?) AS info');
+  const resolved = join(installed, `${receipt.container}.base`);
+  assert.equal(JSON.parse(info.get(pointer).info).base_path, resolved);
+  const header = fs.readFileSync(join(installed, receipt.container)).subarray(0, 4096);
+  assert.equal(header[176], 0);
+  // Replace the link with an identical file so only its inode changes.
+  const replacement = `${resolved}.replacement`;
+  fs.copyFileSync(resolved, replacement);
+  fs.utimesSync(replacement, fixtureMtime, fixtureMtime);
+  fs.renameSync(replacement, resolved);
+  rejectOpen(pointer);
+}
+
 function crossDevice(dir, extension) {
   const other = fs.mkdtempSync('/dev/shm/cgcow-smoke-');
   try {
@@ -177,6 +201,7 @@ async function main(dir, extension) {
   changedBase(attach, join(dir, 'identity-link.db'), join(dir, 'identity.db'), 'link');
   unsealedBase(attach, dir);
   retiredRollback(attach, dir, basePath);
+  relocatedLink(loader, attach, dir, basePath);
   assert.throws(() => attach.get(pointer, extension), /SQLite/);
   const alias = join(dir, 'symlink.db');
   fs.symlinkSync(basePath, alias);

@@ -755,6 +755,12 @@ static bool has_pointer(const char *container, char *pointer, size_t capacity) {
     return read_marker(pointer, target, sizeof(target)) == POINTER_FILE && !strcmp(container, target);
 }
 
+static const char *base_reference(const Header *h, const char *container, char resolved[PATH_MAX]) {
+    if (!h->base_is_link) return h->base_path;
+    int n = snprintf(resolved, PATH_MAX, "%s.base", container);
+    return n >= 0 && n < PATH_MAX ? resolved : NULL;
+}
+
 static bool header_valid(const Header *h, const char *path) {
     uint64_t limit = load_size(&h->base_limit);
     uint64_t size = load_size(&h->logical_size);
@@ -765,7 +771,7 @@ static bool header_valid(const Header *h, const char *path) {
            h->bitmap_bytes == BITMAP_BYTES && h->data_offset == DATA_OFFSET &&
            size <= MAX_SIZE && h->base_size >= sizeof(SQLITE_MAGIC) && h->base_size <= MAX_SIZE &&
            limit <= blocks_for(h->base_size) &&
-           h->base_path[0] == '/' && memchr(h->base_path, 0, sizeof(h->base_path)) &&
+           (h->base_is_link || (h->base_path[0] == '/' && memchr(h->base_path, 0, sizeof(h->base_path)))) &&
            h->base_is_link <= 1 && id_valid(h->id) &&
            (n < NAME_SUFFIX_LEN ||
             memcmp(base + n - NAME_SUFFIX_LEN, CONTAINER_SUFFIX, sizeof(CONTAINER_SUFFIX) - 1) ||
@@ -799,7 +805,10 @@ static const char *open_main(CowFile *f, const char *path) {
         return "unsupported container version; reattach the base";
     if (!header_valid(f->header, path)) return "invalid container header";
     struct stat st;
-    f->base_fd = open(f->header->base_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    char resolved[PATH_MAX];
+    const char *base = base_reference(f->header, path, resolved);
+    if (!base) return "base path too long";
+    f->base_fd = open(base, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (f->base_fd < 0) return "base missing or unreadable";
     if (fstat(f->base_fd, &st) || !S_ISREG(st.st_mode) ||
         (uint64_t)st.st_size != f->header->base_size) return "base size changed";
@@ -1087,12 +1096,12 @@ static void json_string(sqlite3_str *str, const char *text) {
     sqlite3_str_appendchar(str, 1, '"');
 }
 
-static sqlite3_str *cow_json(const char *container, const Header *h) {
+static sqlite3_str *cow_json(const char *container, const Header *h, const char *base) {
     sqlite3_str *str = sqlite3_str_new(NULL);
     sqlite3_str_appendall(str, "{\"mode\":\"cow\",\"container\":");
     json_string(str, filename(container));
     sqlite3_str_appendall(str, ",\"base_path\":");
-    json_string(str, h->base_path);
+    json_string(str, base);
     sqlite3_str_appendf(str, ",\"base_ref\":\"%s\",\"logical_size\":%llu",
                         h->base_is_link ? "link" : "path",
                         (unsigned long long)load_size(&h->logical_size));
@@ -1418,7 +1427,7 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     } else if (errno != EXDEV) {
         goto failed;
     }
-    strcpy(header.base_path, linked ? link_path : base);
+    if (!linked) strcpy(header.base_path, base);
     phase = "write container header";
     if (ftruncate(container_fd, DATA_OFFSET) || pwrite_all(container_fd, &header, sizeof(header), 0) ||
 #ifdef CGCOW_FAULT_COPY_BASE
@@ -1462,7 +1471,7 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
         goto failed;
     }
     if (fsync(dirfd(dir))) goto failed;
-    json_result(ctx, cow_json(container, &header));
+    json_result(ctx, cow_json(container, &header, linked ? link_path : base));
     goto done;
 
 failed:
@@ -1537,7 +1546,14 @@ static void info(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
         goto done;
     }
     CowFile *f = (CowFile *)file;
-    sqlite3_str *str = cow_json(path, f->header);
+    char resolved[PATH_MAX];
+    const char *base = base_reference(f->header, path, resolved);
+    if (!base) {
+        file->pMethods->xClose(file);
+        sqlite3_result_error_code(ctx, refuse("base path too long", path));
+        goto done;
+    }
+    sqlite3_str *str = cow_json(path, f->header, base);
     uint64_t bits = 0;
     uint64_t bytes = (blocks_for(load_size(&f->header->logical_size)) + 7) / 8;
     for (uint64_t i = 0; i < bytes; i++)
