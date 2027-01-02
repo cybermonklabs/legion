@@ -1057,11 +1057,11 @@ func TestServedAddressesLive(t *testing.T) {
 	})
 
 	t.Run("c-l-cli dispatch read --ref with a link at the former, the served and another address", func(t *testing.T) {
+		bun, cli := e2eDispatchCLI(t)
 		const title = "Read by the dispatch command"
 		requireSession(t)
 		server.seed(t, title)
 		key := server.issues[title]
-		bun, cli := e2eDispatchCLI(t)
 		authority := filepath.Join(t.TempDir(), "front-door-ca.pem")
 		if err := os.WriteFile(authority, rig.caPEM, 0o600); err != nil {
 			t.Fatal(err)
