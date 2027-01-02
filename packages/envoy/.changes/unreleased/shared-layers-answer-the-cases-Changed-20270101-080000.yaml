@@ -15,8 +15,8 @@ body: |-
   header that the server does not serve is 400 INVALID_INPUT, with the header's name in `input`, in
   place of TEST_MODEL_REFUSED at every /api/v2 route that asks a model for a person: POST
   /definitions, PUT /asks/{id}/rewrite, POST /asks/{id}/rewrites and POST
-  /asks/{id}/instructed-rewrites. The nineteen addresses under /api/internal refuse in the codes of
-  the list too. The three that a program calls, GET /api/internal/agents/{session_id}/task,
+  /asks/{id}/instructed-rewrites. Every address under /api/internal except /api/internal/rum/forward
+  refuses in the codes of the list too. The three that a program calls, GET /api/internal/agents/{session_id}/task,
   /api/internal/merge-bot/first-readiness and /api/internal/merge-bot/state, keep every answer that
   the program reads. A refusal that is sent again for a repeat under its
   Idempotency-Key keeps the code that it had. Every other answer, and each of /api/v1, is as before.

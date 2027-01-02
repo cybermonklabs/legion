@@ -26,6 +26,29 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func admittedProbes(t *testing.T) (testserver.TestServerOptions, func(route core.ApiRouteForTest, query string) *http.Request) {
+	t.Helper()
+	const daemonToken = "notice-daemon"
+	issuer, broker, daemon := apitest.NewServiceTokenIssuer(t), ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
+	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
+	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
+	options := testserver.TestServerOptions{
+		Register: apptest.RegisterModules,
+		Oidc:     issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
+		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
+	}
+	return options, func(route core.ApiRouteForTest, query string) *http.Request {
+		if route.Caller.Kind != core.CallerNoticeDaemonForTest {
+			return testserver.AsOfProbe(route, query, reader)
+		}
+		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))
+		request.URL.RawQuery = query
+		request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
+		return request
+	}
+}
+
 func asOfNotServedMessage(name string) string {
 	return "as_of: " + name + " holds no history; it answers the present only"
 }
@@ -123,26 +146,9 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
-	issuer := apitest.NewServiceTokenIssuer(t)
-	const daemonToken = "notice-daemon"
-	broker, daemon := ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
-	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Register:  apptest.RegisterModules,
-		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
-		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
-		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
-	})
-	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
-	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
-		if route.Caller.Kind != core.CallerNoticeDaemonForTest {
-			return testserver.AsOfProbe(route, query, reader)
-		}
-		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))
-		request.URL.RawQuery = query
-		request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
-		return request
-	}
+	options, probeOf := admittedProbes(t)
+	options.TestHooks = true
+	_, _, _, served := testserver.NewRegisteredTestServer(t, options)
 	mounted := api.ServerMountedRoutesForTest(served)
 	const (
 		asOf    = "2026-01-02T03:04:05.123456789Z"
