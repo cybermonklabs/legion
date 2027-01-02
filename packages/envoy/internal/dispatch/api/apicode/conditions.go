@@ -81,6 +81,8 @@ var (
 
 // The conditions of a request body's members.
 var (
+	// BodyMemberInvalid is a missing body member or one with a value the route refuses.
+	BodyMemberInvalid = shared("body member missing or invalid", InvalidBody)
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
 	ValuePastBound = shared("value past its bound", CapExceeded)
 	// SettingValueInvalid is a settings write with a missing or invalid value.

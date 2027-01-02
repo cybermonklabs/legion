@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoCommand: "program-only:github-unsubscribe",
 		Refusals: core.UnsubscribeRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, core.ActingSessionMismatchRefusal,
-			apicode.Refusal{Condition: apicode.GitHubUnsubscribeTopicsInvalid, Code: apicode.InvalidBody},
+			apicode.Refusal{Condition: apicode.BodyMemberInvalid, Code: apicode.InvalidBody},
 		),
 	}
 })

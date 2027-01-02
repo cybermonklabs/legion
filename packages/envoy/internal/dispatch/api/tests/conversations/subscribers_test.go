@@ -739,8 +739,8 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	}
 
 	repeated := remove(personToken, body)
-	if repeated.Code != http.StatusAccepted || apitest.RequestNamedBy(t, "replay", repeated) != request.ID || rig.attempts() != 1 {
-		t.Fatalf("replayed request = %d %s with %d listener writes", repeated.Code, repeated.Body.String(), rig.attempts())
+	if repeated.Code != http.StatusAccepted || apitest.RequestNamedBy(t, "replay", repeated) != request.ID || rig.attempts() != 2 {
+		t.Fatalf("replayed request = %d %s with %d listener writes, want 202 and two listener writes", repeated.Code, repeated.Body.String(), rig.attempts())
 	}
 	for _, invalid := range [][]string{
 		nil, {}, {prefix + "pr.*.checks"}, {prefix + "pr.0"}, {prefix + "pr.12.>.checks"},
@@ -766,8 +766,8 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, denied); denied.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.Name() {
 		t.Fatalf("a session-only credential requested GitHub removals: %d %s, want 403 OAUTH_SCOPE_REQUIRED", denied.Code, denied.Body.String())
 	}
-	if got := rig.Stored(t, place, session); len(got) != 1 || rig.attempts() != 1 {
-		t.Fatalf("refusals left %d events and %d listener writes, want one each", len(got), rig.attempts())
+	if got := rig.Stored(t, place, session); len(got) != 1 || rig.attempts() != 2 {
+		t.Fatalf("refusals left %d events and %d listener writes, want one event and two listener writes", len(got), rig.attempts())
 	}
 	list := "/api/v2/agents/" + session + "/unsubscribe-requests"
 	response := sendAsSession(http.MethodGet, list, nil)
@@ -787,14 +787,17 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	if got := apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, after); after.Code != http.StatusOK || len(got.Items) != 0 {
 		t.Fatalf("open requests after reporting: %d %s", after.Code, after.Body.String())
 	}
+	if repeated := remove(personToken, body); apitest.RequestNamedBy(t, "replay after report", repeated) != request.ID || rig.attempts() != 2 {
+		t.Fatalf("replay after report = %d %s with %d listener writes, want the original request and no additional listener writes", repeated.Code, repeated.Body.String(), rig.attempts())
+	}
 
 	apitest.SeedExec(t, rig.database, "the session now acts for Bob",
 		`insert into session_owners (session_id, login) values ($1, 'bob')`, session)
 	fresh := apitest.TokenRequest(t, rig.handler, http.MethodPost, path, body, personToken, "github-pr-follows-fresh")
 	apitest.RequireSessionOfAnotherPersonRefused(t, "a new request after ownership changed", fresh)
 	apitest.RequireSessionOfAnotherPersonRefused(t, "a repeated request after ownership changed", remove(personToken, body))
-	if got := rig.Stored(t, place, session); len(got) != 2 || rig.attempts() != 1 {
-		t.Fatalf("ownership refusals left %d events and %d listener writes, want two events and one listener write", len(got), rig.attempts())
+	if got := rig.Stored(t, place, session); len(got) != 2 || rig.attempts() != 2 {
+		t.Fatalf("ownership refusals left %d events and %d listener writes, want two events and two listener writes", len(got), rig.attempts())
 	}
 }
 
