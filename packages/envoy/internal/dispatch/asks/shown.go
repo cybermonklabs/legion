@@ -385,7 +385,7 @@ type Filter struct {
 // Resolved. At a past time a filter of the open asks names one project or one session.
 func Across(credential []byte, filter Filter, page *Page) Case {
 	return Case{page: page, hangs: reworded, resolved: true, write: func(s *statement) {
-		s.terms = append(s.terms, s.sees(credential))
+		s.terms, s.listed = append(s.terms, s.sees(credential)), true
 		if filter.State == rows.StateOpen {
 			s.where(`a.open and a.issue_open`, rows.Open, rows.IssueOpen)
 			s.openAtCut(filter)
@@ -465,6 +465,7 @@ type statement struct {
 	joins      string
 	order      string
 	viewer     string
+	listed     bool
 	resolved   bool
 	open       bool
 	cut        *time.Time
@@ -525,7 +526,7 @@ func (s *statement) openAtCut(filter Filter) {
 	if len(filter.Projects) > 0 {
 		scope.Project = filter.Projects[0]
 	}
-	inScope := inOpenScope(s.viewer, s.arg(scope.Session), s.arg(scope.Project))
+	inScope := inOpenScope(rows.ListedClause(scopeProject, scopeSession, s.viewer), s.arg(scope.Session), s.arg(scope.Project))
 	s.where(`a.id = any(array(` + asof.OpenAskCandidates(s.arg(*s.cut)+`::timestamptz`, inScope) + `))`)
 }
 
@@ -533,7 +534,11 @@ func (s *statement) from(columns []rows.Column) string {
 	slices.Sort(columns)
 	columns = slices.Compact(columns)
 	if s.viewer != "" {
-		return ` from ` + rows.Seen(s.viewer, columns...) + ` a`
+		seen := rows.Seen
+		if s.listed {
+			seen = rows.Listed
+		}
+		return ` from ` + seen(s.viewer, columns...) + ` a`
 	}
 	return ` from ` + rows.Judged(columns...) + ` a`
 }
