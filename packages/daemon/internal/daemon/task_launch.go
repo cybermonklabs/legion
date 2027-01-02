@@ -2073,10 +2073,6 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 				ExecutionModel: saved.ExecutionModel}); err != nil {
 				return err
 			}
-		} else if saved.ScopeEnd != nil {
-			if err := put(ended, report.LaunchExecution{TeamRun: team, BindingID: saved.BindingID, ScopeEnd: saved.ScopeEnd}); err != nil {
-				return err
-			}
 		}
 		if i < len(closed.Launches) {
 			ended.BindingID = saved.BindingID
@@ -2524,7 +2520,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 		return nil
 	}
 	if launch.ProcessGeneration == 0 {
-		return w.endUnstartedTaskLaunch(ctx, launch)
+		return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
 	}
 	if outside {
 		if launch.ProcessLocator == nil {
@@ -2585,7 +2581,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 			return err
 		}
 		if m.View().Claim.Locator == nil {
-			return w.endUnstartedTaskLaunch(ctx, launch)
+			return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
 		}
 	}
 	if err := m.StopTaskProcess(ctx, launch.ProcessGeneration); err != nil {
@@ -2595,69 +2591,5 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 }
 
 func (w *workflowRuntime) endUnstartedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) error {
-	if isOutsideTaskLaunch(launch) {
-		return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
-	}
-	current, err := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
-	if err != nil {
-		return err
-	}
-	if current.BindingID != launch.BindingID || current.EndedAt != nil || current.ProcessGeneration != 0 ||
-		current.ProcessLocator != nil || current.PreparedPod != nil {
-		return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
-	}
-	held, open, err := w.openDispatchTaskLaunch(ctx, current)
-	if err != nil {
-		return err
-	}
-	switch {
-	case !open:
-	case current.Session == "" && held.Session == "":
-		return w.bootStore.EndConfirmedUnstartedTaskLaunch(ctx, current)
-	default:
-		if err := w.retireSessionOnlyTaskLaunch(ctx, current); err != nil {
-			return err
-		}
-	}
-	return w.bootStore.EndUnstartedTaskLaunch(ctx, current)
-}
-
-func (w *workflowRuntime) openDispatchTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) (dispatch.WorkflowLaunch, bool, error) {
-	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
-	if !ok {
-		return dispatch.WorkflowLaunch{}, false, nil
-	}
-	snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
-	var refusal *dispatch.Error
-	if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound {
-		return dispatch.WorkflowLaunch{}, false, nil
-	}
-	if err != nil {
-		return dispatch.WorkflowLaunch{}, false, fmt.Errorf("read Dispatch's record of %s task %s launch %d before its unstarted end: %w", launch.Issue, launch.Task, launch.Launch, err)
-	}
-	attempt, found := taskAttemptOf(snapshot, launch.Attempt)
-	if !found {
-		return dispatch.WorkflowLaunch{}, false, nil
-	}
-	i := slices.IndexFunc(attempt.Launches, func(held dispatch.WorkflowLaunch) bool {
-		return held.Number == launch.Launch && (held.BindingID == "" || held.BindingID == launch.BindingID) &&
-			!held.Retired && held.EndedAt == nil && held.ScopeEndedAt == nil
-	})
-	if i < 0 {
-		return dispatch.WorkflowLaunch{}, false, nil
-	}
-	return attempt.Launches[i], true, nil
-}
-
-func (w *workflowRuntime) retireSessionOnlyTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) error {
-	client, ok := w.dispatch.(dispatch.RunReports)
-	if !ok {
-		return fmt.Errorf("the daemon cannot retire %s task %s launch %d in Dispatch", launch.Issue, launch.Task, launch.Launch)
-	}
-	_, err := client.RetireReportLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch)
-	if err != nil && !dispatch.ReportMissing(err) {
-		return fmt.Errorf("retire %s task %s launch %d, which has a session and ran no process: %w", launch.Issue, launch.Task, launch.Launch, err)
-	}
-	return nil
 	return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
 }

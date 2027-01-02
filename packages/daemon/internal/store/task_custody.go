@@ -838,35 +838,6 @@ func (s *Store) EndUnstartedTaskLaunch(ctx context.Context, saved SavedTaskLaunc
 	})
 }
 
-// EndConfirmedUnstartedTaskLaunch ends a launch of the team's own issue that Dispatch confirmed and no
-// process ran: the daemon issued no process for it, or the runtime refused its start. It records a
-// positive no-start as the launch's scope end and queues it for Dispatch in the same transaction, so
-// Dispatch ends its record of the launch. Dispatch takes a no-start only for a launch without a session.
-func (s *Store) EndConfirmedUnstartedTaskLaunch(ctx context.Context, saved SavedTaskLaunch) error {
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var teamIssue string
-		var proof *report.TaskScopeEnd
-		err := tx.QueryRow(ctx, `update task_agent_launches l set ended_at = statement_timestamp(),
-			scope_end = jsonb_build_object('kind', 'not_started', 'at', statement_timestamp())
-			from task_issue_custody t where t.team_run = l.team_run and t.issue = l.issue
-			  and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4 and l.binding_id = $5::uuid
-			  and l.team_run = $6::uuid and l.claim_token = $7 and l.process_generation = 0 and l.process_locator is null
-			  and l.prepared_pod is null and l.session = '' and l.ended_at is null and l.scope_end is null
-			returning t.issue, l.scope_end`,
-			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim).Scan(&teamIssue, &proof)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrTaskCustodyChanged
-		}
-		if err != nil {
-			return err
-		}
-		return queueTaskLaunchExecution(ctx, tx, teamIssue, workerevent.TaskLaunchExecution{
-			SourceIssue: saved.Issue, Attempt: saved.Attempt, Launch: saved.Launch,
-			Execution: report.LaunchExecution{TeamRun: saved.TeamRun, BindingID: saved.BindingID, ScopeEnd: proof},
-		})
-	})
-}
-
 // EndUnstartedOutsideTaskLaunches records the exact never-bound launches in
 // the transaction that stopped their executing issue.
 // Only the release's confirmed-launch census can distinguish a reservation
@@ -887,9 +858,7 @@ func EndUnstartedOutsideTaskLaunches(ctx context.Context, tx pgx.Tx, issue strin
 
 func (s *Store) RecordTaskCheckoutMismatch(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var ran bool
-		var ended *time.Time
-		err := tx.QueryRow(ctx, `update task_agent_launches l set ended_at = coalesce(l.ended_at, c.process_ended_at, now()),
+		tag, err := tx.Exec(ctx, `update task_agent_launches l set ended_at = coalesce(l.ended_at, c.process_ended_at, now()),
 			process_generation = 0, prepared_pod = null
 			from claims c join task_issue_custody team on team.issue = c.issue
 			where c.token = l.claim_token and c.generation = $6 and team.team_run = l.team_run
@@ -898,17 +867,13 @@ func (s *Store) RecordTaskCheckoutMismatch(ctx context.Context, saved SavedTaskL
 			  and (c.locator is null and l.process_locator is null or
 			       (c.issue = l.issue or l.ended_at is not null) and c.locator = l.process_locator and c.process_ended_generation = $6 and
 			       c.process_ended_at is not null and l.process_locator->>'incarnation' = c.process_ended_incarnation
-			       and c.ended_work->>'death' = $9 and c.ended_work->'generation' = to_jsonb(c.generation))
-			returning l.process_locator is not null, c.process_ended_at`,
+			       and c.ended_work->>'death' = $9 and c.ended_work->'generation' = to_jsonb(c.generation))`,
 			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.TeamRun, saved.Claim,
-			runtime.DeathMissingCheckout).Scan(&ran, &ended)
-		if errors.Is(err, pgx.ErrNoRows) {
+			runtime.DeathMissingCheckout)
+		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
-		if err != nil || !ran || ended == nil {
-			return err
-		}
-		return recordBoundExecutionEnd(ctx, tx, saved.BindingID, *ended)
+		return err
 	})
 }
 
@@ -1342,26 +1307,15 @@ func recordTaskExecutionModel(ctx context.Context, tx pgx.Tx, worker claim.Token
 
 func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, session string, generation uint64, incarnation string, ended time.Time) error {
 	ended = ended.UTC().Truncate(time.Microsecond)
+	if session == "" {
+		return nil
+	}
 	rows, err := tx.Query(ctx, `update task_agent_launches l set execution_ended_at = $4
 		from task_issue_custody t where l.team_run = t.team_run and t.issue = l.issue
-		  and l.claim_token = $1 and l.session in ($2, '') and l.process_generation = $3
+		  and l.claim_token = $1 and l.session = $2 and l.process_generation = $3
 		  and l.process_locator->>'incarnation' = $5 and l.execution_ended_at is null
 		returning t.issue, l.issue, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text`,
 		worker, session, generation, ended, incarnation)
-	return queueExecutionEnds(ctx, tx, rows, err, ended)
-}
-
-func recordBoundExecutionEnd(ctx context.Context, tx pgx.Tx, binding string, ended time.Time) error {
-	ended = ended.UTC().Truncate(time.Microsecond)
-	rows, err := tx.Query(ctx, `update task_agent_launches l set execution_ended_at = $2
-		from task_issue_custody t where l.team_run = t.team_run and t.issue = l.issue
-		  and l.binding_id = $1::uuid and l.session = '' and l.ended_at is not null and l.execution_ended_at is null and l.scope_end is null
-		returning t.issue, l.issue, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text`,
-		binding, ended)
-	return queueExecutionEnds(ctx, tx, rows, err, ended)
-}
-
-func queueExecutionEnds(ctx context.Context, tx pgx.Tx, rows pgx.Rows, err error, ended time.Time) error {
 	if err != nil {
 		return err
 	}
@@ -1455,13 +1409,10 @@ func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskCustodyChanged
 		}
-		if err != nil {
+		if err != nil || session == "" {
 			return err
 		}
-		if err := recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, loc.Incarnation, observed.At); err != nil {
-			return err
-		}
-		return recordBoundExecutionEnd(ctx, tx, saved.BindingID, observed.At)
+		return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, loc.Incarnation, observed.At)
 	})
 }
 
@@ -1507,11 +1458,8 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		if scopeProven {
 			return recordOutsideTaskScopeEnd(ctx, tx, saved, session, observed.At)
 		}
-		if observed.Kind == runtime.Gone && !observed.Displaced {
-			if err := recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At); err != nil {
-				return err
-			}
-			return recordBoundExecutionEnd(ctx, tx, saved.BindingID, observed.At)
+		if observed.Kind == runtime.Gone && !observed.Displaced && session != "" {
+			return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At)
 		}
 		return nil
 	})
