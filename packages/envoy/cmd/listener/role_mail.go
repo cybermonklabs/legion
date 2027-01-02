@@ -290,7 +290,7 @@ func (m *sessionRelays) judgeRoleCopy(ctx context.Context, sessionID, streamID s
 	if !behind {
 		verdict = m.cfg.roleMail.judge(ctx, sessionID, copied, msg.StreamSeq)
 		why, delay = "the role service does not say now whether its session still gets it", m.nakDelay
-		if spared = m.cfg.sides.of(line.role).away == roleMoves; !spared {
+		if spared = m.cfg.sides.of(line.role).away == roleMoves; true {
 			delay = relayNakDelayFor(m.nakDelay, msg.Delivered)
 		}
 	}
