@@ -1,11 +1,12 @@
 // intercept: what the image's codegraph launcher runs, under the pod's build lock, for every full build (init, index,
 // install with its init flag) when codegraph-base is installed. It decides there, just before CodeGraph would run,
 // whether the checkout is listed (admit below). In an unlisted checkout it execs CodeGraph's CLI with the command as
-// given. In a listed checkout no full build runs:
-//   init with an index passes to CodeGraph, which only warns; init without one runs prepare.
+// given. In a listed checkout, or any directory in it, CodeGraph never gets init or index:
+//   init with an index says present; init without one runs prepare.
 //   index runs prepare when the index is missing or of another extraction or schema version, else stock sync.
-//   install with its init flag runs prepare first, then install, whose init then only warns; without a usable base it
-//   runs install without its init flag.
+//   install with its init flag runs prepare when there is no index, then install without its init flag.
+// An index is a database with CodeGraph's schema (indexReady): prepare replaces any other file in its place. The
+// command line is read as CodeGraph 1.6.4 and its parser, commander 14.0.3, read it (commandOf, pathOf, installFlags).
 // Before a read in a checkout without an index, the launcher runs intercept's init with CODEGRAPH_BASE_INTERCEPT_READ=1:
 // then an unlisted checkout runs nothing. Each outcome in a listed checkout prints one state line on stderr.
 import { spawnSync } from "node:child_process";
@@ -13,11 +14,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { dbExists } from "./check.mjs";
+import { indexReady } from "./check.mjs";
 import { loadConfig } from "./config.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
 import { ClassifyError, classify } from "./origin.mjs";
-import { EXIT, localSources, prepare, refreshSources, stateLine } from "./prepare.mjs";
+import { EXIT, GITIGNORE, localSources, prepare, refreshSources, stateLine } from "./prepare.mjs";
 
 // The longest that each bucket's read of the list may take when a full build or a read without an index refreshes it.
 export const REFRESH_TIMEOUT_MS = 3000;
@@ -39,60 +40,111 @@ export async function admit(dir, env = process.env) {
   return classify(dir, refreshed.sources, env);
 }
 
-// The command as CodeGraph 1.6.4 reads it: past --color, --no-color (and --color=... before the command) and one --.
+const COLOR = new Set(["--color", "--no-color"]);
+
+// The command as CodeGraph 1.6.4 reads it: it drops every --color and --no-color from its command line
+// (bin/codegraph.js:119), then commander reads one -- before the command as the end of the options (--color=... before
+// the command is an option, which CodeGraph refuses). at is the command's index in args; rest, its arguments without
+// the color flags.
 export function commandOf(args) {
   let at = 0;
-  while (
-    at < args.length &&
-    (args[at] === "--color" || args[at] === "--no-color" || args[at].startsWith("--color="))
-  )
+  while (at < args.length && (COLOR.has(args[at]) || args[at].startsWith("--color="))) at++;
+  if (args[at] === "--") {
     at++;
-  if (args[at] === "--") at++;
-  while (at < args.length && (args[at] === "--color" || args[at] === "--no-color")) at++;
-  return { command: args[at], rest: args.slice(at + 1) };
+    while (at < args.length && COLOR.has(args[at])) at++;
+  }
+  return { at, command: args[at], rest: args.slice(at + 1).filter((arg) => !COLOR.has(arg)) };
 }
 
-// install's arguments without its init flag, read as commander reads them (the launcher's flags()): the argument after
-// --target, --location, --print-config, or a group ending in -t or -l, is a value; in a group, t or l takes the rest.
-export function withoutInit(args) {
-  const out = [];
+// commander's negativeNumberArg: an operand, not an option, for a command without a digit option (init, index).
+const NEGATIVE = /^-(\d+|\d*\.\d+)(e[+-]?\d+)?$/;
+
+// The path that init or index works on, as commander gives their [path] operand (none of their options takes a value):
+// the first argument that is not an option, or the argument after the first --, whatever it is, past the color flags
+// that CodeGraph drops. null: none, and CodeGraph works on the working directory.
+export function pathOf(rest) {
+  const words = rest.filter((arg) => !COLOR.has(arg));
+  for (let i = 0; i < words.length; i++) {
+    const arg = words[i];
+    if (arg === "--") return words[i + 1] ?? null;
+    if (arg.length > 1 && arg[0] === "-" && !NEGATIVE.test(arg)) continue;
+    return arg;
+  }
+  return null;
+}
+
+// install's arguments as commander reads them (the launcher's flags()), past the color flags that CodeGraph drops:
+// { init, without }. init: whether they hold its init flag (-i, alone or in a group of one-letter flags, or --init);
+// without: the same arguments with the flag and the color flags taken out. --target, --location, --print-config, and a
+// group that ends in t or l, take the next argument as their value, whatever it is; in a group, t or l takes the rest
+// of the group. After a -- that no option takes, every argument is an operand.
+export function installFlags(rest) {
+  const words = rest.filter((arg) => !COLOR.has(arg));
+  const without = [];
+  let init = false;
   let value = false;
-  let ended = false;
-  for (const arg of args) {
-    if (value || ended) {
-      out.push(arg);
+  for (let i = 0; i < words.length; i++) {
+    const arg = words[i];
+    if (value) {
+      without.push(arg);
       value = false;
-      continue;
-    }
-    if (arg === "--") {
-      ended = true;
-      out.push(arg);
-      continue;
-    }
-    if (arg === "--init") continue;
-    if (["--target", "--location", "--print-config"].includes(arg)) {
+    } else if (arg === "--") {
+      without.push(...words.slice(i));
+      break;
+    } else if (arg === "--init") {
+      init = true;
+    } else if (arg === "--target" || arg === "--location" || arg === "--print-config") {
+      without.push(arg);
       value = true;
-      out.push(arg);
-      continue;
-    }
-    if (/^-[^-]/.test(arg)) {
-      let group = "";
-      const letters = arg.slice(1);
-      for (let i = 0; i < letters.length; i++) {
-        const letter = letters[i];
-        if (letter === "t" || letter === "l") {
-          group += letters.slice(i);
-          if (i === letters.length - 1) value = true;
+    } else if (arg.length > 1 && arg[0] === "-" && arg[1] !== "-") {
+      let kept = "";
+      for (let j = 1; j < arg.length; j++) {
+        if (arg[j] === "t" || arg[j] === "l") {
+          kept += arg.slice(j);
+          value = j === arg.length - 1;
           break;
         }
-        if (letter !== "i") group += letter;
+        if (arg[j] === "i") init = true;
+        else kept += arg[j];
       }
-      if (group) out.push(`-${group}`);
-      continue;
+      if (kept) without.push(`-${kept}`);
+    } else {
+      without.push(arg);
     }
-    out.push(arg);
   }
-  return out;
+  return { init, without };
+}
+
+export function hasInit(rest) {
+  return installFlags(rest).init;
+}
+
+export function withoutInit(rest) {
+  return installFlags(rest).without;
+}
+
+// CodeGraph 1.6.4's --local-only on an index (directory.js makeGitignoreLocalOnly): the index directory's .gitignore
+// becomes "*\n", which ignores itself too, unless it holds rules of the user's own or Git tracks it.
+function localOnly(indexDir) {
+  const file = path.join(indexDir, ".gitignore");
+  let existing = null;
+  try {
+    existing = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+  } catch {}
+  if (existing === "*\n") return;
+  if (existing !== null) {
+    const stale =
+      existing.trimStart().startsWith("# CodeGraph data files") &&
+      !existing.split("\n").some((line) => line.trim() === "*");
+    if (existing !== GITIGNORE && !stale) return;
+    const tracked = spawnSync("git", ["ls-files", "--error-unmatch", "--", ".gitignore"], {
+      cwd: indexDir,
+      stdio: "ignore",
+      timeout: 10_000,
+    });
+    if (tracked.status === 0) return;
+  }
+  fs.writeFileSync(file, "*\n");
 }
 
 function passthrough(args, env) {
@@ -141,12 +193,15 @@ function indexVersions(db) {
 }
 
 export async function intercept(args, env = process.env) {
-  const { command, rest } = commandOf(args);
+  const { at, command, rest } = commandOf(args);
   const forRead = Boolean(env.CODEGRAPH_BASE_INTERCEPT_READ);
-  if (!["init", "index", "install"].includes(command))
+  const install = command === "install" ? installFlags(rest) : null;
+  if (!(command === "init" || command === "index" || install?.init))
     return forRead ? EXIT.error : execStock(args, env);
-  const positional = rest.find((arg) => !arg.startsWith("-"));
-  const root = command === "install" ? process.cwd() : path.resolve(positional ?? process.cwd());
+  // install runs init on the working directory; init and index, on their path or the working directory. Either may be
+  // a directory below the checkout's top level, which is the checkout that admit reads.
+  const operand = install ? null : pathOf(rest);
+  const root = operand === null ? process.cwd() : path.resolve(operand);
   let where;
   try {
     where = await admit(root, env);
@@ -168,18 +223,18 @@ export async function intercept(args, env = process.env) {
     return receipt;
   };
 
+  // The options before any --: after it, --local-only would be the path.
+  const options = rest.includes("--") ? rest.slice(0, rest.indexOf("--")) : rest;
   if (command === "init") {
-    if (dbExists(db)) {
-      say("present");
-      return passthrough(args, env);
-    }
-    const receipt = await prepared();
-    if (receipt.state === "ready" && rest.includes("--local-only"))
-      fs.writeFileSync(path.join(where.indexDir, ".gitignore"), "*\n");
-    return EXIT[receipt.state] ?? 2;
+    let state = "present";
+    if (indexReady(db)) say(state);
+    else state = (await prepared()).state;
+    if ((state === "present" || state === "ready") && options.includes("--local-only"))
+      localOnly(where.indexDir);
+    return state === "present" ? 0 : (EXIT[state] ?? 2);
   }
   if (command === "index") {
-    const versions = dbExists(db) ? indexVersions(db) : null;
+    const versions = indexReady(db) ? indexVersions(db) : null;
     if (
       versions &&
       versions.extraction === engine.extraction &&
@@ -191,14 +246,13 @@ export async function intercept(args, env = process.env) {
     const receipt = await prepared();
     return EXIT[receipt.state] ?? 2;
   }
-  // install with its init flag (the launcher routes no other install here).
+  // install with its init flag: the index first, then install without the flag, whose init would work on the working
+  // directory, which may be below the checkout's top level. The color flags keep their meaning wherever they stand.
   let receipt = null;
-  if (!dbExists(db)) receipt = await prepared();
-  else say("present");
-  if (!receipt || receipt.state === "ready") return passthrough(args, env);
-  const code = passthrough(
-    [...args.slice(0, args.length - rest.length), ...withoutInit(rest)],
-    env
-  );
-  return code === 0 ? (EXIT[receipt.state] ?? 2) : code;
+  if (indexReady(db)) say("present");
+  else receipt = await prepared();
+  const colors = args.slice(at + 1).filter((arg) => COLOR.has(arg));
+  const code = passthrough([...args.slice(0, at + 1), ...colors, ...install.without], env);
+  if (!receipt || receipt.state === "ready" || code !== 0) return code;
+  return EXIT[receipt.state] ?? 2;
 }

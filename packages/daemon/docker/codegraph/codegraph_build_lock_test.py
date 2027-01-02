@@ -9,12 +9,14 @@ holds a file named deaf it ignores SIGTERM, and in one that holds a file named o
 PID it writes to orphan.pid. The scene's flock records each call's arguments, then runs the real flock(1).
 """
 
+import contextlib
 import json
 import os
 import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -2162,6 +2164,54 @@ class TheImagesCodegraphWithCodegraphBase(unittest.TestCase):
                     s.error(f"codegraph query exited {code}, want 0 after intercept's {state!r}; stderr:\n{stderr}")
                 if s.read_log() != ["query Thing"] or s.started():
                     s.error(f"codegraph query ran {s.read_log()} and built {actions(s.started())}, want the read alone")
+
+    def test_builds_nothing_on_the_reviews_four_command_lines_in_a_listed_checkout(self):
+        """The review's reproductions of a stock full build in a listed checkout, through the launcher: a path after --,
+        a database without CodeGraph's schema, init below a top level that has an index, and install's init flag after
+        an option that takes -- as its value (CodeGraph drops --color first)."""
+        for name in ("init -- -listed", "schemaless database", "init in a subdirectory", "install -t --color -- -i"):
+            with self.subTest(name):
+                s, env = self.scene({"revision": 1, "sources": [LEGION, AGENT_INFRA]})
+                with s:
+                    self.one_of_the_four(s, env, name)
+
+    def one_of_the_four(self, s, env, name):
+        state = f"CodeGraph base: base-missing for {LEGION['repo']} "
+        want_code = 3
+        if name == "init -- -listed":
+            checkout = self.checkout(s, "-listed", LEGION_ORIGIN)
+            cwd, argv = os.path.dirname(checkout), ["init", "--yes", "--local-only", "--", "-listed"]
+        elif name == "schemaless database":
+            checkout = self.checkout(s, "repo", LEGION_ORIGIN)
+            os.makedirs(os.path.join(checkout, ".codegraph"))
+            with contextlib.closing(sqlite3.connect(os.path.join(checkout, ".codegraph", "codegraph.db"))) as db:
+                db.execute("CREATE TABLE left_behind (x TEXT)")
+                db.execute("INSERT INTO left_behind VALUES ('an interrupted init')")
+                db.commit()
+            cwd, argv = checkout, ["init", "--yes"]
+        elif name == "init in a subdirectory":
+            checkout = self.checkout(s, "repo", LEGION_ORIGIN)
+            os.makedirs(os.path.join(checkout, ".codegraph"))
+            with contextlib.closing(sqlite3.connect(os.path.join(checkout, ".codegraph", "codegraph.db"))) as db:
+                for table in ("files", "schema_versions", "project_metadata"):
+                    db.execute(f"CREATE TABLE {table} (x TEXT)")
+                db.commit()
+            cwd, argv = os.path.join(checkout, "sub"), ["init"]
+            os.makedirs(cwd)
+            state, want_code = f"CodeGraph base: present for {LEGION['repo']} ", 0
+        else:
+            checkout = self.checkout(s, "repo", LEGION_ORIGIN)
+            cwd, argv = checkout, ["install", "-t", "--color", "--", "-i", "--target", "none", "-y"]
+        code, stderr = self.run_in(s, env, cwd, *argv)
+        if code != want_code or state not in stderr:
+            s.error(f"codegraph {argv} exited {code}, want {want_code} and {state!r}; stderr:\n{stderr}")
+        if s.started():
+            s.error(f"codegraph {argv} in a listed checkout built {actions(s.started())}, want no build")
+        # No index where none may be: the working directory of each, and the checkout that has no base.
+        if name != "schemaless database":
+            for directory in {cwd, *([checkout] if want_code == 3 else [])}:
+                if os.path.exists(os.path.join(directory, ".codegraph", "codegraph.db")):
+                    s.error(f"codegraph {argv} made an index in {directory}")
 
 
 if __name__ == "__main__":
