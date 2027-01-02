@@ -2,6 +2,25 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+build_scratch_dispatch() {
+  local binary=$1 build_info
+  CGO_ENABLED=0 go -C "$root/packages/envoy" build -tags testhooks -o "$binary" ./cmd/dispatch || return
+  build_info=$(go version -m "$binary") || return
+  if ! grep -Eq $'^[[:space:]]*build[[:space:]]+-tags=testhooks$' <<<"$build_info"; then
+    echo 'the scratch Dispatch executable lacks the testhooks build tag' >&2
+    return 1
+  fi
+  echo 'scratch Dispatch executable has the testhooks build tag'
+}
+
+if [ "${1:-}" = --preflight ]; then
+  [ "$#" -eq 1 ] || exit 2
+  preflight=$(mktemp -d)
+  trap 'rm -rf -- "$preflight"' EXIT
+  build_scratch_dispatch "$preflight/dispatch"
+  exit
+fi
+
 evidence=${AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR:-$(mktemp -d /tmp/legion-e2e-automatic-upgrade-kind-evidence.XXXXXXXX)}
 mkdir -p "$evidence"
 # shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
@@ -178,8 +197,7 @@ case " ${runs[*]} " in
 esac
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"
-CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/dispatch" ./cmd/dispatch ||
-  fail "the scratch Dispatch service did not build"
+build_scratch_dispatch "$work/bin/dispatch" || fail "the scratch Dispatch service did not build with testhooks"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build "${nats_flags[@]}" -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "fixturebuckets did not build"
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" ||

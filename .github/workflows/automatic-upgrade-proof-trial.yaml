@@ -17,7 +17,25 @@ permissions:
 cache-mode: read
 
 jobs:
+  preflight:
+    name: Build and verify the scratch Dispatch executable
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - run: bash scripts/e2e/automatic-upgrade-kind.sh --preflight
+
   worker:
+    needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
