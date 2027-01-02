@@ -81,8 +81,5 @@ func TimedRoutes() []accesslog.TimedRoute {
 			timed = append(timed, accesslog.TimedRoute(route))
 		}
 	}
-	for _, route := range api.DryRunRoutes() {
-		timed = append(timed, accesslog.TimedRoute{Method: route.Method, Pattern: route.Pattern + accesslog.DryRunSuffix})
-	}
 	return timed
 }
