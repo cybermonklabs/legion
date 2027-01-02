@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -323,12 +324,7 @@ func (b *moveBench) newMover(t *testing.T, goal rolelease.Side) *rolemove.Mover 
 	t.Helper()
 	ctx, options := testwait.Context(t), rolemove.SideOptions{
 		Group: b.group.cutoff, Dispatch: dispatchIdentity, Now: time.Now,
-		Public: func(project string) rolelease.Answer {
-			if project == privateProject {
-				return rolelease.No
-			}
-			return rolelease.Yes
-		},
+		Private: func(context.Context) ([]string, error) { return []string{privateProject}, nil },
 	}
 	listeners, err := listenerside.New(ctx, b.listeners, options)
 	require.NoError(t, err)
