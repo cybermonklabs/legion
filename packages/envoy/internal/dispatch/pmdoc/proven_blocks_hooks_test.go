@@ -71,12 +71,12 @@ func readByAnEdit(t *testing.T, start *RenderedDocument, steps []editStep, kept 
 	if kept.proven == nil {
 		last = nil
 	}
-	windows, _ := changedFrom(start.Tree.Children, edited.Children)
-	follows := steps[len(steps)-1].judged && len(read.whole) == 0 && edited.EqualWithBlockIDs(operated) && changedAll(start.Tree.Children, proven, edited.Children, windows)
+	places := placesChanged(start.Tree.Children, edited.Children)
+	follows := steps[len(steps)-1].judged && len(read.whole) == 0 && edited.EqualWithBlockIDs(operated) && changedAll(start.Tree.Children, proven, edited.Children, places)
 	parts := len(read.parts)
 	known := start.ReadChanges(&RenderedDocument{Tree: edited, Markdown: markdown, Offsets: offsets, Layout: layout}, start.RunsTo(edited), last).Known()
-	if again := read.parts[parts:]; follows && (!known || len(again) > len(windows)) {
-		t.Errorf("after the last operation has read the parts %v, the changed blocks decide the edit: %t, and its check reads the parts %v, want it decided by them and at most the old text of each of the %d changed places read; the edit makes\n%s\nto\n%s", read.parts[:parts], known, again, len(windows), start.Markdown, markdown)
+	if again := read.parts[parts:]; follows && (!known || len(again) > len(places)) {
+		t.Errorf("after the last operation has read the parts %v, the changed blocks decide the edit: %t, and its check reads the parts %v, want it decided by them and at most the old text of each of the %d changed places read; the edit makes\n%s\nto\n%s", read.parts[:parts], known, again, len(places), start.Markdown, markdown)
 	}
 	if known {
 		return edited, read
@@ -87,19 +87,18 @@ func readByAnEdit(t *testing.T, start *RenderedDocument, steps []editStep, kept 
 	return edited, read
 }
 
-func changedAll(start, proven, edited []*Node, windows []changedWindow) bool {
+func changedAll(start, proven, edited []*Node, places []changedPlace) bool {
 	held := make(map[*Node]bool, len(start))
 	for _, block := range start {
 		held[block] = true
 	}
-	own, ok := changedFrom(proven, edited)
-	return ok && !slices.ContainsFunc(proven, func(block *Node) bool { return !held[block] }) &&
-		slices.EqualFunc(own, windows, func(own, all changedWindow) bool { return own.next == all.next })
+	return !slices.ContainsFunc(proven, func(block *Node) bool { return !held[block] }) &&
+		slices.EqualFunc(placesChanged(proven, edited), places, func(own, all changedPlace) bool { return own.next == all.next })
 }
 
 func compareReads(t *testing.T, name string, start *RenderedDocument, steps []editStep) (read, unknowing textRead) {
 	t.Helper()
-	edited, read := readByAnEdit(t, start, steps, ReadBacksOf(start.Tree, start))
+	edited, read := readByAnEdit(t, start, steps, ValidDocument{doc: start.Tree}.ReadBacksOf(start))
 	want, unknowing := readByAnEdit(t, start, steps, &WrittenReadBack{})
 	if !edited.Equal(want) {
 		t.Errorf("%s: the edit that reads its blocks stores\n%s\nwant\n%s", name, renderedMarkdown(t, edited), renderedMarkdown(t, want))
@@ -319,7 +318,7 @@ func TestAnOperationReadsNoDefinitionThatItsBlocksDoNotName(t *testing.T) {
 				doc.Children[3*index+1] = &block
 			}
 			doc.Children = append(doc.Children, parsedDoc(t, "Added.\n").Children...)
-		}, judged: true}}, ReadBacksOf(start.Tree, start))
+		}, judged: true}}, ValidDocument{doc: start.Tree}.ReadBacksOf(start))
 		if len(read.whole) > 0 {
 			t.Fatalf("%q: the edit read whole texts of %v bytes back, want none", written, read.whole)
 		}
@@ -393,7 +392,7 @@ func TestAnEditBesideABlockThatJoinsItsNeighbourReadsTheWholeText(t *testing.T) 
 				}
 				after := &Node{Type: "doc", Attrs: before.Attrs, Children: append(slices.Clone(edit.after), before.Children[len(edit.before):]...)}
 
-				got, read := judge(start, after, ReadBacksOf(start.Tree, start))
+				got, read := judge(start, after, ValidDocument{doc: start.Tree}.ReadBacksOf(start))
 				want, _ := judge(start, after, &WrittenReadBack{})
 
 				if got != want {
@@ -432,7 +431,7 @@ func TestAnEditThatGoesOnReadsNoBlockOnceMore(t *testing.T) {
 				t.Fatal("the document does not read back as written")
 			}
 			partsOf := func(times int) int {
-				_, read := readByAnEdit(t, start, slices.Concat(test.first, slices.Repeat(test.again, times)), ReadBacksOf(start.Tree, start))
+				_, read := readByAnEdit(t, start, slices.Concat(test.first, slices.Repeat(test.again, times)), ValidDocument{doc: start.Tree}.ReadBacksOf(start))
 				return len(read.parts)
 			}
 

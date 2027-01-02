@@ -1052,7 +1052,6 @@
 ["TestRenderReuseAForeignCommitBetweenOperations"]	300
 ["TestRenderReuseANilOriginCommitCreditsNoOne"]	300
 ["TestRenderReuseARandomisedEditStorm"]	300
-["TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering"]	300
 ["TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked"]	300
 ["TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly"]	300
 ["TestRenderReuseARoomBehindTheHeadRendersThePublish"]	300
