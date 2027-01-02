@@ -1064,6 +1064,16 @@ func (s *Store) LaunchProfile(ctx context.Context, token claim.Token, generation
 	return profile, nil
 }
 
+// ClaimProcessLaunchedAfter reports applied processes, not reserved generations.
+func (s *Store) ClaimProcessLaunchedAfter(ctx context.Context, token claim.Token, generation uint64) (bool, error) {
+	return ReadOnly(ctx, s.pool, "read whether a later claim process launched", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var launched bool
+		err := tx.QueryRow(ctx, `select exists(select from claim_launches where claim = $1 and generation > $2)`,
+			string(token), int64(generation)).Scan(&launched)
+		return launched, err
+	})
+}
+
 func (s *Store) ConfirmLaunch(ctx context.Context, token claim.Token, generation uint64) (bool, error) {
 	if generation > math.MaxInt64 {
 		return false, fmt.Errorf("confirm the launch of claim %s: its generation %d does not fit a bigint", token, generation)
