@@ -70,7 +70,7 @@ func TestTheTimesOfTheScript(t *testing.T) {
 			}
 			var took []time.Duration
 			first := ""
-			for range 60 {
+			for range 300 {
 				began := time.Now()
 				rows, err := tx.Query(ctx, body, pgx.QueryExecModeSimpleProtocol)
 				if err != nil {
@@ -91,7 +91,7 @@ func TestTheTimesOfTheScript(t *testing.T) {
 			at := func(share float64) time.Duration {
 				return took[int(share*float64(len(took)-1))].Round(10 * time.Microsecond)
 			}
-			t.Logf("TIME %s | %s | n %d | p50 %s | p95 %s | max %s", name, first, len(took), at(0.5), at(0.95), at(1))
+			t.Logf("TIME %s | %s | n %d | p50 %s | p95 %s | p99 %s | max %s", name, first, len(took), at(0.5), at(0.95), at(0.99), at(1))
 		}
 	}
 	t.Error("the times stand above")
