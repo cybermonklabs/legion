@@ -42,6 +42,7 @@ go_test(
     ],
     deadline = 60,  # keep
     gotags = ["natslive"],  # keep
+    shards = 3,  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":records",
