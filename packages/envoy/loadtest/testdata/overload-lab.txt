@@ -29,8 +29,8 @@ sed -i '/^DISPATCH_CONNECTION_REQUEST_SHARE=/d' "$OV"/server-[012].env; o series
 o report
 d="$RUNS/series-head"; "$LOADGEN" overload-judge -run "$d" -pods-events "$OV/pods-events.jsonl" -samples "$OV/samples.jsonl" -pools "$OV/pools.jsonl" -logs "$OV/servers-head/server-0.log,$OV/servers-head/server-1.log" -left-out "@$OV/left-out.txt" -failures-alone "$(state '.failures_alone // ""' || true)" -cpus "server=$((2 * CPU_COUNT[server])),worker=${CPU_COUNT[worker]},postgres=${CPU_COUNT[postgres]},generator=${CPU_COUNT[generator]},address=${CPU_COUNT[address]},proxy=${CPU_COUNT[proxy]},rest=${CPU_COUNT[rest]}" >"$d/judge-again.log" 2>&1 || true; note "lab: series-head judged again:"; sed 's/^/  | /' "$d/overload-judge.md" >&2
 look series-head
-mv "$RUNS/series-head" "$RUNS/series-head-cdd3f42d"; o rebuild head 25c13e53dbdc8b57069291acaa312f1abba512eb
-state_set '.load = 9.922' && o series head # 25c13e53d
-sleep 60; for i in 0 1; do curl -fsS -m 10 "http://127.0.0.1:$(server_port $i)/metrics" | grep '^dispatch_db_request_places_' | sed "s/^/server $i: /"; done # 25c13e53d
-look series-head # 25c13e53d
-o report # 25c13e53d
+mv "$RUNS/series-head" "$RUNS/series-head-cdd3f42d"; o rebuild head 022c5d2a3fefdebbc3d74c2a284b50bcc886f916
+state_set '.load = 9.922' && o series head # 022c5d2a3
+sleep 60; for i in 0 1; do curl -fsS -m 10 "http://127.0.0.1:$(server_port $i)/metrics" | grep '^dispatch_db_request_places_' | sed "s/^/server $i: /"; done # 022c5d2a3
+look series-head # 022c5d2a3
+o report # 022c5d2a3
