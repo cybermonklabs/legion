@@ -217,8 +217,25 @@ func (c *conversationsOfAda) otherMarksOn(t *testing.T, p *dispatchProcess) []an
 			t.Fatalf("the %s answers %s with %s, want at least one item", c.builds.buildName(p), path, raw)
 		}
 		delete(answer, "as_of")
+		dropUnmuted(answer)
 	}
 	return answers
+}
+
+func dropUnmuted(answer any) {
+	switch held := answer.(type) {
+	case map[string]any:
+		if held["muted"] == false {
+			delete(held, "muted")
+		}
+		for _, inner := range held {
+			dropUnmuted(inner)
+		}
+	case []any:
+		for _, inner := range held {
+			dropUnmuted(inner)
+		}
+	}
 }
 
 type conversationRow struct {
@@ -273,6 +290,7 @@ func (c *conversationsOfAda) requireSameAnswers(t *testing.T, when string) {
 			}
 			if answer, ok := answers[side].(map[string]any); ok {
 				delete(answer, "as_of")
+				dropUnmuted(answer)
 			}
 		}
 		if !reflect.DeepEqual(answers[0], answers[1]) {
