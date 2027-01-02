@@ -120,3 +120,9 @@ The log of a run is `gs://theorem-build-io/out/legion/<run>/pod.log`, also when 
 - `//:ci_selector_dropped_tests_test` alone: 31.2 s on the change (`20270102T132018Z-8a6b970b2cae-399a`), 25.2 s on the base (`20270102T132157Z-1e7b8eb26304-3d07`). Main asked for two more of each. `sel4.sh` runs them as `sel2`, `selmain2`, `sel3`, `selmain3`. If my rows in the selector cost the 6 s, the description has to say so.
 - **The count in the log** (`952fac246c44`) waits for #23156 on `main`.
 - **13 A:** part 6 gets one more commit this afternoon. Its two looks are then called `database` and `keys`, `settingnames.All()` names only what the program reads (so `ENVOY_LOGIN_WITHOUT_CIPHER` has to come back with the code of 13 A), and each try to open the platforms has a context of its own. Move 13 A only after Main's word. `291da481caf6` runs as `run14.sh p13k`.
+
+- 13:56Z: the selector's slow test takes as long with my rows as without: 23.1, 27.3, 31.2 s against 23.3, 25.2, 29.8 s. The description says so.
+- 13 A at `291da481caf6` is green, 13 of 13: `20270102T132912Z-291da481caf6-02fd`.
+- `small4/onto-main.sh` moves the four commits onto `main`, and `run16.sh s4` runs them there.
+- #23156 at `ee824fcf6434` has conflicts with a `main` that has #23032: `ARCHITECTURE.md`, `natslogin/cut.go` and its test, `oauthstore/ended_rights.go` and two stored faults.
+- Nothing of mine runs. Everything left waits for Main's word.
