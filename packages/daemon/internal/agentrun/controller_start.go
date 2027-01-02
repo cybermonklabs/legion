@@ -25,6 +25,7 @@ func (r *runner) controllerStart() []*item {
 	if r.journal.Message(id).State == journal.MessageStarted {
 		return nil
 	}
+	_ = r.journal.Owe(id, legionacp.ActorLegion) // MUTANT M3: no wait for the daemon's word.
 	return []*item{{id: id, blocks: []acp.ContentBlock{acp.TextBlock(shimwire.ControllerStartMessage)}, start: true}}
 }
 
