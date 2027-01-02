@@ -163,7 +163,7 @@ func asDeliveryText(v any) string {
 	return string(text)
 }
 
-func shellFunction(t *testing.T, path, name string) string {
+func functionOfScript(t *testing.T, path, name string) string {
 	t.Helper()
 	source, err := os.ReadFile(path)
 	if err != nil {
@@ -245,7 +245,7 @@ func TestTheCopyProbePlantsADeliveryWhereTheDeliveriesStand(t *testing.T) {
 func TestTheSeedsExtraEventsStandPublished(t *testing.T) {
 	t.Parallel()
 	eachDeliveryForm(t, func(t *testing.T, f deliveryFixture) {
-		if added := f.shell(t, shellFunction(t, "stack.sh", "extend_events")+"extend_events dispatch_seed 9"); added != "5" {
+		if added := f.shell(t, functionOfScript(t, "stack.sh", "extend_events")+"extend_events dispatch_seed 9"); added != "5" {
 			t.Fatalf("extend_events added %q events to 4, want 5", added)
 		}
 		if owed, unpublished := f.owed(t), f.unpublished(t); owed != 2 || unpublished != 3 {
