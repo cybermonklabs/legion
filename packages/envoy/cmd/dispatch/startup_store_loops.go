@@ -171,14 +171,16 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
+	alone := func(ctx context.Context, q store.Queryer) (bool, error) {
+		return processes.EveryLiveServes(ctx, q, buildCommit)
+	}
 	startup.startTableCopy(jobTextLinksCopy, func() {
 		database.NewTableCopyJob(refs.TextLinksCopy, refs.NewTextLinks(slog.Default()), slog.Default(), clock.Real(), boot.TableCopyInterval).
-			CompareAnewOnceAlone("both-ways", func(ctx context.Context, q store.Queryer) (bool, error) {
-				return processes.EveryLiveServes(ctx, q, buildCommit)
-			}).Run(ctx)
+			CompareAnewOnceAlone("both-ways", alone).Run(ctx)
 	})
 	startup.startTableCopy(jobTextEditionsCopy, func() {
-		database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, slog.Default(), clock.Real(), boot.TableCopyInterval).Run(ctx)
+		database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, slog.Default(), clock.Real(), boot.TableCopyInterval).
+			CompareAnewOnceAlone("edition-numbers", alone).Run(ctx)
 	})
 	runner.startJob(jobRecipientsCatchUp, func() {
 		runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)
