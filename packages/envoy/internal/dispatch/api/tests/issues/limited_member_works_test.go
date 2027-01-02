@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The addresses at which the web page and the dispatch command list a limited member's projects and issues and create issues.
 var (
 	limitedProjectLists      = []string{"/api/v2/projects", "/api/v2/projects?include=default_assignee"}
 	limitedIssueLists        = []string{"/api/v2/issues", "/api/v2/issues?open=true", "/api/v2/issues?status=todo"}
