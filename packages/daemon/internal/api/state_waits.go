@@ -132,7 +132,7 @@ func (s *server) addNativeTaskWaits(ctx context.Context, issue *Issue, snapshot 
 		ids[wait.ID] = true
 		issue.Waits = append(issue.Waits, &WaitView{ID: wait.ID, Issue: issue.Key, Kind: "task", Claim: launch.Claim,
 			Generation: declarer.ServingRun(), Task: wait.Task, TaskAttempt: wait.Attempt, TaskLaunch: wait.Launch,
-			WaitingOn: cmp.Or(wait.ShownWaitingOn, report.WaitReasonWithheld), WakeAt: wait.WakeAt.UTC(), DeclaredAt: wait.DeclaredAt.UTC()})
+			WaitingOn: cmp.Or(wait.WaitingOn, report.WaitReasonWithheld), WakeAt: wait.WakeAt.UTC(), DeclaredAt: wait.DeclaredAt.UTC()})
 	}
 	return nil
 }
