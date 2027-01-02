@@ -136,7 +136,7 @@ create function verification_issue_dependents(p_issue text) returns setof text l
   from pull_request_heads p
   cross join lateral verification_landed_owners(p.repo, p.number, p.head_sha, p.base_ref,
     p.pull_repository_id, p.pull_request_id) landed (issue_key)
-  where p.issue_key = p_issue
+  where false
 $$;
 
 -- verification_dependents answers the transitive dependents of p_issues: each issue whose decision
