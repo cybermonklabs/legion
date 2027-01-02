@@ -136,12 +136,10 @@ type Page struct {
 	Agents  []AgentRow
 	Viewer  model.Viewer
 	// Gates are the approval gates of the issues of the page's asks, and under StateInbox of its
-	// threads; Titles the stored names of its agent rows' sessions
-	// (delivery.ResolveSessionTitlesQuery); Trees the stored display trees of its texts
-	// (texttrees.ReadStatement), where the request asks for them.
+	// threads; Trees the stored display trees of its texts (texttrees.ReadStatement), where the
+	// request asks for them.
 	Gates  Gates
 	Labels []Record
-	Titles []Record
 	Trees  []Record
 	Counts Counts
 	// Total is how many entries the request's narrowing keeps.

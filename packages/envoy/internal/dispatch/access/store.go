@@ -627,11 +627,14 @@ func SessionOfPersonInRequestSQL(session, login string) string {
 
 // SessionOfPerson reports whether the newest ties of session all name login. An untied session
 // answers false, so this is not the opposite of SessionOfAnotherPerson. login is canonical
-// (model.CanonicalLogin).
+// (model.CanonicalLogin). It asks as the tables' owner, since the policy of session_owners hides from a request
+// the ties of an agent that is hidden from it, and would look for every such agent to answer for this one.
 func SessionOfPerson(ctx context.Context, q store.Queryer, session, login string) (bool, error) {
 	defer Span(ctx)()
 	var own bool
-	if err := q.QueryRow(ctx, `select `+SessionOfPersonSQL("$1", "$2"), session, login).Scan(&own); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select `+SessionOfPersonSQL("$1", "$2"), session, login).Scan(&own)
+	}); err != nil {
 		return false, fmt.Errorf("read whether the session %q is a person's own: %w", session, err)
 	}
 	return own, nil

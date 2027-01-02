@@ -204,11 +204,11 @@ func readHalf(ctx context.Context, q store.Queryer, built statement) (Page, erro
 // mergeHalves is the page of the ask half and the thread half: the entries of both newest first,
 // ids breaking ties as the statements order them, the counts and the total summed, the gates of
 // both, and the time of the ask half's transaction, which exported the snapshot both read. The
-// ask half holds every ask row and the trees; the thread half every thread and agent row and the
-// sessions' names, so each entry's index stays the index of its row.
+// ask half holds every ask row and the trees; the thread half every thread and agent row, so each
+// entry's index stays the index of its row.
 func mergeHalves(asks, threads Page) Page {
 	page := asks
-	page.Threads, page.Agents, page.Titles = threads.Threads, threads.Agents, threads.Titles
+	page.Threads, page.Agents = threads.Threads, threads.Agents
 	page.Entries = make([]Entry, 0, len(asks.Entries)+len(threads.Entries))
 	page.ids = make([]string, 0, cap(page.Entries))
 	for a, t := 0, 0; a < len(asks.Entries) || t < len(threads.Entries); {
@@ -265,7 +265,7 @@ type columns struct {
 	parts, rewrites, backlinks            []pgtype.UndecodedBytes
 	reviews, requests, versions, labels   []pgtype.UndecodedBytes
 	threads, answers, threadRanks, agents []pgtype.UndecodedBytes
-	titles, checkIns, trees               []pgtype.UndecodedBytes
+	checkIns, trees                       []pgtype.UndecodedBytes
 }
 
 func (c *columns) targets(counting bool) []any {
@@ -277,7 +277,7 @@ func (c *columns) targets(counting bool) []any {
 		&c.visibility, &c.entries, &c.asks, &c.replies, &c.sides, &c.askBlocks, &c.commentBlocks,
 		&c.edits, &c.followers, &c.reaches, &c.parts, &c.rewrites, &c.backlinks,
 		&c.reviews, &c.requests, &c.versions, &c.labels,
-		&c.threads, &c.answers, &c.threadRanks, &c.agents, &c.titles, &c.checkIns,
+		&c.threads, &c.answers, &c.threadRanks, &c.agents, &c.checkIns,
 		&c.trees)
 }
 
@@ -416,7 +416,6 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 	}
 	page.Gates = Gates{Reviews: records(types, c.reviews), Requests: records(types, c.requests), Versions: records(types, c.versions)}
 	page.Labels = records(types, c.labels)
-	page.Titles = records(types, c.titles)
 	page.Trees = records(types, c.trees)
 	return page, nil
 }

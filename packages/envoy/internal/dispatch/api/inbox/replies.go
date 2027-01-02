@@ -515,7 +515,11 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	var second pgx.Batch
 	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
-	gates, titles := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.Deps.Origins, s.CheckInClock().Now())
+	gates := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.Deps.Origins, s.CheckInClock().Now())
+	titles, err := s.QueueSeenSessionTitles(ctx, tx, &second, agentsOf(rows))
+	if err != nil {
+		return myRepliesRows{}, err
+	}
 	var labels map[string][]string
 	if read.issueLabels {
 		labels = queueIssueLabels(&second, rows)
@@ -739,15 +743,12 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	return row, answerWrite, nil
 }
 
-func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, showGates bool, origins text.Origins, now time.Time) (map[string][]displaymodel.ApprovalGateLine, map[string]string) {
-	var issueKeys, sessions []string
+func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, showGates bool, origins text.Origins, now time.Time) map[string][]displaymodel.ApprovalGateLine {
+	var issueKeys []string
 	for index := range page {
 		row := &page[index]
 		if showGates && row.Issue != nil {
 			issueKeys = append(issueKeys, row.Issue.Key)
-		}
-		if row.Session != nil {
-			sessions = append(sessions, row.Session.ID)
 		}
 	}
 	queueMyReplyAnswers(b, page, answered, origins)
@@ -756,7 +757,17 @@ func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymo
 		gates = documentkit.QueueApprovalGates(ctx, b, issueKeys)
 	}
 	queueMyReplyCheckIns(b, page, now)
-	return gates, delivery.QueueSessionTitles(b, sessions)
+	return gates
+}
+
+func agentsOf(rows []displaymodel.MyReplyRow) []string {
+	var agents []string
+	for _, row := range rows {
+		if row.Session != nil {
+			agents = append(agents, row.Session.ID)
+		}
+	}
+	return agents
 }
 
 func queueMyReplyAnswers(b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, origins text.Origins) {
