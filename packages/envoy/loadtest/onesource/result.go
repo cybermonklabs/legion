@@ -492,7 +492,7 @@ func (r *run) judgeThree(h *Half) {
 	alone := result.uncompared(before, result.LeftOut)
 	result.Uncompared = slices.Compact(slices.Sorted(slices.Values(append(result.Uncompared, alone...))))
 	result.PartThree = partMeasured
-	result.Drift, result.OtherStats = h.Drift, otherStatistics(before, after)
+	result.OtherStats = otherStatistics(before, after)
 	result.Slowed = map[string]Slowed{sideBefore: slowedIn(before), sideAfter: slowedIn(after)}
 	if result.Written = writtenOn(before, after); h.Picks != nil {
 		result.LargestIssue = &h.Picks.Stock.Most
@@ -578,7 +578,6 @@ func (r *run) control(ctx context.Context, h *Half) error {
 			if err := r.sets(ctx, h, withoutAlone); err != nil {
 				return err
 			}
-			h.Result.Drift = h.Drift
 		}
 		if h.Items[withoutAlone], err = r.rig.Alone(ctx, serving, pass); err != nil {
 			return err

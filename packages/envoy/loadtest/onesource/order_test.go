@@ -2,6 +2,7 @@ package onesource_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -29,6 +30,8 @@ type died struct{}
 
 type world struct {
 	untold bool
+	then   map[string]string
+	shapes map[onesource.Build]string
 	now    time.Time
 	acts   []string
 	kept   onesource.Record
@@ -148,7 +151,7 @@ func (w *world) Shut(context.Context) error {
 }
 
 func (w *world) Keep(_ context.Context, sets bool) error {
-	w.sets = append(w.sets, fmt.Sprintf("%t after %s", sets, w.acts[len(w.acts)-1]))
+	w.sets = append(w.sets, fmt.Sprintf("%t after %s of half %d", sets, w.acts[len(w.acts)-1], w.half))
 	return w.quiet("keep")
 }
 
@@ -239,6 +242,9 @@ func (w *world) Alone(_ context.Context, build onesource.Build, pass onesource.P
 		item.Runs = runs
 	}
 	item.Rounds = w.rounds[build]
+	if pass.AtStart && w.then != nil {
+		item.Plans, item.Otherwise = map[string]onesource.Plan{"1": {}}, w.then
+	}
 	name := "alone " + string(build)
 	if w.dropped {
 		name += " without the indexes"
@@ -293,7 +299,7 @@ func (w *world) Hour(_ context.Context, build onesource.Build, name string) (one
 	}
 	hour := onesource.Hour{
 		Build: string(build), From: from, To: w.now, Sent: 1000, Readied: w.readied, Numbers: []onesource.Number{{Name: number, Subject: subject, Limit: 300, Value: value, Beside: w.beside}},
-		Every: map[string]onesource.Statement{"1": {Use: onesource.Use{Calls: 10, ExecMs: 10 * cost, Pages: 1000 * cost}, Plans: []string{"Limit"}}},
+		Every: map[string]onesource.Statement{"1": {Use: onesource.Use{Calls: 10, ExecMs: 10 * cost, Pages: 1000 * cost}, Plans: []string{cmp.Or(w.shapes[build], "Limit")}}},
 		Requests: map[string]onesource.Taken{
 			subject: {Calls: map[string]float64{"1": 1}}, onesource.ControlSubject: {Calls: map[string]float64{"1": 1}},
 		},
@@ -1395,10 +1401,34 @@ func TestPartThreeRunsWithTheStatisticsThatWereKeptRightBeforeIt(t *testing.T) {
 	t.Parallel()
 	w := newWorld()
 	w.passes(t, usual())
-	wantActs(t, w.sets, "false after faults", "true after vacuum")
+	wantActs(t, w.sets, "false after faults of half 2", "true after vacuum of half 2")
 	for i, pass := range w.held {
 		if pass.Sets != (i >= 3) || pass.AtStart != (i == 2) {
 			t.Errorf("pass %d has the kept sets %v and asks for the plans of the start %v; want the sets in the last three and that question with the head under trial", i+1, pass.Sets, pass.AtStart)
+		}
+	}
+}
+
+func TestTheResultSaysWhatPlanTheHeadHadWithTheStatisticsOfTheStart(t *testing.T) {
+	t.Parallel()
+	for shape, want := range map[string]string{"Limit": "the plan of the original build", "Sort": "a third plan", "": "the plan that it runs now"} {
+		w, options := newWorld(), usual()
+		options.NoLimits = true
+		w.shapes, w.then = map[onesource.Build]string{onesource.Graph: "Seq Scan"}, map[string]string{}
+		if shape != "" {
+			w.then["1"] = shape
+		}
+		w.passes(t, options)
+		var said []string
+		for _, verdict := range w.result().PartTwo {
+			for _, request := range verdict.Requests {
+				for _, pair := range request.Differ {
+					said = append(said, string(pair.AtStart))
+				}
+			}
+		}
+		if len(said) == 0 || slices.ContainsFunc(said, func(one string) bool { return !strings.HasSuffix(one, want) }) {
+			t.Errorf("with the plan %q then, the result says %q; want %q", shape, said, want)
 		}
 	}
 }
@@ -2050,18 +2080,19 @@ func TestWhatTheSumsLeaveOutReachesAPersonWhereItIsNewOrGotDearer(t *testing.T) 
 	t.Parallel()
 	before := map[string]onesource.Sends{"7": {Calls: 2, Pages: 50, WorkMs: 5}}
 	for _, c := range []struct {
-		name  string
-		after map[string]onesource.Sends
-		exit  int
-		why   string
+		name          string
+		before, after map[string]onesource.Sends
+		exit          int
+		why           string
 	}{
-		{"it takes as much", before, 0, ""},
-		{"the head no longer sends it", nil, 0, ""},
-		{"it takes more", map[string]onesource.Sends{"7": {Calls: 2, Pages: 60, WorkMs: 5}}, onesource.NotJudged, "its calls of one request take over a tenth more together"},
-		{"only the head sends it", map[string]onesource.Sends{"7": before["7"], "8": {Calls: 1, Pages: 1, WorkMs: 0.1}}, onesource.NotJudged, "only the head sends it"},
+		{"it takes as much", before, before, 0, ""},
+		{"the head no longer sends it", before, nil, 0, ""},
+		{"the original sends nothing of this kind", nil, before, onesource.NotJudged, "only the head sends it"},
+		{"it takes more", before, map[string]onesource.Sends{"7": {Calls: 2, Pages: 60, WorkMs: 5}}, onesource.NotJudged, "its calls of one request take over a tenth more together"},
+		{"only the head sends it", before, map[string]onesource.Sends{"7": before["7"], "8": {Calls: 1, Pages: 1, WorkMs: 0.1}}, onesource.NotJudged, "only the head sends it"},
 	} {
 		w := newWorld()
-		w.beyond = map[onesource.Build]map[string]onesource.Sends{onesource.Original: before, onesource.Graph: c.after}
+		w.beyond = map[onesource.Build]map[string]onesource.Sends{onesource.Original: c.before, onesource.Graph: c.after}
 		out := w.passes(t, usual())
 		var because []string
 		if c.why != "" {

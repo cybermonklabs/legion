@@ -151,6 +151,7 @@ func TestAnItemThatReadsMoreWithOneSetOfStatisticsIsALoss(t *testing.T) {
 		{"one set of three is dearer, and the middle of all is not", item(false, 1000, 1000, 1000), item(false, 1000, 1000, 3000), 3, 1000, 3000},
 		{"the middle of all is dearer, and no set is", item(false, 1000, 1000, 3000), item(false, 1000, 1050, 3000), 0, 0, 0},
 		{"two sets are dearer, and the larger difference counts", item(false, 1000, 100, 1000), item(false, 1200, 600, 1000), 2, 100, 600},
+		{"two sets are dearer, and the first has the larger difference", item(false, 100, 1000, 1000), item(false, 600, 1200, 1000), 1, 100, 600},
 		{"a tenth more with a set", item(false, 1000, 1000, 1000), item(false, 1000, 1100, 1000), 0, 0, 0},
 		{"ten pages more with a set", item(false, 20, 20, 20), item(false, 20, 30, 20), 0, 0, 0},
 		{"a write is dearer with one set", item(true, 400, 400, 400), item(true, 400, 480, 400), 2, 400, 480},

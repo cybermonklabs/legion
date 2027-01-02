@@ -555,7 +555,7 @@ func (r *run) close(ctx context.Context, n int, failed error) error {
 		if h.Result == nil {
 			r.judgeTwo(h)
 		}
-		h.Result.Hours = r.used()
+		h.Result.Hours, h.Result.Drift = r.used(), h.Drift
 		h.Result.judge(r.options, r.head())
 		r.sayEnd(h)
 	}

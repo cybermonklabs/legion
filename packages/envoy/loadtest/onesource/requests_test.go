@@ -325,6 +325,17 @@ func TestARouteThatAPersonHasConfirmedCountsForItsPartOfTheFamily(t *testing.T) 
 			t.Errorf("%s: it stands for %v, without %q, and %q are confirmed; want %v without %q", c.name, one.Share, one.LeftOut, one.Confirmed, c.share, c.left)
 		}
 	}
+	loose := func(value float64) []onesource.Hour {
+		hours := familyRuns(asked, before)
+		for i := range hours {
+			hours[i].Numbers, hours[i].Ungated = nil, []onesource.Ungated{{Name: number, Subject: "issues, read", Limit: 300, Value: &value}}
+		}
+		return hours
+	}
+	all := map[string]string{"issues, read": place, "GET /socket": place}
+	if got := onesource.JudgeRuns(loose(200), loose(400), all)[0]; got.Pass || !got.Open || got.Confirmed != "" || !strings.Contains(string(got.By), "the head is over it where the original build is not") {
+		t.Errorf("only the head is over the limit, and a confirmation closes it: %+v", got)
+	}
 }
 
 func TestWhatAnotherFamilySendsOnlyWithTheHeadIsSharedForBothBuilds(t *testing.T) {
