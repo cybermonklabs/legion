@@ -112,7 +112,9 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
 // decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of
 // 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not
-// decode 400 INVALID_QUERY, and its handler never runs. Every row of kind answers runs its handler
+// decode 400 INVALID_QUERY, and its handler never runs. Huma reads its query in the handler that the
+// recorder takes the place of, so such a row is asked of what the server mounted
+// (ServerMountedForTest). Every row of kind answers runs its handler
 // once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
 // runs its handler with no cut. The test identity records the person it resolves, a write, and the
 // cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
@@ -159,6 +161,9 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
 		chain := api.ServerRouteHandlerForTest(served, route)
+		if route.HumaReads && !testserver.RowAnswersAsOf(route) {
+			chain = api.ServerMountedForTest(served).ServeHTTP
+		}
 
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, probeOf(route, query))

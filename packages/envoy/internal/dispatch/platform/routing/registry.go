@@ -153,7 +153,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //   - Bytes have the format base64, or the one of their format tag, where Huma states a
 //     contentEncoding.
 //   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
-//     table's emitter reads) has that schema as a field, and as what a field lists or maps to.
+//     table's emitter reads) has that schema as a field, and as what a field lists or maps to. The
+//     document holds no component of a struct that does.
 //   - The tag description is a field's text where it has no doc, the one tag that Huma reads.
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 	requests := typeSet(sets.Requests)
@@ -162,6 +163,10 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		schema := components[name]
 		finishValues(schema)
 		built := r.TypeFromRef(SchemaPrefix + name)
+		if built != nil && inlineSchemaType(built) {
+			delete(components, name)
+			continue
+		}
 		if built == nil || built.Kind() != reflect.Struct || schema.Type != huma.TypeObject {
 			continue
 		}
