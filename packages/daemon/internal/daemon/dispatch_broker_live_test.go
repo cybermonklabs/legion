@@ -2732,6 +2732,9 @@ func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, witness 
 	if err := witness.logHolds(selection, suppliedPlanEarlyStep(t, issue, selection, rows)); err == nil {
 		t.Fatalf("the public reader's event log of %s admits a positional step before its selection", issue)
 	}
+	if err := witness.logHolds(selection, suppliedPlanWithoutStep(rows, witness.step)); err == nil {
+		t.Fatalf("the public reader's event log of %s admits a log with no positional step", issue)
+	}
 	documentBody := servedSuppliedPlanRead(t, client, r.url+"/api/v1/artifacts/"+artifact+"/versions/1?blocks=true&task-identities=true")
 	files["plan-v1.json"] = documentBody
 	version, graph, err := suppliedPlanDocumentGraph(issue, documentBody)
@@ -3224,13 +3227,6 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	if err := directWitness.selectionHolds(directEvent); err != nil {
 		t.Fatalf("the architect's own selection of %s: %v", direct, err)
 	}
-	directRows := readLog(direct, directPlan).rows
-	if err := directWitness.logHolds(directEvent, directRows); err != nil {
-		t.Fatalf("the direct event log of %s: %v", direct, err)
-	}
-	if err := directWitness.logHolds(directEvent, suppliedPlanEarlyStep(t, direct, directEvent, directRows)); err == nil {
-		t.Fatalf("the direct event log of %s admits a positional step before its selection", direct)
-	}
 	directDocument := readDocument(direct, directArtifact)
 	view, err = writer.WorkflowSnapshot(ctx, direct)
 	if err != nil || len(view.Tasks) != 2 || view.Tasks[0].ID != "i" || !view.Tasks[0].Ready {
@@ -3261,6 +3257,28 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	if directStart.PlanID != directPlan || directStart.PlanVersion != 1 || directStart.StartedAt == nil ||
 		!directStart.StartedAt.After(directEvent.CreatedAt) || len(directStart.Launches) != 1 {
 		t.Fatal("the direct issue's first start was not ordered after the architect's selection of the exact supplied version")
+	}
+	directStepID := uuid.NewString()
+	if err := writer.PutStep(ctx, direct, directStepID, stepWritten(record.StepRecord{
+		Task: "i", Step: 1, Kind: "step", Role: "implementer", Type: "implementation",
+		Agent: "supplied-plan-implementer", Generation: 1, StartedAt: directStart.StartedAt,
+	})); err != nil {
+		t.Fatalf("record the direct issue's positional implementation start: %v", err)
+	}
+	directWitness.step, directWitness.task, directWitness.started = directStepID, "i", directStart.StartedAt
+	directRows := testwait.Until(t, "the direct log to show the positional start", func() ([]suppliedPlanLogRow, bool) {
+		read := readLog(direct, directPlan)
+		return read.rows, read.event.ID == directEvent.ID &&
+			!errors.Is(directWitness.logHolds(directEvent, read.rows), errSuppliedPlanLogIncomplete)
+	})
+	if err := directWitness.logHolds(directEvent, directRows); err != nil {
+		t.Fatalf("the direct event log of %s: %v", direct, err)
+	}
+	if err := directWitness.logHolds(directEvent, suppliedPlanEarlyStep(t, direct, directEvent, directRows)); err == nil {
+		t.Fatalf("the direct event log of %s admits a positional step before its selection", direct)
+	}
+	if err := directWitness.logHolds(directEvent, suppliedPlanWithoutStep(directRows, directStepID)); err == nil {
+		t.Fatalf("the direct event log of %s admits a log with no positional step", direct)
 	}
 	publicReads[direct] = r.publicSuppliedPlanRead(public, directWitness)
 	attemptProof := func(attempt dispatch.WorkflowAttempt) map[string]any {

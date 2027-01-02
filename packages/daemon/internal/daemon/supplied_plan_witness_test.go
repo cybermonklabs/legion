@@ -238,7 +238,10 @@ func (w suppliedPlanWitness) selectionHolds(event suppliedPlanLogEvent) error {
 }
 
 func (w suppliedPlanWitness) logHolds(selection suppliedPlanLogEvent, rows []suppliedPlanLogRow) error {
-	held, accepted, positioned := false, w.receipt == "", w.step == ""
+	if w.step == "" || w.task == "" || w.started == nil {
+		return fmt.Errorf("the witness of %s names no positional step, task and start to find in its log", w.issue)
+	}
+	held, accepted, positioned := false, w.receipt == "", false
 	for _, row := range rows {
 		owner, err := suppliedPlanLogIssue(row)
 		if err != nil {
@@ -265,17 +268,17 @@ func (w suppliedPlanWitness) logHolds(selection suppliedPlanLogEvent, rows []sup
 			if err := json.Unmarshal(row.Payload, &step); err != nil {
 				return fmt.Errorf("event %d of %s: %w", row.ID, w.issue, err)
 			}
-			if row.ID <= selection.ID || step.StartedAt == nil || !step.StartedAt.After(selection.CreatedAt) {
-				return fmt.Errorf("event %d of %s records a positional step at or before the selection %d of %s",
+			if row.ID <= selection.ID || step.StartedAt != nil && !step.StartedAt.After(selection.CreatedAt) {
+				return fmt.Errorf("event %d of %s records a step at or before the selection %d of %s",
 					row.ID, w.issue, selection.ID, selection.CreatedAt.Format(time.RFC3339Nano))
 			}
 			if step.ID != w.step {
 				continue
 			}
-			if step.Issue != w.issue || step.Task != w.task || step.Step != 1 || step.Kind != "step" ||
-				w.started != nil && !step.StartedAt.Equal(*w.started) {
-				return fmt.Errorf("event %d of %s is not the first step of the task %s: issue %s, task %q, step %d, kind %q, started %s",
-					row.ID, w.issue, w.task, step.Issue, step.Task, step.Step, step.Kind, step.StartedAt.Format(time.RFC3339Nano))
+			if step.StartedAt == nil || step.Issue != w.issue || step.Task != w.task || step.Step != 1 || step.Kind != "step" ||
+				!step.StartedAt.Equal(*w.started) {
+				return fmt.Errorf("event %d of %s is not the first step of the task %s started at %s: issue %s, task %q, step %d, kind %q, started %v",
+					row.ID, w.issue, w.task, w.started.Format(time.RFC3339Nano), step.Issue, step.Task, step.Step, step.Kind, step.StartedAt)
 			}
 			positioned = true
 		}
@@ -302,6 +305,13 @@ func suppliedPlanEarlyStep(t *testing.T, issue string, selection suppliedPlanLog
 	}
 	early := suppliedPlanLogRow{ID: selection.ID - 1, Type: "step.recorded", IssueKey: &issue, CreatedAt: at, Payload: payload}
 	return append(slices.Clone(rows), early)
+}
+
+func suppliedPlanWithoutStep(rows []suppliedPlanLogRow, id string) []suppliedPlanLogRow {
+	return slices.DeleteFunc(slices.Clone(rows), func(row suppliedPlanLogRow) bool {
+		var step suppliedPlanStepRecord
+		return row.Type == "step.recorded" && json.Unmarshal(row.Payload, &step) == nil && step.ID == id
+	})
 }
 
 const (
@@ -494,7 +504,30 @@ func TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows(t *testing.T) 
 	if err := witness.logHolds(event, sealed); err != nil {
 		t.Fatalf("the witness refuses the sealed log: %v", err)
 	}
-	early := witness.started.Add(-time.Hour)
+	metadata := append(slices.Clone(sealed), suppliedPlanWitnessRow(t, event.ID+5, "step.recorded", witness.started.Add(5*time.Minute), map[string]any{
+		"id": "a-metadata-step", "issue": witness.issue, "task": witness.task, "step": 2, "kind": "step",
+	}))
+	if err := witness.logHolds(event, metadata); err != nil {
+		t.Errorf("the witness refuses a log with a metadata step that names no start after the selection: %v", err)
+	}
+	direct := witness
+	direct.receipt, direct.run = "", ""
+	if err := direct.logHolds(event, sealed[:2]); err != nil {
+		t.Errorf("the witness refuses a log with its selection and positional step and no report: %v", err)
+	}
+	if err := direct.logHolds(event, sealed[:1]); err == nil {
+		t.Error("the witness admits a log with its selection and no positional step")
+	}
+	direct.step = ""
+	if err := direct.logHolds(event, sealed[:1]); err == nil {
+		t.Error("the witness admits a log with no positional step when it names none")
+	}
+	early, late := witness.started.Add(-time.Hour), witness.started.Add(time.Minute)
+	work := func(id int64, started time.Time) suppliedPlanLogRow {
+		return suppliedPlanWitnessRow(t, id, "step.recorded", late, map[string]any{
+			"id": "another-step", "issue": witness.issue, "task": "r", "step": 1, "kind": "step", "started_at": started,
+		})
+	}
 	for _, test := range []struct {
 		name string
 		rows func() []suppliedPlanLogRow
@@ -504,13 +537,26 @@ func TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows(t *testing.T) 
 				"id": suppliedPlanWitnessStep, "issue": witness.issue, "task": witness.task, "step": 1, "kind": "step", "started_at": early,
 			}))
 		}},
-		{"a positional step of its own issue with no start", func() []suppliedPlanLogRow {
-			return append(slices.Clone(sealed), suppliedPlanWitnessRow(t, event.ID+9, "step.recorded", witness.started.Add(time.Minute), map[string]any{
+		{"a step numbered before the selection that starts after it", func() []suppliedPlanLogRow {
+			return append(slices.Clone(sealed), work(event.ID-1, late))
+		}},
+		{"a step numbered after the selection that starts before it", func() []suppliedPlanLogRow {
+			return append(slices.Clone(sealed), work(event.ID+9, early))
+		}},
+		{"a launch step with no start", func() []suppliedPlanLogRow {
+			rows := slices.Clone(sealed)
+			rows[1] = suppliedPlanWitnessRow(t, rows[1].ID, "step.recorded", rows[1].CreatedAt, map[string]any{
 				"id": suppliedPlanWitnessStep, "issue": witness.issue, "task": witness.task, "step": 1, "kind": "step",
+			})
+			return rows
+		}},
+		{"a report numbered before the selection that arrives after it", func() []suppliedPlanLogRow {
+			return append(slices.Clone(sealed), suppliedPlanWitnessRow(t, event.ID-2, report.Event, late, map[string]any{
+				"run": witness.run, "receipt": witness.receipt,
 			}))
 		}},
-		{"a report before the selection", func() []suppliedPlanLogRow {
-			return append(slices.Clone(sealed), suppliedPlanWitnessRow(t, event.ID-2, report.Event, early, map[string]any{
+		{"a report numbered after the selection that arrives before it", func() []suppliedPlanLogRow {
+			return append(slices.Clone(sealed), suppliedPlanWitnessRow(t, event.ID+9, report.Event, early, map[string]any{
 				"run": witness.run, "receipt": witness.receipt,
 			}))
 		}},
