@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -209,47 +208,23 @@ func CheckTexts(markdown string, offsets []pmdoc.BlockOffset) map[string]string 
 	return texts
 }
 
-// EqualCheckWords reports whether two texts of a check block hold the same words: the same body,
-// however Markdown spells it where neither body holds a bracket that could open a reference to
-// another part of its document, and the same attributes, branches aside.
+// EqualCheckWords reports whether two texts of a check block hold the same words. Each text is read
+// without the prefixes of the quote or list item that holds it. The two checks must then have the
+// same attributes, branches aside, and the same content, editor marks aside. A body that holds a
+// bracket can read differently with a footnote or link definition elsewhere in its document, so
+// such a body must also be written the same.
 func EqualCheckWords(before, after string) bool {
-	beforeOpen, beforeBody, beforeLine := strings.Cut(before, "\n")
-	afterOpen, afterBody, afterLine := strings.Cut(after, "\n")
-	if !beforeLine || !afterLine {
+	before, after = unnestedCheckText(before), unnestedCheckText(after)
+	if !sameCheckWords(parsedCheck(before), parsedCheck(after)) {
 		return false
 	}
-	beforeKind, beforeAttrs, beforeOK := pmdoc.ParseTypedDirectiveOpen(strings.TrimSuffix(beforeOpen, "\r"))
-	afterKind, afterAttrs, afterOK := pmdoc.ParseTypedDirectiveOpen(strings.TrimSuffix(afterOpen, "\r"))
-	if !beforeOK || !afterOK || beforeKind != "check" || afterKind != "check" {
-		return false
-	}
-	delete(beforeAttrs, "branches")
-	delete(afterAttrs, "branches")
-	if !maps.Equal(beforeAttrs, afterAttrs) {
-		return false
-	}
-	return beforeBody == afterBody || !strings.ContainsRune(beforeBody+afterBody, '[') && equalCheckBodies(before, after)
-}
-
-func equalCheckBodies(before, after string) bool {
-	beforeCheck, afterCheck := parsedCheck(before), parsedCheck(after)
-	return beforeCheck != nil && afterCheck != nil && equalChildren(beforeCheck, afterCheck)
-}
-
-func equalChildren(before, after *pmdoc.Node) bool {
-	if len(before.Children) != len(after.Children) {
-		return false
-	}
-	for index, child := range before.Children {
-		if !child.Equal(after.Children[index]) {
-			return false
-		}
-	}
-	return true
+	_, beforeBody, _ := strings.Cut(before, "\n")
+	_, afterBody, _ := strings.Cut(after, "\n")
+	return beforeBody == afterBody || !strings.ContainsRune(beforeBody+afterBody, '[')
 }
 
 func parsedCheck(text string) *pmdoc.Node {
-	tree, err := pmdoc.Parse(unnestedCheckText(text))
+	tree, err := pmdoc.Parse(text)
 	if err != nil {
 		return nil
 	}
