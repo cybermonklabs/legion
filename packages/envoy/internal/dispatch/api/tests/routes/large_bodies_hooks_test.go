@@ -206,7 +206,10 @@ func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
 			for index := group; index < len(waiting); index += heldGroups {
 				t.Run(waiting[index], func(t *testing.T) {
 					step, tour, request := stepWithBody(t, shared, steps[waiting[index]])
-					route := shared.StepRoute(t, step)
+					route, toured := shared.Routes[step.Route()]
+					if !toured {
+						route = apptest.TableRoute(t, step.Route())
+					}
 					keys := []string{""}
 					if usecases.KeyedMethodForTest(route) {
 						keys = append(keys, uuid.NewString())
