@@ -28,6 +28,7 @@ go_library(
         "id_prefix.go",
         "invocation_refusals.go",
         "issue_ask_repair.go",
+        "item_claim_marks.go",
         "list_page.go",
         "maintenance.go",
         "parent_status_repair.go",
