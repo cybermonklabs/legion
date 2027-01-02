@@ -16,6 +16,7 @@ FULL = {"sessions": 21700, "rounds": 5}
 BUSY_SHARE = 0.9
 IDLE_SHARE = 0.25
 SHORTEST_SECOND_MS = 500
+SHORTEST_COMMIT_US = 600
 
 
 def ratios(waves, legacy, calm=False):
@@ -147,16 +148,40 @@ def use(configuration, events):
                 if used is None or not limit or not length:
                     continue
                 key = {"wave": event["wave"], "hang_ms": event["hang_ms"], "side": event["side"], "process": process}
-                row = rows.setdefault(tuple(key.values()), key | {"seconds": 0, "highest": 0, "full_s": 0, "idle_s": 0, "refused_full": 0, "refused_idle": 0})
+                row = rows.setdefault(tuple(key.values()), key | {"seconds": 0, "full_s": 0, "idle_s": 0, "refused_full": 0, "refused_idle": 0})
                 row["seconds"] += length / 1000
                 share = used / (length * limit)
                 if length >= SHORTEST_SECOND_MS:
-                    row["highest"] = max(row["highest"], share)
+                    row["highest"] = max(row.get("highest", 0), share)
                 name = "full" if share >= BUSY_SHARE else "idle" if share < IDLE_SHARE else None
                 if name:
                     row[f"{name}_s"] += length / 1000
                     row[f"refused_{name}"] += second["refused"]
     return list(rows.values())
+
+
+def commits(configuration, events):
+    """Why the run says nothing about production for the time that its commits took, and a line about that time."""
+    rows = [event for event in events if event["kind"] == "commit"]
+    took = [event["one_commit_us"] for event in rows] + [event["before_us"] for event in rows[1:] if "before_us" in event]
+    production, reasons = configuration.get("commit_us"), []
+    target = max(SHORTEST_COMMIT_US, production or 0)
+    if not production:
+        reasons.append("nobody named how long a commit of production takes (--commit-us)")
+    else:
+        measured, rounds = {event["when"]: event for event in rows}, [f"round {turn}" for turn in range(configuration["rounds"])]
+        missing = [when for when in rounds + ["end"] if when not in measured]
+        reasons += [f"no commit was measured for {', '.join(missing)}"] if missing else []
+        for name, needed in (("floor_us", rounds), ("beside_us", rounds + ["end"])):
+            without = [when for when in needed if when in measured and name not in measured[when]]
+            reasons += [f"the record has no {name} for {', '.join(without)}"] if without else []
+    if took and min(took) < target:
+        reasons.append(f"a commit took {min(took)} us, under {target}")
+    floors, rests = ([event[name] for event in rows if name in event] for name in ("floor_us", "beside_us"))
+    if floors and rests and (held := round(min(floors) + min(rests), 3)) < target:
+        reasons.append(f"the shortest time of a write lets a commit take {held:g} us, under {target}")
+    took = took or [event["one_commit_us"] for event in events if event["kind"] == "database"]
+    return reasons, f"one commit took {min(took)} to {max(took)} us, and {target} are wanted" if took else None
 
 
 def judge(events):
@@ -173,7 +198,11 @@ def judge(events):
         for event in events if event["kind"] == "broken_wave"
     ]
     full = configuration["plan"] == "stops" and all(configuration[name] >= count for name, count in FULL.items())
-    return {"passed": not failures, "qualifies": full and not failures, "failures": failures, "table": table, "use": use(configuration, events), "configuration": configuration}
+    unlike_production, disk = commits(configuration, events)
+    return {
+        "passed": not failures, "qualifies": full and not failures and not unlike_production, "failures": failures, "unlike_production": unlike_production, "commits": disk,
+        "table": table, "use": use(configuration, events), "configuration": configuration,
+    }
 
 
 def show_table(columns, rows):
@@ -187,8 +216,12 @@ def show(summary):
     if summary.get("use"):
         print()
         show_table(("wave", "hang_ms", "side", "process", "seconds", "highest", "full_s", "idle_s", "refused_full", "refused_idle"), summary["use"])
+    if summary.get("commits"):
+        print("\n" + summary["commits"])
     for failure in summary["failures"]:
         print("FAILED " + failure)
+    for reason in summary.get("unlike_production", []):
+        print("NOT LIKE PRODUCTION " + reason)
     print(f"passed={summary['passed']} qualifies={summary['qualifies']}")
 
 

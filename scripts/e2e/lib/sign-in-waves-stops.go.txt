@@ -26,6 +26,7 @@ const (
 // long a commit takes at each moment.
 type wavesServer struct {
 	control *pgx.Conn
+	disk    *wavesDisk
 	mu      sync.Mutex
 	probes  []wavesProbe
 }
@@ -50,7 +51,7 @@ func newWavesServer(t *testing.T) *wavesServer {
 		t.Cleanup(func() { _ = conn.Close(context.Background()) })
 		return conn
 	}
-	s := &wavesServer{control: connect()}
+	s := &wavesServer{control: connect(), disk: newWavesDisk(t)}
 	if _, err := s.control.Exec(t.Context(), `create table if not exists waves_probe (number int)`); err != nil {
 		t.Fatal(err)
 	}
@@ -118,6 +119,13 @@ func (s *wavesServer) counters(t *testing.T) (now wavesCounters) {
 		Scan(&now.commits, &now.syncs, &now.cpu); err != nil {
 		t.Fatal(err)
 	}
+	if s.disk != nil {
+		used, err := s.disk.time()
+		if err != nil {
+			t.Fatal(err)
+		}
+		now.cpu = used
+	}
 	return now
 }
 
@@ -166,9 +174,15 @@ func (s *wavesServer) standStill(length time.Duration) (stop wavesStop) {
 // server at the same moment of its own work.
 func (s *wavesServer) run(t *testing.T, plan string, sides []*wavesSide, rounds int, hangs []time.Duration) {
 	t.Helper()
+	begin := func(turn int) {
+		if s.disk != nil {
+			s.holdCommits(t, fmt.Sprintf("round %d", turn))
+		}
+	}
 	switch plan {
 	case "stops":
 		for turn := range rounds {
+			begin(turn)
 			for h, hang := range hangs {
 				for _, kind := range []string{wavesNew, wavesKnown, wavesOver} {
 					for i := range sides {
@@ -184,12 +198,17 @@ func (s *wavesServer) run(t *testing.T, plan string, sides []*wavesSide, rounds 
 		}
 	case "alone":
 		for turn := range rounds {
+			begin(turn)
 			for _, hang := range hangs {
 				s.alone(t, sides, turn, hang)
 			}
 		}
 	default:
 		t.Fatalf("unknown plan %q", plan)
+	}
+	if s.disk != nil {
+		took := s.oneCommit(t)
+		wavesEmit(t, map[string]any{"kind": "commit", "when": "end", "one_commit_us": took.all.Microseconds(), "write_us": took.write.Microseconds(), "beside_us": wavesUs(took.beside)})
 	}
 }
 
