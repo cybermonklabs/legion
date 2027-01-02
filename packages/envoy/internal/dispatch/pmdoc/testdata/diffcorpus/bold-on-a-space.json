@@ -1,0 +1,30 @@
+{
+  "type": "doc",
+  "content": [
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "a"
+        },
+        {
+          "type": "text",
+          "text": " ",
+          "marks": [
+            {
+              "type": "strong",
+              "attrs": {
+                "marker": "*"
+              }
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": "b"
+        }
+      ]
+    }
+  ]
+}
