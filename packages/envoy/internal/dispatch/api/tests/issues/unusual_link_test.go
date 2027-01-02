@@ -25,6 +25,8 @@ const (
 	unusualAPI    = "https://api.github.com/repos/acme/web/pulls/12"
 	storedDiff    = "https://github.com/acme/web/pull/12#https://github.com/acme/web/pull/12.diff"
 	storedAPI     = "https://github.com/acme/web/pull/12#https://api.github.com/repos/acme/web/pulls/12"
+	unusualSentOn = "https://patch-diff.githubusercontent.com/raw/acme/web/pull/12.diff"
+	storedSentOn  = "https://github.com/acme/web/pull/12#" + unusualSentOn
 	storedDiffToo = "https://github.com/acme/web/pull/12/#https://github.com/acme/web/pull/12.diff"
 )
 
@@ -70,6 +72,33 @@ func TestAWriteStoresAnUnusualLinkBehindItsUsualAddress(t *testing.T) {
 	requireStored(keys[2], linksOf("https://github.com/acme/web/pull/12"), linksOf("https://github.com/acme/web/pull/12"))
 }
 
+// TestAClosedIssueWithAnOlderUnusualLinkLosesAnotherLink: a link that stood before the repair is no new link when a save
+// names it, as it stands or in its stored form, so a closed issue can still remove another one. A new link is refused.
+func TestAClosedIssueWithAnOlderUnusualLinkLosesAnotherLink(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	keys := apitest.CreateListedIssues(t, handler, "LINK", 2)
+	for i, kept := range []string{unusualDiff, storedDiff} {
+		key := keys[i]
+		for _, url := range []string{unusualDiff, unusualAPI} {
+			apitest.SeedExec(t, database, "link "+url, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, key, url)
+		}
+		patch := func(what string, fields map[string]any, want int) {
+			t.Helper()
+			if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, fields, "alice"); response.Code != want {
+				t.Errorf("%s: %d %s, want %d", what, response.Code, response.Body, want)
+			}
+		}
+		patch("close "+key, map[string]any{"status": "done"}, http.StatusOK)
+		patch("add a link to it", map[string]any{"external_links": linksOf(kept, unusualAPI, "https://github.com/acme/web/pull/13.diff")}, http.StatusConflict)
+		patch("keep "+kept+" alone", map[string]any{"external_links": linksOf(kept)}, http.StatusOK)
+		if got := apitest.ReadIssue(t, handler, key, "alice").ExternalLinks; !slices.Equal(got, linksOf(storedDiff)) {
+			t.Errorf("%s keeps %v, want %s alone", key, got, storedDiff)
+		}
+		apitest.SeedExec(t, database, "no link", `delete from issue_external_links`)
+	}
+}
+
 func storedLinksOf(t *testing.T, database *store.Store) map[string]model.ExternalLink {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select issue_key, url, kind from issue_external_links order by url`)
@@ -98,6 +127,7 @@ func TestTheStoredLinksAreRewrittenOnceNoOlderServerServes(t *testing.T) {
 	seeded := [][3]string{
 		{keys[0], unusualDiff, "github_pr"},
 		{keys[0], unusualAPI, "url"},
+		{keys[0], unusualSentOn, "url"},
 		{keys[0], "https://github.com/acme/web/pull/12/files", "url"},
 		{keys[0], "https://example.com/acme/web/pull/12.diff", "url"},
 		{keys[1], storedDiff, "url"},
@@ -127,8 +157,10 @@ func TestTheStoredLinksAreRewrittenOnceNoOlderServerServes(t *testing.T) {
 	after := maps.Clone(before)
 	delete(after, keys[0]+" "+unusualDiff)
 	delete(after, keys[0]+" "+unusualAPI)
+	delete(after, keys[0]+" "+unusualSentOn)
+	after[keys[0]+" "+storedSentOn] = model.ExternalLink{URL: storedSentOn, Kind: "url"}
 	after[keys[0]+" "+storedDiffToo] = model.ExternalLink{URL: storedDiffToo, Kind: "github_pr"}
 	after[keys[0]+" "+storedAPI] = model.ExternalLink{URL: storedAPI, Kind: "url"}
-	pass(2, true, after)
+	pass(3, true, after)
 	pass(0, true, after)
 }

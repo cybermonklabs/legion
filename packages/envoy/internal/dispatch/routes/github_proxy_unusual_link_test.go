@@ -31,6 +31,9 @@ var proxyUnusualLinks = map[int]string{
 	837: "https://github.com/acme/web/pull/0837",
 	838: "https://github.com./acme/web/issues/838",
 	839: "https://github.com/acme/web/pull/%38%33%39",
+	840: "https://patch-diff.githubusercontent.com/raw/acme/web/pull/840.diff",
+	802: "https://github.dev/acme/web/pull/802",
+	804: "https://vscode.dev/github/acme/web/pull/804",
 }
 
 // TestAnUnusualLinkHidesItsPullRequest: VAULT is private, and its issue links pull requests and issues of GitHub's,
