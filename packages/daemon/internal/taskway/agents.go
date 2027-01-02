@@ -9,7 +9,8 @@ import (
 
 // AgentState is what a pod's launcher says about the agent of one run: the connection it says it on,
 // the login it made for the agent, the conversation once it is open, and the turn that runs now.
-// Compacting says that this turn is a compaction of the conversation, and Unasked that it has not asked the model yet.
+// Compacting says that this turn is a compaction of the conversation, Unasked that it has not asked the model yet, and
+// Stopped that somebody stopped it.
 // The launcher says all this at each new connection and at each change, so the same state comes more than once.
 // EndsUnsent says that the launcher holds the end of a turn that the daemon has not confirmed; a
 // daemon that restarted learns of that end from it.
@@ -22,6 +23,7 @@ type AgentState struct {
 	EndsUnsent   bool
 	Compacting   bool
 	Unasked      bool
+	Stopped      bool
 	LastUnasked  string
 	Thumbprint   string
 	PodToken     string
@@ -35,7 +37,7 @@ func (s AgentState) login() *supervise.AgentSecretsIdentity {
 }
 
 func (s AgentState) turnStart(token claim.Token, again bool) supervise.Event {
-	return supervise.StreamTurnStart{Claim: token, Generation: s.Generation, Again: again, NoWork: s.Compacting || s.Unasked}
+	return supervise.StreamTurnStart{Claim: token, Generation: s.Generation, Again: again, NoWork: s.Compacting || s.Unasked, Stopped: s.Stopped}
 }
 
 // Agents turns those states into the events a claim's machine takes, the same ones a shim makes on

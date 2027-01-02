@@ -565,6 +565,7 @@ func (r *runner) announce() {
 	if r.turn != nil {
 		open, _ := r.journal.OpenTurn()
 		state.Turn, state.Compacting, state.Unasked = r.turn.id, r.turn.kind == journal.KindCompact, open.Unasked
+		state.Stopped = r.turn.stopped
 	}
 	r.daemon.Changed(state)
 }

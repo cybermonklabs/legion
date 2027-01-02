@@ -128,6 +128,10 @@ type LauncherToolServer struct {
 // /context, never gets there. A launcher from before this field leaves it out, and so does one whose program cannot say when
 // it asks: each turn then counts as one that asks from its start.
 //
+// Stopped says that somebody stopped this turn and that it has not ended yet. The launcher says the state again with it
+// at the stop. When the process and its disk end before the turn does, the daemon then asks for no work of that turn. A
+// launcher from before this field leaves it out.
+//
 // LastUnasked is the last turn that the launcher told a daemon as Unasked or Compacting, in any state before this one. A
 // daemon that restarted learns from it which turn without work the daemon before it had heard of last. A launcher from
 // before this field leaves it out.
@@ -144,6 +148,7 @@ type LauncherAgent struct {
 	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
 	Compacting   bool   `json:"compacting,omitempty"`
 	Unasked      bool   `json:"unasked,omitempty"`
+	Stopped      bool   `json:"stopped,omitempty"`
 	LastUnasked  string `json:"lastUnasked,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
