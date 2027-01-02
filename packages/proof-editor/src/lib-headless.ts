@@ -10,7 +10,7 @@ import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
-import { blankBeforeClosingFenceJoin, nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
+import { listSpacingJoins } from "./empty-list-paragraph.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
@@ -124,7 +124,7 @@ export async function createHeadlessProof(
         ...hardBreakHandlers,
         ...autolinkHandlers,
       },
-      join: [nonInterruptingSublistJoin, blankBeforeClosingFenceJoin],
+      join: listSpacingJoins,
     } as RemarkStringifyOptions)
     .use(remarkWithoutEmptyTexts);
   const serializeMarkdown = SerializerState.create(

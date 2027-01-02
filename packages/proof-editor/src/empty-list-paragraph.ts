@@ -81,13 +81,14 @@ function holdsOnlyAnEmptyParagraph(block: MarkdownNode): boolean {
   return rest.length === 0 && only?.type === "paragraph" && !only.children?.length;
 }
 
-function closeEmptyTypedBlocksOnTheNextLine(block: MarkdownNode): void {
+function writeBlocksWithoutBlankLines(block: MarkdownNode): void {
   for (const child of block.children ?? []) {
     if (child.type !== "containerDirective" && child.type !== "footnoteDefinition") continue;
     if (child.type === "containerDirective" && holdsOnlyAnEmptyParagraph(child)) {
       child.children = [];
     } else {
-      closeEmptyTypedBlocksOnTheNextLine(child);
+      child.spread = false;
+      writeBlocksWithoutBlankLines(child);
     }
   }
 }
@@ -118,7 +119,7 @@ export function sublistOnMarkerLine(base: NodeSchema): NodeSchema {
         if (written?.type !== "listItem") return;
         written.children ??= [];
         if (written.spread) keepSpacedByItsOnlyTypedBlock(written);
-        else closeEmptyTypedBlocksOnTheNextLine(written);
+        else writeBlocksWithoutBlankLines(written);
       },
     },
   };
@@ -136,14 +137,47 @@ function cannotInterruptParagraph(list: List): boolean {
   return next.type !== "paragraph" && typeof first?.checked !== "boolean";
 }
 
-export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
-  if (parent.type !== "listItem" || left.type !== "paragraph" || right.type !== "list") return;
+const nonInterruptingSublistJoin: Join = (left, right, parent) => {
+  if (!("spread" in parent) || left.type !== "paragraph" || right.type !== "list") return;
   if (left.children?.length && cannotInterruptParagraph(right)) return 1;
 };
 
-export const blankBeforeClosingFenceJoin: Join = (_left, right, parent) =>
+function isComment(block: MarkdownNode): boolean {
+  const [only, ...rest] = block.type === "paragraph" ? (block.children ?? []) : [];
+  return only?.type === "html" && rest.length === 0 && /^<!--.*-->[^\n]*$/s.test(String(only.value));
+}
+
+function endsInParagraph(block: MarkdownNode): boolean {
+  if (block.type === "paragraph") return !isComment(block);
+  const last = ["blockquote", "list", "listItem", "footnoteDefinition"].includes(block.type)
+    ? block.children?.at(-1)
+    : undefined;
+  return last !== undefined && endsInParagraph(last);
+}
+
+function runsOnFrom(left: MarkdownNode, right: MarkdownNode): boolean {
+  if (left.type === "blockquote" && right.type === "blockquote") return true;
+  if (right.type === "paragraph") return left.type === "table" || endsInParagraph(left);
+  if (right.type !== "table" || left.type === "paragraph") return false;
+  return left.type === "table" || endsInParagraph(left);
+}
+
+const tightBlocksJoin: Join = (left, right, parent) => {
+  if (!("spread" in parent) || parent.spread) return;
+  if (isComment(left as MarkdownNode) || isComment(right as MarkdownNode)) return 0;
+  if (parent.type === "listItem" || parent.type === "list") return;
+  if (runsOnFrom(left as MarkdownNode, right as MarkdownNode)) return 1;
+};
+
+const blankBeforeClosingFenceJoin: Join = (_left, right, parent) =>
   (parent as MarkdownNode).type === "containerDirective" &&
   right.type === "html" &&
   right.value === ""
     ? 0
     : undefined;
+
+export const listSpacingJoins: Join[] = [
+  nonInterruptingSublistJoin,
+  tightBlocksJoin,
+  blankBeforeClosingFenceJoin,
+];

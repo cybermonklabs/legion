@@ -4,7 +4,8 @@ body: |-
   the saved text was read again:
   an item with blank lines between its blocks that opens with a quote, a table, a code block, a typed
   block, a footnote or a list lost those blocks to the document around it;
-  an empty typed block in an item without blank lines made the item, and so the list, read as spaced;
+  an item without blank lines that holds a typed block, a footnote or an HTML comment was read as
+  spaced, since the editor wrote a blank line into an empty typed block and between the blocks;
   and a task in the second of two numbered lists in a row lost its checkbox.
 time: 2027-01-02T05:30:00Z
 custom:

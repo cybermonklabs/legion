@@ -62,22 +62,43 @@ readsBackAsWritten("a spaced item holds the block it opens with", [
   ["- - - > a\n\n    b", "* * * > a\n\n    b\n"],
 ]);
 
-for (const [markdown, written] of [
+function staysApartOnceItsItemIsTight(title: string, rows: readonly Row[]): void {
+  for (const [markdown, written] of rows) {
+    test(`${title}: ${JSON.stringify(markdown)}`, async () => {
+      const spaced = engine.parseMarkdown(markdown);
+      const json = structuredClone(spaced.toJSON());
+      json.content[0].content[0].attrs.spread = false;
+      await expectBothWrite(engine.schema.nodeFromJSON(json), written);
+      expect(tree(engine.parseMarkdown(written))).toEqual(tree(spaced));
+    });
+  }
+}
+
+staysApartOnceItsItemIsTight("a list on its item's line stays apart from the words before it", [
   ["- a\n\n  - 2. b\n\n    c", "* a\n\n  * 2. b\n\n    c\n"],
   ["- a\n\n  - -\n\n    c", "* a\n\n  * *\n\n    c\n"],
   ["- a\n\n  -\n    -\n      -\n\n    c", "* a\n\n  * * -\n\n    c\n"],
-] satisfies Row[]) {
-  test(`a list on its item's line stays apart from the words before it: ${JSON.stringify(markdown)}`, async () => {
-    const spaced = engine.parseMarkdown(markdown);
-    const json = structuredClone(spaced.toJSON());
-    json.content[0].content[0].attrs.spread = false;
-    await expectBothWrite(engine.schema.nodeFromJSON(json), written);
-    expect(tree(engine.parseMarkdown(written))).toEqual(tree(spaced));
-  });
-}
+]);
 
 const note = '{#c kind="note" title="T"}';
 const inner = '{#d kind="note" title="T"}';
+
+staysApartOnceItsItemIsTight(
+  "blocks of a typed block that would run together stay apart",
+  [
+    ["a", "b"],
+    ["a", "2. b"],
+    ["> a", "b"],
+    ["> a", "> b"],
+    ["* a", "b"],
+    ["> a", "| b |\n  | - |"],
+    ["| a |\n  | - |", "b"],
+    ["| a |\n  | - |", "| b |\n  | - |"],
+  ].map(([first, second]): Row => {
+    const block = `  :::callout${note}\n  ${first}\n\n  ${second}\n  :::`;
+    return [`- a\n${block}`, `* a\n${block}\n`];
+  })
+);
 
 readsBackAsWritten("an item without blank lines holds an empty typed block", [
   [`- :::callout${note}\n  :::`, `*\n  :::callout${note}\n  :::\n`],
@@ -93,6 +114,24 @@ readsBackAsWritten("an item without blank lines holds an empty typed block", [
     `*\n  [^n]: :::callout${note}\n      :::\n\na[^n]\n`,
   ],
   [`- - :::callout${note}\n    :::`, `*\n  *\n    :::callout${note}\n    :::\n`],
+]);
+
+readsBackAsWritten("an item without blank lines writes none between the blocks it holds", [
+  [`- :::callout${note}\n  # h\n  > q\n  :::`, `*\n  :::callout${note}\n  # h\n  > q\n  :::\n`],
+  [
+    `- a\n  :::callout${note}\n  b\n  - c\n  2. d\n  # e\n  f\n  :::`,
+    `* a\n  :::callout${note}\n  b\n  * c\n  2. d\n  # e\n  f\n  :::\n`,
+  ],
+  [
+    `- a\n  ::::callout${note}\n  :::callout${inner}\n  # h\n  > q\n  :::\n  b\n  ::::`,
+    `* a\n  ::::callout${note}\n  :::callout${inner}\n  # h\n  > q\n  :::\n  b\n  ::::\n`,
+  ],
+  ["- a\n  [^n]: # h\n      > q\n\nb[^n]", "* a\n  [^n]: # h\n      > q\n\nb[^n]\n"],
+  ["- a\n  <!-- b\n  c --> d\n  e", "* a\n  <!-- b\n  c --> d\n  e\n"],
+  [
+    `- a\n  :::callout${note}\n  > b\n  <!-- c -->\n  d\n  :::`,
+    `* a\n  :::callout${note}\n  > b\n  <!-- c -->\n  d\n  :::\n`,
+  ],
 ]);
 
 readsBackAsWritten("an item whose only block is a typed block stays spaced", [
