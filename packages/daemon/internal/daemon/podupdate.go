@@ -439,9 +439,6 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
 		if !inRoundPod(c, round) {
 			continue
 		}
-		if unfinishedTask(c, clock.runs, clock.tasks) {
-			holds.tasks = append(holds.tasks, name)
-		}
 		if clock.runs.ordered(c.Token, c.Generation) {
 			switch {
 			case !clock.runs.stateTold(c.Token, c.Generation) && runsInItsPod(c):
