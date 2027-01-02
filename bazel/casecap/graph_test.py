@@ -70,6 +70,9 @@ def rows(*lines):
     return read_rows("".join(sorted(lines)).encode(), "fixture")
 
 
+CHECK = "$(rlocationpath //bazel/casecap:check)"
+
+
 def test_rule(
     label,
     *,
@@ -78,6 +81,7 @@ def test_rule(
     fragment=None,
     runner=None,
     tags=(),
+    check=CHECK,
 ):
     data = ["//bazel/casecap:check"]
     if fragment:
@@ -85,6 +89,8 @@ def test_rule(
     env = {"LEGION_CASE_CAP_TARGET": label}
     if cap is not None:
         env["LEGION_CASE_CAPS"] = cap
+    if runner != "bun" and check is not None:
+        env["LEGION_CASE_CAP_CHECK"] = check
     tags = [*tags, *(["bun-runner"] if runner == "bun" else [])]
     return json.dumps(
         {
@@ -190,24 +196,28 @@ class CaseGraphTests(unittest.TestCase):
             wrong.write_bytes(file.read_bytes())
             label = "//bazel/casecap/fragments:a/test.tsv"
             reference = f"$(rlocationpath {label})"
-            for cap, fragment, limit, want in (
-                (reference, label, 122, None),
+            for cap, fragment, limit, check, want in (
+                (reference, label, 122, CHECK, None),
                 (
                     "$(rlocationpath //a:test.case-caps.tsv)",
                     "//a:test.case-caps.tsv",
                     122,
+                    CHECK,
                     "must be //bazel/casecap/fragments:a/test.tsv",
                 ),
-                (reference, label, 123, "fragment differs"),
-                (reference, label, 121, "target ceiling"),
-                (reference, None, 122, "not in data"),
-                ("default", None, 122, "missing exception fragment"),
-                (None, label, 122, "missing LEGION_CASE_CAPS"),
+                (reference, label, 123, CHECK, "fragment differs"),
+                (reference, label, 121, CHECK, "target ceiling"),
+                (reference, None, 122, CHECK, "not in data"),
+                ("default", None, 122, CHECK, "missing exception fragment"),
+                (None, label, 122, CHECK, "missing LEGION_CASE_CAPS"),
+                (reference, label, 122, None, "LEGION_CASE_CAP_CHECK must be $(rlocationpath //bazel/casecap:check)"),
+                (reference, label, 122, "$(rlocationpath //a:check)",
+                 "LEGION_CASE_CAP_CHECK must be $(rlocationpath //bazel/casecap:check)"),
             ):
                 head = rows(row(limit=123 if want == "fragment differs" else 122))
                 graph = RuleGraph(
                     [
-                        test_rule(A, cap=cap, fragment=fragment),
+                        test_rule(A, cap=cap, fragment=fragment, check=check),
                         test_rule(B, cap="default"),
                     ]
                 )

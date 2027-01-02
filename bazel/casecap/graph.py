@@ -324,9 +324,10 @@ def resolve_label(label, reference):
 
 
 def declared_fragment(graph, label, chain, runner, prefix):
-    identity, caps = prefix + "_TARGET", prefix + "S"
+    identity, caps, checker = prefix + "_TARGET", prefix + "S", prefix + "_CHECK"
+    held = {identity, caps, checker} if runner == "go" else {identity, caps}
     for rule in chain:
-        inherited = {identity, caps} & set(graph.values(rule, "env_inherit"))
+        inherited = held & set(graph.values(rule, "env_inherit"))
         if inherited:
             raise ValueError(f"{runner}: cannot inherit {', '.join(sorted(inherited))}")
     declared = [
@@ -345,6 +346,9 @@ def declared_fragment(graph, label, chain, runner, prefix):
     data = graph.values(owner, "data")
     if CHECKER not in data:
         raise ValueError(f"{runner}: missing {CHECKER} in data")
+    if runner == "go" and env.get(checker) != f"$(rlocationpath {CHECKER})":
+        raise ValueError(f"{runner}: {checker} must be $(rlocationpath {CHECKER}), the program that the Go wrapper "
+                         "checks each case with")
     if reference == "default":
         return None
     fragment = resolve_label(owner, reference)
