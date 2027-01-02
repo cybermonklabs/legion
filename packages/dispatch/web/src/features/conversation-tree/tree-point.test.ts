@@ -32,17 +32,36 @@ function pointWith(folded: readonly string[], live: string | null = null) {
   );
   items.set("line:1", { id: "line:1", parent: LATER });
   items.set("line:2", { id: "line:2", parent: null });
-  const { result, unmount } = renderHook(() => useTreePoint(held, items, live, READER.id, true));
+  const { result, unmount } = renderHook(() => useTreePoint(held, items, live, READER.id));
   const { here, marks } = result.current;
   unmount();
   return { here, marks: Object.fromEntries(marks) };
 }
 
 test("the point is one row, and each drawn row above it carries its mark only while the point is folded away", () => {
-  expect(hereOf(tree(), READER.id, true)).toBe(ASK);
+  expect(hereOf(tree(), READER.id)).toBe(ASK);
   expect(pointWith([])).toEqual({ here: ASK, marks: { [ASK]: "here" } });
   expect(pointWith([REPLY])).toEqual({ here: ASK, marks: { [POST]: "path", [REPLY]: "path" } });
   expect(pointWith([POST])).toEqual({ here: ASK, marks: { [POST]: "path" } });
+});
+
+test("the point passes a question asked back when the tree opened, comes back to it once it waits on the reader again, and does not leave a question that is asked back later", () => {
+  const nodes = [IDS.q1, IDS.q2].map((id) => treeNode({ id, kind: "ask", text: "Which store?" }));
+  const held = assembleTree(nodes);
+  const second = rowIdOf("ask", IDS.q2);
+  const items = new Map(held.order.map((id) => [id, { id, parent: null }]));
+  const none: ReadonlySet<string> = new Set();
+  const back: ReadonlySet<string> = new Set([IDS.q1]);
+  const { rerender, result, unmount } = renderHook(
+    ({ atOpening, now }) => useTreePoint(held, items, null, READER.id, now, atOpening).here,
+    { initialProps: { atOpening: back, now: back } }
+  );
+  expect(result.current).toBe(second);
+  rerender({ atOpening: back, now: none });
+  expect(result.current).toBe(ASK);
+  rerender({ atOpening: none, now: back });
+  expect(result.current).toBe(ASK);
+  unmount();
 });
 
 test("while the reader writes, the point is the row the line stands under, or the line at the top", () => {

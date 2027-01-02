@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -25,6 +26,47 @@ func taskwayStore(t *testing.T) *Store {
 		t.Fatal(err)
 	}
 	return s
+}
+
+func TestCapacityReceiptsKeepTheirOriginalScopeAndTime(t *testing.T) {
+	t.Parallel()
+	ctx, kept := t.Context(), taskwayStore(t)
+	first := shimwire.LauncherTurnEnded{ID: "send-1", Generation: 3, Session: "ses-1", End: shimwire.LauncherTurnEnd{
+		Turn: "turn-1", Number: 1, Reason: "failed", At: at(2), Error: &shimwire.LauncherTurnError{Code: "529"},
+	}}
+	committed := 0
+	onCommit := func() { committed++ }
+	if saved, err := kept.SaveCapacityTurnEnd(ctx, taskwayToken, first, at(3), onCommit); err != nil || !saved {
+		t.Fatalf("first qualified receipt = %t, %v, want one new receipt", saved, err)
+	}
+	first.ID = "send-2"
+	if saved, err := kept.SaveCapacityTurnEnd(ctx, taskwayToken, first, at(5), onCommit); err != nil || saved {
+		t.Fatalf("replay = %t, %v, want no new receipt", saved, err)
+	}
+	if committed != 1 {
+		t.Fatalf("new receipt and replay ran %d commit callbacks, want one", committed)
+	}
+	other := first
+	other.End.Turn, other.End.Number = "turn-2", 2
+	if saved, err := kept.SaveTurnEnd(ctx, taskwayToken, other, at(5)); err != nil || !saved {
+		t.Fatalf("ordinary end = %t, %v, want receipt saved without a commit callback", saved, err)
+	}
+	for _, want := range []struct {
+		turn string
+		at   time.Time
+	}{
+		{turn: "turn-1", at: at(3)},
+		{turn: "turn-2", at: at(5)},
+	} {
+		var token, code string
+		var recorded time.Time
+		err := kept.Pool().QueryRow(ctx, `select claim_token, record->'error'->>'code', recorded_at
+			from taskway_turn_ends where session = $1 and turn = $2`, first.Session, want.turn).Scan(&token, &code, &recorded)
+		if err != nil || token != string(taskwayToken) || code != "529" || !recorded.Equal(want.at) {
+			t.Fatalf("%s recorded as claim %s code %s at %s, error %v; want claim %s code 529 at %s",
+				want.turn, token, code, recorded, err, taskwayToken, want.at)
+		}
+	}
 }
 
 func TestAClaimKeepsItsNewestRunWithAnAgentProgram(t *testing.T) {

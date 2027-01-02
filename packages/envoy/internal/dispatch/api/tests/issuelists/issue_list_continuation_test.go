@@ -731,7 +731,7 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 			}
 		}
 	}
-	if want = append([]string{transactionSettingsText}, want...); !slices.Equal(between, want) {
+	if want = append([]string{access.VisibleProjectsSQL, transactionSettingsText}, want...); !slices.Equal(between, want) {
 		t.Errorf("%s: between its BEGIN and its COMMIT the first page sent\n%s\nwant\n%s", label, abbreviatedAll(between), abbreviatedAll(want))
 	}
 	for index, statement := range statements {

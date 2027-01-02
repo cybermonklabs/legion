@@ -89,7 +89,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	whole, err := wholeSet(ctx, in.repo, source, filepath.Join(scratch, "whole"))
+	whole, _, err := wholeSet(ctx, in.repo, source, filepath.Join(scratch, "whole"))
 	if err != nil {
 		return "", err
 	}
@@ -231,7 +231,7 @@ func commitOfMain(ctx context.Context, repo, what, commit string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if err := onMain(ctx, repo, resolved); err != nil {
+	if err := onMain(ctx, repo, resolved, fetchAgain); err != nil {
 		return "", fmt.Errorf("%s: %w", what, err)
 	}
 	return resolved, nil

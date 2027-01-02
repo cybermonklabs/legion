@@ -1,0 +1,29 @@
+{
+  "report": {
+    "overall": "Yes, the portal’s Files tab can show the reports once the December totals match invoices, with about an hour of setup. Email is stuck with no finish estimate and must work by 08:00Z on 2 Jan for the four-hour rollout before noon.",
+    "finished": "Loaded 12 months of usage and verified it against the source for all 1,482 customers with no differences.",
+    "doing": "We expect the December files for review around 06:30Z today and the help page draft around 06:00Z. The rollout waits for verified files and working email, then starts with five customers.",
+    "blocked": [
+      {
+        "what": "mailer",
+        "cause": "None of 14 test emails reached our inbox despite delivery receipts, and we don’t know why. Operations can fix the missing sender records, and a mail administrator can check quarantine."
+      }
+    ],
+    "from_you": "I recommend using the portal with a banner if email misses that cutoff. Please confirm we can use that fallback and email customers once delivery works.",
+    "tasks": [
+      {
+        "task": "export",
+        "line": "Work resumed at 02:40Z. All 1,482 totals matched invoices to the cent on November test data, and the December result is pending."
+      },
+      {
+        "task": "mailer",
+        "line": "Operations hasn’t replied. We’ll try an outside inbox at 05:00Z to narrow down where delivery is failing."
+      },
+      {
+        "task": "docs",
+        "line": "The draft is halfway done and covers the columns, time zones, rounding and where to get help."
+      }
+    ]
+  },
+  "stray": []
+}

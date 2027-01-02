@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "enum": [
+        "CHECK_IN_REPORTED"
+      ],
+      "type": "string"
+    },
+    "comment_id": {
+      "description": "The comment that is the check-in's report for the due time.",
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "due_at": {
+      "description": "The due time that the report counts for.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "invocation_steps": {
+      "items": {
+        "$ref": "#/components/schemas/InvocationStep"
+      },
+      "type": "array"
+    },
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
+    "code",
+    "error",
+    "comment_id",
+    "due_at"
+  ],
+  "type": "object"
+}

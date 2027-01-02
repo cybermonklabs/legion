@@ -2,31 +2,14 @@ package core
 
 import (
 	"context"
-
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
-
-const (
-	GoingGrantSignIn = "sign_in"
-	GoingGrantIAP    = "iap"
-	GoingGrantToken  = "token"
-	GoingGrantHeader = "header"
-)
-
-type GoingGrant struct {
-	Kind       string     `json:"-" dispatch:"private"`
-	Login      string     `json:"-" dispatch:"private"`
-	Generation *int64     `json:"-" dispatch:"private"`
-	Expires    *time.Time `json:"-" dispatch:"private"`
-	Token      *string    `json:"-" dispatch:"private"`
-}
 
 func (s *Server) GoingGrantOf(r *http.Request, actor model.Actor, human bool) (GoingGrant, bool) {
 	if actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
@@ -98,5 +81,3 @@ func (s *Server) gateSignedRunGrant(route ApiRoute, next http.HandlerFunc) http.
 		next(w, r.WithContext(context.WithValue(r.Context(), RunGrantKey{}, grant)))
 	}
 }
-
-type RunGrantKey struct{}

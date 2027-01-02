@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The menu of a row in the conversation tree offers Copy reference, after Zoom. It copies the
+  Dispatch reference of the row's post, message, question, requirement or check; on an answer it
+  copies the reference of the answer's own block. `Shift+F10` or the Menu key on a selected row
+  opens the row's menu with the focus on its first item, and `Escape` gives the focus back to the
+  row. "Copy failed" stands in its own place on the row and leaves a refusal of an edit or a move
+  standing.
+time: 2027-01-02T04:24:18Z
+custom:
+    Issue: INFRA-1253
