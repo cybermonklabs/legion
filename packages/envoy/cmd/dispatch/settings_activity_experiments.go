@@ -22,38 +22,43 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_MLFLOW_ACCOUNT", Default: "unset", Required: "with `DISPATCH_MLFLOW_URL`",
 			Description: "The Google service account whose ID token each request to `DISPATCH_MLFLOW_URL` carries, the account MLflow's Identity-Aware Proxy admits. Dispatch's own Google identity mints the token with IAM Credentials' `generateIdToken`, as for `DISPATCH_BROKER_SERVICE_ACCOUNT`, and keeps it until five minutes before it ends."},
 		{Name: "DISPATCH_MLFLOW_AUDIENCE", Default: "unset", Required: "with `DISPATCH_MLFLOW_URL`",
-			Description: "The audience of the ID token of `DISPATCH_MLFLOW_ACCOUNT`: the OAuth client ID of MLflow's Identity-Aware Proxy."},
+			Description: "The audience of the ID token of `DISPATCH_MLFLOW_ACCOUNT`: the OAuth client ID of MLflow's Identity-Aware Proxy, as `<number>-<id>.apps.googleusercontent.com`."},
 	},
 })
 
 var serviceAccount = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*@[a-z0-9][a-z0-9.-]*\.gserviceaccount\.com$`)
 
+var oauthClientID = regexp.MustCompile(`^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$`)
+
 var mlflowSettings = []string{"DISPATCH_MLFLOW_URL", "DISPATCH_MLFLOW_GRADE_EXPERIMENT", "DISPATCH_MLFLOW_ACCOUNT", "DISPATCH_MLFLOW_AUDIENCE"}
 
 func experimentGrades(env settingValues, problems *settingProblems) *mlflowgrades.Client {
 	values := map[string]string{}
-	var set []string
+	var set, unset []string
 	for _, name := range mlflowSettings {
 		if values[name] = strings.TrimSpace(env.get(name)); values[name] != "" {
 			set = append(set, name)
+		} else {
+			unset = append(unset, name)
 		}
 	}
 	if len(set) == 0 {
 		return nil
 	}
-	valid := len(set) == len(mlflowSettings)
+	valid := len(unset) == 0
 	if !valid {
+		together := fmt.Errorf("%s set together, or none of them: %s set, %s unset", strings.Join(mlflowSettings, ", "),
+			strings.Join(set, " and "), strings.Join(unset, " and "))
 		for _, name := range mlflowSettings {
-			state := "set"
-			if values[name] == "" {
-				state = "unset"
-			}
-			problems.invalid(name, fmt.Errorf("%s is %s, and only %s of %s are set: set all of them or none", name, state,
-				strings.Join(set, " and "), strings.Join(mlflowSettings, ", ")))
+			problems.invalid(name, together)
 		}
 	}
 	if account := values["DISPATCH_MLFLOW_ACCOUNT"]; account != "" && !serviceAccount.MatchString(account) {
 		problems.invalid("DISPATCH_MLFLOW_ACCOUNT", errors.New("DISPATCH_MLFLOW_ACCOUNT is not the email of a Google service account"))
+		valid = false
+	}
+	if audience := values["DISPATCH_MLFLOW_AUDIENCE"]; audience != "" && !oauthClientID.MatchString(audience) {
+		problems.invalid("DISPATCH_MLFLOW_AUDIENCE", errors.New("DISPATCH_MLFLOW_AUDIENCE is not the client ID of an OAuth client"))
 		valid = false
 	}
 	if values["DISPATCH_MLFLOW_URL"] != "" && mlflowgrades.CheckURL(values["DISPATCH_MLFLOW_URL"]) != nil {
