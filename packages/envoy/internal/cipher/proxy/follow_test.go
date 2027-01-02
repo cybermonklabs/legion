@@ -726,7 +726,8 @@ func TestAnOpenCallEndsWithinFifteenSecondsOfTheCommitWhateverIsSlow(t *testing.
 			if read := s.stand.read(); !slices.Equal(read, []string{"before the commit", "while it is undecided"}) {
 				t.Errorf("the service read %q; want nothing after the end", read)
 			}
-			if ended := s.r.logs.joins(); len(ended) != 1 || ended[0].fields["reason"] != undecidedInTime.why {
+			// The close of the socket does not wait for the line that says why.
+			if ended := s.r.logs.linesAtLeast(t, joinMessage, 1); len(ended) != 1 || ended[0].fields["reason"] != undecidedInTime.why {
 				t.Errorf("the proxy logged %v for the end; want one line, undecided in time", ended)
 			}
 		})
