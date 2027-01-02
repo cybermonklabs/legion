@@ -20,9 +20,9 @@ Each run is made for Oh My Pi and for Claude Code.
 |3|An agent that owes a report gets no news, and it does not hear that its declared wait is over|`lost-job` for the news, `wait` for the end of the wait|The agent is idle and owes its report. A message then starts a turn, and the agent reports the same launch in that turn. When the launcher asks the agent for its report before that, the run says so. In `wait` the message about the end of the wait reaches such an agent|
 |4|A new agent program has an unread message and an open task, and it hears of one of them only|`lost-both`|The program is killed when a message is under way and the task is open. The new program has the message once, gets the same task when it starts it again, and reports it|
 |5|The daemon ends between the two writes that move a task, and the task is in no place or in two|`lost-daemon`; also `task-start`|Dispatch has the launch, no message about it went out, and the daemon is stopped. The next daemon sends the message once, and the task has one launch|
-|6|A retrospective has no phase, and a rule that goes by the phase forgets it|`lost-retro`|After the merge the retrospective has one launch and a report|
+|6|A retrospective has no phase, and a rule that goes by the phase forgets it|`lost-retro`|After the merge the retrospective has one launch and a report. It runs on v2: a message about its launch waits for its agent, and the launcher runs that agent|
 |7|The daemon sends a task only to an idle agent, so no task enters a turn that runs|`busy`, and its control `busy-v1`|The message about the second task stands in the turn that reported the first one|
-|8|All sends of a task have one key, so Envoy drops the message about a new start as a repeat|`ten-pods`|Each of the eleven launches has a message of its own that Envoy took, and the agent of the eleventh pod gets the task|
+|8|All sends of a task have one key, so Envoy drops the message about a new start as a repeat|`ten-pods`|Each of the eleven launches has a message with a key of its own that Envoy took, and the agent of the eleventh pod gets the task|
 |9|The program ends the turn of the task before its first request to the model, and the turn counts as the task's turn|None, see below||
 |10|The program takes the text, and the agent never gets it|`killed-before`; also `lost-both`|The program is killed right after the message was sent to it, when the message is not in the conversation yet. Nobody sees whether the program had it. Afterwards the message is in the conversation once, and the model goes on after it|
 
@@ -90,8 +90,7 @@ This is the code in which the same loss could be today, and the run that would s
   `agent-rollout.sh` changes the release under an agent that works.
   `busy-v1` shows an agent that gets its tasks in the way of v1.
 
-- Number 6: the launcher runs no retrospective on v2 yet, because `RolesByCommand` in `packages/daemon/internal/claim/token.go` does not have that role.
-  So in `lost-retro` the implementer and the reviewer run on v2, and the retrospective runs on v1.
+- Number 6: a look at production has no phase either.
   The daemon opens no look at production any more, so no run has one.
 
 - Number 2: a turn with an error of the model is in number 1, and a turn that a person stopped is in no run of this page.

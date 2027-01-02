@@ -470,7 +470,7 @@ asked_now() {
   in_pod sh -c 'cat /legion/scratch/state/*/start-taken.log 2>/dev/null || true' | asked_in >"$dir/asked-now.json" && mv "$dir/asked-now.json" "$dir/asked.json"
 }
 asks_again_and_again() { asked_now && jq -e 'any(.[]; .code == "0")' "$dir/asked.json" >/dev/null; }
-events_now() { dispatch_as_run api --path "/api/v2/issues/$issue/events?order=desc&limit=100" | jq -e 'if type == "array" then . else .events // .items end' >"$dir/events-now.json" && mv "$dir/events-now.json" "$dir/events.json"; }
+events_now() { dispatch_as_run api --path "/api/v2/issues/$issue/events?sort=-seq&limit=200" | jq -e .items >"$dir/events-now.json" && mv "$dir/events-now.json" "$dir/events.json"; }
 taken_now() {
   works_now && asked_now && events_now || return 1
   wrong=$(judge_taken "$dir") && [[ $wrong != *'was not cancelled' && $wrong != *'when it cancelled the first task' && $wrong != *'asked again for the cancelled task' && $wrong != *'before the cancellation' ]]

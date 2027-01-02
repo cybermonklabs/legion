@@ -47,14 +47,14 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`idle`|The plan has a task for the implementer `one`, then one for the implementer `two`, and then a second one for `one`|The message about each task of `one` starts a turn of `one` within a minute, before its first turn and after at least 30 seconds without one; that turn gets the task, which has one launch and a report|
 |`idle-dropped`|The control of `idle`: Envoy confirms the message about each of the two tasks of `one`, and nobody gets it for five minutes, in which `one` runs|The judge of `idle` must say both times that `one` stays idle|
 |`start-other`|Two implementers, `one` and `two`, each have a task; by message, each of them asks Dispatch for the task of `one` with its own login|Dispatch refuses `two` with the status 403 and the code `RUN_REPORT_FORBIDDEN`, and the same request then gives `one` its task|
-|`start-taken`|The implementer `one` runs `dispatch task start` every second; its task is cancelled and planned again for the implementer `two`, while the daemon gets its answers 6 seconds late|The first start after the cancellation is refused with the reason, no later one gives the task, and the new task has one launch, in the session of `two`, and a report|
-|`lost-sent`|Envoy takes the message about the implementer's launch, and the daemon does not get the answer; the agent's start gets no answer until Envoy has taken the message a second time|The second send has the same key, the message is in the conversation once, and the task has one launch and a report|
+|`start-taken`|The implementer `one` runs `dispatch task start` every second; its task is cancelled and planned again for the implementer `two`, while the daemon gets its answers 6 seconds late|After the time at which Dispatch recorded the new plan, no start gives the cancelled task, and the first one is refused with the reason; the new task has one launch, in the session of `two`, and a report|
+|`lost-sent`|Envoy takes the message about the implementer's launch, and the daemon does not get the answer; the agent's start gets no answer until Envoy has taken the message a second time|The second send has the same key, the message has no line of the text of the task and is in the conversation once, and the task has one launch and a report|
 |`lost-daemon`|Envoy takes no message about the implementer's launch, and the daemon is stopped after it tried to send one; then Envoy takes messages again and the daemon starts|The new daemon sends the message, it is in the conversation once, and the task has one launch and a report|
-|`lost-both`|The agent works on its task and gets a message, and its program is killed before the message is in the conversation|The new program has the message once, starts the task again and reports it|
-|`lost-job`|The agent starts a background job, declares a wait for it and ends its turn; the end of the job starts a turn, which the agent ends without a report, and a minute later a message of this run tells it to go on|The launch of the task is still open after that turn, the message is in the conversation, and the agent reports the task in its turn|
+|`lost-both`|The agent works on its task and gets a message, and its program is killed before the message is in the conversation|The new program has the message once, each start after the kill gives it the same task, and it reports that task|
+|`lost-job`|The agent starts a background job, declares a wait for it and ends its turn; the end of the job starts a turn, which the agent ends without a report, and a minute later a message of this run tells it to go on|The end of the job starts a turn, the launch of the task is still open after it, and the agent reports the task in the turn of the message|
 |`lost-model`|The model answers 529 while the agent works on its task, until a turn has failed|The task gets its report from the same launch|
 |`lost-retro`|One pull request goes from the plan to its merge|The retrospective has one launch and a report|
-|`busy-v1`|The control of number 7 in [the 22 recorded cases](agent-tasks-lost.md): `busy` with an implementer that `acp_roles` does not name|The message about the second task comes only after the end of the turn that reported the first one|
+|`busy-v1`|The control of number 7 in [the 22 ways to lose a task](agent-tasks-lost.md): `busy` with an implementer that `acp_roles` does not name|The message about the second task comes only after the end of the turn that reported the first one|
 
 `busy` prints for each of the two messages whether it stood in the turn.
 When the daemon sent the message of the second task only after the turn, the result names the cause: the daemon gives an agent no new launch while it is in a turn.
@@ -145,6 +145,7 @@ Repeat such a run.
 
 - In `start-other`, the agent sends the request of `dispatch task start` with `curl` through `dispatch proxy`, because the command itself has no option for another session.
   The refusal is that of Dispatch.
+  With a Dispatch that does not compare the asker with the session of the launch, the run ends with exit 1: the agent "two" got the task of the agent "one".
   No run shows an agent of another issue that asks.
 
 - In `start-taken`, the daemon gets its answers late, so that the program of the cancelled task lives long enough to ask once more.
@@ -162,7 +163,8 @@ Repeat such a run.
 
 - In `lost-model`, all agents of the issue get the error, and no run lasts until the last try of the launcher.
 
-- In `lost-retro`, the retrospective runs on v1, because the launcher does not run that role.
+- In `lost-retro`, the retrospective runs on v2, in the way of the reviewer, although `acp_roles` does not name it.
+  The judge does not look at the way: the daemon's log has it, in the line `taskway: told an agent that its task waits` for the session of the retrospective.
   The run does not show a retrospective whose agent ends a turn without a report.
 
 - In `busy-v1`, the call for the report is the one of v1, so the run does not use `dispatch report`.
