@@ -313,6 +313,7 @@ func generatedStatements(t *testing.T) []string {
 			stamp, asks, artifacts, err := RowSecurityAgreementsSQL()
 			return stamp + asks + artifacts, err
 		},
+		RowSecurityMilestoneEventsSQL,
 	} {
 		text, err := render()
 		if err != nil {
