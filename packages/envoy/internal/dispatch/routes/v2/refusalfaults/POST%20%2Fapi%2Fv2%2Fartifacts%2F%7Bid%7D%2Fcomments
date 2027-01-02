@@ -1,5 +1,3 @@
-ARTIFACT_AGENT_OWNED file of an agent's conversation
-ARTIFACT_LINKED document of an issue
 ASK_ID_INPUT ask id not a full id
 DECISION_BLOCK_IN_BODY decision block in a body
 INVALID_ANCHOR anchor invalid

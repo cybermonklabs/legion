@@ -53,7 +53,12 @@ func DocumentSocketIsEarlierPage(query url.Values) bool {
 
 // RequestHasCapability reports whether any value of Dispatch-Web-Capabilities names capability.
 func RequestHasCapability(r *http.Request, capability string) bool {
-	return holdsCapability(r.Header.Values(contracts.DispatchWebCapabilitiesHeader), capability)
+	return HeaderHasCapability(r.Header, capability)
+}
+
+// HeaderHasCapability is RequestHasCapability for the headers of a request.
+func HeaderHasCapability(headers http.Header, capability string) bool {
+	return holdsCapability(headers.Values(contracts.DispatchWebCapabilitiesHeader), capability)
 }
 
 func holdsCapability(values []string, capability string) bool {
