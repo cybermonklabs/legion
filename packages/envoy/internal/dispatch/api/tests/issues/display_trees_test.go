@@ -148,7 +148,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 			"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text", "markdown", "markdown_tree"},
 		{"a project's architecture", "/api/v1/projects/{key}/architecture", "", "", "components.0.prose_tree"},
 		{"a node's own text", "/api/v1/references", "", "", "node.text_tree"},
-		{"the text a reference pinned", "/api/v1/references", "", "", "node.pin.text_tree"},
+		{"the text a reference pinned", "/api/v2/references", "", "", "node.pin.text_tree"},
 		{"a backlink's excerpt", "/api/v1/references",
 			"/api/v1/references?to=dispatch://" + issue.Key + "/comment/" + commentID + "&kind=replies_to",
 			"edges.0.excerpt.text", "edges.0.excerpt.text_tree"},
@@ -547,7 +547,7 @@ func TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "VARY", "Vary", "A spec")
-	for _, target := range []string{"/api/v1/issues/" + issue.Key, "/api/v1/issues/" + issue.Key + "/comments", "/api/v2/projects"} {
+	for _, target := range []string{"/api/v2/issues/" + issue.Key, "/api/v1/issues/" + issue.Key + "/comments", "/api/v2/projects"} {
 		response := apitest.TreesRequest(t, handler, target, false)
 		got := slices.Sorted(slices.Values(response.Header().Values("Vary")))
 		if !slices.Equal(got, []string{"Accept-Encoding", "Authorization", "Cookie", "Dispatch-Trees", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}) {

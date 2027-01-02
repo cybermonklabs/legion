@@ -17,7 +17,7 @@ import (
 
 func countedIssueRead(t *testing.T, handler http.Handler, key string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.CountedGet(t, handler, "/api/v1/issues/"+key)
+	return apitest.CountedGet(t, handler, "/api/v2/issues/"+key)
 }
 
 // If this test fails because it is brittle, delete it.

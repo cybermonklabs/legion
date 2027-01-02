@@ -62,7 +62,7 @@ func TestEveryIssueWriteKeepsItsKeyItsProjectsKeyAndNumber(t *testing.T) {
 	keep("the create of " + second)
 	create := func(project, parent string) string {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": project, "title": "A child in " + project + " under " + parent, "parent": parent,
 		}, "alice")
 		if response.Code != http.StatusCreated {
@@ -77,7 +77,7 @@ func TestEveryIssueWriteKeepsItsKeyItsProjectsKeyAndNumber(t *testing.T) {
 	child := create("KEYB", first)
 	create("KEYA", second)
 
-	path := "/api/v1/issues/" + child
+	path := "/api/v2/issues/" + child
 	for _, edit := range []struct {
 		name string
 		body map[string]any

@@ -212,7 +212,7 @@ func (f checkInFixture) claim(t *testing.T, issue, session string) model.Issue {
 
 func (f checkInFixture) secondIssue(t *testing.T, title string) string {
 	t.Helper()
-	response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": "ANS", "title": title, "spec": "The second issue's spec.",
 	}, "alice")
 	requireStatus(t, "create "+title, response, http.StatusCreated, "")
@@ -228,7 +228,7 @@ func (f checkInFixture) threadOn(t *testing.T, issue, body string) string {
 
 func (f checkInFixture) setIssueStatus(t *testing.T, issue, status string) {
 	t.Helper()
-	response := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": status}, "alice")
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v2/issues/"+issue, map[string]string{"status": status}, "alice")
 	requireStatus(t, "set "+issue+" to "+status, response, http.StatusOK, "")
 }
 
@@ -290,9 +290,9 @@ func TestAReminderLeavesTheThreadReadAndTheAgentPostMarksItUnread(t *testing.T) 
 	recordLeavingTheThread("the second reminder")
 	requireOwner("after the second reminder, with the agent post unread", true, answer)
 
-	read := apitest.DispatchRequest(t, f.Handler, http.MethodPut, "/api/v1/me/threads/"+thread+"/read",
-		map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}, "bob")
-	requireStatus(t, "bob reads the thread", read, http.StatusNoContent, "")
+	read := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v2/me/marks",
+		map[string]any{"items": []map[string]any{{"kind": "thread", "id": thread, "read_through": time.Now().UTC().Format(time.RFC3339Nano)}}}, "bob")
+	requireStatus(t, "bob reads the thread", read, http.StatusOK, "")
 	requireOwner("after bob reads the thread", false, "")
 
 	recordLeavingTheThread("the third reminder")
@@ -1221,7 +1221,7 @@ func TestACheckInHidesItsSessionFromAReaderWhoMayNotSeeIt(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
-	requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
+	requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
 	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "PRIV")
 	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
 	mallory, alice := personTokenListing(t, f, "mallory", "ANS"), personTokenListing(t, f, "alice", "ANS", "PRIV")
@@ -1287,7 +1287,7 @@ func TestAReminderReplayRechecksTheCallersProjectAccess(t *testing.T) {
 	f := newCheckInFixture(t)
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
 	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
-	requireStatus(t, "create PUB", apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/projects",
+	requireStatus(t, "create PUB", apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": "PUB", "name": "Public project"}, "alice"), http.StatusCreated, "")
 	wide := personTokenListing(t, f, "alice", "ANS")
 	narrow := personTokenListing(t, f, "alice", "PUB")
@@ -1634,7 +1634,7 @@ func TestAnIssuesCheckInReadsItsSessionsTitleByTheAccessOfItsSnapshot(t *testing
 			view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
 			f.clock.Advance(2 * time.Hour)
 			f.recorded(t, "the session records its reminder", f.Issue, view.ID, apitest.AnswersSession)
-			requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
+			requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
 			testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
 			const title = "The private agent"
 			apitest.SeedExec(t, f.Database, "the title of the session", `insert into session_titles (session_id, title, titled_at) values ($1, $2, now())
@@ -1757,7 +1757,7 @@ func TestAKeptCheckInAnswerReadsItsSessionTitleAgain(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
-	requireStatus(t, "create a project", f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
+	requireStatus(t, "create a project", f.send(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
 	const title = "The title of a session that turns private"
 	apitest.SeedExec(t, f.Database, "title the session", `insert into session_titles (session_id, title, titled_at) values ($1, $2, now())
 		on conflict (session_id) do update set title = excluded.title`, apitest.AnswersSession, title)
@@ -1848,7 +1848,7 @@ func TestAKeptCheckInAnswerJudgesItsSessionTitleInOneSnapshot(t *testing.T) {
 	f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{Tracer: gate})
 	f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
 	for _, project := range []string{"OPEN", "PRIV"} {
-		requireStatus(t, "create "+project, f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}, "alice"), http.StatusCreated, "")
+		requireStatus(t, "create "+project, f.send(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project}, "alice"), http.StatusCreated, "")
 	}
 	const title = "The title of a session hidden during the whole repeat"
 	apitest.SeedExec(t, f.Database, "title the session", `insert into session_titles (session_id, title, titled_at) values ($1, $2, now())
@@ -2106,9 +2106,9 @@ func TestAHiddenReminderDoesNotWaitForTheIssueLock(t *testing.T) {
 func TestAPersonalTokensListHoldsACheckInWriteToTheProjectsItSees(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
-	requireStatus(t, "create PUB", apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/projects",
+	requireStatus(t, "create PUB", apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/projects",
 		map[string]any{"key": "PUB", "name": "A public project"}, "alice"), http.StatusCreated, "")
-	created := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues",
+	created := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/issues",
 		map[string]string{"project": "PUB", "title": "A public issue", "spec": "The public issue's spec."}, "alice")
 	requireStatus(t, "create the public issue", created, http.StatusCreated, "")
 	public := apitest.DecodeBody[model.Issue](t, created).Key
@@ -2232,7 +2232,7 @@ func TestAReopenThatOpensTheParentStartsTheParentsInterval(t *testing.T) {
 
 func (f checkInFixture) childOf(t *testing.T, parent, title string) string {
 	t.Helper()
-	response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": "ANS", "title": title, "parent": parent, "force": true,
 	}, "alice")
 	requireStatus(t, "file "+title, response, http.StatusCreated, "")
@@ -2286,8 +2286,8 @@ func TestAReminderLeavesTheIssueAsItWas(t *testing.T) {
 		})
 	}
 	before := readIssue("before the reminder")
-	requireStatus(t, "bob reads the issue", apitest.DispatchRequest(t, f.Handler, http.MethodPut, "/api/v1/me/issues/"+f.Issue+"/state",
-		map[string]int{"last_read_seq": before.lastSeq}, "bob"), http.StatusOK, "")
+	requireStatus(t, "bob reads the issue", apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v2/me/marks",
+		map[string]any{"items": []map[string]any{{"kind": "issue", "id": f.Issue, "last_read_seq": before.lastSeq}}}, "bob"), http.StatusOK, "")
 	if !unread("alice's unread issues", "alice") || unread("bob's unread issues before the reminder", "bob") {
 		t.Fatalf("before the reminder the unread filter does not tell alice, who never read %s, from bob, who read it", f.Issue)
 	}

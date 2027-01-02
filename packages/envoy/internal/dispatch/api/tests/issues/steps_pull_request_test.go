@@ -39,28 +39,22 @@ func putStepAt(t *testing.T, handler http.Handler, version, issue, id string, bo
 func pullRequestsRead(t *testing.T, handler http.Handler, issue string) map[string]map[string]string {
 	t.Helper()
 	reads := map[string]map[string]string{}
-	v1 := apitest.WantStatus(t, "the /api/v1 read", apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice"), http.StatusOK)
-	var tasks struct {
-		Tasks []struct {
-			Steps []json.RawMessage `json:"steps"`
-		} `json:"tasks"`
+	whole := apitest.WantStatus(t, "the runs read", apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/runs", nil, "alice"), http.StatusOK)
+	var answer struct {
+		Runs []json.RawMessage `json:"runs"`
 	}
-	if err := json.Unmarshal(v1.Body.Bytes(), &tasks); err != nil {
-		t.Fatalf("decode the /api/v1 read %s: %v", v1.Body.String(), err)
+	if err := json.Unmarshal(whole.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the runs read %s: %v", whole.Body.String(), err)
 	}
-	var v1Runs []json.RawMessage
-	for _, task := range tasks.Tasks {
-		v1Runs = append(v1Runs, task.Steps...)
-	}
-	v2 := apitest.WantStatus(t, "the /api/v2 read", apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/steps?limit=200", nil, "alice"), http.StatusOK)
+	v2 := apitest.WantStatus(t, "the steps read", apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/steps?limit=200", nil, "alice"), http.StatusOK)
 	var listed struct {
 		Items []json.RawMessage `json:"items"`
 	}
 	if err := json.Unmarshal(v2.Body.Bytes(), &listed); err != nil {
-		t.Fatalf("decode the /api/v2 read %s: %v", v2.Body.String(), err)
+		t.Fatalf("decode the steps read %s: %v", v2.Body.String(), err)
 	}
 	for name, runs := range map[string][]json.RawMessage{
-		"GET /api/v1/issues/{key}/steps": v1Runs,
+		"GET /api/v2/issues/{key}/runs":  answer.Runs,
 		"GET /api/v2/issues/{key}/steps": listed.Items,
 	} {
 		reads[name] = map[string]string{}
@@ -189,7 +183,7 @@ func TestAStepWriteRefusesAPullRequestOutsideItsForm(t *testing.T) {
 					apitest.RequireRefused(t, response, apicode.StepInput.Status(), apicode.StepInput.Name())
 				})
 			}
-			if got := pullRequestsRead(t, handler, issue)["GET /api/v1/issues/{key}/steps"][id]; got != "null null" {
+			if got := pullRequestsRead(t, handler, issue)["GET /api/v2/issues/{key}/runs"][id]; got != "null null" {
 				t.Fatalf("the refused writes left repo and pull_request %s, want null null", got)
 			}
 			if got := putStepAt(t, handler, version, issue, id, apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"repo": "acme/widgets", "pull_request": 12})); got != `"acme/widgets" 12` {

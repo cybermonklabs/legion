@@ -71,7 +71,7 @@ func TestTheDaemonWritesAStepAndAReaderReadsIt(t *testing.T) {
 	if got := apitest.AsJSON(t, ended); got != apitest.AsJSON(t, want) {
 		t.Fatalf("the end's answer is\n%s\nwant the record as the read lists it\n%s", got, apitest.AsJSON(t, want))
 	}
-	raw := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice").Body.String()
+	raw := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/runs", nil, "alice").Body.String()
 	for _, absent := range []string{`"returned_to":null`, `"report":null`} {
 		if !strings.Contains(raw, absent) {
 			t.Fatalf("the read %s does not carry %s", raw, absent)
@@ -140,10 +140,11 @@ func TestStepsWithholdRosterOnlyConversation(t *testing.T) {
 	tour.AgentStream.SetHistory(liveSession, contracts.AgentStreamHistoryProbe,
 		[]byte(`{"v":1,"kind":"history","session_id":"`+liveSession+`","frames":[]}`))
 	roster := apitest.WantStatus(t, "read the actual roster", apitest.DispatchRequest(t, tour.Handler,
-		http.MethodGet, "/api/v1/agents", nil, "alice"), http.StatusOK)
-	rows := apitest.DecodeBody[[]struct {
+		http.MethodGet, "/api/v2/agents", nil, "alice"), http.StatusOK)
+	page := apitest.DecodeBody[core.PageForTest[struct {
 		Session string `json:"session_id"`
-	}](t, roster)
+	}]](t, roster)
+	rows := page.Items
 	listed := func(session string) bool {
 		for _, row := range rows {
 			if row.Session == session {
@@ -152,7 +153,7 @@ func TestStepsWithholdRosterOnlyConversation(t *testing.T) {
 		}
 		return false
 	}
-	if len(rows) != 2 || !listed(rosterOnly) || !listed(liveSession) {
+	if page.Total != 2 || len(rows) != 2 || !listed(rosterOnly) || !listed(liveSession) {
 		t.Fatalf("roster = %s, want %q and %q", roster.Body, rosterOnly, liveSession)
 	}
 
@@ -561,9 +562,9 @@ func TestAnUnknownIssueReadsAsTheIssueRead(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "An issue Legion never ran")
 
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/LEG-999", nil, "alice")
-	apitest.RequireRefused(t, read, http.StatusNotFound, "NOT_FOUND")
-	steps := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/LEG-999/steps", nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/LEG-999", nil, "alice")
+	apitest.RequireRefused(t, read, http.StatusNotFound, "ISSUE_NOT_FOUND")
+	steps := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/LEG-999/runs", nil, "alice")
 	if steps.Code != read.Code || strings.TrimSpace(steps.Body.String()) != strings.TrimSpace(read.Body.String()) {
 		t.Fatalf("the steps of LEG-999: status=%d body=%s, want the issue read's status=%d body=%s",
 			steps.Code, steps.Body.String(), read.Code, read.Body.String())
@@ -572,8 +573,8 @@ func TestAnUnknownIssueReadsAsTheIssueRead(t *testing.T) {
 		t.Fatalf("the steps of LEG-999 answer the router's refusal %q, want the handler's", refusal.Error)
 	}
 
-	held := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice")
-	if want := `{"issue":"` + issue + `","tasks":[]}`; held.Code != http.StatusOK || strings.TrimSpace(held.Body.String()) != want {
+	held := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/runs", nil, "alice")
+	if want := `{"issue":"` + issue + `","tasks":[],"runs":[],"attestations":[],"holders":[],"holders_revision":0,"next":null}`; held.Code != http.StatusOK || strings.TrimSpace(held.Body.String()) != want {
 		t.Fatalf("the steps of %s, which no step ran on: status=%d body=%s, want 200 %s", issue, held.Code,
 			held.Body.String(), want)
 	}
@@ -592,7 +593,7 @@ func TestTheStepsOfAnUnknownIssueAreNotFoundEvenWhereThePlanReadFails(t *testing
 			t.Parallel()
 			handler, _, _ := testserver.NewTestServer(t, row.options)
 			for path, code := range map[string]string{
-				"/api/v1/issues/LEG-999/steps":      "NOT_FOUND",
+				"/api/v2/issues/LEG-999/runs":       "ISSUE_NOT_FOUND",
 				"/api/v2/issues/LEG-999/steps":      "ISSUE_NOT_FOUND",
 				"/api/v2/issues/LEG-999/step-tasks": "ISSUE_NOT_FOUND",
 			} {
@@ -801,13 +802,8 @@ func TestAFencedWriteAfterAStepWriteLands(t *testing.T) {
 	} else {
 		apitest.OwnedByNoIssue(t, issue, recorded)
 	}
-	fenced := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue,
-		map[string]any{"title": "Written beside a run", "expected_sequence": reading}, "alice")
-	if fenced.Code != http.StatusOK {
-		t.Fatalf("the write fenced on %d after a step write: status=%d body=%s, want 200: a step record is no event of the issue",
-			reading, fenced.Code, fenced.Body.String())
-	}
-	refused := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue,
+	apitest.ChangeIssue(t, handler, issue, map[string]any{"title": "Written beside a run", "expected_sequence": reading}, "alice")
+	refused := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue,
 		map[string]any{"title": "Written after a person's write", "expected_sequence": reading}, "alice")
 	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CHANGED" {
 		t.Fatalf("the write fenced on %d after a person's write: status=%d body=%s, want 409 ISSUE_CHANGED",
@@ -1882,7 +1878,7 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 	}
 }
 
-// Two runs carry one agent name and two sessions. The Steps read names each run's own session as one
+// Two runs carry one agent name and two sessions. The runs read names each run's own session as one
 // a reader can open only while the reader may see where that conversation began, never the agent
 // name and never a session with no conversation.
 func TestStepsNameEachRunsOwnReadableConversation(t *testing.T) {
@@ -1918,19 +1914,17 @@ func TestStepsNameEachRunsOwnReadableConversation(t *testing.T) {
 	read := func(login string, want ...string) {
 		t.Helper()
 		response := apitest.WantStatus(t, "the steps of "+issue+" as "+login,
-			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, login), http.StatusOK)
-		steps := apitest.DecodeBody[model.IssueSteps](t, response)
-		if !slices.Equal(steps.ConversationSessions, want) {
-			t.Errorf("%s reads conversation_sessions %q, want %q", login, steps.ConversationSessions, want)
+			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/runs?include=conversation_sessions", nil, login), http.StatusOK)
+		answer := apitest.DecodeBody[apiissues.IssueRuns](t, response)
+		if answer.ConversationSessions == nil || !slices.Equal(*answer.ConversationSessions, want) {
+			t.Errorf("%s reads conversation_sessions %s, want %q", login, apitest.AsJSON(t, answer.ConversationSessions), want)
 		}
 		recorded := map[string]string{}
-		for _, task := range steps.Tasks {
-			for _, run := range task.Steps {
-				if run.Agent != agent {
-					t.Errorf("run %s reads agent %q, want %q", run.ID, run.Agent, agent)
-				}
-				recorded[run.ID] = run.Session
+		for _, run := range answer.Runs {
+			if run.Agent != agent {
+				t.Errorf("run %s reads agent %q, want %q", run.ID, run.Agent, agent)
 			}
+			recorded[run.ID] = run.Session
 		}
 		if !maps.Equal(recorded, runs) {
 			t.Errorf("%s reads the runs' sessions %v, want %v", login, recorded, runs)

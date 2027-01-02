@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,28 +46,16 @@ func requireReach(t *testing.T, handler http.Handler, key, status, holder, reaso
 		return *value
 	}
 	want := "route_status=" + orNull(status) + " route_holder=" + orNull(holder) + " route_status_reason=" + orNull(reason)
-	reads := func(issue apitest.RoutedIssue) string {
-		return "route_status=" + text(issue.RouteStatus) + " route_holder=" + text(issue.RouteHolder) +
-			" route_status_reason=" + text(issue.RouteStatusReason)
+	reads := func(reach model.IssueRouteReach) string {
+		return "route_status=" + text(reach.RouteStatus) + " route_holder=" + text(reach.RouteHolder) +
+			" route_status_reason=" + text(reach.RouteStatusReason)
 	}
-	detail := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-	if detail.Code != http.StatusOK {
-		t.Fatalf("read %s: status=%d body=%s", key, detail.Code, detail.Body.String())
-	}
-	if got := reads(apitest.DecodeBody[apitest.RoutedIssue](t, detail)); got != want {
+	_, detail := apitest.ReadIssuePart[model.IssueRouteReach](t, handler, key, "reach", "alice")
+	if got := reads(detail); got != want {
 		t.Fatalf("GET /issues/%s reads %s, want %s", key, got, want)
 	}
 	for _, listing := range []string{"project=TEST", "pinned=true"} {
-		list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+listing, nil, "alice")
-		if list.Code != http.StatusOK {
-			t.Fatalf("list issues ?%s: status=%d body=%s", listing, list.Code, list.Body.String())
-		}
-		rows := apitest.DecodeBody[[]apitest.RoutedIssue](t, list)
-		row := slices.IndexFunc(rows, func(issue apitest.RoutedIssue) bool { return issue.Key == key })
-		if row < 0 {
-			t.Fatalf("?%s has no row for %s", listing, key)
-		}
-		if got := reads(rows[row]); got != want {
+		if got := reads(apitest.ListedIssue(t, handler, listing, key).IssueRouteReach); got != want {
 			t.Fatalf("the ?%s row for %s reads %s, want %s", listing, key, got, want)
 		}
 	}
@@ -141,11 +128,11 @@ func TestRouteStatusIsUnknownWithoutAConfiguredListener(t *testing.T) {
 }
 
 // An issue with no route has no route_status, whichever way it is read, and the reads that judge
-// no route cost no listener call: the detail and the page of a listing (finishIssueListing reads the
-// roster only for a routed row). The unpaged listings (`?project=TEST`, the pinned list) stream,
-// and a stream resolves the roster once before it holds its connection, whether or not a row is
-// routed: each of those two reads makes one listener call, where the TTLs of this server are zero,
-// and shows the issue with a null route_status as before.
+// no route cost no listener call: the detail and the page of a listing (enrichIssueListV2 reads the
+// roster only for a row that names an agent). The unpaged listings of /api/v1 (`?project=TEST`, the
+// pinned list) stream, and a stream resolves the roster once before it holds its connection, whether
+// or not a row is routed: each of those two reads makes one listener call, where the TTLs of this
+// server are zero, and shows the issue with a null route_status.
 func TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall(t *testing.T) {
 	t.Parallel()
 	roster := &apitest.FakeRoster{}
@@ -153,11 +140,11 @@ func TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall(t *testing.T) {
 	key := apitest.RoutedIssueKey(t, handler, "")
 
 	before := roster.Lookups.Load()
-	detail := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+	detail := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?include=reach", nil, "alice")
 	if detail.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", key, detail.Code, detail.Body.String())
 	}
-	page := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&limit=50", nil, "alice")
+	page := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=TEST&limit=50", nil, "alice")
 	if page.Code != http.StatusOK {
 		t.Fatalf("list issues ?project=TEST&limit=50: status=%d body=%s", page.Code, page.Body.String())
 	}
@@ -165,10 +152,17 @@ func TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall(t *testing.T) {
 		t.Fatalf("reading an unrouted issue's detail and page made %d listener calls, want 0", calls)
 	}
 
-	before = roster.Lookups.Load()
 	requireReach(t, handler, key, "", "", "")
+
+	before = roster.Lookups.Load()
+	for _, listing := range []string{"project=TEST", "pinned=true"} {
+		row, found := issuestest.ListedRow(issuestest.V1ListedIssues(t, handler, listing), key)
+		if !found || row.RouteStatus != nil || row.RouteHolder != nil || row.RouteStatusReason != nil {
+			t.Fatalf("the streamed ?%s row for %s (found %t) reads %s, want each route member null", listing, key, found, apitest.AsJSON(t, row.IssueRouteReach))
+		}
+	}
 	if calls := roster.Lookups.Load() - before; calls != 2 {
-		t.Fatalf("reading an unrouted issue's detail and its two streamed listings made %d listener calls, want 2: one resolution before each stream", calls)
+		t.Fatalf("reading an unrouted issue's two streamed listings made %d listener calls, want 2: one resolution before each stream", calls)
 	}
 }
 
@@ -194,7 +188,7 @@ func TestIssueListResolvesEveryRouteWithOneListenerCall(t *testing.T) {
 	seedRoutedIssues(t, handler, database, 200)
 	before := roster.Lookups.Load()
 
-	list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice")
+	list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=TEST&limit=250", nil, "alice")
 	if list.Code != http.StatusOK {
 		t.Fatalf("list issues: status=%d body=%s", list.Code, list.Body.String())
 	}
@@ -202,7 +196,7 @@ func TestIssueListResolvesEveryRouteWithOneListenerCall(t *testing.T) {
 		t.Fatalf("listing 200 routed issues made %d listener calls, want exactly 1", calls)
 	}
 	counts := map[string]int{}
-	for _, row := range apitest.DecodeBody[[]apitest.RoutedIssue](t, list) {
+	for _, row := range apitest.DecodeBody[core.PageForTest[apitest.RoutedIssue]](t, list).Items {
 		if row.Route == nil {
 			continue
 		}
@@ -233,9 +227,7 @@ func TestRouteStatusFilterListsOnlyOpenIssuesInThatState(t *testing.T) {
 	gone := apitest.RoutedIssueKey(t, handler, "session:ses-gone")
 	apitest.RoutedIssueKey(t, handler, "")
 	closed := apitest.RoutedIssueKey(t, handler, "role:platform-po")
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+closed, map[string]string{"status": "done"}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("close %s: status=%d body=%s", closed, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, closed, map[string]string{"status": "done"}, "alice")
 
 	type filtered struct {
 		keys    []string
@@ -244,7 +236,7 @@ func TestRouteStatusFilterListsOnlyOpenIssuesInThatState(t *testing.T) {
 	list := func(filter string) filtered {
 		t.Helper()
 		before := roster.Lookups.Load()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=TEST&route_status="+filter, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("filter %s: status=%d body=%s", filter, response.Code, response.Body.String())
 		}
@@ -252,7 +244,7 @@ func TestRouteStatusFilterListsOnlyOpenIssuesInThatState(t *testing.T) {
 			t.Fatalf("filter %s made %d listener calls, want 1", filter, calls)
 		}
 		got := filtered{reasons: map[string]int{}}
-		for _, row := range apitest.DecodeBody[[]apitest.RoutedIssue](t, response) {
+		for _, row := range apitest.DecodeBody[core.PageForTest[apitest.RoutedIssue]](t, response).Items {
 			if row.RouteStatus == nil || *row.RouteStatus != filter {
 				t.Fatalf("filter %s returned %s", filter, row.Key)
 			}
@@ -279,13 +271,13 @@ func TestRouteStatusFilterListsOnlyOpenIssuesInThatState(t *testing.T) {
 		t.Fatalf("route_status=live returned %v, want [%s]", got, held)
 	}
 
-	invalid := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status=held", nil, "alice")
+	invalid := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=TEST&route_status=held", nil, "alice")
 	if invalid.Code != http.StatusBadRequest {
 		t.Fatalf("route_status=held: status=%d body=%s, want 400", invalid.Code, invalid.Body.String())
 	}
 
 	roster.Down.Store(true)
-	blind := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status=no_holder", nil, "alice")
+	blind := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=TEST&route_status=no_holder", nil, "alice")
 	if blind.Code != http.StatusServiceUnavailable || !strings.Contains(blind.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("route_status=no_holder with the listener down: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", blind.Code, blind.Body.String())
 	}
@@ -296,7 +288,7 @@ func TestRouteStatusFilterListsOnlyOpenIssuesInThatState(t *testing.T) {
 	roster.Down.Store(false)
 	roster.Refilling.Store(true)
 	for _, filter := range []string{"no_holder", "live"} {
-		target := "/api/v1/issues?project=TEST&route_status=" + filter
+		target := "/api/v2/issues?project=TEST&route_status=" + filter
 		testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), target, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), "7")
 	}
 	if got := list("unknown"); len(got.keys) != 3 || got.reasons["refilling"] != 3 {
@@ -483,41 +475,28 @@ func TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive(t *testing.T) {
 	}
 }
 
-func TestARouteStatusFilterNeedsTheListenerForASessionsClaimAlone(t *testing.T) {
+// The filter keeps only issues with a route, so an issue without one needs no listener, whoever
+// claims it.
+func TestARouteStatusFilterNeedsNoListenerForAClaimWithoutARoute(t *testing.T) {
 	t.Parallel()
 	roster := &apitest.FakeRoster{}
 	roster.Down.Store(true)
 	handler, database := testserver.RouteStatusServer(t, roster)
 	key := apitest.RoutedIssueKey(t, handler, "")
-	for _, c := range []struct {
-		holder string
-		status int
-		body   string
-	}{
-		{"user", http.StatusOK, "[]"},
-		{"session", http.StatusServiceUnavailable, `"code":"ENVOY_UNAVAILABLE"`},
-	} {
-		if _, err := database.Pool.Exec(t.Context(), `update issues set claimed_by = jsonb_build_object('kind', $2::text, 'id', 'holder-1'), claimed_at = now() where key = $1`, key, c.holder); err != nil {
-			t.Fatalf("claim %s as a %s: %v", key, c.holder, err)
+	for _, holder := range []string{"user", "session"} {
+		if _, err := database.Pool.Exec(t.Context(), `update issues set claimed_by = jsonb_build_object('kind', $2::text, 'id', 'holder-1'), claimed_at = now() where key = $1`, key, holder); err != nil {
+			t.Fatalf("claim %s as a %s: %v", key, holder, err)
 		}
 		for _, filter := range []string{"live", "holder_unresponsive", "no_holder"} {
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter, nil, "alice")
-			if response.Code != c.status || !strings.Contains(response.Body.String(), c.body) {
-				t.Errorf("route_status=%s with the listener down and one issue, which a %s claims and which has no route: status=%d body=%s, want %d %s",
-					filter, c.holder, response.Code, response.Body.String(), c.status, c.body)
+			if rows := issueListPage(t, handler, "project=TEST&route_status="+filter).Items; rows == nil || len(rows) != 0 {
+				t.Errorf("route_status=%s with the listener down and one issue, which a %s claims and which has no route, lists %#v, want an empty list",
+					filter, holder, rows)
 			}
 		}
 	}
 }
 
-var routeFilterForms = map[string]func(t *testing.T, handler http.Handler, query string) []displaymodel.IssueSummary{
-	"": issuestest.V1ListedIssues,
-	"&limit=50": func(t *testing.T, handler http.Handler, query string) []displaymodel.IssueSummary {
-		t.Helper()
-		page, _ := issuestest.ReadPage(t, handler, query)
-		return page.Issues
-	},
-}
+var routeFilterForms = []string{"", "&limit=50"}
 
 // The filter's lists hold no closed issue, so a closed issue's route needs no listener.
 func TestARouteStatusFilterNeedsNoListenerForAClosedIssuesRoute(t *testing.T) {
@@ -529,9 +508,7 @@ func TestARouteStatusFilterNeedsNoListenerForAClosedIssuesRoute(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `update issues set claimed_by = '{"kind":"user","id":"alice"}', claimed_at = now() where key = $1`, open); err != nil {
 		t.Fatalf("claim %s as a person: %v", open, err)
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+closed, map[string]string{"status": "done"}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("close %s: status=%d body=%s", closed, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, closed, map[string]string{"status": "done"}, "alice")
 	for _, listener := range []struct {
 		state           string
 		refilling, down bool
@@ -539,8 +516,8 @@ func TestARouteStatusFilterNeedsNoListenerForAClosedIssuesRoute(t *testing.T) {
 		roster.Refilling.Store(listener.refilling)
 		roster.Down.Store(listener.down)
 		for _, filter := range []string{"live", "holder_unresponsive", "no_holder", "unknown"} {
-			for form, listed := range routeFilterForms {
-				if rows := listed(t, handler, "project=TEST&route_status="+filter+form); rows == nil || len(rows) != 0 {
+			for _, form := range routeFilterForms {
+				if rows := issueListPage(t, handler, "project=TEST&route_status="+filter+form).Items; rows == nil || len(rows) != 0 {
 					t.Errorf("route_status=%s%s while the listener %s lists %#v, want an empty list", filter, form, listener.state, rows)
 				}
 			}
@@ -559,11 +536,11 @@ func TestARouteStatusFilterFailsOnlyWhereItKeepsAClaimThatDoesNotDecode(t *testi
 	if _, err := database.Pool.Exec(t.Context(), `update issues set claimed_by = '[]', claimed_at = now() where key = $1`, broken); err != nil {
 		t.Fatalf("store a claim of %s that does not decode: %v", broken, err)
 	}
-	for form, listed := range routeFilterForms {
-		if kept := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status=live"+form, nil, "alice"); kept.Code != http.StatusInternalServerError {
+	for _, form := range routeFilterForms {
+		if kept := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=TEST&route_status=live"+form, nil, "alice"); kept.Code != http.StatusInternalServerError {
 			t.Errorf("route_status=live%s, which keeps %s: status=%d body=%s, want 500", form, broken, kept.Code, kept.Body.String())
 		}
-		if keys := issuestest.SummaryKeys(listed(t, handler, "project=TEST&route_status=no_holder"+form)); !slices.Equal(keys, []string{unheld}) {
+		if keys := issuestest.SummaryKeys(issueListPage(t, handler, "project=TEST&route_status=no_holder"+form).Items); !slices.Equal(keys, []string{unheld}) {
 			t.Errorf("route_status=no_holder%s, which leaves %s out, lists %v, want %s alone", form, broken, keys, unheld)
 		}
 	}
@@ -586,7 +563,7 @@ func TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases(t *testing.T) 
 		t.Fatalf("make the route_roster row unreadable: %v", err)
 	}
 	for _, filter := range []string{"live", "no_holder"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=TEST&route_status="+filter, nil, "alice")
 		code := apitest.DecodeBody[struct {
 			Code string `json:"code"`
 		}](t, response).Code
@@ -664,7 +641,7 @@ func TestAListenerFailureOneServerMetReadsUnknownOnTheOther(t *testing.T) {
 	if got := apitest.DetailReach(t, other, key); got != "unknown null" {
 		t.Fatalf("the second server reads %s inside the silence the first stored, want unknown null", got)
 	}
-	blind := apitest.DispatchRequest(t, other, http.MethodGet, "/api/v1/issues?project=TEST&route_status=no_holder", nil, "alice")
+	blind := apitest.DispatchRequest(t, other, http.MethodGet, "/api/v2/issues?project=TEST&route_status=no_holder", nil, "alice")
 	if blind.Code != http.StatusServiceUnavailable {
 		t.Fatalf("route_status=no_holder on the second server inside the silence: status=%d body=%s, want 503", blind.Code, blind.Body.String())
 	}
