@@ -23,7 +23,7 @@ var discardInput = func(fd int) error {
 }
 
 func processGroupOrphaned() (bool, error) {
-	self, err := readProcStat(unix.Getpid())
+	self, err := readStat("self")
 	if err != nil {
 		return false, err
 	}
@@ -60,14 +60,14 @@ func processGroupOrphaned() (bool, error) {
 const pfExiting = 0x4
 
 func sessionLeaderGone() (bool, error) {
-	sid, err := unix.Getsid(0)
+	self, err := readStat("self")
 	if err != nil {
 		return false, err
 	}
-	if sid == 0 || sid == unix.Getpid() {
+	if self.session == 0 || self.session == self.pid {
 		return false, nil
 	}
-	leader, err := readProcStat(sid)
+	leader, err := readProcStat(self.session)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH) {
 		return true, nil
 	}
@@ -83,27 +83,33 @@ type procStat struct {
 	flags                    uint64
 }
 
-func readProcStat(pid int) (procStat, error) {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+func readProcStat(pid int) (procStat, error) { return readStat(strconv.Itoa(pid)) }
+
+func readStat(name string) (procStat, error) {
+	path := "/proc/" + name + "/stat"
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return procStat{}, err
 	}
-	end := bytes.LastIndexByte(data, ')')
-	if end < 0 || end+2 > len(data) {
-		return procStat{}, fmt.Errorf("read /proc/%d/stat: no command name", pid)
+	start, end := bytes.IndexByte(data, ' '), bytes.LastIndexByte(data, ')')
+	if start < 0 || end < start || end+2 > len(data) {
+		return procStat{}, fmt.Errorf("read %s: no command name", path)
 	}
 	fields := bytes.Fields(data[end+2:])
 	if len(fields) < 7 || len(fields[0]) != 1 {
-		return procStat{}, fmt.Errorf("read /proc/%d/stat: %q", pid, data)
+		return procStat{}, fmt.Errorf("read %s: %q", path, data)
 	}
-	s := procStat{pid: pid, state: fields[0][0]}
+	s := procStat{state: fields[0][0]}
+	if s.pid, err = strconv.Atoi(string(data[:start])); err != nil {
+		return procStat{}, fmt.Errorf("read %s: %w", path, err)
+	}
 	for i, field := range []*int{&s.ppid, &s.pgrp, &s.session} {
 		if *field, err = strconv.Atoi(string(fields[i+1])); err != nil {
-			return procStat{}, fmt.Errorf("read /proc/%d/stat: %w", pid, err)
+			return procStat{}, fmt.Errorf("read %s: %w", path, err)
 		}
 	}
 	if s.flags, err = strconv.ParseUint(string(fields[6]), 10, 64); err != nil {
-		return procStat{}, fmt.Errorf("read /proc/%d/stat: %w", pid, err)
+		return procStat{}, fmt.Errorf("read %s: %w", path, err)
 	}
 	return s, nil
 }

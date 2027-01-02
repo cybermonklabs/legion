@@ -1,0 +1,15 @@
+# c-socket part (1), a socket path on which nothing listens, on each socket kind: the same exit 1
+# after the 10 s bound and before 12 s, and no request to the listener or the broker.
+env ENVOY_TEST_ANCESTRY=omp
+fake-start listener ENVOY_URL
+socket-dead ENVOY_AGENT_SOCKET
+
+envoy-timed 10000 12000 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
+! stdout .
+stderr '"code":"not_connected"'
+stderr '"applied":"no"'
+fake-idle listener
+broker-trades none
+
+-- body.txt --
+hello

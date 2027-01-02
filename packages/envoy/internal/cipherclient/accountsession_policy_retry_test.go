@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -83,7 +84,7 @@ func TestPolicyStaleAccountGrant(t *testing.T) {
 				}))
 				session, err := NewAccountSession(AccountSessionConfig{
 					Broker: cipheraddr.New(broker), Account: sessionAccount, Session: "session", Reason: "test rollout",
-					HTTP: &http.Client{Transport: transport}, Log: slog.New(slog.NewTextHandler(&logs, nil)),
+					HTTP: &http.Client{Transport: transport}, Log: slog.New(slog.NewTextHandler(&logs, nil)), Getenv: os.Getenv,
 				})
 				require.NoError(t, err)
 				key, err := proof.NewKey()

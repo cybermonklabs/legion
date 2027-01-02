@@ -63,7 +63,7 @@ func newPendingRigOf(t *testing.T, secret string, setup func(*renewalRig), optio
 	if setup != nil {
 		setup(r.renewalRig)
 	}
-	code, stdout, stderr := r.as("session-a", "request", secret, "--reason", "read the invoices", "--ttl", firstTTL, "--json")
+	code, stdout, stderr := r.as(sessionA, "request", secret, "--reason", "read the invoices", "--ttl", firstTTL, "--json")
 	if code != exitPending {
 		t.Fatalf("session A's request: exit %d, stdout %q, stderr %q; want %d", code, stdout, stderr, exitPending)
 	}
@@ -81,6 +81,7 @@ func (r *pendingRig) releasedGrants() []string {
 
 func (r *pendingRig) as(session string, args ...string) (int, string, string) {
 	r.t.Helper()
+	runUnderOhMyPi(r.t, r.machine)
 	r.machine.env["OMP_SESSION_ID"] = session
 	return r.machine.run(args...)
 }
@@ -107,14 +108,14 @@ func TestAUseCommandIsServedByItsLiveGrantBeforeAnotherLifetimesPendingRequest(t
 	if !live {
 		t.Fatalf("session A's approved grant %q is not live", grant)
 	}
-	code, stdout, stderr := rig.as("session-a", useTestSecret(otherTTL, "0s")...)
+	code, stdout, stderr := rig.as(sessionA, useTestSecret(otherTTL, "0s")...)
 	got := rig.requests()
 	other := firstOr(got[min(1, len(got)):])
 	if code != exitPending || stdout != "" || len(got) != 2 || other.State != "pending" || !strings.Contains(stderr, other.ID+" to ") {
 		t.Fatalf("session B's use command for another lifetime: exit %d, stdout %q, stderr %q, requests %+v; want %d, its own request pending", code, stdout, stderr, got, exitPending)
 	}
 	before := rig.asks.Load()
-	code, stdout, stderr = rig.as("session-a", useTestSecret(firstTTL, "0s")...)
+	code, stdout, stderr = rig.as(sessionA, useTestSecret(firstTTL, "0s")...)
 	if code != 0 || !ranWithTheValue(stdout) || strings.Contains(stderr, other.ID) {
 		t.Fatalf("session A's use command beside B's pending request %s: exit %d, stdout %q, stderr %q; want its child run on its live grant %s, with no word of B's request", other.ID, code, stdout, stderr, grant)
 	}
@@ -147,7 +148,7 @@ func TestAUseCommandJoinsAPendingRequestOfItsLifetime(t *testing.T) {
 			before := rig.asks.Load()
 			if row.decide == nil {
 				for range 2 {
-					code, stdout, stderr := rig.as("session-a", useTestSecret(firstTTL, "0s")...)
+					code, stdout, stderr := rig.as(sessionA, useTestSecret(firstTTL, "0s")...)
 					if code != exitPending || stdout != "" || !strings.Contains(stderr, rig.first.RequestID+" to ") || !strings.Contains(stderr, joinedLine) ||
 						!strings.Contains(stderr, "is still waiting for approval; nothing was run") || strings.Contains(stderr, "REQUEST_PENDING") {
 						t.Fatalf("session B's use command: exit %d, stdout %q, stderr %q; want %d, joined to A's request %s", code, stdout, stderr, exitPending, rig.first.RequestID)
@@ -177,7 +178,7 @@ func TestAUseCommandOfAnotherLifetimeWaitsBehindAPendingRequestAndAsksForItsOwn(
 	rig := newPendingRig(t)
 	before := rig.asks.Load()
 	for run := int32(1); run <= 21; run++ {
-		code, stdout, stderr := rig.as("session-a", useTestSecret(otherTTL, "0s")...)
+		code, stdout, stderr := rig.as(sessionA, useTestSecret(otherTTL, "0s")...)
 		if code != exitPending || stdout != "" || !strings.Contains(stderr, rig.first.RequestID+" to ") || !strings.Contains(stderr, stillBehindLine) || strings.Contains(stderr, joinedLine) ||
 			strings.Contains(stderr, "(REQUEST_PENDING)") {
 			t.Fatalf("session B's use command for another lifetime, run %d: exit %d, stdout %q, stderr %q; want %d, waiting behind A's request %s, not joined to it", run, code, stdout, stderr, exitPending, rig.first.RequestID)
@@ -202,11 +203,11 @@ func TestAUseCommandOfAnotherLifetimeWaitsBehindAPendingRequestAndAsksForItsOwn(
 func TestALiveGrantThatAppearsAfterARefusalServesTheNextRun(t *testing.T) {
 	t.Parallel()
 	rig := newPendingRig(t)
-	if code, stdout, stderr := rig.as("session-a", useTestSecret(otherTTL, "0s")...); code != exitPending || !strings.Contains(stderr, stillBehindLine) {
+	if code, stdout, stderr := rig.as(sessionA, useTestSecret(otherTTL, "0s")...); code != exitPending || !strings.Contains(stderr, stillBehindLine) {
 		t.Fatalf("session B's first use command: exit %d, stdout %q, stderr %q; want %d, refused over A's request %s", code, stdout, stderr, exitPending, rig.first.RequestID)
 	}
 	rig.broker.Decide(t, *rig.first.RecordID, true)
-	code, stdout, stderr := rig.as("session-a", "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", otherTTL, "--json")
+	code, stdout, stderr := rig.as(sessionA, "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", otherTTL, "--json")
 	var own RequestResult
 	if code != exitPending || json.Unmarshal([]byte(stdout), &own) != nil || own.RecordID == nil {
 		t.Fatalf("session C's request for B's lifetime: exit %d, stdout %q, stderr %q; want %d, pending with its record", code, stdout, stderr, exitPending)
@@ -217,7 +218,7 @@ func TestALiveGrantThatAppearsAfterARefusalServesTheNextRun(t *testing.T) {
 		t.Fatalf("session C's approved grant %q is not live", grant)
 	}
 	before := rig.asks.Load()
-	code, stdout, stderr = rig.as("session-a", useTestSecret(otherTTL, "0s")...)
+	code, stdout, stderr = rig.as(sessionA, useTestSecret(otherTTL, "0s")...)
 	if code != 0 || !ranWithTheValue(stdout) {
 		t.Fatalf("session B's next use command beside the live grant %s of its exact ask: exit %d, stdout %q, stderr %q; want its child run on that grant", grant, code, stdout, stderr)
 	}
@@ -237,14 +238,14 @@ func TestAnAskIsSentWhileARefusalRecordNamesAPendingRequest(t *testing.T) {
 	if !live {
 		t.Fatalf("session A's approved grant %q is not live", grant)
 	}
-	code, stdout, stderr := rig.as("session-b", "request", "TEST_SECRET", "--reason", "read the receipts", "--ttl", otherTTL, "--json")
+	code, stdout, stderr := rig.as(sessionB, "request", "TEST_SECRET", "--reason", "read the receipts", "--ttl", otherTTL, "--json")
 	var blocker RequestResult
 	if code != exitPending || json.Unmarshal([]byte(stdout), &blocker) != nil || blocker.RecordID == nil || blocker.RequestID == rig.first.RequestID {
 		t.Fatalf("session B's request for another lifetime: exit %d, stdout %q, stderr %q; want %d, pending with its record", code, stdout, stderr, exitPending)
 	}
-	writeRefusalRecord(t, rig, "session-a", firstTTL, blocker.RequestID)
+	writeRefusalRecord(t, rig, sessionA, firstTTL, blocker.RequestID)
 	before := rig.asks.Load()
-	code, stdout, stderr = rig.as("session-a", useTestSecret(firstTTL, "0s")...)
+	code, stdout, stderr = rig.as(sessionA, useTestSecret(firstTTL, "0s")...)
 	if code != 0 || !ranWithTheValue(stdout) || strings.Contains(stderr, blocker.RequestID) {
 		t.Fatalf("session A's use command beside its live grant %s and a refusal record naming B's pending request %s: exit %d, stdout %q, stderr %q; want its child run on its grant", grant, blocker.RequestID, code, stdout, stderr)
 	}
@@ -308,11 +309,12 @@ type waitingUse struct {
 
 func (r *pendingRig) startB(ttl, wait string) *waitingUse {
 	r.t.Helper()
-	return r.start("session-a", useTestSecret(ttl, wait)...)
+	return r.start(sessionA, useTestSecret(ttl, wait)...)
 }
 
 func (r *pendingRig) start(session string, args ...string) *waitingUse {
 	r.t.Helper()
+	runUnderOhMyPi(r.t, r.machine)
 	r.machine.env["OMP_SESSION_ID"] = session
 	use := &waitingUse{cmd: r.machine.command(args...), ended: make(chan struct{})}
 	use.cmd.Stdout, use.cmd.Stderr = &use.stdout, &use.stderr
@@ -321,7 +323,7 @@ func (r *pendingRig) start(session string, args ...string) *waitingUse {
 	}
 	go func() { _ = use.cmd.Wait(); close(use.ended) }()
 	cmd, ended := use.cmd, use.ended
-	r.t.Cleanup(func() { _ = cmd.Process.Kill(); <-ended })
+	r.t.Cleanup(func() { killGroup(cmd); <-ended })
 	return use
 }
 
@@ -401,7 +403,7 @@ func TestAUseCommandAsksOnceWhenTheRequestItJoinedEndsUndecided(t *testing.T) {
 			}
 		}},
 		{name: "cancelled by its session", end: func(t *testing.T, rig *pendingRig) {
-			if code, stdout, stderr := rig.as("session-a", "cancel", rig.first.RequestID); code != 0 {
+			if code, stdout, stderr := rig.as(sessionA, "cancel", rig.first.RequestID); code != 0 {
 				t.Fatalf("session A cancelling its request: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 			}
 		}},
@@ -491,7 +493,7 @@ func TestAnIdenticalAskBesideAPendingRequestRunsOnItsGrant(t *testing.T) {
 	rig := newAppPendingRig(t, g)
 	before := g.tokens.Load()
 	g.hold.Store(true)
-	b := rig.start("session-a", "APP_KEY", "--reason", "read the invoices", "--ttl", firstTTL, "--wait", "1m", "--", "sh", "-c", "echo ran")
+	b := rig.start(sessionA, "APP_KEY", "--reason", "read the invoices", "--ttl", firstTTL, "--wait", "1m", "--", "sh", "-c", "echo ran")
 	checked := testwait.Until(t, "the second command to join, get checked at GitHub, or exit", func() (bool, bool) {
 		select {
 		case <-g.entered:
@@ -527,7 +529,7 @@ func TestRerunsBehindAPendingRequestMintNothingAtGitHub(t *testing.T) {
 	useApp := []string{"APP_KEY", "--reason", "read the invoices", "--ttl", otherTTL, "--wait", "0s", "--", "sh", "-c", "echo ran"}
 	before, asksBefore := g.tokens.Load(), rig.asks.Load()
 	for run := 1; run <= 21; run++ {
-		if code, stdout, stderr := rig.as("session-a", useApp...); code != exitPending || stdout != "" ||
+		if code, stdout, stderr := rig.as(sessionA, useApp...); code != exitPending || stdout != "" ||
 			!strings.Contains(stderr, rig.first.RequestID+" to ") || !strings.Contains(stderr, stillBehindLine) {
 			t.Fatalf("APP_KEY use command, run %d: exit %d, stdout %q, stderr %q; want %d, waiting behind the first request %s", run, code, stdout, stderr, exitPending, rig.first.RequestID)
 		}
@@ -535,10 +537,10 @@ func TestRerunsBehindAPendingRequestMintNothingAtGitHub(t *testing.T) {
 	if minted, asked := g.tokens.Load()-before, rig.asks.Load()-asksBefore; minted != 0 || asked != 21 {
 		t.Fatalf("GitHub minted %d tokens over 21 runs behind the first request, with %d broker asks; want no mints and 21 asks", minted, asked)
 	}
-	if code, stdout, stderr := rig.as("session-a", "cancel", rig.first.RequestID); code != 0 {
+	if code, stdout, stderr := rig.as(sessionA, "cancel", rig.first.RequestID); code != 0 {
 		t.Fatalf("cancel the first request: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 	}
-	code, stdout, stderr := rig.as("session-a", useApp...)
+	code, stdout, stderr := rig.as(sessionA, useApp...)
 	got := rig.requests()
 	own := firstOr(got[min(1, len(got)):])
 	if code != exitPending || len(got) != 2 || own.State != "pending" || !strings.Contains(stderr, own.ID+" to ") {

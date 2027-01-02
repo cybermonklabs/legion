@@ -1,0 +1,111 @@
+# c-help-rights parts (2) to (6) and (8) on rightsprog, the test program of testdata/rightsprog:
+# its note delete declares a person's right, and the fake note server refuses that command to the
+# agent credential and names the right. (The trace of part (5) is help_rights_trace.txtar.)
+#   held FILE|-   before one call: a fresh state directory as XDG_STATE_HOME, with FILE written as
+#   rightsprog's file of held rights, as a sign-in writes it, or with no file
+fake-start server RIGHTSPROG_URL
+fake-route server DELETE /notes/n1 refuse.route
+env SERVER=$RIGHTSPROG_URL
+env RIGHTSPROG_TOKEN=agent-token
+
+# Part (2): with an agent credential's rights the help leaves out exactly note delete, and its last
+# line counts it and names the right.
+fake-mark server
+held agent.json
+exec $CLI_BINARY help
+stdout '^  rightsprog note list  '
+stdout '^  rightsprog note view  '
+! stdout '^  rightsprog note delete'
+stdout '^1 more command needs the right person: rightsprog help --all\n\z'
+! stderr .
+held agent.json
+exec $CLI_BINARY note --help
+stdout '^  list '
+! stdout '^  delete '
+stdout '^1 more command needs the right person: rightsprog help --all\n\z'
+fake-idle server
+
+# Part (3): note delete typed anyway with the same credential reaches the server and exits 1 with the
+# server's refusal, which names the right; never an unknown command and never exit 2.
+held agent.json
+exits 1 $CLI_BINARY note delete n1
+! stdout .
+stderr '^MISSING_RIGHT: note delete needs the right person'
+! stderr 'Unknown command'
+fake-count server DELETE /notes/n1 1
+
+# Part (4): help --all with the same rights lists every command and has no last line.
+fake-mark server
+held agent.json
+exec $CLI_BINARY help --all
+stdout '^  rightsprog note list  '
+stdout '^  rightsprog note view  '
+stdout '^  rightsprog note delete  '
+! stdout 'more commands? needs?'
+stdout '^Catalogue: rightsprog help --json\n\z'
+
+# Part (5): a person's rights list every command, with no last line.
+held person.json
+exec $CLI_BINARY help
+stdout '^  rightsprog note delete  '
+! stdout 'more commands? needs?'
+stdout '^Catalogue: rightsprog help --json\n\z'
+
+# Part (6): no held rights, with the server and with no server: every command, no last line, and
+# no request.
+held -
+exec $CLI_BINARY help
+stdout '^  rightsprog note delete  '
+! stdout 'more commands? needs?'
+fake-idle server
+env RIGHTSPROG_URL=
+held -
+exec $CLI_BINARY help
+stdout '^  rightsprog note delete  '
+! stdout 'more commands? needs?'
+env RIGHTSPROG_URL=$SERVER
+
+# Part (8): help --json prints the same bytes with an agent's rights, a person's, none and offline,
+# and names the right of each command.
+held agent.json
+exec $CLI_BINARY help --json
+cp stdout agent-catalogue.json
+stdout '"path":\["note","delete"\],"kind":"[a-z ]+","right":"person"'
+stdout '"path":\["note","list"\],"kind":"[a-z ]+","right":"none"'
+held person.json
+exec $CLI_BINARY help --json
+cmp stdout agent-catalogue.json
+held -
+exec $CLI_BINARY help --json
+cmp stdout agent-catalogue.json
+env RIGHTSPROG_URL=http://127.0.0.1:9
+held -
+exec $CLI_BINARY help --json
+cmp stdout agent-catalogue.json
+fake-idle server
+
+# Part (8): __complete offers the commands that the text help lists for the same rights.
+held agent.json
+exec $CLI_BINARY __complete note ''
+stdout '^list\t'
+stdout '^view\t'
+! stdout '^delete'
+held agent.json
+exec $CLI_BINARY __complete help note ''
+stdout '^list$'
+! stdout '^delete$'
+held person.json
+exec $CLI_BINARY __complete note ''
+stdout '^delete\t'
+held -
+exec $CLI_BINARY __complete note ''
+stdout '^delete\t'
+
+-- agent.json --
+{"rights":["agent"]}
+-- person.json --
+{"rights":["person"]}
+-- refuse.route --
+[{"status":403,"body_file":"refusal.json"}]
+-- refusal.json --
+{"code":"MISSING_RIGHT","detail":"note delete needs the right person, which this credential does not hold"}

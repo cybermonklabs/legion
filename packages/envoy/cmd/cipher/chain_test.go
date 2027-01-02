@@ -361,6 +361,8 @@ type chainRig struct {
 	binary               string
 	home, runtime, state string
 	env                  map[string]string
+	// wrap, when set, makes the command that runs the binary with its arguments.
+	wrap func(binary string, args ...string) *exec.Cmd
 }
 
 func newChainRig(t *testing.T, binary string, broker *chainBroker) *chainRig {
@@ -390,6 +392,9 @@ func (r *chainRig) getenv(name string) string { return r.env[name] }
 
 func (r *chainRig) command(args ...string) *exec.Cmd {
 	cmd := exec.Command(r.binary, args...)
+	if r.wrap != nil {
+		cmd = r.wrap(r.binary, args...)
+	}
 	cmd.Env = nil
 	for _, name := range slices.Sorted(maps.Keys(r.env)) {
 		cmd.Env = append(cmd.Env, name+"="+r.env[name])

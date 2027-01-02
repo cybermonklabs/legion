@@ -1,0 +1,39 @@
+# c-contract-output part (2) for envoy: help and help --json print the same bytes, so the same
+# commands, under no credential, under two credentials (ENVOY_TOKEN one and two) and offline
+# (ENVOY_URL names an address where nothing listens, and with no ENVOY_URL at all). No run makes a
+# request. The schema, contract_digest and build checks are TestCatalogueSchemaDigestAndBuild.
+env ENVOY_TEST_ANCESTRY=timer
+fake-start listener ENVOY_URL
+
+envoy-exit 0 help
+cp stdout help.txt
+envoy-exit 0 help --json
+cp stdout help.json
+stdout '^\{"schema":"legion-cli-catalogue/v1","program":"envoy","commands":\[\{'
+
+env ENVOY_TOKEN=token-one
+envoy-exit 0 help
+cmp stdout help.txt
+envoy-exit 0 help --json
+cmp stdout help.json
+
+env ENVOY_TOKEN=token-two
+envoy-exit 0 help
+cmp stdout help.txt
+envoy-exit 0 help --json
+cmp stdout help.json
+
+fake-idle listener
+
+env ENVOY_TOKEN=
+env ENVOY_URL=http://127.0.0.1:1
+envoy-exit 0 help
+cmp stdout help.txt
+envoy-exit 0 help --json
+cmp stdout help.json
+
+env ENVOY_URL=
+envoy-exit 0 help
+cmp stdout help.txt
+envoy-exit 0 help --json
+cmp stdout help.json

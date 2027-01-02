@@ -145,7 +145,7 @@ func (c *Client) SessionsByID(ctx context.Context, ids []string) ([]Session, err
 
 func (c *Client) listSessions(ctx context.Context, ids []string) ([]listenerwire.SessionInfo, error) {
 	call := c.newCall(http.MethodGet, "/v1/sessions")
-	rows, err := call.listener().Sessions(ctx, listenerclient.SessionsQuery{IDs: ids, Unresponsive: true})
+	rows, err := call.listener().Sessions(ctx, listenerwire.SessionsQuery{IDs: ids, IncludeUnresponsive: true})
 	refusal, err := call.outcome(err)
 	switch {
 	case err != nil:

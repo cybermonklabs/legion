@@ -451,7 +451,7 @@ func TestAHolderThatClaimsAgainWithTheSharedTokenKeepsItsRoleItsEpochAndItsPrinc
 	for _, soft := range []bool{true, false} {
 		answer := rig.callShared(t, http.MethodPost, "/v1/roles/set", jsonOf(t, map[string]any{"session_id": sidesHolder, "role": sidesRole, "soft": soft, "client_instance_id": "epoch-1"}))
 		requireStatus(t, answer, http.StatusOK, "the holder's claim with the shared token")
-		var taken roleSetResponse
+		var taken listenerwire.RoleSetResponse
 		if err := json.Unmarshal(answer.Body.Bytes(), &taken); err != nil {
 			t.Fatal(err)
 		}

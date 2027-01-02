@@ -1,0 +1,93 @@
+# c-source part (3) (verification v59 line 67) and spec v97 R7 cases 3 and 5: under a live host
+# whose session variables the caller cleared, the session has unknown identity, and session send and
+# topic publish exit 1, give the reason and say how to get a socket (ENVOY_AGENT_SOCKET). A value
+# that is not a UUID counts as no variable: image-check, and a new made-up value. Under a nested
+# PID namespace whose walk ends before a host (NSpid with two IDs, case 5), a UUID session variable
+# and a UUID CODEX_THREAD_ID alone give the same. No case sends, with or without source_session:
+# the fake listener and the fake broker record nothing.
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/messages/send sent.route
+fake-route listener POST /v1/messages/publish published.route
+broker-start
+
+# A live host (Oh My Pi) whose variables the caller cleared.
+env ENVOY_TEST_ANCESTRY=omp
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-1 --json
+! stdout .
+stderr '"code":"UNKNOWN_IDENTITY"'
+stderr '"detail":"[^"]+'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic publish notifications.team.example --message-file body.txt --idempotency-key key-2 --json
+! stdout .
+stderr '"code":"UNKNOWN_IDENTITY"'
+stderr '"detail":"[^"]+'
+stderr 'ENVOY_AGENT_SOCKET'
+
+# image-check alone under a live host.
+env DISPATCH_SESSION_ID=image-check
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-3 --json
+! stdout .
+stderr '"code":"UNKNOWN_IDENTITY"'
+stderr '"detail":"[^"]+'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic publish notifications.team.example --message-file body.txt --idempotency-key key-4 --json
+! stdout .
+stderr '"code":"UNKNOWN_IDENTITY"'
+stderr '"detail":"[^"]+'
+stderr 'ENVOY_AGENT_SOCKET'
+
+# A new made-up value that is not a UUID.
+env DISPATCH_SESSION_ID=
+env OMP_SESSION_ID=made-up-session-7
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-5 --json
+! stdout .
+stderr '"code":"UNKNOWN_IDENTITY"'
+stderr '"detail":"[^"]+'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic publish notifications.team.example --message-file body.txt --idempotency-key key-6 --json
+! stdout .
+stderr '"code":"UNKNOWN_IDENTITY"'
+stderr '"detail":"[^"]+'
+stderr 'ENVOY_AGENT_SOCKET'
+
+# Case 5, a UUID session variable.
+env ENVOY_TEST_ANCESTRY=nested
+env OMP_SESSION_ID=5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-7 --json
+! stdout .
+stderr '"code":"UNKNOWN_IDENTITY"'
+stderr '"detail":"[^"]+'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic publish notifications.team.example --message-file body.txt --idempotency-key key-8 --json
+! stdout .
+stderr '"code":"UNKNOWN_IDENTITY"'
+stderr '"detail":"[^"]+'
+stderr 'ENVOY_AGENT_SOCKET'
+
+# Case 5, a UUID CODEX_THREAD_ID alone.
+env OMP_SESSION_ID=
+env CODEX_THREAD_ID=5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-9 --json
+! stdout .
+stderr '"code":"UNKNOWN_IDENTITY"'
+stderr '"detail":"[^"]+'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic publish notifications.team.example --message-file body.txt --idempotency-key key-10 --json
+! stdout .
+stderr '"code":"UNKNOWN_IDENTITY"'
+stderr '"detail":"[^"]+'
+stderr 'ENVOY_AGENT_SOCKET'
+
+fake-idle listener
+broker-trades none
+
+-- body.txt --
+hello
+-- sent.route --
+[{"body_file":"sent.json"}]
+-- sent.json --
+{"event_id":"e-1","source":"agent","source_event_id":"","topic":"","dedupe_key":"","payload_summary":"","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"connected"}
+-- published.route --
+[{"body_file":"published.json"}]
+-- published.json --
+{"event_id":"e-2","source":"agent","source_event_id":"","topic":"notifications.team.example","dedupe_key":"","payload_summary":"","trace_id":"","recipients":2}

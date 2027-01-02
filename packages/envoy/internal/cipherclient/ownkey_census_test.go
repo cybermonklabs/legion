@@ -20,7 +20,8 @@ var machineEntryNames = []string{"MachineIdentity", "MachineKey", "NewMachineCli
 var machineEntryCallers = []string{
 	"packages/envoy/cipherclient: MachineIdentity references MachineIdentity",
 	"packages/envoy/cipherclient: MachineKey references MachineKey",
-	"packages/envoy/cmd/envoy: main references NewMachineClient",
+	"packages/envoy/listenerclient: tradedCredential references MachineIdentity",
+	"packages/envoy/listenerclient: tradedCredential references MachineKey",
 }
 
 func TestOnlyTheListedCallersTakeADeviceLoginThroughMachineIdentityOrMachineKey(t *testing.T) {

@@ -137,7 +137,7 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 			t.Fatal(err)
 		}
 		recorder = rig.postOn(t, token, "/v1/roles/set", string(claim))
-		var answer roleSetResponse
+		var answer listenerwire.RoleSetResponse
 		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &answer) != nil {
 			t.Fatalf("%s claims %s naming %s: status %d %s; want 200", gateClaimant, role, shut, recorder.Code, recorder.Body.String())
 		}
@@ -189,7 +189,7 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 			t.Fatal(err)
 		}
 		recorder = rig.postOn(t, token, "/v1/roles/set", string(claim))
-		var answer roleSetResponse
+		var answer listenerwire.RoleSetResponse
 		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &answer) != nil {
 			t.Fatalf("%s claims %s naming %s: status %d %s; want 200", gateClaimant, role, shut, recorder.Code, recorder.Body.String())
 		}

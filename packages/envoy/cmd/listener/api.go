@@ -71,12 +71,6 @@ func lastSeenOf(ctx context.Context, sessions *session.SessionRegistry, hold *pr
 	return hold.shownHeartbeat(sessionID, entry)
 }
 
-type roleSetResponse struct {
-	store.Interest
-	HolderEpoch uint64   `json:"holder_epoch,omitempty"`
-	Warnings    []string `json:"warnings,omitempty"`
-}
-
 const unwiredRepositoryWarningTimeout = 750 * time.Millisecond
 
 func writeJSON(w http.ResponseWriter, status int, value interface{}) {
@@ -2608,7 +2602,7 @@ func (d *listenerDeps) answerLandedClaim(ctx context.Context, w http.ResponseWri
 		}
 	}
 	claim.item.Topics = shownTopics
-	answer := roleSetResponse{Interest: hold.shownRow(claim.item), HolderEpoch: claim.epoch}
+	answer := listenerwire.RoleSetResponse{Interest: hold.shownRow(claim.item).Wire(), HolderEpoch: claim.epoch}
 	if claim.roleWarning != "" {
 		answer.Warnings = []string{claim.roleWarning}
 	}

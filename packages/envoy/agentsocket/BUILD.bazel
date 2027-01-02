@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "agentsocket",
+    srcs = [
+        "session_reader.go",
+        "socket.go",
+        "wire.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agentsocket",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/agentsession"],
+)
+
+go_test(
+    name = "agentsocket_test",
+    size = "small",  # keep
+    srcs = [
+        "session_reader_test.go",
+        "socket_cancel_test.go",
+        "socket_check_test.go",
+        "socket_test.go",
+        "socket_wait_test.go",
+    ],
+    deps = [
+        ":agentsocket",
+        "//packages/envoy/agentsession",
+        "//packages/envoy/agentsession/agentsessiontest",
+        "//packages/envoy/agentsocket/agentsockettest",
+    ],
+)

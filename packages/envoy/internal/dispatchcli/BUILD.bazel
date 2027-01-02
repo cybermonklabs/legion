@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "dispatchcli",
+    srcs = ["dispatchcli.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire/tools",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)

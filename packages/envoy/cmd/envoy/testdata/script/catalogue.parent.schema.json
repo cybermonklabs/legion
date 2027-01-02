@@ -1,0 +1,227 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "legion-cli-catalogue/v1",
+  "title": "legion-cli-catalogue/v1, from the parent's definition",
+  "description": "Written from /work/infra-3469/parent/cli-design.md lines 182, 184 and 475, spec.md lines 124, 126 and 180, and verification.md line 32 (v6 (4) and (5)). The parent names these members literally: contract_digest, build, writes, idempotent, entry_point, askgate and going. It names the others only as nouns (path, kind, source, arguments with their bindings, flags, exit codes, authority, examples, steps with their condition, client checks with the step they guard, the operation, the output schema); this schema writes those nouns in snake_case. The parent gives no closed member list, so other members are allowed. It gives no JSON form for going, so going is optional: a command with no exclusion and no relations leaves it out. It requires right, which c-help-rights adds: each command names the right it needs, or none.",
+  "type": "object",
+  "required": [
+    "schema",
+    "commands",
+    "contract_digest",
+    "build"
+  ],
+  "properties": {
+    "schema": {
+      "const": "legion-cli-catalogue/v1"
+    },
+    "commands": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/command"
+      }
+    },
+    "contract_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "build": {}
+  },
+  "$defs": {
+    "command": {
+      "type": "object",
+      "required": [
+        "path",
+        "kind",
+        "source",
+        "arguments",
+        "flags",
+        "exit_codes",
+        "authority",
+        "right",
+        "examples",
+        "writes",
+        "idempotent",
+        "entry_point",
+        "askgate"
+      ],
+      "properties": {
+        "path": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "arguments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "binding"
+            ],
+            "properties": {
+              "binding": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "type",
+              "default",
+              "required"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "type": {
+                "type": "string",
+                "minLength": 1
+              },
+              "required": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "exit_codes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              }
+            }
+          }
+        },
+        "authority": {},
+        "right": {
+          "type": "string",
+          "minLength": 1
+        },
+        "examples": {
+          "type": "array",
+          "minItems": 1
+        },
+        "writes": {
+          "type": "boolean"
+        },
+        "idempotent": {
+          "type": "boolean"
+        },
+        "entry_point": {
+          "type": "boolean"
+        },
+        "askgate": {
+          "type": "string",
+          "pattern": "^(never|always|when:.+)$"
+        },
+        "going": {},
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "role",
+              "built_from_read"
+            ],
+            "properties": {
+              "role": {
+                "enum": [
+                  "main",
+                  "support"
+                ]
+              },
+              "condition": {
+                "type": "string"
+              },
+              "built_from_read": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "step"
+            ],
+            "properties": {
+              "step": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "output_schema": {
+          "type": "object"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "composite"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "output_schema"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "output_schema"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "composite"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
