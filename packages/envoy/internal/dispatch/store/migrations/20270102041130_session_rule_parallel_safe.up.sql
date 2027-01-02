@@ -1,4 +1,4 @@
--- 20270102041100_session_rule_parallel_safe.up.sql: a statement that asks the session rule may use parallel workers.
+-- 20270102041130_session_rule_parallel_safe.up.sql: a statement that asks the session rule may use parallel workers.
 --
 -- PostgreSQL takes a function with no parallel word as unsafe, and then runs no part of a statement that names it in
 -- parallel. The read of a search's condition by kind (searchConditionOfKindSQL) asks these two functions of each row that
