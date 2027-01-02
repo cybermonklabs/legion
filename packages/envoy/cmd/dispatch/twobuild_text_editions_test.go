@@ -22,6 +22,7 @@ import (
 // same editions.
 func TestThePreviousReleaseEditsWhileThisBuildCopiesEditions(t *testing.T) {
 	t.Parallel()
+	openReleaseBeforeBuild(t)
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 1)
 	builds.beginTableCopy(t, refs.TextEditionsCopy)

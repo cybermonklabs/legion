@@ -449,6 +449,7 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 		captured[id] = ask
 	}
 	t.Logf("captured before the upgrade: asks %v, markdown:\n%s", captured, capturedMarkdown)
+	endTableCopiesAt(t, databaseURL)
 	stopProcess(t, previous)
 
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})

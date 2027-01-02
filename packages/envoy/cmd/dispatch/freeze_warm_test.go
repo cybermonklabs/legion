@@ -237,18 +237,20 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			clear: `delete from refs_grammar_owed where kind = 'comment' and id = $1::uuid`,
 		},
 		{
-			name:  "comment_block_index",
-			id:    items[refs.ItemComment],
-			probe: "item_block_index_owed_empty",
-			owe:   `insert into refs_forms_owed (kind, id) values ('comment', $1::uuid)`,
-			clear: `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`,
+			name:   "comment_block_index",
+			id:     items[refs.ItemComment],
+			probe:  "item_block_index_owed_empty",
+			owe:    `insert into refs_forms_owed (kind, id) values ('comment', $1::uuid)`,
+			clear:  `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`,
+			relays: true,
 		},
 		{
-			name:  "message_comment_block_index",
-			id:    items[refs.ItemMessage],
-			probe: "item_block_index_owed_empty",
-			owe:   `insert into refs_forms_owed (kind, id) values ('comment', $1::uuid)`,
-			clear: `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`,
+			name:   "message_comment_block_index",
+			id:     items[refs.ItemMessage],
+			probe:  "item_block_index_owed_empty",
+			owe:    `insert into refs_forms_owed (kind, id) values ('comment', $1::uuid)`,
+			clear:  `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`,
+			relays: true,
 		},
 		{
 			name:      "message_block_index",
@@ -259,11 +261,12 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			wantReady: true,
 		},
 		{
-			name:  "ask_block_index",
-			id:    items[refs.ItemAsk],
-			probe: "item_block_index_owed_empty",
-			owe:   `insert into refs_forms_owed (kind, id) values ('ask', $1::uuid)`,
-			clear: `delete from refs_forms_owed where kind = 'ask' and id = $1::uuid`,
+			name:   "ask_block_index",
+			id:     items[refs.ItemAsk],
+			probe:  "item_block_index_owed_empty",
+			owe:    `insert into refs_forms_owed (kind, id) values ('ask', $1::uuid)`,
+			clear:  `delete from refs_forms_owed where kind = 'ask' and id = $1::uuid`,
+			relays: true,
 		},
 		{
 			name:  "document_settlement",
@@ -401,6 +404,7 @@ type freezeWarmDebt struct {
 	owe       string
 	clear     string
 	wantReady bool
+	relays    bool
 }
 
 func requireFreezeWarmDebt(t *testing.T, ctx context.Context, h freezetest.Harness, p freezetest.Process, row freezeWarmDebt) {
@@ -436,6 +440,13 @@ func requireFreezeWarmDebt(t *testing.T, ctx context.Context, h freezetest.Harne
 	changed, err = h.DB.Pool.Exec(ctx, row.clear, row.id)
 	if err != nil || changed.RowsAffected() != 1 {
 		t.Fatalf("clear only the fixture's debt: changed %d rows: %v", changed.RowsAffected(), err)
+	}
+	if row.relays {
+		for _, queue := range []string{"refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed", "refs_one_source_owed"} {
+			if _, err := h.DB.Pool.Exec(ctx, `delete from `+queue+` where id = $1::uuid`, row.id); err != nil {
+				t.Fatalf("settle what the cleared mark left in %s, as an index does: %v", queue, err)
+			}
+		}
 	}
 	if err := h.Warm(ctx, p, "cleared-"+row.name); err != nil {
 		t.Fatalf("Warm did not become ready after clearing the debt: %v", err)
