@@ -2290,9 +2290,6 @@ func (c Config) ListenerPresentsBrokerToken() bool {
 	if c.EnvoyTokenFile != "" {
 		return false
 	}
-	if c.Runtime.Actors != nil {
-		return true
-	}
 	k := c.Runtime.Kubernetes
 	return k != nil && k.AgentSecrets != nil && k.AgentSecrets.ExchangeAudience != ""
 }
