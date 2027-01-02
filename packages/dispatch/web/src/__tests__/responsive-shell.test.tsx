@@ -1194,6 +1194,24 @@ test("at 1024 px, where the navigation is a drawer, the panel stands beside the 
   }
 });
 
+test("at 1024 px the review sheet at the window's foot ends where the panel beside the page begins", async () => {
+  try {
+    await pageUnderTheOpenPanel(1024);
+    expect((await screen.findByTestId("margin-sheet")).style.right).toBe("420px");
+  } finally {
+    act(() => resetPanel());
+  }
+});
+
+test("at 1440 px the margin is a column of the page and takes no inset from the panel", async () => {
+  try {
+    await pageUnderTheOpenPanel(1440);
+    expect((await screen.findByTestId("margin-sheet")).style.right).toBe("");
+  } finally {
+    act(() => resetPanel());
+  }
+});
+
 test("on a screen the panel covers, the page under it is out of reach of the keyboard until the panel closes", async () => {
   try {
     const main = await pageUnderTheOpenPanel(800);
