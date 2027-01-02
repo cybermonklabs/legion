@@ -1,0 +1,13 @@
+Fault: the news route ignores the wait UUID it is given and ends the requesting launch's own standing wait
+Expect: news from ci for wait "2/ci" = 200 \{"ended":true\}
+diff --git a/packages/daemon/internal/api/task_wait.go b/packages/daemon/internal/api/task_wait.go
+--- a/packages/daemon/internal/api/task_wait.go
++++ b/packages/daemon/internal/api/task_wait.go
+@@ -107,5 +107,6 @@
+ 	for _, wait := range snapshot.TaskWaits() {
+-		if wait.ID != id {
++		if wait.Session != held.Session || !wait.Current {
+ 			continue
+ 		}
++		id = wait.ID
+ 		for _, launch := range launches {

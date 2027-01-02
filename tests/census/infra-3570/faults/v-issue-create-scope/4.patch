@@ -1,0 +1,11 @@
+Fault: The issue-create grant is not bound to the one project the credential names, so A's controller creates an issue in project B on both routes
+Expect: want 403 ISSUE_CREATE_SCOPE_REQUIRED
+diff --git a/packages/envoy/internal/dispatch/api/core/issue_create_scope.go b/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
+index 63e42a9e9cc8..cc71b11edc14 100644
+--- a/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
++++ b/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
+@@ -37,3 +37,3 @@ func RefuseIssueCreateWithoutScope(on bool, writer IssueWriter, project string,
+ 		return IssueCreateScopeRefusal(IssueCreateNeitherScopeText)
+-	case !writer.CallerProject.Allows(project):
++	case false:
+ 		refusal := IssueCreateScopeRefusal("this credential's " + model.ScopeIssueCreate + " scope is bound to " +
