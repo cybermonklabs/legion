@@ -19,6 +19,7 @@ import {
   sendNodeOperations,
 } from "./conversation-wire";
 import { refusalWords } from "./refused-by-closing";
+import { refusedOutright } from "./tree-line-store";
 import {
   type FrozenEdit,
   type LineKind,
@@ -247,7 +248,7 @@ export function useNodeActs({
     },
     onError: (error, press: Press) => {
       hold(press.rows, false);
-      if (!endedWithoutVerdict(error)) onTakeAwayRefused?.(press.rows);
+      if (refusedOutright(error)) onTakeAwayRefused?.(press.rows);
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
       if (nodeChangedOf(error) !== undefined) {
@@ -466,7 +467,7 @@ export function useNodeActs({
         .then(
           () => note(rows, undefined),
           (error: unknown) => {
-            if (!endedWithoutVerdict(error)) onTakeAwayRefused?.(rows);
+            if (refusedOutright(error)) onTakeAwayRefused?.(rows);
             note(rows, refusalWords(error, TREE_WORDS.notes.refused));
           }
         )

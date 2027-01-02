@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { answerRequests } from "../../__tests__/network";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -65,7 +65,7 @@ interface Store {
   retracted?: string[];
   askedAt?: Record<string, unknown>[];
   holdDelete?: Promise<void>;
-  refuseDelete?: ApiError;
+  refuseDelete?: Error;
   refuseWrite?: ApiError;
   refuseReword?: Error;
   refuseRead?: Error;
@@ -540,6 +540,36 @@ test("Ctrl+Z on a post the server will not delete leaves the post and says why o
     ).toBe(document.body);
   });
 });
+
+for (const [answer, error] of [
+  ["whose answer is lost", new NetworkError("/api/v1/comments/c-new-0", new Error("lost"))],
+  ["that gets a 503 after it landed", new ApiError(503, { code: "UNAVAILABLE", error: "Wait." })],
+] as const) {
+  test(`a take back ${answer} gives the focus to the row beside it once the tree no longer holds the post`, async () => {
+    const answered = Promise.withResolvers<void>();
+    const store: Store = {
+      held: undefined,
+      holdDelete: answered.promise,
+      nodes: sampleNodes(),
+      refuseDelete: error,
+      sent: [],
+    };
+    await withTree(store, async ({ row, user }) => {
+      await writeOnePost(row, user, store);
+      await user.keyboard("{Control>}z{/Control}");
+      await waitFor(() => expect(store.deleted).toEqual(["c-new-0"]));
+      store.nodes = store.nodes.filter((node) => node.id !== "c-new-0");
+      await act(async () => answered.resolve());
+      await waitFor(() => expect(drawnRows()).not.toContain("comment/c-new-0"));
+      await waitFor(() =>
+        expect(
+          document.activeElement?.getAttribute("data-tree-row"),
+          "the reader's own take back left the focus out of the tree"
+        ).toBeString()
+      );
+    });
+  });
+}
 
 test("Enter after a row the writer tagged opens a plain row, not another of that kind", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
