@@ -4,17 +4,12 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"time"
 
 	ops "github.com/sjawhar/envoy/dispatchops/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
-	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
-
-const personReadBound = 80 * time.Second
 
 func (read reading) ofPerson(ctx context.Context) (ops.NodeList, error) {
 	if _, err := read.in.Callers().Person(); err != nil {
@@ -32,9 +27,6 @@ func (read reading) ofPerson(ctx context.Context) (ops.NodeList, error) {
 		if !slices.Contains(projects, project) {
 			projects = append(projects, project)
 		}
-	}
-	if request, held := routing.RequestOf(ctx); held {
-		httpanswer.DeclareReadBound(request.Writer(), personReadBound)
 	}
 	var offset *int
 	if read.in.Address().Query().Has("offset") {
