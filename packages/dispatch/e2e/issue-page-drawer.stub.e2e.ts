@@ -5,7 +5,7 @@
  *  words of its People, Where it sits, Review and About rows. Re-record after a change to a
  *  seed or to what the page reads: `bun run e2e:stub:record -- issue-page-drawer.stub`. */
 import { readFileSync } from "node:fs";
-import { expect, type Locator, type Page, type Route } from "@playwright/test";
+import { expect, type Locator, type Page, type Request, type Route } from "@playwright/test";
 
 import { designFindings } from "./design-audits";
 import { listTrigger } from "./filters";
@@ -312,27 +312,76 @@ drawerTest(ROWS.stored, async ({ page, scene }) => {
   expect(await storedChoice(page), "the 1279 px arrival wrote the stored choice").toBe("open");
 });
 
+async function holdEditorsAcross1280(page: Page, key: string, moves: string): Promise<void> {
+  const thrown: string[] = [];
+  const threw = (error: Error) => thrown.push(error.message);
+  const writes: string[] = [];
+  const wrote = (request: Request) => {
+    if (request.method() !== "GET") writes.push(`${request.method()} ${request.url()}`);
+  };
+  page.on("pageerror", threw);
+  page.on("request", wrote);
+  await property(page, "Due date")
+    .getByRole("button", { name: new RegExp(`Due date of ${key}$`) })
+    .click();
+  const due = property(page, "Due date").getByLabel(`Due date of ${key}`, { exact: true });
+  await expect(due, `${moves}: the Due date value opened no date editor`).toBeFocused();
+  for (const width of [1280, 1279]) {
+    await resizeTo(page, viewportAt(width));
+    await expect(drawer(page), `${moves}: at ${width} px Details did not stay open`).toBeVisible();
+    await expect(
+      due,
+      `${moves}: at ${width} px the date editor closed as Details moved`
+    ).toBeVisible();
+    await expect(
+      due,
+      `${moves}: at ${width} px the date editor lost the focus as Details moved`
+    ).toBeFocused();
+  }
+  await due.press("Escape");
+  await expect(due, `${moves}: Escape left the date editor open`).toBeHidden();
+
+  await property(page, "Repository")
+    .getByRole("button", { name: new RegExp(`Repository of ${key}$`) })
+    .click();
+  const repository = property(page, "Repository").getByLabel(`Repository of ${key}`, {
+    exact: true,
+  });
+  await expect(repository, `${moves}: the Repository value opened no box`).toBeFocused();
+  await repository.pressSequentially("acme/wid");
+  await repository.evaluate((field: HTMLInputElement) => field.setSelectionRange(2, 5));
+  for (const width of [1280, 1279]) {
+    await resizeTo(page, viewportAt(width));
+    await expect(drawer(page), `${moves}: at ${width} px Details did not stay open`).toBeVisible();
+    await expect(
+      repository,
+      `${moves}: at ${width} px the repository box lost the typed words as Details moved`
+    ).toHaveValue("acme/wid");
+    await expect(
+      repository,
+      `${moves}: at ${width} px the repository box lost the focus as Details moved`
+    ).toBeFocused();
+    expect(
+      await repository.evaluate((field: HTMLInputElement) => [
+        field.selectionStart,
+        field.selectionEnd,
+      ]),
+      `${moves}: at ${width} px the repository box lost the selected words as Details moved`
+    ).toEqual([2, 5]);
+  }
+  await repository.press("Escape");
+  await expect(repository, `${moves}: Escape left the repository box open`).toBeHidden();
+  page.off("request", wrote);
+  page.off("pageerror", threw);
+  expect(writes, `${moves}: moving Details with an editor open sent a write`).toEqual([]);
+  expect(thrown, `${moves}: moving Details with an editor open threw`).toEqual([]);
+}
+
 drawerTest(`the focus on the way back across 1280 px: ${ROWS.stored}`, async ({ page, scene }) => {
   await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 1279);
   await openByControl(page);
-  const thrown: string[] = [];
-  page.on("pageerror", (error) => thrown.push(error.message));
-  await property(page, "Due date")
-    .getByRole("button", { name: new RegExp(`Due date of ${scene.issue}$`) })
-    .click();
-  const due = property(page, "Due date").getByLabel(`Due date of ${scene.issue}`, { exact: true });
-  await expect(due, "the Due date value opened no date editor").toBeFocused();
-  for (const width of [1280, 1279]) {
-    await resizeTo(page, viewportAt(width));
-    await expect(drawer(page), `at ${width} px Details did not stay open`).toBeVisible();
-    await expect(due, `at ${width} px the date editor closed as Details moved`).toBeVisible();
-    await expect(
-      due,
-      `at ${width} px the date editor lost the focus as Details moved`
-    ).toBeFocused();
-  }
-  expect(thrown, "moving Details with the date editor open threw").toEqual([]);
+  await holdEditorsAcross1280(page, scene.issue, "with moveBefore");
   await detailsClose(page).focus();
   await resizeTo(page, viewportAt(1280));
   await expect(drawer(page), "at 1280 px the drawer did not stay open").toBeVisible();
@@ -373,6 +422,20 @@ drawerTest(`the focus on the way back across 1280 px: ${ROWS.stored}`, async ({ 
   });
   expect(lost, "the drawer that shut at 1279 px took the focus with it").toBe(false);
   await expect(detailsControl(page), "the focus did not come back to Details").toBeFocused();
+
+  await page.addInitScript(() => {
+    Object.defineProperty(Element.prototype, "moveBefore", {
+      configurable: true,
+      value: undefined,
+    });
+  });
+  await page.reload();
+  expect(
+    await page.evaluate(() => typeof document.createElement("div").moveBefore),
+    "the page still has moveBefore"
+  ).toBe("undefined");
+  await openByControl(page);
+  await holdEditorsAcross1280(page, scene.issue, "without moveBefore");
 });
 
 function scroller(page: Page): Locator {

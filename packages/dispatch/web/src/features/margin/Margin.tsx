@@ -236,6 +236,22 @@ export function Margin({
 const OVER_THE_PAGE =
   "fixed inset-y-0 right-0 z-40 min-[768px]:top-[var(--issue-identity-height,0px)] shadow-[-12px_0_30px_var(--color-margin-shadow)]";
 
+function appendSilently(place: Element, holder: HTMLElement): void {
+  const silence = (event: Event) => {
+    if (event.target instanceof Node && holder.contains(event.target)) {
+      event.stopImmediatePropagation();
+    }
+  };
+  window.addEventListener("blur", silence, true);
+  window.addEventListener("focusout", silence, true);
+  try {
+    place.append(holder);
+  } finally {
+    window.removeEventListener("blur", silence, true);
+    window.removeEventListener("focusout", silence, true);
+  }
+}
+
 function DetailsDrawer({
   drawer,
   model,
@@ -273,7 +289,7 @@ function DetailsDrawer({
       kept instanceof HTMLTextAreaElement || kept instanceof HTMLInputElement ? kept : null;
     const start = field?.selectionStart ?? null;
     const end = field?.selectionEnd ?? null;
-    place.append(holder);
+    appendSilently(place, holder);
     if (kept === null) return;
     kept.focus({ preventScroll: true });
     if (field !== null && start !== null && end !== null) field.setSelectionRange(start, end);
