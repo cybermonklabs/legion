@@ -21,7 +21,7 @@ const SMALL = `${WORDS} ${CONTROL_TARGET} isolate any-pointer-coarse:before:-z-1
 
 const LOOKS = {
   dense: `${SMALL} min-h-7`,
-  page: `${SMALL} min-h-9 md:min-h-7`,
+  page: `${SMALL} min-h-9 text-sm font-medium md:min-h-7`,
   row: "flex h-9 w-full px-4 outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset max-md:px-3 pointer-coarse:h-11",
   tall: `${WORDS} min-h-11 text-sm text-disclosure`,
 };

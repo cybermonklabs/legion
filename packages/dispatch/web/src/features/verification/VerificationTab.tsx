@@ -6,7 +6,7 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts/check-results-words";
-import { Button } from "@legion/design/ui";
+import { DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
@@ -14,7 +14,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
-import { successText, textMutedOnCanvas } from "../../theme/classes";
+import { successText, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   card,
   dangerText,
@@ -431,13 +431,15 @@ function CheckResults({
         ))}
       </ul>
       {earlier > 0 ? (
-        <Button aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open && history.isPending && historyFailure === undefined
-            ? "Loading earlier results…"
-            : open
-              ? "Hide earlier results"
-              : `Show ${earlier} earlier ${earlier === 1 ? "result" : "results"}`}
-        </Button>
+        <div className={`flex items-center any-pointer-coarse:min-h-11 ${textPrimaryOnSurface}`}>
+          <DisclosureButton onClick={() => setOpen(!open)} open={open} size="page">
+            {open && history.isPending && historyFailure === undefined
+              ? "Loading earlier results…"
+              : open
+                ? "Hide earlier results"
+                : `Show ${earlier} earlier ${earlier === 1 ? "result" : "results"}`}
+          </DisclosureButton>
+        </div>
       ) : null}
       {open && historyFailure !== undefined ? (
         <QueryError

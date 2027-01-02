@@ -234,9 +234,9 @@ function Excerpt({
 }
 
 const TOGGLE_LOOKS = {
-  app: `text-sm ${textPrimaryOnSurface}`,
-  page: `text-sm ${pageInkText}`,
-  quiet: `text-xs ${textMutedOnSurface}`,
+  app: textPrimaryOnSurface,
+  page: pageInkText,
+  quiet: `text-xs font-medium ${textMutedOnSurface}`,
 } as const;
 
 export function ReferencedByToggle({
@@ -261,15 +261,13 @@ export function ReferencedByToggle({
       onClick={onToggle}
       open={expanded}
       ref={ref}
-      size="page"
+      {...(look === "quiet" ? { dense: true } : { size: "page" })}
     >
       {count === undefined ? "Referenced by" : `Referenced by (${count})`}
     </DisclosureButton>
   );
   return (
-    <div
-      className={`flex items-center font-medium any-pointer-coarse:min-h-11 ${TOGGLE_LOOKS[look]}`}
-    >
+    <div className={`flex items-center any-pointer-coarse:min-h-11 ${TOGGLE_LOOKS[look]}`}>
       {look === "page" ? <PaletteScope name="page">{fold}</PaletteScope> : fold}
     </div>
   );
