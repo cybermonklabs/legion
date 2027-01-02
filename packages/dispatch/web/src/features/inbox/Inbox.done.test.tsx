@@ -21,6 +21,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
+import { linkedIssues, seedLinkedIssue } from "../../__tests__/linked-issues";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
@@ -858,16 +859,15 @@ test.each(
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const key of ["CORE-1", "CORE-2"]) {
-    client.setQueryData(["issue-summary", key], {
+    seedLinkedIssue(client, {
       documents: [],
       key,
-      project: "CORE",
       status: "in_progress",
       title: "Cut the release",
     });
   }
   restores.push(
-    spyOn(api, "getIssueSummary").mockImplementation(() => Promise.withResolvers<never>().promise)
+    spyOn(linkedIssues, "read").mockImplementation(() => Promise.withResolvers<never>().promise)
   );
   const { unmount } = renderInbox("/?show=done", { client });
   try {

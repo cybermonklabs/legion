@@ -1,14 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the `error` event below is a picture failing to load, which user-event has no form for.
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { seedChunk } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
 import { namesValues } from "../refs/agent-registry";
@@ -136,8 +134,8 @@ test("a failed picture keeps the card's frame, with its alt text reachable", asy
 
 test("a stored picture in the card's question keeps the same frame and opens at full size", async () => {
   const user = userEvent.setup();
-  const issue = Promise.withResolvers<IssueReferenceSummary>();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockReturnValue(issue.promise);
+  const issue = Promise.withResolvers<IssueWithDocuments>();
+  const getIssueSummary = spyOn(linkedIssues, "read").mockReturnValue(issue.promise);
   const view = draw(
     <Body framed ask={askingWith("![Rollout map](dispatch://CORE-1/artifact/rollout-png@v1)")} />
   );
@@ -169,7 +167,7 @@ for (const [kind, words, src] of [
 ] as const) {
   test(`a ${kind} picture inside a link keeps the card's frame, and a click follows the link`, async () => {
     const user = userEvent.setup();
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(ISSUE);
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(ISSUE);
     const view = draw(<Body framed ask={askingWith(`[${words}](https://ci.example.test/run)`)} />);
     const followed: string[] = [];
     const record = (event: MouseEvent) => {

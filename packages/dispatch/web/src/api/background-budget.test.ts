@@ -9,11 +9,12 @@ import { MemoryRouter } from "react-router-dom";
 import { quietConsoleError } from "../__tests__/act-warnings";
 import { referencedByPageAt } from "../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
+import { issueListAnswer } from "../__tests__/issue-list-answers";
+import { issueSummary } from "../__tests__/issue-picks";
 import { installFakeLiveSockets } from "../__tests__/live-socket-harness";
 import { restorePageVisibility, setPageHidden } from "../__tests__/page-visibility";
 import { useSubagentTranscript } from "../features/agent-view/useSubagentTranscript";
 import { readWholeTree } from "../features/conversation-tree/useConversationTree";
-import { issuePageOf } from "../features/project/issue-page-fixture";
 import {
   AGENT_REGISTRY_POLL_MS,
   AgentRegistryPoller,
@@ -31,7 +32,6 @@ import { resetReadObservation } from "../lib/read-observation";
 import { BACKGROUND_REFILL_MS, BackgroundBudget } from "./background-budget";
 import { createApiClient, isReadRefusal, REQUEST_DEADLINE_MS } from "./client";
 import { useEventFeed } from "./event-feed";
-import { everyIssue } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { issueQuery as issueRead, whoAmIQuery } from "./queries";
 import { askSignInAgain, DispatchQueryClient, readAfresh } from "./query-client";
@@ -118,7 +118,7 @@ function page(): DispatchQueryClient {
 }
 
 const issueQuery = (key: string) => ({
-  queryFn: () => createApiClient().getIssueSummary(key),
+  queryFn: () => createApiClient().getIssueMap(key),
   queryKey: ["issue", key],
   retry: false,
   staleTime: 30_000,
@@ -221,9 +221,9 @@ test("a person's reads start at once while the budget is empty, and pay what the
   const own = sent.slice(before).filter(({ read }) => read !== "background");
   expect(own.map(({ path }) => path).sort()).toEqual([
     "/api/v1/issues",
-    "/api/v1/issues/CORE-58/summary",
-    "/api/v1/issues/CORE-59/summary",
-    "/api/v1/issues/NEW-1/summary",
+    "/api/v1/issues/CORE-58/map",
+    "/api/v1/issues/CORE-59/map",
+    "/api/v1/issues/NEW-1/map",
   ]);
   for (const read of own) expect(at - read.at).toBeLessThanOrEqual(50);
 
@@ -231,8 +231,8 @@ test("a person's reads start at once while the budget is empty, and pay what the
   expect(owedRefreshes(client)).toBe(0);
   const background = sent.filter(({ read }) => read === "background").map(({ path }) => path);
   expect(background).toHaveLength(58);
-  expect(background).not.toContain("/api/v1/issues/CORE-58/summary");
-  expect(background).not.toContain("/api/v1/issues/CORE-59/summary");
+  expect(background).not.toContain("/api/v1/issues/CORE-58/map");
+  expect(background).not.toContain("/api/v1/issues/CORE-59/map");
 });
 
 test("each read past the burst starts later, one after another, and none is lost", async () => {
@@ -367,7 +367,7 @@ test("each further request of a background read claims a start of its own, and i
   const client = page();
   const api = createApiClient();
   const observer = new QueryObserver(client, {
-    queryFn: async () => [await api.listAgents(), await api.getIssueSummary("CORE-1")].length,
+    queryFn: async () => [await api.listAgents(), await api.getIssueMap("CORE-1")].length,
     queryKey: ["two requests"],
     retry: 1,
     retryDelay: 100,
@@ -400,7 +400,7 @@ test("a list's refresh waits before it starts, for a start for each page, and a 
   const observer = new InfiniteQueryObserver(client, {
     getNextPageParam: (_last, pages) => pages.length,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => createApiClient().getIssueSummary(`PAGE-${pageParam}`),
+    queryFn: ({ pageParam }) => createApiClient().getIssueMap(`PAGE-${pageParam}`),
     queryKey: ["issue", "pages"],
     retry: false,
   });
@@ -433,7 +433,7 @@ test("a read that an event names takes the budget's next start while a list of t
   const list = new InfiniteQueryObserver(client, {
     getNextPageParam: (_last, pages) => pages.length,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => createApiClient().getIssueSummary(`PAGE-${pageParam}`),
+    queryFn: ({ pageParam }) => createApiClient().getIssueMap(`PAGE-${pageParam}`),
     queryKey: ["issue", "pages"],
     retry: false,
   });
@@ -675,7 +675,7 @@ test("a person's next page that cancels a list's refresh leaves the refresh owed
   const observer = new InfiniteQueryObserver(client, {
     getNextPageParam: (_last, pages) => pages.length,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => createApiClient().getIssueSummary(`PAGE-${pageParam}`),
+    queryFn: ({ pageParam }) => createApiClient().getIssueMap(`PAGE-${pageParam}`),
     queryKey: ["people", "nodes"],
   });
   stops.push(observer.subscribe(() => undefined));
@@ -700,32 +700,40 @@ test("a person's next page that cancels a list's refresh leaves the refresh owed
 test("a big list's background walk holds no page slot while it waits, so a person's list starts at once", async () => {
   const rows = Array.from(
     { length: 2_000 },
-    (_, index) =>
-      ({
-        key: `CORE-${index}`,
-        rank: String(index).padStart(4, "0"),
-        status: "todo",
-      }) as IssueSummary
+    (_, index): IssueSummary => ({
+      ...issueSummary,
+      created_at: new Date(Date.UTC(2026, 8, 9) + index * 1_000).toISOString(),
+      key: `CORE-${index}`,
+      rank: String(index).padStart(4, "0"),
+    })
   );
   network.mockImplementation((async (path: string, init?: RequestInit) => {
-    const { searchParams } = new URL(path, "http://dispatch.test");
-    const limit = Number(searchParams.get("limit"));
-    const offset = Number(searchParams.get("offset"));
     const read = new Headers(init?.headers).get("Dispatch-Web-Read");
-    sent.push({ at: Date.now(), path: `${offset}`, read });
-    return Response.json(issuePageOf(rows, { limit, offset }));
+    sent.push({ at: Date.now(), path, read });
+    return Response.json(issueListAnswer(rows, path));
   }) as typeof fetch);
-  const whole = () => everyIssue((each) => createApiClient().listIssuePage(each));
-  grantOnly(1);
-  void readingAs(backgroundRead(), whole);
-  await advance(200);
-  expect(sent.map(({ read }) => read)).toEqual(["background"]);
-  let listed = 0;
-  void whole().then(({ length }) => {
-    listed = length;
+  const background = () => sent.filter(({ read }) => read === "background");
+  let claims = 0;
+  limitBackgroundReads({
+    claim: () => {
+      claims += 1;
+      return claims === 1 ? Promise.resolve(1) : Promise.withResolvers<number>().promise;
+    },
   });
-  await advance(50);
-  expect(listed).toBe(2_000);
+  void readingAs(backgroundRead(), () => createApiClient().listIssues());
+  await advance(200);
+  expect(sent).toHaveLength(1);
+  expect(background()).toHaveLength(1);
+  expect(claims, "the walk waits for its next start").toBe(2);
+  let listed: string[] = [];
+  void createApiClient()
+    .listIssues()
+    .then((issues) => {
+      listed = issues.map(({ key }) => key);
+    });
+  await advance(50, 1);
+  expect(listed).toEqual(rows.map(({ key }) => key));
+  expect(background()).toHaveLength(1);
 });
 
 test("reads that an event names start first, and in each part what people write, then what the page shows, then what is off the screen", async () => {
@@ -739,7 +747,7 @@ test("reads that an event names start first, and in each part what people write,
     ["issue", "NAMED-SHOWN"],
     ["conversation-tree", "NAMED-WORDS"],
   ]) {
-    const queryFn = () => createApiClient().getIssueSummary(queryKey[1] ?? "");
+    const queryFn = () => createApiClient().getIssueMap(queryKey[1] ?? "");
     stops.push(new QueryObserver(client, { queryFn, queryKey }).subscribe(() => undefined));
   }
   const offScreen = [
@@ -814,7 +822,7 @@ test("a read that an event names while its answer is out starts first once that 
   let answer = Promise.resolve();
   const named = {
     queryFn: async () => {
-      const issue = await createApiClient().getIssueSummary("NAMED");
+      const issue = await createApiClient().getIssueMap("NAMED");
       await answer;
       return issue;
     },
@@ -853,7 +861,7 @@ test.each([
       ["conversation-tree", "TREE"],
       ["issue-summary", "CORE-1"],
     ]) {
-      const queryFn = () => createApiClient().getIssueSummary(queryKey[1] ?? "");
+      const queryFn = () => createApiClient().getIssueMap(queryKey[1] ?? "");
       stops.push(new QueryObserver(client, { queryFn, queryKey }).subscribe(() => undefined));
     }
     await advance(3_000);

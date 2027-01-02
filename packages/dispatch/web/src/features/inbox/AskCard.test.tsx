@@ -27,6 +27,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { rows, textBoxes } from "../../__tests__/list-picks";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
@@ -1896,10 +1897,9 @@ test("an unread reply is never folded away", async () => {
 });
 
 test("a reply that is nothing but a reference shows its card", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-2",
-    project: "CORE",
     status: "in_progress",
     title: "The other issue",
   });

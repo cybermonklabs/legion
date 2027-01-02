@@ -11,6 +11,7 @@ import {
 import { openSpec } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { openFootConversation } from "./inbox-pane";
+import { missingIssueAnswered } from "./linked-records";
 import {
   ANCHOR,
   conversationTurn,
@@ -26,7 +27,6 @@ import {
   seedReferenceWorld,
 } from "./reference-surfaces";
 import { settledState } from "./settled";
-import { readAnswered } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -37,7 +37,7 @@ interface Form {
   reference(world: ReferenceWorld): string;
   title(world: ReferenceWorld): string;
   href(world: ReferenceWorld): string;
-  readonly missing?: string;
+  readonly missing?: (page: Page) => Promise<unknown>;
 }
 
 const missingIssue = `${baseUrl}/issues/CORE-999999`;
@@ -76,7 +76,7 @@ const FORMS: readonly Form[] = [
   },
   {
     href: () => "/issues/CORE-999999",
-    missing: "/api/v1/issues/CORE-999999/summary",
+    missing: (page) => missingIssueAnswered(page, "CORE-999999"),
     name: "a dashboard address whose issue is missing",
     reference: () => missingIssue,
     title: () => missingIssue,
@@ -213,9 +213,7 @@ for (const form of FORMS) {
           await expect(beside).toContainText("Beside the reference");
           await expect(beside.getByRole("region", { name: "References" })).toHaveCount(0);
         },
-        missing === undefined
-          ? undefined
-          : () => readAnswered(page, (read) => read.pathname === missing, 404)
+        missing === undefined ? undefined : () => missing(page)
       );
     } finally {
       await context.close();

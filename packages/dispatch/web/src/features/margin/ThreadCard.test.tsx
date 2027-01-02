@@ -18,6 +18,7 @@ import { jump, realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { answerRequests } from "../../__tests__/network";
 import { seedChunk } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
@@ -1858,7 +1859,7 @@ for (const order of ["oldest", "newest"] as const) {
 }
 
 function answerIssueSummaries() {
-  return spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+  return spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
     documents: [],
     key,
     project: "CORE",

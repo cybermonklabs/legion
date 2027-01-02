@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import type { DisplayTree, IssueReferenceSummary } from "@legion/contracts";
+import type { DisplayTree } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
@@ -7,7 +7,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { displayTree, snippetSource, snippetTree } from "../../__tests__/display-trees";
 import { pictureDocument } from "../../__tests__/document-rows";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { api } from "../../api/client";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -30,15 +30,14 @@ function stored(name: string): { markdown: string; snippet: DisplayTree } {
   return { markdown: found.markdown, snippet: found.snippet };
 }
 
-const issue: IssueReferenceSummary = {
+const issue: IssueWithDocuments = {
   documents: [],
   key: "CORE-1",
-  project: "CORE",
   status: "in_progress",
   title: "Design decision",
 };
 
-const pictured: IssueReferenceSummary = {
+const pictured: IssueWithDocuments = {
   ...issue,
   documents: [pictureDocument("shot-png")],
 };
@@ -168,7 +167,7 @@ test("a hit inside bold or code text is marked inside the formatting, with no sy
 });
 
 test("a hit inside a dispatch:// reference keeps its highlight on the key the reference draws", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const bare = stored("a-marked-reference");
   const { preview, rerender, view } = renderPreview({
     highlightClassName: "hit",
@@ -230,7 +229,7 @@ test("a hit inside a dispatch:// reference keeps its highlight on the key the re
 });
 
 test("a hit on a stored autolink's key reads as the reference it links to, its key marked whole", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const hit = stored("a-marked-autolink-to-a-reference");
   const { preview, view } = renderPreview({
     highlightClassName: "hit",
@@ -258,7 +257,7 @@ test("a hit on a stored autolink's key reads as the reference it links to, its k
 });
 
 test("a hit marks the word the server matched, not the same letters inside other words", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const hit = stored("a-mark-on-one-word-alone");
   const { preview, view } = renderPreview({
     highlightClassName: "hit",
@@ -307,7 +306,7 @@ test("a trail stands after the text as the app's own mark, and a preview given n
 });
 
 test("a Dispatch picture shows as its thumbnail beside its caption, a link only where its host links", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(pictured);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(pictured);
   const testWindow = window as unknown as HappyDOMWindow;
   const pageBefore = window.location.href;
   testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
@@ -337,7 +336,7 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
 });
 
 test("a linked picture in a preview inside another control is inert, as a text link there is, and keeps its picture", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(pictured);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(pictured);
   const testWindow = window as unknown as HappyDOMWindow;
   const pageBefore = window.location.href;
   testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
@@ -371,7 +370,7 @@ test("a linked picture in a preview inside another control is inert, as a text l
 });
 
 test("a link in text mode is plain text: no anchor and no link look, a reference still by its key", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const markdown = "Read [the plan](https://example.com/plan) and dispatch://CORE-1 today.";
   const { preview, rerender, view } = renderPreview({
     host: "control",
@@ -410,7 +409,7 @@ test("a link in text mode is plain text: no anchor and no link look, a reference
 });
 
 test("a lead is the app's own words: syntax and a reference in it stay literal while the body formats", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const lead = "Replying to **Planner** (dispatch://CORE-1) — ";
   const { preview, view } = renderPreview({ lead, lines: 1, markdown: "*body*" });
   try {
@@ -488,7 +487,7 @@ for (const { title, markdown, wholeText } of [
   },
 ]) {
   test(title, async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
     const { preview, view } = renderPreview({ lines: 2, markdown, wholeText });
     try {
       await waitFor(() => {
@@ -529,7 +528,7 @@ for (const { title, markdown, wholeText } of [
 ]) {
   test(title, async () => {
     const worker = installFakeParseWorker();
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
     const { preview, view } = renderPreview({ lines: 2, markdown, wholeText });
     try {
       await act(() => worker.waitForRequests(1));

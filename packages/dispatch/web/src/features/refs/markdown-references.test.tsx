@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { GraphReferences, IssueReferenceSummary, ReferenceQuestions } from "@legion/contracts";
+import type { GraphReferences, ReferenceQuestions } from "@legion/contracts";
 import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts/dispatch-text-references";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
@@ -8,6 +8,11 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import { api } from "../../api/client";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -40,11 +45,10 @@ afterEach(() => {
   testWindow.happyDOM.setURL(pageBefore);
 });
 
-function summaryOf(key: string): IssueReferenceSummary {
+function summaryOf(key: string): IssueWithDocuments {
   return {
     documents: [],
     key,
-    project: key.slice(0, key.lastIndexOf("-")),
     status: "in_progress",
     title: `Title of ${key}`,
   };
@@ -103,7 +107,7 @@ function prefixAnswer(
 function cacheOf(row: (typeof DISPATCH_TEXT_REFERENCES)[number], server: string): QueryClient {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const key of row.issues ?? []) {
-    queryClient.setQueryData(["issue-summary", key], summaryOf(key));
+    seedLinkedIssue(queryClient, summaryOf(key));
   }
   const components = new Map<string, Set<string>>();
   for (const match of row.body.matchAll(
@@ -154,7 +158,7 @@ test.each(
   )
 )("%s links, rendered against %s, its row's links", async (body, server, row, links) => {
   testWindow.happyDOM.setURL(`${server}/issues/CORE-1`);
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(stillOut);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockImplementation(stillOut);
   const getReferences = spyOn(api, "getReferences").mockImplementation(stillOut);
   const restoreTitleReads = spyTitleReads();
   const getArchitecture = spyOn(api, "getArchitecture").mockImplementation(stillOut);

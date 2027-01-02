@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
@@ -7,6 +6,7 @@ import { createElement, type ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { api } from "../../api/client";
 import { hereHref, setDispatchOrigins } from "../../api/origins";
 import { joinSplitLinks } from "../issue-page/joined-links";
@@ -67,16 +67,15 @@ function linkPass(origin: string) {
   };
 }
 
-const coreSummary: IssueReferenceSummary = {
+const coreSummary: IssueWithDocuments = {
   documents: [],
   key: "CORE-1",
-  project: "CORE",
   status: "testing",
   title: "Design decision",
 };
 
 async function unfurlCard(origin: string) {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(coreSummary);
   const view = render(
     createElement(
       QueryClientProvider,

@@ -1,16 +1,16 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import type {
-  AskRead,
-  CommentRead,
-  IssueReferenceSummary,
-  MessageWithTrees,
-} from "@legion/contracts";
+import type { AskRead, CommentRead, MessageWithTrees } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { movedMessage } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import { ApiError, api } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
 import { MarkdownBody } from "./MarkdownBody";
@@ -24,10 +24,9 @@ beforeAll(async () => {
 
 const ASK_ID = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b";
 
-const summary: IssueReferenceSummary = {
+const summary: IssueWithDocuments = {
   documents: [],
   key: "CORE-1",
-  project: "CORE",
   status: "in_progress",
   title: "Fix the thing",
 };
@@ -89,7 +88,7 @@ afterEach(() => {
 
 test("an issue reference reads as its status mark and its key, its title in its name", async () => {
   const queryClient = freshClient();
-  queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
+  seedLinkedIssue(queryClient, summary);
   const view = render(
     withQueries(
       queryClient,
@@ -265,7 +264,7 @@ test("a reference to a deleted document says who deleted it, on an issue and on 
     "dispatch://CORE/artifact/launch-notes",
   ]) {
     const queryClient = freshClient();
-    queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
+    seedLinkedIssue(queryClient, summary, "launch-notes");
     const view = render(
       withQueries(
         queryClient,
@@ -295,7 +294,7 @@ test("a reference to a document nothing answers to reads as the words its author
     )
   );
   const queryClient = freshClient();
-  queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
+  seedLinkedIssue(queryClient, summary, "launch-notes");
   const written = "dispatch://CORE-1/artifact/launch-notes";
   const view = render(
     withQueries(queryClient, <MarkdownBody taskComments={WHOLE_TEXT} markdown={`see ${written}`} />)
@@ -401,7 +400,7 @@ async function summaryReads(
   projects: readonly string[] | undefined,
   drawn: "painted" | "projected" = "painted"
 ): Promise<string[]> {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation((key: string) =>
+  const getIssueSummary = spyOn(linkedIssues, "read").mockImplementation((key: string) =>
     key === "CORE-1"
       ? Promise.resolve(summary)
       : Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: `no issue ${key}` }))
@@ -464,7 +463,7 @@ test.each(["painted", "projected"])(
       queryKey: projectsQuery().queryKey,
       queryFn: () => promise,
     });
-    const read = spyOn(api, "getIssueSummary").mockImplementation((key) =>
+    const read = spyOn(linkedIssues, "read").mockImplementation((key) =>
       key === "CORE-1"
         ? Promise.resolve(summary)
         : Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "Not an issue" }))
@@ -509,8 +508,8 @@ test.each(["paused", "fetching"] as const)(
     onlineManager.setOnline(fetchStatus === "fetching");
     const projects = client.fetchQuery({ queryKey: projectKey, queryFn: () => promise });
     const settled = projects.catch(() => undefined);
-    client.setQueryData(["issue-summary", "CORE-2"], { ...summary, key: "CORE-2" });
-    const read = spyOn(api, "getIssueSummary").mockRejectedValue(new Error("Unexpected read"));
+    seedLinkedIssue(client, { ...summary, key: "CORE-2" });
+    const read = spyOn(linkedIssues, "read").mockRejectedValue(new Error("Unexpected read"));
     spies.push(read);
     const view = render(
       withQueries(

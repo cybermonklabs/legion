@@ -1,16 +1,15 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import type {
-  Agent,
-  AskRead,
-  IssueCollaborators,
-  IssueReferenceSummary,
-  MyReplyRow,
-} from "@legion/contracts";
+import type { Agent, AskRead, IssueCollaborators, MyReplyRow } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
@@ -30,17 +29,16 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const summary: IssueReferenceSummary = {
+const summary: IssueWithDocuments = {
   documents: [],
   key: "CORE-1",
-  project: "CORE",
   status: "in_progress",
   title: "Fix the thing",
 };
 
 function clientWithIssue(): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["issue-summary", "CORE-1"], summary);
+  seedLinkedIssue(client, summary);
   return client;
 }
 
@@ -129,8 +127,8 @@ test("a link whose words its author wrote keeps those words", async () => {
 });
 
 test("a worded link to an issue draws the status mark before its author's words once the issue is read", async () => {
-  const read = Promise.withResolvers<IssueReferenceSummary>();
-  spies.push(spyOn(api, "getIssueSummary").mockReturnValue(read.promise));
+  const read = Promise.withResolvers<IssueWithDocuments>();
+  spies.push(spyOn(linkedIssues, "read").mockReturnValue(read.promise));
   const view = draw(
     <MarkdownBody
       taskComments={WHOLE_TEXT}
@@ -830,7 +828,7 @@ test("a role keeps its link in its words while Legion's record of the issue cann
 
 test("an address whose target does not exist projects as the words written", async () => {
   spies.push(
-    spyOn(api, "getIssueSummary").mockRejectedValue(
+    spyOn(linkedIssues, "read").mockRejectedValue(
       new ApiError(404, { code: "NOT_FOUND", error: "no issue" })
     )
   );
@@ -1128,7 +1126,7 @@ test("a party picked by a name holding formatting characters reads as its curren
   }
 });
 
-const documented: IssueReferenceSummary = {
+const documented: IssueWithDocuments = {
   ...summary,
   documents: [
     { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
@@ -1169,7 +1167,7 @@ function wordsBefore(element: Element, image: Element): string {
 
 test("a link whose words hold a mark is one link with its words and marks", async () => {
   spies.push(
-    spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+    spyOn(linkedIssues, "read").mockImplementation(async (key) => {
       if (key === "CORE-1") {
         return documented;
       }
@@ -1177,7 +1175,7 @@ test("a link whose words hold a mark is one link with its words and marks", asyn
     })
   );
   const client = clientWithIssue();
-  client.setQueryData(["issue-summary", "CORE-1"], documented);
+  seedLinkedIssue(client, documented);
   const marked = [
     { marks: ["STRONG:spec"], plain: ["the ", " rule"], written: "[the **spec** rule]" },
     { marks: ["EM:spec"], plain: ["the ", " rule"], written: "[the *spec* rule]" },

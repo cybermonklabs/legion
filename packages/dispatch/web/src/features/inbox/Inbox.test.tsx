@@ -60,6 +60,7 @@ import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { lateEndings } from "../../__tests__/late-endings";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import {
   rows as listRows,
   optionNames,
@@ -12555,27 +12556,26 @@ test("Inbox list summaries are batched while the selected approval's document is
     .mockResolvedValueOnce(rows)
     .mockResolvedValue([changed, approval]);
   const restoreReads = mockReviewColumnReads(rows);
-  const getSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+  const getSummary = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
     documents: [],
     key,
     project: "CORE",
     status: "in_progress",
     title: `Issue ${key}`,
   }));
-  const getBatches = spyOn(api, "getReferenceReads");
+  const getRows = spyOn(api, "getLinkedIssues");
   const { queryClient, unmount } = renderInbox("/?group=none", { pageReads: true });
   try {
     await waitFor(() => expect(rowIds()).toContain(approval.id));
     await userEvent.setup().click(shortRow(approval.id));
     expect(await screen.findByText("Loading version…")).toBeVisible();
     await act(async () => queryClient.refetchQueries({ exact: true, queryKey: ["inbox"] }));
-    const paths = keys.map((key) => `/api/v1/issues/${key}/summary`);
     await waitFor(
       () => {
-        const batches = getBatches.mock.calls
-          .map(([reads]) => reads.filter((path) => paths.includes(path)))
-          .filter((reads) => reads.length > 0);
-        expect(batches).toEqual([paths]);
+        const batches = getRows.mock.calls
+          .map(([asked]) => asked.filter((key) => keys.includes(key)))
+          .filter((asked) => asked.length > 0);
+        expect(batches).toEqual([keys]);
       },
       { timeout: 1_000 }
     );
@@ -12588,7 +12588,7 @@ test("Inbox list summaries are batched while the selected approval's document is
   } finally {
     unmount();
     restoreWidth();
-    getBatches.mockRestore();
+    getRows.mockRestore();
     getSummary.mockRestore();
     restoreReads();
     getInbox.mockRestore();

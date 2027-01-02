@@ -7,7 +7,6 @@ import type {
   DocumentReferenceSummary,
   GraphReferences,
   IssueDetails,
-  IssueReferenceSummary,
 } from "@legion/contracts";
 import {
   focusManager,
@@ -23,6 +22,11 @@ import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__
 import { displayTree } from "../../__tests__/display-trees";
 import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import { seedChunk } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
@@ -67,7 +71,7 @@ afterEach(() => {
 });
 
 function spyReads() {
-  const summary: IssueReferenceSummary = {
+  const summary: IssueWithDocuments = {
     documents: [
       {
         id: "doc-1",
@@ -79,7 +83,6 @@ function spyReads() {
       },
     ],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Design decision",
   };
@@ -98,7 +101,7 @@ function spyReads() {
       key: "CORE-1",
       primary_artifact_id: "spec-1",
     } as never),
-    getIssueSummary: spyOn(api, "getIssueSummary").mockResolvedValue(summary),
+    getIssueSummary: spyOn(linkedIssues, "read").mockResolvedValue(summary),
     getProjectArtifact: spyOn(api, "getProjectArtifact").mockResolvedValue({} as never),
     getProjectDocumentSummary: spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
       id: "doc-9",
@@ -302,7 +305,7 @@ test("an event that names an ask, a comment or a message fetches the link to it 
 });
 
 test("a target Dispatch answers does not exist is asked once, however many references to it mount", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
+  const getIssueSummary = spyOn(linkedIssues, "read").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "no issue CORE-404" })
   );
   const queryClient = new QueryClient({
@@ -338,10 +341,9 @@ test("a target Dispatch answers does not exist is asked once, however many refer
 });
 
 test("a target that has gone since it was read is asked once, however many references to it mount", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Fix the thing",
   });
@@ -383,7 +385,7 @@ test("a target that has gone since it was read is asked once, however many refer
 });
 
 test("a read that failed in a way that can pass is asked again when a reference to it next mounts", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
+  const getIssueSummary = spyOn(linkedIssues, "read").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "try again" })
   );
   const queryClient = new QueryClient({
@@ -403,7 +405,6 @@ test("a read that failed in a way that can pass is asked again when a reference 
     getIssueSummary.mockResolvedValue({
       documents: [],
       key: "CORE-1",
-      project: "CORE",
       status: "in_progress",
       title: "Fix the thing",
     });
@@ -486,12 +487,12 @@ test("hovering an issue a page holds whole warms its spec from that read and ref
 });
 
 // If this test fails because it is brittle, delete it.
-test("hovering an issue's document warms its issue summary and its text, not the full issue", async () => {
+test("hovering an issue's document warms its own row and its text, not its issue", async () => {
   const reads = spyReads();
   const queryClient = new QueryClient();
   prefetchReference(queryClient, { key: "CORE-1", kind: "artifact", slug: "design" });
   await expectKeys(queryClient, [
-    ["issue-summary", "CORE-1"],
+    ["issue-document", "CORE-1", "design"],
     ["artifact", "doc-1", "text"],
   ]);
   expect(reads.getIssue).not.toHaveBeenCalled();
@@ -961,7 +962,7 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
 
 test("watchPicturePath reports an image's latest version and follows its summary as it changes", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const summary = (kind: "image" | "doc", latest: number): IssueReferenceSummary => ({
+  const summary = (kind: "image" | "doc", latest: number): IssueWithDocuments => ({
     documents: [
       {
         id: "shot",
@@ -973,11 +974,10 @@ test("watchPicturePath reports an image's latest version and follows its summary
       },
     ],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Core one",
   });
-  queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, summary("image", 2));
+  seedLinkedIssue(queryClient, summary("image", 2));
   const reported: (string | undefined)[] = [];
   const stop = watchPicturePath(
     queryClient,
@@ -986,14 +986,14 @@ test("watchPicturePath reports an image's latest version and follows its summary
   );
 
   expect(reported).toEqual(["/api/v2/artifacts/shot/versions/2"]);
-  queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, summary("image", 3));
+  seedLinkedIssue(queryClient, summary("image", 3));
   await waitFor(() => expect(reported.at(-1)).toBe("/api/v2/artifacts/shot/versions/3"));
-  queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, summary("doc", 4));
+  seedLinkedIssue(queryClient, summary("doc", 4));
   await waitFor(() => expect(reported.at(-1)).toBeUndefined());
 
   const query = queryClient
     .getQueryCache()
-    .find({ queryKey: issueSummaryQuery("CORE-1").queryKey });
+    .find({ queryKey: ["issue-document", "CORE-1", "shot-png"] });
   expect(query?.getObserversCount()).toBe(1);
   stop();
   expect(query?.getObserversCount()).toBe(0);
@@ -1004,7 +1004,7 @@ test.each(["image", "file", "doc"] as const)(
   async (kind) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const reported: (string | undefined)[] = [];
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(
       issueSummary([{ ...pictureDocument("shot-png"), kind, latest_version: 3 }])
     );
     const route = { key: "CORE-1", kind: "artifact", slug: "shot-png", version: 1 } as const;
@@ -1024,6 +1024,31 @@ test.each(["image", "file", "doc"] as const)(
   }
 );
 
+test("the pictures that a document draws of one issue's files go in one request", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const files = ["shot", "chart", "face"].map((name) => pictureDocument(name));
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary(files));
+  const requests = [spyOn(api, "getReferenceReads"), spyOn(api, "getLinkedDocument")] as const;
+  const drawn = new Map<string, string | undefined>();
+  const stops = files.map(({ slug }) =>
+    watchPicturePath(queryClient, { key: "CORE-1", kind: "artifact", slug, version: 1 }, (path) =>
+      drawn.set(slug, path)
+    )
+  );
+  try {
+    await waitFor(() =>
+      expect([...drawn.values()]).toEqual(
+        files.map(({ id }) => `/api/v2/artifacts/${id}/versions/1`)
+      )
+    );
+    expect(requests.map(({ mock }) => mock.calls.length)).toEqual([1, 0]);
+  } finally {
+    for (const stop of stops) stop();
+    for (const request of requests) request.mockRestore();
+    getIssueSummary.mockRestore();
+  }
+});
+
 test("watchPicturePath answers undefined at once for a reference to no artifact", () => {
   const reported: (string | undefined)[] = [];
   watchPicturePath(new QueryClient(), { id: "ask-1", key: "CORE-1", kind: "ask" }, (path) =>
@@ -1041,14 +1066,13 @@ function renderTarget(queryClient: QueryClient, route: Parameters<typeof useRefe
 
 test("a mounted target follows issue, document, agent artifact and message routes without accepting old answers", async () => {
   const reads = spyReads();
-  const oldIssue = Promise.withResolvers<IssueReferenceSummary>();
+  const oldIssue = Promise.withResolvers<IssueWithDocuments>();
   const oldDocument = Promise.withResolvers<DocumentReferenceSummary>();
   const oldArtifact = Promise.withResolvers<ArtifactWithTrees>();
   const oldMessage = Promise.withResolvers<CommentRead>();
-  const summary: IssueReferenceSummary = {
+  const summary: IssueWithDocuments = {
     documents: [],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Ship the repair",
   };
@@ -1143,7 +1167,7 @@ test("a mounted target follows issue, document, agent artifact and message route
     );
     hook.rerender({ route: { key: "CORE-2", kind: "issue" } });
     expect(hook.result.current.target.title).toBeUndefined();
-    expect(reads.getIssueSummary).toHaveBeenCalledWith("CORE-2");
+    await waitFor(() => expect(reads.getIssueSummary).toHaveBeenCalledWith("CORE-2"));
     hook.rerender({ route: { key: "CORE-3", kind: "issue" } });
     await waitFor(() => expect(hook.result.current.target.title).toBe("Confirm the release"));
     expect(hook.result.current.target.status).toBe("done");
@@ -1301,7 +1325,7 @@ test("a mounted target clears missing and refused answers when its route changes
 test("an artifact reference finds its document by slug or by its current name, and a file by its slug alone", () => {
   spyReads();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, {
+  seedLinkedIssue(queryClient, {
     documents: [
       {
         id: "notes",
@@ -1321,10 +1345,9 @@ test("an artifact reference finds its document by slug or by its current name, a
       },
     ],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Core one",
-  } satisfies IssueReferenceSummary);
+  } satisfies IssueWithDocuments);
   const read = (slug: string) => {
     const hook = renderTarget(queryClient, { key: "CORE-1", kind: "artifact", slug });
     const { missing, title } = hook.result.current;

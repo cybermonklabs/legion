@@ -17,9 +17,9 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { linkedIssues } from "../../../__tests__/linked-issues";
 import { renderWithQueries } from "../../../__tests__/query-provider";
 import { installResizeObserver, type ResizeControl } from "../../../__tests__/scroll-box";
-import { api } from "../../../api/client";
 import { clockWords } from "../../../lib/clock-words";
 import { artifactVersionUrl } from "../../artifacts/version-address";
 import { LinkClickHost } from "../../refs/link-open";
@@ -135,10 +135,9 @@ test("the answer actions are native buttons and only Stop leaves focus in the qu
 test("an inline issue citation takes the current router to the issue", async () => {
   const key = "CORE-1";
   const href = `/issues/${key}`;
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const summary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key,
-    project: "CORE",
     status: "todo",
     title: "Quasar log",
   });
@@ -168,7 +167,7 @@ test("an inline issue citation takes the current router to the issue", async () 
 });
 
 test("a click on a link stored at an old download address leaves the page open and downloads the file", async () => {
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const summary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [
       {
         id: "shot",
@@ -180,7 +179,6 @@ test("a click on a link stored at an old download address leaves the page open a
       },
     ],
     key: "CORE-1",
-    project: "CORE",
     status: "todo",
     title: "Quasar log",
   });
@@ -216,10 +214,9 @@ test("a click on a link stored at an old download address leaves the page open a
 test("an issue link in the answer table takes the current router to the issue", async () => {
   const key = "CORE-1";
   const href = `/issues/${key}`;
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const summary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key,
-    project: "CORE",
     status: "todo",
     title: "Quasar log",
   });
@@ -366,7 +363,7 @@ test("a supplied chart follows the answer text and keeps its caption and source"
 });
 
 test("a supplied table shows a row for each result, with its issues as chips", async () => {
-  const summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key: string) => ({
+  const summaries = spyOn(linkedIssues, "read").mockImplementation(async (key: string) => ({
     documents: [],
     key,
     project: "DEMO",

@@ -38,6 +38,7 @@ import {
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
+import { issueListAnswer } from "./issue-list-answers";
 
 type Api = ReturnType<typeof createApiClient>;
 
@@ -2194,16 +2195,18 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
 });
 
 test("API client encodes list filters and artifact version query parameters", async () => {
-  const stub = stubFetch();
+  const stub = stubFetch(({ path }) =>
+    Response.json(path.startsWith("/api/v2/issues?") ? issueListAnswer([], path) : {})
+  );
   const api = createApiClient(stub.fetch);
 
   await api.listIssues({
     pinned: true,
     open: true,
-    project: "CORE",
+    project: ["CORE"],
     status: ["in progress"],
     parent: "CORE-1",
-    updated_since: "2026-09-10T12:00:00Z",
+    updated_from: "2026-09-10T12:00:00Z",
     label: ["frontend", "docs"],
   });
   await api.getIssueEvents("CORE-1", { after: 3, limit: 20 });
@@ -2212,7 +2215,7 @@ test("API client encodes list filters and artifact version query parameters", as
   await api.listComments("CORE-1", "spec");
 
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/issues?pinned=true&open=true&project=CORE&status=in+progress&parent=CORE-1&updated_since=2026-09-10T12%3A00%3A00Z&label=frontend&label=docs",
+    "/api/v2/issues?pinned=true&open=true&project=CORE&status=in+progress&parent=CORE-1&updated_from=2026-09-10T12%3A00%3A00Z&label=frontend&label=docs&sort=created&limit=250",
     "/api/v1/issues/CORE-1/events?after=3&limit=20",
     "/api/v1/issues/CORE-1/events?before=40&order=desc",
     "/api/v1/issues/CORE-1/events?ids=42%2C10",
@@ -2296,6 +2299,94 @@ test("a related-item check ends on its caller's abort, and at a read's deadline 
     expect(await unanswered).toBeInstanceOf(RequestTimeoutError);
   });
 });
+test("the issues that links name are one list read, and an issue it leaves out is in no answer", async () => {
+  const row = {
+    key: "CORE-1",
+    primary_artifact_id: "spec-1",
+    status: "done" as const,
+    title: "Core one",
+  };
+  const stub = stubFetch(() =>
+    Response.json({ items: [{ ...row, labels: [], rank: "a" }], next: null, total: 1 })
+  );
+
+  const answer = await createApiClient(stub.fetch).getLinkedIssues(["CORE-1", "CORE-404"]);
+
+  expect([...answer]).toEqual([["CORE-1", row]]);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/issues?key=CORE-1&key=CORE-404&limit=2",
+  ]);
+});
+
+const linkedRow = (slug: string, name: string, more: object = {}) => ({
+  id: `document-${slug}`,
+  kind: "doc",
+  latest_version: 3,
+  name,
+  primary: false,
+  slug,
+  ...more,
+});
+
+test.each<[string, object[], string | undefined]>([
+  ["the document at that slug", [linkedRow("notes-md", "Renamed.md")], "document-notes-md"],
+  ["the only one of that file name", [linkedRow("old", "notes-md")], "document-old"],
+  [
+    "the one at that slug before one of that file name",
+    [linkedRow("old", "notes-md"), linkedRow("notes-md", "Renamed.md")],
+    "document-notes-md",
+  ],
+  [
+    "none of two that share the file name",
+    [linkedRow("a", "notes-md"), linkedRow("b", "notes-md")],
+    undefined,
+  ],
+  [
+    "none at a retired document's slug",
+    [linkedRow("notes-md", "notes.md", { retired: true })],
+    undefined,
+  ],
+  [
+    "the only standing one of that file name",
+    [linkedRow("a", "notes-md", { retired: true }), linkedRow("b", "notes-md")],
+    "document-b",
+  ],
+  ["none of an issue that has none there", [], undefined],
+])("a link's document is %s", async (_case, items, found) => {
+  const stub = stubFetch(() =>
+    Response.json({ items, limit: 200, offset: 0, total: items.length })
+  );
+
+  const document = await createApiClient(stub.fetch).getLinkedDocument("CORE-1", "notes-md");
+
+  expect(document?.id).toBe(found);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/issues/CORE-1/artifacts?slug=notes-md&limit=200&offset=0",
+  ]);
+});
+
+test("a link's document is found past the first page of those that share its file name", async () => {
+  const rows = [
+    ...Array.from({ length: 200 }, (_, index) =>
+      linkedRow(`old-${index}`, "notes-md", { retired: true })
+    ),
+    linkedRow("notes-md", "Renamed.md"),
+  ];
+  const stub = stubFetch(({ path }) => {
+    const offset = Number(new URLSearchParams(path.split("?")[1]).get("offset"));
+    return Response.json({
+      items: rows.slice(offset, offset + 200),
+      limit: 200,
+      offset,
+      total: rows.length,
+    });
+  });
+
+  const document = await createApiClient(stub.fetch).getLinkedDocument("CORE-1", "notes-md");
+
+  expect(document).toEqual(linkedRow("notes-md", "Renamed.md") as never);
+});
+
 test("API client reaches project artifact and owner-scoped document endpoints", async () => {
   const stub = stubFetch((request) =>
     request.path.startsWith("/api/v1/artifacts/artifact-1/asks?")
@@ -2319,7 +2410,6 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   );
   await api.getProjectArtifact("CORE", "design-notes");
   await api.getProjectDocumentSummary("CORE", "design notes.md");
-  await api.getIssueSummary("CORE-1");
   await api.listArtifactAsks("artifact-1", "open");
   await api.createArtifactAsk("artifact-1", { question: "Ship?" }, keyed("write-1"));
   await api.listArtifactComments("artifact-1");
@@ -2334,7 +2424,6 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["POST", "/api/v1/projects/CORE/artifacts"],
     ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
-    ["GET", "/api/v1/issues/CORE-1/summary"],
     ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
     ["POST", "/api/v1/artifacts/artifact-1/asks"],
     ["GET", "/api/v1/artifacts/artifact-1/comments"],
@@ -2618,7 +2707,7 @@ test("a GitHub read answered 404 GITHUB_APP_NOT_INSTALLED is final, as 503 GITHU
   }
 });
 
-test("isRetryableQueryError does not retry a deleted document's 410", async () => {
+test("isRetryableQueryError does not retry a 410", async () => {
   const answered = (code: string) =>
     createApiClient(
       stubFetch(() =>
@@ -2642,7 +2731,7 @@ test("isRetryableQueryError does not retry a deleted document's 410", async () =
   expect(isRetryableQueryError(deleted)).toBe(false);
   const other = await answered("GONE");
   expect(isArtifactDeleted(other)).toBe(false);
-  expect(isRetryableQueryError(other)).toBe(true);
+  expect(isRetryableQueryError(other)).toBe(false);
 });
 
 test("a removed document is the by-id text read's 404 of either build's code, and no other 404", async () => {
@@ -2744,6 +2833,9 @@ test("API client reaches every remaining documented endpoint", async () => {
       request.path.startsWith("/api/v1/issues/CORE-1/asks?")
     ) {
       return Response.json([]);
+    }
+    if (request.path.startsWith("/api/v2/issues?")) {
+      return Response.json(issueListAnswer([], request.path));
     }
     if (request.path === "/api/v1/asks/ask-1") {
       return Response.json({
@@ -2854,7 +2946,8 @@ test("API client reaches every remaining documented endpoint", async () => {
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/projects"],
-    ["GET", "/api/v1/issues"],
+    ["GET", "/api/v2/issues?limit=0&sort=created"],
+    ["GET", "/api/v2/issues?sort=created&limit=250"],
     ["GET", "/api/v2/search-results?q=astrolabe"],
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
@@ -3051,11 +3144,11 @@ test("listAgentStates against a Dispatch with no states route answers the same r
 test("the read of several records against a Dispatch with no such route reads each record at its own route, and asks it no more", async () => {
   const reads = ["/api/v1/issues/CORE-1", "/api/v1/asks/ask-1/thread"];
   const stub = stubFetch(({ path }) => {
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
         {
           code: "NOT_FOUND",
-          error: "no route for GET /api/v1/reference-reads",
+          error: "no route for GET /api/v2/reference-reads",
           hint: "GET /api/v1 lists every route",
         },
         { status: 404 }
@@ -3096,7 +3189,7 @@ test("the read of several records against a Dispatch with no such route reads ea
     offset: 0,
     total: 2,
   });
-  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v1/reference-reads"));
+  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v2/reference-reads"));
   expect(several.length).toBeGreaterThan(0);
   expect(stub.requests.slice(several.length).map(({ path }) => path)).toEqual(reads);
 
@@ -3112,9 +3205,9 @@ test("the reads of each record alone run a few at a time, and answer in the orde
   let most = 0;
   const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
     const path = new URL(String(input), "http://dispatch.test").pathname;
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
-        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { code: "NOT_FOUND", error: "no route for GET /api/v2/reference-reads" },
         { status: 404 }
       );
     }
@@ -3141,9 +3234,9 @@ test("the reads of each record alone stay a few at a time across reads of severa
   let most = 0;
   const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
     const path = new URL(String(input), "http://dispatch.test").pathname;
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
-        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { code: "NOT_FOUND", error: "no route for GET /api/v2/reference-reads" },
         { status: 404 }
       );
     }

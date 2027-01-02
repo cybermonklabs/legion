@@ -1,18 +1,17 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import type { IssueReferenceSummary } from "@legion/contracts";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
 import { pageStatusProgressText } from "../../theme/classes";
 import { ItemChip } from "./ItemChip";
 
 afterEach(cleanup);
 
 test("a chip reads its key, a ring in its status's colour, and its title from the issue's summary", async () => {
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const summary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "DEMO-7",
-    project: "DEMO",
     status: "in_progress",
     title: "Map the lunar craters",
   });
@@ -33,10 +32,9 @@ test("a chip reads its key, a ring in its status's colour, and its title from th
 });
 
 test("a chip is one box that never wraps: a long title is cut, and shows whole on hover", async () => {
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const summary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "DEMO-15",
-    project: "DEMO",
     status: "in_progress",
     title: "Board: drag handle hidden on narrow screens",
   });
@@ -59,8 +57,8 @@ test("a chip is one box that never wraps: a long title is cut, and shows whole o
 });
 
 test("a chip given what it shows on hover shows that after its whole title, and alone until the title is read", async () => {
-  const read = Promise.withResolvers<IssueReferenceSummary>();
-  const summary = spyOn(api, "getIssueSummary").mockReturnValue(read.promise);
+  const read = Promise.withResolvers<IssueWithDocuments>();
+  const summary = spyOn(linkedIssues, "read").mockReturnValue(read.promise);
   try {
     renderWithQueries(<ItemChip hover="10/10/2026, 9:00:00 AM" issue="DEMO-17" />);
     const chip = screen.getByTestId("item-chip");
@@ -68,7 +66,6 @@ test("a chip given what it shows on hover shows that after its whole title, and 
     read.resolve({
       documents: [],
       key: "DEMO-17",
-      project: "DEMO",
       status: "backlog",
       title: "PDF export: fonts missing on mobile",
     });
@@ -85,7 +82,7 @@ test("a chip given what it shows on hover shows that after its whole title, and 
 });
 
 test("a chip of an issue the reader cannot read is its key alone", async () => {
-  const summary = spyOn(api, "getIssueSummary").mockRejectedValue(
+  const summary = spyOn(linkedIssues, "read").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "no such issue" })
   );
   try {

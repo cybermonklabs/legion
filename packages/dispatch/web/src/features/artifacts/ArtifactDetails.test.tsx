@@ -7,6 +7,7 @@ import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 import { fileVersion } from "../../__tests__/document-rows";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { listOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
@@ -274,10 +275,9 @@ test("ArtifactDetails links each inbound source to the record that cites it", as
       ref: "dispatch://CORE-1/artifact/diagram-png",
     }),
   });
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Fix the thing",
   });

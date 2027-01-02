@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { CommentRead, IssueReferenceSummary } from "@legion/contracts";
+import type { CommentRead } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree, snippetTree } from "../../__tests__/display-trees";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { TEST_ORIGIN } from "../../__tests__/register-dom";
 import { ApiError, api } from "../../api/client";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -32,10 +33,9 @@ const PERSON = "dispatch://person/dana@example.test";
 
 const COMMENT_BODY = "Hold the deploy until the mirror replays the whole ledger.";
 
-const CORE_1: IssueReferenceSummary = {
+const CORE_1: IssueWithDocuments = {
   documents: [],
   key: "CORE-1",
-  project: "CORE",
   status: "in_progress",
   title: "Replay the mirror",
 };
@@ -75,7 +75,7 @@ const spies: { mockRestore(): void }[] = [];
 beforeEach(() => {
   spies.push(
     spyOn(api, "getComment").mockResolvedValue(commentRead()),
-    spyOn(api, "getIssueSummary").mockResolvedValue(CORE_1),
+    spyOn(linkedIssues, "read").mockResolvedValue(CORE_1),
     spyOn(api, "getReferences").mockRejectedValue(
       new ApiError(404, { code: "NOT_FOUND", error: "no block" })
     ),

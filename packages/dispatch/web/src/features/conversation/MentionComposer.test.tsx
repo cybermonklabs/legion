@@ -7,7 +7,6 @@ import type {
   DispatchWritingBox,
   InboxRow,
   IssueCollaborators,
-  IssueReferenceSummary,
 } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import type { CommentBodyBlockV2, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
@@ -44,6 +43,7 @@ import {
 } from "../../__tests__/input-method-keys";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { lostThenRefused } from "../../__tests__/late-endings";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
@@ -322,7 +322,7 @@ let usersRead: Mock<typeof api.listUsers>;
 let architectureRead: Mock<typeof api.getArchitecture>;
 let searchRead: Mock<typeof api.search>;
 let knownRead: Mock<typeof api.getKnownSessions>;
-let summaryRead: Mock<typeof api.getIssueSummary>;
+let summaryRead: Mock<typeof linkedIssues.read>;
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -333,7 +333,7 @@ beforeEach(() => {
   architectureRead = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   searchRead = spyOn(api, "search").mockResolvedValue(searchResponse([]));
   knownRead = stubKnownSessions();
-  summaryRead = spyOn(api, "getIssueSummary").mockImplementation((key) =>
+  summaryRead = spyOn(linkedIssues, "read").mockImplementation((key) =>
     Promise.resolve(summaryOf(key))
   );
 });
@@ -396,7 +396,7 @@ test("a draft whose only party is a person strips /btw and sends a mode nobody i
   }
 });
 
-function summaryOf(key: string): IssueReferenceSummary {
+function summaryOf(key: string): IssueWithDocuments {
   return {
     documents:
       key === "CORE-1"
@@ -407,12 +407,11 @@ function summaryOf(key: string): IssueReferenceSummary {
               latest_version: 1,
               name: "spec.md",
               primary: true,
-              slug: "spec-md",
+              slug: "spec",
             },
           ]
         : [],
     key,
-    project: "CORE",
     status: "todo",
     title: key === "CORE-1" ? "The host" : "Warm the cache",
   };

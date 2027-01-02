@@ -19,6 +19,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { untilAttempted } from "../../__tests__/stop-late-write";
@@ -1074,10 +1075,9 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
     members: [],
     truncated: false,
   };
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Ship the parser",
   });
@@ -1131,10 +1131,9 @@ async function withAddressedRow(
   answer: IssueReferences,
   check: (link: HTMLElement) => void
 ): Promise<void> {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-2",
-    project: "CORE",
     status: "in_progress",
     title: "Cut the release",
   });

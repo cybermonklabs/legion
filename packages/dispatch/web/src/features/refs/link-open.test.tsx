@@ -1,11 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import type { IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-import { api } from "../../api/client";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { artifactVersionUrl } from "../artifacts/version-address";
 import { LinkClickHost, useLinkOpener } from "./link-open";
 
@@ -19,7 +18,7 @@ function wrapper(client: QueryClient) {
   };
 }
 
-const summary: IssueReferenceSummary = {
+const summary: IssueWithDocuments = {
   documents: [
     {
       id: "a-1",
@@ -27,19 +26,18 @@ const summary: IssueReferenceSummary = {
       latest_version: 3,
       name: "design.md",
       primary: true,
-      slug: "design",
+      slug: "spec",
     },
   ],
   key: "CORE-1",
-  project: "CORE",
   status: "todo",
   title: "Ship the release",
 };
 
 const PINNED = "dispatch://CORE-1/spec#b-x@v2";
-const PINNED_PATH = "/issues/CORE-1/artifacts/design?v=2";
+const PINNED_PATH = "/issues/CORE-1/artifacts/spec?v=2";
 const BLOCK_PATH = `${PINNED_PATH}#b-x`;
-const OLD_DOWNLOAD = "/api/v1/issues/CORE-1/artifacts/design/versions/2?download=true";
+const OLD_DOWNLOAD = "/api/v1/issues/CORE-1/artifacts/spec/versions/2?download=true";
 
 function observeReservedTab() {
   const location = {
@@ -61,8 +59,8 @@ function observeReservedTab() {
 }
 
 test("an independent pinned tab loses its opener and finishes after its source goes away", async () => {
-  const response = Promise.withResolvers<IssueReferenceSummary>();
-  const read = spyOn(api, "getIssueSummary").mockReturnValue(response.promise);
+  const response = Promise.withResolvers<IssueWithDocuments>();
+  const read = spyOn(linkedIssues, "read").mockReturnValue(response.promise);
   const { open, tab } = observeReservedTab();
   const view = renderHook(useLinkOpener, { wrapper: wrapper(new QueryClient()) });
   try {
@@ -135,7 +133,7 @@ async function finishRead(client: QueryClient, key: string, answer: () => void):
     answer();
   });
   await waitFor(() =>
-    expect(client.getQueryState(["issue-summary", key])?.fetchStatus).toBe("idle")
+    expect(client.getQueryState(["issue-document", key, "spec"])?.fetchStatus).toBe("idle")
   );
   await act(async () => {});
 }
@@ -146,8 +144,8 @@ for (const [next, destination] of [
   ["Unmount source", "/"],
 ] as const) {
   test(`a late same-tab answer cannot navigate after ${next}`, async () => {
-    const response = Promise.withResolvers<IssueReferenceSummary>();
-    const read = spyOn(api, "getIssueSummary").mockReturnValue(response.promise);
+    const response = Promise.withResolvers<IssueWithDocuments>();
+    const read = spyOn(linkedIssues, "read").mockReturnValue(response.promise);
     const { client, user, view } = openerPage();
     try {
       await user.click(view.getByRole("button", { name: "Slow pinned" }));
@@ -169,9 +167,9 @@ for (const [older, readable] of [
   ["Slow download", false],
 ] as const) {
   test(`a newer same-tab link supersedes an unresolved ${older} before either read finishes`, async () => {
-    const first = Promise.withResolvers<IssueReferenceSummary>();
-    const second = Promise.withResolvers<IssueReferenceSummary>();
-    const read = spyOn(api, "getIssueSummary").mockImplementation((key) =>
+    const first = Promise.withResolvers<IssueWithDocuments>();
+    const second = Promise.withResolvers<IssueWithDocuments>();
+    const read = spyOn(linkedIssues, "read").mockImplementation((key) =>
       key === "CORE-1" ? first.promise : second.promise
     );
     const { client, user, view } = openerPage();
@@ -185,7 +183,7 @@ for (const [older, readable] of [
       expect(view.getByTestId("location").textContent).toBe("/");
       await finishRead(client, "CORE-2", () => second.resolve({ ...summary, key: "CORE-2" }));
       expect(view.getByTestId("location").textContent).toBe(
-        "/issues/CORE-2/artifacts/design?v=2#b-x"
+        "/issues/CORE-2/artifacts/spec?v=2#b-x"
       );
     } finally {
       first.resolve(summary);
@@ -197,8 +195,8 @@ for (const [older, readable] of [
 }
 
 test("a failed same-tab pin lookup leaves the reader where they are", async () => {
-  const response = Promise.withResolvers<IssueReferenceSummary>();
-  const read = spyOn(api, "getIssueSummary").mockReturnValue(response.promise);
+  const response = Promise.withResolvers<IssueWithDocuments>();
+  const read = spyOn(linkedIssues, "read").mockReturnValue(response.promise);
   const { client, user, view } = openerPage();
   try {
     await user.click(view.getByRole("button", { name: "Slow pinned" }));
@@ -217,8 +215,8 @@ for (const [tabLocation, closes] of [
   ["https://example.test/reader", false],
 ] as const) {
   test(`a failed pinned lookup only closes the tab while it is still blank (${tabLocation})`, async () => {
-    const response = Promise.withResolvers<IssueReferenceSummary>();
-    const read = spyOn(api, "getIssueSummary").mockReturnValue(response.promise);
+    const response = Promise.withResolvers<IssueWithDocuments>();
+    const read = spyOn(linkedIssues, "read").mockReturnValue(response.promise);
     const { open, tab } = observeReservedTab();
     const { client, user, view } = openerPage();
     try {
@@ -261,7 +259,7 @@ function oldDownloadPage() {
 }
 
 test("a plain click on an old download address reads the file's id and downloads that version", async () => {
-  const read = spyOn(api, "getIssueSummary").mockResolvedValue(summary);
+  const read = spyOn(linkedIssues, "read").mockResolvedValue(summary);
   const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
   const { open } = observeReservedTab();
   const { user, view } = oldDownloadPage();
@@ -283,8 +281,8 @@ test("a plain click on an old download address reads the file's id and downloads
 });
 
 test("a download asked for while another's file is still being read leaves both to download", async () => {
-  const response = Promise.withResolvers<IssueReferenceSummary>();
-  const read = spyOn(api, "getIssueSummary").mockReturnValue(response.promise);
+  const response = Promise.withResolvers<IssueWithDocuments>();
+  const read = spyOn(linkedIssues, "read").mockReturnValue(response.promise);
   const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
   const view = renderHook(useLinkOpener, { wrapper: wrapper(new QueryClient()) });
   try {
@@ -310,8 +308,8 @@ for (const [outcome, readable] of [
   ["opens the file's page in the tab where the file cannot be read", false],
 ] as const) {
   test(`a Ctrl click on an old download address reserves its tab at once and ${outcome}`, async () => {
-    const response = Promise.withResolvers<IssueReferenceSummary>();
-    const read = spyOn(api, "getIssueSummary").mockReturnValue(response.promise);
+    const response = Promise.withResolvers<IssueWithDocuments>();
+    const read = spyOn(linkedIssues, "read").mockReturnValue(response.promise);
     const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
     const { open, tab } = observeReservedTab();
     const { client, user, view } = oldDownloadPage();
@@ -342,7 +340,7 @@ for (const [outcome, readable] of [
 }
 
 test("an old download address whose file cannot be read opens the file's page", async () => {
-  const read = spyOn(api, "getIssueSummary").mockRejectedValue(new Error("not allowed"));
+  const read = spyOn(linkedIssues, "read").mockRejectedValue(new Error("not allowed"));
   const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
   const { user, view } = oldDownloadPage();
   try {
@@ -364,7 +362,7 @@ test("the editor's opener takes an old address of a file by its slug to the file
   });
   try {
     act(() =>
-      view.result.current.open("/api/v1/issues/CORE-1/artifacts/design/versions/2", {
+      view.result.current.open("/api/v1/issues/CORE-1/artifacts/spec/versions/2", {
         newTab: false,
       })
     );

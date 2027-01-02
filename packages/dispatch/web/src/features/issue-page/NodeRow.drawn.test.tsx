@@ -24,6 +24,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { enterPresses, ONCE } from "../../__tests__/held-enter";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { linkedIssues, seedLinkedIssue } from "../../__tests__/linked-issues";
 import { answerStatesRequests, seedChunk } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
@@ -1025,10 +1026,9 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
       text_tree: readingOf(text),
     },
   });
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-2",
-    project: "CORE",
     status: "in_progress",
     title: "Drain the queue",
   });
@@ -1095,7 +1095,7 @@ test("a whole document reads alike in a plain line and a link, and by the page's
       published: { ...targetNaming(reads), asked: new Set([spec, notes, decisions]) },
     }
   );
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [notesFile, decisionsFile].map((file) => ({
       id: file.id,
       kind: "doc",
@@ -1105,7 +1105,6 @@ test("a whole document reads alike in a plain line and a link, and by the page's
       slug: file.slug,
     })),
     key: KEY,
-    project: "CORE",
     status: "todo",
     title,
   });
@@ -1183,10 +1182,9 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
       }),
     })
   );
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-9",
-    project: "CORE",
     status: "todo",
     title,
   });
@@ -2671,10 +2669,9 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
   const writer = { answer: undefined, pick: () => {} } as unknown as OutlineWriter;
   const drawOptions = (answering: OutlineWriter | undefined, tabStops: boolean) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    queryClient.setQueryData(["issue-summary", "CORE-7"], {
+    seedLinkedIssue(queryClient, {
       documents: [],
       key: "CORE-7",
-      project: "CORE",
       status: "in_progress",
       title: "Draw the header",
     });
@@ -2725,10 +2722,9 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
 });
 
 test("a worded link to an issue in a row's words keeps its words with no status mark, beside a bare address that draws one", async () => {
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const summary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Fix the thing",
   });

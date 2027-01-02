@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { Actor, AskTurn, CommentThreadPage, HandoffSummary } from "@legion/contracts";
+import type { Actor, AskTurn, HandoffSummary } from "@legion/contracts";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 
-import { routeUrl } from "../web/src/api/paths";
+import { commentThreadPage } from "../web/src/api/comment-pages";
+import { type Result, routeUrl } from "../web/src/api/paths";
 import {
   createAsk,
   createHandoff,
@@ -303,13 +304,15 @@ async function expectWritten(
   let cursor: string | null | undefined;
   let pages = 0;
   do {
-    const page = await readAs<CommentThreadPage>(
-      routeUrl(
-        "/api/v1/issues/{key}/comments",
-        { key },
-        { before: cursor ?? undefined, limit: MAX_THREAD_PAGE_LIMIT, order: "activity" }
-      ),
-      READER
+    const page = commentThreadPage(
+      await readAs<Result<"/api/v2/issues/{key}/comment-threads", "get">>(
+        routeUrl(
+          "/api/v2/issues/{key}/comment-threads",
+          { key },
+          { before: cursor ?? undefined, limit: MAX_THREAD_PAGE_LIMIT }
+        ),
+        READER
+      )
     );
     paged.push(...(page.threads ?? []).map((row) => row.comment.id));
     cursor = page.before;
@@ -317,7 +320,7 @@ async function expectWritten(
   } while (cursor !== null && pages <= Math.ceil(seed.roots.length / MAX_THREAD_PAGE_LIMIT));
   if (cursor !== null || !sameIds(paged, seed.roots)) {
     throw new Error(
-      `GET /api/v1/issues/${key}/comments?order=activity&limit=${MAX_THREAD_PAGE_LIMIT} answered ${paged.length} threads over ${pages} pages, ${cursor === null ? "the last" : "none"} of them with before null, where the seed wrote ${seed.roots.length} threads`
+      `GET /api/v2/issues/${key}/comment-threads?limit=${MAX_THREAD_PAGE_LIMIT} answered ${paged.length} threads over ${pages} pages, ${cursor === null ? "the last" : "none"} of them with before null, where the seed wrote ${seed.roots.length} threads`
     );
   }
   const [asks, handoffs] = await Promise.all([

@@ -682,11 +682,11 @@ async function storedAsks(key: string): Promise<readonly StoredAsk[]> {
 }
 
 async function storedComment(id: string): Promise<Record<string, unknown>> {
-  const response = await fetch(new URL(`/api/v1/comments/${id}`, baseUrl), {
+  const response = await fetch(new URL(`/api/v2/comments/${id}`, baseUrl), {
     headers: await userHeaders("alice"),
   });
   expect(response.status, `the comment ${id}: ${await response.clone().text()}`).toBe(200);
-  return ((await response.json()) as { readonly comment: Record<string, unknown> }).comment;
+  return (await response.json()) as Record<string, unknown>;
 }
 
 const asked = (ask: StoredAsk) => ({

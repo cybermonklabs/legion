@@ -5,7 +5,6 @@ import type {
   CommentRead,
   HandoffSummary,
   IssueDetails,
-  IssueReferenceSummary,
   MessageRead,
   MyReplyAgentRow,
   MyReplyRow,
@@ -23,6 +22,7 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { ApiError, api } from "../../api/client";
 import { agentCommentsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -55,7 +55,7 @@ installInboxApiMocks();
 let getArtifact: Mock<typeof api.getArtifact>;
 let getIssue: Mock<typeof api.getIssue>;
 let getComment: Mock<typeof api.getComment>;
-let getIssueSummary: Mock<typeof api.getIssueSummary>;
+let getIssueSummary: Mock<typeof linkedIssues.read>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document is read"));
@@ -63,7 +63,7 @@ beforeEach(() => {
     closed_at: null,
   } as unknown as IssueDetails);
   getComment = mockCommentThreadReads([]);
-  getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(core1);
+  getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(core1);
 });
 
 afterEach(() => {
@@ -194,10 +194,9 @@ for (const { offers, person, waits } of [
   });
 }
 
-const core1: IssueReferenceSummary = {
+const core1: IssueWithDocuments = {
   documents: [],
   key: "CORE-1",
-  project: "CORE",
   status: "in_progress",
   title: "Cut the release",
 };

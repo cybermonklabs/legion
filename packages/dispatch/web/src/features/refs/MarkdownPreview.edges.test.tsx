@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { AskRead, DisplayTree, IssueReferenceSummary } from "@legion/contracts";
+import type { AskRead, DisplayTree } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { snippetSource } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import fixtures from "./__fixtures__/display-trees.json";
@@ -22,10 +23,9 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const issue: IssueReferenceSummary = {
+const issue: IssueWithDocuments = {
   documents: [],
   key: "CORE-1",
-  project: "CORE",
   status: "in_progress",
   title: "Design decision",
 };
@@ -108,7 +108,7 @@ afterEach(() => {
 });
 
 test("right-to-left text keeps its characters in order, its marks on the words marked, and no syntax", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const source = "שלום **עולם**, ראה `kubectl get pods` ו-dispatch://CORE-1. مرحبا *بالعالم*";
   const view = render(
     <Providers>
@@ -142,7 +142,7 @@ test("right-to-left text keeps its characters in order, its marks on the words m
 
 test("a preview inside a link holds no link of its own, and a click on its reference follows the host", async () => {
   const user = userEvent.setup();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const view = render(
     <Providers>
       <Routes>
@@ -190,7 +190,7 @@ test("a preview inside a link holds no link of its own, and a click on its refer
 });
 
 test("search hits mark the runs the server matched, and a reference it matched is marked whole", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const hit = stored("a-marked-word-and-reference");
   const view = render(
     <Providers>
@@ -303,7 +303,7 @@ test("an ask's unfurl card never borrows its issue's status, and reads no issue,
   jest.useFakeTimers();
   const getAsk = spyOn(api, "getAsk").mockReturnValue(Promise.withResolvers<AskRead>().promise);
   const getIssue = spyOn(api, "getIssue");
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const view = render(
     <Providers>
       <Unfurl body="dispatch://CORE-1/ask/ask-1" />

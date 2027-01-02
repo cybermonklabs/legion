@@ -183,17 +183,19 @@ async function untilReadsSettle(
   );
 }
 
-const ISSUE_PATH = "/api/v1/issues/<issue>";
-
-const FIRST_ISSUE_READS = [`${ISSUE_PATH}/comments`, `${ISSUE_PATH}/asks`, `${ISSUE_PATH}/events`];
+const FIRST_ISSUE_READS = [
+  "/api/v2/issues/<issue>/comment-threads",
+  "/api/v1/issues/<issue>/asks",
+  "/api/v1/issues/<issue>/events",
+];
 
 function trackIssueReads(page: Page, key: string): string[] {
   const reads: string[] = [];
-  const prefix = `/api/v1/issues/${key}`;
   page.on("request", (request) => {
     const { pathname } = new URL(request.url());
-    if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
-      reads.push(`${ISSUE_PATH}${pathname.slice(prefix.length)}`);
+    const [, api, version, issues, issue, ...rest] = pathname.split("/");
+    if (api === "api" && issues === "issues" && issue === key) {
+      reads.push(["", api, version, issues, "<issue>", ...rest].join("/"));
     }
   });
   return reads;

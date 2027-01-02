@@ -10,6 +10,7 @@ import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import capturedBodies from "./fixtures/handoff-bodies.json";
@@ -30,7 +31,7 @@ const LISTED: HandoffSummary = {
 };
 
 let getHandoff: Mock<typeof api.getHandoff> | undefined;
-let summaries: Mock<typeof api.getIssueSummary> | undefined;
+let summaries: Mock<typeof linkedIssues.read> | undefined;
 let names: Mock<typeof api.getReferenceTargets> | undefined;
 beforeEach(() => {
   getHandoff = undefined;
@@ -305,7 +306,7 @@ describe("a handoff's values are drawn as lists and keys", () => {
   test("H5: each shape of the captured bodies draws every key", async () => {
     await warmMarkdownRenderer();
     expect(capturedBodies.length, "the fixture holds the captured shapes").toBeGreaterThan(5);
-    summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    summaries = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
       documents: [],
       key,
       project: "ACME",

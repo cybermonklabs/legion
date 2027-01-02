@@ -18,6 +18,7 @@ import {
   typeAtEnd,
 } from "./editor";
 import { versionPath } from "./file-kinds";
+import { readsLinkedDocument } from "./linked-records";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -464,10 +465,7 @@ test("a linked Dispatch picture that pins no version is its short form inside th
   try {
     const page = await alice.newPage();
     const opened = await recordOpens(page);
-    const { held } = await holdFirstRequest(
-      page,
-      new RegExp(`/api/v1/issues/${issue.key}/summary(?:\\?|$)`)
-    );
+    const { held } = await holdFirstRequest(page, readsLinkedDocument(issue.key, "shot-png"));
     await openSpec(page, issue.key, "Below the pictures.");
     const editor = documentEditor(page);
     const here = page.url();

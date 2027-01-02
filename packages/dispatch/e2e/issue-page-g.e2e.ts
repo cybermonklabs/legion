@@ -62,6 +62,7 @@ import {
 } from "./issue-page-g";
 import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
+import { linkedIssueKeys } from "./linked-records";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
@@ -160,11 +161,8 @@ test("a node draws its kind at the right of its row and every node starts at one
       expectRowGroups(await rowGroups(page), where, size.width, addressesOf(seeded));
       expect(
         settling.requests
-          .map((request) => request.path)
-          .filter(
-            (path) =>
-              path.includes(`/issues/${seeded.child}/summary`) || path.includes("/issues/UTF-16")
-          ),
+          .flatMap((request) => linkedIssueKeys(new URL(request.path, page.url())))
+          .filter((key) => key === seeded.child || key === "UTF-16"),
         `${where}: a row reads a target of its own for a reference its words cite`
       ).toEqual([]);
     };

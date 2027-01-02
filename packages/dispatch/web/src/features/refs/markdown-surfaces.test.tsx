@@ -14,7 +14,7 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { Comment, CommentRead, DisplayTree, IssueReferenceSummary } from "@legion/contracts";
+import type { Comment, CommentRead, DisplayTree } from "@legion/contracts";
 import type { BroadcastSummary, SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover sites below arm the reference card's hover-intent timer under a held clock and name the pointer type, which user-event's `hover` cannot send.
@@ -26,6 +26,7 @@ import { Link, MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { pictureDocument } from "../../__tests__/document-rows";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { ApiError, api } from "../../api/client";
 import { KeymapProvider } from "../../components/KeymapProvider";
@@ -90,10 +91,9 @@ const CORE_1_DRAWN = `[aria-label="${CORE_1_NAME}"]`;
 
 const LITERAL_SYNTAX = ["##", "**", "`", "[link](", "- first", "dispatch://"];
 
-const issue: IssueReferenceSummary = {
+const issue: IssueWithDocuments = {
   documents: [],
   key: "CORE-1",
-  project: "CORE",
   status: "in_progress",
   title: "Design decision",
 };
@@ -229,7 +229,7 @@ afterEach(() => {
 });
 
 test("the agent transcript renders assistant and reasoning text as Markdown", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const messages: KeyedMessage[] = [
     {
       content: [
@@ -267,7 +267,7 @@ test("the agent transcript renders assistant and reasoning text as Markdown", as
 });
 
 test("the agent transcript renders the viewer's turn, another sender's turn and a Dispatch reply as Markdown", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const messages: KeyedMessage[] = [
     {
       content: [{ text: FIXTURE, type: "text" }],
@@ -372,7 +372,7 @@ test("a transcript turn keeps single newlines as line breaks and still formats b
 
 test("the reference hover card renders a comment's body and an ask's question formatted", async () => {
   const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   jest.useFakeTimers();
   const view = render(
     <Providers>
@@ -414,7 +414,7 @@ test("the unfurl card under a bare reference renders the target's text formatted
     comment: { ...comment, body: long, body_tree: displayTree(long) },
     replies: [],
   });
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   try {
     const view = render(
       <Providers>
@@ -471,7 +471,7 @@ test("the unfurl card under a bare reference renders the target's text formatted
 });
 
 test("a reply quote renders the quoted parent formatted on one line after the app's own prefix", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const view = render(
     <Providers>
       <ReplyQuote author={undefined} excerpt={FIXTURE} to="/issues/CORE-1/messages/message-1" />
@@ -494,7 +494,7 @@ test("a reply quote renders the quoted parent formatted on one line after the ap
 });
 
 test("the margin's collapsed thread preview renders the root formatted on one line", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const thread: Thread = {
     anchor: null,
     key: comment.id,
@@ -540,7 +540,7 @@ test("the margin's collapsed thread preview renders the root formatted on one li
 
 test("a search hit's snippet renders formatted with the matched words still highlighted", async () => {
   const user = userEvent.setup();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const marked = storedSnippet("surfaces-fixture-marked");
   const hit: SearchResult = {
     href: "/issues/CORE-1/comments/comment-1",
@@ -579,7 +579,7 @@ test("a search hit's snippet renders formatted with the matched words still high
 });
 
 test("the broadcasts list shows each broadcast's first line formatted", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issue);
   const sent: BroadcastSummary = {
     author: { id: "alice", kind: "user" },
     body: FIXTURE,
@@ -734,13 +734,13 @@ const OLD_ADDRESS_TEXTS: readonly (readonly [string, ReactNode])[] = [
 describe("a Dispatch picture on every surface", () => {
   const testWindow = window as unknown as HappyDOMWindow;
   let pageBefore = "about:blank";
-  let getIssueSummary: Mock<typeof api.getIssueSummary>;
+  let getIssueSummary: Mock<typeof linkedIssues.read>;
   let whoAmI: Mock<typeof api.whoAmI>;
 
   beforeEach(() => {
     pageBefore = window.location.href;
     testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
-    getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
       ...issue,
       documents: [pictureDocument("shot-png")],
     });

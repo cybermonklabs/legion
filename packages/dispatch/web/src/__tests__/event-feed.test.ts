@@ -1,5 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "@legion/contracts";
+import type {
+  Ask,
+  AskRead,
+  DispatchEvent,
+  EventType,
+  InboxRow,
+  IssueSummary,
+} from "@legion/contracts";
 import {
   CancelledError,
   QueryClient,
@@ -53,6 +60,7 @@ import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
   blockQuery,
   documentSummaryQuery,
+  issueDocumentQuery,
   issueSummaryQuery,
 } from "../features/refs/reference-queries";
 import { askQuery, commentQuery } from "../features/refs/reference-target";
@@ -231,6 +239,10 @@ const READS = {
   },
   steps: { key: issueStepsQuery("CORE-1").queryKey },
   summary: { key: issueSummaryQuery("CORE-1").queryKey },
+  absentLink: { data: null, key: issueDocumentQuery("CORE-1", "no-such").queryKey },
+  notesLink: { data: { id: "artifact-5" }, key: issueDocumentQuery("CORE-1", "notes").queryKey },
+  otherSpecLink: { data: { id: "artifact-9" }, key: issueDocumentQuery("CORE-9", "spec").queryKey },
+  specLink: { data: { id: "artifact-3" }, key: issueDocumentQuery("CORE-1", "spec").queryKey },
   thread: {
     data: { ask: { asked_of: null, id: "ask-1", issue_key: "CORE-1", state: "open" } },
     key: askThreadQuery("ask-1").queryKey,
@@ -762,7 +774,14 @@ const rules: Record<string, Rule> = {
   "a board drag refreshes the work lists ordered by rank that hold the issue, and no priority read":
     {
       event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["rank"] })),
-      refreshes: ["detail", "pinned", "advancesWork", "parkedWork", "noPriorityWork"],
+      refreshes: [
+        "detail",
+        "pinned",
+        "advancesWork",
+        "parkedWork",
+        "noPriorityWork",
+        "agentsPicker",
+      ],
       spares: ["priorities", "prioritySummary", "summary", "steps"],
     },
   "a board drag leaves a Pinned list without the issue alone": {
@@ -1224,13 +1243,13 @@ const rules: Record<string, Rule> = {
         },
       ],
     }),
-    refreshes: ["specBlock", "specBlockPinned", "specPanel", "summary"],
-    spares: ["otherSpecBlock", "documentPanel"],
+    refreshes: ["specBlock", "specBlockPinned", "specPanel", "specLink", "absentLink"],
+    spares: ["otherSpecBlock", "documentPanel", "summary", "notesLink", "otherSpecLink"],
   },
   "a version of a document that names none of its blocks leaves every block read alone": {
     event: event("artifact.version", { artifact_id: "artifact-3", name: "Plan" }),
-    refreshes: ["summary"],
-    spares: ["specBlock", "specBlockPinned", "otherSpecBlock"],
+    refreshes: ["specLink", "absentLink"],
+    spares: ["specBlock", "specBlockPinned", "otherSpecBlock", "summary", "notesLink"],
   },
   "an event cut past the server's cap that names no kinds (an older server) refreshes every issue's references, every ask count and every panel of both, and no document's":
     {
@@ -1401,17 +1420,25 @@ const rules: Record<string, Rule> = {
     refreshes: [],
     spares: ["userState", "pinned", "inbox"],
   },
-  "a version of an issue's document refreshes the issue's reference summary": {
+  "a version of an issue's document refreshes the links to it and to no document, and no other": {
     event: event("artifact.version", { artifact_id: "artifact-3", name: "Plan" }),
-    refreshes: ["summary", "detail"],
-    spares: ["projects", "inbox", "docSummary", "parentSummary"],
+    refreshes: ["specLink", "absentLink", "detail"],
+    spares: [
+      "projects",
+      "inbox",
+      "docSummary",
+      "parentSummary",
+      "summary",
+      "notesLink",
+      "otherSpecLink",
+    ],
   },
   "the upload of a document of the issue leaves the issue's decisions alone": {
     event: event("artifact.created", {
       artifact: { id: "artifact-4", name: "notes.md", slug: "notes-md" },
     }),
-    refreshes: ["summary", "detail"],
-    spares: ["decisions"],
+    refreshes: ["specLink", "notesLink", "absentLink", "detail"],
+    spares: ["decisions", "summary", "otherSpecLink"],
   },
   "a version of a project document refreshes that document's summary and page alone": {
     event: event("artifact.version", { artifact_id: "artifact-1", name: "Plan" }, documentOwner),
@@ -2111,6 +2138,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issues", "query"],
+    ["issues", "advances"],
     ["issue", "CORE-1", "results"],
     ["issues", "board", "CORE"],
   ]);
@@ -2128,6 +2156,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issues", "query"],
+    ["issues", "advances"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
     ["issues", "board", "CORE"],
@@ -2148,19 +2177,22 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issues", "query"],
+    ["issues", "advances"],
     ["issue", "CORE-1", "results"],
     ["issues", "board", "CORE"],
   ]);
 });
 
 test("closing a pull request does not refresh verification results", () => {
+  const rows = { keys: ["CORE-1"], roots: [] };
   const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
   expect(targets).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
     { exact: true, queryKey: ["issue", "CORE-1", "full"] },
     { queryKey: ["events", "CORE-1"] },
-    { matchesKey: expect.any(Function), queryKey: ["issues", "project", "CORE"] },
-    { queryKey: ["issues", "query"], when: expect.any(Function) },
+    { matchesKey: expect.any(Function), queryKey: ["issues", "project", "CORE"], rows },
+    { queryKey: ["issues", "query"], rows, when: expect.any(Function) },
+    { queryKey: ["issues", "advances"], rows, when: expect.any(Function) },
     { exact: true, queryKey: ["issue", "CORE-1", "timeline"] },
     { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
   ]);
@@ -2180,6 +2212,7 @@ test("a retracted result refreshes the results of the check's issue and of the r
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issues", "query"],
+    ["issues", "advances"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
     ["issues", "board", "CORE"],
@@ -2195,6 +2228,7 @@ test("a result without a visible recording issue refreshes only the check's resu
       ["events", "CORE-1"],
       ["issues", "project", "CORE"],
       ["issues", "query"],
+      ["issues", "advances"],
       ["issue", "CORE-1", "results"],
       ["issues", "board", "CORE"],
     ]);
@@ -2293,7 +2327,7 @@ test("a priority.updated of a deleted priority refreshes its work, the work unde
     { queryKey: ["issues", "advances", "none"] },
     { queryKey: ["issue"], when: holds },
     { queryKey: ["issues"], when: holds },
-    { exact: true, queryKey: ["agents", "issue-picker"], when: holds },
+    { queryKey: ["agents", "issue-picker"], when: holds },
   ]);
   expect(refreshedReads(incoming, { advances: HOLDS_LINKAGE }).sort()).toEqual([
     "advancesWork",
@@ -3478,5 +3512,46 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
   } finally {
     for (const card of cards) card.unmount();
     getInbox.mockRestore();
+  }
+});
+
+test("a batch of events keeps every issue that they name for one list", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const asked: (readonly string[] | undefined)[] = [];
+  const listIssuePage = spyOn(api, "listIssuePage").mockImplementation(async ({ key }) => {
+    asked.push(key);
+    return { items: [], next: null, total: 0 };
+  });
+  const hook = renderHook(() => useEventFeed(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  const list = advancesIssuesQuery({ advances: "linkage-closure" });
+  const stop = new QueryObserver(client, list).subscribe(() => undefined);
+  try {
+    await waitFor(() => expect(client.getQueryData<IssueSummary[]>(list.queryKey)).toEqual([]));
+    for (const key of ["CORE-1", "CORE-2"]) {
+      const moved = event("issue.updated", issue({ ancestors: [], changed: ["rank"] }), {
+        issue_key: key,
+      });
+      receive?.(String(moved.id), moved);
+    }
+    await waitFor(() => expect(asked).toEqual([["CORE-1", "CORE-2"]]), { timeout: 5_000 });
+    expect(listIssues).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    hook.unmount();
+    listIssuePage.mockRestore();
+    listIssues.mockRestore();
+    subscription.mockRestore();
+    client.clear();
   }
 });

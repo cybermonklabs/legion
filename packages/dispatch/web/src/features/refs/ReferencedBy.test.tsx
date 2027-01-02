@@ -9,6 +9,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode, graphNodeFields, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
+import { seedLinkedIssue } from "../../__tests__/linked-issues";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { ApiError, api } from "../../api/client";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -66,10 +67,9 @@ function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
     getReferencedByCount.mockRestore();
   };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["issue-summary", "CORE-1"], {
+  seedLinkedIssue(client, {
     documents: [],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Fix the thing",
   });

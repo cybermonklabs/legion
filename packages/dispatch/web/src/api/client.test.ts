@@ -369,22 +369,38 @@ test("a 404 NOT_FOUND for a resource the server does not know is not sent again"
   expect(wait.waits).toEqual([]);
 });
 
-test("a page of the issue list answered with a bare list rejects, and is not read as every issue", async () => {
-  const page = { issues: [], limit: 200, offset: 0, total: 0 };
-  const stub = scriptedFetch([() => Response.json([]), () => Response.json(page)]);
-  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
-  const query = { advances: ["ship-it"], limit: 200, offset: 0 };
+for (const [name, address, read] of [
+  [
+    "a page",
+    "/api/v2/issues?advances=ship-it&limit=200&sort=status",
+    (api) => api.listIssuePage({ advances: ["ship-it"], limit: 200, sort: "status" }),
+  ],
+  [
+    "a next page",
+    "/api/v2/issues?advances=ship-it&limit=200&sort=status&page_token=after-CORE-7",
+    (api, next) => api.nextIssuePage(next),
+  ],
+] as const satisfies readonly [
+  string,
+  string,
+  (api: ReturnType<typeof createApiClient>, address: string) => Promise<unknown>,
+][]) {
+  test(`${name} of the issue list answered with a bare list rejects, and is not read as every issue`, async () => {
+    const page = { items: [], limit: 200, next: null, offset: 0, total: 0 };
+    const stub = scriptedFetch([() => Response.json([]), () => Response.json(page)]);
+    const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
 
-  const error = await api.listIssuePage(query).catch((thrown: unknown) => thrown);
-  expect(error).toBeInstanceOf(ApiError);
-  expect(error).toMatchObject({
-    code: "NOT_FOUND",
-    message: NO_ROUTE_ROLLING_RELEASE_MESSAGE,
-    status: 404,
+    const error = await read(api, address).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      code: "NOT_FOUND",
+      message: NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+      status: 404,
+    });
+    expect(await read(api, address)).toEqual(page);
+    expect(stub.requests.map(({ path }) => path)).toEqual([address, address]);
   });
-  expect(await api.listIssuePage(query)).toEqual(page);
-  expect(stub.requests).toHaveLength(2);
-});
+}
 
 test("a request aborted during a no-route wait rejects at once with the abort and is not sent again", async () => {
   const stub = scriptedFetch([
@@ -654,7 +670,8 @@ test("the Inbox's comment thread read times only an Inbox press and preserves it
   const originalURL = location.href;
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
   Object.defineProperty(document, "hidden", { configurable: true, value: false });
-  const answer = { comment: { id: "root" }, replies: [] } as unknown as CommentRead;
+  const answer = { id: "root", replies: [] };
+  const read = { comment: { id: "root" }, replies: [] } as unknown as CommentRead;
   const stub = scriptedFetch([
     () => Response.json(answer),
     () =>
@@ -667,7 +684,7 @@ test("the Inbox's comment thread read times only an Inbox press and preserves it
   try {
     history.replaceState(null, "", "/");
     startBrowserVisit("/", "/", "inbox", undefined);
-    expect(await client.getComment("root")).toEqual(answer);
+    expect(await client.getComment("root")).toEqual(read);
     const press = beginNamedPress("dispatch.inbox.open", {
       isTrusted: true,
       target: null,
@@ -675,14 +692,14 @@ test("the Inbox's comment thread read times only an Inbox press and preserves it
       type: "click",
     });
     expect(press).toBeDefined();
-    expect(await client.getComment("root", press)).toEqual(answer);
+    expect(await client.getComment("root", press)).toEqual(read);
     expect(press?.request?.fields.request_id).toBe("6b8adbc8-9422-4055-9250-4d858c646d17");
-    expect(press?.request?.fields.request_route).toBe("/api/v1/comments/{id}");
-    expect(await client.getComment("root")).toEqual(answer);
+    expect(press?.request?.fields.request_route).toBe("/api/v2/comments/{id}");
+    expect(await client.getComment("root")).toEqual(read);
     expect(
       stub.requests.map(({ init }) => new Headers(init?.headers).get("Dispatch-Timing"))
     ).toEqual([null, "1", null]);
-    const path = "/api/v1/comments/root";
+    const path = "/api/v2/comments/root";
     expect(stub.requests.map((request) => request.path)).toEqual([path, path, path]);
   } finally {
     identifyBrowserUser(undefined);

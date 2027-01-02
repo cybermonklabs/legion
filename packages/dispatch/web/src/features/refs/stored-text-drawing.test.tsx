@@ -6,8 +6,8 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { snippetSource } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { api } from "../../api/client";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -330,10 +330,9 @@ test("a preview marks the runs the server matched, from the snippet's own tree",
 });
 
 test("a hit inside a reference's own words is drawn inside the reference, in the surface's class", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Design decision",
   });
@@ -358,6 +357,7 @@ test("a hit inside a reference's own words is drawn inside the reference, in the
     expect(mark?.textContent).toBe("CORE-1");
     expect(mark?.closest("[data-dispatch-ref]")?.textContent).toBe("dispatch://CORE-1");
     expect(parses).toBe(0);
+    await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
     await act(async () => {
       await getIssueSummary.mock.results[0]?.value;
     });

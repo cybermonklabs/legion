@@ -6,6 +6,7 @@ import { versionPath } from "./file-kinds";
 import { offerReload, routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { readsLinkedIssue } from "./linked-records";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { expect, type Locator, type Page } from "./test";
@@ -306,7 +307,7 @@ export async function throughAnswer(page: Page): Promise<TypedRun & { readonly a
   const address = `dispatch://${world.target}`;
   const answer = Promise.withResolvers<void>();
   let asked = 0;
-  await page.route(`**/api/v1/issues/${world.target}/summary`, async (route) => {
+  await page.route(readsLinkedIssue(world.target), async (route) => {
     asked += 1;
     await answer.promise;
     await route.continue();

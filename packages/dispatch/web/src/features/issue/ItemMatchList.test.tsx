@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
+import { seedLinkedIssue } from "../../__tests__/linked-issues";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ItemMatchList } from "./ItemMatchList";
@@ -16,10 +17,9 @@ afterEach(cleanup);
 
 test("a match's first line reads its plain-text projection", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["issue-summary", "CORE-2"], {
+  seedLinkedIssue(client, {
     documents: [],
     key: "CORE-2",
-    project: "CORE",
     status: "in_progress",
     title: "Cut the release",
   });

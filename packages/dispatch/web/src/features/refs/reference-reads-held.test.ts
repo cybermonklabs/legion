@@ -1,8 +1,13 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import type { CommentRead, IssueReferenceSummary } from "@legion/contracts";
+import type { CommentRead } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import { ApiError, api } from "../../api/client";
 import { comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -127,17 +132,16 @@ test("a reference that held its reads over a target Dispatch answered does not e
 });
 
 const HELD_ISSUE_ROUTE = { key: "CORE-7", kind: "issue" } as const;
-const HELD_ISSUE: IssueReferenceSummary = {
+const HELD_ISSUE: IssueWithDocuments = {
   documents: [],
   key: "CORE-7",
-  project: "CORE",
   status: "in_progress",
   title: "Keep the deploy held",
 };
 
 test("an issue reference under hold asks nothing until release and then names its issue", async () => {
-  const answer = Promise.withResolvers<IssueReferenceSummary>();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockReturnValue(answer.promise);
+  const answer = Promise.withResolvers<IssueWithDocuments>();
+  const getIssueSummary = spyOn(linkedIssues, "read").mockReturnValue(answer.promise);
   restore = () => getIssueSummary.mockRestore();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const held = renderUnderHold(queryClient, true, HELD_ISSUE_ROUTE);
@@ -146,7 +150,7 @@ test("an issue reference under hold asks nothing until release and then names it
     expect(held.hook.result.current.target.title).toBeUndefined();
     expect(held.hook.result.current.target.missing).toBe(false);
     expect(held.hook.result.current.target.refused).toBe(false);
-    act(() => held.release());
+    await act(async () => held.release());
     expect(getIssueSummary).toHaveBeenCalledTimes(1);
     expect(getIssueSummary).toHaveBeenCalledWith("CORE-7");
     await act(async () => answer.resolve(HELD_ISSUE));
@@ -159,10 +163,10 @@ test("an issue reference under hold asks nothing until release and then names it
 });
 
 test("an issue reference under hold names a cached issue without asking again", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(HELD_ISSUE);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(HELD_ISSUE);
   restore = () => getIssueSummary.mockRestore();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(issueSummaryQuery("CORE-7").queryKey, HELD_ISSUE);
+  seedLinkedIssue(queryClient, HELD_ISSUE);
   const held = renderUnderHold(queryClient, true, HELD_ISSUE_ROUTE);
   try {
     await waitFor(() => expect(held.hook.result.current.label.text).toBe("Keep the deploy held"));
@@ -176,7 +180,7 @@ test("an issue reference under hold names a cached issue without asking again", 
 });
 
 test("an issue reference held over a terminal missing answer stays missing without a release refetch", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
+  const getIssueSummary = spyOn(linkedIssues, "read").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "no issue CORE-7" })
   );
   restore = () => getIssueSummary.mockRestore();

@@ -6,17 +6,23 @@ import type {
   DispatchEvent,
   DocumentReferenceSummary,
   GraphReferences,
-  IssueReferenceSummary,
   ReferenceQuestions,
   Version,
 } from "@legion/contracts";
 import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import { memo, type ReactNode, StrictMode } from "react";
+import { commentAnswer } from "../../__tests__/comment-fixture";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import type { LinkedDocument } from "../../api/linked-records";
 import { referenceTargetsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
@@ -67,7 +73,7 @@ function answerReads() {
         items: reads.map((read) => {
           const id = read.slice(read.lastIndexOf("/") + 1);
           return {
-            body: { comment: { ...comment, body: id, id }, replies: [] },
+            body: { ...comment, body: id, id, replies: [] },
             read,
             status: 200,
           };
@@ -115,7 +121,7 @@ for (const outcome of ["failed", "empty", "unmounted"] as const) {
       await waitFor(() =>
         expect(view.getByLabelText("margin-comment").textContent).toBe("margin-comment")
       );
-      expect(reads.mock.calls).toEqual([[["/api/v1/comments/margin-comment"]]]);
+      expect(reads.mock.calls).toEqual([[["/api/v2/comments/margin-comment"]]]);
     } finally {
       view.unmount();
       client.clear();
@@ -150,13 +156,13 @@ test("an independent batch opens while the page loader still holds its document'
     expect(view.getByLabelText("list-first")).toHaveTextContent("list-first");
     expect(view.getByLabelText("document-comment")).toHaveTextContent("waiting");
     expect(reads.mock.calls).toEqual([
-      [["/api/v1/comments/list-first", "/api/v1/comments/list-second"]],
+      [["/api/v2/comments/list-first", "/api/v2/comments/list-second"]],
     ]);
     view.rerender(tree(false));
     await waitFor(() =>
       expect(view.getByLabelText("document-comment")).toHaveTextContent("document-comment")
     );
-    expect(reads.mock.calls.at(-1)).toEqual([["/api/v1/comments/document-comment"]]);
+    expect(reads.mock.calls.at(-1)).toEqual([["/api/v2/comments/document-comment"]]);
   } finally {
     view.unmount();
     await afterLoaderTurn();
@@ -179,7 +185,7 @@ test("a page with no document opens its margin reads at mount", async () => {
   );
   try {
     await waitFor(() => expect(view.getByLabelText("no-document").textContent).toBe("no-document"));
-    expect(reads.mock.calls).toEqual([[["/api/v1/comments/no-document"]]]);
+    expect(reads.mock.calls).toEqual([[["/api/v2/comments/no-document"]]]);
   } finally {
     view.unmount();
     client.clear();
@@ -217,7 +223,7 @@ test("a painted body that starts gathering its reads without remounting holds no
     await waitFor(() =>
       expect(view.getByLabelText("after-margin-move")).toHaveTextContent("after-margin-move")
     );
-    expect(reads.mock.calls).toEqual([[["/api/v1/comments/after-margin-move"]]]);
+    expect(reads.mock.calls).toEqual([[["/api/v2/comments/after-margin-move"]]]);
   } finally {
     view.unmount();
     client.clear();
@@ -248,9 +254,9 @@ test("a tab shown again with no event sends no batched read again for the Conver
     expect(reads.mock.calls).toEqual([
       [
         [
-          "/api/v1/comments/conversation-first",
-          "/api/v1/comments/conversation-second",
-          "/api/v1/comments/conversation-third",
+          "/api/v2/comments/conversation-first",
+          "/api/v2/comments/conversation-second",
+          "/api/v2/comments/conversation-third",
         ],
       ],
     ]);
@@ -290,11 +296,11 @@ test("a route change closes the old loader without opening the next document ear
     view.rerender(tree("second", true));
     await waitFor(() => expect(client.getQueryState(["comment", "first"])?.status).toBe("success"));
     await afterLoaderTurn();
-    expect(reads.mock.calls).toEqual([[["/api/v1/comments/first"]]]);
+    expect(reads.mock.calls).toEqual([[["/api/v2/comments/first"]]]);
     expect(view.getByLabelText("second").textContent).toBe("waiting");
     view.rerender(tree("second", false));
     await waitFor(() => expect(view.getByLabelText("second").textContent).toBe("second"));
-    expect(reads.mock.calls).toEqual([[["/api/v1/comments/first"]], [["/api/v1/comments/second"]]]);
+    expect(reads.mock.calls).toEqual([[["/api/v2/comments/first"]], [["/api/v2/comments/second"]]]);
   } finally {
     view.unmount();
     client.clear();
@@ -371,7 +377,7 @@ for (const opened of [true, false]) {
       expect(reads, "a read the Spec tab holds").not.toHaveBeenCalled();
       view.rerender(tree("/issues/CORE-1/spec", ["first", "second"], false));
       await waitFor(() => expect(view.getByLabelText("second").textContent).toBe("second"));
-      expect(reads.mock.calls).toEqual([[["/api/v1/comments/first", "/api/v1/comments/second"]]]);
+      expect(reads.mock.calls).toEqual([[["/api/v2/comments/first", "/api/v2/comments/second"]]]);
     } finally {
       view.unmount();
       client.clear();
@@ -405,18 +411,18 @@ test("the issue's reads go at once while any of its threads stays open, and a ho
   try {
     view.rerender(tree(1, ["first"]));
     await waitFor(() => expect(view.getByLabelText("first").textContent).toBe("first"));
-    expect(reads.mock.calls).toEqual([[["/api/v1/comments/first"]]]);
+    expect(reads.mock.calls).toEqual([[["/api/v2/comments/first"]]]);
     view.rerender(tree(0, ["first", "second"]));
     await waitFor(() =>
       expect(client.getQueryState(["comment", "second"])?.fetchStatus).toBe("fetching")
     );
     await afterLoaderTurn();
     expect(reads.mock.calls, "a read held once no thread is open").toEqual([
-      [["/api/v1/comments/first"]],
+      [["/api/v2/comments/first"]],
     ]);
     view.rerender(tree(0, ["first", "second"], false));
     await waitFor(() => expect(view.getByLabelText("second").textContent).toBe("second"));
-    expect(reads.mock.calls).toEqual([[["/api/v1/comments/first"]], [["/api/v1/comments/second"]]]);
+    expect(reads.mock.calls).toEqual([[["/api/v2/comments/first"]], [["/api/v2/comments/second"]]]);
   } finally {
     view.unmount();
     client.clear();
@@ -454,13 +460,13 @@ test("an event's refetch of cached data goes through a reader's hold without rel
       await client.invalidateQueries({ exact: true, queryKey: ["comment", "cached"] });
     });
     expect(view.getByLabelText("cached").textContent).toBe("cached");
-    expect(reads.mock.calls).toEqual([[["/api/v1/comments/cached"]]]);
+    expect(reads.mock.calls).toEqual([[["/api/v2/comments/cached"]]]);
     expect(view.getByLabelText("initial").textContent).toBe("waiting");
     view.rerender(tree(false));
     await waitFor(() => expect(view.getByLabelText("initial").textContent).toBe("initial"));
     expect(reads.mock.calls).toEqual([
-      [["/api/v1/comments/cached"]],
-      [["/api/v1/comments/initial"]],
+      [["/api/v2/comments/cached"]],
+      [["/api/v2/comments/initial"]],
     ]);
     expect(single).not.toHaveBeenCalled();
   } finally {
@@ -748,16 +754,76 @@ test("the ask a #id names, whose read failed, is read again on a window focus th
 });
 
 const LATE_COMMENT = "c-late";
-const LATE_READ = `/api/v1/comments/${LATE_COMMENT}`;
+const LATE_READ = `/api/v2/comments/${LATE_COMMENT}`;
 
-const HELD_ISSUE_SUMMARY_READ = "/api/v1/issues/CORE-3/summary";
-const LATE_ISSUE_SUMMARY_READ = "/api/v1/issues/CORE-2/summary";
+const LATE_ISSUE_TITLES: Readonly<Record<string, string>> = {
+  "CORE-2": "The later work",
+  "CORE-3": "The work, renamed",
+};
 
-function bareIssueSummary(key: string, title: string): IssueReferenceSummary {
-  return { documents: [], key, project: "CORE", status: "in_progress", title };
+function bareIssueSummary(key: string, title: string): IssueWithDocuments {
+  return { documents: [], key, status: "in_progress", title };
 }
 
-test("pinned spec block links share the page's opening reads and retry only a failed slug summary on focus", async () => {
+test("the links of a text that no part of the page gathers go in one list of issues and one request of documents", async () => {
+  await warmMarkdownRenderer();
+  const client = appClient();
+  const keys = ["CORE-1", "CORE-2", "CORE-3"];
+  const slugs = ["plan-md", "notes-md"];
+  const issues = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
+    documents: slugs.map((slug) => ({
+      id: `${key}-${slug}`,
+      kind: "doc" as const,
+      latest_version: 1,
+      name: slug.replace("-", "."),
+      primary: false,
+      retired: false,
+      slug,
+    })),
+    key,
+    status: "todo",
+    title: `The work of ${key}`,
+  }));
+  const getLinkedIssues = spyOn(api, "getLinkedIssues");
+  const getLinkedDocument = spyOn(api, "getLinkedDocument");
+  const getReferenceReads = spyOn(api, "getReferenceReads");
+  const markdown = keys
+    .map((key) =>
+      [key, ...slugs.map((slug) => `[${key} ${slug}](dispatch://${key}/artifact/${slug})`)].join(
+        " "
+      )
+    )
+    .join("\n\n");
+  try {
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <PageReadTogether page="/issues/CORE-9/conversation">
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
+        </PageReadTogether>
+      </QueryClientProvider>
+    );
+    await waitFor(() => {
+      for (const key of keys) {
+        within(container).getByRole("link", { name: new RegExp(`The work of ${key}$`) });
+        for (const slug of slugs) {
+          expect(client.getQueryData(["issue-document", key, slug])).toMatchObject({ slug });
+        }
+      }
+    });
+    expect(getLinkedIssues.mock.calls).toEqual([[keys]]);
+    expect(getReferenceReads.mock.calls.map(([reads]) => [...reads].sort())).toEqual([
+      keys.flatMap((key) => slugs.map((slug) => issueDocumentRead(key, slug))).sort(),
+    ]);
+    expect(getLinkedDocument).not.toHaveBeenCalled();
+  } finally {
+    getReferenceReads.mockRestore();
+    getLinkedDocument.mockRestore();
+    getLinkedIssues.mockRestore();
+    issues.mockRestore();
+  }
+});
+
+test("pinned spec block links share the page's opening reads and retry only a failed read of a spec on focus", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
   const pins = [
@@ -766,7 +832,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
       id: "11111111-1111-4111-8111-111111111111",
       key: "CORE-1",
       pinned: "Ship it on Friday.",
-      slug: "design-md",
+      name: "design.md",
       version: 2,
     },
     {
@@ -774,24 +840,19 @@ test("pinned spec block links share the page's opening reads and retry only a fa
       id: "22222222-2222-4222-8222-222222222222",
       key: "CORE-2",
       pinned: "Launch in winter.",
-      slug: "launch-plan",
+      name: "launch.md",
       version: 3,
     },
   ].map((pin) => {
     const live = `dispatch://${pin.key}/spec#b-${pin.id}`;
     const reference = `${live}@v${pin.version}`;
-    const summary: IssueReferenceSummary = {
-      ...bareIssueSummary(pin.key, `The work of ${pin.key}`),
-      documents: [
-        {
-          id: `spec-${pin.key}`,
-          kind: "doc",
-          latest_version: pin.version + 1,
-          name: pin.slug,
-          primary: true,
-          slug: pin.slug,
-        },
-      ],
+    const spec: LinkedDocument = {
+      id: `spec-${pin.key}`,
+      kind: "doc",
+      latest_version: pin.version + 1,
+      name: pin.name,
+      primary: true,
+      slug: "spec",
     };
     const graph: GraphReferences = {
       edges: [],
@@ -813,28 +874,28 @@ test("pinned spec block links share the page's opening reads and retry only a fa
       graph,
       graphRead: `/api/v1/references?${new URLSearchParams({ to: reference, view: "node" })}`,
       reference,
-      summary,
-      summaryRead: issueSummaryRead(pin.key),
+      spec,
+      specRead: issueDocumentRead(pin.key, "spec"),
     };
   });
   const marginId = "beside-pinned-specs";
-  const marginRead = `/api/v1/comments/${marginId}`;
+  const marginRead = `/api/v2/comments/${marginId}`;
   const marginBody = {
     comment: { ...comment, body: "Beside the specs.", id: marginId },
     replies: [],
   };
-  const bodies: { [read: string]: unknown } = { [marginRead]: marginBody };
+  const bodies: { [read: string]: unknown } = { [marginRead]: commentAnswer(marginBody) };
   for (const pin of pins) {
     bodies[pin.graphRead] = pin.graph;
-    bodies[pin.summaryRead] = pin.summary;
+    bodies[pin.specRead] = documentsPage(pin.spec);
   }
-  const refused = issueSummaryRead("CORE-1");
+  const refused = issueDocumentRead("CORE-1", "spec");
   const answered = Promise.withResolvers<void>();
   const reads = refuseFirstRead(refused, bodies, answered.promise);
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+  const getLinkedDocument = spyOn(api, "getLinkedDocument").mockImplementation(async (key) => {
     const pin = pins.find((candidate) => candidate.key === key);
-    if (pin === undefined) throw new Error(`this row has no summary for ${key}`);
-    return pin.summary;
+    if (pin === undefined) throw new Error(`this row has no spec for ${key}`);
+    return pin.spec;
   });
   const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference) => {
     const pin = pins.find((candidate) => candidate.reference === reference);
@@ -870,7 +931,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
       expect(client.getQueryState(["comment", marginId])?.fetchStatus).toBe("fetching");
     });
     await afterLoaderTurn();
-    expect(getIssueSummary).not.toHaveBeenCalled();
+    expect(getLinkedDocument).not.toHaveBeenCalled();
     expect(reads).not.toHaveBeenCalled();
     for (const pin of pins) {
       expect(link(pin.reference)).toHaveAttribute("href", `/issues/${pin.key}/spec#b-${pin.id}`);
@@ -879,28 +940,30 @@ test("pinned spec block links share the page's opening reads and retry only a fa
 
     view.rerender(tree(false));
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
-    const opening = [marginRead, ...pins.flatMap((pin) => [pin.graphRead, pin.summaryRead])];
+    const opening = [marginRead, ...pins.flatMap((pin) => [pin.graphRead, pin.specRead])];
     expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([[...opening].sort()]);
-    expect(getIssueSummary).not.toHaveBeenCalled();
+    expect(getLinkedDocument).not.toHaveBeenCalled();
     for (const pin of pins) {
       expect(link(pin.reference)).toHaveAttribute("href", `/issues/${pin.key}/spec#b-${pin.id}`);
     }
 
     await act(async () => answered.resolve());
     await waitFor(() => {
-      expect(client.getQueryState(["issue-summary", "CORE-1"])?.status).toBe("error");
+      expect(client.getQueryState(["issue-document", "CORE-1", "spec"])?.status).toBe("error");
       for (const pin of pins) {
         expect(link(pin.reference)?.textContent).toBe(pin.pinned);
         expect(link(pin.reference)).toHaveAttribute(
           "href",
-          pin.summaryRead === refused
+          pin.specRead === refused
             ? `/issues/${pin.key}/spec#b-${pin.id}`
-            : `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}#b-${pin.id}`
+            : `/issues/${pin.key}/artifacts/spec?v=${pin.version}#b-${pin.id}`
         );
       }
       expect(view.getByLabelText(marginId)).toHaveTextContent("Beside the specs.");
     });
-    expect(client.getQueryState(["issue-summary", "CORE-1"])?.error).toMatchObject({ status: 503 });
+    expect(client.getQueryState(["issue-document", "CORE-1", "spec"])?.error).toMatchObject({
+      status: 503,
+    });
     const sent = reads.mock.calls.length;
     await focusPastStaleness(client);
     await waitFor(() => {
@@ -908,13 +971,13 @@ test("pinned spec block links share the page's opening reads and retry only a fa
         expect(link(pin.reference)?.textContent).toBe(pin.pinned);
         expect(link(pin.reference)).toHaveAttribute(
           "href",
-          `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}#b-${pin.id}`
+          `/issues/${pin.key}/artifacts/spec?v=${pin.version}#b-${pin.id}`
         );
       }
     });
     await afterLoaderTurn();
     expect(reads.mock.calls.slice(sent)).toEqual([[[refused]]]);
-    expect(getIssueSummary).not.toHaveBeenCalled();
+    expect(getLinkedDocument).not.toHaveBeenCalled();
     expect(getReferences).not.toHaveBeenCalled();
     expect(getComment).not.toHaveBeenCalled();
     expect(view.getByLabelText(marginId)).toHaveTextContent("Beside the specs.");
@@ -925,7 +988,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
     await afterLoaderTurn();
     restoreWindowFocus();
     reads.mockRestore();
-    getIssueSummary.mockRestore();
+    getLinkedDocument.mockRestore();
     getReferences.mockRestore();
     getComment.mockRestore();
   }
@@ -935,12 +998,7 @@ function renderWhileMapIsOut(client: QueryClient) {
   const source: TextSource = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" };
   const bodies: { readonly [read: string]: unknown } = {
     ...Q2_BODIES,
-    [HELD_ISSUE_SUMMARY_READ]: bareIssueSummary("CORE-3", "The work, renamed"),
-    [LATE_ISSUE_SUMMARY_READ]: bareIssueSummary("CORE-2", "The later work"),
-    [LATE_READ]: {
-      comment: { ...comment, body: "A late comment.", id: LATE_COMMENT },
-      replies: [],
-    },
+    [LATE_READ]: { ...comment, body: "A late comment.", id: LATE_COMMENT, replies: [] },
   };
   const { promise: mapAnswered, resolve: answerTheMap } = Promise.withResolvers<void>();
   const reads = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => {
@@ -952,6 +1010,10 @@ function renderWhileMapIsOut(client: QueryClient) {
       total: paths.length,
     } as never;
   });
+  const issue = spyOn(linkedIssues, "read").mockImplementation(async (key) =>
+    bareIssueSummary(key, LATE_ISSUE_TITLES[key] ?? key)
+  );
+  const rows = spyOn(api, "getLinkedIssues");
   const tree = (extra: ReactNode) => (
     <QueryClientProvider client={client}>
       <PageReadTogether page="/issues/CORE-1/spec">
@@ -965,8 +1027,16 @@ function renderWhileMapIsOut(client: QueryClient) {
   const view = render(tree(null));
   return {
     answerTheMap,
+    close: () => {
+      view.unmount();
+      client.clear();
+      reads.mockRestore();
+      rows.mockRestore();
+      issue.mockRestore();
+    },
     reads,
     rerender: (extra: ReactNode) => view.rerender(tree(extra)),
+    rows,
     view,
   };
 }
@@ -982,7 +1052,7 @@ async function waitForTheMapsWave(view: RenderResult): Promise<void> {
   );
 }
 
-test("an issue a body names while a question map is out is read in the one last request with the ask the map names", async () => {
+test("an issue a body names while a question map is out is read once, when the ask the map names is", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
   const page = renderWhileMapIsOut(client);
@@ -999,23 +1069,23 @@ test("an issue a body names while a question map is out is read in the one last 
     );
     await afterLoaderTurn();
     expect(page.reads).toHaveBeenCalledTimes(1);
+    expect(page.rows).not.toHaveBeenCalled();
     page.answerTheMap();
     await waitForTheMapsWave(page.view);
     expect(page.reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
       [COMMENT_MAP_READ],
-      [DOCUMENT_MAP_READ, LATE_ISSUE_SUMMARY_READ, LATE_READ, Q2_ASK_READ].sort(),
+      [DOCUMENT_MAP_READ, LATE_READ, Q2_ASK_READ].sort(),
     ]);
+    expect(page.rows.mock.calls).toEqual([[["CORE-2"]]]);
   } finally {
-    page.view.unmount();
-    client.clear();
-    page.reads.mockRestore();
+    page.close();
   }
 });
 
 test("an event's refresh of an issue's summary goes alone while a question map is out, and the held reads wait for the map", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
-  client.setQueryData(["issue-summary", "CORE-3"], bareIssueSummary("CORE-3", "The work"));
+  seedLinkedIssue(client, bareIssueSummary("CORE-3", "The work"));
   const renamed = {
     actor: { id: "bob", kind: "user" },
     created_at: "2026-12-12T00:00:00Z",
@@ -1045,30 +1115,28 @@ test("an event's refresh of an issue's summary goes alone while a question map i
       refreshQueries(client, eventRefreshTargets(renamed, "alice"));
     });
     await waitFor(() =>
-      expect(client.getQueryData<IssueReferenceSummary>(["issue-summary", "CORE-3"])?.title).toBe(
+      expect(client.getQueryData<IssueWithDocuments>(["issue-summary", "CORE-3"])?.title).toBe(
         "The work, renamed"
       )
     );
-    expect(page.reads.mock.calls[1]).toEqual([[HELD_ISSUE_SUMMARY_READ]]);
+    expect(page.rows.mock.calls).toEqual([[["CORE-3"]]]);
     await afterLoaderTurn();
-    expect(page.reads).toHaveBeenCalledTimes(2);
+    expect(page.reads).toHaveBeenCalledTimes(1);
     page.answerTheMap();
     await waitForTheMapsWave(page.view);
     expect(page.reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
       [COMMENT_MAP_READ],
-      [HELD_ISSUE_SUMMARY_READ],
       [DOCUMENT_MAP_READ, LATE_READ, Q2_ASK_READ].sort(),
     ]);
+    expect(page.rows).toHaveBeenCalledTimes(1);
   } finally {
-    page.view.unmount();
-    client.clear();
-    page.reads.mockRestore();
+    page.close();
   }
 });
 
 const SHORTENED = "dispatch://CORE-1/comment/5e6f7a8b";
 const SHORTENED_WHOLE = "5e6f7a8b-0000-4000-8000-000000000009";
-const SHORTENED_READ = `/api/v1/comments/${SHORTENED_WHOLE}`;
+const SHORTENED_READ = `/api/v2/comments/${SHORTENED_WHOLE}`;
 
 test("a read made while a text's shortened id is out waits, and goes in one request with the record its graph read names", async () => {
   await warmMarkdownRenderer();
@@ -1087,7 +1155,7 @@ test("a read made while a text's shortened id is out waits, and goes in one requ
         items: paths.map((read) => {
           const id = read.slice(read.lastIndexOf("/") + 1);
           return {
-            body: { comment: { ...comment, body: id, id }, replies: [] },
+            body: { ...comment, body: id, id, replies: [] },
             read,
             status: 200,
           };
@@ -1181,8 +1249,12 @@ const DESIGN_NOTES: DeletedDocument = {
 };
 const DELETED_DOCUMENTS = [LAUNCH_NOTES, DRAFT_PLAN, DESIGN_NOTES];
 
-function issueSummaryRead(key: string): string {
-  return `/api/v1/issues/${key}/summary`;
+function issueDocumentRead(key: string, slug: string): string {
+  return `/api/v2/issues/${key}/artifacts?${new URLSearchParams({ slug })}`;
+}
+
+function documentsPage(...items: readonly LinkedDocument[]) {
+  return { items, limit: 50, offset: 0, total: items.length };
 }
 
 function documentSummaryRead(slug: string): string {
@@ -1194,7 +1266,7 @@ function namesRead(address: string): string {
 }
 
 const LEAD_COMMENT = "c-lead";
-const LEAD_READ = `/api/v1/comments/${LEAD_COMMENT}`;
+const LEAD_READ = `/api/v2/comments/${LEAD_COMMENT}`;
 
 function namesTarget(document: DeletedDocument, restored: boolean) {
   return {
@@ -1210,24 +1282,10 @@ function deletedDocumentsMember(
   read: string,
   restored: boolean
 ): { readonly body: unknown; readonly status: number } {
-  for (const key of ["CORE-1", "CORE-2"]) {
-    if (read !== issueSummaryRead(key)) continue;
-    const listed = restored ? DELETED_DOCUMENTS.filter((document) => document.issue === key) : [];
-    const summary: IssueReferenceSummary = {
-      documents: listed.map(({ id, name, slug }) => ({
-        id,
-        kind: "doc",
-        latest_version: 1,
-        name,
-        primary: false,
-        slug,
-      })),
-      key,
-      project: "CORE",
-      status: "in_progress",
-      title: `The work of ${key}`,
-    };
-    return { body: summary, status: 200 };
+  for (const { id, issue, name, slug } of [LAUNCH_NOTES, DRAFT_PLAN]) {
+    if (read !== issueDocumentRead(issue ?? "", slug)) continue;
+    const document = { id, kind: "doc", latest_version: 1, name, primary: false, slug };
+    return { body: restored ? documentsPage(document) : documentsPage(), status: 200 };
   }
   if (read === documentSummaryRead(DESIGN_NOTES.slug)) {
     const summary: DocumentReferenceSummary = {
@@ -1254,7 +1312,7 @@ function deletedDocumentsMember(
   }
   if (read === LEAD_READ) {
     return {
-      body: { comment: { ...comment, body: "Read these first.", id: LEAD_COMMENT }, replies: [] },
+      body: { ...comment, body: "Read these first.", id: LEAD_COMMENT, replies: [] },
       status: 200,
     };
   }
@@ -1283,8 +1341,8 @@ test("the names reads of a page's deleted documents go in one request, though th
   const leadAnswered = Promise.withResolvers<void>();
   const lateAnswered = Promise.withResolvers<void>();
   const reads = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => {
-    if (paths.includes(issueSummaryRead("CORE-1"))) await leadAnswered.promise;
-    if (paths.includes(issueSummaryRead("CORE-2"))) await lateAnswered.promise;
+    if (paths.includes(issueDocumentRead("CORE-1", LAUNCH_NOTES.slug))) await leadAnswered.promise;
+    if (paths.includes(issueDocumentRead("CORE-2", DRAFT_PLAN.slug))) await lateAnswered.promise;
     return {
       items: paths.map((read) => ({ ...deletedDocumentsMember(read, restored), read })),
       limit: paths.length,
@@ -1322,7 +1380,10 @@ test("the names reads of a page's deleted documents go in one request, though th
   const view = render(tree(false));
   const link = (document: DeletedDocument) =>
     view.container.querySelector(`a[data-dispatch-ref="${document.address}"]`);
-  const firstSummaries = [issueSummaryRead("CORE-1"), documentSummaryRead(DESIGN_NOTES.slug)];
+  const firstSummaries = [
+    issueDocumentRead("CORE-1", LAUNCH_NOTES.slug),
+    documentSummaryRead(DESIGN_NOTES.slug),
+  ];
   try {
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
     const [lead = []] = reads.mock.calls[0] ?? [];
@@ -1330,7 +1391,7 @@ test("the names reads of a page's deleted documents go in one request, though th
     expect(lead.slice(2)).toEqual([LEAD_READ]);
     view.rerender(tree(true));
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
-    expect(reads.mock.calls[1]).toEqual([[issueSummaryRead("CORE-2")]]);
+    expect(reads.mock.calls[1]).toEqual([[issueDocumentRead("CORE-2", DRAFT_PLAN.slug)]]);
     await act(async () => leadAnswered.resolve());
     await waitFor(() => {
       for (const document of [LAUNCH_NOTES, DESIGN_NOTES]) {
@@ -1349,7 +1410,7 @@ test("the names reads of a page's deleted documents go in one request, though th
     });
     expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
       [...firstSummaries, LEAD_READ].sort(),
-      [issueSummaryRead("CORE-2")],
+      [issueDocumentRead("CORE-2", DRAFT_PLAN.slug)],
       DELETED_DOCUMENTS.map((document) => namesRead(document.address)).sort(),
     ]);
     expect(getReferenceTargets).not.toHaveBeenCalled();
@@ -1389,22 +1450,22 @@ const BUSY_DOCUMENT = "dispatch://CORE/artifact/runbook";
 test("a document link whose summary fails holds the page's reads no longer, and a read made meanwhile goes", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
-  const summaries = [issueSummaryRead("CORE-9"), documentSummaryRead("runbook")];
+  const summaries = [issueDocumentRead("CORE-9", "plan"), documentSummaryRead("runbook")];
   const members: { readonly [read: string]: { readonly body: unknown; readonly status: number } } =
     {
-      [issueSummaryRead("CORE-9")]: {
+      [issueDocumentRead("CORE-9", "plan")]: {
         body: { code: "NOT_FOUND", error: "no issue CORE-9" },
         status: 404,
       },
       [documentSummaryRead("runbook")]: { body: BUSY, status: 503 },
       [LATE_READ]: {
-        body: { comment: { ...comment, body: "A late comment.", id: LATE_COMMENT }, replies: [] },
+        body: { ...comment, body: "A late comment.", id: LATE_COMMENT, replies: [] },
         status: 200,
       },
     };
   const summariesAnswered = Promise.withResolvers<void>();
   const reads = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => {
-    if (paths.includes(issueSummaryRead("CORE-9"))) await summariesAnswered.promise;
+    if (paths.includes(issueDocumentRead("CORE-9", "plan"))) await summariesAnswered.promise;
     return {
       items: paths.map((read) => {
         const member = members[read];
@@ -1444,7 +1505,7 @@ test("a document link whose summary fails holds the page's reads no longer, and 
     await waitFor(() =>
       expect(view.getByLabelText(LATE_COMMENT).textContent).toBe("A late comment.")
     );
-    expect(client.getQueryState(["issue-summary", "CORE-9"])?.error).toMatchObject({
+    expect(client.getQueryState(["issue-document", "CORE-9", "plan"])?.error).toMatchObject({
       status: 404,
     });
     expect(client.getQueryState(["doc-summary", "CORE", "runbook"])?.error).toMatchObject({

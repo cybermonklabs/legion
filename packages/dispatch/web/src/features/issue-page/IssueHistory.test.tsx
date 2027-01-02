@@ -49,6 +49,7 @@ import {
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
+import { seedLinkedIssue } from "../../__tests__/linked-issues";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { requestsNaming, titleLookupsStarted } from "../../__tests__/requests-naming";
@@ -3138,10 +3139,9 @@ test("a handoff's prose field draws a reference as its target's status mark and 
   try {
     unmount = (
       await drawHandoffs(near, ["handoff-1"], (queryClient) =>
-        queryClient.setQueryData(["issue-summary", "CORE-2"], {
+        seedLinkedIssue(queryClient, {
           documents: [],
           key: "CORE-2",
-          project: "CORE",
           status: "in_progress",
           title: "Warm the cache",
         })

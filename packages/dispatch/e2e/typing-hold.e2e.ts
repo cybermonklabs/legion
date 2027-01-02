@@ -64,6 +64,7 @@ import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { issueHeader } from "./issue-page-p";
 import { openView, viewPanel } from "./issue-views";
+import { readsLinkedDocument } from "./linked-records";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
@@ -1565,7 +1566,7 @@ for (const { how, place } of [
       title: TITLE,
     });
     const read = Promise.withResolvers<void>();
-    await page.route(`**/api/v1/issues/${other.key}/summary`, async (route) => {
+    await page.route(readsLinkedDocument(other.key, "spec"), async (route) => {
       await read.promise;
       await route.continue();
     });

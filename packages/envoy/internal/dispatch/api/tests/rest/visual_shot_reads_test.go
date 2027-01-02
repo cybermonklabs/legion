@@ -185,7 +185,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/asks/{id}":                           "/api/v1/asks/" + c.ask,
 		"/api/v1/credential-requests":                 "/api/v1/credential-requests?approver=me",
 		"/api/v1/inbox":                               "/api/v1/inbox",
-		"/api/v1/issues":                              "/api/v1/issues",
 		"/api/v1/issues/{key}":                        "/api/v1/issues/" + c.issue,
 		"/api/v1/issues/{key}/artifacts":              "/api/v1/issues/" + c.issue + "/artifacts",
 		"/api/v1/issues/{key}/asks":                   "/api/v1/issues/" + c.issue + "/asks?thread=1",
@@ -196,7 +195,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/handoffs":               "/api/v1/issues/" + c.issue + "/handoffs",
 		"/api/v1/issues/{key}/references":             "/api/v1/issues/" + c.issue + "/references?versions=latest",
 		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
-		"/api/v1/issues/{key}/summary":                "/api/v1/issues/" + c.issue + "/summary",
 		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
 		"/api/v1/me/agreements":                       "/api/v1/me/agreements?limit=200",
 		"/api/v1/me/answers":                          "/api/v1/me/answers",
@@ -488,7 +486,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 			t.Errorf("GET %s: status=%d body=%s, want 200: the read must answer for its statements to be its handler's", target, response.Code, response.Body.String())
 			continue
 		}
-		if pattern == "/api/v1/reference-reads" {
+		if pattern == "/api/v2/reference-reads" {
 			requireEveryMemberAnswered(t, target, response)
 		}
 		violations, seen := shotWriteViolations(shotReadChannel, "GET "+pattern, ran)

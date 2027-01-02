@@ -12,6 +12,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, watchMoves } from "../../__tests__/laid-out-rows";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAskAnswers,
@@ -88,21 +89,20 @@ test.each(["page", "drawer"])(
       .mockResolvedValue([changed]);
     const getAsk = mockAskReads([ask]);
     const getIssue = mockIssueReads();
-    const getSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    const getSummary = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
       documents: [],
       key,
       project: "CORE",
       status: "in_progress",
       title: `Issue ${key}`,
     }));
-    const getBatches = spyOn(api, "getReferenceReads");
+    const getRows = spyOn(api, "getLinkedIssues");
     const { queryClient, unmount } = renderInbox("/", { pane: layout === "page" });
     try {
       await waitFor(() => expect(shortRow(ask.id)).toHaveTextContent("Original question"));
       await act(async () =>
         queryClient.refetchQueries({ exact: true, queryKey: inboxQuery().queryKey })
       );
-      const read = keys.map((key) => `/api/v1/issues/${key}/summary`);
       await waitFor(() =>
         expect(
           keys.every(
@@ -110,16 +110,16 @@ test.each(["page", "drawer"])(
           )
         ).toBe(true)
       );
-      const batches = getBatches.mock.calls
-        .map(([paths]) => paths.filter((path) => read.includes(path)))
-        .filter((paths) => paths.length > 0);
-      expect(batches).toEqual([read]);
+      const batches = getRows.mock.calls
+        .map(([asked]) => asked.filter((key) => keys.includes(key)))
+        .filter((asked) => asked.length > 0);
+      expect(batches).toEqual([keys]);
       expect(
         shortRow(ask.id).querySelector('[data-dispatch-ref="dispatch://CORE-2"]')
       ).not.toBeNull();
     } finally {
       unmount();
-      getBatches.mockRestore();
+      getRows.mockRestore();
       getSummary.mockRestore();
       getIssue.mockRestore();
       getAsk.mockRestore();
@@ -133,10 +133,9 @@ test("a short Inbox row shares one plain projection between its control and prev
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
   const getAsk = mockAskReads([ask]);
   const getIssue = mockIssueReads();
-  const getSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "CORE-2",
-    project: "CORE",
     status: "in_progress",
     title: "The other issue",
   });

@@ -469,12 +469,12 @@ export async function seedDocLinks(): Promise<DocLinksWorld> {
     deleted: {
       comment: {
         id: deletedComment.id,
-        read: `/api/v1/comments/${deletedComment.id}`,
+        read: `/api/v2/comments/${deletedComment.id}`,
         text: deletedCommentText,
       },
       message: {
         id: deletedMessage.id,
-        read: `/api/v1/comments/${deletedMessage.id}`,
+        read: `/api/v2/comments/${deletedMessage.id}`,
         text: deletedMessageText,
       },
     },
@@ -490,7 +490,7 @@ export async function seedDocLinks(): Promise<DocLinksWorld> {
       ask: missingAsk,
       askRead: `/api/v1/asks/${missingAsk}`,
       issue: MISSING_ISSUE,
-      issueRead: `/api/v1/issues/${MISSING_ISSUE}/summary`,
+      issueRead: `/api/v2/issues?${new URLSearchParams({ key: MISSING_ISSUE, limit: "1" })}`,
     },
     noise: noise.key,
     replied: { ask: repliedAsk, block: REPLIED_BLOCK, texts: REPLY_TEXTS },

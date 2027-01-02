@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Page, Route } from "@playwright/test";
 
-import { apiPath, isApiPath, issueKeyOf } from "./api-path";
+import { apiPath, isApiPath, issueKeysOf } from "./api-path";
 import { SOURCE_KINDS, stripQuestionDocuments } from "./question-documents";
 import { recordMapRequests } from "./question-map-fixture";
 import { listedRequests } from "./review-routes";
@@ -57,14 +57,23 @@ test("a path of either version is one of the API's, and no other path is", () =>
   }
 });
 
-test("a read of one issue or its summary names the issue in either version", () => {
+test("a read of one issue, of a document at its address and of issues by key names the issues", () => {
   for (const version of VERSIONS) {
     const issues = `/api/${version}/issues`;
-    for (const read of ["CORE-1", "CORE-1?as_of=1", "CORE-1/summary", "CORE-1/summary?a=/b"]) {
-      expect(issueKeyOf(`${issues}/${read}`), `${version} ${read}`).toBe("CORE-1");
+    for (const read of [
+      "/CORE-1",
+      "/CORE-1?as_of=1",
+      "/CORE-1/artifacts?slug=spec",
+      "?key=CORE-1",
+    ]) {
+      expect(issueKeysOf(`${issues}${read}`), `${version} ${read}`).toEqual(["CORE-1"]);
     }
-    for (const read of ["", "?q=CORE-1", "/CORE-1/events", "/CORE-1/summary/x"]) {
-      expect(issueKeyOf(`${issues}${read}`), `${version} ${read}`).toBeUndefined();
+    expect(issueKeysOf(`${issues}?key=CORE-1&key=CORE-2&limit=2`), version).toEqual([
+      "CORE-1",
+      "CORE-2",
+    ]);
+    for (const read of ["", "?q=CORE-1", "/CORE-1/events", "/CORE-1/artifacts", "/CORE-1/a/b"]) {
+      expect(issueKeysOf(`${issues}${read}`), `${version} ${read}`).toEqual([]);
     }
   }
 });

@@ -18,6 +18,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import { readsLinkedIssue } from "./linked-records";
 import { issueReferenceName } from "./reference-surfaces";
 import { type APIResponse, expect, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
@@ -43,7 +44,10 @@ interface HeldRead {
   release(): Promise<void>;
 }
 
-async function holdNextRead(page: Page, pattern: RegExp): Promise<HeldRead> {
+async function holdNextRead(
+  page: Page,
+  pattern: RegExp | ((url: URL) => boolean)
+): Promise<HeldRead> {
   let armed = true;
   const arrived = Promise.withResolvers<{ route: Route; response: APIResponse }>();
   await page.route(pattern, async (route) => {
@@ -105,7 +109,7 @@ test("reference: a title written while the reference's read is in flight shows a
     ).toBeVisible();
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS + 200);
 
-    const held = await holdNextRead(page, new RegExp(`/api/v1/issues/${target.key}/summary$`));
+    const held = await holdNextRead(page, readsLinkedIssue(target.key));
     await patchIssue(target.key, { title: "Target v2" }, bob);
     await held.arrived;
     await patchIssue(target.key, { title: "Target v3" }, bob);
@@ -338,7 +342,7 @@ test("budget: a document in another project citing 25 documents reads no issue d
       (path) =>
         path === `/api/v1/issues/${issue.key}` ||
         path === "/api/v2/me/inbox" ||
-        /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/.test(path)
+        /^\/api\/v[12]\/issues\/[^/]+\/(asks|comments|comment-threads)$/.test(path)
     );
     expect(unrelated, "reads of what a citation in another project cannot change").toEqual([]);
   } finally {

@@ -876,6 +876,7 @@ export interface AskTodaySeed extends DashboardSeed {
   readonly blockPath: string;
   readonly notesId: string;
   readonly pictureId: string;
+  readonly pictureSlug: string;
   readonly plannerName: string;
   readonly records: Readonly<
     Record<
@@ -1033,6 +1034,7 @@ export async function seedAskToday(): Promise<AskTodaySeed> {
     blockPath: `/issues/${key}/spec`,
     notesId,
     pictureId: picture.artifact.id,
+    pictureSlug: picture.artifact.slug,
     plannerName: PLANNER.origin?.session_title ?? PLANNER.id,
     records: {
       anchored: anchored.id,

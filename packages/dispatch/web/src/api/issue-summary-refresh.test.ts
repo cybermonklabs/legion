@@ -67,3 +67,41 @@ test("a key whose summary answered 404 is not asked again on issue.updated, and 
     stop();
   }
 });
+
+const PLAN = ["issue-document", "CORE-1", "plan-md"];
+const NOTES = ["issue-document", "CORE-1", "notes.md"];
+const GONE = ["issue-document", "CORE-1", "gone-md"];
+const ISSUE = ["issue-summary", "CORE-1"];
+
+const LINKS = new Map<readonly string[], unknown>([
+  [PLAN, { id: "document-plan" }],
+  [NOTES, { id: "document-notes" }],
+  [GONE, null],
+  [ISSUE, { key: "CORE-1", title: "Core one" }],
+  [["issue-document", "CORE-2", "plan-md"], { id: "document-other" }],
+  [["issue-summary", "CORE-2"], { key: "CORE-2", title: "Core two" }],
+]);
+
+test.each([
+  ["artifact.version", { artifact_id: "document-plan" }, [PLAN, GONE]],
+  ["artifact.created", { artifact_id: "document-new" }, [PLAN, NOTES, GONE]],
+  ["artifact.renamed", { artifact: { id: "document-plan" } }, [PLAN, NOTES, GONE]],
+  ["artifact.removed", { artifact: { id: "document-plan" } }, [PLAN, NOTES, GONE]],
+  ["artifact.restored", { artifact: { id: "document-gone" } }, [PLAN, NOTES, GONE]],
+  ["document.retired", { artifact_id: "document-plan" }, [PLAN, NOTES, GONE]],
+  ["issue.created", { key: "CORE-1" }, [PLAN, NOTES, GONE, ISSUE]],
+  ["issue.updated", { changes: { title: ["Core one", "Core won"] }, key: "CORE-1" }, [ISSUE]],
+] as const)("%s reads again the links it changes and no other", (type, payload, reached) => {
+  const queryClient = new QueryClient();
+  for (const [key, data] of LINKS) queryClient.setQueryData(key, data);
+
+  refreshQueries(
+    queryClient,
+    eventRefreshTargets({ ...issueEvent("issue.updated", "CORE-1"), payload, type } as never)
+  );
+
+  const marked = [...LINKS.keys()].filter(
+    (key) => queryClient.getQueryState(key)?.isInvalidated === true
+  );
+  expect(marked).toEqual([...reached]);
+});

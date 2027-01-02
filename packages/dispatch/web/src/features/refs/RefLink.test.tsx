@@ -1,15 +1,15 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { ApiError, api } from "../../api/client";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { WHOLE_TEXT } from "./task-comments";
 
-const summary: IssueReferenceSummary = {
+const summary: IssueWithDocuments = {
   documents: [
     {
       id: "core-spec",
@@ -17,7 +17,7 @@ const summary: IssueReferenceSummary = {
       latest_version: 5,
       name: "core-1.md",
       primary: true,
-      slug: "core-1-md",
+      slug: "spec",
     },
     {
       id: "core-design",
@@ -37,7 +37,6 @@ const summary: IssueReferenceSummary = {
     },
   ],
   key: "CORE-1",
-  project: "CORE",
   status: "in_progress",
   title: "Ship the release",
 };
@@ -50,7 +49,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   spies.push(
-    spyOn(api, "getIssueSummary").mockResolvedValue(summary),
+    spyOn(linkedIssues, "read").mockResolvedValue(summary),
     spyOn(api, "getReferences").mockResolvedValue({
       edges: [],
       node: graphNode({
@@ -96,7 +95,7 @@ const TARGETS = [
   [
     "a pinned spec block",
     "dispatch://CORE-1/spec#b-p1@v3",
-    "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1",
+    "/issues/CORE-1/artifacts/spec?v=3#b-p1",
   ],
   ["an artifact", "dispatch://CORE-1/artifact/design", "/issues/CORE-1/artifacts/design"],
   [
@@ -151,8 +150,8 @@ for (const picture of [
 }
 
 test("a linked picture follows its text reference from a pending spec lookup to the pinned version", async () => {
-  const read = Promise.withResolvers<IssueReferenceSummary>();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(() => read.promise);
+  const read = Promise.withResolvers<IssueWithDocuments>();
+  const getIssueSummary = spyOn(linkedIssues, "read").mockImplementation(() => read.promise);
   const reference = "dispatch://CORE-1/spec#b-p1@v3";
   const view = body(
     `See [![badge](https://example.com/badge.png)](${reference}) and [the target](${reference}).`
@@ -167,8 +166,8 @@ test("a linked picture follows its text reference from a pending spec lookup to 
       read.resolve(summary);
     });
     await waitFor(() => {
-      expect(anchor).toHaveAttribute("href", "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1");
-      expect(words).toHaveAttribute("href", "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1");
+      expect(anchor).toHaveAttribute("href", "/issues/CORE-1/artifacts/spec?v=3#b-p1");
+      expect(words).toHaveAttribute("href", "/issues/CORE-1/artifacts/spec?v=3#b-p1");
     });
     expect(within(view.container).getByRole("img", { name: "badge" })).toBe(image);
   } finally {
@@ -178,8 +177,8 @@ test("a linked picture follows its text reference from a pending spec lookup to 
 });
 
 test("a linked picture stays drawn when its issue lookup changes from pending to missing", async () => {
-  const read = Promise.withResolvers<IssueReferenceSummary>();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(() => read.promise);
+  const read = Promise.withResolvers<IssueWithDocuments>();
+  const getIssueSummary = spyOn(linkedIssues, "read").mockImplementation(() => read.promise);
   const reference = "dispatch://CORE-404";
   const view = body(
     `See [![badge](https://example.com/badge.png)](${reference}) and [the target](${reference}).`
@@ -228,7 +227,7 @@ test.each([
 });
 
 test.each([
-  ["dispatch://CORE-1/spec#b-p1@v3", "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1"],
+  ["dispatch://CORE-1/spec#b-p1@v3", "/issues/CORE-1/artifacts/spec?v=3#b-p1"],
   ["dispatch://CORE-1/artifact/design#b-p1@v3", "/issues/CORE-1/artifacts/design?v=3#b-p1"],
   ["dispatch://CORE-1/artifact/design#b-p1", null],
   ["dispatch://CORE-1/artifact/design#b-p1@v9", null],
@@ -274,19 +273,13 @@ test("a preserving repaint changes a linked picture without reverting its resolv
   try {
     const first = await within(view.container).findByRole("img", { name: "first" });
     await waitFor(() =>
-      expect(first.closest("a")).toHaveAttribute(
-        "href",
-        "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1"
-      )
+      expect(first.closest("a")).toHaveAttribute("href", "/issues/CORE-1/artifacts/spec?v=3#b-p1")
     );
     view.repaint(`See [![second](https://example.com/second.png)](${reference}) here.`);
     const second = await within(view.container).findByRole("img", { name: "second" });
     expect(second).toHaveAttribute("src", "https://example.com/second.png");
     await waitFor(() =>
-      expect(second.closest("a")).toHaveAttribute(
-        "href",
-        "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1"
-      )
+      expect(second.closest("a")).toHaveAttribute("href", "/issues/CORE-1/artifacts/spec?v=3#b-p1")
     );
     expect(within(view.container).queryByRole("img", { name: "first" })).toBeNull();
   } finally {

@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import type { AskRead, DisplayTree, IssueReferenceSummary } from "@legion/contracts";
+import type { AskRead, DisplayTree } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { api } from "../../api/client";
 import { Publisher } from "../issue-page/projection-fixture";
 import { MarkdownBody } from "./MarkdownBody";
@@ -63,10 +64,9 @@ function client(): QueryClient {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
-const CORE_2: IssueReferenceSummary = {
+const CORE_2: IssueWithDocuments = {
   documents: [],
   key: "CORE-2",
-  project: "CORE",
   status: "in_progress",
   title: "Drain the queue",
 };
@@ -89,7 +89,7 @@ test("a plain line and a link name another issue's block the batch answered with
       text_tree: displayTree(text),
     },
   });
-  spies.push(getReferences, spyOn(api, "getIssueSummary").mockResolvedValue(CORE_2));
+  spies.push(getReferences, spyOn(linkedIssues, "read").mockResolvedValue(CORE_2));
   const markdown = `See ${block} first`;
   const view = render(
     page(

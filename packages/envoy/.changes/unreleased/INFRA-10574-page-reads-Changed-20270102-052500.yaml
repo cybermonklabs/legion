@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's pages read comment threads, single comments and the batched read of linked items from `/api/v2`. A page shows the same comments in the same order as before.
+time: 2027-01-02T05:25:00Z
+custom:
+  Issue: INFRA-10574

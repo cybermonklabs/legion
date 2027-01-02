@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import type { AskRead, AskWithTrees, IssueReferenceSummary } from "@legion/contracts";
+import type { AskRead, AskWithTrees } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { type IssueWithDocuments, seedLinkedIssue } from "../../__tests__/linked-issues";
 import {
   answerAskAnswers,
   answerAskDeclines,
@@ -23,10 +24,9 @@ import type { OwnedAsk } from "./ask-name";
 const QUESTION = "**Ship** it? dispatch://CORE-2";
 const PROJECTED = "Ship it? CORE-2";
 
-const summary: IssueReferenceSummary = {
+const summary: IssueWithDocuments = {
   documents: [],
   key: "CORE-2",
-  project: "CORE",
   status: "in_progress",
   title: "Cut the release",
 };
@@ -107,7 +107,7 @@ function draw(node: ReactNode) {
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(["issue-summary", "CORE-2"], summary);
+  seedLinkedIssue(client, summary);
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>

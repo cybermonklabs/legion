@@ -105,6 +105,7 @@ Its database lacks versions that this tree requires, so the last release that ho
 Each of them, and `e2e_cross_build_previous_safe_delete`, fails when a selected case is skipped (`DISPATCH_E2E_REQUIRE_ALL_CASES`).
 `returning_tab` and `deleted_on_return` each run one case as the last one on their stack: the case ends by resetting A and leaving B stopped (`restoreAfterTerminalCase`), the stack then refuses every process control, and `cross-build-driver.ts` fails the target unless exactly one case ran once (`DISPATCH_E2E_TERMINAL_CASE`).
 Only `cross-build-driver.ts` starts a stack that allows this reset; a stack from the ordinary launcher refuses it, also when `DISPATCH_E2E_TERMINAL_CASE=1` is set by hand.
+Playwright tells `cross-build-driver.ts` its exit code in its `exit` event, and the driver ends a process that has not closed 2 s later and keeps that code: `process.exit` of Node 24 can wait forever for V8's worker threads ([nodejs/node#64274](https://github.com/nodejs/node/issues/64274)).
 A stack that does not stop cleanly fails its run: each stop still runs, and each failure is reported.
 When the stop of a Postgres that `pg_ctl` started fails, its data directory stays on disk, because the reaper's `pg_ctl -D <pgdata> -m immediate -w stop` reads it to stop that server after the run ends; the rest of what the stop's clear removes still goes.
 The reaper's plan on disk never removes more than the stop's clear removes in the mode the run ends in, also when the run is killed before its clear or a write of the plan fails.
@@ -144,9 +145,9 @@ mkdir -p "$TMPDIR/doc-links/head" &&
   2>"$TMPDIR/doc-links/head/run.stderr"
 ```
 
-The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts`, `doc-links-page.ts` and `doc-links-focus.ts` under `e2e/` before it runs.
+The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts`, `doc-links-page.ts`, `doc-links-focus.ts`, `linked-records.ts` and `api-path.ts` under `e2e/` before it runs.
 `DOC_LINKS_OUT` names an absolute output directory.
-`DOC_LINKS_BASE` names the base ledger in head mode, written by the same driver version (`c-doc-links/4`).
+`DOC_LINKS_BASE` names the base ledger in head mode, written by the same driver version (`c-doc-links/5`).
 For a historical head, run [`dispatch-doc-links.sh`](../../../scripts/e2e/docs/dispatch-doc-links.md) in a checkout with complete Git history so the driver can identify legacy destinations.
 No test target runs the driver: `e2e/browser-step-specs.bzl` keeps it out of the browser groups, and `e2e_population` in `BUILD.bazel` names it on demand.
 `chromium` lists the driver's row only where `DOC_LINKS_MODE` is set, so a run of the whole suite leaves it out, and a run that names `e2e/doc-links.e2e.ts` without the mode finds no test and fails.

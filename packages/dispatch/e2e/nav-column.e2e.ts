@@ -3,6 +3,7 @@ import * as api from "./api";
 import { holdTooltip } from "./cold-tooltip";
 import { expectDesignAudits } from "./design-audits";
 import { delayFrames, nextFrames } from "./frames";
+import { linkedIssueKeys, readsLinkedIssue } from "./linked-records";
 import { seedNavColumn, visitNavigation } from "./nav-seed";
 import { NAVIGATION, NAVIGATION_DRAWER } from "./page-column";
 import { sessionIds } from "./session-ids";
@@ -47,28 +48,32 @@ function covered(box: Locator): Promise<string[]> {
   });
 }
 
+const PINNED_READ = "/api/v2/issues?pinned=true&sort=created&limit=250";
+
 const sections = [
   { label: "Projects", retry: "projects", path: "/api/v1/projects", links: 4 },
   { label: "Pinned agents", retry: "agents", path: "/api/v1/me/agents/state", links: 2 },
-  { label: "Pinned", retry: "pinned", path: "/api/v1/issues?pinned=true", links: 6 },
+  { label: "Pinned", retry: "pinned", path: "/api/v2/issues?pinned=true*", links: 6 },
 ] as const;
 
 const INBOX_WITH_COLUMN_READS = [
   `/api/v2/agents/states?id=${sessionIds.planner}`,
   `/api/v2/agents/states?id=${sessionIds.tester}`,
   "/api/v1/credential-requests?approver=me",
-  "/api/v1/issues/CORE-1/summary",
-  "/api/v1/issues/OPS-1/summary",
-  "/api/v1/issues/WEB-1/summary",
-  "/api/v1/issues?pinned=true",
   "/api/v1/me/agents/state",
   "/api/v1/projects",
+  "/api/v2/issues?key=CORE-1",
+  "/api/v2/issues?key=OPS-1",
+  "/api/v2/issues?key=WEB-1",
+  PINNED_READ,
   "/api/v2/me/inbox",
   "/api/v2/priorities?limit=0",
 ];
 
 function eachRead(url: URL): string[] {
-  if (url.pathname === "/api/v1/reference-reads") return url.searchParams.getAll("read");
+  if (url.pathname === "/api/v2/reference-reads") return url.searchParams.getAll("read");
+  const keys = linkedIssueKeys(url);
+  if (keys.length > 0) return keys.map((key) => `${url.pathname}?${new URLSearchParams({ key })}`);
   const ids = url.searchParams.getAll("id");
   if (url.pathname === "/api/v2/agents/states" && ids.length > 0) {
     return ids.map((id) => `${url.pathname}?${new URLSearchParams({ id })}`);
@@ -330,7 +335,7 @@ function navigationCases() {
     await expect(trigger).toBeFocused();
   });
 
-  // SLOW(>=2s): the seeded Inbox waits for its summary batch and an idle network before the reads are compared.
+  // SLOW(>=2s): the seeded Inbox waits for the read of its linked issues and an idle network before the reads are compared.
   test("the Inbox with the column makes the committed reads and no other", async ({ page }) => {
     await seedNavColumn(api);
     const reads: string[] = [];
@@ -340,24 +345,24 @@ function navigationCases() {
         reads.push(url.pathname + url.search);
       }
     });
-    const summaries = page.waitForResponse((response) => {
-      const request = new URL(response.url());
-      return (
-        request.pathname === "/api/v1/reference-reads" &&
-        request.searchParams.getAll("read").includes("/api/v1/issues/CORE-1/summary")
-      );
-    });
+    const linked = page.waitForResponse((response) =>
+      readsLinkedIssue("CORE-1")(new URL(response.url()))
+    );
     const width = page.viewportSize()?.width ?? 0;
     await visitNavigation(page, "/", width);
     const nav = page.getByRole("navigation", { name: "Navigation" });
     await expect(nav.locator('a[href="/projects/CORE"]')).toBeVisible();
     await expect(nav.getByRole("link", { name: /^Inbox/ })).toContainText("4");
     await expect(nav.locator('a[href^="/agents/"][href$="/live"]')).toHaveCount(2);
-    expect((await summaries).ok(), "Inbox reference batch").toBe(true);
+    expect((await linked).ok(), "the Inbox's read of the issues it links").toBe(true);
     await page.waitForLoadState("networkidle");
-    expect(reads.filter((path) => path.startsWith("/api/v1/issues?"))).toEqual([
-      "/api/v1/issues?pinned=true",
-    ]);
+    const lists = reads
+      .filter((path) => /^\/api\/v[12]\/issues\?/.test(path))
+      .map((path) => linkedIssueKeys(new URL(path, page.url())).length || path);
+    expect(new Set(lists), "the links' issues are read in one list").toEqual(
+      new Set([PINNED_READ, 3])
+    );
+    expect(lists).toHaveLength(2);
     const made = reads.flatMap((read) => eachRead(new URL(read, page.url())));
     const plannerAgain = width < 1280 ? [`/api/v2/agents/states?id=${sessionIds.planner}`] : [];
     const openQuestion =
@@ -438,7 +443,7 @@ for (const move of [false, true]) {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    const path = "**/api/v1/issues?pinned=true";
+    const path = "**/api/v2/issues?pinned=true*";
     let failed = true;
     const release = Promise.withResolvers<void>();
     await page.route(path, async (route) => {

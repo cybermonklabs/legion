@@ -1,8 +1,8 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { cleanup, render, waitFor } from "@testing-library/react";
 
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { api } from "../../api/client";
 import { TimedWords, timeWords } from "./dispatch-time";
 import { instantOf, isTimeAddress } from "./time-link";
 
@@ -57,10 +57,9 @@ test("words with no time link draw as they are", () => {
 });
 
 test("plain words draw a time link whose words are an issue's key as that issue's chip, and one of other words as its time", async () => {
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const summary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [],
     key: "DEMO-17",
-    project: "DEMO",
     status: "backlog",
     title: "PDF export: fonts missing on mobile",
   });

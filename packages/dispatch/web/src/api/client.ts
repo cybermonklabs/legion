@@ -16,7 +16,6 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
-  IssueSummaryPage,
   KnownSession,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -91,9 +90,17 @@ import {
   type WritePressRoute,
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
+import { commentRead, commentThreadPage } from "./comment-pages";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
+import { everyIssue, type IssueFilters, type IssuePage, type IssuePageQuery } from "./issue-pages";
+import {
+  type LinkedDocument,
+  type LinkedIssue,
+  linkedDocument,
+  linkedIssue,
+} from "./linked-records";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -114,6 +121,7 @@ import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
 import type { AgentCommentRow, DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
+import type { CommentRead } from "./types";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -493,6 +501,15 @@ export function isNoRoute(error: unknown): boolean {
   );
 }
 
+type IssuePageAnswer = Omit<IssuePage, "total"> & { readonly total: number | null };
+
+function issuePage(answer: IssuePageAnswer | readonly unknown[]): IssuePage {
+  if ("length" in answer) throw notOfferedYetError();
+  const { total } = answer;
+  if (total === null) throw new Error("The issue list did not report a total.");
+  return { ...answer, total };
+}
+
 export function notOfferedYetError(): ApiError {
   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
 }
@@ -564,6 +581,7 @@ export function isInvalidQuery(error: unknown): error is ApiError {
 
 export function isRetryableQueryError(error: unknown): boolean {
   return (
+    !(error instanceof ApiError && error.status === 410) &&
     !isUnauthorized(error) &&
     !isSourceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
@@ -974,7 +992,7 @@ export function retryAfterDelayMs(value: string | null | undefined): number | un
     : undefined;
 }
 
-type ReferenceReadsPage = Json200<Op<"/api/v1/reference-reads", "get">>;
+type ReferenceReadsPage = Json200<Op<"/api/v2/reference-reads", "get">>;
 
 type ReferenceReadMember = NonNullable<ReferenceReadsPage["items"]>[number];
 
@@ -1837,26 +1855,44 @@ export class DispatchApiClient {
     );
   }
 
-  async listIssues(
-    query: Omit<Query<"/api/v1/issues", "get">, "project"> & { project?: string } = {}
+  listIssues(
+    query: IssueFilters = {},
+    options: { partsAfter?: Promise<void>; signal?: AbortSignal } = {}
   ) {
-    const answer = await this.read(
-      "/api/v1/issues",
-      {},
+    return everyIssue(
       {
-        ...query,
-        project: query.project === undefined ? undefined : [query.project],
-      }
+        first: (page, ends) => this.listIssuePage(page, { signal: ends }),
+        next: (address, ends) => this.nextIssuePage(address, { signal: ends }),
+      },
+      query,
+      options
     );
-    return Array.isArray(answer) ? answer : (answer.issues ?? []);
   }
+
   async listIssuePage(
-    query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
-  ): Promise<IssueSummaryPage> {
-    const answer = await this.read("/api/v1/issues", {}, query);
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    return answer;
+    query: IssuePageQuery,
+    { signal }: { signal?: AbortSignal } = {}
+  ): Promise<IssuePage> {
+    return issuePage(await this.get("/api/v2/issues", {}, query, { signal, trees: false }));
   }
+
+  async nextIssuePage(
+    address: string,
+    { signal }: { signal?: AbortSignal } = {}
+  ): Promise<IssuePage> {
+    const answer = await this.exchange(
+      address,
+      { signal },
+      undefined,
+      (response) => response.json() as Promise<IssuePageAnswer>,
+      undefined,
+      undefined,
+      "exchange",
+      false
+    );
+    return issuePage(answer);
+  }
+
   search(
     query: string,
     options: Omit<Query<"/api/v2/search-results", "get">, "q"> = {},
@@ -1912,8 +1948,18 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/map", { key });
   }
 
-  getIssueSummary(key: string) {
-    return this.read("/api/v1/issues/{key}/summary", { key });
+  async getLinkedIssues(keys: readonly string[]): Promise<ReadonlyMap<string, LinkedIssue>> {
+    const query = { key: [...keys], limit: keys.length };
+    const { items } = await this.get("/api/v2/issues", {}, query, { trees: false });
+    return new Map((items ?? []).map((issue) => [issue.key, linkedIssue(issue)]));
+  }
+
+  async getLinkedDocument(key: string, slug: string): Promise<LinkedDocument | null> {
+    const rows = await everyListRow(
+      (page) => this.read("/api/v2/issues/{key}/artifacts", { key }, { slug, ...page }),
+      (row) => row.id
+    );
+    return linkedDocument(rows, slug);
   }
 
   async patchIssue(key: string, input: Body<"/api/v1/issues/{key}", "patch">, bounds: WriteBounds) {
@@ -2218,19 +2264,12 @@ export class DispatchApiClient {
 
   async listCommentThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {},
-    whole?: (comments: CommentWithTrees[]) => CommentThreadPage,
+    query: QueryParams<Op<"/api/v2/issues/{key}/comment-threads", "get">> = {},
     signal?: AbortSignal
   ): Promise<CommentThreadPage> {
-    const answer = await this.read(
-      "/api/v1/issues/{key}/comments",
-      { key },
-      { ...query, order: "activity" },
-      { signal }
+    return commentThreadPage(
+      await this.read("/api/v2/issues/{key}/comment-threads", { key }, query, { signal })
     );
-    if (!Array.isArray(answer)) return answer;
-    if (whole === undefined) throw notOfferedYetError();
-    return whole(answer);
   }
 
   createComment(
@@ -2245,10 +2284,12 @@ export class DispatchApiClient {
     );
   }
 
-  getComment(id: string, press?: NamedPress, signal?: AbortSignal) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, {
-      signal,
-    });
+  async getComment(id: string, press?: NamedPress, signal?: AbortSignal): Promise<CommentRead> {
+    return commentRead(
+      await this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, {
+        signal,
+      })
+    );
   }
 
   resolveComment(id: string, bounds: WriteBounds) {
@@ -2659,7 +2700,7 @@ export class DispatchApiClient {
     const same = sameRead();
     if (!this.#referenceReadsRouteAbsent) {
       try {
-        return await this.read("/api/v1/reference-reads", {}, { read: [...reads] });
+        return await this.read("/api/v2/reference-reads", {}, { read: [...reads] });
       } catch (error) {
         if (!isNotOfferedYet(error)) throw error;
         this.#referenceReadsRouteAbsent = true;

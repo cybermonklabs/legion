@@ -461,7 +461,7 @@ test("a component note replaces a standalone issue query and keeps an inline que
       return Response.json({
         items,
         limit: Number(params.get("limit")),
-        offset: Number(params.get("offset")),
+        next: null,
         total: items.length,
       });
     })

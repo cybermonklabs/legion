@@ -5,9 +5,9 @@ import { act, type RenderResult, render, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { ApiError, api } from "../../api/client";
@@ -123,7 +123,7 @@ test("a row's marked link is one stop of the f key", async () => {
 });
 
 test("a click on a link stored at an old download address downloads the file and leaves the page open", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [
       {
         id: "shot",
@@ -135,7 +135,6 @@ test("a click on a link stored at an old download address downloads the file and
       },
     ],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Core one",
   });
@@ -206,12 +205,11 @@ test("a row's diagram gives its Mermaid source line no tab stop, and the f key r
 });
 
 test("a row's reference link whose words carry a mark keeps all its words", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [
       { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
     ],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Core one",
   });
@@ -231,12 +229,11 @@ test("a row's reference link whose words carry a mark keeps all its words", asyn
 });
 
 test("a row's marked reference link is one stop of the f key", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     documents: [
       { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
     ],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Core one",
   });
@@ -399,7 +396,7 @@ test("a row draws no address while the page reads its names, and keeps one that 
 
 test("a row draws an issue's key while it reads the issue itself, and the address if there is none", async () => {
   const answer = Promise.withResolvers<never>();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockReturnValue(answer.promise);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockReturnValue(answer.promise);
   const text = `After ${CITING_ISSUE}.`;
   const drawn = renderRowText(<RowText markdown={text} tabStops tree={displayTree(text)} />);
   const words = () => drawn.view.container.querySelector(".dispatch-markdown")?.textContent;

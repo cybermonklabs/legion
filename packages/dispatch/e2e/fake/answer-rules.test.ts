@@ -457,10 +457,11 @@ test("the issue's comments read back a posted reply with its ask's other replies
   expect(listed.at(-1)).toMatchObject({ ask_id: LEASE_ASK, body: "Listed **after** posting.", id });
   expect(listed.at(-1)).not.toHaveProperty("body_tree");
   expect(await read(running, `${path}?artifact=some-document`)).toEqual([]);
-  expect(await read(running, `${path}?order=activity&limit=20&person=in`)).toEqual({
-    before: null,
-    remaining: 0,
-    threads: [],
+  expect(await read(running, "/api/v2/issues/CORE-12/comment-threads?limit=20&person=in")).toEqual({
+    items: [],
+    limit: 20,
+    offset: 0,
+    total: 0,
   });
   expect(await report(running)).toMatchObject({ checked: 6, offContract: [], unanswered: [] });
 });
@@ -470,28 +471,28 @@ test("a comment read by id answers a posted reply in the contract's form, and an
   const posted = await reply(running, { ask_id: LEASE_ASK, body: "Read **by id**." });
   const { id } = (await posted.json()) as { id: string };
 
-  const shown = await read<{ comment: Record<string, unknown>; replies: unknown[] }>(
+  const { replies, ...shown } = await read<Record<string, unknown>>(
     running,
-    `/api/v1/comments/${id}`
+    `/api/v2/comments/${id}`
   );
   const seeded = await read<{ replies: { id: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
-  const first = await read<{ comment: { id: string } }>(
-    running,
-    `/api/v1/comments/${seeded.replies[0]?.id}`
-  );
-  const missing = await fetch(`${running.url}/api/v1/comments/${LEASE_ASK}`);
+  const first = await read<{ id: string }>(running, `/api/v2/comments/${seeded.replies[0]?.id}`);
+  const missing = await fetch(`${running.url}/api/v2/comments/${LEASE_ASK}`);
 
-  expect(shown.comment).toMatchObject({
+  expect(shown).toMatchObject({
     ask_id: LEASE_ASK,
     body: "Read **by id**.",
     id,
     issue_key: "CORE-12",
   });
-  expect(shown.comment).not.toHaveProperty("body_tree");
-  expect(shown.replies).toEqual([]);
-  expect(first.comment.id).toBe(seeded.replies[0]?.id ?? "");
+  expect(shown).not.toHaveProperty("body_tree");
+  expect(replies).toEqual([]);
+  expect(first.id).toBe(seeded.replies[0]?.id ?? "");
   expect(missing.status).toBe(404);
-  expect(await missing.json()).toEqual({ code: "NOT_FOUND", error: "not found" });
+  expect(await missing.json()).toMatchObject({
+    code: "COMMENT_NOT_FOUND",
+    error: `no comment has the id ${LEASE_ASK}`,
+  });
   expect(await report(running)).toMatchObject({ checked: 5, offContract: [], unanswered: [] });
 });
 
@@ -1286,31 +1287,27 @@ test("a media type whose parameter repeats with the same value, in any case, is 
   );
 });
 
-test("comment reads refuse a malformed id and page query as Dispatch does, and read an upper-case id", async () => {
+test("comment reads refuse a malformed id and page size as Dispatch does, and read an upper-case id", async () => {
   const running = fake();
   const seeded = await read<{ replies: { id: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
   const id = seeded.replies[0]?.id ?? "";
 
-  const malformed = await fetch(`${running.url}/api/v1/comments/not-an-id`);
-  const upper = await read<{ comment: { id: string } }>(
-    running,
-    `/api/v1/comments/${id.toUpperCase()}`
+  const malformed = await fetch(`${running.url}/api/v2/comments/not-an-id`);
+  const upper = await read<{ id: string }>(running, `/api/v2/comments/${id.toUpperCase()}`);
+  const wide = await fetch(
+    `${running.url}/api/v2/issues/CORE-12/comment-threads?limit=101&person=in`
   );
-  const wide = await fetch(`${running.url}${REPLY_PATH}?order=activity&limit=101&person=in`);
-  const unordered = await fetch(`${running.url}${REPLY_PATH}?limit=20`);
 
-  expect(malformed.status).toBe(400);
-  expect(await malformed.json()).toEqual({
-    code: "COMMENT_ID_INPUT",
-    error: "comment id must be a whole uuid or a unique prefix of 8 characters or more",
+  expect(malformed.status).toBe(404);
+  expect(await malformed.json()).toMatchObject({
+    code: "COMMENT_NOT_FOUND",
+    error: "no comment has the id not-an-id",
   });
-  expect(upper.comment.id).toBe(id);
+  expect(upper.id).toBe(id);
   expect(wide.status).toBe(400);
-  expect(await wide.json()).toEqual({
-    code: "INVALID_QUERY",
+  expect(await wide.json()).toMatchObject({
+    code: "INVALID_LIMIT",
     error: "limit must be one integer from 1 to 100",
   });
-  expect(unordered.status).toBe(400);
-  expect(await unordered.json()).toMatchObject({ code: "INVALID_QUERY" });
   expect(await report(running)).toMatchObject({ offContract: [], unanswered: [] });
 });

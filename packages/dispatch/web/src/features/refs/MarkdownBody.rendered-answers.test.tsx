@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { waitFor } from "@testing-library/react";
-
 import renderedAnswers from "../../../../../contracts/fixtures/rendered-answers.json";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import { MarkdownBody } from "./MarkdownBody";
@@ -34,16 +34,16 @@ const MONTHS = [
   "Dec",
 ] as const;
 
-let getIssueSummary: Mock<typeof api.getIssueSummary>;
+let getIssueSummary: Mock<typeof linkedIssues.read>;
 let getProjectDocumentSummary: Mock<typeof api.getProjectDocumentSummary>;
 
 beforeEach(() => {
-  getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+  getIssueSummary = spyOn(linkedIssues, "read").mockImplementation(async (key) => {
     const issue = issues.get(key);
     if (issue === undefined) {
       throw new ApiError(404, { code: "NOT_FOUND", error: `the fixture holds no issue ${key}` });
     }
-    return { documents: [], project: key.slice(0, key.lastIndexOf("-")), ...issue };
+    return { ...issue, documents: [], status: issue.status as IssueWithDocuments["status"] };
   });
   getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockImplementation(
     async (project, slug) => {

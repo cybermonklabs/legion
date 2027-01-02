@@ -6,7 +6,6 @@ import type {
   DispatchEvent,
   EventType,
   GraphReferences,
-  IssueReferenceSummary,
 } from "@legion/contracts";
 import {
   type QueryClient,
@@ -20,6 +19,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
@@ -27,7 +27,12 @@ import { issueProject } from "../../lib/issue-key";
 import { refocus, restoreWindowFocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { blockQuery, issueSummaryQuery, referencesQuery } from "./reference-queries";
+import {
+  blockQuery,
+  issueDocumentQuery,
+  issueSummaryQuery,
+  referencesQuery,
+} from "./reference-queries";
 import { askQuery, commentQuery, prefetchReference, useReferenceTarget } from "./reference-target";
 import { type DispatchReferenceRoute, parseNodeReference } from "./routes";
 
@@ -150,7 +155,7 @@ const COMMENTS: Readonly<
   "root-1": { issue: "CORE-1", reply_to: null },
 };
 
-const CORE_1_DOCUMENTS: IssueReferenceSummary["documents"] = [
+const CORE_1_DOCUMENTS: IssueWithDocuments["documents"] = [
   {
     id: "artifact-3",
     kind: "doc",
@@ -177,9 +182,9 @@ const CORE_1_DOCUMENTS: IssueReferenceSummary["documents"] = [
   },
 ];
 
-function summaryOf(key: string): IssueReferenceSummary {
+function summaryOf(key: string): IssueWithDocuments {
   const documents = key === "CORE-1" ? CORE_1_DOCUMENTS : [];
-  return { documents, key, project: issueProject(key), status: "in_progress", title: `${key}` };
+  return { documents, key, status: "in_progress", title: `${key}` };
 }
 
 function askReadOf(id: string): AskRead {
@@ -217,13 +222,31 @@ function commentReadOf(id: string): CommentRead {
   } as unknown as CommentRead;
 }
 
+const readLinkedIssues = api.getLinkedIssues;
+const readLinkedDocument = api.getLinkedDocument;
+const readTogether = api.getReferenceReads;
+
 function stubReads(): string[] {
   const sent: string[] = [];
   const spies = [
-    spyOn(api, "getIssueSummary").mockImplementation((key) => {
-      sent.push(`summary ${key}`);
-      return Promise.resolve(summaryOf(key));
+    spyOn(linkedIssues, "read").mockImplementation((key) => Promise.resolve(summaryOf(key))),
+    spyOn(api, "getLinkedIssues").mockImplementation((keys) => {
+      for (const key of keys) sent.push(`summary ${key}`);
+      return readLinkedIssues(keys);
     }),
+    spyOn(api, "getLinkedDocument").mockImplementation((key, slug) => {
+      sent.push(`document ${key} ${slug}`);
+      return readLinkedDocument(key, slug);
+    }),
+    spyOn(api, "getReferenceReads").mockImplementation((reads) => {
+      for (const read of reads) {
+        const url = new URL(read, location.origin);
+        const [, key] = /^\/api\/v2\/issues\/([^/]+)\/artifacts$/.exec(url.pathname) ?? [];
+        if (key !== undefined) sent.push(`document ${key} ${url.searchParams.get("slug")}`);
+      }
+      return readTogether(reads);
+    }),
+    spyOn(api, "getIssue").mockResolvedValue({ artifacts: [], key: "CORE-1" } as never),
     spyOn(api, "getAsk").mockImplementation((id) => {
       sent.push(`ask ${id}`);
       return Promise.resolve(askReadOf(id));
@@ -254,6 +277,20 @@ const PAGE = {
   summary: { observers: 2, options: issueSummaryQuery("CORE-1"), request: "summary CORE-1" },
   otherSummary: { options: issueSummaryQuery("CORE-2"), request: "summary CORE-2" },
   otherProjectSummary: { options: issueSummaryQuery("OTHER-1"), request: "summary OTHER-1" },
+  specLink: { options: issueDocumentQuery("CORE-1", "spec"), request: "document CORE-1 spec" },
+  notesLink: {
+    options: issueDocumentQuery("CORE-1", "notes-md"),
+    request: "document CORE-1 notes-md",
+  },
+  draftLink: {
+    options: issueDocumentQuery("CORE-1", "draft-md"),
+    request: "document CORE-1 draft-md",
+  },
+  absentLink: {
+    options: issueDocumentQuery("CORE-1", "plan-md"),
+    request: "document CORE-1 plan-md",
+  },
+  otherLink: { options: issueDocumentQuery("CORE-2", "spec"), request: "document CORE-2 spec" },
   ask: { options: askQuery("ask-1"), request: "ask ask-1" },
   otherAsk: { options: askQuery("ask-9"), request: "ask ask-9" },
   otherProjectAsk: { options: askQuery("ask-6"), request: "ask ask-6" },
@@ -418,6 +455,8 @@ function commentWrite(type: EventType, id: string, fields: Record<string, unknow
   });
 }
 
+const EVERY_LINK = { absentLink: 1, draftLink: 1, notesLink: 1, specLink: 1 } as const;
+
 interface Row {
   readonly event: DispatchEvent;
   readonly reads: Partial<Record<ReadName, number>>;
@@ -437,27 +476,28 @@ const ROWS: Readonly<Record<string, Row>> = {
     event: issueWrite(["priority"], { priority: 2 }),
     reads: {},
   },
-  "document inventory: a new document reads the issue's summary and the issue's panel, where it is attached":
+  "document inventory: a new document reads the links to the issue's documents and the issue's panel, where it is attached":
     {
       event: event("artifact.created", {
         artifact: { id: "artifact-5", kind: "doc", name: "plan.md", role: "plan", slug: "plan-md" },
       }),
-      reads: { issuePanel: 1, summary: 1 },
+      reads: { ...EVERY_LINK, issuePanel: 1 },
     },
-  "document inventory: a rename reads the issue's summary and the issue's panel, whose edge shows the name":
+  "document inventory: a rename reads the links to the issue's documents and the issue's panel, whose edge shows the name":
     {
       event: event("artifact.renamed", { artifact: NOTES_ARTIFACT }),
-      reads: { issuePanel: 1, summary: 1 },
+      reads: { ...EVERY_LINK, issuePanel: 1 },
     },
-  "document inventory: a delete reads the summary, the issue's panel, where it was attached, and the deleted document's own panel":
+  "document inventory: a delete reads the links to the issue's documents, the issue's panel, where it was attached, and the deleted document's own panel":
     {
       event: event("artifact.removed", { artifact: DRAFT_ARTIFACT }),
-      reads: { draftPanel: 1, issuePanel: 1, summary: 1 },
+      reads: { ...EVERY_LINK, draftPanel: 1, issuePanel: 1 },
     },
-  "document inventory: a restore reads the summary and every Referenced by and block read once, since no read can name an edge at the restored document's blocks":
+  "document inventory: a restore reads the links to the issue's documents and every Referenced by and block read once, since no read can name an edge at the restored document's blocks":
     {
       event: event("artifact.restored", { artifact: DRAFT_ARTIFACT }),
       reads: {
+        ...EVERY_LINK,
         citedPanel: 1,
         commentBlock: 1,
         draftPanel: 1,
@@ -468,11 +508,10 @@ const ROWS: Readonly<Record<string, Row>> = {
         parentPanel: 1,
         specBlock: 1,
         specPanel: 1,
-        summary: 1,
         unrelatedPanel: 1,
       },
     },
-  "document version: a version reads the summary, and the block it changed with its document's panel":
+  "document version: a version reads the links to its document and to none, and the block it changed with its document's panel":
     {
       event: event("artifact.version", {
         artifact_id: "artifact-3",
@@ -486,12 +525,13 @@ const ROWS: Readonly<Record<string, Row>> = {
           },
         ],
       }),
-      reads: { specBlock: 1, specPanel: 1, summary: 1 },
+      reads: { absentLink: 1, specBlock: 1, specLink: 1, specPanel: 1 },
     },
-  "document version: a version that changed no cited block reads the summary alone": {
-    event: event("artifact.version", { artifact_id: "artifact-3", name: "spec.md" }),
-    reads: { summary: 1 },
-  },
+  "document version: a version that changed no cited block reads the links to its document and to none":
+    {
+      event: event("artifact.version", { artifact_id: "artifact-3", name: "spec.md" }),
+      reads: { absentLink: 1, specLink: 1 },
+    },
   "ask edit: an edit reads the ask once": {
     event: event("ask.edited", { anchor: null, id: "ask-1", issue_key: "CORE-1" }),
     reads: { ask: 1 },
@@ -662,7 +702,8 @@ function renderLink(client: QueryClient, route: DispatchReferenceRoute) {
 }
 
 const LINKS = [
-  ["an issue's summary", "dispatch://CORE-1/artifact/notes-md", "summary CORE-1"],
+  ["an issue's summary", "dispatch://CORE-1", "summary CORE-1"],
+  ["a document's read", "dispatch://CORE-1/artifact/notes-md", "document CORE-1 notes-md"],
   ["a block's read", "dispatch://CORE-1/spec#b-intro", "references dispatch://CORE-1/spec#b-intro"],
   ["an ask's read", "dispatch://CORE-1/ask/ask-1", "ask ask-1"],
   ["a comment's read", "dispatch://CORE-1/comment/comment-1", "comment comment-1"],

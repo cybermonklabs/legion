@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RenderResult } from "@testing-library/react";
+import { linkedIssues } from "./linked-issues";
 import { pressEachControlAtItsOwnPlace, waitOutTheSecondOfANewVersion } from "./press-places";
 
 pressEachControlAtItsOwnPlace();
@@ -739,9 +740,7 @@ function png(name: string): File {
 }
 
 function answerIssueOfShot() {
-  return spyOn(api, "getIssueSummary").mockResolvedValue(
-    issueSummary([pictureDocument("shot-png")])
-  );
+  return spyOn(linkedIssues, "read").mockResolvedValue(issueSummary([pictureDocument("shot-png")]));
 }
 
 test("AskCard writes a picture pasted into its answer as an inline picture, and waits for it", async () => {

@@ -28,13 +28,22 @@ export type ReadMember = NonNullable<ReadSeveralPage["items"]>[number];
 
 type ReadSeveral = (reads: readonly string[]) => Promise<ReadSeveralAnswer>;
 
+export interface RowList<Row> {
+  readonly route: string;
+  readonly filter: string;
+  readonly most: number;
+  readonly read: (ids: readonly string[]) => Promise<ReadonlyMap<string, Row>>;
+}
+
 interface Waiting {
   readonly resolve: (answer: unknown) => void;
   readonly reject: (error: unknown) => void;
 }
 
 interface Pending {
-  readonly path: string;
+  readonly address: string;
+  readonly list: RowList<unknown> | undefined;
+  readonly name: string;
   readonly length: number;
   enables: boolean;
   refresh: boolean;
@@ -42,15 +51,46 @@ interface Pending {
   context: ReadContext;
 }
 
-function readLength(path: string): number {
-  return new URLSearchParams({ read: path }).toString().length;
+type Outcome = { readonly answer: unknown } | { readonly error: unknown };
+
+function parameter(name: string, value: string): string {
+  return new URLSearchParams({ [name]: value }).toString();
+}
+
+export function rowAddress(list: RowList<unknown>, id: string): string {
+  return `${list.route}?${parameter(list.filter, id)}`;
+}
+
+function rowNotFound(): ApiError {
+  return new ApiError(404, { code: "NOT_FOUND", error: "not found" });
+}
+
+export async function readRow<Row>(list: RowList<Row>, id: string): Promise<Row> {
+  const row = (await list.read([id])).get(id);
+  if (row === undefined) throw rowNotFound();
+  return row;
+}
+
+async function rowOutcomes(
+  list: RowList<unknown>,
+  ids: readonly string[]
+): Promise<readonly Outcome[]> {
+  const rows = await list.read(ids);
+  return ids.map((id) => {
+    const answer = rows.get(id);
+    return answer === undefined ? { error: rowNotFound() } : { answer };
+  });
 }
 
 export function fullBatches<T>(items: readonly T[], pathOf: (item: T) => string): T[][] {
-  return packBatches(items, (item) => readLength(pathOf(item)));
+  return packBatches(
+    items,
+    (item) => parameter("read", pathOf(item)).length,
+    REFERENCE_TARGETS_MAX
+  );
 }
 
-function packBatches<T>(items: readonly T[], lengthOf: (item: T) => number): T[][] {
+function packBatches<T>(items: readonly T[], lengthOf: (item: T) => number, most: number): T[][] {
   const batches: T[][] = [];
   let rest = items.map((item) => ({ item, length: lengthOf(item) }));
   while (rest.length > 0) {
@@ -61,8 +101,7 @@ function packBatches<T>(items: readonly T[], lengthOf: (item: T) => number): T[]
       const added = (batch.length > 0 ? 1 : 0) + entry.length;
       const fits =
         batch.length === 0 ||
-        (batch.length < REFERENCE_TARGETS_MAX &&
-          written + added <= REFERENCE_TARGETS_MAX_QUERY_CHARS);
+        (batch.length < most && written + added <= REFERENCE_TARGETS_MAX_QUERY_CHARS);
       if (fits) {
         batch.push(entry.item);
         written += added;
@@ -114,15 +153,29 @@ export class ReadsTogether {
   }
 
   read(path: string, enables = false, refresh = false): Promise<unknown> {
+    const length = parameter("read", path).length;
+    return this.#ask({ address: path, length, list: undefined, name: path }, enables, refresh);
+  }
+
+  readRow<Row>(list: RowList<Row>, id: string, refresh = false): Promise<Row> {
+    const length = parameter(list.filter, id).length;
+    const named = { address: rowAddress(list, id), length, list, name: id };
+    return this.#ask(named, false, refresh) as Promise<Row>;
+  }
+
+  #ask(
+    named: Pick<Pending, "address" | "length" | "list" | "name">,
+    enables: boolean,
+    refresh: boolean
+  ): Promise<unknown> {
     const { promise, reject, resolve } = Promise.withResolvers<unknown>();
     const context = readContext();
-    const pending = this.#pending.get(path);
+    const pending = this.#pending.get(named.address);
     if (pending === undefined) {
-      this.#pending.set(path, {
+      this.#pending.set(named.address, {
+        ...named,
         context,
-        enables: enables || this.#leads.has(path),
-        length: readLength(path),
-        path,
+        enables: enables || this.#leads.has(named.address),
         refresh,
         waiting: [{ reject, resolve }],
       });
@@ -235,54 +288,68 @@ export class ReadsTogether {
     }
     const held = this.#holds > 0 && !this.#closed && this.#interactive === 0;
     const waiting = [...this.#pending.values()];
-    const ordered = [
-      ...waiting.filter((read) => read.enables),
-      ...waiting.filter((read) => !read.enables),
-    ];
-    const batches = packBatches(ordered, (read) => read.length);
-    batches.forEach((batch, index) => {
-      if (held && index === batches.length - 1 && !batch.some((read) => read.enables)) {
-        const refreshes = batch.filter((read) => read.refresh);
-        if (refreshes.length > 0) this.#send(refreshes);
-        return;
+    const awaited = waiting.some((read) => read.enables);
+    for (const list of new Set(waiting.map((read) => read.list))) {
+      const reads = waiting.filter((read) => read.list === list);
+      const ordered = [
+        ...reads.filter((read) => read.enables),
+        ...reads.filter((read) => !read.enables),
+      ];
+      const most = list?.most ?? REFERENCE_TARGETS_MAX;
+      const batches = packBatches(ordered, (read) => read.length, most);
+      batches.forEach((batch, index) => {
+        const goes =
+          !held ||
+          index < batches.length - 1 ||
+          batch.some((read) => read.enables) ||
+          (list !== undefined && awaited);
+        const sent = goes ? batch : batch.filter((read) => read.refresh);
+        if (sent.length > 0) this.#send(list, sent);
+      });
+    }
+  }
+
+  #send(list: RowList<unknown> | undefined, batch: readonly Pending[]): void {
+    for (const read of batch) this.#pending.delete(read.address);
+    void this.#answer(list, batch);
+  }
+
+  async #answer(list: RowList<unknown> | undefined, batch: readonly Pending[]): Promise<void> {
+    let outcomes: readonly Outcome[];
+    try {
+      const names = batch.map((read) => read.name);
+      const context = sharedRead(batch.map((read) => read.context));
+      outcomes = await readingAs(context, () =>
+        list === undefined ? this.#members(names) : rowOutcomes(list, names)
+      );
+    } catch (error) {
+      outcomes = batch.map(() => ({ error }));
+    }
+    batch.forEach((read, index) => {
+      const outcome = outcomes[index] as Outcome;
+      for (const waiting of read.waiting) {
+        if ("error" in outcome) waiting.reject(outcome.error);
+        else waiting.resolve(outcome.answer);
       }
-      this.#send(batch);
     });
   }
 
-  #send(batch: readonly Pending[]): void {
-    for (const read of batch) this.#pending.delete(read.path);
-    void this.#answer(batch);
-  }
-
-  async #answer(batch: readonly Pending[]): Promise<void> {
-    let members: readonly ReadMember[];
-    try {
-      const paths = batch.map((read) => read.path);
-      const context = sharedRead(batch.map((read) => read.context));
-      members = (await readingAs(context, () => this.#readSeveral(paths))).items ?? [];
-    } catch (error) {
-      for (const read of batch) {
-        for (const waiting of read.waiting) waiting.reject(error);
-      }
-      return;
-    }
-    batch.forEach((read, index) => {
+  async #members(paths: readonly string[]): Promise<readonly Outcome[]> {
+    const members = (await this.#readSeveral(paths)).items ?? [];
+    return paths.map((path, index): Outcome => {
       const member = members[index];
-      for (const waiting of read.waiting) {
-        if (member === undefined || member.read !== read.path) {
-          waiting.reject(
-            new Error(`the read of several records answered no member for ${read.path}`)
-          );
-        } else if (member.status >= 200 && member.status < 300) {
-          waiting.resolve(member.body);
-        } else {
-          waiting.reject(memberError(member));
-        }
+      if (member === undefined || member.read !== path) {
+        return { error: new Error(`the read of several records answered no member for ${path}`) };
       }
+      return member.status >= 200 && member.status < 300
+        ? { answer: member.body }
+        : { error: memberError(member) };
     });
   }
 }
+
+export const ungatheredReads = new ReadsTogether();
+ungatheredReads.open();
 
 const ReadsTogetherContext = createContext<ReadsTogether | undefined>(undefined);
 

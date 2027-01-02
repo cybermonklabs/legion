@@ -5,6 +5,7 @@ import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { seedLinkedIssue } from "../../__tests__/linked-issues";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -511,10 +512,9 @@ test("the open-decision link reads its question's plain-text projection", async 
   const decision: Ask = { ...blockAsk, question };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [decision]);
-  queryClient.setQueryData(["issue-summary", "CORE-2"], {
+  seedLinkedIssue(queryClient, {
     documents: [],
     key: "CORE-2",
-    project: "CORE",
     status: "in_progress",
     title: "Cut the release",
   });

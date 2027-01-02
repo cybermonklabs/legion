@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { DisplayTree, IssueReferenceSummary, Project } from "@legion/contracts";
+import type { DisplayTree, Project } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -33,6 +33,7 @@ import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { snippetTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
@@ -93,17 +94,16 @@ beforeEach(() => {
 });
 afterEach(realClock);
 
-let getIssueSummary: Mock<typeof api.getIssueSummary>;
+let getIssueSummary: Mock<typeof linkedIssues.read>;
 
 beforeEach(() => {
-  getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation((key) =>
+  getIssueSummary = spyOn(linkedIssues, "read").mockImplementation((key) =>
     Promise.resolve({
       documents: [],
       key,
-      project: key.split("-")[0] ?? "",
       status: "todo",
       title: `Instrument ${key}`,
-    } satisfies IssueReferenceSummary)
+    } satisfies IssueWithDocuments)
   );
 });
 

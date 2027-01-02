@@ -6,7 +6,6 @@
 import { expect, type Response } from "@playwright/test";
 
 import { createIssue, createIssueArtifact, createPlanReview, createProject } from "./api";
-import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
 const spec = `:::requirement{#r1}
@@ -17,12 +16,6 @@ Every issue page shows a Plan tab.
 The Plan tab shows the plan review's approval.
 :::
 `;
-
-const abortsUnanswered = knownMisses({
-  project: "stub",
-  request: "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fissues%2FPLN-1%2Fsummary",
-  row: "the Plan view shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval",
-});
 
 const test = stubbed(async () => {
   await createProject({ key: "PLN", name: "Planning" });
@@ -44,8 +37,6 @@ Draw the panel.
   await createPlanReview(plan.artifact.id, 1);
   return { issue: issue.key };
 });
-
-test.use({ abortsUnanswered });
 
 // SLOW(>=2s): 2.0 s on replay - one load of the Plan view, which opens the plan's live document
 test("the Plan view shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval", async ({

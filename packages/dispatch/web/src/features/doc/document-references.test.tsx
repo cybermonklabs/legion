@@ -1,11 +1,5 @@
-import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import type {
-  Agent,
-  Ask,
-  AskRead,
-  GraphReferences,
-  IssueReferenceSummary,
-} from "@legion/contracts";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { Agent, Ask, AskRead, GraphReferences } from "@legion/contracts";
 import type { OfferedReference } from "@legion/proof-editor";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
@@ -16,6 +10,11 @@ import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -25,7 +24,7 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { statusGlyphElement } from "../../components/list/status-glyph";
 import { MarginAskCard } from "../margin/CommentsTab";
 import { comment as commentFixture } from "../margin/margin-fixture";
@@ -42,14 +41,16 @@ beforeAll(async () => {
 
 answerTextReadsWithTheSeededText();
 
+let readLinkedIssue: Mock<typeof linkedIssues.read>;
+
 beforeEach(() => {
-  answerRequests(
-    http.get("/api/v1/issues/:key/summary", ({ params }) =>
-      Response.json({ code: "NOT_FOUND", error: `no issue ${String(params.key)}` }, { status: 404 })
-    ),
-    ...documentSurfaceHandlers()
-  );
+  readLinkedIssue = spyOn(linkedIssues, "read").mockImplementation(async (key) => {
+    throw new ApiError(404, { code: "NOT_FOUND", error: `no issue ${key}` });
+  });
+  answerRequests(...documentSurfaceHandlers());
 });
+
+afterEach(() => readLinkedIssue.mockRestore());
 
 const TEXT = "See CORE-2 and #q2 and dispatch://CORE-1/artifact/design here.";
 
@@ -91,7 +92,7 @@ const askRead: AskRead = {
   route_status_reason: null,
 };
 
-const summary: IssueReferenceSummary = {
+const summary: IssueWithDocuments = {
   documents: [
     {
       id: "artifact-1",
@@ -111,23 +112,21 @@ const summary: IssueReferenceSummary = {
     },
   ],
   key: "CORE-1",
-  project: "CORE",
   status: "testing",
   title: "Ship the release",
 };
 
-const referenced: IssueReferenceSummary = {
+const referenced: IssueWithDocuments = {
   documents: [],
   key: "CORE-2",
-  project: "CORE",
   status: "in_progress",
   title: "Fix the thing",
 };
 
 function seededQueryClient(): QueryClient {
   const queryClient = createQueryClient();
-  queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
-  queryClient.setQueryData(["issue-summary", "CORE-2"], referenced);
+  seedLinkedIssue(queryClient, summary);
+  seedLinkedIssue(queryClient, referenced);
   queryClient.setQueryData(["references", "questions", "artifact", artifact.id], {
     document: artifact.id,
     questions: [{ ask: ask.id, block_id: "q2", reference: `dispatch://CORE-1/ask/${ask.id}` }],
@@ -230,7 +229,7 @@ test("an issue target carries its status and its name, its title the key, and fo
     });
 
     act(() => {
-      queryClient.setQueryData(["issue-summary", "CORE-2"], { ...referenced, status: "done" });
+      seedLinkedIssue(queryClient, { ...referenced, status: "done" });
     });
     await waitFor(() =>
       expect(editors[0]?.references?.targets.get("CORE-2")).toEqual({
@@ -650,13 +649,13 @@ test("a document's link titles read their records together, and a refresh of one
       )
     );
     expect(getReferenceReads.mock.calls).toEqual([
-      [LINKED_COMMENTS.map((id) => `/api/v1/comments/${id}`)],
+      [LINKED_COMMENTS.map((id) => `/api/v2/comments/${id}`)],
     ]);
     expect(getComment).not.toHaveBeenCalled();
 
     await act(() => queryClient.invalidateQueries({ queryKey: ["comment", LINKED_COMMENTS[0]] }));
     await waitFor(() => expect(getReferenceReads).toHaveBeenCalledTimes(2));
-    expect(getReferenceReads.mock.calls[1]).toEqual([[`/api/v1/comments/${LINKED_COMMENTS[0]}`]]);
+    expect(getReferenceReads.mock.calls[1]).toEqual([[`/api/v2/comments/${LINKED_COMMENTS[0]}`]]);
     expect(getComment).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -766,7 +765,7 @@ test("a margin ask shares the document's reads and draws its question and option
     expect(card.textContent).not.toContain(replyTexts[0]);
     const first = getReferenceReads.mock.calls[0]?.[0] ?? [];
     expect(first).toContain(`/api/v1/asks/${cardId}`);
-    for (const id of LINKED_COMMENTS) expect(first).toContain(`/api/v1/comments/${id}`);
+    for (const id of LINKED_COMMENTS) expect(first).toContain(`/api/v2/comments/${id}`);
     expect(first.some((read) => read.startsWith("/api/v1/references/questions?"))).toBe(true);
     expect(getAsk).not.toHaveBeenCalled();
 
@@ -836,7 +835,7 @@ test("a shortened link's record is read with the page's records, however late it
       expect(drawnTitles(editors[0]?.references)[SHORTENED]).toBe("CORE-1 · comment by alice")
     );
     expect(getReferenceReads.mock.calls).toEqual([
-      [[...LINKED_COMMENTS, SHORTENED_WHOLE].map((id) => `/api/v1/comments/${id}`)],
+      [[...LINKED_COMMENTS, SHORTENED_WHOLE].map((id) => `/api/v2/comments/${id}`)],
     ]);
     expect(getComment).not.toHaveBeenCalled();
   } finally {
@@ -854,15 +853,13 @@ const DELETED_BLOCK = `dispatch://CORE-1/comment/${DELETED_COMMENT}#b-b2`;
 function commentReadOf(id: string) {
   const deleted = id === DELETED_COMMENT;
   return {
-    comment: {
-      author: { id: "alice", kind: "user" },
-      body: deleted ? "" : "A remark.",
-      deleted_at: deleted ? "2026-12-10T19:00:00Z" : null,
-      deleted_by: deleted ? { id: "alice", kind: "user" } : null,
-      edited_at: null,
-      id,
-      issue_key: "CORE-1",
-    },
+    author: { id: "alice", kind: "user" },
+    body: deleted ? "" : "A remark.",
+    deleted_at: deleted ? "2026-12-10T19:00:00Z" : null,
+    deleted_by: deleted ? { id: "alice", kind: "user" } : null,
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
     replies: [],
   };
 }
@@ -878,7 +875,7 @@ test("a gone block's post read joins the page's last request, however late the b
   const keys = [...MANY_COMMENTS.map((id) => `dispatch://CORE-1/comment/${id}`), DELETED_BLOCK];
   const blockRead = blockQuery(DELETED_BLOCK).meta?.referenceRead;
   if (typeof blockRead !== "string") throw new Error("a block's graph read names no single read");
-  const commentReads = MANY_COMMENTS.map((id) => `/api/v1/comments/${id}`);
+  const commentReads = MANY_COMMENTS.map((id) => `/api/v2/comments/${id}`);
   const [first, last, ...beyond] = fullBatches([blockRead, ...commentReads], (read) => read);
   if (first === undefined || last === undefined || beyond.length > 0) {
     throw new Error("the document's reads should fill one request and leave a second");
@@ -919,7 +916,7 @@ test("a gone block's post read joins the page's last request, however late the b
     await tick(1_000);
     expect(getReferenceReads.mock.calls).toEqual([
       [first],
-      [[...last, `/api/v1/comments/${DELETED_COMMENT}`]],
+      [[...last, `/api/v2/comments/${DELETED_COMMENT}`]],
     ]);
     expect(getComment).not.toHaveBeenCalled();
   } finally {

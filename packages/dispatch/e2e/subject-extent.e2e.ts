@@ -5,6 +5,7 @@ import { createIssue, createProject, publishAgentStreamFrame } from "./api";
 import { markdownBody } from "./heavy-bodies-page";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { readsLinkedIssue } from "./linked-records";
 import { frontLiveView } from "./live-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
@@ -31,15 +32,11 @@ function paneSubject(page: Page, root: string): Locator {
   );
 }
 
-function summaryReads(traffic: ApiRequests, key: string) {
-  const summary = `/api/v1/issues/${key}/summary`;
-  return traffic.requests.flatMap(({ method, path }) => {
-    if (method !== "GET") return [];
-    if (path === summary) return [path];
-    const sent = new URL(path, "http://subject-extent.test");
-    if (sent.pathname !== "/api/v1/reference-reads") return [];
-    return sent.searchParams.getAll("read").flatMap((read) => (read === summary ? [path] : []));
-  });
+function linkReads(traffic: ApiRequests, key: string): string[] {
+  const links = readsLinkedIssue(key);
+  return traffic.requests.flatMap(({ method, path }) =>
+    method === "GET" && links(new URL(path, "http://subject-extent.test")) ? [path] : []
+  );
 }
 
 // SLOW(>=2s): real comment threads, both Inbox subjects selected, and a settled traffic window.
@@ -72,12 +69,13 @@ test("subject extent: Inbox titles and reading-pane subjects read only the whole
       `/issues/${seeded.whole.key}`
     )
   );
-  expect(summaryReads(traffic, seeded.whole.key), "the whole subject's summary GET").toHaveLength(
-    1
-  );
   expect(
-    summaryReads(traffic, seeded.piece.key),
-    `the piece subject must not read GET /api/v1/issues/${seeded.piece.key}/summary`
+    linkReads(traffic, seeded.whole.key),
+    "the reads of the issue the whole subject links"
+  ).toHaveLength(1);
+  expect(
+    linkReads(traffic, seeded.piece.key),
+    `the piece subject must not read ${seeded.piece.key} for a link`
   ).toEqual([]);
 });
 
@@ -100,10 +98,13 @@ test("subject extent: the person page reads only the whole node title's leading 
       `/issues/${seeded.whole.key}`
     )
   );
-  expect(summaryReads(traffic, seeded.whole.key), "the whole title's summary GET").toHaveLength(1);
   expect(
-    summaryReads(traffic, seeded.piece.key),
-    `the piece title must not read GET /api/v1/issues/${seeded.piece.key}/summary`
+    linkReads(traffic, seeded.whole.key),
+    "the reads of the issue the whole title links"
+  ).toHaveLength(1);
+  expect(
+    linkReads(traffic, seeded.piece.key),
+    `the piece title must not read ${seeded.piece.key} for a link`
   ).toEqual([]);
 });
 
@@ -152,7 +153,7 @@ test("pending extent: a live whole text links a key past its byte order mark bef
     const body = markdownBody(turn);
     await expect(body).toHaveAttribute("data-markdown-pending", "true");
     await expect.poll(() => held, { message: "the real parse worker's chunk is held" }).toBe(1);
-    await expect.poll(() => summaryReads(traffic, target.key).length).toBe(1);
+    await expect.poll(() => linkReads(traffic, target.key).length).toBe(1);
     await expect
       .poll(
         () =>
@@ -221,11 +222,11 @@ test("literal fallback extent: an unavailable engine links a whole subject's lea
     expect(wholeSubject.locator("[data-markdown-fallback]")).toHaveCount(1)
   );
   expect(
-    summaryReads(traffic, seeded.piece.key).length,
-    "the piece's later key starts a summary GET"
+    linkReads(traffic, seeded.piece.key).length,
+    "the piece's later key is read for its link"
   ).toBeGreaterThan(0);
   expect(
-    summaryReads(traffic, seeded.whole.key).length,
-    "the whole key starts a summary GET"
+    linkReads(traffic, seeded.whole.key).length,
+    "the whole key is read for its link"
   ).toBeGreaterThan(0);
 });

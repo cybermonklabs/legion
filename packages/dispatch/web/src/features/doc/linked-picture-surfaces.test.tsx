@@ -1,12 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { IssueReferenceSummary } from "@legion/contracts";
 import { EditorState, EditorView } from "@legion/proof-editor/testing";
 import { cleanup, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { pictureDocument } from "../../__tests__/document-rows";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { api } from "../../api/client";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -19,11 +18,10 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-function summary(key: string): IssueReferenceSummary {
+function summary(key: string): IssueWithDocuments {
   return {
     documents: [pictureDocument("shot-png")],
     key,
-    project: "CORE",
     status: "in_progress",
     title: `Issue ${key}`,
   };
@@ -159,7 +157,7 @@ async function drawnPicture(root: HTMLElement, picture: Picture): Promise<HTMLIm
 
 for (const surface of SURFACES) {
   test(`${surface.name} draws a linked picture's link as a text link is drawn there`, async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+    const getIssueSummary = spyOn(linkedIssues, "read").mockImplementation(async (key) =>
       summary(key)
     );
     try {

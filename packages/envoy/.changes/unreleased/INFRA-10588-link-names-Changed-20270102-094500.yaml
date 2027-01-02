@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Links to issues and documents take their names from the paged lists. A page
+  reads all its linked issues in one request, and for a linked document it reads
+  that document alone, not every document of its issue. Links look, open and
+  follow changes as before.
+time: 2027-01-02T09:45:00Z
+custom:
+  Issue: INFRA-10588

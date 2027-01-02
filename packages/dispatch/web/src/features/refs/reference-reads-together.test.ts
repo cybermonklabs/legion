@@ -16,6 +16,7 @@ import {
   type ReadMember,
   type ReadSeveralAnswer,
   ReadsTogether,
+  type RowList,
 } from "./reference-reads-together";
 
 function afterTheLoadersTurn(): Promise<void> {
@@ -29,7 +30,7 @@ function queryOf(paths: readonly string[]): string {
 }
 
 const comment = (index: number) =>
-  `/api/v1/comments/${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`;
+  `/api/v2/comments/${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`;
 
 const QUESTION_MAP = "/api/v1/references/questions?id=doc-1&kind=artifact";
 
@@ -55,6 +56,34 @@ interface AskBody {
   readonly read: string;
   readonly request?: number;
 }
+
+interface NamedRow {
+  readonly key: string;
+}
+
+interface StubRows {
+  readonly list: RowList<NamedRow>;
+  readonly sent: string[][];
+}
+
+function rowsExcept(absent: readonly string[] = [], most = 250): StubRows {
+  const sent: string[][] = [];
+  return {
+    list: {
+      filter: "key",
+      most,
+      read: (keys) => {
+        sent.push([...keys]);
+        const answered = keys.filter((key) => !absent.includes(key));
+        return Promise.resolve(new Map(answered.map((key) => [key, { key }])));
+      },
+      route: "/api/v2/issues",
+    },
+    sent,
+  };
+}
+
+const keys = (count: number) => Array.from({ length: count }, (_, index) => `CORE-${index + 1}`);
 
 const replacedRead = (): Promise<AskBody> =>
   Promise.reject(new Error("the page's reads answer this query"));
@@ -641,6 +670,104 @@ test("refreshes asked in one turn go in one request ahead of a task queued befor
   release();
   expect(await wave).toEqual({ read: comment(1) });
   expect(reads.sent).toEqual([[comment(2), comment(3)], [comment(1)]]);
+});
+
+test("the rows of one list go in one request beside the page's other reads, each answered by its id", async () => {
+  const reads = answeringEach();
+  const { list, sent } = rowsExcept();
+  const together = new ReadsTogether(reads.readSeveral);
+  const answers = [
+    together.readRow(list, "CORE-1"),
+    together.read(comment(1)),
+    together.readRow(list, "CORE-2"),
+    together.readRow(list, "CORE-1"),
+  ];
+  await afterTheLoadersTurn();
+  expect(sent).toEqual([]);
+  together.open();
+  expect(await Promise.all(answers)).toEqual([
+    { key: "CORE-1" },
+    { read: comment(1) },
+    { key: "CORE-2" },
+    { key: "CORE-1" },
+  ]);
+  expect(sent).toEqual([["CORE-1", "CORE-2"]]);
+  expect(reads.sent).toEqual([[comment(1)]]);
+});
+
+test("a list's ids are split at the most one request takes and at the longest address", async () => {
+  const many = keys(7);
+  const byCount = rowsExcept([], 3);
+  const together = new ReadsTogether(answeringEach().readSeveral);
+  together.open();
+  expect(await Promise.all(many.map((key) => together.readRow(byCount.list, key)))).toEqual(
+    many.map((key) => ({ key }))
+  );
+  expect(byCount.sent).toEqual([many.slice(0, 3), many.slice(3, 6), many.slice(6)]);
+
+  const long = keys(3).map((key) => key + "0".repeat(REFERENCE_TARGETS_MAX_QUERY_CHARS / 2 - 20));
+  const byLength = rowsExcept();
+  expect(await Promise.all(long.map((key) => together.readRow(byLength.list, key)))).toEqual(
+    long.map((key) => ({ key }))
+  );
+  expect(byLength.sent).toEqual([long.slice(0, 2), long.slice(2)]);
+});
+
+test("an id a list does not answer is not found for each reader of it alone, and a failed list fails them all", async () => {
+  const { list } = rowsExcept(["CORE-2"]);
+  const together = new ReadsTogether(answeringEach().readSeveral);
+  together.open();
+  const [found, ...missing] = await Promise.allSettled([
+    together.readRow(list, "CORE-1"),
+    together.readRow(list, "CORE-2"),
+    together.readRow(list, "CORE-2"),
+  ]);
+  expect(found).toEqual({ status: "fulfilled", value: { key: "CORE-1" } });
+  expect(missing).toHaveLength(2);
+  for (const answer of missing) {
+    const reason: unknown = answer.status === "rejected" ? answer.reason : undefined;
+    expect(reason).toBeInstanceOf(ApiError);
+    expect((reason as ApiError).status).toBe(404);
+    expect((reason as ApiError).code).toBe("NOT_FOUND");
+  }
+
+  const failure = new Error("503 Service Unavailable");
+  const failing = { ...list, read: () => Promise.reject(failure) };
+  const failed = ["CORE-1", "CORE-2"].map((key) =>
+    together.readRow(failing, key).catch((error: unknown) => error)
+  );
+  const beside = together.read(comment(1));
+  expect(await Promise.all(failed)).toEqual([failure, failure]);
+  expect(await beside).toEqual({ read: comment(1) });
+});
+
+test("a list's rows wait while a reader holds, and go with the read a reader waits on", async () => {
+  const reads = answeringEach();
+  const { list, sent } = rowsExcept();
+  const together = new ReadsTogether(reads.readSeveral);
+  const release = together.hold();
+  const answers = [together.readRow(list, "CORE-1"), together.read(comment(1))];
+  together.open();
+  await afterTheLoadersTurn();
+  expect(sent).toEqual([]);
+  answers.push(together.read(QUESTION_MAP, true));
+  await until("the request carrying the map is sent", () => reads.sent.length === 1);
+  expect(reads.sent).toEqual([[QUESTION_MAP, comment(1)]]);
+  expect(sent).toEqual([["CORE-1"]]);
+
+  answers.push(together.readRow(list, "CORE-2"));
+  const refreshed = together.readRow(list, "CORE-3", true);
+  expect(await refreshed).toEqual({ key: "CORE-3" });
+  await afterTheLoadersTurn();
+  expect(sent).toEqual([["CORE-1"], ["CORE-3"]]);
+  release();
+  expect(await Promise.all(answers)).toEqual([
+    { key: "CORE-1" },
+    { read: comment(1) },
+    { read: QUESTION_MAP },
+    { key: "CORE-2" },
+  ]);
+  expect(sent).toEqual([["CORE-1"], ["CORE-3"], ["CORE-2"]]);
 });
 
 test("a full request of records goes at once while a reader holds", async () => {

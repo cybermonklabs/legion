@@ -1,12 +1,5 @@
-import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type {
-  Artifact,
-  Ask,
-  IssueDetails,
-  IssueReferenceSummary,
-  ReferenceTarget,
-  Version,
-} from "@legion/contracts";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { Artifact, Ask, IssueDetails, ReferenceTarget, Version } from "@legion/contracts";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -15,6 +8,7 @@ import { Link } from "react-router-dom";
 import { fileVersion } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -39,26 +33,25 @@ beforeAll(async () => {
 
 answerTextReadsWithTheSeededText();
 
+let readLinkedIssue: Mock<typeof linkedIssues.read>;
+
 beforeEach(() => {
+  readLinkedIssue = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
+    documents: [
+      {
+        id: artifact.id,
+        kind: artifact.kind,
+        latest_version: null,
+        name: artifact.name,
+        primary: artifact.primary,
+        slug: artifact.slug,
+      },
+    ],
+    key,
+    status: "todo",
+    title: "Review the spec",
+  }));
   answerRequests(
-    http.get("/api/v1/issues/:key/summary", ({ params }) =>
-      Response.json({
-        documents: [
-          {
-            id: artifact.id,
-            kind: artifact.kind,
-            latest_version: null,
-            name: artifact.name,
-            primary: artifact.primary,
-            slug: artifact.slug,
-          },
-        ],
-        key: String(params.key),
-        project: artifact.project,
-        status: "todo",
-        title: "Review the spec",
-      } satisfies IssueReferenceSummary)
-    ),
     http.get("/api/v1/reference-targets", ({ request }) =>
       Response.json({
         targets: new URL(request.url).searchParams
@@ -69,6 +62,8 @@ beforeEach(() => {
     ...documentSurfaceHandlers()
   );
 });
+
+afterEach(() => readLinkedIssue.mockRestore());
 
 test("ProofDocument creates the editor on the synced document as the signed-in user", async () => {
   const { connections, editors, sync, toolbar, view } = renderProofDocument();

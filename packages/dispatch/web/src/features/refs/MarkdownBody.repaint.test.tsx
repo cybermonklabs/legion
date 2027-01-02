@@ -1,5 +1,4 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { IssueReferenceSummary } from "@legion/contracts";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { useQueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent site below needs a pointer event user-event cannot send (a pointerType and a relatedTarget).
@@ -9,6 +8,7 @@ import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "
 import { createPortal } from "react-dom";
 import { MemoryRouter } from "react-router-dom";
 import { pictureDocument } from "../../__tests__/document-rows";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import * as readersPlace from "../../lib/readers-place";
@@ -354,10 +354,9 @@ for (const [name, [initial, final]] of mutatingCases) {
   });
 }
 
-const CORE_ONE: IssueReferenceSummary = {
+const CORE_ONE: IssueWithDocuments = {
   documents: ["shot-png", "a-png", "b-png", "c-png", "north-png", "south-png"].map(pictureDocument),
   key: "CORE-1",
-  project: "CORE",
   status: "in_progress",
   title: "Core one",
 };
@@ -424,8 +423,8 @@ for (const [variant, preservePaintedNodes] of [
 ] as const) {
   for (const { drawn, expected, markdown, name, target } of resolvingCases) {
     test(`a ${variant} body ${preservePaintedNodes ? "that keeps its nodes" : "that paints anew"} keeps focus on ${name} when a reference it names resolves`, async () => {
-      const held = Promise.withResolvers<IssueReferenceSummary>();
-      const summary = spyOn(api, "getIssueSummary").mockImplementation(() => held.promise);
+      const held = Promise.withResolvers<IssueWithDocuments>();
+      const summary = spyOn(linkedIssues, "read").mockImplementation(() => held.promise);
       const view = renderWithQueries(
         <MarkdownBody
           markdown={markdown}
@@ -464,7 +463,7 @@ for (const [variant, preservePaintedNodes] of [
 }
 
 test("a body that paints anew keeps focus on the words of a reference link when an edit swaps two links to that reference", async () => {
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+  const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
   const view = mountPaint("[one](dispatch://CORE-1) and [two](dispatch://CORE-1).", MarkdownBody);
   const links = () =>
     Array.from(view.body.querySelectorAll<HTMLElement>('a[data-dispatch-ref="dispatch://CORE-1"]'));
@@ -488,7 +487,7 @@ test("a body that paints anew keeps focus on the words of a reference link when 
 });
 
 test("a body that paints anew leaves the focus off when an edit deletes the focused one of two links to a reference", async () => {
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+  const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
   const view = mountPaint("[one](dispatch://CORE-1) and [two](dispatch://CORE-1).", MarkdownBody);
   const links = () =>
     Array.from(view.body.querySelectorAll<HTMLElement>('a[data-dispatch-ref="dispatch://CORE-1"]'));
@@ -526,7 +525,7 @@ test("a body that paints anew leaves the focus off when an edit deletes the focu
 });
 
 test("a link's preview that the reader closed with Escape stays closed when the link's new copy takes the focus back, and one the reader opened again opens again", async () => {
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+  const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
   const issue = spyOn(api, "getIssue").mockImplementation(() => new Promise(() => {}));
   const text = (tail: string) => `Read [the issue](dispatch://CORE-1).${tail}`;
   const view = renderWithQueries(
@@ -585,7 +584,7 @@ test("a link's preview that the reader closed with Escape stays closed when the 
 for (const closing of ["the pointer left it", "the reader closed it with Escape"] as const) {
   test(`a link's preview that the reader closed with Escape stays closed when the link's new copy takes the focus back after the pointer opened another link's preview and ${closing}`, async () => {
     const titles: Record<string, string> = { "CORE-1": "Core one", "CORE-2": "Core two" };
-    const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key: string) => ({
+    const summary = spyOn(linkedIssues, "read").mockImplementation(async (key: string) => ({
       ...CORE_ONE,
       key,
       title: titles[key] ?? key,
@@ -646,7 +645,7 @@ for (const closing of ["the pointer left it", "the reader closed it with Escape"
 }
 
 test("a body that paints anew keeps focus on a picture's caption when an edit swaps two pictures of one artifact", async () => {
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+  const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
   const shot = (caption: string) => `![${caption}](dispatch://CORE-1/artifact/shot-png@v1)`;
   const view = mountPaint(`${shot("a.png")} and ${shot("b.png")}.`, MarkdownBody);
   const pictures = () =>
@@ -683,7 +682,7 @@ function InlineMarkdownBody(props: PaintProps): ReactNode {
 for (const held of [false, true]) {
   for (const destination of ["dispatch://CORE-1", "https://example.com/a"]) {
     test(`a body that paints anew ${held ? "while its reads are held " : ""}keeps focus on a linked picture when an edit swaps two pictures linked to ${destination}`, async () => {
-      const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+      const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
       const shot = (caption: string) =>
         `[![${caption}](dispatch://CORE-1/artifact/shot-png@v1)](${destination})`;
       const view = mountPaint(
@@ -721,7 +720,7 @@ const WEB_PICTURE_SWAPS = [
 for (const { differs, held } of WEB_PICTURE_SWAPS) {
   for (const destination of ["dispatch://CORE-1", "https://example.com/a"]) {
     test(`a body that paints anew ${held ? "while its reads are held " : ""}keeps focus on a linked web picture when an edit swaps two pictures that differ only in ${differs}, linked to ${destination}`, async () => {
-      const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+      const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
       const shot = (name: string) =>
         differs === "source"
           ? `[![chart](https://images.example/${name})](${destination})`
@@ -793,7 +792,7 @@ for (const [body, Body] of PICTURE_BODIES) {
     for (const changes of ["caption", "source"] as const) {
       for (const destination of ["dispatch://CORE-1", "https://example.com/a"]) {
         test(`${body} keeps focus on the only link around a ${kind} picture when an edit changes only the picture's ${changes}, linked to ${destination}`, async () => {
-          const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+          const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
           const before = { caption: "chart", source: kind === "web" ? "a.png" : "a-png" };
           const after =
             changes === "caption"
@@ -835,7 +834,7 @@ for (const [body, Body] of PICTURE_BODIES) {
   for (const [kind, shape] of Object.entries(PICTURE_KINDS)) {
     for (const destination of ["dispatch://CORE-1", "https://example.com/a"]) {
       test(`${body} keeps focus on the only link around a ${kind} picture when an edit changes only the words after it, linked to ${destination}`, async () => {
-        const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+        const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
         const picture = { caption: "chart", source: kind === "web" ? "a.png" : "a-png" };
         const text = (tail: string) =>
           `Read [![${picture.caption}](${shape.address(picture.source)})](${destination}) ${tail}.`;
@@ -872,7 +871,7 @@ for (const [body, Body] of PICTURE_BODIES) {
 for (const changes of ["caption", "source"] as const) {
   for (const destination of ["dispatch://CORE-1", "https://example.com/a"]) {
     test(`a body that paints anew keeps focus on the only link around a Dispatch picture that did not load when an edit changes only the picture's ${changes}, linked to ${destination}`, async () => {
-      const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+      const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
       const before = { caption: "chart", source: "a-png" };
       const after =
         changes === "caption"
@@ -933,7 +932,7 @@ for (const held of [false, true]) {
     );
 
   test(`${body} keeps focus on the only picture link to an address when an edit moves it behind a plain link with the same words and changes its picture`, async () => {
-    const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+    const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
     const view = mountPaint(
       `${shot("a-png")} and [chart](${destination}).`,
       held ? HeldMarkdownBody : MarkdownBody
@@ -961,7 +960,7 @@ for (const held of [false, true]) {
   });
 
   test(`${body} leaves the focus off when an edit deletes the focused one of two picture links to an address`, async () => {
-    const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+    const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
     const view = mountPaint(
       `${shot("a-png")} and ${shot("c-png")}.`,
       held ? HeldMarkdownBody : MarkdownBody
@@ -1003,7 +1002,7 @@ for (const [body, kind, Body] of TITLED_LINKS) {
   const words = kind === "a link" ? "chart" : "![chart](dispatch://CORE-1/artifact/a-png@v1)";
   const link = (title: string) => `[${words}](${destination} "${title}")`;
   const mountTitled = (markdown: string) => {
-    const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+    const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
     const view = mountPaint(markdown, Body);
     const links = () =>
       Array.from(view.body.querySelectorAll<HTMLElement>(`a[href="${destination}"]`));
@@ -1074,7 +1073,7 @@ for (const [body, kind, Body] of TITLED_LINKS) {
 for (const [body, Body] of PICTURE_BODIES) {
   for (const [kind, shape] of Object.entries(PICTURE_KINDS)) {
     test(`${body} keeps focus on the first of two links to an address around different ${kind} pictures when an edit changes only its title`, async () => {
-      const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+      const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
       const destination = "https://example.com/a";
       const file = (name: string) => (kind === "web" ? `${name}.png` : `${name}-png`);
       const link = (name: string, title: string) =>
@@ -1130,7 +1129,7 @@ for (const [body, Body] of PICTURE_BODIES) {
   for (const [kind, kinds, words] of TITLED_REFERENCES) {
     const link = (title: string) => `[${words}](dispatch://CORE-1 "${title}")`;
     const mountTitled = (markdown: string) => {
-      const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+      const summary = spyOn(linkedIssues, "read").mockResolvedValue(CORE_ONE);
       const view = mountPaint(markdown, Body);
       const links = () =>
         Array.from(
@@ -1844,8 +1843,8 @@ function LinkCard({ host }: { host: AskBlockHost }): ReactNode {
 }
 
 test("a body that paints anew gives the focus back to a link its ask card draws after the paint", async () => {
-  const held = Promise.withResolvers<IssueReferenceSummary>();
-  const summary = spyOn(api, "getIssueSummary").mockImplementation(() => held.promise);
+  const held = Promise.withResolvers<IssueWithDocuments>();
+  const summary = spyOn(linkedIssues, "read").mockImplementation(() => held.promise);
   const view = renderWithQueries(
     <TextAskCard.Provider value={LinkCard}>
       <MarkdownBody

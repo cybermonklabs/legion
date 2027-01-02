@@ -5,7 +5,6 @@ import type {
   CommentRead,
   GraphReferences,
   IssueDetails,
-  IssueReferenceSummary,
 } from "@legion/contracts";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -17,6 +16,11 @@ import { commentDeliveryFields, movedMessage } from "../../__tests__/comment-fix
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import {
   answerQuestionOf,
@@ -263,7 +267,7 @@ test("the issue preview draws and reads references from the excerpt, not the who
     unsettled: false,
     version: 1,
   });
-  const readSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+  const readSummary = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
     documents: [],
     key,
     project: "CORE",
@@ -309,7 +313,7 @@ test.each([
       unsettled: false,
       version: 1,
     });
-    const readSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    const readSummary = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
       documents: [],
       key,
       project: "CORE",
@@ -354,7 +358,7 @@ test.each([
       unsettled: false,
       version: 1,
     });
-    const readSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    const readSummary = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
       documents: [],
       key,
       project: "CORE",
@@ -1324,7 +1328,7 @@ test("a document's card shows its owner, name, latest version and text from its 
 });
 
 test("a version-pinned document preview draws the version's tree with each block's server id", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(summaryWithSpec());
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(summaryWithSpec());
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
     authors: [],
     created_at: "2026-09-09T00:00:00Z",
@@ -1354,11 +1358,11 @@ test("a version-pinned document preview draws the version's tree with each block
   const view = render(
     <Harness>
       <Link
-        to="/issues/CORE-1/artifacts/design-md?v=1"
+        to="/issues/CORE-1/artifacts/spec?v=1"
         {...referenceTriggerProps({
           key: "CORE-1",
           kind: "artifact",
-          slug: "design-md",
+          slug: "spec",
           version: 1,
         })}
       >
@@ -1478,7 +1482,7 @@ test("a document card changes its versioned text without reading its summary aga
   }
 });
 
-function summaryWithSpec(): IssueReferenceSummary {
+function summaryWithSpec(): IssueWithDocuments {
   return {
     documents: [
       {
@@ -1487,11 +1491,10 @@ function summaryWithSpec(): IssueReferenceSummary {
         latest_version: 3,
         name: "Design.md",
         primary: true,
-        slug: "design-md",
+        slug: "spec",
       },
     ],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Design decision",
   };
@@ -1531,7 +1534,7 @@ test.each([
 ] as const)(
   "a pinned block's card names its document, the version it pins, how it stands since (%s), and that version's text",
   async (_state, read, standing) => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(summaryWithSpec());
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(summaryWithSpec());
     const getIssue = spyOn(api, "getIssue");
     const getReferences = spyOn(api, "getReferences").mockResolvedValue(read);
     const route = { block: { id: "p1", pin: "2" }, key: "CORE-1", kind: "spec" as const };
@@ -1560,7 +1563,7 @@ test.each([
       expect(getIssue).not.toHaveBeenCalled();
       expect(card.querySelector("a")).toHaveAttribute(
         "href",
-        "/issues/CORE-1/artifacts/design-md?v=2#b-p1"
+        "/issues/CORE-1/artifacts/spec?v=2#b-p1"
       );
     } finally {
       view.unmount();
@@ -1572,7 +1575,7 @@ test.each([
 );
 
 test("an unpinned block's card shows its current text, and a block that cannot be read its short form", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(summaryWithSpec());
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(summaryWithSpec());
   const current = pinnedRead({ state: "changed", text: "unused" });
   const getReferences = spyOn(api, "getReferences").mockImplementation((reference) =>
     reference === "dispatch://CORE-1/spec#b-p1"
@@ -1650,7 +1653,7 @@ test.each([
 ] as const)(
   "an open card of %s shows what the refresh leaves it",
   async (_case, route, refresh, kept) => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(summaryWithSpec());
+    const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(summaryWithSpec());
     const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead());
     const first = pinnedRead({ state: "unchanged", text: "Ship it on Friday." });
     const getReferences = spyOn(api, "getReferences")
@@ -1708,7 +1711,7 @@ test("a comment or message block's card names its item and author, a comment's p
   const message = "33333333-3333-4333-8333-333333333333";
   const getIssue = mockIssues();
   const getComment = spyOn(api, "getComment");
-  const getIssueSummary = spyOn(api, "getIssueSummary");
+  const getIssueSummary = spyOn(linkedIssues, "read");
   const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary");
   const getReferences = spyOn(api, "getReferences").mockImplementation((reference) =>
     Promise.resolve(
@@ -1907,7 +1910,7 @@ test("an ask part's card names the ask and its author, its pin a revision, and t
   const ask = "22222222-2222-4222-8222-222222222222";
   const getIssue = mockIssues();
   const getAsk = spyOn(api, "getAsk");
-  const getIssueSummary = spyOn(api, "getIssueSummary");
+  const getIssueSummary = spyOn(linkedIssues, "read");
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
     node: {
@@ -1993,17 +1996,16 @@ test("an ask part's card links the key after the byte order mark its text opens 
       },
     };
   });
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(
+  const getIssueSummary = spyOn(linkedIssues, "read").mockImplementation(
     () => Promise.withResolvers<never>().promise
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["issue-summary", "CORE-1"], {
+  seedLinkedIssue(client, {
     documents: [],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Design decision",
-  } satisfies IssueReferenceSummary);
+  } satisfies IssueWithDocuments);
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -2417,7 +2419,7 @@ test("a link and its hover card mark the block of a deleted document as deleted"
     deleted_by: { id: "alice", kind: "user" as const },
     error: "artifact notes-md was deleted",
   };
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     ...summaryWithSpec(),
     documents: [],
   });

@@ -1,11 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type {
-  AskRead,
-  CommentRead,
-  IssueAskRow,
-  IssueReferenceSummary,
-  ReferenceQuestions,
-} from "@legion/contracts";
+import type { AskRead, CommentRead, IssueAskRow, ReferenceQuestions } from "@legion/contracts";
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -16,6 +10,11 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -207,7 +206,7 @@ test("Unfurl renders a forty-second GitHub body stream without a later request a
   }
 });
 
-const coreSummary: IssueReferenceSummary = {
+const coreSummary: IssueWithDocuments = {
   documents: [
     {
       id: "artifact-1",
@@ -219,13 +218,12 @@ const coreSummary: IssueReferenceSummary = {
     },
   ],
   key: "CORE-1",
-  project: "CORE",
   status: "testing",
   title: "Design decision",
 };
 
 test("Unfurl shows an issue's title and status from its summary, without the full issue read", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue({
     ...coreSummary,
     documents: [],
   });
@@ -251,7 +249,7 @@ test("Unfurl shows an issue's title and status from its summary, without the ful
 });
 
 test("Unfurl reads the immutable document version named by a reference", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(coreSummary);
   const getIssue = spyOn(api, "getIssue");
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "Live document",
@@ -311,7 +309,7 @@ test("Unfurl unfurls a dispatch project document reference with its name and doc
     summary: "Version three",
   });
   const getIssue = spyOn(api, "getIssue");
-  const getIssueSummary = spyOn(api, "getIssueSummary");
+  const getIssueSummary = spyOn(linkedIssues, "read");
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -379,7 +377,7 @@ test("Unfurl unfurls a dispatch ask reference with the question, reading no issu
     replies: [],
   };
   const getIssue = spyOn(api, "getIssue");
-  const getIssueSummary = spyOn(api, "getIssueSummary");
+  const getIssueSummary = spyOn(linkedIssues, "read");
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -428,7 +426,7 @@ test("Unfurl unfurls a dispatch comment reference with its own words, reading no
     replies: [],
   };
   const getIssue = spyOn(api, "getIssue");
-  const getIssueSummary = spyOn(api, "getIssueSummary");
+  const getIssueSummary = spyOn(linkedIssues, "read");
   const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -519,8 +517,8 @@ test("an ask part's card links the key after the byte order mark its text opens 
     };
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(["issue-summary", "CORE-1"], coreSummary);
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(
+  seedLinkedIssue(queryClient, coreSummary);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockImplementation(
     () => Promise.withResolvers<never>().promise
   );
   const view = render(
@@ -591,7 +589,7 @@ const blockAskRead: AskRead = {
 };
 
 test("Unfurl cards an issue key written bare, once its issue exists", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(coreSummary);
   const view = renderUnfurl("CORE-1");
 
   try {
@@ -605,7 +603,7 @@ test("Unfurl cards an issue key written bare, once its issue exists", async () =
 });
 
 test("Unfurl cards a reference that ends in the punctuation the grammar trims", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(coreSummary);
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
     specQuestions
   );
@@ -643,7 +641,7 @@ test("Unfurl cards a reference that ends in the punctuation the grammar trims", 
 test("Unfurl cards a dashboard address of this dashboard", async () => {
   const pageBefore = window.location.href;
   testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-2");
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(coreSummary);
   const view = renderUnfurl("https://dispatch.test/issues/CORE-1");
 
   try {
@@ -726,7 +724,7 @@ test("a former message's card names the #id in its body from the document its re
 });
 
 test("Unfurl shows no card, and asks nothing, for a body that holds several references", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(coreSummary);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(blockAskRead);
   const githubRest = spyOn(api, "githubRest");
   const views = [
@@ -753,7 +751,7 @@ test("Unfurl shows no card, and asks nothing, for a body that holds several refe
 });
 
 test("Unfurl shows no card for a bare key whose issue does not exist", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
+  const getIssueSummary = spyOn(linkedIssues, "read").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "no issue CORE-9" })
   );
   const view = renderUnfurl("CORE-9");
@@ -769,7 +767,7 @@ test("Unfurl shows no card for a bare key whose issue does not exist", async () 
 });
 
 test("Unfurl shows no card, and asks nothing, for a body with prose beside its reference", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary");
+  const getIssueSummary = spyOn(linkedIssues, "read");
   const githubRest = spyOn(api, "githubRest");
   const views = [
     renderUnfurl("See dispatch://CORE-1"),

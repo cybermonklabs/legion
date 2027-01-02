@@ -124,8 +124,9 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     case `${issue}/handoffs`:
     case `${issue}/decisions`:
     case `${issue}/coverage`:
-    case `${issue}/summary`:
       return query === "";
+    case `/api/v2/issues/${seed.key}/artifacts`:
+      return query === "slug=spec";
     case `${issue}/results`:
       return query === "comparisons=none&results=standing";
     case `${issue}/asks`:
@@ -137,7 +138,7 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     case "/api/v1/reference-targets":
       return true;
   }
-  const own = /^\/api\/v1\/comments\/([^/]+)$/.exec(sent.pathname);
+  const own = /^\/api\/v2\/comments\/([^/]+)$/.exec(sent.pathname);
   return own !== null && threads.includes(own[1] ?? "");
 }
 

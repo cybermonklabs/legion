@@ -17,6 +17,7 @@ import { displayTree } from "../../../__tests__/display-trees";
 import { issueSummary, pictureDocument } from "../../../__tests__/document-rows";
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
+import { linkedIssues, seedLinkedIssue } from "../../../__tests__/linked-issues";
 import { ApiError, api } from "../../../api/client";
 import { KeymapProvider } from "../../../components/KeymapProvider";
 import { appKeymap } from "../../../hooks/keymap";
@@ -24,7 +25,6 @@ import { shortCommit } from "../../../lib/commits";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
-import { issueSummaryQuery } from "../../refs/reference-queries";
 import { measureNearWords } from "../clamp-fixtures";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import type { IssueTreeReads, TreeNode } from "../issue-tree";
@@ -233,7 +233,7 @@ const CORE_2 = {
 } as const;
 
 function readsCore2() {
-  return spyOn(api, "getIssueSummary").mockResolvedValue({ ...CORE_2, documents: [] });
+  return spyOn(linkedIssues, "read").mockResolvedValue({ ...CORE_2, documents: [] });
 }
 
 test("the summary counts the statements that carry a check as covered and names one commit", () => {
@@ -602,10 +602,7 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     results: [result({ id: "result-one", screenshots: [shot] })],
   });
   const client = testClient();
-  client.setQueryData(
-    issueSummaryQuery("CORE-1").queryKey,
-    issueSummary([pictureDocument("screenshot-png")])
-  );
+  seedLinkedIssue(client, issueSummary([pictureDocument("screenshot-png")]));
   const view = render(
     bodyOf([statementNode("r1", "The page draws it.", [checkNode(seeded)])], [seeded], {}, client)
   );
@@ -699,7 +696,7 @@ for (const [when, summary] of [
 ] as const) {
   test(`a result's screenshots are links with words while the issue's summary ${when}`, async () => {
     const user = userEvent.setup();
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(summary);
+    const getIssueSummary = spyOn(linkedIssues, "read").mockImplementation(summary);
     const { links, picture, view } = screenshotsDrawn(
       "dispatch://CORE-1/artifact/screenshot-png@v1",
       "dispatch://CORE-1/artifact/newest-png"
@@ -729,7 +726,7 @@ for (const [when, summary] of [
 test("a result's screenshot is its picture, a link once that fails to load, and words alone where the file is gone", async () => {
   const user = userEvent.setup();
   const getReferenceTargets = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(
     issueSummary([pictureDocument("screenshot-png")])
   );
   const { links, picture, view } = screenshotsDrawn(

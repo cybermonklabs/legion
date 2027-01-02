@@ -27,25 +27,25 @@ describe("requestKey", () => {
   });
 
   test("keeps the order of a repeated name, which the server reads by position", () => {
-    expect(requestKey("GET", `${origin}/api/v1/issues?state=open&state=answered`)).not.toBe(
-      requestKey("GET", `${origin}/api/v1/issues?state=answered&state=open`)
+    expect(requestKey("GET", `${origin}/api/v2/issues?state=open&state=answered`)).not.toBe(
+      requestKey("GET", `${origin}/api/v2/issues?state=answered&state=open`)
     );
   });
 
   test("a value's case is part of the key", () => {
-    expect(requestKey("GET", `${origin}/api/v1/issues?state=open`)).not.toBe(
-      requestKey("GET", `${origin}/api/v1/issues?state=OPEN`)
+    expect(requestKey("GET", `${origin}/api/v2/issues?state=open`)).not.toBe(
+      requestKey("GET", `${origin}/api/v2/issues?state=OPEN`)
     );
   });
 
   test("two encodings of one name compare equal but keep their sent order and text", () => {
-    const plain = requestKey("GET", `${origin}/api/v1/issues?state=open&state=answered`);
-    const encoded = requestKey("GET", `${origin}/api/v1/issues?state=open&%73tate=answered`);
-    const reversed = requestKey("GET", `${origin}/api/v1/issues?%73tate=answered&state=open`);
+    const plain = requestKey("GET", `${origin}/api/v2/issues?state=open&state=answered`);
+    const encoded = requestKey("GET", `${origin}/api/v2/issues?state=open&%73tate=answered`);
+    const reversed = requestKey("GET", `${origin}/api/v2/issues?%73tate=answered&state=open`);
     expect(encoded).not.toBe(plain);
     expect(encoded).not.toBe(reversed);
-    expect(requestKey("GET", `${origin}/api/v1/issues?b=2&a=1`)).toBe(
-      requestKey("GET", `${origin}/api/v1/issues?a=1&b=2`)
+    expect(requestKey("GET", `${origin}/api/v2/issues?b=2&a=1`)).toBe(
+      requestKey("GET", `${origin}/api/v2/issues?a=1&b=2`)
     );
   });
 
@@ -73,13 +73,13 @@ describe("requestKey", () => {
   test("another origin is not the one an entry names, port and scheme included", () => {
     const listed = knownMisses({
       project: "stub",
-      request: "GET //stub/api/v1/issues?state=open",
+      request: "GET //stub/api/v2/issues?state=open",
       row: "the list draws",
     });
     const elsewhere = [
-      { method: "GET", url: `http://localhost:${stubPort}/api/v1/issues?state=open` },
-      { method: "GET", url: `http://${hostname}:${otherPort}/api/v1/issues?state=open` },
-      { method: "GET", url: `https://${hostname}:${stubPort}/api/v1/issues?state=open` },
+      { method: "GET", url: `http://localhost:${stubPort}/api/v2/issues?state=open` },
+      { method: "GET", url: `http://${hostname}:${otherPort}/api/v2/issues?state=open` },
+      { method: "GET", url: `https://${hostname}:${stubPort}/api/v2/issues?state=open` },
     ];
     expect(unknownMisses(elsewhere, listed, "stub", "the list draws")).toEqual(elsewhere);
   });
@@ -96,12 +96,12 @@ describe("requestKey", () => {
   test("a request to another host is not the one an entry names", () => {
     const listed = knownMisses({
       project: "stub",
-      request: "GET //stub/api/v1/issues?state=open",
+      request: "GET //stub/api/v2/issues?state=open",
       row: "the list draws",
     });
     const elsewhere = {
       method: "GET",
-      url: `http://localhost:${stubPort}/api/v1/issues?state=open`,
+      url: `http://localhost:${stubPort}/api/v2/issues?state=open`,
     };
     expect(unknownMisses([elsewhere], listed, "stub", "the list draws")).toEqual([elsewhere]);
   });
@@ -113,10 +113,10 @@ describe("requestKey", () => {
   test("a case-only change in a listed value still fails the row", () => {
     const listed = knownMisses({
       project: "stub",
-      request: "GET //stub/api/v1/issues?state=open",
+      request: "GET //stub/api/v2/issues?state=open",
       row: "the list draws",
     });
-    const upper = { method: "GET", url: `${origin}/api/v1/issues?state=OPEN` };
+    const upper = { method: "GET", url: `${origin}/api/v2/issues?state=OPEN` };
     expect(unknownMisses([upper], listed, "stub", "the list draws")).toEqual([upper]);
   });
 
@@ -134,12 +134,12 @@ describe("requestKey", () => {
 describe("unknownMisses", () => {
   const known = knownMisses({
     project: "stub",
-    request: "GET //stub/api/v2/projects/CORE/issues?status=needs_review",
+    request: "GET //stub/api/v2/issues?project=CORE&status=needs_review",
     row: "the Board draws its columns",
   });
   const knownRequest = {
     method: "GET",
-    url: `${origin}/api/v2/projects/CORE/issues?status=needs_review`,
+    url: `${origin}/api/v2/issues?project=CORE&status=needs_review`,
   };
 
   test("lets the named request of the named row in the named project pass", () => {
@@ -148,10 +148,11 @@ describe("unknownMisses", () => {
 
   test("names every request another value, parameter, route, method, row or project changes", () => {
     const sent = [
-      { method: "GET", url: `${origin}/api/v2/projects/CORE/issues?status=backlog` },
-      { method: "GET", url: `${origin}/api/v2/projects/CORE/issues?status=needs_review&limit=50` },
-      { method: "GET", url: `${origin}/api/v2/projects/OPS/issues?status=needs_review` },
-      { method: "PUT", url: `${origin}/api/v2/projects/CORE/issues?status=needs_review` },
+      { method: "GET", url: `${origin}/api/v2/issues?project=CORE&status=backlog` },
+      { method: "GET", url: `${origin}/api/v2/issues?project=CORE&status=needs_review&limit=50` },
+      { method: "GET", url: `${origin}/api/v2/issues?project=OPS&status=needs_review` },
+      { method: "GET", url: `${origin}/api/v2/search-results?project=CORE&status=needs_review` },
+      { method: "PUT", url: `${origin}/api/v2/issues?project=CORE&status=needs_review` },
     ];
     expect(unknownMisses(sent, known, "stub", "the Board draws its columns")).toEqual(sent);
     expect(unknownMisses([knownRequest], known, "stub", "another row")).toEqual([knownRequest]);
