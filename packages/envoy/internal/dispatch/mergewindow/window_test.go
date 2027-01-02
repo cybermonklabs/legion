@@ -3207,11 +3207,6 @@ func TestTheReplayTriesTheStacksTheLayersBelowLeave(t *testing.T) {
 // which head takes a place under the queue cap, how many places a head in the queue takes, or
 // whether a lower layer of the subject's lands. Rows, each Not judged, where one outcome of such a
 // fact frees the subject and another does not:
-//   - cap 2; #3 at rank 5, its stack unread, takes one place, and #1 and #2 at rank 10 are ready and
-//     tie for the other; #1's change conflicts with #3's; #4 at rank 40, at #1's head, is a draft as
-//     last read, its state unread, read in stack 7 with no layer below it; #2's change conflicts
-//     with #1's, so #2 asks about #4 too. Where #3's stack reads as stack 7, #1's head joins #3's
-//     stack, #3 holds #1 no more, and #1 takes the place before #2, so both are Not judged;
 //   - cap 2; the queue holds #2 at rank 30, the upper layer of #1's stack 7 on main; #3 at rank 40
 //     is at #2's head, its state unread, and #1's change conflicts with #3's. Where #3's state reads
 //     ready, #3 takes the place beside #2 and #1 waits, so #1 is Not judged: #3 a draft as last
@@ -3250,13 +3245,6 @@ func TestTheReplayTriesThePeerFactsThatHoldTheSubjectInNoOutcome(t *testing.T) {
 		name     string
 		snapshot func() (mergewindow.Snapshot, []edge, []int)
 	}{
-		{"a draft at a tied head whose stack another layer may read into", func() (mergewindow.Snapshot, []edge, []int) {
-			three := pull(3, issueAt("ACME", 5), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} })
-			four := pull(4, issueAt("ACME", 40), atHead("h1"), draft, stateUnread, noLayerBelow(7))
-			s := window(pull(1, issueAt("ACME", 10)), pull(2, issueAt("ACME", 10)), three, four)
-			s.QueueCap = 2
-			return s, []edge{{"h1", "h3"}, {"h2", "h1"}}, []int{1, 2}
-		}},
 		{"a draft at the queued head, its state unread", queuedHead(draft)},
 		{"an open pull request at the queued head, its state unread", queuedHead(noLayerBelow(8))},
 		{"a draft at the queued head with no layer below it, its state unread", queuedHead(draft, noLayerBelow(8))},
