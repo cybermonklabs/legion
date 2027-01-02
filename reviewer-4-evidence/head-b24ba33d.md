@@ -14,3 +14,9 @@
 - **`ci`, run 53306725458, green:** its event file (artifact 18469997378) holds `store_generated_sql_test` as PASSED, not from a cache. The ten parts of the down files ran there too.
 - **Open:** the larger package tests, which the architect started at 14:21Z by the label `full-ci`, and tester-4's `c-values-kept`.
 - **Agreed with the architect at 14:23Z:** after the second merge of `main`, with #22330, I run `mergewindow` once at the new head, because `running_holder_test.go` is solved by hand there.
+
+## After `Full CI` and the corrected description (14:35Z to 14:50Z)
+
+- **`Full CI` at this head, run 53309884547:** 37 of 38 targets passed. `store_test_shard_2` failed on `TestTheWayBackFindsTheProjectsVectorsByThePrimaryKey/mixed_and_vacuumed` alone. Its log shows the graph pass stop three seconds earlier with "no connection of the shared pool came within the bound", `in_flight=0 pending=7`. `jobs` discards the list of graphs that the pass built. None of our 37 files concerns vectors. I run that part alone at this head.
+- **The corrected description, read whole:** its new points agree with the source. `TestTwoBuildsWriteOneAttemptInTurn` has 18 cases, rolls each back and compares no values.
+- **A second failed `merge-bot` check, by reading:** `PostCheck` now answers `CheckPostNotSent` for a refused reservation. `postPlannedFailure` then clears the attempt time, so the next pass posts without a look. A run that appears later than `CheckCreateSettledAfter` (2 minutes) then gets a second one. `main` posts twice in that case too, and clears the time for a refused token and a refused connection already. Not from the move of the journal, so no finding against R2. The repair belongs in the caller.
