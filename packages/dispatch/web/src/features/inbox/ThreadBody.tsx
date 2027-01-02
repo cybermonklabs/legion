@@ -1442,17 +1442,20 @@ export function ThreadBody({
   const frameHead = useContext(ThreadFrameHead);
   const pane = usePaneScroll();
   const CheckInChart = useContext(CheckInChartSlot);
-  const issueKey = row.kind === "comment" ? row.issue?.key : undefined;
+  // A message on an issue belongs to that issue as a comment does; only a comment can hold the
+  // issue's check-in.
+  const issueKey = row.kind === "ask" ? undefined : row.issue?.key;
+  const checkInKey = row.kind === "comment" ? issueKey : undefined;
   const checkIn = useQuery({
-    ...issueCheckInQuery(issueKey ?? ""),
-    enabled: issueKey !== undefined && thread.check_in !== undefined,
+    ...issueCheckInQuery(checkInKey ?? ""),
+    enabled: checkInKey !== undefined && thread.check_in !== undefined,
   }).data?.check_in;
   const checkInFoot =
-    issueKey !== undefined && checkIn?.thread_id === thread.thread_id
-      ? { checkIn, issueKey }
+    checkInKey !== undefined && checkIn?.thread_id === thread.thread_id
+      ? { checkIn, issueKey: checkInKey }
       : undefined;
   const checkInIssue =
-    thread.check_in !== undefined || checkInFoot !== undefined ? issueKey : undefined;
+    thread.check_in !== undefined || checkInFoot !== undefined ? checkInKey : undefined;
   const lead = (
     <>
       {/* A check-in's approval stands with its other chips on the report's byline. */}
