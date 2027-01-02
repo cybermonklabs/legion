@@ -178,6 +178,12 @@ import {
   type NativeRegistry,
 } from "@legion/envoy-client/host/native-registry";
 import {
+  PROGRAM_SOCKET_VAR,
+  type ProgramBeside,
+  programBesideAt,
+  registryBeside,
+} from "@legion/envoy-client/host/program-beside";
+import {
   type BeginCommand,
   COMMAND_LATE_REPLY,
   COMMAND_START_LIMIT_MS,
@@ -532,14 +538,7 @@ import {
 import { hostJob } from "../src/omp-job-ends";
 import { ompToolDescriber, readToolStartsAhead } from "../src/omp-tool-kinds";
 import { opensAsk } from "../src/opens-ask";
-import {
-  PROGRAM_SOCKET_VAR,
-  type ProgramBeside,
-  programBesideAt,
-  registryBeside,
-  subscribeNoticeBeside,
-  unsubscribeBeside,
-} from "../src/program-beside";
+import { subscribeNoticeBeside, unsubscribeBeside } from "../src/program-beside";
 import { createEntryRuntime, noticeDetails } from "../src/record-runtime";
 import { registrationProofStore } from "../src/registration-proof";
 import {

@@ -10,6 +10,7 @@ import {
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
 import {
   commandAt,
@@ -152,6 +153,7 @@ import {
   retryHookTake,
   withRepeatOf,
 } from "./codex-inbox"
+import { agentEnd, type CodexLauncherTools, startCodexLauncherAgent } from "./codex-launcher-agent"
 import { type CodexLeftRecords, codexLeftRecords } from "./codex-left-records"
 import { codexMailHarness } from "./codex-mail-harness"
 import { giveMovedMessage } from "./codex-moved-message"
@@ -813,6 +815,9 @@ export async function runCodexEnvoyServer(native?: NativeBuild): Promise<void> {
 
 async function serveCodex(native: NativeBuild | undefined): Promise<void> {
   const codexPid = process.ppid
+  const socketPath = configuredValue(process.env[LAUNCHER_SOCKET_VARIABLE])
+  const launcher =
+    socketPath === undefined ? undefined : { socketPath, endAgent: agentEnd(codexPid) }
   const stopping = new AbortController()
   onStop(() => stopping.abort())
   const stopped = (): boolean => stopping.signal.aborted
@@ -820,17 +825,20 @@ async function serveCodex(native: NativeBuild | undefined): Promise<void> {
   const codexStarted = processStartedLater(codexPid)
   const observedCodexStart = observe(codexStarted, stopped)
   let legacy: CodexThreadRuntime | undefined
+  let callLaunched: CodexLauncherTools | undefined
   let isOwner = false
   const callServed = async (
     thread: string | undefined,
     name: string,
     args: unknown,
   ): Promise<unknown> => {
+    if (callLaunched !== undefined) return await callLaunched(name, args)
     if (legacy === undefined) throw new Error(`Envoy is not ready: ${NOT_STARTED_NOTE}`)
     return await legacy.call(name, args, thread)
   }
   const serverStderr = gatedStderr(() => stopping.signal.aborted)
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
+  if (launcher !== undefined) process.chdir(dirname(dirname(resolve(process.argv[1] ?? ""))))
   const options = { ...(await codexRuntimeOptions(process.cwd(), codexPid, warn)), native }
   const { build, configFile, stateDirectory } = options
   keepInstall(build, warn)
@@ -887,7 +895,7 @@ async function serveCodex(native: NativeBuild | undefined): Promise<void> {
         `Envoy is off in this Codex: ${options.podRefusal}; its dispatch tool still works`,
       )
     }
-    if ((await within(sharedness, signal)) || !isOwner) {
+    if ((launcher === undefined && (await within(sharedness, signal))) || !isOwner) {
       return mcpResult(
         await callSharedCodexTool(
           serversDirectory,
@@ -912,16 +920,18 @@ async function serveCodex(native: NativeBuild | undefined): Promise<void> {
 
   const stop = (): void => void beginStop()
   process.stdin.once("end", stop)
+  const untilStopped = async (): Promise<void> => {
+    if (stopped()) return
+    const { promise, resolve } = Promise.withResolvers<void>()
+    stopping.signal.addEventListener("abort", () => resolve(), { once: true })
+    await promise
+  }
 
   try {
     await server.connect(new StdioServerTransport())
     if (options.podRefusal !== undefined) {
       warn(options.podRefusal)
-      if (!stopped()) {
-        const { promise, resolve } = Promise.withResolvers<void>()
-        stopping.signal.addEventListener("abort", () => resolve(), { once: true })
-        await promise
-      }
+      await untilStopped()
       return
     }
     const owning = await waitForOwnership(
@@ -951,12 +961,8 @@ async function serveCodex(native: NativeBuild | undefined): Promise<void> {
       )
     }, OWNER_RECHECK_MS)
     recheck.unref?.()
-    const shared = await within(sharedness)
-    if (shared === undefined) return
-    if (shared) {
-      await runSharedCodexOwner(serversDirectory, owning, options, stopping.signal)
-    } else {
-      closeTools = await serveSharedCodexTools(serversDirectory, owning, ({ thread, name, args }) =>
+    const serveOtherThreads = async (): Promise<void> => {
+      closeTools = await serveSharedCodexTools(serversDirectory, owned, ({ thread, name, args }) =>
         callServed(thread, name, args),
       ).catch((error: unknown) => {
         warn(
@@ -964,6 +970,25 @@ async function serveCodex(native: NativeBuild | undefined): Promise<void> {
         )
         return undefined
       })
+    }
+    if (launcher !== undefined) {
+      callLaunched = startCodexLauncherAgent({
+        ...launcher,
+        configFile,
+        stateDirectory,
+        signal: stopping.signal,
+        warn,
+      })
+      await serveOtherThreads()
+      await untilStopped()
+      return
+    }
+    const shared = await within(sharedness)
+    if (shared === undefined) return
+    if (shared) {
+      await runSharedCodexOwner(serversDirectory, owning, options, stopping.signal)
+    } else {
+      await serveOtherThreads()
       while (!stopped()) {
         const record = await waitForRecord(
           recordFile,

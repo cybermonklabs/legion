@@ -1,8 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises"
 import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
+import type { SessionRegistry } from "@legion/envoy-client/host/session-registry"
 import { legionRoleStaysText } from "@legion/envoy-client/tool-contract"
 import {
-  type EnvoyClient,
   listenerRoleKey,
   type RoleClaimRetryState,
   UNNAMED_HOLDER,
@@ -30,7 +30,7 @@ export async function claimLegionRole(deps: {
   readonly sessionID: string
   readonly replaces: string | undefined
   readonly retryState: RoleClaimRetryState
-  readonly client: Pick<EnvoyClient, "setRole">
+  readonly client: Pick<SessionRegistry, "setRole">
   readonly clientInstanceID: string
   readonly session: Pick<ChannelSession, "ensureRegistered" | "rememberRole" | "whileClaiming">
   readonly signal: AbortSignal

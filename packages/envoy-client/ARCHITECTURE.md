@@ -572,6 +572,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Claude Code's fallback server uses the same builders without `registration_error`: it keeps no follows and tries nothing again, so a registration that fails there undoes the change and throws.
   Its unsubscribe request names `<topic>` together with `<topic>.>`, unless it still follows `<topic>` in either spelling.
 
+- `src/host/program-beside.ts` is the client of Envoy's own program beside an agent, which answers on the Unix socket in `ENVOY_AGENT_SOCKET`.
+  Oh My Pi's plugin and Codex's tool server behind a pod's launcher both use it.
+  It calls `fetch` with `unix`, which Bun has and Node.js does not, so each host that uses it runs on Bun.
+
 - A completion names the time in Envoy's log only for mail of the session's own mailbox, and a refused message does not move `lastHandledStoredAt`: a later time would hide unread mail from the notice about missing messages (`missingSince`).
   Each completion also notes when the log stored the oldest own message that is still open (`oldestOpenStoredAt`) and when Envoy last confirmed the session's own list (`listConfirmedAt`), since nothing else can name them after a kill.
   For `oldestOpenStoredAt` only the last completion or `owed` record that knows the native path counts, and one without it says that none was open.

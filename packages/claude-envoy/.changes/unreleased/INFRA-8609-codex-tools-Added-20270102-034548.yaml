@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Codex's Envoy tool server can now work for a Legion agent that its pod's launcher runs.
+  When the launcher's socket is in its environment (`ENVOY_LAUNCHER_SOCKET`), it takes the conversation's ID from the launcher and registers the agent at Legion's daemon.
+  Envoy's program beside the agent (`envoy-agent`) then receives the messages, so `envoy_subscribe`, `envoy_unsubscribe`, `envoy_list`, `envoy_inbox` and `envoy_role_set` ask that program on the socket in `ENVOY_AGENT_SOCKET`.
+  When the daemon refuses the registration, the server says why and ends the agent's programs, so that the daemon starts the agent again.
+  Without `ENVOY_LAUNCHER_SOCKET`, nothing changes.
+time: 2027-01-02T03:45:48Z
+custom:
+    Issue: INFRA-8609

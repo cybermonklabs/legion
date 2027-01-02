@@ -1292,7 +1292,7 @@ function argumentsSchema(spec: ToolSpec): z.ZodObject<z.ZodRawShape> {
   return schema
 }
 
-function parseArguments<Operation extends EnvoyToolOperation>(
+export function parseArguments<Operation extends EnvoyToolOperation>(
   spec: ToolSpec & { readonly operation: Operation },
   input: unknown,
 ): ToolArgumentsByOperation[Operation] {

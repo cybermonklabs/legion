@@ -3,8 +3,8 @@ import { setTimeout as delay } from "node:timers/promises"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
 import { messageFor } from "@legion/envoy-client/errors"
+import type { SessionRegistry } from "@legion/envoy-client/host/session-registry"
 import { readSecretFile } from "@legion/envoy-client/secret-file"
-import type { EnvoyClient } from "@legion/envoy-client/transport"
 import { claimFirstTurnBoundMs } from "@legion/pi-shared/claim-first-turn-bound"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { bootLegionClaim, type LegionClaimBoot } from "@legion/pi-shared/legion-claim-core"
@@ -147,7 +147,7 @@ export function startLegionClaim(deps: {
   readonly pane: LegionPane
   readonly sessionID: string
   readonly daemon: LegionDaemonClient
-  readonly client: Pick<EnvoyClient, "setRole">
+  readonly client: Pick<SessionRegistry, "setRole">
   readonly clientInstanceID: string
   readonly session: Pick<
     ChannelSession,

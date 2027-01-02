@@ -705,6 +705,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A shared app server gives the registration to one loaded thread at a time, preferring its previously registered thread on owner takeover.
   The inbox, transcript and Codex queue still use the recipient thread's Codex id.
 
+- Behind a pod's launcher (`ENVOY_LAUNCHER_SOCKET` is set), Codex's tool server acts for the one conversation that the launcher names, whichever thread calls a tool (`src/codex/codex-launcher-agent.ts`).
+  It registers that conversation at Legion's daemon and receives no messages itself: Envoy's program beside the agent does that, holds the role, and answers the tools for topics, role and inbox on `ENVOY_AGENT_SOCKET`.
+  When the registration is refused it sends SIGTERM to the Codex adapter, because Codex goes on without a tool server that failed and the adapter would start another Codex.
+  It signals nothing when its Codex had no adapter as parent at the server's start, since that parent can be a process that only adopted Codex.
+
 - The Codex server and its standby have one stop, `beginStop` (`src/codex/codex-process-reads.ts`): stdin's end, each signal, a throw and each way out begin it, and it kills each `ps` they started in the background before the rest of their teardown runs.
   From then on `psLater` starts no `ps`, and its answer, `the process is stopping`, is no process gone.
   `bin/envoy-channel.ts` installs the signal handlers once, for the Codex modes alone, before the server's or the standby's first read, and they stay until the process exits: a signal once the stop has begun ends the process by that signal as soon as those `ps` have exited.
