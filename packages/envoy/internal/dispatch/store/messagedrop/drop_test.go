@@ -174,6 +174,18 @@ func TestADropStopsForAnOlderServerThatStartedSinceItsFirstLook(t *testing.T) {
 	}
 }
 
+func TestADropNeedsNoRecordOfTheCopy(t *testing.T) {
+	t.Parallel()
+	database := migrated(t, "release_one_rows.sql")
+	run(t, database, `drop table moved_posts_copy, comment_parties_cursor`)
+	if compared := drop(t, database); compared.Messages != 44 {
+		t.Errorf("without the record of the copy, the drop compares %d messages, want 44", compared.Messages)
+	}
+	if read[bool](t, database, tablesStand) {
+		t.Error("the message tables stand after the drop")
+	}
+}
+
 func TestADropGivesItsLocksBackAtTheLimit(t *testing.T) {
 	t.Parallel()
 	const locks, rest = 300 * time.Millisecond, 200 * time.Millisecond
