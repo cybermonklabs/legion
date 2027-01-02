@@ -211,7 +211,7 @@ func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *
 
 			index := func() {
 				t.Helper()
-				if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, apitest.TestOrigins); err != nil || !indexed {
+				if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, apitest.TestOrigins); err != nil || !indexed {
 					t.Fatalf("the block index indexed comment %s = %v (%v), want it indexed", post, indexed, err)
 				}
 			}

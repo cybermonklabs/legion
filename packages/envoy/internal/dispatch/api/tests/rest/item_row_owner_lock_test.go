@@ -827,7 +827,7 @@ func readyDirectPostFormsDrain(t *testing.T) apitest.LockedItemWrite {
 	owed := refs.Owed{Queue: refs.RefsFormsOwed, Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}
 	return directPostDrain(t, rig, post, "the post's index, whose forms row it settles",
 		func(ctx context.Context, pool *store.Pool) (bool, error) {
-			return refs.ReindexOwed(ctx, pool.Begin, owed, api.ServerDepsForTest(rig.Served).Origins)
+			return refs.ReindexOwed(ctx, pool, owed, api.ServerDepsForTest(rig.Served).Origins)
 		})
 }
 
@@ -840,7 +840,7 @@ func readyDirectPostItemBlocksDrain(t *testing.T) apitest.LockedItemWrite {
 	}
 	return directPostDrain(t, rig, post, "the post's blocks and block state",
 		func(ctx context.Context, pool *store.Pool) (bool, error) {
-			return refs.IndexOwedItemBlocks(ctx, pool.Begin, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, api.ServerDepsForTest(rig.Served).Origins)
+			return refs.IndexOwedItemBlocks(ctx, pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, api.ServerDepsForTest(rig.Served).Origins)
 		})
 }
 

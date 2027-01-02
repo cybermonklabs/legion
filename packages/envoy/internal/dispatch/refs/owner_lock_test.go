@@ -287,7 +287,7 @@ func TestADrainOfADirectPostWaitsForItsRow(t *testing.T) {
 	}
 	drained := make(chan drainAnswer, 1)
 	go func() {
-		indexed, err := ReindexOwed(ctx, database.Pool.Begin, Owed{Queue: RefsFormsOwed, Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}, testOrigins)
+		indexed, err := ReindexOwed(ctx, database.Pool, Owed{Queue: RefsFormsOwed, Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}, testOrigins)
 		drained <- drainAnswer{indexed: indexed, err: err}
 	}()
 	type seen struct {
