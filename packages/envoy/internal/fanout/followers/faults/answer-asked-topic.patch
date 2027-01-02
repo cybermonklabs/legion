@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/followers/server.go
++++ b/packages/envoy/internal/fanout/followers/server.go
+@@ -88,7 +88,7 @@
+ 	}
+ 	for _, follower := range reading.Followers {
+ 		if sight.session(follower.Projects) {
+-			answer.Followers = append(answer.Followers, native.FanoutFollower{Session: follower.Session, Topics: follower.Topics})
++			answer.Followers = append(answer.Followers, native.FanoutFollower{Session: follower.Session, Topics: []string{question.Topic}})
+ 		}
+ 	}
+ 	if reading.Unresolved {

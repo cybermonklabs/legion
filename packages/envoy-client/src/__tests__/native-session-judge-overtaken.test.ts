@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Bench, list } from "../../test/native/session-judge/cases";
+import { Bench, list, start } from "../../test/native/session-judge/cases";
 import { deferredAfter } from "../../test/native/session-judge/deferral";
 import { LATE } from "../../test/native/session-judge/overtaken";
 import type { SessionRequest } from "../../test/native/session-judge/types";
@@ -166,6 +166,40 @@ test("a stored list ends the row", () => {
   hearsChanged(b);
   send(b);
   expect(b.judge.faults).toEqual([]);
+});
+
+test("a sign-in that is owed after a stored list and its save waits for the pause of its row, and is a fault when it never goes", () => {
+  const OWED = "follows: a sign-in that is owed does not go at once";
+  const b = overtaken(1);
+  const list_seq = (b.host.at?.listSeq ?? 0n) + 1n;
+  const later = { topics: ["T"], retry_after_ms: 60_000 };
+  const stored = { ...list, list_seq };
+  b.answer(send(b), { status: "stored", list: stored, added: [], refused: [], later });
+  const at = { logId: "log-1", listSeq: list_seq, write: list.write };
+  const after = { ...b.host, at };
+  const news = { answered: [], refused: [], takenOff: [], takenOn: [] };
+  b.judge.saved({ ...news, list: { topics: [], leavesOut: [], at } }, b.host, after);
+  b.host = after;
+  b.judge.beaten({
+    state: "known",
+    mailbox_id: "mailbox-1",
+    log_id: "log-2",
+    list_seq,
+    list_write: list.write,
+    list_read: true,
+    newest: new Map(),
+    taken_off: new Map(),
+    gaps: false,
+    given_again: false,
+    replaces_wanted: false,
+  });
+  if (start.verb !== "list") throw new Error("no list");
+  const base = { log_id: "log-1", list_seq, write: list.write };
+  hearsChanged(b, b.send({ verb: "list", request: { ...start.request, base } }));
+  b.now += 6_249;
+  expect(rests(b)).toEqual([]);
+  b.now += 1;
+  expect(rests(b)).toContain(OWED);
 });
 
 test("a moment in which no list is wanted ends the row", () => {

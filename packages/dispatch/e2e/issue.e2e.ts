@@ -114,7 +114,8 @@ test("issue header closes an issue and reopens it into Backlog", async ({ browse
     await page.getByRole("button", { name: "Board" }).click();
     await expect(page.getByRole("region", { name: "Done (collapsed)" })).toContainText("1");
     await page.getByRole("button", { name: "Show Icebox and Done" }).click();
-    const done = page.getByRole("region", { name: "Done" });
+    const done = page.getByRole("region", { name: "Done", exact: true });
+    await done.scrollIntoViewIfNeeded();
     await expect(
       done.getByRole("article", { name: `${issue.key} Close from the header` })
     ).toBeVisible();
@@ -605,7 +606,10 @@ test("Back keeps a pending question visible while the previous document's ask re
 
     await page.unroute(isNotes);
     const retriedNotes = page.waitForResponse((response) => isNotes(new URL(response.url())));
-    await failure.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect(failure.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+    );
     const retried = await retriedNotes;
     expect(retried.status()).toBe(200);
     const notesRows: AskListRow[] = await retried.json();
@@ -616,7 +620,7 @@ test("Back keeps a pending question visible while the previous document's ask re
     await expect(answeredCard).toHaveCount(0);
 
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationAsk = viewPanel(page, "All").getByTestId(`ask-${answer.id}`);
+    const conversationAsk = viewPanel(page, "Conversation").getByTestId(`ask-${answer.id}`);
     await expect(conversationAsk).toHaveCount(1);
     await expect(conversationAsk).toContainText("Answered by");
     await expect(pendingCard).toBeVisible();
@@ -739,7 +743,10 @@ test("a later-started document read keeps the pending question that an earlier r
     await expect(failure).toBeVisible();
     await page.unroute(inRace);
     const refreshedSpec = page.waitForResponse((response) => isSpec(new URL(response.url())));
-    await failure.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect(failure.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+    );
     const refreshed = await refreshedSpec;
     expect(refreshed.status()).toBe(200);
     expect(await refreshed.json()).toEqual(expect.arrayContaining([driverRow, pendingRow]));
@@ -970,7 +977,7 @@ test("a quote-anchored ask identifies its document in the margin and Conversatio
     await expect(marginCard).toContainText("quoted passage");
 
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationCard = viewPanel(page, "All").getByTestId(`ask-${ask.id}`);
+    const conversationCard = viewPanel(page, "Conversation").getByTestId(`ask-${ask.id}`);
     await expect(conversationCard.getByRole("link", { name: "spec.md" })).toHaveAttribute(
       "href",
       documentHref
@@ -1268,7 +1275,7 @@ test("issue header keeps each group whole, its properties in Details, and the wh
 });
 
 // SLOW(>=2s): a cold load of the spec, and a tap that opens the picker before one that leaves it
-test("on a touch screen 1280 px wide, the version picker takes a tap just over it, and the tab or view button above keeps its own edge", async ({
+test("on a touch screen 1280 px wide, the version picker takes a tap just over it, and the tab above keeps its own edge", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1289,22 +1296,13 @@ test("on a touch screen 1280 px wide, the version picker takes a tap just over i
     await page.keyboard.press("Escape");
     await expect(picker).toHaveAttribute("aria-expanded", "false");
 
-    const controls = [
-      ...(await page.getByTestId("issue-tabs").getByRole("tab").all()).map((control) => ({
-        control,
-        state: "aria-selected",
-      })),
-      ...(
-        await page.getByRole("group", { exact: true, name: "View" }).getByRole("button").all()
-      ).map((control) => ({ control, state: "aria-pressed" })),
-    ];
-    let over: (typeof controls)[number] | undefined;
+    let over: Locator | undefined;
     let tab: { height: number; width: number; x: number; y: number } | null = null;
-    for (const candidate of controls) {
-      const edge = await candidate.control.boundingBox();
+    for (const candidate of await page.getByTestId("issue-tabs").getByRole("tab").all()) {
+      const edge = await candidate.boundingBox();
       if (
         edge === null ||
-        (await candidate.control.getAttribute(candidate.state)) === "true" ||
+        (await candidate.getAttribute("aria-selected")) === "true" ||
         edge.y + edge.height > box.y ||
         Math.min(edge.x + edge.width, box.x + box.width) <= Math.max(edge.x, box.x) ||
         (tab !== null && edge.y + edge.height <= tab.y + tab.height)
@@ -1315,12 +1313,12 @@ test("on a touch screen 1280 px wide, the version picker takes a tap just over i
       tab = edge;
     }
     if (over === undefined || tab === null) {
-      throw new Error("no tab or view button stands over the picker");
+      throw new Error("no tab stands over the picker");
     }
     const left = Math.max(tab.x, box.x);
     const right = Math.min(tab.x + tab.width, box.x + box.width);
     await page.touchscreen.tap((left + right) / 2, tab.y + tab.height - 1);
-    await expect(over.control).toHaveAttribute(over.state, "true");
+    await expect(over).toHaveAttribute("aria-selected", "true");
   } finally {
     await context.close();
   }
@@ -1520,7 +1518,7 @@ test("Enter in the title's editor, and a click outside it, close it and leave th
     await page.keyboard.press("t");
     await expect(page.getByTestId("chord-indicator")).toHaveText(/t/);
     await page.keyboard.press("c");
-    await expectView(page, "All");
+    await expectView(page, "Conversation");
 
     await typeTitle("Saved by a click outside");
     await header.getByText(issue.key, { exact: true }).click();

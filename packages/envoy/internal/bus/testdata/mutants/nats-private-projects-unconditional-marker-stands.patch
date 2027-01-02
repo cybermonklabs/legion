@@ -3,12 +3,12 @@
 # must fail: TestASyncRepairsAnUnconditionalMarkerDuringRollout
 --- a/packages/envoy/internal/bus/private_projects_writer.go
 +++ b/packages/envoy/internal/bus/private_projects_writer.go
-@@ -481,7 +481,7 @@
- 				if err != nil {
- 					return privateProjectsStanding{}, err
+@@ -475,7 +475,7 @@
+ 					continue
  				}
--				standing.marked = listenerwire.CheckOperatorEndKey(block) == nil
-+				standing.marked = err == nil || listenerwire.CheckOperatorEndKey(block) == nil
+ 				block, given := leaderBlock(entry)
+-				standing.marked = given && listenerwire.CheckOperatorEndKey(block) == nil
++				standing.marked = given || listenerwire.CheckOperatorEndKey(block) == nil
  			case projectKeyPattern.MatchString(key):
  				standing.keys[key] = readProjectKey(entry)
  			}

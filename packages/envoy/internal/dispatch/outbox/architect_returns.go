@@ -23,7 +23,7 @@ const reopenArchitectReturnsSQL = `
 		select event_id, array_agg(subject) as subjects
 		from pending
 		group by event_id
-	), reopened as (
+	), legacy as (
 		update public.events e set
 			owed_keys = case when e.published_at is not null then ` + architectFactOnly + ` else e.owed_keys end,
 			published_at = null,
@@ -35,8 +35,26 @@ const reopenArchitectReturnsSQL = `
 				order by d.position
 			)
 		from returned_subjects r
-		where e.id = r.event_id
+		where e.id = r.event_id and (select legacy_writes from public.event_delivery_rollout where one)
 		returning e.id
+	), state_reopened as (
+		update public.event_delivery_state s set
+			owed_keys = case when s.published_at is not null then ` + architectFactOnly + ` else s.owed_keys end,
+			published_at = null,
+			next_attempt_at = null,
+			published_destinations = array(
+				select d.subject
+				from unnest(s.published_destinations) with ordinality as d(subject, position)
+				where d.subject is null or d.subject <> all(r.subjects)
+				order by d.position
+			)
+		from returned_subjects r
+		where s.id = r.event_id and not (select legacy_writes from public.event_delivery_rollout where one)
+		returning s.id
+	), reopened as (
+		select id from legacy
+		union all
+		select id from state_reopened
 	), processed as (
 		update public.outbox_architect_returns r set processed_at = now()
 		from pending p join reopened e on e.id = p.event_id

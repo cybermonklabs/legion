@@ -206,6 +206,7 @@ def live_proofs():
         tools = ["gh", "git", "jq", "omp", "tmux"],
         data = [
             ":composed_previous",
+            "//scripts/e2e/lib:bounded_docker_runner",
             "//scripts/e2e/lib:driver-junit.py",
             "//scripts/e2e/lib:target_go",
         ] + upgrade.data,
@@ -230,26 +231,28 @@ def live_proofs():
     owner_archive = ":owner_source_archive"
     owner_install = ":owner_node_modules_archive"
     for part in OWNER_STEPS_CLIENT_PARTS:
+        data = []
+        env = {"OWNER_STEPS_CLIENT_DECLARED_PARTS": " ".join(OWNER_STEPS_CLIENT_PARTS)}
+        if part == "older":
+            data = [owner_archive, owner_install]
+            env.update({
+                "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
+                "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
+            })
         daemon_proof_test(
             script = "owner-steps-client.sh",
             size = "small",
             deadline = 60,
             envoy = ["LEGION_TEST_BUILD_DISPATCH"],
             tools = ["gh", "git", "jq", "tmux"],
-            data = [
-                owner_archive,
-                owner_install,
+            data = data + [
                 "e2e/owner-client.ts",
                 "//packages/claude-envoy:owner_client",
                 "//packages/contracts:daemon_api_fixtures",
                 "//packages/pi-legion:owner_client",
                 "//packages/pi-shared:srcs",
             ],
-            env = {
-                "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
-                "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
-                "OWNER_STEPS_CLIENT_DECLARED_PARTS": " ".join(OWNER_STEPS_CLIENT_PARTS),
-            },
+            env = env,
             part = part,
             cli = True,
         )

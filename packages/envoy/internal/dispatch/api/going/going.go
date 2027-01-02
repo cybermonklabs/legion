@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -26,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const goingRequestColumns = `id::text, author, project, words, created_at, ends_at`
+const goingRequestColumns = `id, author, project, words, created_at, ends_at`
 
 const goingEventColumns = `sequence, name, data`
 
@@ -60,10 +59,6 @@ type GoingRunState struct {
 
 func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, project, words string) (GoingRequest, error) {
 	run := graphstore.Interaction{Author: author.Recorded(), Project: project, Words: words}
-	stored, err := json.Marshal(run.Author)
-	if err != nil {
-		return GoingRequest{}, err
-	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return GoingRequest{}, err
@@ -79,8 +74,8 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into going_requests (id, author, project, words, created_at, ends_at, card_person, asked_by)
-		values ($1::uuid, $2::jsonb, $3::text, $4::text, $5, $6, $7, nullif($8, ''))
-	`, run.ID, stored, project, words, run.At, run.EndsAt, shortCardPerson(run.Author), access.WriterMark(author)); err != nil {
+		values ($1::uuid, null, null, $2::text, $3, $4, $5, nullif($6, ''))
+	`, run.ID, words, run.At, run.EndsAt, shortCardPerson(run.Author), access.WriterMark(author)); err != nil {
 		return GoingRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -89,10 +84,13 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 	return GoingRequest{ID: run.ID, Author: run.Author, Project: project, Words: words, CreatedAt: run.At, EndsAt: run.EndsAt}, nil
 }
 
+var goingRequestHeld = `id = $1::uuid::text and not ` + graphstore.RunRowGoneSQL("$1::uuid")
+
 // ReadGoingRequest reads question id for a caller whom GoingRunIsTheCallers then holds to the author. Once a project is
-// private, it leaves out a question of a project that the caller does not see, and one that another personal token of
-// the same author asked, or that no row says which one did. It also leaves out a question of no project from a caller
-// whose list names a project that they do not see, since the answer can hold that project's words.
+// private, and always for a limited member, it leaves out a question of a project that the caller does not see, and one
+// that another personal token of the same author asked, or that no row says which one did. It also leaves out a question
+// of no project from a caller whose list names a project that they do not see, since the answer can hold that project's
+// words.
 func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.Actor) (GoingRequest, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	credential, err := access.CredentialArgument(caller)
@@ -101,10 +99,11 @@ func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.A
 	}
 	return scanGoingRequest(s.Deps.Store.Pool.QueryRow(ctx, `
 		with reading as materialized (select `+access.ResolveArgumentSQL("$2")+` as viewer)
-		select `+goingRequestColumns+` from going_requests, reading where id = $1::uuid
-			and (not `+access.ViewerFlag("reading.viewer", "private")+` or (($3::text is null or asked_by = $3)
-				and not `+access.ProjectKeyHiddenClause("going_requests.project", "reading.viewer")+`
-				and not (going_requests.project = '' and `+access.MissesListedProjectClause("reading.viewer")+`)))
+		select `+goingRequestColumns+` from going_request_facts, reading where `+goingRequestHeld+`
+			and (`+access.SeesEveryRowClause("reading.viewer")+` or (($3::text is null
+				or exists (select 1 from going_requests asked where asked.id = $1::uuid and asked.asked_by = $3))
+				and not `+access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer")+`
+				and not (going_request_facts.project = '' and `+access.MissesListedProjectClause("reading.viewer")+`)))
 	`, id, credential, access.TokenMark(caller)))
 }
 
@@ -114,7 +113,7 @@ func (s *Server) ReadLiveGoingRun(ctx context.Context, id string) (model.Actor, 
 	var stored []byte
 	var live bool
 	if err := s.Deps.Store.Pool.QueryRow(ctx, `
-		select author, now() < ends_at from going_requests where id = $1::uuid
+		select author, now() < ends_at from going_request_facts where `+goingRequestHeld+`
 	`, id).Scan(&stored, &live); err != nil {
 		return model.Actor{}, false, err
 	}
@@ -134,6 +133,7 @@ var goingNextFrame = `
 	cross join lateral (
 		select ` + graphstore.RunNextSequenceSQL("r.id") + ` as sequence,
 		       ` + graphstore.RunEndingSQL("r.id") + ` is not null as ended
+		offset 0
 	) next
 	where r.id = $1::uuid
 	for key share of r`
@@ -262,16 +262,15 @@ func endGoingRun(ctx context.Context, pool goingFrameStore, requestID string, ev
 
 func readGoingTerminalEvent(ctx context.Context, pool goingFrameStore, requestID string) (core.GoingEvent, error) {
 	return scanGoingEvent(pool.QueryRow(ctx, `
-		select `+goingEventColumns+`
-		from going_events
-		where request_id = $1::uuid and name in (`+graphstore.TerminalFrameNamesSQL+`)
+		select `+goingEventColumns+` from (`+graphstore.LastPartSQL(goingEventColumns, "$1::uuid")+`) last
+		where name in (`+graphstore.TerminalFrameNamesSQL+`)
 	`, requestID))
 }
 
 const goingEventsAfter = `
 	select ` + goingEventColumns + `
-	from going_events
-	where request_id = $1::uuid and sequence > $2
+	from going_request_parts
+	where request_id = $1::uuid::text and sequence > $2
 	order by sequence`
 
 const goingRunEndingGrace = time.Second
@@ -283,9 +282,9 @@ func goingRunPastGrace(cut string) string {
 var goingRunStateOf = `
 	select coalesce(` + graphstore.RunEndingSQL("r.id") + `, 0),
 	       ` + goingRunPastGrace("coalesce($2::timestamptz, now())") + `,
-	       ` + graphstore.RunWithdrawnSQL("r.id") + `
-	from going_requests r
-	where r.id = $1::uuid`
+	       ` + graphstore.RunWithdrawnSQL("$1::uuid") + `
+	from going_request_facts r
+	where r.id = $1::uuid::text`
 
 func (s *Server) ReadGoingStream(ctx context.Context, requestID string, after int) ([]core.GoingEvent, GoingRunState, error) {
 	return s.ReadGoingStreamAt(ctx, requestID, after, nil)
@@ -380,8 +379,8 @@ func scanGoingEvent(row pgx.Row) (core.GoingEvent, error) {
 }
 
 var goingOverdueRuns = `
-	select r.id::text
-	from going_requests r
+	select r.id
+	from going_request_facts r
 	where ` + goingRunPastGrace("coalesce($1::timestamptz, now())") + `
 	  and ` + graphstore.RunEndingSQL("r.id") + ` is null
 	order by r.ends_at, r.id
@@ -393,7 +392,7 @@ func SweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) e
 
 func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) error {
 	deadline := going.Fault(contracts.GoingErrorAnswerDidNotArrive)
-	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut, apiMoveCore.MaintenanceSweepBatch}, func(id string) error {
+	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut, core.MaintenanceSweepBatch}, func(id string) error {
 		if _, err := endGoingRun(ctx, pool, id, deadline); err != nil && !errors.Is(err, errGoingRunGone) {
 			return err
 		}
@@ -402,8 +401,8 @@ func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) 
 }
 
 func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string, args []any, take func(id string) error) error {
-	if apiMoveCore.SweepStopped(ctx) {
-		return fmt.Errorf("%s: %w", read, cmp.Or(ctx.Err(), apiMoveCore.ErrSweepCutoff))
+	if core.SweepStopped(ctx) {
+		return fmt.Errorf("%s: %w", read, cmp.Or(ctx.Err(), core.ErrSweepCutoff))
 	}
 	rows, err := pool.Query(ctx, statement, args...)
 	if err != nil {
@@ -415,8 +414,8 @@ func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string,
 	}
 	var failed []error
 	for _, id := range ids {
-		if apiMoveCore.SweepStopped(ctx) {
-			return errors.Join(append(failed, cmp.Or(ctx.Err(), apiMoveCore.ErrSweepCutoff))...)
+		if core.SweepStopped(ctx) {
+			return errors.Join(append(failed, cmp.Or(ctx.Err(), core.ErrSweepCutoff))...)
 		}
 		if err := take(id); err != nil {
 			failed = append(failed, err)
@@ -429,57 +428,29 @@ const goingGoneBatch = 200
 
 var goingSweepActor = model.Actor{Kind: "system", ID: "going-sweep"}
 
-var goingRunsPastTheHour = `
-	select r.id::text
-	from going_requests r
+const goingRunsPastTheHour = `
+	select r.id
+	from going_request_facts r
 	where r.created_at < coalesce($3::timestamptz, now()) - make_interval(secs => $1)
-	  and not exists (
-	        select 1 from graph_nodes n
-	        where n.kind = '` + graphstore.KindInteraction + `' and n.id = r.id::text
-	          and n.attributes->>'` + graphstore.AttributeSource + `' is distinct from '` + graphstore.SourceGoingRequests + `'
-	        offset 0)
 	order by r.created_at, r.id
 	limit $2`
 
-var goingRowlessRuns = `
-	select n.id
-	from graph_nodes n
-	where ` + graphstore.RowlessRunSQL + `
-	  and n.made_at < coalesce($3::timestamptz, now()) - make_interval(secs => $1)
-	order by n.made_at
-	limit $2`
-
 func goRunsPastTheHour(ctx context.Context, pool *store.Pool, cut *time.Time) error {
-	var runsStated, rowlessStated, removed int
-	var failed []error
-	reads := []struct {
-		name      string
-		statement string
-		stated    *int
-	}{
-		{"read the runs past the hour", goingRunsPastTheHour, &runsStated},
-		{"read the runs past the hour whose rows are gone", goingRowlessRuns, &rowlessStated},
-	}
-	for _, read := range reads {
-		err := eachGoingRun(ctx, pool, read.name, read.statement, []any{contracts.GoingRequestTTL.Seconds(), goingGoneBatch, cut}, func(id string) error {
-			done, err := goRunGone(ctx, pool, id)
-			if done.stated {
-				*read.stated++
-			}
-			if done.removed {
-				removed++
-			}
-			return err
-		})
-		if err != nil {
-			failed = append(failed, err)
+	var stated, removed int
+	err := eachGoingRun(ctx, pool, "read the runs past the hour", goingRunsPastTheHour, []any{contracts.GoingRequestTTL.Seconds(), goingGoneBatch, cut}, func(id string) error {
+		done, err := goRunGone(ctx, pool, id)
+		if done.stated {
+			stated++
 		}
+		if done.removed {
+			removed++
+		}
+		return err
+	})
+	if stated+removed > 0 {
+		slog.Info("dispatch: the going sweep stated the runs past the hour gone", "runs_stated_gone", stated, "rows_removed", removed)
 	}
-	if runsStated+rowlessStated+removed > 0 {
-		slog.Info("dispatch: the going sweep stated the runs past the hour gone",
-			"runs_stated_gone", runsStated, "rows_removed", removed, "rowless_nodes_stated_gone", rowlessStated)
-	}
-	return errors.Join(failed...)
+	return err
 }
 
 type goingRunGone struct {

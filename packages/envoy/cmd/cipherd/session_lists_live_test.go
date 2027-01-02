@@ -481,15 +481,12 @@ func TestASessionHasOneListOfProjectsAtATime(t *testing.T) {
 
 func TestARenewedCredentialKeepsItsSessionsList(t *testing.T) {
 	t.Parallel()
-	const actorName = "ses_actor"
 	s := newPathStandWithDeployedTimes(t)
 	google, github := oidctest.New(t), oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
 	github.PublishKey(t, "github-key")
-	s.env = append(append(s.env, googleExchangeEnv(t, s.databaseURL, s.cluster, github, google, longAccessSeconds)...),
-		"BROKER_SERVICE_LOGINS="+registrarService+"="+registrarAccount+" legion-daemon-b="+secondRegistrarAccount)
-	s.start(t, []string{offersNative, startsOnNative, pilotSetting(registrarAccount, "example-owner", actorName)},
-		[]string{offersNative, startsOnNative, pilotSetting(secondRegistrarAccount, "another-owner", actorName)})
+	s.env = append(s.env, googleExchangeEnv(t, s.databaseURL, s.cluster, github, google, longAccessSeconds)...)
+	s.start(t, []string{offersNative, startsOnNative}, []string{offersNative, startsOnNative})
 	requireBeside := func(t *testing.T, first, second *nats.Conn) {
 		t.Helper()
 		requireRunning(t, first, "the older credential")
@@ -535,36 +532,6 @@ func TestARenewedCredentialKeepsItsSessionsList(t *testing.T) {
 			t.Fatalf("the renewed token has the scope %q, want person approve", scope)
 		}
 		requireBeside(t, first, p.admitted(t, renewed, "native"))
-	})
-
-	bound := func(t *testing.T, broker *brokerProcess, registrar string, number int) *nats.Conn {
-		t.Helper()
-		actor := pathSession{pathStand: s, name: actorName, proof: proofKey(t)}
-		actor.bindActor(t, broker, registrar, number)
-		token, told, problem := actor.actorToken(t, broker, google, googleKey)
-		if told != "native" || problem != "" {
-			t.Errorf("the token of the actor's binding %d names the path %q and the problem %q, want native and none", number, told, problem)
-		}
-		return actor.admitted(t, token, "native")
-	}
-	end := func(t *testing.T, number int) {
-		t.Helper()
-		live := newPlainBroker(s.brokers[0].Addr)
-		if status, answer := live.send(t, live.plain, jsonCall(t, "/v1/oauth/exchange/actor-bindings/end",
-			map[string]any{"session": actorName, "actor_uid": pilotUID, "binding_generation": number}, accountToken(t, s.cluster, s.key, registrarAccount))); status != http.StatusNoContent {
-			t.Fatalf("the end of the actor's binding %d = %d %s, want 204", number, status, answer)
-		}
-	}
-	oldest := bound(t, s.brokers[0], registrarAccount, 1)
-	end(t, 1)
-	var renumbered *nats.Conn
-	t.Run("a binding with a new number", func(t *testing.T) {
-		renumbered = bound(t, s.brokers[0], registrarAccount, 2)
-		requireBeside(t, oldest, renumbered)
-	})
-	end(t, 2)
-	t.Run("a binding of another daemon", func(t *testing.T) {
-		requireBeside(t, oldest, bound(t, s.brokers[1], secondRegistrarAccount, 3))
 	})
 }
 

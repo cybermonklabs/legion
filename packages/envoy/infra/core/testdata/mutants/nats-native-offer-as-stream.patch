@@ -1,0 +1,14 @@
+# nats-native-offer-as-stream: what the sessions are offered crosses as streams, which carry an answer of the server.
+# package: ./infra/core/
+# must fail: TestASessionHearsOnlyItsMailAtNative
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -143,7 +143,7 @@
+ 	}
+ 
+ 	for _, subject := range SessionServices() {
+-		n.service(SessionAccount, ClientsAccount, subject, Response{})
++		n.stream(ClientsAccount, SessionAccount, subject)
+ 	}
+ 	n.stream(MailboxesAccount, SessionAccount, LiveSubjects)
+ 	for _, call := range SessionCallSubjects() {

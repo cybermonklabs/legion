@@ -1,6 +1,6 @@
 kind: Fixed
 body: >-
-  While a project is private, `last_event_at` in the delivery settings and in the freshness of the delivery views is null for a reader who does not see every project.
+  While a project is private, `last_event_at` in the delivery settings is null for a reader who does not see every project.
   The last GitHub event can be one of a private project's repository.
 time: 2026-12-31T17:15:00Z
 custom:

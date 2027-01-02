@@ -194,39 +194,26 @@ func TestARefusedLaunchOfARoleByCommandSavesItsTextAtAPacedRead(t *testing.T) {
 
 func TestTaskCustodyRefusalsNameTheLaunchAndDispatchMessageOnce(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"start task", "waiting notice"} {
-		t.Run(path, func(t *testing.T) {
-			logged := &syncBuffer{}
-			log := slog.New(slog.NewJSONHandler(logged, nil))
-			refused := &dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN", Message: "the launch belongs to another session"}
-			authority := &startTaskAuthority{err: refused}
-			row := startTaskLaunchRow(mustClaimToken(t, startTaskIssue, claim.RoleImplementer), startTaskSession, startTaskGeneration)
-			var run func()
-			if path == "start task" {
-				rig := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, authority)
-				rig.runs.log = log
-				run = func() { rig.ask(t, startTaskGeneration, startTaskSession) }
-			} else {
-				rig := newTaskNoticeRig(t, givesWork, []store.SavedTaskLaunch{row})
-				rig.authority.err = refused
-				rig.notices.log = log
-				run = func() {
-					rig.at = rig.at.Add(taskNoticeLongest)
-					rig.pass()
-				}
-			}
-			run()
-			run()
-			text := logged.String()
-			if strings.Count(text, refused.Message) != 1 || !strings.Contains(text, startTaskIssue) ||
-				!strings.Contains(text, startTaskAttempt) || !strings.Contains(text, `"launch":1`) {
-				t.Fatalf("the refusal was not logged once with its launch and message: %s", text)
-			}
-			refused.Message = "the selected plan has changed"
-			run()
-			if strings.Count(logged.String(), refused.Message) != 1 {
-				t.Fatalf("a different refusal was suppressed: %s", logged.String())
-			}
-		})
+	logged := &syncBuffer{}
+	refused := &dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN", Message: "the launch belongs to another session"}
+	row := startTaskLaunchRow(mustClaimToken(t, startTaskIssue, claim.RoleImplementer), startTaskSession, startTaskGeneration)
+	rig := newTaskNoticeRig(t, givesWork, []store.SavedTaskLaunch{row})
+	rig.authority.err = refused
+	rig.notices.log = slog.New(slog.NewJSONHandler(logged, nil))
+	run := func() {
+		rig.at = rig.at.Add(taskNoticeLongest)
+		rig.pass()
+	}
+	run()
+	run()
+	text := logged.String()
+	if strings.Count(text, refused.Message) != 1 || !strings.Contains(text, startTaskIssue) ||
+		!strings.Contains(text, startTaskAttempt) || !strings.Contains(text, `"launch":1`) {
+		t.Fatalf("the refusal was not logged once with its launch and message: %s", text)
+	}
+	refused.Message = "the selected plan has changed"
+	run()
+	if strings.Count(logged.String(), refused.Message) != 1 {
+		t.Fatalf("a different refusal was suppressed: %s", logged.String())
 	}
 }

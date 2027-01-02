@@ -127,7 +127,7 @@
     },
     {
       "name": "kind sweep_watermark with fields this version does not know",
-      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"stream\":\"KV_envoy_session_positions\",\"through_seq\":7}",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"stream\":\"KV_envoy_role_outcomes\",\"through_seq\":7}",
       "refusal": "unknown_kind"
     },
     {

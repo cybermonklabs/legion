@@ -18,6 +18,9 @@ func stillThere(r *podUpdateRig) *podUpdateRig { return r }
 
 func goneWithItsRoles(r *podUpdateRig) *podUpdateRig {
 	for _, role := range landedRoles {
+		// The replacement runs the new image, so it does not drift; with no hold, a pod that drifted
+		// would open and replace a round of its own.
+		r.rt.ScriptPodDrift(r.tokens[role])
 		r.displacedInto(role, podUpdateReplacementPod)
 	}
 	return r

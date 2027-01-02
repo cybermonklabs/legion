@@ -59,8 +59,8 @@ var auditedReads = []auditedRead{
 		query:      conversationkit.CommentThreadPageQueryForTest,
 		relation:   "comments",
 		index:      "comments_issue_created",
-		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "timestamptz", "uuid", "integer", "text", "text"},
-		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "null", "null", "0", "''", "'in'"},
+		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "timestamptz", "uuid", "integer", "text", "text", "text"},
+		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "null", "null", "0", "''", "'in'", "'legion-daemon:TEST'"},
 	},
 	{
 		name:       "an issue's message thread page",

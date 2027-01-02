@@ -7,22 +7,16 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 type buildOptions struct {
-	limits               delivery.IntakeLimits
-	grace                time.Duration
-	githubRateFirstAfter time.Duration
-	holds                testHolds
+	grace time.Duration
+	holds testHolds
 }
 
 func mustBuildSettings() buildOptions {
 	build := buildOptions{grace: stopGrace}
-	if err := build.readTestSettings(); err != nil {
-		slog.Error("dispatch: read the build's settings", "error", err)
-		os.Exit(1)
-	}
+	build.applyTestSettings()
 	return build
 }
 

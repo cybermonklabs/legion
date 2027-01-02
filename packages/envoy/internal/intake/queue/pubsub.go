@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 	"unicode/utf8"
 
@@ -31,6 +32,20 @@ type pubSubQueue struct {
 	publisher  *pubsub.TopicAdminClient
 	subscriber *pubsub.SubscriptionAdminClient
 	puller     *pubsub.SubscriptionAdminClient
+}
+
+type pubSubLoggerKey struct{}
+
+// WithPubSubLogger routes Pub/Sub operation diagnostics to logger.
+func WithPubSubLogger(ctx context.Context, logger *slog.Logger) context.Context {
+	return context.WithValue(ctx, pubSubLoggerKey{}, logger)
+}
+
+func pubSubLogger(ctx context.Context) *slog.Logger {
+	if logger, ok := ctx.Value(pubSubLoggerKey{}).(*slog.Logger); ok && logger != nil {
+		return logger
+	}
+	return slog.Default()
 }
 
 // OpenPubSub opens a Pub/Sub resource using the provided client options.
@@ -118,9 +133,12 @@ func (q *pubSubQueue) put(ctx context.Context, m delivery.Message, lane delivery
 		}
 		return fmt.Errorf("publish Pub/Sub message: %w", err)
 	}
-	if ids := resp.GetMessageIds(); len(ids) != 1 || ids[0] == "" {
+	ids := resp.GetMessageIds()
+	if len(ids) != 1 || ids[0] == "" {
 		return errors.New("Pub/Sub publish response did not confirm the message")
 	}
+	pubSubLogger(ctx).InfoContext(ctx, "intake Pub/Sub published", "topic", q.topic,
+		"message_id", ids[0], "delivery_id", delivery.LogID(m.Attributes[delivery.AttrID]))
 	return nil
 }
 
@@ -161,19 +179,24 @@ func (q *pubSubQueue) Take(ctx context.Context, most int) ([]Taken, error) {
 	}
 	ackIDs := make([]string, 0, len(messages))
 	taken := make([]Taken, 0, len(messages))
+	logger := pubSubLogger(ctx)
 	for _, msg := range messages {
+		message := msg.GetMessage()
+		messageID := message.GetMessageId()
+		logger.InfoContext(ctx, "intake Pub/Sub pulled", "subscription", q.sub,
+			"message_id", messageID, "delivery_id", delivery.LogID(message.GetAttributes()[delivery.AttrID]))
 		if msg.GetAckId() == "" {
 			return nil, errors.New("Pub/Sub pull returned a message without an acknowledgement ID")
 		}
 		ackIDs = append(ackIDs, msg.GetAckId())
-		message := msg.GetMessage()
 		var enqueuedAt time.Time
 		if published := message.GetPublishTime(); published.IsValid() {
 			enqueuedAt = published.AsTime()
 		}
 		taken = append(taken, &pubSubTaken{
-			queue: q,
-			ackID: msg.GetAckId(),
+			queue:     q,
+			ackID:     msg.GetAckId(),
+			messageID: messageID,
 			message: delivery.Message{
 				Data:       message.GetData(),
 				Attributes: message.GetAttributes(),
@@ -202,9 +225,10 @@ func (q *pubSubQueue) modifyDeadline(ctx context.Context, ids []string, seconds 
 }
 
 type pubSubTaken struct {
-	queue   *pubSubQueue
-	ackID   string
-	message delivery.Message
+	queue     *pubSubQueue
+	ackID     string
+	messageID string
+	message   delivery.Message
 }
 
 func (t *pubSubTaken) Message() delivery.Message { return t.message }
@@ -221,8 +245,11 @@ func (t *pubSubTaken) Confirm(ctx context.Context) error {
 		Subscription: t.queue.sub,
 		AckIds:       []string{t.ackID},
 	})
+	code := status.Code(err)
+	pubSubLogger(ctx).InfoContext(ctx, "intake Pub/Sub acknowledgment", "subscription", t.queue.sub,
+		"message_id", t.messageID, "delivery_id", delivery.LogID(t.message.Attributes[delivery.AttrID]), "status", code.String())
 	// An exactly-once subscription rejects an expired or superseded ID.
-	if status.Code(err) == codes.InvalidArgument {
+	if code == codes.InvalidArgument {
 		return fmt.Errorf("%w: %w", ErrLeaseLost, err)
 	}
 	return err

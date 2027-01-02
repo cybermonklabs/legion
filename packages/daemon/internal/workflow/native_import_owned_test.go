@@ -68,6 +68,59 @@ func stageNativeImport(t *testing.T, pool *pgxpool.Pool, key string, generation 
 	})
 }
 
+func TestAReportBesideALegacyJoinWaitCannotMoveAnImportOwnedIssue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range nativeImportCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, state: record.TaskWaiting})
+			key, generation := f.issue.Key, f.issue.Generation
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				ctx := t.Context()
+				if err := f.engine.store.MoveTask(ctx, tx, storedTaskID(t, tx, f.engine.store, key, generation, "d"),
+					stepPlace(1), record.TaskRunning); err != nil {
+					return err
+				}
+				_, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, generation, "d", stepClock)
+				return err
+			})
+			stageNativeImport(t, f.pool, key, generation, tc.stage)
+			before := tasksOf(t, f.pool, f.engine, key)
+			assertTask(t, before, "a", record.TaskRunning, stepPlace(1))
+			assertWaits(t, before, "d", stepPlace(1), record.StepWaitJoin)
+			startsBefore := len(superviseRowsOf(t, f.pool, key, "start"))
+
+			result := f.complete("a", claim.RoleImplementer, "impl-a", "", "a-implemented")
+
+			after := tasksOf(t, f.pool, f.engine, key)
+			assertWaits(t, after, "d", stepPlace(1), record.StepWaitJoin)
+			newStarts := len(superviseRowsOf(t, f.pool, key, "start")) - startsBefore
+			if tc.stage.positional() {
+				if result.Refusal != nil || after["a"].Place.Kind != record.PlaceMerge || newStarts == 0 {
+					t.Fatalf("positional control: task a is %s at %+v with %d new starts and refusal %+v, want a merge and its start",
+						after["a"].State, after["a"].Place, newStarts, result.Refusal)
+				}
+				return
+			}
+			if after["a"].Place != stepPlace(1) || after["a"].State != record.TaskRunning || newStarts != 0 {
+				t.Fatalf("report moved positional task a to %s at %+v and queued %d starts for %s, want no positional movement or starts",
+					after["a"].State, after["a"].Place, newStarts, key)
+			}
+			if result.Refusal == nil {
+				t.Fatal("the positional report was not refused")
+			}
+			if replay := f.complete("a", claim.RoleImplementer, "impl-a", "", "a-implemented"); !replay.Duplicate {
+				t.Fatalf("the refused report was handled again on replay: %+v", replay)
+			}
+			if got := len(superviseRowsOf(t, f.pool, key, "start")); got != startsBefore {
+				t.Fatalf("the positional report replay left %d starts, want %d", got, startsBefore)
+			}
+		})
+	}
+}
+
 // Review 6566709761 of #17649: before #17464's ownership guard, a fact that wrote only the title of an issue the
 // upgrade staged ended its legacy join wait and started the positional step. No settle ends a legacy join wait now,
 // whether the native import owns the issue or not, so the fact writes the title and leaves the wait and the step as

@@ -450,17 +450,10 @@ func TestSignedRereadLogsConfirmationReadFailures(t *testing.T) {
 		confirm(t, true)
 	})
 	t.Run("caller ended", func(t *testing.T) {
-		held := projectaccesstest.NewServer(t, nil, map[string]string{testApprover: projectaccess.MemberFull})
-		held.SetStall(time.Minute)
-		access.Serve(held)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		go func() {
-			for held.Calls() == 0 && ctx.Err() == nil {
-				time.Sleep(time.Millisecond)
-			}
-			cancel()
-		}()
+		ctx, hangUp := context.WithCancel(t.Context())
+		defer hangUp()
+		ts.machine.Projects = hangsUpAfterKinds{answers: access, hangUp: hangUp}
+		defer func() { ts.machine.Projects = access }()
 		p, err := proof.Sign(key, id, http.MethodPost, ts.URL+path, time.Now())
 		if err != nil {
 			t.Fatalf("proof.Sign: %v", err)
@@ -469,15 +462,15 @@ func TestSignedRereadLogsConfirmationReadFailures(t *testing.T) {
 		req.Header.Set("Proof", p)
 		before := len(capture.Records())
 		ts.handler.ServeHTTP(httptest.NewRecorder(), req)
-		if held.Calls() == 0 {
-			t.Fatal("the confirmation never asked the held membership service")
+		if ctx.Err() == nil {
+			t.Fatal("the confirmation never read a member kind: the case is blind to a caller that ends after it")
 		}
 		for _, log := range capture.Records()[before:] {
 			if log.Message == "broker: confirm secret version failed" {
 				t.Errorf("a confirmation whose caller ended its request logged %q at %s", log.Message, log.Level)
 			}
 		}
-		access.Serve(stand)
+		ts.machine.Projects = access
 		confirm(t, true)
 	})
 }

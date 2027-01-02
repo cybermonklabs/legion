@@ -254,7 +254,6 @@ const PRESS_AREA_KINDS = [
     side: "before",
   },
   { hook: "", name: "a control in a control row", row: "control-row", side: "after" },
-  { hook: 'class="max-md:after:w-11"', name: "a priority's chip", side: "after" },
 ] as const;
 
 async function pressAreaKinds(page: Page): Promise<void> {

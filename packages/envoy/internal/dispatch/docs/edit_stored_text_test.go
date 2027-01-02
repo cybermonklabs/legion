@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -259,4 +260,138 @@ func browserSpreadsSecondItem(t *testing.T, service *Service, artifactID string)
 		return tree
 	})
 	return id
+}
+
+func parsedWithIDs(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	tree, err := parseInput(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	return tree
+}
+
+func TestABatchBehindParagraphsWithNothingToWriteStoresWhatTheReadOfTheWholeTextDoes(t *testing.T) {
+	t.Parallel()
+	lineBreak := func() *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "hardbreak"}}}
+	}
+	emptyText := func() *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text"}, {Type: "hardbreak"}}}
+	}
+	type blockNamed func(kind, text string) string
+	move := func(block, after string) model.EditOp {
+		return model.EditOp{Op: "move", Block: block, After: "block:" + after}
+	}
+	insertAfterOne := func(blockNamed) []model.EditOp {
+		return []model.EditOp{{Op: "insert", After: "one", Markdown: "Added."}}
+	}
+	outOfAListAndBack := func(named blockNamed) []model.EditOp {
+		return []model.EditOp{move(named("list_item", "b"), named("list_item", "c")), move(named("list_item", "b"), named("list_item", "a"))}
+	}
+	const between, spaced = "Before.\n\nBetween.\n\n- one\n- two\n\n", "Before.\n\nBetween.\n\n- a\n\n- b\n\nMid.\n\n- c\n- d\n\n"
+	for _, test := range []struct {
+		name, markdown string
+		count          int
+		unwritten      func() *pmdoc.Node
+		ops            func(blockNamed) []model.EditOp
+		want           string
+	}{
+		{"an insert into an item", between, 0, lineBreak, insertAfterOne, "\n- one\n\n  Added.\n"},
+		{"the same behind one", between, 1, lineBreak, insertAfterOne, "\n- one\n\n  Added.\n"},
+		{"the same behind nine", between, 9, lineBreak, insertAfterOne, ""},
+		{"the same behind nine of an empty text and a line break", between, 9, emptyText, insertAfterOne, ""},
+		{"the same with nothing between them and the list", "Before.\n\n- one\n- two\n\n", 9, lineBreak, insertAfterOne, ""},
+		{"an item moved out of a list and back", spaced, 0, lineBreak, outOfAListAndBack, "\n- a\n- b\n"},
+		{"the same behind nine", spaced, 9, lineBreak, outOfAListAndBack, "\n- a\n\n- b\n"},
+		{"the same behind nine of an empty text and a line break", spaced, 9, emptyText, outOfAListAndBack, "\n- a\n\n- b\n"},
+		{
+			"an item moved out of a list, then an insert into another", "Before.\n\n- x\n- y\n\nBetween.\n\n- a\n\n- b\n\nMid.\n\n- c\n\n", 9, lineBreak,
+			func(named blockNamed) []model.EditOp {
+				return []model.EditOp{move(named("list_item", "b"), named("list_item", "c")), {Op: "insert", After: "x", Markdown: "Added."}}
+			},
+			"\n- x\n\n  Added.\n",
+		},
+		{
+			"a paragraph moved into an item and out, then a list into it", "Before.\n\nM\n\n- a\n\nX\n\nMid.\n\n- s\n\n", 9, lineBreak,
+			func(named blockNamed) []model.EditOp {
+				x, item := named("paragraph", "X"), named("paragraph", "a")
+				return []model.EditOp{move(x, item), {Op: "move", Block: x, Before: "block:" + named("paragraph", "M")}, move(named("bullet_list", "s"), item)}
+			},
+			"\n- a\n  - s\n",
+		},
+		{
+			"a paragraph moved into an item that holds a list and out", "Before.\n\nM\n\n- a\n  - s\n\nX\n\nMid.\n\n", 9, lineBreak,
+			func(named blockNamed) []model.EditOp {
+				x := named("paragraph", "X")
+				return []model.EditOp{move(x, named("paragraph", "a")), {Op: "move", Block: x, Before: "block:" + named("paragraph", "Mid.")}}
+			},
+			"\n- a\n  - s\n\nX\n",
+		},
+		{
+			"a paragraph added to an item after another item has lost one", "Before.\n\n- One.\n\n  Two.\n- Three.\n\n", 0, lineBreak,
+			func(named blockNamed) []model.EditOp {
+				return []model.EditOp{{Op: "delete", Block: named("paragraph", "Two.")}, {Op: "insert", After: "Three.", Markdown: "Added."}}
+			},
+			"\n- Three.\n\n  Added.\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tree := parsedWithIDs(t, test.markdown+strings.Repeat("A paragraph that no operation names.\n\n", 20))
+			for range test.count {
+				tree.Children = slices.Insert(tree.Children, 1, test.unwritten())
+			}
+			pmdoc.EnsureBlockIDs(tree)
+			valid, err := pmdoc.ValidateDocument(tree, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := validatedBatchTree(valid)
+			if start.rendered = renderingThatReadsBack(t, valid); start.rendered == nil || !start.rendered.Layout.Reading().Known() {
+				t.Fatal("the document does not read back as itself")
+			}
+			ops := test.ops(func(kind, text string) string {
+				id := ""
+				pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+					if node.Type == kind && pmdoc.TextContent(node) == text {
+						id = node.ID()
+					}
+					return true
+				})
+				if id == "" {
+					t.Fatalf("the document has no %s %q", kind, text)
+				}
+				return id
+			})
+			stored := func(start *batchTree) (string, error) {
+				batch, err := runBatch(start, ops, nil, blockReadBacks{}, notInTransaction)
+				if err != nil {
+					return "", err
+				}
+				if batch, err = settleBatchTree(batch); err != nil {
+					t.Fatal(err)
+				}
+				text, err := pmdoc.Render(batch.tree)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return text, nil
+			}
+
+			byBlocks, blocksErr := stored(start)
+			whole, wholeErr := stored(validatedBatchTree(valid))
+
+			if fmt.Sprint(blocksErr) != fmt.Sprint(wholeErr) || byBlocks != whole {
+				t.Errorf("read by its blocks, the batch answers %v and stores\n%s\nread whole, it answers %v and stores\n%s", blocksErr, byBlocks, wholeErr, whole)
+			}
+			if test.want == "" && (wholeErr == nil || !strings.Contains(wholeErr.Error(), pmdoc.ErrMisreadRendering.Error())) {
+				t.Errorf("the batch answers %v, want that the text reads back otherwise", wholeErr)
+			}
+			if test.want != "" && (wholeErr != nil || !strings.Contains(whole, test.want)) {
+				t.Errorf("the batch answers %v and stores\n%s\nwant in it\n%s", wholeErr, whole, test.want)
+			}
+		})
+	}
 }

@@ -1,0 +1,14 @@
+# nats-stores-leaving-without-its-first-look: a group of names that leave stands without the time of its first look, so the next look counts as the second one.
+# package: ./internal/catchup/stores/
+# must fail: TestAMalformedLeavingGroupIsRefused
+--- a/packages/envoy/internal/catchup/stores/session.go
++++ b/packages/envoy/internal/catchup/stores/session.go
+@@ -138,7 +138,7 @@
+ 		}
+ 		next = place + 1
+ 	}
+-	if group.Since <= 0 {
++	if group.Since < -1<<62 {
+ 		return errors.New("stores: the names that leave have no first look")
+ 	}
+ 	return nil

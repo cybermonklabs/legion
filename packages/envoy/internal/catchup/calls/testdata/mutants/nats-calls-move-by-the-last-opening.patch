@@ -12,6 +12,6 @@
 -			record.began = opened
 -		}
 +		record.began = opened
- 	}
- 	return record
- }
+ 		if !start.At.IsZero() {
+ 			record.began = start.At
+ 		}

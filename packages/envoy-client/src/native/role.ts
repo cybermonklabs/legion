@@ -53,6 +53,7 @@ import {
   isClaimPaused,
   isGivenBack,
   isLeaving,
+  isReleasing,
   isStaying,
   isWanted,
   type Lease,
@@ -68,6 +69,7 @@ import {
   released,
   rightsChanged,
   sent,
+  standsSince,
   superseded,
   take,
   verbOf,
@@ -115,11 +117,12 @@ export interface EndTimes {
   readonly askEvery: number;
 }
 
-export function endTimes(now: number, withinMs: number): EndTimes {
+/** @internal A replaced session waits for no open call of the host: what has no answer yet goes to the next session. */
+export function endTimes(now: number, withinMs: number, isReplaced = false): EndTimes {
   const presence = Math.min(600, withinMs * 0.4);
   const receipts = Math.min(400, withinMs * 0.2);
   return {
-    host: now + withinMs - presence - receipts,
+    host: isReplaced ? now : now + withinMs - presence - receipts,
     receipts: now + withinMs - presence,
     last: now + withinMs,
     askEvery: Math.min(ASKS_AGAIN_MS, Math.max(LEAST_WAIT_MS, withinMs / 4)),
@@ -336,7 +339,7 @@ class Step {
         this.#endsStandstill();
         this.#set({
           lease: giveUp(this.#role.lease, now, event.mode),
-          letGoBy: now + END_MS,
+          letGoBy: isReleasing(lease) ? this.#role.letGoBy : now + END_MS,
           letsGo: this.#role.letsGo + 1,
           untold: undefined,
         });
@@ -799,7 +802,9 @@ class Step {
       const watched = watch(silent, this.#serviceWaits(), this.#now);
       if (watched.news?.kind === "moves") this.#tell({ kind: "answers" });
       else if (watched.news?.kind === "stands") {
-        this.#tell({ kind: "silent", since: watched.news.of.since });
+        const { since } = watched.news.of;
+        this.#tell({ kind: "silent", since });
+        this.#set({ lease: standsSince(lease, since) });
       }
       this.#watched(watched);
       this.#set({ silent: watched.still });

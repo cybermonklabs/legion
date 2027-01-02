@@ -3,6 +3,7 @@ package legion
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -98,10 +100,10 @@ func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *texttree
 }
 
 type workflowWaitAcknowledgement struct {
-	AnswerEvent   int64                 `json:"answer_event_id,omitempty" minimum:"1"`
-	DeadlineEvent int64                 `json:"deadline_event_id,omitempty" minimum:"1"`
-	Disposition   string                `json:"disposition,omitempty" enum:"received,superseded"`
-	TaskWait      *report.TaskWaitProof `json:"task_wait,omitempty"`
+	AnswerEvent   int64               `json:"answer_event_id,omitempty" minimum:"1"`
+	DeadlineEvent int64               `json:"deadline_event_id,omitempty" minimum:"1"`
+	Disposition   string              `json:"disposition,omitempty" enum:"received,superseded"`
+	TaskWait      *report.TaskWaitEnd `json:"task_wait,omitempty"`
 }
 
 var errWorkflowWaitAuthority = core.Errorf(apicode.RoleHolderForbidden, "writing this wait requires the issue's current architect with a proven session and a daemon-proven assignment")
@@ -167,7 +169,7 @@ func (s *Server) writeWorkflowWait(w http.ResponseWriter, r *http.Request, write
 	if event != nil {
 		s.Publish(ctx, *event)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {
@@ -177,7 +179,7 @@ func (s *Server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {
 			core.WriteError(w, r, apicode.InvalidAsk, "declare a task wait or an ask wait")
 			return
 		}
-		s.writeTaskWorkflowWait(w, r, request.TaskWait.TaskWaitProof, request.TaskWait)
+		s.writeTaskWorkflowWait(w, r, report.TaskWaitEnd{TaskWaitProof: request.TaskWait.TaskWaitProof}, request.TaskWait)
 		return
 	}
 	input := workflowstore.WorkflowWaitDeclaration{AskID: request.AskID, AskRevision: request.AskRevision}
@@ -290,6 +292,10 @@ func (s *Server) putWorkflowWaitAcknowledgement(w http.ResponseWriter, r *http.R
 	if input.TaskWait != nil {
 		if input.AnswerEvent != 0 || input.DeadlineEvent != 0 || input.Disposition != "" {
 			core.WriteError(w, r, apicode.InvalidAsk, "settle a task wait or acknowledge an ask answer")
+			return
+		}
+		if !input.TaskWait.EndReason.Known() {
+			core.WriteError(w, r, apicode.InvalidAsk, fmt.Sprintf("end_reason %q is not deadline, matched, interrupted or agent_ended; leave it out when you do not know how the wait ended", input.TaskWait.EndReason))
 			return
 		}
 		s.writeTaskWorkflowWait(w, r, *input.TaskWait, nil)

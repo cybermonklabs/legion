@@ -182,20 +182,12 @@ Every `dispatch config set` and `unset` needs the `settings` scope, which the sh
 Where the project's daemon runs under `dispatch_token_broker` with `controller_p0` on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered Legion controller, on a broker credential that proves its session, sets and unsets its own project's four project settings, `default-assignee`, `proven-sessions`, `architecture-sources` and `spec-sources`, without it.
 It writes no other setting without it, and no setting of the whole deployment.
 `dispatch config set new-issue '{"label":"new","session":"sess-1"}'` sets the deployment's new-issue defaults; `unset` restores the environment defaults.
-`dispatch config get delivery` reads the deployment's delivery settings, and `dispatch config set delivery '<JSON object>'` replaces them.
-Read the current delivery record first: the replacement clears optional fields it omits.
 A setting Dispatch cannot clear or write is refused.
 
 The dashboard's List is a live table over a project's issues, not a separate search index.
 Its Queue is Todo issues labelled `legion`, ordered by Board rank; **Start next** makes ordinary rank writes using `before` keys, as `dispatch issue-update --before <KEY>` does.
-An epic is an open root issue labelled `epic`, and the Epic column follows parent links to that root.
-Moving open selected issues into or out of an epic writes `parent`; closed selections are skipped and reported.
-Merging epics moves open direct children and open descendants reached through only closed intermediates. It posts the reason and closes the source only after all moves succeed; otherwise the source stays open and the notice identifies the failed moves.
-Closed issues keep their original parent and history.
-An epic is an ordinary table row; only while the table is grouped by epic is it the group's linked heading instead of a row inside it.
 Listings include the creator actor (`created_by`, nullable) and creation time (`created_at`).
-Bulk parent changes are ordinary independent keyed writes, at most eight in flight: a refusal does not hold the others, and each failed request retries or resumes through the shared pending-writes controls.
-New epic waits for the create's answer before registering parent changes. Start next waits for each predecessor rank write and stops at a refusal, reporting which issues did not move up; a selection already at the head of the queue is reported, not rewritten.
+Start next waits for each predecessor rank write and stops at a refusal, reporting which issues did not move up; a selection already at the head of the queue is reported, not rewritten.
 
 A command that a Dispatch spec defines, given several problems, is refused once with every problem
 listed, so the next run can fix them all. It exits 0 when it wrote or read. It exits 1 when Dispatch
@@ -350,8 +342,10 @@ The count goes in that flag alone: `--precondition-json` holds no count, and a `
 The count is the number the read printed, never the number of blocks or deletes in your own change: a document never deleted has count 0, and a write naming a count above the document's is refused `400 DELETE_COUNT_NOT_READ`, with a message that names both counts, and nothing is written.
 A call that names no count reads the document's text just before it writes and sends that read's count.
 An upload naming a token the document has moved past is refused `409 PRECONDITION_FAILED` and nothing is written: the refusal tells you to read the document again with `dispatch doc-read`, which prints the token it carries now, decide what that version says, and upload again naming that token.
-An upload that names no token is taken for now, unchecked, since older `dispatch` commands cannot name one; name it anyway, because Dispatch will refuse a replacement naming none again once every deployed command sends one.
-An upload that replaces a file or a picture names the token of the version it replaces the same way: `dispatch doc-read` of the file prints its latest version's `Document token: sha256:…` line in the header, before the file's text, and an upload naming any other token is refused `409 PRECONDITION_FAILED` as a document's is; a named version's read prints its hash as `Content: sha256:…` instead.
+An upload that names no token is refused `428 PRECONDITION_REQUIRED` (`400` under `/api/v1`) and nothing is written, and the refusal says how to read and name the token.
+An upload over a document whose content does not fit Dispatch's block schema (a read of it answers `DOC_SCHEMA`), or over a file at the issue's plan or Verification name that Markdown turns into a document, has no token to name and is taken without one.
+An upload over a document that holds content of a newer Dispatch is refused `409 DOC_NEWER_CONTENT` and nothing is written.
+An upload that replaces a file or a picture names the token of the version it replaces the same way, and one that names none is taken unchecked: `dispatch doc-read` of the file prints its latest version's `Document token: sha256:…` line in the header, before the file's text, and an upload naming any other token is refused `409 PRECONDITION_FAILED` as a document's is; a named version's read prints its hash as `Content: sha256:…` instead.
 An upload under a name the owner holds, without `--force`, is refused before the upload is sent, and the refusal prints no token: for a file or a picture it names `--force` with the token your own `dispatch doc-read` printed, or `--force` alone where the version standing under the name states no token; for an upload of another kind than the name holds (Markdown is a document, PNG, JPEG, GIF or WebP bytes a picture, anything else a file) it names another name, since Dispatch keeps one kind under one name.
 The command checks a Markdown text before it reads which names the owner holds, with a round trip to Dispatch that stores nothing.
 A text that check refuses for the text alone gets that refusal under a held name, as it does under a new one, even where the name holds a file or a picture.
@@ -376,7 +370,7 @@ A choice you made yourself is a `decision` block in the spec's `## Decisions` pa
 first, then its reason and the options you weighed. Its attributes are `shaped`, the spec blocks
 the choice shaped; `from_ask`, the answered ask it carries out; `uncertainty` (`low`, `medium` or
 `high`) with `uncertainty_reason`; and `replaced`, set on a decision that is no longer the design.
-It asks nothing, and the person reviews it in the Decisions view of the issue's Conversation tab
+It asks nothing, and the person reviews it on the issue's Decisions tab
 (`/issues/<key>/decisions`).
 A person's answered ask is their decision: it stays in the spec, and your reading of it goes inside
 it as a `:::reading` block. An edit of what the ask asks does not last: Dispatch writes the decided
@@ -397,8 +391,8 @@ change. If text that a person was editing in the browser is settled into the sam
 approval does not carry, and the request goes back to its agent.
 Any other later version leaves the approval stale, unless Dispatch carries the approval to it.
 Dispatch carries it when that version's text is the approved text, or when every change in
-it is a reading inside a decision or an answered ask, an ask block attribute the server owns, or
-the write of Dispatch's decisions step. Dispatch then records the approval in the person's name at
+it is a reading inside a decision or an answered ask, or an ask block attribute the server owns.
+Dispatch then records the approval in the person's name at
 the new version, so request nothing for it. When an answer means text outside the block must
 change, rewrite that text and request approval again with a one-sentence `--summary` naming what
 changed since the earlier approval; the card shows that approval and a **Show diff** control that
@@ -471,9 +465,10 @@ While you hold an issue's claim, a person's answers, comments and messages on th
 directly too: their answer, hand-back or resolution of an ask, their new, edited, resolved or
 reopened comment, and their message. A new comment that mentions you arrives once, as the mention,
 when the mention reached you; when the mention's send fails, the comment still reaches you
-directly. A message a person sends to one session reaches only that session. Dispatch reads the
-claim when it sends the event, so whoever holds the claim then receives it. An event that also
-reaches you as a follower, an author or the issue's route arrives once.
+directly. A message a person sends to one session reaches only that session. By default Dispatch
+reads the claim when it sends the event, so whoever holds the claim then receives it. On a server
+with `DISPATCH_RECIPIENTS_AT_COMMIT` on, it is whoever held the claim when the event was written.
+An event that also reaches you as a follower, an author or the issue's route arrives once.
 
 When an issue has no route and no session holds its claim, a person's comment on it, and its edit,
 reach every session that wrote the issue's spec, by the same mention rule.
@@ -490,10 +485,13 @@ Where you have seen a later edit time for a comment's ID, an earlier one or none
 Read the comment by its ID before you act, also when the attempt number is higher.
 A comment that was never edited has no edit time.
 
-Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every event on the issue.
+Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every event on the issue but `check_in.changed` (below).
 For example, `notifications.dispatch.issue.LEGION.LEGION-42.>` receives events for `LEGION-42`.
 The legacy topic `notifications.dispatch.issue.<KEY>.>` also receives those events.
 A Legion run's records, `step.recorded` and `plan.recorded`, are no events of the issue: they go out on `notifications.dispatch.record.<PROJECT>.<KEY>.>`, and your plugin shows them only to a Legion controller.
+A check-in reminder, `check_in.reminded`, is also a record of the issue and no event of the issue: its `issue_key` is null, `payload.issue` names the issue, and Dispatch publishes it on no topic.
+A `check_in.changed` event reaches only the sessions that its payload names (`session_id`, `previous_session_id`), on each one's own inbox topic and on no topic of the issue.
+Your plugin shows you no card for it and starts no turn.
 A person's changes also reach the session on the issue's route.
 A write suggests the project-qualified topic when the client can read your subscriptions and none covers the issue.
 
@@ -661,6 +659,22 @@ goes to the message route, which refuses a deleted message, or one of another is
 words. Against a Dispatch server older than `under`, the command reports that the item was written
 at the top of the issue instead.
 
+## Live issue lists in documents
+
+Put a query URL in a paragraph of its own to show a live issue table in a document.
+
+```text
+dispatch://issues?project=CORE&project=OTHER&status=todo&status=in_progress&label=verified&priority=P2
+```
+
+Repeat `project`, `status`, or `priority` to match any of those values in that field.
+Repeat `label` to require every listed label. Priority takes `P0`, `P1`, `P2`, `P3`, or `none`.
+Percent-encode spaces and other reserved characters in values. A query with no status
+shows matches across all statuses.
+
+Each reader sees only the issues they can access. The query line remains in the Markdown,
+and it creates no reference graph edges.
+
 ## The HTTP API
 
 The `dispatch` commands cover everyday work. For anything else, the [HTTP API reference](/legion/dispatch/reference/api/)
@@ -679,8 +693,8 @@ and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an 
 `GET` and `PUT /api/v2/settings/delivery`,
 `GET /api/v2/projects/{key}/legion/board`, `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
-no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
-`DELETE` take no `Idempotency-Key`.
+no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they do not
+declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built with the Go
@@ -690,12 +704,13 @@ tag `testhooks`, serves, keep their `/api/v1` rules the same way.
 carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route that
 answers for it (or `GET /api/v2`). Its routes go one by one, and a request under `/api/v1` that no
 route serves answers `410 API_V1_ENDED`, which says how to update the `dispatch` command
-([HTTP API v1](/legion/dispatch/reference/api-v1/)). The `dispatch` command still calls `/api/v1`
+([HTTP API v1](/legion/dispatch/reference/api-v1/)). A request at a route that `/api/v2` has no longer
+answers `410 API_ROUTE_ENDED`, which names the route to use in its place, or says that none took it. The `dispatch` command still calls `/api/v1`
 at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 
 Named `dispatch` commands send `POST` and `PATCH` calls under a key, except the requests below.
-`dispatch artifact-delete`, `dispatch delete-message`, and `dispatch follow` and `dispatch unfollow` with `--ask`, send their `PUT` or `DELETE` under one too.
+`dispatch artifact-delete`, `dispatch claim`, `dispatch delete-message`, and `dispatch follow` and `dispatch unfollow` with `--ask`, send their `PUT` or `DELETE` under one too.
 The `dispatch delivery-rank` and `dispatch next-issue` POSTs are unkeyed reads, not writes that can remain unsettled.
 `dispatch api` and `dispatch config` send a new key with each `PUT` or `DELETE` to `/api/v2` whose route reads one, but do not repeat the request under it after a lost answer.
 Their other requests carry no key.
@@ -747,6 +762,10 @@ answer over 1 MiB, or a success holding a comment or an issue message deleted be
 a document version a delete renamed, or, while a project is private, an answer or a refusal that names
 no project and that your person or another of their agents got), the first answer's status and the code
 `ANSWER_NOT_KEPT`.
+A repeat of a graph write (a lens, finding, risk, constraint, pointer, node state, settle or
+pre-mortem conversion) whose first answer was a 4xx runs again, since that refusal is not kept, and
+a kept success of one that names a node of the graph you may not read now answers the first
+answer's status and `ANSWER_NOT_KEPT`.
 When the write landed but Dispatch has no answer to give for it (`409 KEY_COMMITTED`, or a replayed
 2xx reading `ANSWER_NOT_KEPT`), the command exits 0 and says it was made: read it back to see it.
 `dispatch issue blocker add` and `dispatch issue blocker remove` instead exit 1 when the write's answer is lost.
@@ -763,7 +782,7 @@ untyped or non-JSON one; a bodiless 204 or 205 is one; not one without exactly i
 which Dispatch names back on every answer to a write), or on a final refusal that echoes exactly its
 request key: `Idempotency-Replayed: ?1` (also a recovery replay), `422 KEY_REUSED` (every attempt of
 one command sends the same bytes, so a key held for another request was never claimed by this one),
-or a fresh answer that has a stored 4xx other than 401, 408 or 429, or is
+or a fresh answer that has a stored 4xx other than 401, 408 or 429 (on a graph write such a 4xx is final though not stored: it wrote nothing), or is
 `503 CHECK_STATES_UNSETTLED`, and is none of `KEY_IN_FLIGHT`, `KEY_COMMITTED` or `KEY_REUSED`.
 This holds once every Dispatch replica runs `b1c42d1d7d`.
 `503 CHECK_STATES_UNSETTLED` is a `test` handoff whose wait for its issue's check states ran out, from a Dispatch whose `test` handoff waits for them.
@@ -849,9 +868,10 @@ starts the command. It trades again only when the token has less than five minut
 after Dispatch answers `401 BROKER_TOKEN_NOT_ACTIVE`. After that answer, it sends the request once
 more with the new token.
 
-The proxy sends two kinds of request, and refuses every other one:
+The proxy sends three kinds of request, and refuses every other one:
 
 - a GET whose path starts with `/api/` or is exactly `/metrics`, with or without a query string
+- a GET of `/assets/<name>.js.map`, the source map of a script of the web page, which `dispatch api` does not read
 - a POST to `/api/v2/issues/<key>/comments` or `/api/v1/issues/<key>/comments` that carries an
   `Idempotency-Key` header
 

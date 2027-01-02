@@ -1,8 +1,8 @@
 {
   "base": "pass.json",
   "edits": [
-    {"path":["decisions",2,"decided_at"],"value":"2026-12-07T10:00:06.3Z"},
-    {"path":["decisions",3,"decided_at"],"value":"2026-12-07T10:00:07.1Z"},
-    {"path":["label_writes",0,"written_at"],"value":"2026-12-07T10:00:06.6Z"}
+    { "path": ["decisions", 2, "decided_at"], "value": "2026-12-07T10:00:06.3Z" },
+    { "path": ["decisions", 3, "decided_at"], "value": "2026-12-07T10:00:07.1Z" },
+    { "path": ["label_writes", 0, "written_at"], "value": "2026-12-07T10:00:06.6Z" }
   ]
 }

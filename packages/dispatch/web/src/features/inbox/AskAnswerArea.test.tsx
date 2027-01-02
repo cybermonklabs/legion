@@ -15,9 +15,9 @@ import { api } from "../../api/client";
 import type { Agent, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { EMPTY_DRAFT_REFUSAL } from "../writes/draft-store";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
-import { EMPTY_DRAFT_REFUSAL } from "./draft-store";
 
 const planner: Agent = {
   capabilities: ["steer"],
@@ -291,7 +291,9 @@ test("the reply box under an answered ask posts the picked session as a mention"
     expect(posted).toEqual([]);
 
     await pickPlanner(view, field, "Over to ");
-    expect(view.getByRole("list", { name: "Mention targets" }).textContent).toContain("session:A");
+    expect((await view.findByRole("list", { name: "Mention targets" })).textContent).toContain(
+      "session:A"
+    );
     await userEvent.setup().click(send);
     await waitFor(() =>
       expect(posted).toEqual([{ ask_id: "ask-1", body: `Over to ${PLANNER_MENTION}` }])

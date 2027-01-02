@@ -57,7 +57,7 @@ func TestAnUnconfirmedRoutineExpiryDoesNotHoldLaterKeptMail(t *testing.T) {
 	start := time.Now().Truncate(time.Millisecond)
 	routine := storeExpiryOrderCopy(t, ctx, reader, lane, 41, contracts.ControllerDeliveryRoutine, start.Add(-time.Hour-time.Minute))
 	later := storeExpiryOrderCopy(t, ctx, reader, lane, 42, contracts.ControllerDeliveryDeliberate, start.Add(-time.Hour+10*time.Second))
-	require.True(t, start.Before(keptCopyDeadline(later)))
+	require.True(t, start.Before(bus.KeptCopyDeadline(later, listenerRoleKeepWindow)))
 
 	cfg := original.config
 	publish := cfg.publishExpiryNotice
@@ -114,7 +114,7 @@ func TestAnUnconfirmedRoutineExpiryDoesNotHoldLaterKeptMail(t *testing.T) {
 	}
 
 	afterDeadline := start.Add(bus.KeptRoleClaimWindow + time.Second)
-	require.True(t, keptCopyDeadline(later).Before(afterDeadline))
+	require.True(t, bus.KeptCopyDeadline(later, listenerRoleKeepWindow).Before(afterDeadline))
 	_, err = walkExpiryOrder(t, ctx, restarted.config, lane, holder, afterDeadline)
 	require.NoError(t, err)
 	notices, err := readStored(ctx, reader, expirySubject)
@@ -205,10 +205,10 @@ func TestKeptWalkRetriesLaterOwedExpiryWhileRoutineParkingIsRefused(t *testing.T
 	require.Equal(t, deliberate.Sequence, originalNotice.Sequence)
 	owed, err := reader.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
 	require.NoError(t, err)
-	require.NotNil(t, owed.Cursor.Progress)
-	require.Len(t, owed.Cursor.Progress.Owed, 2)
-	require.Equal(t, routine.Sequence, owed.Cursor.Progress.Owed[0].Sequence)
-	require.Equal(t, deliberate.Sequence, owed.Cursor.Progress.Owed[1].Sequence)
+	deferred := owed.Cursor.Deferred()
+	require.Len(t, deferred, 2)
+	require.Equal(t, routine.Sequence, deferred[0].Through)
+	require.Equal(t, deliberate.Sequence, deferred[1].Through)
 
 	cfg = writer(seedParking)
 	originalNotice, parkingErr, expiryErr = bus.KeptCopyExpiry{}, nil, nil
@@ -220,8 +220,8 @@ func TestKeptWalkRetriesLaterOwedExpiryWhileRoutineParkingIsRefused(t *testing.T
 	require.NoError(t, err)
 	after, err := reader.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
 	require.NoError(t, err)
-	t.Logf("healed only expiry subject=%s deliberate_source=%d routine_source=%d cursor=%d progress=%+v expiry_count=%d",
-		expirySubject, deliberate.Sequence, routine.Sequence, after.Sequence, after.Cursor.Progress, len(notices))
+	t.Logf("healed only expiry subject=%s deliberate_source=%d routine_source=%d cursor=%d gaps=%+v expiry_count=%d",
+		expirySubject, deliberate.Sequence, routine.Sequence, after.Sequence, after.Cursor.Gaps, len(notices))
 	require.False(t, after.Cursor.Finished(routine.Sequence))
 	if len(notices) != 1 || !after.Cursor.Finished(deliberate.Sequence) {
 		t.Errorf("routine parking still refused and held the later deliberate expiry: notices=%d, cursor=%+v", len(notices), after.Cursor)

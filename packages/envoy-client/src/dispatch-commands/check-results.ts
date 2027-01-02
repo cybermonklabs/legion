@@ -181,7 +181,7 @@ function branchPassStandsText(
         ? undefined
         : `A pass stands: no, as the newest result is fail ${failed.id} at ${pass.commit ?? failed.commit_sha}`;
     case "no_result":
-      return "A pass stands: no, as no result counts at a commit that holds the merge";
+      return "A pass stands: no, as no result qualifies for this check";
     case "pass_and_fail":
       return passed === undefined || failed === undefined
         ? undefined
@@ -197,7 +197,7 @@ function branchPassStandsText(
     case "deploy_not_merged":
       return deploy === undefined
         ? undefined
-        : `A pass stands: not known, as ${program} runs ${deploy.commit} since ${deploy.deployed_at}, which does not hold the merge`;
+        : `A pass stands: not known, as ${program} has run ${deploy.commit} since ${deploy.deployed_at}, and Dispatch did not place that commit at what the check is compared with`;
     case "no_result_from_deploy":
       return deploy === undefined
         ? undefined

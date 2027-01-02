@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI document of `/api/v2` lists the refusal code `API_ROUTE_ENDED` with the status 410. A request gets it at a route that `/api/v2` had and has no longer, in place of `404 NO_ROUTE`.
+time: 2027-01-01T01:50:00.000000000Z
+custom:
+  Issue: INFRA-10462

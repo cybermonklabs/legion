@@ -13,6 +13,13 @@
       ]
     },
     {
+      "kind": "oidc",
+      "clients": ["go", "typescript"],
+      "variables": [
+        { "name": "AGENT_SECRETS_MACHINE_TOKEN_FILE", "example": "/var/run/secrets/oidc/token" }
+      ]
+    },
+    {
       "kind": "metadata",
       "clients": ["go", "typescript"],
       "variables": [

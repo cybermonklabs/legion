@@ -40,7 +40,7 @@ func TestEachCommitRouteRefusesEveryOtherLength(t *testing.T) {
 		strings.Repeat("a", 39), strings.Repeat("a", 41), strings.Repeat("a", 63), strings.Repeat("a", 65),
 		strings.ToUpper(sha256Commit),
 	} {
-		if response := testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody("k1", "pass", commit, map[string]any{"role": "tester"})); response.Code != http.StatusBadRequest {
+		if response := testserver.RecordResultAsRole(t, rig.Handler, rig.Issue, "tester", apitest.ResultBody("k1", "pass", commit, nil)); response.Code != http.StatusBadRequest {
 			t.Errorf("a result at %q answered %d %s, want 400", commit, response.Code, response.Body.String())
 		}
 		if response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+rig.Issue+"/checks?at="+commit, nil, "alice"); response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "INVALID_QUERY" {

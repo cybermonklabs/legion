@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -53,7 +54,7 @@ type agentConversationRead struct {
 	Unread  bool                       `json:"unread,omitempty"`
 }
 
-func (s *Server) createMessage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createMessage(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.MessageRecovery]) {
 	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -63,14 +64,13 @@ func (s *Server) createMessage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.postIssueMessage(w, r, actor, human, input)
+	s.postIssueMessage(w, r, actor, human, input, recovery)
 }
 
-func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input core.CreateMessageInput) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.postIssueMessage(w, r, actor, human, input)
-		})
+func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input core.CreateMessageInput, recovery core.RecoveryHandle[core.MessageRecovery]) {
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.postIssueMessage(w, r, actor, human, input, recovery)
+	}) {
 		return
 	}
 	var err error
@@ -95,7 +95,7 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 	if input.SearchIntake {
 		input.BeforeCommit = s.confirmSearchIntakeDestination
 	}
-	message, advice, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
+	message, advice, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor, &recovery)
 	if err != nil {
 		var rejected *pgconn.PgError
 		if input.SearchIntake && errors.As(err, &rejected) && rejected.ConstraintName == "search_intake_relay_ready" {
@@ -106,7 +106,7 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(issueMessageResponse{
+	routing.WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(issueMessageResponse{
 		ShapedMessage: NewShapedMessage(message, texttrees.Wanted(r)), People: people,
 	}, advice))
 }
@@ -143,7 +143,7 @@ func (input CreateAgentMessageInput) MessageTo(sessionID string) core.CreateMess
 	}
 }
 
-func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.MessageRecovery]) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
@@ -153,18 +153,17 @@ func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.sendAgentMessage(w, r, actor, input)
+	s.sendAgentMessage(w, r, actor, input, recovery)
 }
 
 func hasLiveViewMessageSource(r *http.Request) bool {
 	return slices.Equal(r.Header.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchLiveViewMessageSource})
 }
 
-func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input CreateAgentMessageInput) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.sendAgentMessage(w, r, actor, input)
-		})
+func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input CreateAgentMessageInput, recovery core.RecoveryHandle[core.MessageRecovery]) {
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.sendAgentMessage(w, r, actor, input, recovery)
+	}) {
 		return
 	}
 	session := r.PathValue("session_id")
@@ -175,7 +174,7 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), session)
+	seen, err := s.SeesAgent(r.Context(), w, session)
 	if err == nil && messageInput.InReplyTo != nil {
 		err = s.requireReadReplyParent(r.Context(), *messageInput.InReplyTo)
 	}
@@ -188,7 +187,7 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
 		messageInput.SendRequestKey = &claim.Logical
 	}
-	message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)
+	message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor, &recovery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -198,11 +197,11 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	if !seen {
 		core.WithholdWriteRecipients(r.Context())
 	}
-	core.WriteJSON(w, http.StatusCreated, NewShapedMessage(message, texttrees.Wanted(r)))
+	routing.WriteJSON(w, http.StatusCreated, NewShapedMessage(message, texttrees.Wanted(r)))
 }
 
 func (s *Server) requireReadReplyParent(ctx context.Context, id string) error {
-	reads, err := s.ReadsRow(ctx, core.ProjectPathMessageForAPI, core.StepPath{"id": id})
+	reads, err := s.ReadsRow(ctx, routing.ProjectPathMessage, core.StepPath{"id": id})
 	if err == nil && !reads {
 		err = conversationkit.ErrReplyParentOutsideConversation
 	}
@@ -230,10 +229,10 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), r.PathValue("session_id"))
+	withheld, err := core.AttemptsWithheld(r.Context(), s.Deps.Store.Pool, message.ID)
 	if err == nil && message.ReplyBlock != nil {
 		var reads bool
-		if reads, err = s.ReadsRow(r.Context(), core.ProjectPathMessageForAPI, core.StepPath{"id": message.ID}); !reads {
+		if reads, err = s.ReadsRow(r.Context(), routing.ProjectPathMessage, core.StepPath{"id": message.ID}); !reads {
 			message.ReplyBlock = nil
 		}
 	}
@@ -241,12 +240,11 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !seen {
+	if withheld {
 		core.WithholdWriteRecipients(r.Context())
-		message.Deliveries = core.AttemptsAsCommitted(message.Deliveries)
 	}
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
-	core.WriteJSON(w, http.StatusCreated, NewShapedMessage(message, texttrees.Wanted(r)))
+	routing.WriteJSON(w, http.StatusCreated, NewShapedMessage(message, texttrees.Wanted(r)))
 }
 
 func (s *Server) replayIssueMessage(w http.ResponseWriter, r *http.Request, point core.MessageRecovery, stored []byte) {
@@ -375,7 +373,7 @@ func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, trees)
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *Server) getMessageThread(w http.ResponseWriter, r *http.Request) {
@@ -384,7 +382,7 @@ func (s *Server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, texttrees.Wanted(r))
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *Server) readableMessageThread(w http.ResponseWriter, r *http.Request) (messageRead, bool) {
@@ -398,10 +396,8 @@ func (s *Server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 // may not read that one gets missing: the thread stands on it.
 func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string, missing error) (messageRead, bool) {
 	ctx := r.Context()
-	var rootID string
-	if err := s.Deps.Store.Pool.QueryRow(ctx, core.MessageThreadCTE+`
-		select id::text from thread where in_reply_to is null
-	`, id).Scan(&rootID); err != nil {
+	rootID, err := conversationkit.MessageThreadRoot(ctx, s.Deps.Store.Pool, id, &id)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return messageRead{}, false
 	}
@@ -567,7 +563,7 @@ func (s *Server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, result)
+		routing.WriteJSON(w, http.StatusOK, result)
 		return
 	}
 	roots, err := s.issueRootMessages(r.Context(), r.PathValue("key"))
@@ -581,7 +577,7 @@ func (s *Server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	messagesAtTheCut(r.Context(), result, asof.ElementsOf(""), trees)
-	core.WriteJSON(w, http.StatusOK, result)
+	routing.WriteJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) issueRootMessages(ctx context.Context, key string) ([]model.Message, error) {
@@ -702,7 +698,7 @@ func (s *Server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, result)
+	routing.WriteJSON(w, http.StatusOK, result)
 }
 
 func conversationViewer(ctx context.Context, q store.Queryer) (model.Viewer, error) {
@@ -723,6 +719,7 @@ func (s *Server) agentConversations(ctx context.Context, actor model.Actor, sess
 	if err != nil {
 		return nil, 0, err
 	}
+	access.KeepReader(ctx, viewer)
 	statements := everyAgentConversation
 	if !access.SeesEveryRow(viewer) {
 		statements = seenAgentConversations
@@ -922,8 +919,9 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q core.Queryer, see
 	var seedID string
 	var seed bool
 	var body, block *string
+	var reader []byte
 	for rows.Next() {
-		message, err := conversationkit.ScanMessage(rows, &seedID, &seed, &body, &block)
+		message, err := conversationkit.ScanMessage(rows, &seedID, &seed, &body, &block, &reader)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -938,6 +936,9 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q core.Queryer, see
 		return nil, nil, err
 	}
 	rows.Close()
+	if err := access.KeepArgument(ctx, reader); err != nil {
+		return nil, nil, err
+	}
 	deliveries, err := s.LoadMessageDeliveries(ctx, q, replyIDs)
 	if err != nil {
 		return nil, nil, err
@@ -973,8 +974,9 @@ var messageReplyChainsQuery = `
 		reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
 		select ` + conversationkit.MessageColumns + `, seed_id::text, seed,
 		       ` + refs.ScopeColumn("message", "listed.id", "$2") + `,
-		       ` + refs.ReplyBlockScopeColumn("listed.replies_to_block", "$2") + `
+		       ` + refs.ReplyBlockScopeColumn("listed.replies_to_block", "$2") + `,
+		       ` + core.ReplyVisibility + `
 		from listed
-		where seed or not ` + access.ViewerFlag(core.ReplyVisibility, "private") + ` or ` + access.MessageClause("listed", core.ReplyVisibility) + `
+		where seed or ` + access.EveryRowSeen(core.ReplyVisibility) + ` or ` + access.MessageClause("listed", core.ReplyVisibility) + `
 		order by created_at, id
 	`

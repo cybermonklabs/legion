@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -463,7 +463,7 @@ func (w *walkTwinWorld) meaningListRead(t *testing.T, target string, handler htt
 	var capped bool
 	var degraded string
 	if strings.HasPrefix(target, "/api/v2/") {
-		page := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+		page := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 		results, total, reachable, capped, degraded = page.Items, page.Total, page.Reachable, page.TotalCapped, page.Degraded
 	} else {
 		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
@@ -525,7 +525,7 @@ func (w *walkTwinWorld) relatedWith(t *testing.T, handler http.Handler) walkTwin
 }
 
 func walkTwinPresentForms(kind string) []struct{ name, target string } {
-	query := "q=" + url.QueryEscape(walkTwinQuery) + "&kind=" + kind + fmt.Sprintf("&limit=%d", apiMoveSearch.SearchMaxLimitForTest)
+	query := "q=" + url.QueryEscape(walkTwinQuery) + "&kind=" + kind + fmt.Sprintf("&limit=%d", apisearch.SearchMaxLimitForTest)
 	v1, v2 := "/api/v1/search/results?"+query, "/api/v2/search-results?"+query
 	return []struct{ name, target string }{
 		{"no project", v1},
@@ -779,15 +779,16 @@ func TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk(t *test
 	wait()
 }
 
-// TestHiddenVectorsChangeNoPastMeaningResultOfAnApproximateWalk holds what
-// TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk does, for a search at a past time.
-func TestHiddenVectorsChangeNoPastMeaningResultOfAnApproximateWalk(t *testing.T) {
+// TestHiddenVectorsChangeNoPastMeaningResultAndItWalksNoGraph holds what
+// TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk does, for a search at a past time, which
+// walks no graph: at the settings whose walk of the present misses rows an exact read finds, as that
+// test holds them to, a search at a past time answers what the exact read answers.
+func TestHiddenVectorsChangeNoPastMeaningResultAndItWalksNoGraph(t *testing.T) {
 	t.Parallel()
 	compare, wait := walkTwinsSideBySide(t)
 	compare("search at a past time", func(t *testing.T, fixture, twin *walkTwinWorld) {
 		for _, kind := range []string{"issue", "ask", "message"} {
-			approximate := false
-			query := "/api/v1/search/results?q=" + url.QueryEscape(walkTwinQuery) + "&kind=" + kind + fmt.Sprintf("&limit=%d", apiMoveSearch.SearchMaxLimitForTest)
+			query := "/api/v1/search/results?q=" + url.QueryEscape(walkTwinQuery) + "&kind=" + kind + fmt.Sprintf("&limit=%d", apisearch.SearchMaxLimitForTest)
 			for _, form := range []struct{ name, target string }{
 				{"no project", query}, {"one project", query + "&project=HOME"},
 			} {
@@ -801,13 +802,12 @@ func TestHiddenVectorsChangeNoPastMeaningResultOfAnApproximateWalk(t *testing.T)
 						}
 						if settings.lowered {
 							exact := fixture.meaningListWith(t, testserver.WithAsOf(t, form.target, fixture.cut), fixture.exact, reader)
-							approximate = approximate || !slices.Equal(got.named, exact.named)
+							if !slices.Equal(got.named, exact.named) {
+								t.Errorf("%s answered\n  %v\nwhere an exact read answered\n  %v", what, got.named, exact.named)
+							}
 						}
 					}
 				}
-			}
-			if !approximate {
-				t.Errorf("the %s arm at the cut at the lowered settings answered what an exact read answers in every form, so no compared read walked approximately", kind)
 			}
 		}
 	})

@@ -272,10 +272,12 @@ func TestEachRenderStateRollsThroughItsOwnAnnotation(t *testing.T) {
 		require.NoError(t, err)
 		return got
 	}
-	release := annotations(t, defaultRenderInput(t))
+	base := defaultRenderInput(t)
+	base.StaticPublishDeny = fanoutDenies
+	release := annotations(t, base)
 	callouts := map[string]natslayout.Step{release[core.AuthCalloutAnnotation]: natslayout.StepNone}
 	for _, step := range layoutSteps {
-		a := defaultRenderInput(t)
+		a := base
 		a.Layout = step
 		got := annotations(t, a)
 		require.NotContains(t, callouts, got[core.AuthCalloutAnnotation], "%s and %q carry one callout annotation", step, callouts[got[core.AuthCalloutAnnotation]])

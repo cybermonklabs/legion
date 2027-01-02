@@ -38,7 +38,7 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 
 	later := writeDebtTestMessage(t, rig, "session:"+session, "A later word for s-day.")
 	waitFor(t, "the later message on the issue's topic family", func() bool {
-		return rig.published.tookOn(contracts.LegacyDispatchIssueSubject(relayIssue, "message.created"), *later.EventID)
+		return rig.published.tookOn(contracts.DispatchIssueSubject("TT", relayIssue, "message.created"), *later.EventID)
 	})
 	atRest("the holder resting after reading the later message behind the mention")
 	if sends := listener.sendsUnder(later.DedupeID); len(sends) != 0 {
@@ -129,7 +129,7 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 			if row.published {
 				created := eventOfPost(t, rig.database, "comment.created", comment)
 				if _, err := rig.database.Pool.Exec(ctx, `
-					update events set published_at = now(), next_attempt_at = null where id = $1
+					update event_delivery_state set published_at = now(), next_attempt_at = null where id = $1
 				`, created); err != nil {
 					t.Fatalf("publish the comment's event as an older build's outbox records it: %v", err)
 				}
@@ -384,7 +384,7 @@ func TestADeliveredRetryLeavesTheLaterPostsFree(t *testing.T) {
 				with held as (
 					update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1 returning event_id
 				)
-				update events set next_attempt_at = now() + interval '1 hour'
+				update event_delivery_state set next_attempt_at = now() + interval '1 hour'
 				where id = (select event_id from held) and published_at is null
 			`, first.ID); err != nil {
 				t.Fatalf("back attempt 1 and its event off for an hour: %v", err)

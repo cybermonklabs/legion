@@ -896,29 +896,48 @@ func controllerNoticesOf(t *testing.T, pool *store.Pool, issue string) int {
 	return notices
 }
 
-// An earlier release queued controller notices of kinds this one no longer sends. The lane settles
-// each without sending it, so a row left by that release neither waits on a retry nor fails.
-func TestAQueuedControllerNoticeOfAKindNoLongerSentIsSettledUnsent(t *testing.T) {
+// An earlier release queued notices of kinds this one no longer sends. The lane settles each without
+// sending it, so a row left by that release neither waits on a retry nor fails.
+func TestAQueuedNoticeOfAKindNoLongerSentIsSettledUnsent(t *testing.T) {
 	t.Parallel()
-	const settled = "outbox: a queued controller notice of a kind this daemon no longer sends is settled unsent"
+	const settled = "outbox: a queued notice of a kind this daemon no longer sends is settled unsent"
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	clock := microClock()
 	var logs syncBuffer
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: &outboxDispatch{}, log: slog.New(slog.NewJSONHandler(&logs, nil)),
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	kinds := []string{"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
-		"pod-wait-held", "update-stalled", "memory-guard-kill", "production-check-held", "core-obligation-controller", "tree-stalled"}
-	for _, kind := range kinds {
+	type notice struct {
+		lane          record.OutboxKind
+		kind, payload string
+	}
+	leftover := []notice{
+		{record.OutboxKindNotice, "pr-merged", `{"kind":"pr-merged","role":"architect","reason":"pull request #42 merged at c0de"}`},
+		{record.OutboxKindNotice, "checks-red", `{"kind":"checks-red","role":"architect","phase":"testing","reason":"the head conflicts with main"}`},
+		{record.OutboxKindControllerNotice, "held", `{"kind":"held","role":"planner","phase":"planning"}`},
+	}
+	for _, kind := range []string{"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
+		"pod-wait-held", "update-stalled", "memory-guard-kill", "production-check-held", "core-obligation-controller", "tree-stalled"} {
+		leftover = append(leftover, notice{record.OutboxKindControllerNotice, kind, `{"kind":"` + kind + `"}`})
+	}
+	var kinds []string
+	for _, row := range leftover {
+		kinds = append(kinds, row.kind)
 		if _, err := pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'LEGION', jsonb_build_object('kind', $2::text), 0, $3, '')`,
-			string(record.OutboxKindControllerNotice), kind, clock.Now().Add(-time.Minute)); err != nil {
-			t.Fatalf("queue the %s controller notice an earlier release wrote: %v", kind, err)
+			values ($1, 'LEGION', $2::jsonb, 0, $3, '')`, string(row.lane), row.payload, clock.Now().Add(-time.Minute)); err != nil {
+			t.Fatalf("queue the %s %s an earlier release wrote: %v", row.kind, row.lane, err)
 		}
 	}
 	runLanes(t, runner, clock)
+	runner.wake("LEGION", record.OutboxKindNotice)
 	runner.wake("LEGION", record.OutboxKindControllerNotice)
-	testwait.Eventually(t, "every controller notice of a retired kind settled", func() bool { return controllerNoticesOf(t, pool, "LEGION") == 0 })
+	testwait.Eventually(t, "every notice of a retired kind settled", func() bool {
+		var left int
+		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = 'LEGION'`).Scan(&left); err != nil {
+			t.Fatalf("count the notices still queued: %v", err)
+		}
+		return left == 0
+	})
 	lines := loggedLines(t, logs.String(), settled)
 	var logged []string
 	for _, line := range lines {

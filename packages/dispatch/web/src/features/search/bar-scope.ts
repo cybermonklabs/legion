@@ -42,7 +42,8 @@ export function scopeAtCursor(): { label: string; id: string } | undefined {
   const from = anchor instanceof Element ? anchor : (anchor?.parentElement ?? focused);
   const inside = focused.contains(from) ? from : focused;
   const block = inside.closest<HTMLElement>(BLOCK_ID_SELECTOR);
-  const text = block === null ? "" : blockText(block.textContent ?? "");
+  const named = inside.closest("pre") ?? block;
+  const text = block === null ? "" : blockText(named?.textContent ?? "");
   return text === ""
     ? undefined
     : { label: `the block “${text}”`, id: block?.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "" };

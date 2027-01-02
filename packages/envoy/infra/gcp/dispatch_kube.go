@@ -741,6 +741,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeBotStacks) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_STACKS", dispatchRepositoryList(args.MergeBotStacks)))
 	}
+	if len(args.MergeBotProfiles) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_PROFILES", dispatchMergeBotProfiles(args.MergeBotProfiles)))
+	}
 	if len(args.MergeWindowCIGateRepos) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_CI_GATE", dispatchRepositoryList(args.MergeWindowCIGateRepos)))
 	}
@@ -814,6 +817,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
 		corev1.EnvVarArgs{Name: pulumi.String(core.EnvNATSURLs), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
+	if s.nativeNATSURLs != "" {
+		appEnv = append(appEnv, valueEnv(core.EnvDispatchNativeNATSURLs, s.nativeNATSURLs))
+	}
 	if s.ownReplyInbox {
 		appEnv = append(appEnv, valueEnv("ENVOY_MACHINE_ID", s.hostname))
 	}
@@ -900,6 +906,19 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 		if args.AzureEmbedKeepWarmDeployment != nil {
 			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedKeepWarmDeployment, dispatch, "azureEmbedKeepWarmDeployment")})
+		}
+	}
+	if s.azure.rerankTimeout > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_RERANKER", "azure"),
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_RERANK_ENDPOINT"), Value: refuseDispatchSeed(args.AzureRerankEndpoint, dispatch, "azureRerankEndpoint")},
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_RERANK_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureRerankDeployment, dispatch, "azureRerankDeployment")},
+			valueEnv("DISPATCH_RERANK_TIMEOUT", s.azure.rerankTimeout.String()))
+		if s.azure.rerankEvery != nil {
+			every := "off"
+			if *s.azure.rerankEvery {
+				every = "on"
+			}
+			appEnv = append(appEnv, valueEnv("DISPATCH_RERANK_EVERY_SEARCH", every))
 		}
 	}
 	if key, ok := secrets.byVolume(dispatchAzureKeyVolume); ok {

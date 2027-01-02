@@ -311,65 +311,6 @@ func Subtree(nodes []Node, root int) []int {
 	return subtree
 }
 
-func requireListReadOnce(t testing.TB, plan json.RawMessage, subject string) {
-	t.Helper()
-	nodes := planNodes(t, plan)
-	var lists []int
-	for i, node := range nodes {
-		if node.NodeType == "Function Scan" && (node.FunctionName == "" || node.FunctionName == "unnest") {
-			lists = append(lists, i)
-		}
-	}
-	for i, node := range nodes {
-		if node.subplan != "" && (slices.Contains(lists, i) || node.RelationName != "") {
-			t.Errorf("%s: %s runs under %s, once for each row that tests it:\n%s", subject, outlineName(node), node.subplan, Outline(t, plan))
-		}
-	}
-	filtered := false
-	for top, node := range nodes {
-		except := node.NodeType == "SetOp" && node.Command == "Except"
-		anti := (node.NodeType == "Hash Join" || node.NodeType == "Merge Join") && (node.JoinType == "Anti" || node.JoinType == "Right Anti")
-		for _, list := range lists {
-			side := childOn(nodes, list, top)
-			if side < 0 {
-				continue
-			}
-			if node.NodeType == "Nested Loop" && nodes[side].ParentRelationship == "Inner" {
-				t.Errorf("%s: %s is on the inner side of a nested loop, which runs it again for each row of the outer one:\n%s",
-					subject, outlineName(nodes[list]), Outline(t, plan))
-			}
-			filtered = filtered || except || anti
-		}
-	}
-	if !filtered {
-		t.Errorf("%s: the statement filters by its list as neither a SetOp Except over it nor a hash or merge anti-join (it reads %d scans of a list):\n%s",
-			subject, len(lists), Outline(t, plan))
-	}
-}
-
-func childOn(nodes []planNode, i, top int) int {
-	for ; i >= 0; i = nodes[i].parent {
-		if nodes[i].parent == top {
-			return i
-		}
-	}
-	return -1
-}
-
-func RequireStatementReadsListOnce(t testing.TB, ctx context.Context, tx pgx.Tx, name, statement string, arguments []any,
-	parameters, literals []string) {
-	t.Helper()
-	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
-		t.Fatalf("explain %s: %v", name, err)
-	}
-	valued := OnePlan(t, raw)
-	generic := GenericPlan(t, ctx, tx, pgx.Identifier{name}.Sanitize(), statement, parameters, literals)
-	requireListReadOnce(t, valued, name+" with the values")
-	requireListReadOnce(t, generic, name+" under the generic plan")
-	t.Logf("%s, with the values:\n%s\nunder the generic plan:\n%s", name, Outline(t, valued), Outline(t, generic))
-}
-
 func Outline(t testing.TB, plan json.RawMessage) string {
 	t.Helper()
 	nodes := planNodes(t, plan)

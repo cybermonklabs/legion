@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,16 +38,26 @@ func RunRelayBeside(t *testing.T, served *api.ServerForTest) *apitest.RecordingO
 
 func runRelayBesideThrough(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher) {
 	t.Helper()
-	RunRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
+	RunRelayBesideUntil(t, served, publisher, func(f func()) { testcleanup.Add(t, f) })
 }
 
-// RunRelayBesideUntil starts a relay on the test server and passes its stop function to atEnd.
-func RunRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
+// RunRelayBesideUntil runs the outbox of served until atEnd's functions run, woken for each event by a
+// notice hub of its own.
+func RunRelayBesideUntil(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
+	t.Helper()
+	notices := apitest.NewNoticeHub(api.ServerDepsForTest(served).Store)
+	wake := notices.Hub.Wake(events.EventsChannel)
+	notices.RunUntil(t, atEnd)
+	runRelayOnWake(served, publisher, wake, atEnd)
+}
+
+func runRelayOnWake(served *api.ServerForTest, publisher outbox.Publisher, wake <-chan struct{}, atEnd func(func())) {
 	_, admitted := publisher.(AdmittedOutboxPublisher)
 	deps := outbox.Deps{
 		Store: api.ServerDepsForTest(served).Store, Publisher: publisher,
 		Broker:     api.ServerDepsForTest(served).Events,
 		Listen:     api.ServerDepsForTest(served).Store.Pool.Listener,
+		Events:     wake,
 		RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
 		Intents:                api.ServerBackgroundForTest(served).RelayIntent,
 		ControllerDeliveryGate: admitted,
@@ -199,12 +210,13 @@ func RelayOutOfItsRetriesStepping(t *testing.T, database *store.Store, step func
 			update delivery_intents
 			set created_at = case when starts_with(last_error, $2) then created_at
 			                      when starts_with(last_error, $3) then created_at - make_interval(secs => $4)
-			                      else created_at - interval '25 hours' end,
-			    first_tried_at = first_tried_at - interval '25 hours',
+			                      else created_at - interval '73 hours' end,
+			    first_tried_at = first_tried_at - case when starts_with(last_error, $2) then interval '1 hour'
+			                                           else interval '73 hours' end,
 			    next_attempt_at = now()
 			where post_id = any($1::uuid[]) and state = 'pending'
 			returning event_id)
-		update events set next_attempt_at = now()
+		update event_delivery_state set next_attempt_at = now()
 		where id in (select event_id from aged) and published_at is null
 	`, posts, contracts.NoLiveSession, model.RoleVacancyRetryPrefix, (model.IntentSendWindow + time.Hour).Seconds()); err != nil {
 		t.Fatalf("age the pending delivery intents of %v past the relay's retries: %v", posts, err)

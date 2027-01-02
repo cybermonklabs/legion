@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -492,7 +492,7 @@ func newFilteredWorld(t *testing.T) *filteredWorld {
 	options := filteredServerOptions(t, database)
 	options.Metrics, options.Clock = w.registry, w.clock
 	w.handler, _, w.deps, w.served = testserver.NewRegisteredTestServer(t, options)
-	bound := apitest.SharedWaitBound(t)
+	const bound = apitest.PastTheRun
 	(*api.ServerSearchBoundForTest(w.served)) = bound
 	w.served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 		w.mu.Lock()
@@ -687,7 +687,7 @@ type filteredResult struct {
 	filteredRan
 	what   string
 	named  []string
-	record apiMoveSearch.SearchRecordReadForTest
+	record search.SearchRecordReadForTest
 	before map[string]int64
 	passes []core.MeaningFilteredEventForTest
 }
@@ -729,7 +729,7 @@ func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunn
 	w.exact, w.passRows, w.events = of.exact, cmp.Or(of.rows, filteredAmpleRows), nil
 	searches := w.searches
 	w.mu.Unlock()
-	kinds, known := apiMoveSearch.ParseSearchKindsForTest(strings.Split(of.kind, "+"))
+	kinds, known := search.ParseSearchKindsForTest(strings.Split(of.kind, "+"))
 	if !known {
 		t.Fatalf("no search kind %q", of.kind)
 	}
@@ -738,7 +738,7 @@ func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunn
 		reader = *of.reader
 	}
 	parameters := searchkit.SearchParameters{Text: fmt.Sprintf("%s fqrun%d", filteredQuery, searches), Project: of.project, Kinds: kinds,
-		Limit: apiMoveSearch.SearchMaxLimitForTest, Viewer: reader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
+		Limit: search.SearchMaxLimitForTest, Viewer: reader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
 	of.filter.set(&parameters)
 	return &filteredRunning{
 		what:       fmt.Sprintf("a %s search of %s with %s, T %d and R %d", of.kind, filteredScope(of.project), of.filter.name, of.exact, cmp.Or(of.rows, filteredAmpleRows)),

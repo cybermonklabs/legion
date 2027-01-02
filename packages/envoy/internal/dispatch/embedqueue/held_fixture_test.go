@@ -32,6 +32,9 @@ func takeTestQueue(t *testing.T, deps Deps) (Deps, *duty.Hold) {
 		deps.Leases = storetest.RawLeases(t, deps.Store.Pool)
 	}
 	deps.Holder = uuid.New()
+	if deps.unrecorded == nil {
+		deps.unrecorded = newUnrecordedFailures()
+	}
 	hold, err := duty.TryHold(t.Context(), deps.Leases, HoldName, deps.Holder, duty.HoldOptions{
 		TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second,
 	})

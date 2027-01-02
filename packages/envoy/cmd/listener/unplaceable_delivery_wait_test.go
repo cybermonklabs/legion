@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -66,7 +67,7 @@ func TestAMessageToASessionWithNoRecordKeepsItsWaitAcrossATakeover(t *testing.T)
 				}
 			}
 
-			noRecordAgentDelivery(cfg, message, listenerTestEnvelope(contracts.LegacyAgentSubject(target), "agent-wait"), target)
+			noRecordAgentDelivery(cfg, message, listenerTestEnvelope(contracts.LegacyAgentSubject(target), "agent-wait"), target, dedupe.Attempt{})
 
 			answer := acks.answer(t, consumer, seq, row.delivered)
 			wakes, held := storedWakeCount(t, harness.client), cfg.deferredUnplaceable.size()

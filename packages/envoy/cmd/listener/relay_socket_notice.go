@@ -143,7 +143,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 		return noticeHold(withheldNoticeNotCanonical), err
 	}
 	if registered != nil {
-		shown, err := frameprojects.WithoutListenerFields(cut)
+		shown, _, err := frameprojects.WithoutListenerFields(cut)
 		if err != nil {
 			return frameUnread(err), err
 		}

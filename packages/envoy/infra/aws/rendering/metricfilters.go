@@ -54,7 +54,7 @@ var listenerCloudWatchDescriptions = map[string]string{
 	"webhook-refused": "Envoy listener refused a webhook delivery (`<source> publish refused`, answered 422, so " +
 		"every attempt is refused) or a CI write (`github ci record refused`, its `suite`, `suite event`, " +
 		"`status` or `head` form, or `github CI job attempt` or `github dropped CI run note` refused). " +
-		"A CI record past its bound with nothing to trim overflows, never settles and is answered 200. " +
+		"A CI record past its bound once packed overflows, never settles and is answered 200. " +
 		"A GitHub delivery is counted at its first refusal in each listener task; " +
 		"Dispatch's redelivery sweep asks for a 422 again for 72 hours, each later refusal logged " +
 		"`redelivery <delivery>: <action> refused` and not counted. Read " +

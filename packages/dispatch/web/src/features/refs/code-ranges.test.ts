@@ -37,6 +37,15 @@ function grow(size: number, unit: (index: number) => string): string {
   return units.join("");
 }
 
+function expectReadToItsEnd(text: string): void {
+  const code = "`code`";
+  const whole = `${text}\n\n${code}`;
+  const start = performance.now();
+  const last = codeRanges(whole).at(-1);
+  expect(performance.now() - start).toBeLessThan(3000);
+  expect(last).toEqual({ block: false, end: whole.length, start: whole.length - code.length });
+}
+
 const INSIDE = `\n${fill(" ")}x`;
 
 test.each([
@@ -73,11 +82,9 @@ test.each([
     `:::note{${grow(LONG, (index) => `a${index} `)}}\n`,
   ],
   ["one long id on a block's opener", `:::note{#${fill("a")}}\n`],
-  ["backtick runs of growing width", grow(4 * LONG, (width) => `${"`".repeat(width)} `)],
+  ["backtick runs of growing width", grow(16 * LONG, (width) => `${"`".repeat(width)} `)],
 ] as const)("%s are read in one pass", (_name, text) => {
-  const start = performance.now();
-  codeRanges(text);
-  expect(performance.now() - start).toBeLessThan(3000);
+  expectReadToItsEnd(text);
 });
 
 test.each([
@@ -87,7 +94,5 @@ test.each([
   ["a table's rule line", "|a|\n|-"],
 ] as const)("a long run of spaces in %s is read in one pass", (_name, before) => {
   const text = `${before}${" ".repeat(1 << 20)}b`;
-  const start = performance.now();
-  codeRanges(text);
-  expect(performance.now() - start).toBeLessThan(3000);
+  expectReadToItsEnd(text);
 });

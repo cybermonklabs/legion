@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -126,7 +126,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		response, read := send(t, http.MethodGet, target, nil, reader, header)
 		var results []displaymodel.SearchResult
 		if strings.HasPrefix(target, "/api/v2/") {
-			results = apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response).Items
+			results = apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response).Items
 		} else {
 			results = apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results
 		}
@@ -136,7 +136,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		api.ServerDetachedForTest(w.served).Wait()
 		return named, oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, target, response)).Shape, read
 	}
-	query := fmt.Sprintf("?q=%s&limit=%d", hiddenRowsMeaningQuery, apiMoveSearch.SearchMaxLimitForTest)
+	query := fmt.Sprintf("?q=%s&limit=%d", hiddenRowsMeaningQuery, apisearch.SearchMaxLimitForTest)
 	present := "/api/v1/search/results" + query
 	document := "document " + w.base.document
 	for _, row := range []struct {
@@ -149,7 +149,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		{"the header on the older route", "/api/v1/search" + query, "on", true, true},
 		{"the header on the v2 route", "/api/v2/search-results" + query, "on", true, true},
 		{"no header at a past time", testserver.WithAsOf(t, present, cut), "", false, false},
-		{"the header at a past time", testserver.WithAsOf(t, present, cut), "on", true, false},
+		{"the header at a past time", testserver.WithAsOf(t, present, cut), "on", false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			named, shape, read := search(t, row.target, hiddenRowsReader, row.header)

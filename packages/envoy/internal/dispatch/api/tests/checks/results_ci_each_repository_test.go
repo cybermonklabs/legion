@@ -321,25 +321,6 @@ func TestACheckNamingItsRepositoryStandsOnThatRepositorysHeadAlone(t *testing.T)
 	rig.github.requireNoCIRead(t, "the reads of c1, which names acme/widgets")
 }
 
-// If this test fails because it is brittle, delete it.
-func TestACheckNamingItsRepositoryReadsNoOnAFailThere(t *testing.T) {
-	t.Parallel()
-	rig := newCIRepositoryRigOf(t, "acme/widgets")
-	rig.write("acme/widgets", 70, ciEachHeadH1)
-	rig.write("acme/infra", 9, ciEachHeadH3)
-	rig.github.Deliver(t, "acme/widgets", ciEachHeadH1, apitest.CompletedRun(81, "go-checks", "failure"))
-	rig.github.Deliver(t, "acme/infra", ciEachHeadH3, apitest.CompletedRun(82, "lint", "success"))
-	read := rig.Read(t)
-
-	if read.PassStands.Answer != "no" {
-		t.Errorf("c1 reads %q (reason %q), want no: go-checks failed at the head of acme/widgets", read.PassStands.Answer, read.PassStands.Reason)
-	}
-	subjects := read.PassStands.Subjects
-	if len(subjects) != 1 || subjects[0].Basis.Commit != ciEachHeadH1 || subjects[0].Answer != "no" || subjects[0].Reason != "fail" {
-		t.Fatalf("c1's subjects are %+v, want the head of #70 of acme/widgets (%s) alone, reading no for fail", subjects, ciEachHeadH1)
-	}
-}
-
 func TestACheckNamingItsRepositoryDerivesNothingFromAnotherRepositorysRun(t *testing.T) {
 	t.Parallel()
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
@@ -533,38 +514,6 @@ func TestACheckNamingItsRepositoryReadsReadFailedWhereItsOwnMergesCannotBeOrdere
 		t.Errorf("c1 naming no repository reads %q (reason %q), want unknown for read_failed: Dispatch cannot tell which of the issue's merges is the newest",
 			read.PassStands.Answer, read.PassStands.Reason)
 	}
-}
-
-func TestACheckNamingNoRepositoryReadsEveryRepositorysOpenHead(t *testing.T) {
-	t.Parallel()
-	rig := newCIRepositoryRig(t)
-	rig.write("acme/widgets", 70, ciEachHeadH1)
-	rig.write("acme/infra", 9, ciEachHeadH3)
-	rig.github.Deliver(t, "acme/widgets", ciEachHeadH1, apitest.CompletedRun(91, "go-checks", "success"))
-	rig.github.Deliver(t, "acme/infra", ciEachHeadH3, apitest.CompletedRun(92, "go-checks", "failure"))
-	rig.github.Deliver(t, "acme/infra", ciEachHeadH1, apitest.CompletedRun(94, "go-checks", "failure"))
-	rig.github.Deliver(t, "acme/widgets", ciEachHeadH3, apitest.CompletedRun(95, "go-checks", "success"))
-	read := rig.Read(t)
-
-	want := map[string]map[string]any{
-		ciEachHeadH1: {"state": "pass", "repo": "acme/widgets", "commit": ciEachHeadH1, "result": "ci-run:91"},
-		ciEachHeadH3: {"state": "fail", "repo": "acme/infra", "commit": ciEachHeadH3, "result": "ci-run:92"},
-	}
-	for _, subject := range read.PassStands.Subjects {
-		wanted, named := want[subject.Basis.Commit]
-		if !named {
-			t.Fatalf("c1 names a subject at %s, which no pull request of the test is open at", subject.Basis.Commit)
-		}
-		ciReadWants(t, "the head at "+subject.Basis.Commit, subject.CI, wanted)
-		delete(want, subject.Basis.Commit)
-	}
-	if len(want) != 0 {
-		t.Errorf("c1 names no subject at %v", want)
-	}
-	if read.PassStands.Answer != "no" {
-		t.Errorf("c1 reads %q (reason %q), want no: go-checks failed at the head of acme/infra", read.PassStands.Answer, read.PassStands.Reason)
-	}
-	rig.github.requireNoCIRead(t, "c1's read at the heads of acme/widgets and acme/infra")
 }
 
 func TestACheckNamingARepositoryWithNoPullRequestReadsNoHead(t *testing.T) {

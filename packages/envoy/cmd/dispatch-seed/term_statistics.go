@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -65,7 +66,7 @@ func buildEverySearchTermStats(ctx context.Context, pool *store.Pool) error {
 		return fmt.Errorf("read whether search_term_totals carries a snapshot column: %w", err)
 	}
 	if snapshots {
-		_, err := search.RefreshEverySearchTermStats(ctx, pool)
+		_, err := search.RefreshEverySearchTermStats(ctx, pool, &search.SearchTermStatsSkip{})
 		return err
 	}
 	return buildEverySearchTermStatsBeforeSnapshots(ctx, pool)
@@ -73,7 +74,7 @@ func buildEverySearchTermStats(ctx context.Context, pool *store.Pool) error {
 
 func buildEverySearchTermStatsBeforeSnapshots(ctx context.Context, pool *store.Pool) error {
 	started := time.Now()
-	projects, err := search.SearchTermStatsProjects(ctx, pool)
+	projects, err := access.ProjectKeys(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("list the projects whose search term statistics to build: %w", err)
 	}

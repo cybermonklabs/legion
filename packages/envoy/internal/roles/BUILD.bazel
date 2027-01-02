@@ -7,6 +7,8 @@ go_library(
     srcs = [
         "buckets.go",
         "group.go",
+        "group_memory.go",
+        "group_stores.go",
         "nohooks.go",
         "roles.go",
         "testhooks.go",
@@ -35,6 +37,8 @@ go_test(
         "buckets_loss_test.go",
         "buckets_test.go",
         "forward_fence_test.go",
+        "group_memory_test.go",
+        "group_stores_test.go",
         "group_test.go",
         "roles_test.go",
     ],

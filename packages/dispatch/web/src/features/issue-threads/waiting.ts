@@ -5,7 +5,7 @@ import type { InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 
 export function waitingRows(rows: readonly MyReplyRow[] | null, key: string): MyReplyRow[] {
   const project = issueProject(key);

@@ -317,6 +317,26 @@ func TestRunningCountsWorkUntilItIsDone(t *testing.T) {
 	}
 }
 
+func TestIdleClosesOnceNothingRunsAlsoAfterAStop(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var w Work
+		requireReturned(t, "Idle before any work began", w.Idle())
+		w.Begin(2)
+		first := w.Idle()
+		w.Done()
+		requireBlocked(t, "Idle with one of two units done", first)
+		w.Done()
+		requireReturned(t, "Idle with both units done", first)
+		w.Begin(1)
+		second := w.Idle()
+		w.Stop()
+		requireBlocked(t, "Idle of work begun before the stop", second)
+		w.Done()
+		requireReturned(t, "Idle once that work was done", second)
+	})
+}
+
 func TestGoReservesEveryWorkerBeforeAnyWorkerRuns(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

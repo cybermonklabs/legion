@@ -88,17 +88,8 @@ func (c *Client) ReadHistoricalKeptMailCursor(ctx context.Context, stream Histor
 }
 
 func historicalKeptReleaseUncertain(cursor KeptRoleCursor, sequence uint64) bool {
-	if cursor.Claiming == sequence || cursor.ForwardUnconfirmed == sequence {
-		return true
-	}
-	if cursor.Progress != nil {
-		for _, copy := range cursor.Progress.Owed {
-			if copy.Sequence == sequence {
-				return copy.ForwardUnconfirmed || copy.ExpiryClaim != ""
-			}
-		}
-	}
-	return false
+	return cursor.Claiming == sequence || cursor.ForwardUnconfirmed == sequence ||
+		slices.ContainsFunc(cursor.Gaps, func(gap KeptGap) bool { return gap.Unconfirmed == sequence })
 }
 
 // HistoricalKeptReplacementHeader marks an operator-released copy whose keep expiry ends that copy.

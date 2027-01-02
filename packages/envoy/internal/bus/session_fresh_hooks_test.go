@@ -192,7 +192,7 @@ func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t 
 		const session = "ses_fresh_delete_owed_read"
 		name, info := owing(t, session)
 		deleted, err := consumers.Delete(ctx, session, nil)
-		if want := (SessionConsumerDelete{Floor: 0, CreatedAt: info.Created, Deleted: true, Owed: 3}); err != nil || deleted != want {
+		if want := (SessionConsumerDelete{Floor: 0, CreatedAt: info.Created, Deleted: true, Owed: 3}); err != nil || differ(deleted, want) {
 			t.Fatalf("the fresh Delete of a consumer that acked nothing and owes three messages = %+v, %v; want %+v", deleted, err, want)
 		}
 		if _, err := owner.JS().ConsumerInfo(Stream, name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
@@ -201,7 +201,7 @@ func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t 
 		if record := selectionRecord(t, store, session); record.Current != "" || record.Op != nil {
 			t.Fatalf("record after the delete %+v, want no current and no op", record)
 		}
-		if deleted, err := consumers.Delete(ctx, session, nil); err != nil || deleted != (SessionConsumerDelete{}) {
+		if deleted, err := consumers.Delete(ctx, session, nil); err != nil || differ(deleted, SessionConsumerDelete{}) {
 			t.Fatalf("a second fresh Delete, with no current = %+v, %v; want nothing deleted, nothing owed and no error", deleted, err)
 		}
 	})
@@ -211,13 +211,13 @@ func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t 
 		const session = "ses_fresh_delete_owed_listed"
 		name, info := owing(t, session)
 		deleted, err := consumers.Delete(ctx, session, info)
-		if want := (SessionConsumerDelete{Floor: 0, CreatedAt: info.Created, Deleted: true, Owed: 3}); err != nil || deleted != want {
+		if want := (SessionConsumerDelete{Floor: 0, CreatedAt: info.Created, Deleted: true, Owed: 3}); err != nil || differ(deleted, want) {
 			t.Fatalf("the fresh Delete handed the listed info of a consumer that owes three messages = %+v, %v; want %+v", deleted, err, want)
 		}
 		if _, err := owner.JS().ConsumerInfo(Stream, name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			t.Fatalf("the deleted consumer %s: %v, want it gone", name, err)
 		}
-		if deleted, err := consumers.Delete(ctx, session, info); err != nil || deleted != (SessionConsumerDelete{}) {
+		if deleted, err := consumers.Delete(ctx, session, info); err != nil || differ(deleted, SessionConsumerDelete{}) {
 			t.Fatalf("a fresh Delete handed the info of a consumer since deleted = %+v, %v; want nothing deleted, nothing owed and no error", deleted, err)
 		}
 	})
@@ -241,7 +241,7 @@ func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t 
 			t.Fatalf("record after the lost delete %+v, want the delete of %s open", record, name)
 		}
 		deleted, err := consumers.Delete(ctx, session, nil)
-		if want := (SessionConsumerDelete{Floor: 0, CreatedAt: info.Created, Deleted: true, Owed: 3}); err != nil || deleted != want {
+		if want := (SessionConsumerDelete{Floor: 0, CreatedAt: info.Created, Deleted: true, Owed: 3}); err != nil || differ(deleted, want) {
 			t.Fatalf("the next fresh Delete, whose Step 0 deletes the consumer the lost delete left = %+v, %v; want %+v", deleted, err, want)
 		}
 		if _, err := owner.JS().ConsumerInfo(Stream, name); !errors.Is(err, natsgo.ErrConsumerNotFound) {

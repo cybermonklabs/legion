@@ -53,7 +53,14 @@ interface Presented {
 
 const REFUSED = "Authorization Violation";
 
-const NO_TOKEN: Presented = { path: "", problem: "", listDiffers: "", trade: 0, tradedAtMs: 0, heartbeat: "" };
+const NO_TOKEN: Presented = {
+  path: "",
+  problem: "",
+  listDiffers: "",
+  trade: 0,
+  tradedAtMs: 0,
+  heartbeat: "",
+};
 
 function tell(event: HostEvent, details: object = {}): void {
   console.log(JSON.stringify({ event, ...details }));
