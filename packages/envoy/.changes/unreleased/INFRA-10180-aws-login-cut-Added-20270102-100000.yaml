@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  **A connection at a hub on AWS can be cut once its right has ended.** Give `aws:EnvoyLogin` the names of all servers of the hub as `BROKER_NATS_SERVER_NAMES` in `settings`. The component then lets the program end connections as its own task role, and an alarm tells when an end stays open. `infra/README.md`, "The cut on AWS", says what the hub's addresses and the sign-in service have to give for that.
+
+  The auth service takes an AWS role in a `connection-cut` entry of `BROKER_NATS_SERVICES` now. Name only a role that no other program can take on, since it may end every connection at the hub. An earlier release refuses to start on such an entry.
+time: 2027-01-02T10:00:00Z
+custom:
+    Issue: INFRA-10180

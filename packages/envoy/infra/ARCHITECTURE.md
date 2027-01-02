@@ -146,6 +146,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   ECS gives a secret only as a variable, and the login reads its seeds from files, so a container with the AWS CLI writes them to a volume before the program starts.
   The login's database takes the token of the task role, so `aws:EnvoyLogin` refuses an address with a password or with a parameter beside the two of the certificate's check.
   Its tasks are replaced together and not one after the other, because a right that a change of the program records takes away counts only once every old task is gone.
+  Where its `settings` name the servers of the hub, it lists its own task role for the cut of connections and takes that entry from nobody, because whoever has that right can end every connection at the hub.
 
 - `gcp:Dispatch.sourceCheck` and each clustered hub listener's `sourceCheck` are optional booleans, off by default.
   Only an enabled input renders `ENVOY_LISTENER_SOURCE_CHECK=true`, only in the listener's environment.

@@ -418,9 +418,12 @@ the variable is unset or empty. The grant hears the acknowledgements and the `MS
 server reports its `server_name`, such as `example-hub-0,example-hub-1,example-hub-2`. The entry is
 `connection-cut/-/*=system:serviceaccount:<namespace>:<name>`, one for each service account that a
 deployment of the broker runs under. It admits the broker's own login in the hub's system account,
-which may list connections and end them, and nothing else. With both, the broker also refuses to start
-without `NATS_SERVICE_TOKEN_FILE`, the file with its pod's own token for the audience of
-`BROKER_NATS_K8S_AUDIENCE`, by which it signs in there. The start then logs
+which may list connections and end them, and nothing else. On AWS it is
+`connection-cut/-/*=<the ARN of an AWS role>`, a role that only the tasks of the program that answers the
+hub's sign-ins can take on, and `aws:EnvoyLogin` writes that entry itself. A release from before this
+refuses to start on a role there. With both settings, the broker also refuses to start
+without `NATS_SERVICE_TOKEN_FILE`, the file with its own token for the audience of
+`BROKER_NATS_K8S_AUDIENCE`, or of `BROKER_NATS_AWS_AUDIENCE` for a role, by which it signs in there. The start then logs
 `NATS connection cut state=on`. Without both settings it logs `NATS connection cut state=off`, a
 connection whose right has ended stays until its login ends, and the end of a pod or an account counts
 on the broker's routes alone.

@@ -407,8 +407,33 @@ The program speaks no TLS, and by default nothing outside a task reaches the por
 To open it, name a target group of type `ip` of a load balancer with a certificate in `routesTargetGroupArn`.
 Its health check asks `/readyz` on port 13392, and the security group lets the load balancer in at both ports.
 
-The login cannot cut a connection on AWS: its role cannot be the `connection-cut` entry of `BROKER_NATS_SERVICES`.
-So the end of a pod or an account, `POST /v1/nats/ends`, gets the answer `cut_off` and is not stored: the account gets in until its token's time is over.
+### The cut on AWS
+
+With `BROKER_NATS_SERVER_NAMES` in `settings`, the login cuts a connection at the hub within 10 seconds after its right has ended.
+The component then adds the entry `connection-cut/-/*=<the login's task role>` to `BROKER_NATS_SERVICES`, and refuses such an entry from you: ECS alone can take this role on, and no other task has it.
+Without the setting nothing is cut, as the preview warns, and the end of an account, `POST /v1/nats/ends`, gets the answer `cut_off` and is not stored.
+
+The cut needs three things:
+
+- `BROKER_NATS_SERVER_NAMES` holds the name of every server of the hub, parted by commas.
+  The output `serverNames` of `aws:NatsService` has these names.
+  With `nativeNatsUrls`, `BROKER_NATIVE_NATS_SERVER_NAMES` holds the names of those servers in the same way.
+  While one name is wrong or missing, no end counts as done.
+
+- `natsUrls` holds all of the hub's `internalUrls`.
+  With `internalUrl` alone, the address of the first server, an end stays open while that server is away.
+
+- The sign-in service says in `records` whose a session's token is.
+  For a token that it gave for an AWS role's, that is the ARN of the role in `account` and the `iat` of the role's token in `account_token_issued_at`.
+  The login also takes an answer without them, and then no end reaches that session.
+
+`envoy-admin hub end --without-cipher --login-url <address of the routes> --account <ARN of the role> --reason <why> --token-file <your token>` ends all tokens that the role got up to now.
+So the good tasks of that role stay out too until they have a new token.
+One task alone cannot be ended, because its token does not name it.
+
+A third alarm, `<the service>-cut-overdue`, tells when the login could not find that the connections of an ended right are gone.
+The container `login-level` writes each rise of `broker_nats_cut_overdue_total` as `CutsOverdue` into the namespace `EnvoyLogin`.
+The broker's guide says what each reason means: "What to alert on" in `docs/site/src/content/docs/broker/operate.md`.
 
 ## Deploy the read service on AWS
 

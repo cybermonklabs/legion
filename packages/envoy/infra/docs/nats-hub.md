@@ -888,13 +888,15 @@ The broker's guide says how to send that, what stays stored, and what to alert o
 It needs two settings of the broker, and the broker refuses to start with one of them alone:
 
 - A `connection-cut` entry in `BROKER_NATS_SERVICES` for each service account that the broker runs under.
+  On AWS the entry names the task role of the login, and `aws:EnvoyLogin` writes it itself ([The cut on AWS](../README.md#the-cut-on-aws)).
 
 - `BROKER_NATS_SERVER_NAMES`, the name of every server of this one hub, parted by commas, each as the server reports its `server_name`.
   On `gcp:ClusteredNatsHub` these are the pods' names, `<n>-0,<n>-1,<n>-2`, and on `gcp:NatsHub` the hub's `hostname`.
+  On `aws:NatsService` the output `serverNames` has them.
   Change the names in the same step as the servers: while the setting lacks a server that answers, or names one that is gone, no end counts as done, and `broker_nats_cut_overdue_total` rises once at each.
   A second set of servers has its names in `BROKER_NATIVE_NATS_SERVER_NAMES` ([Two sets of servers](#two-sets-of-servers)).
 
-The broker also needs its own pod's token for the audience of `BROKER_NATS_K8S_AUDIENCE` in the file that `NATS_SERVICE_TOKEN_FILE` names.
+The broker also needs its own token in the file that `NATS_SERVICE_TOKEN_FILE` names: that of its pod for the audience of `BROKER_NATS_K8S_AUDIENCE`, or that of its AWS role for the audience of `BROKER_NATS_AWS_AUDIENCE`.
 
 While the writer hold is held the auth service refuses each new login of this kind.
 A connection that a broker already has goes on cutting until its login ends, 15 minutes later at most.
