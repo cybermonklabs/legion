@@ -696,7 +696,7 @@ func (s *server) openStep(w http.ResponseWriter, r *http.Request, issue string, 
 }
 
 func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. "+record.EndChildRule)
+	s.writeFailure(w, r, http.StatusOK, "ROUTE_REMOVED", "This route is removed. "+record.EndChildRule)
 }
 
 // The three routes this change retires answer the same way the two retired before them do: a 410
