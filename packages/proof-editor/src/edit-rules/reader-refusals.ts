@@ -13,9 +13,9 @@ const TYPED_ATTRIBUTE = /^(typed block "([^"]*)" attribute "([^"]*)"):? (.*)$/s;
 
 const DELIMITER_CELL = /^[ \t\n\r]*:?-{3,}:?[ \t\n\r]*$/;
 
-const CELLS = /(?:[^\\|]|\\[^]|\\$)*(?:\||$)/g;
+const CELLS = /(?:[^\\|]|\\.|\\$)*(?:\||$)/gs;
 
-const SEPARATES = /^(?:[^\\|]|\\[^])*\|/;
+const SEPARATES = /^(?:[^\\|]|\\.)*\|/s;
 
 function tooLarge(sentence: string): Cause {
   const wraps = "document too large to store";

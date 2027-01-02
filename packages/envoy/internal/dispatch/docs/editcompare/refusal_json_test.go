@@ -20,9 +20,14 @@ type refusedJSON struct {
 }
 
 var serverRefuses = []string{
-	"block-removed-by-cascade", "block-removed-earlier", "markdown-element-not-written-yet",
-	"move-option-out-of-open-ask", "retype-element-not-written-yet", "retype-minutes-over-the-bound",
+	"block-removed-by-cascade", "block-removed-earlier", "move-option-out-of-open-ask", "retype-minutes-over-the-bound",
 }
+
+// The judgement of the stored text names the field that holds no new text, or the type of a retype.
+var (
+	serverSays  = regexp.MustCompile(`cannot write it yet\. Remove it from your markdown|would be stored as cannot be read back`)
+	storedOther = regexp.MustCompile(`would be stored as reads back otherwise`)
+)
 
 var operationPrefix = regexp.MustCompile(`^operation (\d+): `)
 
@@ -37,7 +42,8 @@ func refusedOf(name, recorded string) (*refusedJSON, error) {
 		return nil, err
 	}
 	stamped := operationPrefix.FindStringSubmatch(parts[0].Message)
-	if stamped == nil {
+	field, _ := parts[0].Fields["Field"].(string)
+	if stamped == nil || serverSays.MatchString(parts[0].Message) || storedOther.MatchString(parts[0].Message) && field != "markdown" && field != "with" {
 		return nil, nil
 	}
 	change, err := strconv.Atoi(stamped[1])

@@ -7,6 +7,7 @@ const WRITTEN: ReadonlySet<string> = new Set(WRITTEN_MARKS);
 const CELLS: ReadonlySet<string> = new Set(["table_cell", "table_header"]);
 const ANCHORS: ReadonlySet<string> = new Set(["proofComment", "proofSuggestion", "dispatchAsk"]);
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: CommonMark refuses ASCII control characters in an autolink.
 const ADDRESS = /^[A-Za-z][A-Za-z0-9+.-]{1,32}:[^\x00-\x20<>]*$/;
 const WEB_ADDRESS = /^www\..+$/is;
 const MAIL_ADDRESS =

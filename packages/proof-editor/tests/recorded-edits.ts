@@ -31,6 +31,17 @@ export interface RecordedEdit {
   readonly refused?: Refused;
 }
 
+const LONG_INDEX = /"index":(\d{16,})/g;
+
+export function recordedEdit(row: string): RecordedEdit {
+  return JSON.parse(row.replace(LONG_INDEX, '"index":{"digits":"$1"}'));
+}
+
+function indexText(index: unknown): string {
+  const isLong = typeof index === "object" && index !== null && "digits" in index;
+  return isLong ? String(index.digits) : JSON.stringify(index);
+}
+
 const DERIVED = new Set(["alignment", "blockId", "checked", "spread"]);
 
 function documentOf({ document, times = 1 }: RecordedEdit): DocumentJSON {
@@ -47,7 +58,7 @@ function changesOf({ ops, many }: RecordedEdit): EditRequest["changes"] {
     many && words?.replaceAll("@MANY@", many.text.repeat(many.times));
   return ops.map(({ index, ...op }) => ({
     ...op,
-    ...(index !== undefined && { index: JSON.stringify(index) }),
+    ...(index !== undefined && { index: indexText(index) }),
     ...(many && { markdown: full(op.markdown), with: full(op.with) }),
   })) as unknown as EditRequest["changes"];
 }
@@ -259,11 +270,22 @@ function compareRefusals(doc: ProseMirrorNode, answer: EditAnswer, recorded: Ref
   );
 }
 
-function readsBack(text: ServerText, { children }: ProseMirrorNode, { where }: Put): boolean {
-  const blocks = children.slice(where.from, where.to);
-  const [writing] = text.writeRuns([{ blocks, place: where.from === 0 ? "opening" : "inside" }]);
-  return writing.kind === "written" && writing.same;
+function misreadOf(
+  text: ServerText,
+  doc: ProseMirrorNode,
+  { where }: Put,
+  to: number
+): string | undefined {
+  const blocks = doc.children.slice(where.from, to);
+  if (blocks.length === 0) return undefined;
+  const place = where.from === 0 ? "opening" : "inside";
+  const [writing] = text.writeRuns([{ blocks, place, footnotes: labelsIn(doc) }]);
+  if (writing.kind === "refused") return writing.reason;
+  if (writing.same) return undefined;
+  return "misread" in writing ? writing.misread : writing.unreadable;
 }
+
+const JUDGES_THE_STORED_TEXT = /would be stored as (?:reads back otherwise|cannot be read back)/;
 
 export function compareEdit(text: ServerText, edit: RecordedEdit, way: Way): void {
   const nodeOf = (json: DocumentJSON) => documentFromJSON(text.editor.schema, json);
@@ -275,6 +297,9 @@ export function compareEdit(text: ServerText, edit: RecordedEdit, way: Way): voi
   const stepped = steps.reduce((doc, { put }) => withPuts(text, doc, put), start);
   if (edit.answer.refusal !== undefined) {
     if (edit.refused !== undefined) compareRefusals(stepped, answer, edit.refused);
+    else if (answer.is === "settled" && JUDGES_THE_STORED_TEXT.test(edit.answer.refusal)) {
+      expect(answer.settled.map(({ same }) => same)).toContain(false);
+    }
     return;
   }
   if (answer.is !== "settled") throw new Error(JSON.stringify(answer));
@@ -284,6 +309,9 @@ export function compareEdit(text: ServerText, edit: RecordedEdit, way: Way): voi
   expect(comparable(withPuts(text, start, puts), stored)).toEqual(comparable(wanted, stored));
   expect(withoutDerived(stepped)).toEqual(withoutDerived(wanted));
   for (const { same, put } of answer.settled) {
-    if (!same) expect(readsBack(text, start, put)).toBeFalse();
+    if (same || misreadOf(text, start, put, put.where.to) !== undefined) continue;
+    const written = withPuts(text, start, [put]);
+    const reason = misreadOf(text, written, put, put.where.from + put.nodes.length);
+    throw new Error(`a text that read back is written as one that does not: ${reason}`);
   }
 }

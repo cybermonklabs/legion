@@ -1,5 +1,6 @@
 import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { BLOCK_ID_ATTR, blockIdOf } from "../editor/schema/block-ids.js";
+import { withId } from "./copies.js";
 import type { Range } from "./matches.js";
 import type { FoundQuote } from "./quotes.js";
 import { idsIn, LISTS, withInstead } from "./removal.js";
@@ -33,10 +34,6 @@ export function rewrites(blocks: Nodes, { type, attrs }: ProseMirrorNode): boole
   };
   blocks.forEach(count);
   return times === 1;
-}
-
-function withId(node: ProseMirrorNode, id: string | null): ProseMirrorNode {
-  return node.type.create({ ...node.attrs, [BLOCK_ID_ATTR]: id }, node.content, node.marks);
 }
 
 function emptyParagraph({ type: { schema } }: ProseMirrorNode): ProseMirrorNode {

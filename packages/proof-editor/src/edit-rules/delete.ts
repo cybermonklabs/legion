@@ -1,11 +1,15 @@
-import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
+import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { blockIdOf } from "../editor/schema/block-ids.js";
+import { blockNoun } from "../typed-content.js";
+import { requireWholeBlockAt } from "./anchors.js";
 import { codePipeProblem } from "./cells.js";
+import { withId } from "./copies.js";
 import { refuseCrossing } from "./crossing.js";
+import { admitsAfterContent, clauseOf, introducedBreak } from "./fits.js";
 import type { AgentChange, Step } from "./messages.js";
 import { quoted } from "./quoted.js";
 import { blockIdAround, blockNotFound, type FoundQuote, findQuote } from "./quotes.js";
-import { EditRefused, invalidOp, type Rule, type Run } from "./run.js";
+import { EditRefused, type HeldBlock, invalidOp, type Rule, type Run } from "./run.js";
 import { idsIn, LISTS, removalRoot, removed, withInstead } from "./removal.js";
 import { outsideSchema, shapeRefusal } from "./shape.js";
 
@@ -15,11 +19,61 @@ function stepTo(
   run: Run,
   next: ProseMirrorNode,
   field: string,
-  deleted?: Step["deleted"]
+  deleted: Step["deleted"]
 ): Step {
   const refusal = shapeRefusal(run.doc, next);
   if (refusal !== undefined) throw invalidOp(field, refusal.message);
   return run.step(next, deleted);
+}
+
+interface Kept {
+  readonly kept: readonly ProseMirrorNode[];
+  readonly standsInside: boolean;
+}
+
+function keptBlocks(run: Run, node: ProseMirrorNode, held: ReadonlySet<string>): Kept {
+  if (node.isTextblock) return { kept: [], standsInside: false };
+  const found = node.children.map((child): Kept => {
+    const id = blockIdOf(child);
+    return id !== null && !held.has(id)
+      ? { kept: [child], standsInside: admitsAfterContent(node, child) }
+      : keptBlocks(run, child, held);
+  });
+  const kept = found.flatMap((each) => each.kept);
+  const standsInside = found.some((each) => each.standsInside);
+  if (kept.length === 0) return { kept, standsInside };
+  const isItem = node.type.name === "list_item";
+  if (LISTS.has(node.type.name) || (isItem && kept[0].type.name === "paragraph")) {
+    const shell = node.copy(Fragment.fromArray([...kept]));
+    return { kept: [withId(shell, run.freshId())], standsInside };
+  }
+  const holdsListsAlone = isItem && kept.every(({ type }) => LISTS.has(type.name));
+  return { kept: holdsListsAlone ? kept.flatMap(({ children }) => children) : kept, standsInside };
+}
+
+function keepingBlocks(
+  run: Run,
+  { pos }: HeldBlock,
+  { kept, standsInside, field, id }: Kept & { readonly field: string; readonly id: string }
+): ProseMirrorNode {
+  const $pos = run.doc.resolve(pos);
+  const { children } = $pos.parent;
+  const [before, after] = [children.slice(0, $pos.index()), children.slice($pos.index() + 1)];
+  const broken = introducedBreak($pos.parent, before, kept, after);
+  const next = broken === undefined ? withInstead(run, pos, kept) : run.doc;
+  const noun = blockNoun($pos.parent.type.name).replace(/^an? /, "");
+  const refusal =
+    broken === undefined
+      ? shapeRefusal(run.doc, next)
+      : outsideSchema(
+          `they would stand in the ${noun} ${quoted(broken.holder.id)}, ${clauseOf(broken)}`
+        );
+  if (refusal === undefined) return next;
+  const advice = standsInside ? "" : ", or write them outside that block";
+  throw invalidOp(
+    field,
+    `block ${quoted(id)} holds blocks an earlier insert or move of this edit wrote inside it, which its delete keeps where it stood, and the blocks kept from the deleted block cannot stand where it stood: ${refusal.message}; delete those blocks by an operation of their own${advice}`
+  );
 }
 
 function deleteBlock(run: Run, change: AgentChange, field: string, id: string): Step {
@@ -28,6 +82,12 @@ function deleteBlock(run: Run, change: AgentChange, field: string, id: string): 
   const { node, pos } = block;
   if (run.seatsAt(pos) !== undefined) throw run.lacksBlockAt(pos);
   const held = idsIn(node).filter((each) => !run.wrote.has(each) || run.wrote.has(id));
+  const { kept, standsInside } = keptBlocks(run, node, new Set(held));
+  if (kept.length > 0) {
+    requireWholeBlockAt(run, pos);
+    run.guard = { ...run.guard, removes: run.pathTo(pos) };
+    return run.step(keepingBlocks(run, block, { kept, standsInside, field, id }), { block: id, held });
+  }
   const root = removalRoot(run, pos);
   run.guard = { ...run.guard, removes: run.pathTo(root) };
   return stepTo(run, removed(run, root), field, { block: id, held });
@@ -66,7 +126,7 @@ function deleteText(run: Run, change: AgentChange, found: FoundQuote): Step {
     const removal = textblockRemoval(run, found);
     if (removal !== undefined) {
       run.guard = { ...run.guard, removes: run.pathTo(removal.removes) };
-      return stepTo(run, removal.next, "find");
+      return stepTo(run, removal.next, "find", { held: [] });
     }
   }
   const before = block.content.cut(0, from - start);
@@ -83,7 +143,7 @@ function deleteText(run: Run, change: AgentChange, found: FoundQuote): Step {
     const top = run.doc.resolve(from).before(1);
     throw run.seatsAt(top) === undefined ? invalidOp("find", problem) : run.lacksBlockAt(top);
   }
-  return run.step(next);
+  return run.step(next, { held: [] });
 }
 
 function itemSelected(run: Run, { block, start, from }: FoundQuote): string {

@@ -2,7 +2,7 @@ import { beforeAll, describe, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createServerText, type ServerText } from "../src/server-text.js";
 import { serverBlockSchema } from "./block-schema-fixture";
-import { compareEdit, type RecordedEdit } from "./recorded-edits.js";
+import { compareEdit, type RecordedEdit, recordedEdit } from "./recorded-edits.js";
 
 const COMPARED = "../../envoy/internal/dispatch/docs/editcompare/testdata/";
 
@@ -17,7 +17,7 @@ const ruled: readonly string[] = JSON.parse(dataOf("ruled.json"));
 const recorded: readonly (readonly [string, RecordedEdit])[] = dataOf("answers.jsonl")
   .trimEnd()
   .split("\n")
-  .map((line): RecordedEdit => JSON.parse(line))
+  .map(recordedEdit)
   .filter(({ ops }) => ops.every(({ op }) => ruled.includes(op) || !OPERATIONS.includes(op)))
   .map((edit) => [`${edit.ops.map(({ op }) => op).join(" ")}: ${edit.name}`, edit]);
 

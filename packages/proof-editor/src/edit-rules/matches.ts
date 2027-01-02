@@ -101,7 +101,7 @@ export class FlatText {
   constructor(holder: ProseMirrorNode, textFollows = false) {
     const { text, positions } = indexedQuoteText(holder);
     this.#holder = holder;
-    this.text = textFollows ? `${text} ` : text;
+    this.text = textFollows && text !== "" ? `${text} ` : text;
     this.#positions = positions;
   }
 

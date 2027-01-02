@@ -217,7 +217,7 @@ function nearestBlocks(run: Run, quote: string): readonly string[] {
 }
 
 function opensAMarkItNeverCloses(quote: string): string | undefined {
-  const plain = quote.replace(/\\[^]/g, " ");
+  const plain = quote.replace(/\\./gs, " ");
   return ["**", "`"].find((delimiter) => plain.split(delimiter).length % 2 === 0);
 }
 

@@ -1,10 +1,11 @@
-import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { BlockTypeSchema } from "../block-schema.js";
 import { BLOCK_ID_ATTR } from "../editor/schema/block-ids.js";
 import { lineFeedText } from "../line-feeds.js";
 import type { AgentChange, Cause } from "./messages.js";
 import { quoted } from "./quoted.js";
-import { EditRefused, type HeldBlock, invalidOp, type Rule, type Run } from "./run.js";
+import { blockNotFound } from "./quotes.js";
+import { withInstead } from "./removal.js";
+import { type HeldBlock, invalidOp, type Rule, type Run } from "./run.js";
 import { contentRefusal, outsideSchema, shapeRefusal, typedBlockOf } from "./shape.js";
 
 type Attributes = Readonly<Record<string, unknown>>;
@@ -55,18 +56,9 @@ function undeclaredRefusal(typed: BlockTypeSchema, given: Attributes): Cause | u
   );
 }
 
-function blockNamed(run: Run, id: string): HeldBlock {
+function blockNamed(run: Run, change: AgentChange, id: string): HeldBlock {
   const held = run.block(id);
-  if (held === undefined) {
-    throw new EditRefused({
-      kind: "block not found",
-      block: id,
-      op: "retype",
-      field: "block",
-      quote: "",
-      current: "",
-    });
-  }
+  if (held === undefined) throw blockNotFound(run, change, "block", id);
   const { type } = held.node;
   if (type.name !== "paragraph" && typedBlockOf(type) === undefined) {
     const { message } = outsideSchema(
@@ -75,16 +67,6 @@ function blockNamed(run: Run, id: string): HeldBlock {
     throw invalidOp("block", message);
   }
   return held;
-}
-
-function withNodeAt(doc: ProseMirrorNode, pos: number, node: ProseMirrorNode): ProseMirrorNode {
-  const $pos = doc.resolve(pos);
-  let next = node;
-  for (let depth = $pos.depth; depth >= 0; depth--) {
-    const holder = $pos.node(depth);
-    next = holder.copy(holder.content.replaceChild($pos.index(depth), next));
-  }
-  return next;
 }
 
 export const retypeBlock: Rule<AgentChange> = (run, change) => {
@@ -96,7 +78,7 @@ export const retypeBlock: Rule<AgentChange> = (run, change) => {
   if (typed === undefined) {
     throw invalidOp("type", outsideSchema(`unknown typed block ${quoted(name)}`).message);
   }
-  const { node, pos } = blockNamed(run, id);
+  const { node, pos } = blockNamed(run, change, id);
   const $pos = run.doc.resolve(pos);
   if (run.seatsAt($pos.depth === 0 ? pos : $pos.before(1)) !== undefined) {
     throw run.lacksBlockAt(pos);
@@ -107,7 +89,7 @@ export const retypeBlock: Rule<AgentChange> = (run, change) => {
       ? node.type.create({ ...node.attrs, [BLOCK_ID_ATTR]: null }, node.content)
       : node.content;
   const retyped = type.create({ ...given, [BLOCK_ID_ATTR]: id }, content);
-  const next = withNodeAt(run.doc, pos, retyped);
+  const next = withInstead(run, pos, [retyped]);
   const refusal =
     nestingRefusal(typed, given) ??
     contentRefusal(retyped) ??

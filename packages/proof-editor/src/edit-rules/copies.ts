@@ -1,4 +1,9 @@
 import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
+import { BLOCK_ID_ATTR } from "../editor/schema/block-ids.js";
+
+export function withId(node: ProseMirrorNode, id: string | null): ProseMirrorNode {
+  return node.type.create({ ...node.attrs, [BLOCK_ID_ATTR]: id }, node.content, node.marks);
+}
 
 export function withChildren(
   doc: ProseMirrorNode,
