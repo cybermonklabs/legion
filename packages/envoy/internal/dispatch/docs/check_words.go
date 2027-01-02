@@ -248,7 +248,7 @@ func equalChildren(before, after *pmdoc.Node) bool {
 }
 
 func parsedCheck(text string) *pmdoc.Node {
-	tree, err := pmdoc.Parse(text)
+	tree, err := pmdoc.Parse(unnestedCheckText(text))
 	if err != nil {
 		return nil
 	}
@@ -257,4 +257,22 @@ func parsedCheck(text string) *pmdoc.Node {
 		return nil
 	}
 	return checks[0]
+}
+
+func unnestedCheckText(text string) string {
+	lines := strings.Split(text, "\n")
+	closing := lines[len(lines)-1]
+	prefix := strings.TrimRight(closing, ":")
+	if prefix == "" || prefix == closing || strings.Trim(prefix, "> ") != "" {
+		return text
+	}
+	bare := strings.TrimRight(prefix, " ")
+	for index := 1; index < len(lines); index++ {
+		if line, nested := strings.CutPrefix(lines[index], prefix); nested {
+			lines[index] = line
+		} else if strings.TrimRight(lines[index], " ") == bare {
+			lines[index] = ""
+		}
+	}
+	return strings.Join(lines, "\n")
 }

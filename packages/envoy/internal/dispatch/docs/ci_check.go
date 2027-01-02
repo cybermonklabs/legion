@@ -319,15 +319,14 @@ func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
 }
 
 type introducedCICheck struct {
-	blockID  string
-	check    CheckAttributes
-	held     string
-	reworded bool
+	blockID string
+	check   CheckAttributes
+	held    string
 }
 
 func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICheck {
 	var introduced []introducedCICheck
-	var held map[string]*pmdoc.Node
+	var held map[string]CheckAttributes
 	for _, node := range nodes {
 		block := CheckBlockOf(node)
 		check := CheckAttributesOfBlock(block)
@@ -335,23 +334,35 @@ func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICh
 			continue
 		}
 		if held == nil {
-			held = heldCheckNodes(prior)
+			held = heldCheckAttributes(prior)
 		}
 		before, ok := held[block.BlockID]
-		if !ok {
-			introduced = append(introduced, introducedCICheck{blockID: block.BlockID, check: check})
+		if ok && before.ruled() == check.ruled() {
 			continue
 		}
-		earlier := CheckAttributesOf(before)
-		if earlier.ruled() != check.ruled() {
-			introduced = append(introduced, introducedCICheck{blockID: block.BlockID, check: check, held: earlier.CICheck})
-			continue
-		}
-		if CarriesCICheck(check) && !equalChildren(before, node) {
-			introduced = append(introduced, introducedCICheck{blockID: block.BlockID, check: check, held: earlier.CICheck, reworded: true})
-		}
+		introduced = append(introduced, introducedCICheck{blockID: block.BlockID, check: check, held: before.CICheck})
 	}
 	return introduced
+}
+
+func rewordedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICheck {
+	var reworded []introducedCICheck
+	var held map[string]*pmdoc.Node
+	for _, node := range nodes {
+		check := CheckAttributesOf(node)
+		if !CarriesCICheck(check) {
+			continue
+		}
+		if held == nil {
+			held = heldCheckNodes(prior)
+		}
+		before, ok := held[node.ID()]
+		if !ok || CheckAttributesOf(before).ruled() != check.ruled() || sameWordsButBranches(before, node) {
+			continue
+		}
+		reworded = append(reworded, introducedCICheck{blockID: node.ID(), check: check})
+	}
+	return reworded
 }
 
 func heldCheckNodes(prior *pmdoc.Node) map[string]*pmdoc.Node {
@@ -373,9 +384,6 @@ func heldCheckAttributes(prior *pmdoc.Node) map[string]CheckAttributes {
 
 func refuseCICheckText(introduced []introducedCICheck) error {
 	for _, block := range introduced {
-		if block.reworded {
-			continue
-		}
 		if CarriesCICheck(block.check) {
 			rule := CICheckRule(block.check)
 			if rule == "" && introducesCIOK(block.check, block.held) {
