@@ -81,7 +81,9 @@ import { issueDocuments } from "./issue-documents";
 import type { DecisionsParts, IssueHead, PageFrame } from "./issue-frame";
 import { type ItemTabLanding, useItemTabLanding } from "./item-tab-landing";
 import { stateForIssue } from "./pins";
+import { useQueriedInView } from "./queried-in-view";
 import { SpecToolbar } from "./SpecToolbar";
+import { useShownOnce } from "./shown-once";
 import { type TabChord, tabBindings } from "./tab-chords";
 import { useIssueDetail } from "./useIssueDetail";
 import {
@@ -428,8 +430,19 @@ function IssueDetail({
       ? itemTab?.kind === "waits"
       : conversationPage.threads === undefined &&
         (route.kind === "threads" || route.kind === "handoff");
+  const queriedInView = useQueriedInView(route, queried);
   const queriedSettles =
-    queried !== undefined && itemTab?.kind !== "waits" && conversationPage.threads !== undefined;
+    queried !== undefined &&
+    itemTab?.kind !== "waits" &&
+    conversationPage.threads !== undefined &&
+    queriedInView !== undefined;
+  const bodyShown = useShownOnce(
+    whole &&
+      issue.data !== undefined &&
+      !state.isPending &&
+      landing?.kind !== "pending" &&
+      !waitsOnThreads
+  );
   const { pathname } = usePageAddress();
   const conversationTree =
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
@@ -598,7 +611,7 @@ function IssueDetail({
   if (
     issue.isPending ||
     state.isPending ||
-    (queried === undefined && landing?.kind === "pending") ||
+    (queried === undefined && landing?.kind === "pending" && !bodyShown) ||
     waitsOnThreads
   ) {
     if (Loading === undefined) return framed(<LoadingLine>Loading issue…</LoadingLine>);
@@ -627,7 +640,7 @@ function IssueDetail({
     return framed(<Navigate replace to={landing.to} />);
   }
   const queriedGoes =
-    queried !== undefined && queriedSettles
+    queried !== undefined && queriedSettles && !queriedInView
       ? queriedLanding(route, queried, landing, itemTab, issue.data)
       : undefined;
   const queriedAbsent =

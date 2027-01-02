@@ -7,6 +7,7 @@ import type {
   IssueAskRow,
   IssueCheckResults,
   IssueCoverage,
+  IssueDecisions,
   IssueDetails,
   RequirementCoverage,
   Subscriber,
@@ -5611,6 +5612,62 @@ test("an item's id as ?comment= or ?ask= on a tab lands where the item's own add
   } finally {
     getAsk.mockRestore();
     getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("an item's id as ?ask= under Decisions stays there when Decisions draws it, and goes to the document that draws it only once the decisions read says Decisions does not", async () => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  answerTree([]);
+  const anchoredAsk: Ask = { ...openIssueAsk, anchor: itemComment.anchor, id: "ask-anchored" };
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue({ ...ASK_READ, ask: anchoredAsk });
+  const drawn = {
+    ...NO_DECISIONS,
+    entries: [
+      {
+        ...entryOf(personDecision(anchoredAsk.id)),
+        answer: null,
+        answer_state: "open" as const,
+        answered_at: null,
+        answered_by: null,
+        question: "Which index should the table carry?",
+      },
+    ],
+  };
+  const from = `/issues/CORE-1/decisions?conversation=tree&ask=${anchoredAsk.id}`;
+  try {
+    for (const [what, answer, lands] of [
+      ["a question Decisions draws", drawn, from],
+      [
+        "a question of the spec that Decisions does not draw",
+        NO_DECISIONS,
+        `/issues/CORE-1/spec?ask=${anchoredAsk.id}`,
+      ],
+    ] as const) {
+      const read = Promise.withResolvers<IssueDecisions>();
+      const decisions = spyOn(api, "getIssueDecisions").mockImplementation(() => read.promise);
+      getAsk.mockClear();
+      const view = renderIssuePage(from);
+      const route = () => screen.getByTestId("current-route").textContent;
+      try {
+        await waitFor(() => expect(getAsk).toHaveBeenCalledWith(anchoredAsk.id));
+        await waitFor(() => expect(decisions).toHaveBeenCalledWith("CORE-1"));
+        await act(async () => void (await getAsk.mock.results.at(-1)?.value));
+        await afterFrameAndTasks();
+        expect(route(), `${what} left Decisions before the decisions read answered`).toBe(from);
+        await act(async () => read.resolve(answer));
+        await waitFor(() => expect(route(), `${what} lands at its place`).toBe(lands));
+        await afterFrameAndTasks();
+        expect(route(), `${what} moved on from its place`).toBe(lands);
+      } finally {
+        view.unmount();
+        decisions.mockRestore();
+      }
+    }
+  } finally {
+    getAsk.mockRestore();
     getInbox.mockRestore();
     restore();
   }
