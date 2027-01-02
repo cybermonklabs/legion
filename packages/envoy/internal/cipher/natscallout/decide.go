@@ -77,6 +77,9 @@ type Deps struct {
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
 	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
 	LetsIn []sessionpath.Path
+	// Program is who decides, as each decision's line in the log names it (signinlog.Line), and Hub the servers
+	// that it answers. Without Program no decision gets a line.
+	Program, Hub string
 	// NeedsLayout is set for the new servers, which all name the step native, and refuses each sign-in at a
 	// server that does not. Without it each sign-in at a server that does is refused. An address can lead to a
 	// server of the other set by a second name, and the two sets differ in who gets in and in whose writer
@@ -139,6 +142,10 @@ type Decision struct {
 	// It then lasts unreadEndLife at most, so that the next sign-in asks again: the row that ended the
 	// pod's connections can be finished by now, and no look would find this one.
 	EndUnread bool
+	// LabelsUnread is how the read of the labels' key ended, where the user is let in without labels for it.
+	LabelsUnread ReadResult
+	// Path is the stored path of a session, and "" for every other user.
+	Path sessionpath.Path
 }
 
 const (
@@ -777,7 +784,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			return Decision{}, err
 		}
 		decision.EndUnread = unread != nil
-		decision.Labels, _ = deps.labelsWhereRead(records...)
+		decision.Labels, decision.LabelsUnread = deps.labelsWhereRead(records...)
 		return decision, nil
 	}
 	labels, err := deps.labels(records...)
