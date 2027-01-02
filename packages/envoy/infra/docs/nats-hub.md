@@ -641,8 +641,8 @@ closed to every other login once each server has loaded the new rules and 15 min
 since the last broker replica without the setting stopped.
 
 **The stores that the Job does not make.** With both settings `true`, no other login can make a store
-outside the writer hold: the operator's grant holds a stream create or update only while the hold is
-held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
+outside the writer hold, except the one that [moves the log](#moving-the-log-to-the-new-servers) while its entry
+stands: the operator's grant holds a stream create or update only while the hold is held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
 `envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
 `envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
 make them. The same holds for nine stores of the role service: the buckets `envoy_role_leases`,
@@ -1408,7 +1408,10 @@ take nothing, and each sender sends again. Use it once every session is on the p
   The operator's login gets none of these rights, and hears no answer to the command: these come under `_INBOX_envoy._log_move` (`natsgrant.LogMoveInbox`), which no other grant names.
   The promise of [the login level](#the-login-level) does not cover this login: on the new servers it may make the reader of each program and set its place.
   A login that is in keeps its grant until it ends, after 15 minutes at most.
-  So take no answer of `envoy-infra barrier-read` about such a call as proof until the last copy of the broker with the entry has been gone for 15 minutes, or until the command's connections have ended.
+  While a copy of the broker has the entry, the command signs in again after its connection ends.
+  So first let no copy of the broker have the entry.
+  Then wait 15 minutes, or until the command's connections have ended.
+  Before that, take no answer of `envoy-infra barrier-read` about such a call as proof.
 
   Before you add them:
 

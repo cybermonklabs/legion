@@ -183,7 +183,6 @@ func TestTheJobReachesEachNewStoreThatHasARow(t *testing.T) {
 		bus.Stream:                  "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
 		"KV_envoy_ci_state":         "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
 		"KV_envoy_dpop_proofs":      "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
-		"KV_envoy_transfers":        "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
 		"KV_legion_agents":          "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
 	}
 	job := mustAccount(t, declared(t, StepNative, Inputs{}), TopologyAccount)

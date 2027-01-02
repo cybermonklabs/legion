@@ -137,6 +137,11 @@ func TestNoOtherLoginHearsTheAnswersOfTheLoginThatMovesTheLog(t *testing.T) {
 			require.False(t, hears(admitted.grant), "%s hears the answers to the move", admitted.name)
 		}
 	}
+	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, natslayout.StoreAccountWords(), natslayout.AccountWord(natslayout.JetStreamAccount), "system:serviceaccount:example:daemon")
+	require.NoError(t, err)
+	for name, grant := range grants {
+		require.Equal(t, strings.HasPrefix(name, "LogMove"), hears(grant), name)
+	}
 	placed := 0
 	for _, kind := range config.NATSServiceKinds() {
 		if kind == config.NATSLogMove || kind == config.NATSOperator {

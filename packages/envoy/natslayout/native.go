@@ -131,7 +131,7 @@ var nativeWhys = map[string]string{
 		"answer at one.",
 	RoleAccount:     "The role service's login for its stores alone: no other identity writes a lease, a succession, an outcome or a role's mail.",
 	FanoutAccount:   "Fan-out's storing login alone, the only account from which a session's mail is stored.",
-	TopologyAccount: "The job that makes the stores, the only identity that may create or change one.",
+	TopologyAccount: "The job that makes the stores, the only identity that may create or change one, except the login that moves the log while its entry stands.",
 	StepDownAccount: "The login that moves a store's leader, apart from the programs, so none of them can move one.",
 	MoveToolAccount: "The tool that takes a session from one path to the other. It reads fan-out's places, the read service's " +
 		"records and the log, asks the read service to end a session's list, and alone writes the records of moves.",
