@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testwait/slotwait"
 )
 
@@ -110,17 +114,10 @@ func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 	return release
 }
 
-func (s *processSlots) reserve(t testing.TB, n int) {
+func (s *processSlots) reserve(t testing.TB, n int) (release func()) {
 	t.Helper()
 	name := t.Name()
-	s.mu.Lock()
-	line := s.lineOf(name)
-	holding := 0
-	for _, slots := range line {
-		holding += slots.reserved + slots.held
-	}
-	s.mu.Unlock()
-	if holding > 0 {
+	if holding := s.heldBy(name); holding > 0 {
 		t.Fatalf("%s reserves process slots while it, or a test above it, holds %d: reserve them before the "+
 			"first Dispatch start", name, holding)
 	}
@@ -134,16 +131,29 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 			"lowered testlimits.MaxProcessesAtOnce's %d to %d: testlimits.FewestProcesses must cover "+
 			"these %d", name, n, err, testlimits.MaxProcessesAtOnce, s.pool.size, n)
 	}
-	own := line[0]
 	s.mu.Lock()
+	own := s.slotsOf(name)
 	own.reserved += n
 	s.mu.Unlock()
-	t.Cleanup(func() {
-		s.mu.Lock()
-		own.reserved = 0
-		s.mu.Unlock()
-		s.pool.give(n)
-	})
+	return s.releaseLater(t, func() { own.reserved -= n }, n)
+}
+
+func (s *processSlots) openTemplate(t testing.TB, built storetest.Built) *store.Store {
+	t.Helper()
+	if s.heldBy(t.Name()) == 0 {
+		defer s.reserve(t, 1)()
+	}
+	return storetest.OpenBuilt(t, built)
+}
+
+func (s *processSlots) heldBy(name string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held := 0
+	for _, slots := range s.lineOf(name) {
+		held += slots.reserved + slots.held
+	}
+	return held
 }
 
 const runsAloneEnv = "CMD_DISPATCH_TEST_RUNS_PROCESSES_AT_ONCE"
@@ -201,4 +211,29 @@ func (p *slotPool) give(n int) {
 		close(p.queue[0].ready)
 		p.queue = p.queue[1:]
 	}
+}
+
+func TestATestTakesItsProcessSlotBeforeItMakesATemplate(t *testing.T) {
+	t.Parallel()
+	slots := newProcessSlots(2)
+	making := make(chan struct{})
+	t.Run("maker", func(t *testing.T) {
+		t.Parallel()
+		slots.openTemplate(t, storetest.Built{Key: "process slots", From: storetest.Template1, Build: func(context.Context, string) error {
+			close(making)
+			testwait.Eventually(t, "the other test asks for its slots", func() bool {
+				slots.pool.mu.Lock()
+				defer slots.pool.mu.Unlock()
+				return slots.pool.free == 0 || len(slots.pool.queue) > 0
+			})
+			slots.take(t)()
+			return nil
+		}})
+	})
+	t.Run("holder", func(t *testing.T) {
+		t.Parallel()
+		testwait.Receive(t, "the start of the template", making)
+		slots.reserve(t, 2)
+		slots.openTemplate(t, storetest.Built{Key: "process slots", From: storetest.Template1})
+	})
 }
