@@ -130,11 +130,12 @@ func startDrivers(t *testing.T, s *servers, n, sessions int) *drivers {
 			t.Fatal(err)
 		}
 		lines := bufio.NewReader(said)
+		built, _ := lines.ReadString('\n')
 		first, err := lines.ReadString('\n')
 		_, at, isFound := strings.Cut(strings.TrimSpace(first), "commands at ")
-		if err != nil || !isFound {
+		if err != nil || !isFound || built != "driver run: "+driver.Build()+"\n" {
 			rest, _ := io.ReadAll(lines)
-			t.Fatalf("driver %d says %q%s (%v)", i, first, rest, err)
+			t.Fatalf("driver %d says %q%q%s (%v)", i, built, first, rest, err)
 		}
 		ended := make(chan error, 1)
 		go func() {
@@ -341,17 +342,42 @@ func follows(project string) func(listentry.Entry) bool {
 
 func hasEnded(e listentry.Entry) bool { return e.Kind() == listentry.OwnEnd }
 
+func (d *drivers) hasAll() (string, bool) {
+	d.t.Helper()
+	state := d.tell(driver.AskState)
+	if state.Returning != 0 || state.Got < int64(len(d.owed)) {
+		return fmt.Sprintf("%d are returning, and the hosts got %d of %d, words %v", state.Returning, state.Got, len(d.owed), d.words()), false
+	}
+	missing, open, wrong := d.lacks(d.owed)
+	return fmt.Sprintf("%d missing, such as %v, %d without a receipt, such as %v, %d faults, such as %q, words %v", len(missing), some(missing), len(open), some(open), len(wrong), some(wrong), d.words()), len(missing)+len(open)+len(wrong) == 0
+}
+
 func (d *drivers) haveAll() {
 	d.t.Helper()
-	testwait.UntilPolling(d.t, 500*time.Millisecond, "each message and its receipt in the record", func() (string, bool) {
-		state := d.tell(driver.AskState)
-		if state.Got < int64(len(d.owed)) {
-			return fmt.Sprintf("the hosts got %d of %d, words %v", state.Got, len(d.owed), d.words()), false
-		}
-		missing, open, wrong := d.lacks(d.owed)
-		return fmt.Sprintf("%d missing, such as %v, %d without a receipt, such as %v, %d faults, such as %q, words %v", len(missing), some(missing), len(open), some(open), len(wrong), some(wrong), d.words()), len(missing)+len(open)+len(wrong) == 0
-	})
+	testwait.UntilPolling(d.t, 500*time.Millisecond, "each message and its receipt in the record", d.hasAll)
 	d.holds(d.owed)
+}
+
+func (d *drivers) waitsInTheMailboxes(mails []mail) {
+	d.t.Helper()
+	rights := map[string]string{}
+	for _, line := range d.table(driver.SignInsFile) {
+		rights[line[0]] = line[2]
+	}
+	for _, m := range mails {
+		subject, err := native.SessionMailboxSubject(m.session, rights[m.session])
+		if err != nil {
+			d.t.Fatalf("the last sign-in of %s has the rights %q: %v", m.session, rights[m.session], err)
+		}
+		testwait.Until(d.t, fmt.Sprintf("message %d as the newest in the mailbox of %s", m.log, m.session), func() (string, bool) {
+			newest, err := d.s.js.GetLastMsg(native.MailboxStream, subject, nats.Context(testwait.Context(d.t)))
+			if err != nil {
+				return err.Error(), false
+			}
+			at := newest.Header.Get(native.HeaderLogSeq)
+			return at, at == strconv.FormatInt(m.log, 10)
+		})
+	}
 }
 
 func TestASessionThatTheDayEndsWhileItIsGoneEndsAtItsReturn(t *testing.T) {
@@ -457,21 +483,9 @@ func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 	}
 	t.Logf("back over a while: %s", back)
 
-	for _, line := range d.table(driver.SignInsFile) {
-		subject, err := native.SessionMailboxSubject(line[0], line[2])
-		if err != nil {
-			t.Fatalf("the sign-in %q: %v", line, err)
-		}
-		if strings.HasPrefix(line[0], "driver-") {
-			if _, err := s.js.GetLastMsg(native.MailboxStream, subject, nats.Context(testwait.Context(t))); err != nil {
-				t.Fatalf("no copy stands in the mailbox of the sign-in %q: %v", line, err)
-			}
-			break
-		}
-	}
-
 	d.tell(driver.AskLeave)
 	waits := sends(1)
+	d.waitsInTheMailboxes(waits)
 	stopReading()
 	d.tell(driver.AskCome)
 	testwait.Pause(withoutReading)
@@ -491,12 +505,12 @@ func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 	leaves()
 	since, look := time.Now(), time.Duration(setting(t, lookSetting, 0))*time.Second
 	d.tell(driver.AskCome)
-	d.waits("the sessions to have their mail", func(state driver.State) bool {
-		return state.Returning == 0 || look > 0 && time.Since(since) >= look
+	testwait.UntilPolling(t, 500*time.Millisecond, "the sessions to have their mail", func() (string, bool) {
+		if look > 0 && time.Since(since) >= look {
+			return "", true
+		}
+		return d.hasAll()
 	})
-	if look == 0 {
-		d.haveAll()
-	}
 	d.ends()
 	for i, done := range d.done {
 		use := done.ProcessState
