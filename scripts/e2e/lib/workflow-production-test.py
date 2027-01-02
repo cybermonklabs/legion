@@ -23,7 +23,7 @@ def fixture_receipt(ref, test_person_ref):
         "unplanned_takeover", "planned_handover", "subset",
         "backlog_source", "backlog_executing_immediate", "backlog_executing_delayed",
     )
-    task_keys = ("@plan", "@plan", "b-contribution", "contribution", "default/contribution", "b-contribution")
+    task_keys = ("@plan", "b-unheld", "b-contribution", "contribution", "default/contribution", "b-contribution")
     fixtures = {}
     for index, (name, task_key) in enumerate(zip(names, task_keys), 1):
         n = 20 * index
@@ -43,15 +43,16 @@ def fixture_receipt(ref, test_person_ref):
             "current_take_observed": True, "canonical_work_preserved": True,
             "parentage_unchanged": True, "no_duplicate_team": True,
         }
-        if index < 3:
+        if index == 1:
             row.update(plan_selected_before_implementation=True, report=report)
         if index == 1:
             row.update(no_selected_plan_before=True)
         if index == 2:
             retained = {"task": "working", "attempt": uid(901), "team_run": uid(902), "number": 1, "binding_id": uid(903)}
             retained_report = {"id": uid(904), "attempt": uid(901), "launch": 1, "binding_id": uid(903), "count": 1}
-            row.update(plan_before=plan, retained_before=retained,
-                       retained_after=dict(retained), retained_report=retained_report, unheld_tasks_taken=1)
+            row.update(plan_before=plan, plan_take={**take, "task": "@plan", "attempt": uid(905)},
+                       report=report, retained_before=retained, retained_after=dict(retained),
+                       retained_report=retained_report, unheld_tasks_taken=1)
         if index >= 3:
             row.update(plan_before=plan)
         if index == 3:
@@ -245,8 +246,15 @@ sed "s/DRIVER_RUN_ID/$4/g" "$MOCK_RECEIPT" >"$8"
     rejected(lambda doc: doc["fixtures"]["planned_handover"]["retained_after"].update(attempt=uid(940)))
     rejected(lambda doc: doc["fixtures"]["planned_handover"].update(plan_after=uid(941)))
     rejected(lambda doc: doc["fixtures"]["subset"]["consumer"].update(dependent_starts_before=1))
+    rejected(lambda doc: doc["fixtures"]["planned_handover"]["plan_take"].update(attempt=uid(41)))
+    rejected(lambda doc: doc["fixtures"]["planned_handover"]["plan_take"].update(team_run=uid(940)))
     rejected(lambda doc: doc["fixtures"]["subset"]["verification"].update(result_head="c" * 40))
     print("PASS: malformed, duplicate, incomplete and nonmatching receipts refused")
+
+    def dry_run(doc):
+        doc.update(real_agent_runs=False, release_verified=False)
+
+    rejected(dry_run)
 
     def set_task_key(doc, case, task_key):
         row = doc["fixtures"][case]
@@ -255,8 +263,8 @@ sed "s/DRIVER_RUN_ID/$4/g" "$MOCK_RECEIPT" >"$8"
     for key in ("@plan", "default/@plan", "default/../private", "default/internal/path",
                 "b-contribution\n" + HOSTILE, "b-" + "x" * 63, "b-contribution%2fother", "contributión"):
         rejected(lambda doc: set_task_key(doc, "subset", key))
-    for case in ("unplanned_takeover", "planned_handover"):
-        rejected(lambda doc: set_task_key(doc, case, "b-contribution"))
+    rejected(lambda doc: set_task_key(doc, "unplanned_takeover", "b-contribution"))
+    rejected(lambda doc: set_task_key(doc, "planned_handover", "@plan"))
     rejected(lambda doc: doc["fixtures"]["subset"]["consumer"].update(independent_task="default/../private"))
     print("PASS: authored and default task keys accepted, unsafe keys and wrong plan task keys refused")
 

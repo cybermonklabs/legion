@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+{
+  traced=
+  case $- in
+    *[xv]*) set +vx; traced=1 ;;
+  esac
+} >/dev/null 2>&1
+[ -z "$traced" ] || exit 2
+exec python3 -I -S -B "$(dirname -- "$0")/lib/workflow-production-driver.py" "$@"

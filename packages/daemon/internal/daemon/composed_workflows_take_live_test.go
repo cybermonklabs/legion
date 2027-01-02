@@ -154,6 +154,18 @@ func (f *composedOutside) grantOf(task string, team composedTeam, answer []byte)
 	return held
 }
 
+func (f *composedOutside) requireTakeRefused(label string, team composedTeam, issue string, task composedOutsideSlot, repository, role string) {
+	f.t.Helper()
+	answer := f.callWith(f.clients[team.rig], label, http.MethodPost, composedTakePath(issue, task.Key),
+		team.takeOf(issue, repository, role, task.ReadinessRevision), http.StatusConflict, http.StatusOK)
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(answer, &refusal); err != nil || refusal.Code == "" {
+		f.t.Fatalf("%s: Dispatch granted %s/%s despite the take restriction: %s (%v)", label, issue, task.Key, answer, err)
+	}
+}
+
 func (f *composedOutside) takeUnheld(label string, team composedTeam, issue string, seen composedOutsideSlot, repository, role string) composedGrant {
 	f.t.Helper()
 	take := team.takeOf(issue, repository, role, seen.ReadinessRevision)
@@ -431,7 +443,7 @@ func composedUnplannedTakeover(t *testing.T) {
 	incoming := f.team(f.other, "Team taking the original plan")
 	live := f.team(f.home, "Live source architect")
 	liveView := f.workflow("live-holder", live.issue)
-	f.takeFor("live-manager", incoming, live.issue, composedPlanTask, composedSourceRepo, "planner", liveView.PlanTask.ReadinessRevision, http.StatusConflict)
+	f.requireTakeRefused("live-manager", incoming, live.issue, *liveView.PlanTask, composedSourceRepo, "planner")
 	if got := f.workflow("live-holder-after", live.issue).PlanTask; got == nil || got.Attempt != live.attempt {
 		t.Fatal("live-manager ownership changed the source plan holder")
 	}
@@ -449,13 +461,37 @@ func composedUnplannedTakeover(t *testing.T) {
 	if view.Plan != nil || view.PlanTask == nil || !view.PlanTask.Ready || view.PlanTask.Attempt != "" {
 		t.Fatalf("unplanned source did not expose one open plan task: %+v", view)
 	}
-	winner, won := f.racePlanTakes(source, view.PlanTask.ReadinessRevision, incoming, contender)
+	inputHeadBefore := f.gitHome.Head(t, "main")
+	var winner composedTeam
+	var won composedGrant
+	if f.production {
+		winner = incoming
+		won = f.takeFor("outside-plan-grant", winner, source.Key, composedPlanTask, composedSourceRepo, "planner",
+			view.PlanTask.ReadinessRevision, http.StatusOK)
+		f.requireTakeRefused("competing-plan-grant", contender, source.Key, *view.PlanTask, composedSourceRepo, "planner")
+	} else {
+		winner, won = f.racePlanTakes(source, view.PlanTask.ReadinessRevision, incoming, contender)
+	}
 	current := f.workflow("granted-source", source.Key)
-	if current.PlanTask == nil || current.PlanTask.Attempt != won.Attempt || current.Plan != nil {
+	if current.PlanTask == nil || current.PlanTask.Key != won.Task || current.PlanTask.Attempt != won.Attempt ||
+		current.PlanTask.TeamRun != winner.run || current.Plan != nil || len(current.Tasks) != 0 {
 		t.Fatalf("take installed work before its plan was selected: %+v", current)
 	}
-	f.noWorker(f.home, source.Key, "started an independent default pipeline before its owner selected a plan")
-	f.noWorker(f.other, source.Key, "started an independent default pipeline before its owner selected a plan")
+	var planner composedWorker
+	if f.production {
+		planner = f.workerFor(winner.rig, source.Key, claim.RolePlanner, won.Task)
+		f.assertStart(planner, source.Key, *current.PlanTask)
+		for _, rig := range []*personHandoverRig{f.home, f.other} {
+			for _, launch := range f.workerRuntimes[rig].launchesFor(source.Key) {
+				if launch.task != composedPlanTask || launch.attempt != won.Attempt {
+					t.Fatal("the source started work before the outside planner selected the original plan")
+				}
+			}
+		}
+	} else {
+		f.noWorker(f.home, source.Key, "started an independent default pipeline before its owner selected a plan")
+		f.noWorker(f.other, source.Key, "started an independent default pipeline before its owner selected a plan")
+	}
 	markdown := ":::plan_task{#original role=\"implementer\" merges=\"false\"}\nPerform the original work.\n:::\n\n" +
 		composedCheckMarkdown(source.Key, "original-check", "original")
 	artifact := f.publishPlan("holder-publishes", winner, source.Key, markdown)
@@ -473,6 +509,12 @@ func composedUnplannedTakeover(t *testing.T) {
 		t.Fatal("a nonholder selected the published plan")
 	}
 	winner.attempt = won.Attempt
+	var planReport report.Receipt
+	if f.production {
+		planReport = f.report(planner, report.Facts{Summary: "Prepared the original plan", Body: `{}`})
+		f.completed("planning-report", source.Key, planner, planReport)
+		f.assertSingleWorkerReport("planning-report", planReport)
+	}
 	f.requireDaemonPlanSelection("holder-selection", winner, source.Key, artifact)
 	chosen := f.workflow("selected-original", source.Key)
 	if chosen.Plan == nil || chosen.Plan.ID == "" || chosen.Plan.Version != 1 {
@@ -494,11 +536,22 @@ func composedUnplannedTakeover(t *testing.T) {
 	winner.rig.restart()
 	f.requireDaemonPlanSelection("holder-selection-replay", winner, source.Key, artifact)
 	f.completed("result-after-restart-and-replay", source.Key, w, r)
-	if observed := f.workflow("one-original-attempt", source.Key); observed.slot(t, "original").Attempt != w.start.Attempt ||
+	observed := f.workflow("one-original-attempt", source.Key)
+	if observed.slot(t, "original").Attempt != w.start.Attempt ||
 		observed.Plan == nil || observed.Plan.ID != chosen.Plan.ID || observed.PlanTask == nil || observed.PlanTask.Attempt != won.Attempt {
 		t.Fatal("restart and replay changed the original plan grant or worker attempt")
 	}
 	f.sourceUnchanged(source)
+	if f.production {
+		f.completed("planning-report-after-selection", source.Key, planner, planReport)
+		row := f.productionCommon(source, winner, view, observed, planner.start, inputHeadBefore, f.gitHome.Head(t, "main"))
+		row["no_selected_plan_before"] = view.Plan == nil
+		row["plan_selected_before_implementation"] = chosen.slot(t, "original").Attempt == ""
+		row["report"] = productionReport(planner.start, planReport)
+		f.finish([]composedWorkerStart{planner.start, w.start}, []report.Receipt{planReport, r})
+		f.productionFixture("unplanned_takeover", row)
+		return
+	}
 	f.finish([]composedWorkerStart{w.start}, []report.Receipt{r})
 }
 
@@ -552,10 +605,13 @@ func composedHandoverManagementFence(t *testing.T) {
 		plan["generation"] = 2
 		return plan
 	}
-	f.selectAs("management-fence", former, former.issue, proposed, replacement(), http.StatusConflict)
+	stale := replacement()
+	former.planWriteFields(stale)
+	f.callWith(f.clients[former.rig], "management-fence", http.MethodPut, "/api/v2/issues/"+former.issue+"/plans/"+proposed,
+		stale, http.StatusConflict, http.StatusOK)
 	after := f.workflow("original-selection-after-stale-write", former.issue)
 	if after.Plan == nil || after.Plan.ID != initial || after.PlanTask == nil || after.PlanTask.Attempt != grant.Attempt {
-		t.Fatalf("the former architect changed the selection or the current plan grant: %+v", after)
+		t.Fatalf("management-fence: the former architect changed the selection or the current plan grant: %+v", after)
 	}
 	f.selectAs("current-architect-selection", incoming, former.issue, proposed, replacement(), http.StatusOK)
 	current := f.workflow("current-selection", former.issue)
@@ -566,6 +622,9 @@ func composedHandoverManagementFence(t *testing.T) {
 
 func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWorkerStart, []report.Receipt) {
 	f := newComposedOutside(t, "handover-"+row)
+	if f.production {
+		f.sourceApp()
+	}
 	if !separate {
 		f.launchFailure = &composedLaunchFailure{}
 	}
@@ -578,8 +637,17 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 		workingTeam = f.team(f.other, "Already authorized worker from a different team")
 	}
 	source := f.home.issue(previous.issue)
-	markdown := composedPlanMarkdown("prior-check", "working") + composedCheckMarkdown(source.Key, "unheld", "working")
-	tasks := []map[string]any{composedTaskAs("prior-check", "reviewer"), composedOutsideTask("working", "prior-check"), composedCheckingTask("unheld", "working")}
+	markdown := composedPlanMarkdown("prior-check", "working")
+	tasks := []map[string]any{composedTaskAs("prior-check", "reviewer"), composedOutsideTask("working", "prior-check")}
+	if f.production {
+		markdown += composedPlanMarkdown("unheld") + composedCheckMarkdown(source.Key, "working-check", "working") +
+			composedCheckMarkdown(source.Key, "unheld-check", "unheld")
+		tasks = append(tasks, composedOutsideTask("unheld", "prior-check"), composedCheckingTask("working-check", "working"),
+			composedCheckingTask("unheld-check", "unheld"))
+	} else {
+		markdown += composedCheckMarkdown(source.Key, "unheld", "working")
+		tasks = append(tasks, composedCheckingTask("unheld", "working"))
+	}
 	if !separate {
 		markdown += composedPlanMarkdown("failed-launch")
 		tasks = append(tasks, composedTaskAs("failed-launch", "reviewer"))
@@ -624,6 +692,7 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 	worker := f.worker(workingTeam.rig, source.Key, claim.RoleImplementer)
 	before := f.workflow("before-custody-change", source.Key)
 	f.assertStart(worker, source.Key, before.slot(t, "working"))
+	inputHeadBefore := f.gitHome.Head(t, branch)
 	f.takeFor("before-release", incoming, source.Key, composedPlanTask, composedSourceRepo, "planner", before.PlanTask.ReadinessRevision, http.StatusConflict)
 	if !separate {
 		f.home.restart()
@@ -636,7 +705,8 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 	}
 	after := f.workflow("after-custody-change", source.Key)
 	if after.Plan == nil || after.Plan.ID != before.Plan.ID || after.Plan.Version != before.Plan.Version ||
-		after.PlanTask == nil || after.PlanTask.Attempt != grant.Attempt {
+		after.PlanTask == nil || after.PlanTask.Key != grant.Task || after.PlanTask.Attempt != grant.Attempt ||
+		after.PlanTask.TeamRun != incoming.run {
 		t.Fatal("handover changed the selected plan or new holder")
 	}
 	retained := after.slot(t, "working").Attempt
@@ -685,9 +755,58 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 	}) {
 		t.Fatalf("the exact original question must remain open on %s after handover: %+v", source.Key, currentQuestions)
 	}
+	if f.production {
+		unheld := after.slot(t, "unheld")
+		if !unheld.Ready || unheld.Attempt != "" {
+			t.Fatalf("the retained worker must run alongside ready unheld work: %+v", unheld)
+		}
+		taken := f.requireDaemonTaskTake("remaining-task-grant", incoming, source.Key, unheld)
+		next := f.workerFor(f.other, source.Key, claim.RoleImplementer, unheld.Key)
+		during := f.workflow("remaining-work-started", source.Key)
+		started := during.slot(t, "unheld")
+		f.assertStart(next, source.Key, started)
+		if started.Attempt != taken.Attempt || started.TeamRun != incoming.run || next.start.TeamIssue != incoming.issue {
+			t.Fatal("the unheld task did not start under the new manager's grant")
+		}
+		retainedBefore := f.handoverRetainedLaunch(before, worker.start)
+		retainedAfter := f.handoverRetainedLaunch(during, worker.start)
+		if ticks, _, err := startTicks(worker.start.PID); err != nil || ticks != worker.start.StartTicks {
+			t.Fatalf("the retained worker did not survive the remaining task's take: ticks %d (%v)", ticks, err)
+		}
+		inputHeadAfter := f.gitHome.Head(t, branch)
+		created := composedReviewAttemptAt(t, during, next.start.Attempt)
+		if !slices.Equal(created.Inputs, []composedReviewInput{{Attempt: checked.start.Attempt}}) || inputHeadAfter != verdict.Commit {
+			t.Fatal("the unheld work did not preserve the original prior check as its input")
+		}
+		nextHead := f.gitHome.Commit(t, "handover-unheld", map[string]string{"unheld.txt": "completed unheld work\n"}, "Complete the newly taken work")
+		nextReport := f.report(next, report.Facts{Summary: "Completed the newly taken work", Commit: nextHead, Body: `{}`})
+		f.completed("unheld-report", source.Key, next, nextReport)
+		f.assertSingleWorkerReport("unheld-report", nextReport)
+		retainedHead := f.gitHome.Commit(t, branch, map[string]string{"work.txt": "retained\n"}, "Retain existing work")
+		r := f.submitWorkerReport(worker, composedWorkerReportInput{
+			Facts:  report.Facts{Summary: "Original worker completes after handover", Commit: retainedHead, Body: `{}`},
+			Replay: true,
+		})
+		f.completed("retained-report", source.Key, worker, r)
+		f.sourceUnchanged(source)
+		end := f.workflow("original-handover-reports", source.Key)
+		receipt := f.productionCommon(source, incoming, before, end, next.start, inputHeadBefore, inputHeadAfter)
+		receipt["plan_before"] = before.Plan.ID
+		receipt["plan_take"] = map[string]any{"task": grant.Task, "attempt": grant.Attempt, "team_run": grant.TeamRun}
+		receipt["retained_before"] = retainedBefore
+		receipt["retained_after"] = retainedAfter
+		receipt["retained_report"] = productionReport(worker.start, r)
+		receipt["unheld_tasks_taken"] = 1
+		receipt["report"] = productionReport(next.start, nextReport)
+		starts := []composedWorkerStart{checked.start, worker.start, next.start}
+		reports := []report.Receipt{verdict, r, nextReport}
+		f.finish(starts, reports)
+		f.productionFixture("planned_handover", receipt)
+		return starts, reports
+	}
 	head := f.gitHome.Commit(t, "retained-work", map[string]string{"work.txt": "retained\n"}, "Retain existing work")
 	if separate {
-		stopped := premergeComposedBacklogMove(f.home, source.Key)
+		stopped, _ := f.productionMove(f.home, source.Key)
 		composedCapture(t, f.name+"-source-status-write.json", stopped)
 		write := f.home.newestEvent(source.Key, "issue.updated", func(event scratchEvent) bool {
 			return event.Seq == stopped.LastSeq
@@ -733,6 +852,34 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 	return []composedWorkerStart{checked.start, worker.start, next.start}, []report.Receipt{verdict, r}
 }
 
+func (f *composedOutside) handoverRetainedLaunch(view composedOutsideWorkflow, start composedWorkerStart) map[string]any {
+	f.t.Helper()
+	slot := view.slot(f.t, "working")
+	for _, raw := range view.Attempts {
+		var attempt dispatch.WorkflowAttempt
+		if err := json.Unmarshal(raw, &attempt); err != nil {
+			f.t.Fatal(err)
+		}
+		if attempt.ID != start.Attempt {
+			continue
+		}
+		if !attempt.Current || attempt.Report != nil || attempt.TaskKey != slot.Key ||
+			slot.Attempt != attempt.ID || slot.TeamRun != attempt.TeamRun ||
+			attempt.TeamRun != start.TeamRun || attempt.TeamIssue != start.TeamIssue || len(attempt.Launches) != 1 {
+			break
+		}
+		launch := attempt.Launches[0]
+		if launch.EndedAt == nil && !launch.Retired && launch.Number == start.Launch &&
+			launch.BindingID == start.BindingID && launch.Session == start.Session {
+			return map[string]any{"task": slot.Key, "attempt": attempt.ID, "team_run": attempt.TeamRun,
+				"number": launch.Number, "binding_id": launch.BindingID}
+		}
+		break
+	}
+	f.t.Fatal("replace-retained-attempt: the original worker's launch was replaced or ended during handover")
+	return nil
+}
+
 func composedSubset(t *testing.T) {
 	f := newComposedOutside(t, "subset")
 	app := f.sourceApp()
@@ -745,7 +892,7 @@ func composedSubset(t *testing.T) {
 	f.holdSpec(pending)
 	f.selectPlan("pending-child-plan", pending.Key, uuid.NewString(), composedPlanBody("default", "", 0, composedOutsideTask("work")))
 	pendingTask := f.workflow("pending-child", pending.Key).slot(t, "work")
-	f.takeFor("parent-approval", incoming, pending.Key, pendingTask.Key, composedSourceRepo, "implementer", pendingTask.ReadinessRevision, http.StatusConflict)
+	f.requireTakeRefused("parent-approval", incoming, pending.Key, pendingTask, composedSourceRepo, "implementer")
 	if after := f.workflow("after-parent-approval-refusal", pending.Key).slot(t, "work"); after.Attempt != "" {
 		t.Fatalf("parent-approval: the declined take installed a grant: %+v", after)
 	}
@@ -755,19 +902,26 @@ func composedSubset(t *testing.T) {
 	source := f.issue(f.home, "Original backlog source with work left open", "backlog", sourceParent.Key)
 	parentPlan := f.bindSubsetChild(sourceParent, source)
 	f.holdSpec(source)
-	artifact, planID := f.selectSubsetPlan(source, "", true)
+	artifact, planID := f.selectSubsetPlan(source, "", !f.production)
 	view := f.readSubsetChild("source-approval-pending", sourceParent.Key, source.Key, parentPlan)
 	task := view.slot(t, composedSubsetTask)
 	f.takeFor("source-approval", incoming, source.Key, task.Key, composedSourceRepo, "implementer", task.ReadinessRevision, http.StatusConflict)
 	f.noWorker(f.other, source.Key, "subset launched before original source approval")
 	f.home.approve(source.PrimaryArtifactID)
 	task = f.workflow("approved-source", source.Key).slot(t, composedSubsetTask)
-	f.requireSubsetRepositoryRefusal(source.Key, task, incoming)
+	wrongRepository := incoming.takeOf(source.Key, "example-org/contributor", "implementer", task.ReadinessRevision)
+	repositoryRefusal := f.callWith(f.clients[incoming.rig], "access-bypass", http.MethodPost, composedTakePath(source.Key, task.Key),
+		wrongRepository, http.StatusForbidden, http.StatusOK)
+	if !strings.Contains(string(repositoryRefusal), "the taking daemon must confirm access and tools for the source task's repository and role") {
+		t.Fatalf("access-bypass: Dispatch did not refuse the take for the wrong source repository: %s", repositoryRefusal)
+	}
 	if got := f.workflow("denied-access", source.Key).slot(t, composedSubsetTask); got.Attempt != "" {
 		t.Fatal("access-bypass: a caller without source repository access took work")
 	}
-	f.requireRuntimeTakeRefusal("missing-runtime-model", incoming, source.Key, f.workflow("source-tools", source.Key).slot(t, "missing-tool"),
-		http.StatusConflict, "TASK_TAKE_REFUSED")
+	if !f.production {
+		f.requireRuntimeTakeRefusal("missing-runtime-model", incoming, source.Key, f.workflow("source-tools", source.Key).slot(t, "missing-tool"),
+			http.StatusConflict, "TASK_TAKE_REFUSED")
+	}
 	for _, check := range []struct {
 		name     string
 		upstream int
@@ -815,6 +969,20 @@ func composedSubset(t *testing.T) {
 	independent := f.worker(f.other, consumer.issue, claim.RoleTester)
 	beforeResult := f.workflow("consumer-before-result", consumer.issue)
 	f.assertStart(independent, consumer.issue, beforeResult.slot(t, "independent"))
+	dependentKey := beforeResult.slot(t, "dependent").Key
+	independentKey := beforeResult.slot(t, "independent").Key
+	startCount := func(task string) int {
+		count := 0
+		for _, rig := range []*personHandoverRig{f.home, f.other} {
+			for _, launch := range f.workerRuntimes[rig].launchesFor(consumer.issue) {
+				if launch.task == task && launch.locator.Incarnation != "" {
+					count++
+				}
+			}
+		}
+		return count
+	}
+	dependentRole := taskRuntimeRole("joiner")
 	ended, err := launchStore.ReadTaskLaunch(t.Context(), oldLaunch.TaskLaunch, oldLaunch.TeamRun)
 	if err != nil || ended.EndedAt == nil || ended.BindingID != oldLaunch.BindingID ||
 		ended.ProcessLocator == nil || ended.ProcessLocator.Incarnation != oldLaunch.ProcessLocator.Incarnation ||
@@ -822,14 +990,19 @@ func composedSubset(t *testing.T) {
 		t.Fatalf("the independent tester received work before the exact old planner launch ended: %+v (%v)", ended, err)
 	}
 	if composedProductionControl("ignore-cross-project-wait") {
-		early := f.workerFor(f.other, consumer.issue, claim.RoleImplementer, "dependent")
+		early := f.workerFor(f.other, consumer.issue, dependentRole, dependentKey)
 		beforeResult = f.workflow("consumer-started-without-need", consumer.issue)
 		f.assertStart(early, consumer.issue, beforeResult.slot(t, "dependent"))
 	}
-	if waiting := beforeResult.slot(t, "dependent"); waiting.Ready || waiting.Attempt != "" {
+	dependentBefore, independentBefore := startCount(dependentKey), startCount(independentKey)
+	if waiting := beforeResult.slot(t, "dependent"); waiting.Ready || waiting.Attempt != "" || dependentBefore != 0 {
 		t.Fatal("ignore-cross-project-wait: the consumer started before the original result")
 	}
-	_, w := f.startSubset(incoming, source.Key, task)
+	if independentBefore != 1 {
+		t.Fatalf("wanted one independent launch before the named result, saw %d", independentBefore)
+	}
+	inputHeadBefore := f.gitHome.Head(t, "main")
+	taken, w := f.startSubset(incoming, source.Key, task)
 	f.selectAs("contributor-plan-write", incoming, source.Key, uuid.NewString(), map[string]any{
 		"source": "owner", "generation": 1, "artifact_id": artifact, "version": 1,
 		"tasks": []map[string]any{composedOutsideTask("contribution")},
@@ -863,12 +1036,16 @@ func composedSubset(t *testing.T) {
 			t.Fatal("a workflow view changed the original child report or launch")
 		}
 	}
-	dependent := f.worker(f.other, consumer.issue, claim.RoleImplementer)
+	dependent := f.workerFor(f.other, consumer.issue, dependentRole, dependentKey)
 	afterResult := f.workflow("consumer-after-result", consumer.issue)
 	f.assertStart(dependent, consumer.issue, afterResult.slot(t, "dependent"))
 	f.assertDependencyInput(afterResult, dependent.start.Attempt, source.Key, w.start.Attempt, composedSourceRepo, head)
-	if afterResult.slot(t, "independent").Attempt != independent.start.Attempt {
+	dependentAfter, independentAfter := startCount(dependentKey), startCount(independentKey)
+	if afterResult.slot(t, "independent").Attempt != independent.start.Attempt || independentAfter != independentBefore {
 		t.Fatal("the ready foreign result changed the independent attempt")
+	}
+	if dependentAfter != 1 {
+		t.Fatalf("wanted one dependent launch after the named result, saw %d", dependentAfter)
 	}
 	f.sourceUnchanged(source)
 	type sourceLaunch struct {
@@ -897,7 +1074,40 @@ func composedSubset(t *testing.T) {
 		launches[0].Generation != w.start.Generation || launches[0].Repository != composedSourceRepo {
 		t.Fatalf("the original task requires one source-repository launch by the executing team, observed %+v", launches)
 	}
+	var row map[string]any
+	if f.production {
+		partial := f.home.issue(source.Key)
+		if partial.Status == "done" || source.Parent == nil || partial.Parent == nil ||
+			directChild.slot(t, "remaining").Attempt != "" || directChild.slot(t, composedSubsetTask).Attempt != taken.Attempt {
+			t.Fatal("the partial take closed the source, moved it, or changed its remaining work")
+		}
+		var canonical dispatch.WorkflowSnapshot
+		childView := f.call("canonical-child-parent", http.MethodGet, "/api/v2/issues/"+directChild.Issue+"/workflow", nil, http.StatusOK)
+		if err := json.Unmarshal(childView, &canonical); err != nil || canonical.Issue != source.Key || canonical.Parent == nil ||
+			canonical.Parent.Issue != sourceParent.Key {
+			t.Fatalf("the canonical child view lost the original parent link: %+v (%v)", canonical.Parent, err)
+		}
+		row = f.productionCommon(source, incoming, view, directChild, w.start, inputHeadBefore, f.gitHome.Head(t, "main"))
+		row["plan_before"] = view.Plan.ID
+		row["report"] = productionReport(w.start, r)
+		row["source_open_after_partial_take"] = partial.Status != "done"
+		row["parent_before"] = *source.Parent
+		row["parent_after"] = *partial.Parent
+		row["parent_view_child"] = child.Issue
+		row["child_view_parent"] = canonical.Parent.Issue
+		row["consumer"] = map[string]any{
+			"issue": afterResult.Issue,
+			"task":  afterResult.slot(t, "dependent").ID, "independent_task": beforeResult.slot(t, "independent").ID,
+			"input_receipt":           composedReviewAttemptAt(t, directChild, taken.Attempt).Report.ID,
+			"dependent_starts_before": dependentBefore, "dependent_starts_after": dependentAfter,
+			"independent_starts_before": independentBefore, "independent_starts_after": independentAfter,
+		}
+		row["verification"] = f.productionSubsetVerification(sourceParent, source, parentPlan, head)
+	}
 	f.finish([]composedWorkerStart{w.start, independent.start, dependent.start}, []report.Receipt{r})
+	if f.production {
+		f.productionFixture("subset", row)
+	}
 }
 
 func (f *composedOutside) refuseDependency(label string, team composedTeam, issue, document string, want string, tasks ...map[string]any) {

@@ -82,8 +82,9 @@ EXECUTING_STOP = {
 CASE_SCHEMAS = {
     "unplanned_takeover": {**PLAN_TAKE, "no_selected_plan_before": True},
     "planned_handover": {
-        **PLAN_TAKE, "plan_before": UUID, "retained_before": LAUNCH, "retained_after": LAUNCH,
-        "retained_report": REPORT, "unheld_tasks_taken": positive,
+        "plan_take": {**GRANT, "task": "@plan"},
+        "plan_before": UUID, "retained_before": LAUNCH, "retained_after": LAUNCH,
+        "report": REPORT, "retained_report": REPORT, "unheld_tasks_taken": positive,
     },
     "subset": {
         "plan_before": UUID, "source_open_after_partial_take": True, "report": REPORT,
@@ -163,6 +164,8 @@ def validate_fixtures(fixtures):
 
     require(len(projects) == 2)
     handover = fixtures["planned_handover"]
+    plan_take = handover["plan_take"]
+    require(plan_take["attempt"] not in attempts and plan_take["team_run"] == handover["take"]["team_run"])
     retained = handover["retained_before"]
     require(retained == handover["retained_after"])
     require(retained["attempt"] not in attempts and retained["binding_id"] not in bindings and retained["team_run"] not in teams)
@@ -182,7 +185,7 @@ def validate_fixtures(fixtures):
     require(verification["merge_event_id"] < verification["close_event_id"])
 
 
-def validated_receipt(path, ref, test_person_ref, run_id):
+def validated_receipt(path, ref, test_person_ref, run_id, *, dry_run=False):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as file:
         mode = os.fstat(file.fileno()).st_mode
@@ -193,7 +196,7 @@ def validated_receipt(path, ref, test_person_ref, run_id):
     require(matches(receipt, {
         "ref": ref, "test_person_ref": test_person_ref, "run_id": run_id,
         "builds": dict.fromkeys(("legion", "dispatch", "dispatch_cli", "envoy"), ref),
-        "isolated": True, "real_agent_runs": True, "release_verified": True,
+        "isolated": True, "real_agent_runs": not dry_run, "release_verified": not dry_run,
         "fixtures": {name: {**COMMON, **CASE_SCHEMAS[name]} for name in CASES},
         "controls": dict.fromkeys(CONTROLS, True),
     }))

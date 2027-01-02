@@ -47,17 +47,22 @@ type composedWorkerInput struct {
 	Generation                       uint64
 	ReadCheckout                     bool
 	CaptureBrief                     bool
+	ProductionEnv                    []string
+	ProductionRoot                   string
 }
 
 type composedWorkerStart struct {
 	PID                 int         `json:"pid"`
 	StartTicks          uint64      `json:"start_ticks"`
+	AgentPID            int         `json:"agent_pid,omitempty"`
+	AgentStartTicks     uint64      `json:"agent_start_ticks,omitempty"`
 	Claim               claim.Token `json:"claim"`
 	Generation          uint64      `json:"generation"`
 	TeamIssue           string      `json:"team_issue"`
 	Issue               string      `json:"issue"`
 	Task                string      `json:"task"`
 	Attempt             string      `json:"attempt"`
+	TeamRun             string      `json:"team_run,omitempty"`
 	Launch              uint64      `json:"launch"`
 	BindingID           string      `json:"binding_id,omitempty"`
 	Session             string      `json:"session"`
@@ -158,6 +163,7 @@ type composedChild struct {
 	done    chan struct{}
 	waitErr error
 	killed  atomic.Bool
+	agent   atomic.Pointer[composedWorkerStart]
 }
 
 func newComposedWorkerRuntime(rt *fake.Runtime) *composedWorkerRuntime {
@@ -340,6 +346,19 @@ func (c *composedChild) stop(ctx context.Context) error {
 		if c.command.ProcessState == nil {
 			return fmt.Errorf("the fixture did not observe pid %d exit: %v", c.command.Process.Pid, c.waitErr)
 		}
+		agent := c.agent.Load()
+		if agent == nil {
+			return nil
+		}
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for productionAgentAlive(*agent) {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+			}
+		}
 		return nil
 	}
 }
@@ -517,10 +536,14 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 		cipherclient.BrokerURLVar+"="+f.broker.URL, cipherclient.IdentityVar+"="+cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar+"="+role.subject, cipherclient.KeyDirVar+"="+role.keyDir)
 	logPath := filepath.Join(composedEvidence(f.t), f.name+"-worker-"+session+".log")
-	log := evidenceFile(f.t, logPath)
-	command.Stdout, command.Stderr = log, log
-	observationsPath := filepath.Join(composedEvidence(f.t), f.name+"-worker-"+session+".observations")
-	rawObservations := evidenceFile(f.t, observationsPath)
+	var rawObservations io.Writer = io.Discard
+	if !f.production {
+		log := evidenceFile(f.t, logPath)
+		command.Stdout, command.Stderr = log, log
+		rawObservations = evidenceFile(f.t, filepath.Join(composedEvidence(f.t), f.name+"-worker-"+session+".observations"))
+	} else {
+		logPath = os.DevNull
+	}
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		f.t.Fatal(err)
@@ -558,7 +581,7 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 			f.t.Errorf("worker %s (%d) did not exit after its input closed", session, command.Process.Pid)
 		}
 		if err := <-drained; err != nil && !f.t.Failed() {
-			f.t.Errorf("could not finish recording the worker's observations to %s: %v", observationsPath, err)
+			f.t.Errorf("could not finish reading the worker's observations: %v", err)
 		}
 	})
 	f.streams[r].mu.Lock()
@@ -566,10 +589,17 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	launchStore := f.streams[r].store
 	f.streams[r].mu.Unlock()
 	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(output), logPath: logPath}
+	var productionEnv []string
+	var productionRoot string
+	if os.Getenv("WORKFLOW_PRODUCTION_MODE") == "gateway" {
+		productionEnv = workflowProductionBrokerEnvironment()
+		productionRoot = liveCLICheckout(f.t)
+	}
 	if err := worker.input.Encode(composedWorkerInput{
 		Stream: stream, Daemon: r.d.base, Dispatch: f.origin, Broker: f.broker.URL, Boot: launch.BootToken,
 		Session: session, SessionFile: filepath.Join(role.home, session+".jsonl"), Claim: launch.Claim, Generation: launch.Generation,
 		ReadCheckout: worktree, CaptureBrief: f.workerRuntimes[r].taskCopiesPod != nil,
+		ProductionEnv: productionEnv, ProductionRoot: productionRoot,
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -586,12 +616,19 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 		f.t.Fatalf("the original launch did not record worker session %s: %+v (%v)", session, registered, err)
 	}
 	worker.start = *message.Start
+	worker.start.TeamRun = bound.TeamRun
 	worker.brief = message.Brief
 	ticks, _, err := startTicks(command.Process.Pid)
 	if err != nil || ticks == 0 {
 		f.t.Fatalf("UNKNOWN: worker PID %d disappeared before its process observation: %v", command.Process.Pid, err)
 	}
 	worker.start.StartTicks = ticks
+	if productionRoot != "" {
+		if worker.start.AgentPID <= 1 || !productionAgentAlive(worker.start) {
+			f.t.Fatal("the real agent did not receive work on this launch")
+		}
+		child.agent.Store(&worker.start)
+	}
 	composedCapture(f.t, f.name+"-start-"+session+".json", worker.start)
 	return worker
 }
@@ -610,13 +647,17 @@ func (w composedWorker) read(t *testing.T) composedWorkerMessage {
 			err     error
 		}{msg, err}
 	}()
+	bound := time.Minute
+	if os.Getenv("WORKFLOW_PRODUCTION_MODE") == "gateway" {
+		bound = 3 * time.Minute
+	}
 	select {
 	case result := <-read:
 		if result.err != nil || result.message.Error != "" {
 			t.Fatalf("UNKNOWN: worker observation: %s (%v). %s", result.message.Error, result.err, w.printed())
 		}
 		return result.message
-	case <-time.After(time.Minute):
+	case <-time.After(bound):
 		t.Fatalf("UNKNOWN: timed out reading the worker process's observation. %s", w.printed())
 	}
 	return composedWorkerMessage{}
@@ -808,7 +849,6 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			return errors.New("the daemon did not confirm the observed delivery")
 		}
 		stream.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-		stream.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
 		start := composedWorkerStart{
 			PID: os.Getpid(), Session: setup.Session, Delivery: prompt.DeliveryID,
 			Claim: registration.ClaimToken, Generation: registration.Generation, TeamIssue: teamIssue,
@@ -820,6 +860,14 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			return err
 		}
 		start.BindingID = binding
+		agent, err := startWorkflowProductionAgent(t, setup, start, prompt.Message)
+		if err != nil {
+			return err
+		}
+		if agent != nil {
+			defer agent.stop()
+			start.AgentPID, start.AgentStartTicks = agent.pid, agent.startTicks
+		}
 		if setup.ReadCheckout {
 			cmd := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "HEAD")
 			checked, err := cmd.Output()
@@ -828,6 +876,7 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			}
 			start.Checkout = strings.TrimSpace(string(checked))
 		}
+		stream.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
 		message := composedWorkerMessage{Start: &start}
 		if setup.CaptureBrief {
 			message.Brief = prompt.Message
@@ -864,9 +913,13 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 				return err
 			}
 		}
+		facts, err := agent.author(t, submission)
+		if err != nil {
+			return err
+		}
 		runPath := "/api/v2/issues/" + start.Issue + "/runs/" + start.Attempt
 		path := runPath + "/reports"
-		payload, err := json.Marshal(report.Submission{Launch: start.Launch, BindingID: start.BindingID, Facts: submission.Facts})
+		payload, err := json.Marshal(report.Submission{Launch: start.Launch, BindingID: start.BindingID, Facts: facts})
 		if err != nil {
 			return err
 		}

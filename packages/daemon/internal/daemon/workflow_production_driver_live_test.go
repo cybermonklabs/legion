@@ -1,0 +1,270 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+)
+
+func workflowProductionEnabled() bool {
+	return os.Getenv("WORKFLOW_PRODUCTION_CASE") != ""
+}
+
+//nolint:paralleltest // A driver invocation owns this process and its scratch services.
+func TestWorkflowProductionDriver(t *testing.T) {
+	name := os.Getenv("WORKFLOW_PRODUCTION_CASE")
+	if name == "" {
+		t.Skip("the workflow production launcher selects the case")
+	}
+	fixtures := map[string]func(*testing.T){
+		"unplanned_takeover":          composedUnplannedTakeover,
+		"planned_handover":            func(t *testing.T) { composedHandoverRow(t, "separate-team", true) },
+		"subset":                      composedSubset,
+		"backlog_source":              composedOutsideBacklogSource,
+		"backlog_executing_immediate": composedOutsideBacklogImmediate,
+		"backlog_executing_delayed":   composedOutsideBacklog,
+		"launch_identity":             composedLaunchIdentity,
+		"management_fence":            composedHandoverManagementFence,
+		"unrelated_close":             composedOutsideGrantDeliversVerifiedClose,
+	}
+	fixture, ok := fixtures[name]
+	if !ok {
+		t.Fatal("unknown workflow production fixture")
+	}
+	fixture(t)
+}
+
+func productionGrant(w composedWorkerStart) map[string]any {
+	return map[string]any{"task": w.Task, "attempt": w.Attempt, "team_run": w.TeamRun}
+}
+
+func productionLaunch(w composedWorkerStart) map[string]any {
+	out := productionGrant(w)
+	out["number"], out["binding_id"] = w.Launch, w.BindingID
+	return out
+}
+
+func productionReport(w composedWorkerStart, r report.Receipt) map[string]any {
+	return map[string]any{"id": r.ID, "attempt": r.Run, "launch": r.Launch, "binding_id": w.BindingID, "count": 1}
+}
+
+func (f *composedOutside) productionFixture(name string, row map[string]any) {
+	f.t.Helper()
+	if !f.production || os.Getenv("LEGION_E2E_COMPOSED_PRODUCTION_CONTROL") != "" {
+		return
+	}
+	if name != os.Getenv("WORKFLOW_PRODUCTION_CASE") {
+		f.t.Fatal("fixture wrote a different row than the requested case")
+	}
+	path := os.Getenv("WORKFLOW_PRODUCTION_ROW")
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		f.t.Fatal("could not create the fixture receipt")
+	}
+	writeErr := json.NewEncoder(file).Encode(row)
+	if closeErr := file.Close(); writeErr != nil || closeErr != nil {
+		f.t.Fatal("could not write the fixture receipt")
+	}
+}
+
+func (f *composedOutside) productionCommon(source scratchIssue, team composedTeam, before, after composedOutsideWorkflow, start composedWorkerStart, headBefore, headAfter string) map[string]any {
+	f.t.Helper()
+	if before.Issue != source.Key || after.Issue != source.Key || after.Plan == nil ||
+		!sameComposedParent(source.Parent, f.home.issue(source.Key).Parent) {
+		f.t.Fatal("canonical work or issue parent changed during the take")
+	}
+	if before.Plan != nil && (before.Plan.ID != after.Plan.ID || !slices.Equal(before.Plan.Tasks, after.Plan.Tasks)) {
+		f.t.Fatal("the take changed the existing selected plan or its canonical work")
+	}
+	for _, slot := range before.Tasks {
+		if !slices.ContainsFunc(after.Tasks, func(other composedOutsideSlot) bool { return slot.ID == other.ID && slot.Key == other.Key }) {
+			f.t.Fatal("the take removed a canonical work ID")
+		}
+	}
+	if start.Issue != source.Key || start.TeamIssue != team.issue || start.TeamRun != team.run || headBefore == "" || headBefore != headAfter {
+		f.t.Fatal("the take did not preserve the input head and executing team")
+	}
+	var starts int
+	for _, rig := range []*personHandoverRig{f.home, f.other} {
+		for _, launch := range f.workerRuntimes[rig].launchesFor(source.Key) {
+			if launch.task == start.Task {
+				starts++
+				if rig != team.rig || launch.attempt != start.Attempt || launch.teamRun != team.run {
+					f.t.Fatal("another team launched the original task")
+				}
+			}
+		}
+	}
+	if starts != 1 {
+		f.t.Fatal("expected exactly one launch of the original task")
+	}
+	var attempt dispatch.WorkflowAttempt
+	for _, raw := range after.Attempts {
+		if json.Unmarshal(raw, &attempt) != nil {
+			f.t.Fatal("could not read the original workflow attempt")
+		}
+		if attempt.ID == start.Attempt {
+			break
+		}
+		attempt = dispatch.WorkflowAttempt{}
+	}
+	if attempt.TeamRun != start.TeamRun || attempt.TeamIssue != start.TeamIssue ||
+		!slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+			return launch.BindingID == start.BindingID && launch.Number == start.Launch && launch.Session == start.Session
+		}) {
+		f.t.Fatal("the workflow does not retain the original launch under the team that took it")
+	}
+	return map[string]any{
+		"source": source.Key, "executing_issue": team.issue, "spec_approval": f.productionSpecApproval(source),
+		"take": productionGrant(start), "launch": productionLaunch(start), "plan_after": after.Plan.ID,
+		"input_head_before": headBefore, "input_head_after": headAfter,
+		"current_take_observed": true, "canonical_work_preserved": true,
+		"parentage_unchanged": true, "no_duplicate_team": true,
+	}
+}
+
+func (f *composedOutside) productionSpecApproval(source scratchIssue) string {
+	f.t.Helper()
+	var id string
+	status, body := dispatchAnswerAs(f.t, f.board.base, http.MethodGet, "/api/v1/artifacts/"+source.PrimaryArtifactID+"/reviews", nil, asPerson)
+	var reviews []struct {
+		ID    string `json:"id"`
+		State string `json:"state"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &reviews) != nil {
+		f.t.Fatal("could not read the original spec approval")
+	}
+	for _, review := range reviews {
+		if review.State == "approved" {
+			id = review.ID
+			break
+		}
+	}
+	if id == "" {
+		f.t.Fatal("the original spec has no recorded approval")
+	}
+	return id
+}
+
+func (f *composedOutside) productionMove(rig *personHandoverRig, issue string) (scratchIssue, composedTestPersonMove) {
+	f.t.Helper()
+	if !f.production {
+		return premergeComposedBacklogMove(rig, issue), composedTestPersonMove{}
+	}
+	board, person := startComposedProductionDispatch(f.t, scratchDispatchOptions{
+		root: liveCLICheckout(f.t), binary: f.board.binary, database: f.board.database,
+		natsURL: f.board.natsURL, log: io.Discard,
+		env: append(slices.Clone(f.board.env), "DISPATCH_ADMINS="+composedTestPersonLogin),
+	})
+	defer board.stop()
+	return person.moveBacklog(board, issue, bearing(board.token))
+}
+
+func (f *composedOutside) productionSubsetVerification(parent, source scratchIssue, parentPlan, head string) map[string]any {
+	t := f.t
+	t.Helper()
+	const check = "enclosing-workflow"
+	verification := ":::check{#" + check + " when=\"default_branch\"}\nVerify the original contribution on the delivered revision.\n:::\n"
+	f.home.approve(f.home.uploadDocument(parent.Key, "verification.md", verification))
+	parentTeam := composedTeam{rig: f.home, issue: parent.Key}
+	f.refuseOpenChild(parentTeam, source.Key)
+	for _, work := range []struct {
+		task string
+		role claim.Role
+	}{{"contribution-check", claim.RoleTester}, {"remaining", claim.RoleImplementer}, {"remaining-check", claim.RoleTester}} {
+		slot := f.workflow("remaining-source-work", source.Key).slot(t, work.task)
+		if !slot.Ready || slot.Attempt != "" {
+			t.Fatal("remaining canonical source work is not ready for its own attempt")
+		}
+		team := f.team(f.other, "Complete remaining original work before enclosing verification")
+		f.requireDaemonTaskTake("remaining-source-take", team, source.Key, slot)
+		worker := f.workerFor(f.other, source.Key, work.role, slot.Key)
+		f.assertStart(worker, source.Key, f.workflow("remaining-source-start", source.Key).slot(t, work.task))
+		facts := report.Facts{Summary: "Complete the remaining fixture task", Commit: head, Body: `{}`}
+		if work.role == claim.RoleTester {
+			facts.Verdict = "pass"
+		}
+		receipt := f.report(worker, facts)
+		f.completed("remaining-source-report", source.Key, worker, receipt)
+	}
+	f.verifyClose(composedTeam{rig: f.home, issue: source.Key})
+	listener := f.deliveryListener()
+	const branch = "contributed-work"
+	if f.gitHome.Head(t, branch) != head {
+		t.Fatal("the pull branch does not hold the outside report's commit")
+	}
+	pull := f.openDeliveryPullAt(listener, parent.Key, branch, "main", head)
+	landed := f.landDeliveryPull(listener, "workflow-production", pull, true)
+	pending := f.readClose("enclosing-revision-pending", parent.Key)
+	if pending.State != "open" || pending.Disposition != nil || len(pending.Blockers) != 1 ||
+		pending.Blockers[0].Rule != "CLOSE_CHECK_PENDING" || !slices.Equal(pending.Blockers[0].Keys, []string{check}) {
+		t.Fatal("the enclosing issue did not wait for its own check on the delivered revision")
+	}
+	status, body := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+parent.Key+"/results", map[string]any{
+		"check": check, "verdict": "pass", "commit": landed.Merge,
+		"observed":         "The original contribution is the second parent of the delivered merge.",
+		"negative_control": "Record the pass on a different issue. This issue must remain open.",
+	}, asPerson)
+	var answer struct {
+		Result struct {
+			ID            string `json:"id"`
+			CheckIssueKey string `json:"check_issue_key"`
+			Commit        string `json:"commit_sha"`
+			Verdict       string `json:"verdict"`
+		} `json:"result"`
+	}
+	if status != http.StatusCreated || json.Unmarshal(body, &answer) != nil ||
+		answer.Result.ID == "" || answer.Result.CheckIssueKey != parent.Key || answer.Result.Commit != landed.Merge ||
+		answer.Result.Verdict != "pass" || f.gitHome.Head(t, "main") != landed.Merge {
+		t.Fatal("Dispatch did not store the enclosing issue's pass at the actual delivered revision")
+	}
+	closed := f.verifyClose(parentTeam)
+	f.readSubsetChild("after-enclosing-verification", parent.Key, source.Key, parentPlan)
+	return map[string]any{
+		"issue": answer.Result.CheckIssueKey, "pending_before": true,
+		"delivered_head": landed.Merge, "result_head": answer.Result.Commit, "result_id": answer.Result.ID,
+		"merge_event_id": productionEventID(t, landed.Evidence), "close_event_id": productionEventID(t, closed),
+	}
+}
+
+func seedWorkflowProductionNumbers(t *testing.T, database, home, other string) {
+	t.Helper()
+	names := []string{"unplanned_takeover", "planned_handover", "subset", "backlog_source", "backlog_executing_immediate", "backlog_executing_delayed"}
+	index := slices.Index(names, os.Getenv("WORKFLOW_PRODUCTION_CASE"))
+	if index < 0 {
+		return
+	}
+	conn, err := pgx.Connect(t.Context(), database)
+	if err != nil {
+		t.Fatal("could not open the fixture numbering database")
+	}
+	defer conn.Close(t.Context())
+	if tag, err := conn.Exec(t.Context(), `update projects set next_number = $1 where key in ($2, $3) and next_number = 1`,
+		(index+1)*100, home, other); err != nil || tag.RowsAffected() != 2 {
+		t.Fatal("could not reserve separate issue numbers for this fixture")
+	}
+	if _, err := conn.Exec(t.Context(), `select setval(pg_get_serial_sequence('events', 'id'), $1, false)`, (index+1)*10000); err != nil {
+		t.Fatal("could not reserve separate event IDs for this fixture")
+	}
+}
+
+func productionEventID(t *testing.T, text string) int64 {
+	t.Helper()
+	var id int64
+	if _, err := fmt.Sscan(text, &id); err != nil || id <= 0 {
+		t.Fatal("the delivery event has no persisted ID")
+	}
+	return id
+}

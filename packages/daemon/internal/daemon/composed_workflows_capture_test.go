@@ -87,6 +87,9 @@ func composedEvidence(t *testing.T) string {
 
 func composedCapture(t *testing.T, name string, value any, replacements ...string) {
 	t.Helper()
+	if os.Getenv("WORKFLOW_PRODUCTION_CASE") != "" {
+		return
+	}
 	body, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)

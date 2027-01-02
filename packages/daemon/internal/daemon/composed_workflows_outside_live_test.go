@@ -117,6 +117,7 @@ func TestComposedWorkflowsOutsideRed(t *testing.T) {
 type composedOutside struct {
 	t                *testing.T
 	name             string
+	production       bool
 	board            *scratchDispatch
 	proxy            *recordingProxy
 	home             *personHandoverRig
@@ -278,9 +279,14 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 	proxy := newRecordingProxy()
 	front := httptest.NewServer(proxy.at("composed"))
 	t.Cleanup(front.Close)
+	var dispatchLog io.Writer = io.Discard
+	production := workflowProductionEnabled()
+	if !production {
+		dispatchLog = evidenceFile(t, filepath.Join(composedEvidence(t), name+"-dispatch.log"))
+	}
 	board := startScratchDispatchOn(t, scratchDispatchOptions{
 		root: root, natsURL: nats, github: github,
-		log: evidenceFile(t, filepath.Join(composedEvidence(t), name+"-dispatch.log")),
+		log: dispatchLog,
 		env: append([]string{
 			"DISPATCH_AGENT_SECRETS_URL=" + broker.URL,
 			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + brokerRig.file("dispatch-token", broker.UIToken),
@@ -295,6 +301,14 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 	proxy.forward(board.base)
 	home := newProjectRigOn(t, board, nats, ciphertest.DelegationProject, "example-org/source", 8)
 	other := newProjectRigOn(t, board, nats, ciphertest.OtherProject, "example-org/contributor", 8)
+	if production {
+		seedWorkflowProductionNumbers(t, board.database, home.cfg.Project, other.cfg.Project)
+		cli := cliShell{t: t, dir: t.TempDir(), session: scratchSession, base: board.base, token: board.token}
+		cliEntry := filepath.Join(root, "packages", "envoy-client", "bin", "dispatch.ts")
+		if _, status := cli.bun(nil, cliEntry, "whoami"); status != 0 {
+			t.Fatal("the Dispatch CLI from this checkout could not read its scratch identity")
+		}
+	}
 	if status, body := dispatchAnswerWith(t, board.base, http.MethodGet, "/api/v1/whoami", nil, func(req *http.Request) {
 		req.Header.Set("X-Dispatch-User", ciphertest.DelegationDaemonPerson)
 	}); status != http.StatusOK {
@@ -306,7 +320,8 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 	}
 	f := &composedOutside{
 		t: t, name: name, board: board, proxy: proxy, home: home, other: other, gitHome: homeGit, gitOther: otherGit,
-		clients: map[*personHandoverRig]*http.Client{}, streams: map[*personHandoverRig]*built{}, broker: broker, origin: front.URL,
+		production: production,
+		clients:    map[*personHandoverRig]*http.Client{}, streams: map[*personHandoverRig]*built{}, broker: broker, origin: front.URL,
 		sourceAccess:     sourceAccess,
 		workerRuntimes:   map[*personHandoverRig]*composedWorkerRuntime{},
 		pullObservations: pullObservations, architectClients: map[string]*http.Client{}, notices: notices,
@@ -352,7 +367,9 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 		}
 		r.github = github
 		r.cfg.EnvoyURL = listener.URL
-		r.daemonLog = evidenceFile(t, filepath.Join(composedEvidence(t), name+"-daemon-"+r.cfg.Project+".log"))
+		if !production {
+			r.daemonLog = evidenceFile(t, filepath.Join(composedEvidence(t), name+"-daemon-"+r.cfg.Project+".log"))
+		}
 	}
 	executable, err := os.Executable()
 	if err != nil {
