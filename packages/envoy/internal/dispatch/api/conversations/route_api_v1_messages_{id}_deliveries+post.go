@@ -18,6 +18,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).createDelivery(arg0, arg1)
 	},
+	LastStep:    retriedAttemptNow,
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPost, "/messages/{id}/deliveries"),
 	WriteClass:  core.ScopeProjectForAPI,

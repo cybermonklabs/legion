@@ -186,6 +186,11 @@ func OutsideWriteMayStand(ctx context.Context) {
 
 const PointOutside = "outside"
 
+// PointUnsettled is the member of a recovery point that holds the answer of a write without what a step after its commit
+// gives, beside the point of the route where it has one. A repeat answers from it only where the process ended before that
+// step did.
+const PointUnsettled = "unsettled_answer"
+
 func RequestKeyLogin(actor model.Actor, human bool) string {
 	switch {
 	case human:

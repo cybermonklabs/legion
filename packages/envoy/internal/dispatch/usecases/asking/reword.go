@@ -55,18 +55,22 @@ type Reworded struct {
 
 // Reword sets the words of an open ask, in its document's block too.
 func (a *Asks) Reword(
-	ctx context.Context, askID string, edit Edit, editor Editor, read ReadBack,
+	ctx context.Context, askID string, edit Edit, editor Editor, last LastStep,
 ) (Reworded, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Reworded, error) {
-		return a.reword(ctx, askID, edit, editor, read)
+		return a.reword(ctx, askID, edit, editor, last)
 	})
 }
 
-func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Editor, read ReadBack) (Reworded, error) {
+func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Editor, last LastStep) (Reworded, error) {
 	var reworded Reworded
 	var event *model.Event
+	written := func() Written {
+		reworded.Events = stored([]*model.Event{event})
+		return reworded.Written
+	}
 	var lock store.OwnerLock
-	committed, err := a.withDocuments(ctx, a.holding(askID, ToReword, &lock), a.readingBack(read, &reworded.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	committed, err := a.withDocuments(ctx, a.holding(askID, ToReword, &lock), a.ending(last, written), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
@@ -85,7 +89,8 @@ func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Edito
 	if err != nil {
 		return Reworded{}, err
 	}
-	reworded.Events, reworded.CommittedAt = stored([]*model.Event{event}), committed
+	reworded.Written = written()
+	reworded.CommittedAt = committed
 	return reworded, nil
 }
 

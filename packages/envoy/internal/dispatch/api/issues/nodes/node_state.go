@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -226,12 +225,7 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(ctx, changed...)
-	routing.WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
+	s.CommitAnswer(w, r, tx, http.StatusOK, stateWritten(target, node, previous), changed...)
 }
 
 type nodeStateInput struct {

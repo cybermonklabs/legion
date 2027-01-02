@@ -65,11 +65,7 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, member)
+	s.CommitAnswer(w, r, tx, http.StatusOK, member)
 }
 
 func (s *Server) WriteMemberOwns(w http.ResponseWriter, r *http.Request, owns *access.MemberOwns) {

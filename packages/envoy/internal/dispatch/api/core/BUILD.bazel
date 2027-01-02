@@ -127,6 +127,7 @@ go_library(
         "goingkit_names.go",
         "goingkit_names_testhooks.go",
         "graph_reader.go",
+        "handed_answer.go",
         "handler_errors.go",
         "handoffs.go",
         "hidden_rows.go",

@@ -20,9 +20,8 @@ While any project is private, a repeat gets the kept answer only if its sender s
 A write whose path names an item answers as a new request does for an item that its sender doesn't see.
 So does a write of marks for each item and each reply of an agent that it names and, from an agent or a personal token, for an agent that it marks.
 A repeated write of marks is asked all that a first one is asked about what it names, whether its kept answer is a success or a refusal.
-The one exception is a repeat of `DELETE /api/v2/artifacts/{id}`: whoever removed the document gets the `204` again, also after they lost its project, or `409 KEY_COMMITTED` after a lost answer.
+The one exception is a repeat of `DELETE /api/v2/artifacts/{id}`: whoever removed the document gets the `204` again, also after they lost its project.
 That is the person at their own sign-in, or the agent or personal token that removed it; everybody else gets `404`, as for a document that never was.
-After a lost answer Dispatch no longer knows which personal token removed it, so that token gets `404` too.
 A repeat of `POST /issues`, `POST /projects` or `POST /going-requests` answers `404` once its sender no longer sees the issue or the project that the first request made or named.
 An answer that names no project, such as a question asked of every project, a message or one's own marks, goes to the person at their own sign-in, and to an agent or a personal token only if it sent the first request itself.
 One's own marks must pass the rule above first, whoever repeats them.
@@ -47,11 +46,30 @@ Nor is a 4xx of the graph writes: `POST /api/v2/issues/{key}/lenses`, under `/ap
 A repeat of such a refusal runs again as its own caller and gets what a fresh request gets, and its answer still names the key.
 A 4xx that an earlier build stored under the key of one of these writes, for a request to the same method and path that committed nothing and holds no recovery point, is dropped when a repeat next finds it, so that repeat answers as for a key that holds nothing: it runs again, or, where its body arrived while the first request still ran, it is asked to send the request again.
 A 4xx stored under the key for another method or path stays, and the repeat answers `422 KEY_REUSED`.
-Where the first attempt's write committed, and Dispatch has neither its answer nor a record to answer from, a repeat answers `409 KEY_COMMITTED` instead: the answer was lost, was one of those not stored, or held a secret, as a new agent token's does.
+Where the first attempt's write committed, and Dispatch has neither its answer nor a record to answer from, a repeat answers `409 KEY_COMMITTED` instead.
+That is so where the answer held a secret, as a new agent token's does, where it was one of those not stored, where a write of several commits stopped before its last one and its route keeps no recovery point, and where the write ran on an earlier build, which stored an answer only after the commit.
 A repeat of a failed sync of a project's architecture sources whose answer is not stored, or of an unfinished undo of a Going run, runs again and never answers `409 KEY_COMMITTED`.
 A sync that names a source the project does not have keeps its `404 SOURCE_NOT_FOUND`, as any other write keeps a 4xx.
 One 5xx answer is stored all the same: `503 CHECK_STATES_UNSETTLED`, a `test` handoff's verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check states.
 A repeat under that key receives the refusal again and never writes the handoff after a later settle.
+
+The answer of a keyed write is stored by the transaction that makes the write, so a repeat gets it even where the server stopped right after the commit.
+Some writes have a step after their commit that gives a part of the answer.
+Their transaction stores the answer with that part as not known, and the full answer takes its place after the step.
+A repeat during the step gets `409 KEY_IN_FLIGHT`.
+Where the server stopped in the step, a repeat is answered once the key's lease has ended, which is at most `IdempotencyLease` after the server last renewed it.
+It takes the step itself where a later result still answers the first request, and otherwise says that the part is not known.
+It writes nothing and sends nothing, except for a failed result of a check that runs after the merge, where it sends the notice that is still owed:
+
+|Write|The step gives|The repeat where the server stopped in the step|
+|---|---|---|
+|A new issue or a new question|The related items in `advice`|Says that the related items are not known|
+|An edit of a document|`lost_ops`, and the related items in `advice`|Gives `lost_ops` null, and says that the related items are not known|
+|An accept of a suggestion|`lost`|Gives `lost` null|
+|A new message to a session|How its delivery went|Reads the message and its attempts again|
+|A message or a mention sent again|How the delivery went|Reads the attempt again|
+|A failed result of a check that runs after the merge|In `write_recipients`, the architect of the issue, who gets a notice of the defect|Sends the notice where no request has sent it yet, and names the architect|
+|The switch of a project to private|Whether Envoy's list of private projects holds the project|Waits for the list again, and answers `200`, or `409 PRIVATE_LIST_BEHIND` where the list still does not hold it|
 
 These routes answer a repeat from the record they made rather than the stored body, and `/api/v2` adds others:
 
@@ -68,8 +86,6 @@ These routes answer a repeat from the record they made rather than the stored bo
 They answer `201` with `Idempotency-Replayed` and the resource read afresh in the first answer's shape (a broadcast with the first answer's `excluded`, less the title and the reason of a session that its sender no longer sees).
 The outbox sends what a recipient is still owed, so a recipient can still read `pending` in that answer.
 A repeat after a lost answer is that replay too, and not `409 KEY_COMMITTED`.
-There is one exception, for a broadcast or a message to a session while any project is private.
-Dispatch stores who sent the first request only with its answer, so after a lost answer a personal token gets `409 KEY_COMMITTED` for its own broadcast or message, and so does any other agent of the person.
 
 A repeat of a `POST /api/v2/definitions` that stored its definition answers with that definition as it stands now.
 A repeat of an upload answers from what the upload made where the first answer was lost, was over 1 MiB or was ended by a delete.
@@ -138,7 +154,7 @@ Keep `Dispatch-Token-Expires` out of a stored answer: a repeat can come from ano
 
 To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's retention window (`IdempotencyKeyTTL`), use a new key: replaying the verdict must not write the handoff after its check states settle.
 
-A keyed write marks its key in the transaction that wrote.
+A keyed write marks its key, and stores its answer there, in the transaction that wrote.
 A repeat that took over the key makes the old holder's writing transaction roll back.
 
 When two writes meet in Postgres and it ends one of them, Dispatch runs that one again by itself, at most three times in all, with a key or without.
@@ -199,7 +215,8 @@ A sign-in's revoke that is sent again this way says `tokens_ended` 0, because th
 When a session answers a stop in time with the messages that it withdrew, the server tries to store that list as the step's recovery point, in the place of the first one.
 Where it is stored, such a stop reads as `recovered` until its answer is stored, and the same step sent again records the withdrawals that the first request did not, asks the session nothing and gets its answer.
 The server stores no list where that write fails or where the session answers too late, and the stop then keeps its first point.
-Any step whose own write is committed, and that keeps no recovery point or only that first one, reads as `committed`, and the same step sent again gets `409 KEY_COMMITTED`.
+A step whose write is committed and whose key holds that answer without the part of a later step reads as `recovered` too, because the same step sent again gets its answer.
+Any step whose own write is committed, and whose key keeps neither its answer nor a recovery point other than that first one, reads as `committed`, and the same step sent again gets `409 KEY_COMMITTED`.
 
 Set `DISPATCH_INVOCATIONS=on` only once every replica handles invocations, because a replica that ignores the headers runs each step as a plain key.
 The setting changes only what the served OpenAPI document declares: this build handles the headers while it is off.

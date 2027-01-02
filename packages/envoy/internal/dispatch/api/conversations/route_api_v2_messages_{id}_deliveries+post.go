@@ -21,6 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" For a message to an agent that the caller may not see, it answers the first attempt as it was stored and write_recipients with known false and no item, whatever becomes of the new one." +
 			" A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
 		Handler:  (&Server{Server: s}).createMessageDeliveryV2,
+		LastStep: retriedAttemptNow,
 		Resource: "deliveries", Kind: routing.KindCollection, Key: "{attempt}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: createDeliveryInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: model.MessageDelivery{}},

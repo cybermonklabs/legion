@@ -68,7 +68,7 @@ func TestTheBatchesOfAFanOutLetTheWritesGoFirstForOneTime(t *testing.T) {
 	for index := range issues {
 		issues[index] = seedLiveCheck(t, ctx, pool, 1000+index, "")
 	}
-	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1), nil); err != nil {
 		t.Fatal(err)
 	}
 	storetest.RequireOneTimeToGiveWay(t, &store.Store{Pool: pool}, store.IssueOwner(issues[0]), store.IssueOwner(issues[DeployFanOutBatch]), func(context.Context) error {

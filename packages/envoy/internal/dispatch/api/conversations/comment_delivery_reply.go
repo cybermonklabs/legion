@@ -364,11 +364,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 				}
 				reply = answered[0]
 			}
-			if err := tx.Commit(r.Context()); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			conversationkit.AnswerPost(w, r, http.StatusOK, core.CommentReplyRead{Comment: reply, Duplicate: true})
+			s.CommitAnswer(w, r, tx, http.StatusOK, conversationkit.PostAnswer(r, core.CommentReplyRead{Comment: reply, Duplicate: true}))
 			return
 		}
 	}
@@ -377,11 +373,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := tx.Commit(r.Context()); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		conversationkit.AnswerPost(w, r, http.StatusOK, attempt)
+		s.CommitAnswer(w, r, tx, http.StatusOK, conversationkit.PostAnswer(r, attempt))
 		return
 	}
 	if input.Error != nil {
@@ -411,12 +403,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := tx.Commit(r.Context()); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		s.Publish(r.Context(), event)
-		conversationkit.AnswerPost(w, r, http.StatusOK, attempt)
+		s.CommitAnswer(w, r, tx, http.StatusOK, conversationkit.PostAnswer(r, attempt), event)
 		return
 	}
 	author, err := json.Marshal(actor)
@@ -550,15 +537,18 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := writes.Commit(r.Context()); err != nil {
+	reply.AnswerTarget = &attempt.Target
+	answer := conversationkit.PostAnswer(r, core.CommentWriteResponse{ShapedComment: texttrees.NewShapedComment(reply, texttrees.Wanted(r)), AskWaitingOn: waitingOn})
+	if err := writes.CommitReading(r.Context(), func(_ context.Context, tx pgx.Tx) error {
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusCreated, Body: answer, Events: []model.Event{event}})
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.Publish(r.Context(), event)
 	s.PublishUnnamed(r.Context(), receipts...)
 	conversationkit.Of(s.Server).StoreBodyDisplayTrees(r.Context(), reply.ID, reply.Body)
-	reply.AnswerTarget = &attempt.Target
-	conversationkit.AnswerPost(w, r, http.StatusCreated, core.CommentWriteResponse{ShapedComment: texttrees.NewShapedComment(reply, texttrees.Wanted(r)), AskWaitingOn: waitingOn})
+	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func (s *Server) followUpOf(

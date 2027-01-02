@@ -77,12 +77,7 @@ func (s *Server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), event)
-	routing.WriteJSON(w, http.StatusOK, projectDefaultAssignee{Project: key, Assignee: assignee})
+	s.CommitAnswer(w, r, tx, http.StatusOK, projectDefaultAssignee{Project: key, Assignee: assignee}, event)
 }
 
 func (s *Server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, member, sent string) (string, bool) {

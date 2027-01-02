@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -127,10 +126,6 @@ func (s *Server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, refusal)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	invoked := written[0]
 	answer := issuekit.LensInvoked{
 		Address: invocation.address, ID: invocation.id, Kind: invocation.kindID, On: cmp.Or(invocation.On.Ref, input.On),
@@ -142,8 +137,9 @@ func (s *Server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
 		answer.Findings = append(answer.Findings, findingWritten(written[index+1], text))
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.Shape)
-	graphkit.Of(s.Server).StoreDisplayTrees(ctx, invocation.id, graphkit.WalkedTexts(answer.Texts)...)
-	routing.WriteJSON(w, http.StatusCreated, answer)
+	if s.CommitAnswer(w, r, tx, http.StatusCreated, answer) {
+		graphkit.Of(s.Server).StoreDisplayTrees(ctx, invocation.id, graphkit.WalkedTexts(answer.Texts)...)
+	}
 }
 
 func LensInvocationRefusal(kind, on string, findings []string) error {
@@ -271,14 +267,11 @@ func (s *Server) addLensFindingFrom(w http.ResponseWriter, r *http.Request, inpu
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	answer := findingWritten(written[0], input.Text)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.Shape)
-	graphkit.Of(s.Server).StoreDisplayTrees(ctx, answer.ID, graphkit.WalkedTexts(answer.Texts)...)
-	routing.WriteJSON(w, http.StatusCreated, answer)
+	if s.CommitAnswer(w, r, tx, http.StatusCreated, answer) {
+		graphkit.Of(s.Server).StoreDisplayTrees(ctx, answer.ID, graphkit.WalkedTexts(answer.Texts)...)
+	}
 }
 
 type riskInput struct {
@@ -371,10 +364,6 @@ func (s *Server) writeRiskFrom(w http.ResponseWriter, r *http.Request, input ris
 		s.WriteHandlerError(w, r, refusal)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	node := written[0]
 	answer := issuekit.RiskWritten{
 		Address: refs.StoreRef(graphstore.KindRisk, id), ID: id, Lens: cmp.Or(lens.Ref, input.Lens),
@@ -383,6 +372,7 @@ func (s *Server) writeRiskFrom(w http.ResponseWriter, r *http.Request, input ris
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.Shape)
-	graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, graphkit.WalkedTexts(answer.Texts)...)
-	routing.WriteJSON(w, http.StatusCreated, answer)
+	if s.CommitAnswer(w, r, tx, http.StatusCreated, answer) {
+		graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, graphkit.WalkedTexts(answer.Texts)...)
+	}
 }

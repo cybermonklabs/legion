@@ -169,7 +169,7 @@ func (f *senderTest) storeDevice(ctx context.Context, s pushstore.Subscription) 
 				ids[i] = pair.AskID
 			}
 			return ids, nil
-		})
+		}, nil)
 }
 
 func (f *senderTest) reconcile() {

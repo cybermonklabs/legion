@@ -55,19 +55,21 @@ func (answer Answer) Named(origins text.Origins) threads.Parties {
 
 // Answer answers an open ask, or replaces the person's own answer. The answer to an approval
 // request is also a review of each document that the request names.
-func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who model.Actor, read ReadBack) (Written, error) {
+func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who model.Actor, last LastStep) (Written, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
-		return a.answer(ctx, askID, answer, who, read)
+		return a.answer(ctx, askID, answer, who, last)
 	})
 }
 
-func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who model.Actor, read ReadBack) (Written, error) {
-	var written Written
+func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who model.Actor, last LastStep) (Written, error) {
+	var ask asks.Ask
+	var people []string
 	var appended []*model.Event
+	written := func() Written { return Written{Ask: ask, Events: stored(appended), People: people} }
 	var dismissed Dismissal
 	named := answer.Named(a.Origins)
 	var lock store.OwnerLock
-	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.ending(last, written), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
@@ -88,16 +90,16 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 		if current.Ask.State == asks.StateAnswered {
 			ending = asks.NowReanswered(given, who, named.Targets, asks.Given{User: current.Ask.Answer.User, At: *answer.Replaces})
 		}
-		ask, event, err := a.settle(joined, ledger, lock, current.Ask.ID, ending, who, &dismissed, func(ask asks.Ask) error {
+		settled, event, err := a.settle(joined, ledger, lock, current.Ask.ID, ending, who, &dismissed, func(ask asks.Ask) error {
 			return a.Server.Mention(joined, tx, ledger, threads.Write{
 				ThreadID: ask.ID, Kind: "ask", ItemKind: "ask", IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 				ID: ask.ID, At: given.At, Author: who,
-			}, named.People, &written.People)
+			}, named.People, &people)
 		})
 		if err != nil {
 			return err
 		}
-		written.Ask, appended = ask, []*model.Event{event}
+		ask, appended = settled, []*model.Event{event}
 		if ask.Kind != "approval" {
 			return nil
 		}
@@ -109,8 +111,9 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 		return Written{}, err
 	}
 	dismissed.Note(ctx)
-	written.Events, written.CommittedAt = stored(appended), committed
-	return written, nil
+	answered := written()
+	answered.CommittedAt = committed
+	return answered, nil
 }
 
 // AnswerRequest answers an open approval request in the transaction of a review of its document. Its
@@ -149,8 +152,8 @@ func answerNow(ctx context.Context, ledger *docs.Ledger, selected []string, text
 
 // Resolve closes an open ask without an answer. personPod says that who is a session on a
 // person's pod, whose credential decides nothing for that person.
-func (a *Asks) Resolve(ctx context.Context, askID, kind, reason string, who model.Actor, personPod bool, read ReadBack) (Written, error) {
-	return a.close(ctx, askID, who, read, func(ask asks.Ask) error {
+func (a *Asks) Resolve(ctx context.Context, askID, kind, reason string, who model.Actor, personPod bool, last LastStep) (Written, error) {
+	return a.close(ctx, askID, who, last, func(ask asks.Ask) error {
 		return RefuseResolving(ask, who, personPod)
 	}, func(time.Time) model.AskResolution {
 		return asks.Resolution(kind, reason, who, time.Now())
@@ -158,8 +161,8 @@ func (a *Asks) Resolve(ctx context.Context, askID, kind, reason string, who mode
 }
 
 // Decline closes an open ask because the person asked does not want to decide it.
-func (a *Asks) Decline(ctx context.Context, askID string, decline Decline, who model.Actor, read ReadBack) (Written, error) {
-	return a.close(ctx, askID, who, read, func(ask asks.Ask) error {
+func (a *Asks) Decline(ctx context.Context, askID string, decline Decline, who model.Actor, last LastStep) (Written, error) {
+	return a.close(ctx, askID, who, last, func(ask asks.Ask) error {
 		return RefuseDeclining(ask, decline)
 	}, func(now time.Time) model.AskResolution {
 		return asks.Resolution(model.AskResolutionDeclined, decline.Note, who, now)
@@ -167,21 +170,22 @@ func (a *Asks) Decline(ctx context.Context, askID string, decline Decline, who m
 }
 
 func (a *Asks) close(
-	ctx context.Context, askID string, who model.Actor, read ReadBack, refuse func(asks.Ask) error, resolve func(now time.Time) model.AskResolution,
+	ctx context.Context, askID string, who model.Actor, last LastStep, refuse func(asks.Ask) error, resolve func(now time.Time) model.AskResolution,
 ) (Written, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
-		return a.closeOnce(ctx, askID, who, read, refuse, resolve)
+		return a.closeOnce(ctx, askID, who, last, refuse, resolve)
 	})
 }
 
 func (a *Asks) closeOnce(
-	ctx context.Context, askID string, who model.Actor, read ReadBack, refuse func(asks.Ask) error, resolve func(now time.Time) model.AskResolution,
+	ctx context.Context, askID string, who model.Actor, last LastStep, refuse func(asks.Ask) error, resolve func(now time.Time) model.AskResolution,
 ) (Written, error) {
-	var written Written
+	var ask asks.Ask
 	var event *model.Event
+	written := func() Written { return Written{Ask: ask, Events: stored([]*model.Event{event})} }
 	var dismissed Dismissal
 	var lock store.OwnerLock
-	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
+	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.ending(last, written), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
@@ -199,15 +203,16 @@ func (a *Asks) closeOnce(
 		if err := a.keepBlock(joined, current.Ask, closed, who); err != nil {
 			return err
 		}
-		written.Ask, event, err = a.settle(joined, ledger, lock, current.Ask.ID, asks.NowResolved(resolution), who, &dismissed, nil)
+		ask, event, err = a.settle(joined, ledger, lock, current.Ask.ID, asks.NowResolved(resolution), who, &dismissed, nil)
 		return err
 	})
 	if err != nil {
 		return Written{}, err
 	}
 	dismissed.Note(ctx)
-	written.Events, written.CommittedAt = stored([]*model.Event{event}), committed
-	return written, nil
+	closed := written()
+	closed.CommittedAt = committed
+	return closed, nil
 }
 
 func (a *Asks) settle(

@@ -194,6 +194,8 @@ type transactionState struct {
 	observer      txObserver
 	oracle        oracleStatements
 	savepoints    int
+	ending        Ending
+	appended      appendedEvents
 }
 
 var _ pgx.Tx = (*classedTx)(nil)
@@ -249,6 +251,9 @@ func (s *transactionState) send() (sent func()) {
 
 func (s *transactionState) end() {
 	s.root.closed = true
+	if s.ending == StillOpen {
+		s.ending = RolledBack
+	}
 	if s.forget != nil {
 		s.forget()
 	}
@@ -269,6 +274,12 @@ func (s *transactionState) commit(ctx context.Context, wrote bool) error {
 func (s *transactionState) commitAnswered(err error, wrote bool) {
 	s.attempt.refused(err, AtCommit)
 	noAnswer := CommitHadNoAnswer(err)
+	switch {
+	case err == nil:
+		s.ending = Committed
+	case noAnswer:
+		s.ending = Unanswered
+	}
 	if wrote && s.turnRequest != nil && (err == nil || noAnswer) {
 		s.turnRequest.noteCommit()
 	}

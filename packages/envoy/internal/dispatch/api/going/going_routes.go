@@ -138,7 +138,12 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	defer worker.Release()
-	request, err := s.RecordGoingRequest(r.Context(), caller, project, words)
+	var answer GoingRequest
+	request, err := s.RecordGoingRequest(r.Context(), caller, project, words, func(tx pgx.Tx, recorded GoingRequest) error {
+		answer = recorded
+		texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusCreated, Body: answer})
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -155,8 +160,6 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		defer cancel(nil)
 		s.startGoingRun(answering, card, cancel, origin, request, caller, page)
 	})
-	answer := request
-	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), request.ID, graphkit.WalkedTexts(answer.texts)...)
 	routing.WriteJSON(w, http.StatusCreated, answer)
 }

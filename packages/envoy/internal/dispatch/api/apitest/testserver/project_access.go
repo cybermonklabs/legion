@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -22,16 +23,17 @@ type AccessFixture struct {
 	Handler  http.Handler
 	Database *store.Store
 	Deps     core.Deps
+	Served   *api.ServerForTest
 }
 
 func NewAccessFixture(t *testing.T, options TestServerOptions) AccessFixture {
 	t.Helper()
 	options.Admins = []string{apitest.AccessAdmin}
-	handler, database, deps := NewTestServer(t, options)
+	handler, database, deps, served := NewRegisteredTestServer(t, options)
 	for email, kind := range map[string]string{apitest.AccessOwner: "full", apitest.AccessAdmin: "full", apitest.AccessFull: "full", apitest.AccessRestricted: "restricted"} {
 		SeedMember(t, database, deps, email, kind, "")
 	}
-	return AccessFixture{Handler: handler, Database: database, Deps: deps}
+	return AccessFixture{Handler: handler, Database: database, Deps: deps, Served: served}
 }
 
 func (f AccessFixture) Project(t *testing.T, key string) string {

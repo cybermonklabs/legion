@@ -17,7 +17,7 @@ func TestDeployRecordedStoresTheBasePayload(t *testing.T) {
 	deploy := routeDeploy("renderer", 1)
 	deploy.DeployedAt = time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	broker := events.NewBroker()
-	if _, _, err := RecordDeploy(ctx, pool, broker, deploy); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, broker, deploy, nil); err != nil {
 		t.Fatal(err)
 	}
 	if count, err := FanOutDeploys(ctx, pool, broker); err != nil || count != 1 {

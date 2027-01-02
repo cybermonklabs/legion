@@ -135,7 +135,9 @@ func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 	return written, nil
 }
 
-func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy model.Deploy) (model.Deploy, bool, error) {
+func RecordDeploy(
+	ctx context.Context, pool *store.Pool, broker *events.Broker, deploy model.Deploy, last func(pgx.Tx, model.Deploy) error,
+) (model.Deploy, bool, error) {
 	tx, projects, err := beginDeployWrite(ctx, pool, broker, deploy)
 	if err != nil {
 		return model.Deploy{}, false, err
@@ -207,6 +209,11 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 	} else {
 		deploy.OrderOutcome = string(OrderUnresolved)
 		if _, err := tx.Exec(ctx, `update deploys set fanned_out_at = now() where id = $1`, deploy.ID); err != nil {
+			return model.Deploy{}, false, err
+		}
+	}
+	if last != nil {
+		if err := last(tx, deploy); err != nil {
 			return model.Deploy{}, false, err
 		}
 	}

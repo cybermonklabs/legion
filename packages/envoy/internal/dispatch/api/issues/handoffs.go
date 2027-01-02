@@ -69,12 +69,9 @@ func (s *Server) recordHandoffInput(w http.ResponseWriter, r *http.Request, call
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	handoff, err := s.recordHandoff(r.Context(), key, phase, text, actor, stepSession)
-	if err != nil {
+	if err := s.recordHandoff(w, r, key, phase, text, actor, stepSession); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
 	}
-	routing.WriteJSON(w, http.StatusCreated, handoff)
 }
 
 func HandoffBodyText(body *string) (string, error) {
@@ -109,30 +106,28 @@ func HandoffStepSession(caller model.Actor, key string, author model.Actor, supp
 	return supplied, nil
 }
 
-func (s *Server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor, stepSession *string) (model.HandoffSummary, error) {
+func (s *Server) recordHandoff(w http.ResponseWriter, r *http.Request, issueKey, phase, body string, actor model.Actor, stepSession *string) error {
+	ctx := r.Context()
 	if err := s.RefuseMissingIssueOnPool(ctx, issueKey); err != nil {
-		return model.HandoffSummary{}, err
+		return err
 	}
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return s.RequireOpenOwner(ctx, tx, core.IssueOwner(issueKey))
 	})
 	if err != nil {
-		return model.HandoffSummary{}, err
+		return err
 	}
 	defer tx.Rollback(ctx)
 	handoff, err := insertHandoff(ctx, tx, issueKey, phase, body, actor, stepSession)
 	if err != nil {
-		return model.HandoffSummary{}, err
+		return err
 	}
 	event, err := s.AppendEvent(ctx, tx, handoffRecordedEvent(handoff, actor, body))
 	if err != nil {
-		return model.HandoffSummary{}, err
+		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.HandoffSummary{}, err
-	}
-	s.Publish(ctx, event)
-	return handoff, nil
+	s.CommitAnswer(w, r, tx, http.StatusCreated, handoff, event)
+	return nil
 }
 
 func handoffRecordedEvent(handoff model.HandoffSummary, actor model.Actor, body string) model.Event {

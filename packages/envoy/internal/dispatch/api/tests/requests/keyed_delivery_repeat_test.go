@@ -7,18 +7,23 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// INFRA-258. An issue message aimed at a session delivers inside its request, so a process that
+// An issue message aimed at a session delivers inside its request, so a process that
 // died between its commit and its answer owes that delivery and must never make the message twice.
 // Its key holds the message, so the repeat past the lease neither runs the write again nor answers
 // KEY_COMMITTED: it sends what is owed, once, and answers the message with its deliveries.
@@ -149,6 +154,110 @@ func TestARepeatOfACommentDeliversItsOwedMentionOnce(t *testing.T) {
 	}
 	if comments != 1 || attempts != 1 {
 		t.Fatalf("the issue holds %d comments and %d attempts, want one of each", comments, attempts)
+	}
+}
+
+// TestARepeatOfOneMoreAttemptAnswersWhatBecameOfIt: one more attempt commits, and its server is cut off before it has read
+// what became of it. Once its lease lapses, the repeat reads that itself and takes nothing over, so the server that comes
+// back late still stores its whole answer.
+func TestARepeatOfOneMoreAttemptAnswersWhatBecameOfIt(t *testing.T) {
+	t.Parallel()
+	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/v1/interests/" {
+			return false
+		}
+		_, _ = w.Write([]byte(`[]`))
+		return true
+	})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+	api.ServerDepsForTest(served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: database}, ids)
+	}
+	issue := testserver.CreateTestIssue(t, handler, "KEYA", "Keyed attempts")
+	type attempt struct {
+		Attempt    int                    `json:"attempt"`
+		State      string                 `json:"state"`
+		SessionID  string                 `json:"session_id"`
+		EnvelopeID *string                `json:"envelope_id"`
+		Recipients *model.WriteRecipients `json:"write_recipients"`
+	}
+	for _, post := range []struct {
+		kind  string
+		input map[string]any
+	}{
+		{"messages", map[string]any{"body": "Status?", "target": "session:s1", "delivery": "btw"}},
+		{"comments", map[string]any{"body": "@s1 look", "delivery": "btw", "mentions": []map[string]string{{"target": "session:s1"}}}},
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(version+" "+post.kind, func(t *testing.T) {
+				*api.ServerAfterDeliveryCommitForTest(served) = nil
+				written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/"+post.kind, post.input, "alice")
+				apitest.RequireTaken(t, "the first send", written, http.StatusCreated)
+				id := apitest.DecodeBody[struct {
+					ID string `json:"id"`
+				}](t, written).ID
+				await := func(attempt int) {
+					t.Helper()
+					if post.kind == "messages" {
+						testserver.SettledMessageDelivery(t, database, id, attempt)
+					} else {
+						testserver.SettledCommentDeliveries(t, database, id)
+					}
+				}
+				await(1)
+				apitest.SeedExec(t, database, "let the first attempt have failed", `
+					update comment_deliveries set state = 'failed', envelope_id = null, error = 'no live session' where comment_id = $1`, id)
+				key := version + "-" + post.kind
+				again := func() *httptest.ResponseRecorder {
+					return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/"+version+"/"+post.kind+"/"+id+"/deliveries", map[string]any{"delivery": "btw"}, "alice", key)
+				}
+				committed, release := testserver.HoldAfterTheNextDeliveryCommit(t, served)
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() { answered <- again() }()
+				testwait.Receive(t, "one more attempt to commit", committed)
+				await(2)
+				apitest.SeedExec(t, database, "the lease of the first server lapses", `
+					update request_keys set leased_at = now() - interval '2 minutes' where idempotency_key = $1`, key)
+				var receipt int64
+				if err := database.Pool.QueryRow(t.Context(), `
+					select receipt_event_id from delivery_intents where post_id = $1 and attempt = 2`, id).Scan(&receipt); err != nil {
+					t.Fatalf("read the receipt that the relay stored: %v", err)
+				}
+				deliveries, head := len(sends.Targets()), apitest.EventHead(t, database)
+
+				repeat := again()
+				now := apitest.DecodeBody[attempt](t, repeat)
+				if !apitest.Replayed(repeat) || repeat.Code != http.StatusCreated || now.Attempt != 2 || now.State != "sent" || now.SessionID != "s1" || now.EnvelopeID == nil ||
+					now.Recipients == nil || !now.Recipients.Known || !slices.Contains(now.Recipients.EventIDs, receipt) ||
+					len(now.Recipients.Items) != 1 || now.Recipients.Items[0].ID != "s1" {
+					t.Fatalf("the repeat answers %d %s, want the second attempt as it stands now, sent, with its receipt %d and the session s1 that it reached",
+						repeat.Code, repeat.Body.String(), receipt)
+				}
+				release()
+				first := apitest.AwaitResponse(t, answered)
+				apitest.RequireTaken(t, "the first server, back again", first, http.StatusCreated)
+				if whole := apitest.DecodeBody[attempt](t, first); apitest.Replayed(first) || !reflect.DeepEqual(whole, now) {
+					t.Errorf("the first server answers %s, and the repeat answered %s", first.Body.String(), repeat.Body.String())
+				}
+				var stored bool
+				if err := database.Pool.QueryRow(t.Context(), `
+					select coalesce(status = 201 and recovery is null, false) from request_keys where idempotency_key = $1`, key).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				if next := again(); !stored || !apitest.Replayed(next) || next.Code != http.StatusCreated || !reflect.DeepEqual(apitest.DecodeBody[attempt](t, next), now) {
+					t.Errorf("the key holds the first server's whole answer: %t, and the next repeat answers %d %s, want %s", stored, next.Code, next.Body.String(), first.Body.String())
+				}
+				var attempts int
+				if err := database.Pool.QueryRow(t.Context(), `select count(*) from comment_deliveries where comment_id = $1`, id).Scan(&attempts); err != nil {
+					t.Fatal(err)
+				}
+				testserver.AwaitBackgroundWrites(t, served)
+				if attempts != 2 || len(sends.Targets()) != deliveries || apitest.EventHead(t, database) != head {
+					t.Errorf("the repeats leave %d attempts, %d sends and the last event %d, want 2, %d and %d",
+						attempts, len(sends.Targets()), apitest.EventHead(t, database), deliveries, head)
+				}
+			})
+		}
 	}
 }
 

@@ -47,6 +47,7 @@ func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	ctx, key := r.Context(), r.PathValue("key")
 	point := core.StatusChangePoint{RecoveryHandle: recovery}
+	core.CommitInSteps(ctx)
 	resumed, err := point.Resumed(ctx, s.Server)
 	if err != nil {
 		s.WriteStatusChangeRefusal(w, r, err, none)

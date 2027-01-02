@@ -51,25 +51,25 @@ func (s *Server) retractCheckResult(w http.ResponseWriter, r *http.Request) {
 	if !core.RequireUUIDPath(w, r, "result", apicode.ResultIDInput) {
 		return
 	}
-	retraction, ok := s.retractCheckResultAs(w, r, actor, r.PathValue("id"), reason, nil)
-	if !ok {
-		return
-	}
-	routing.WriteJSON(w, http.StatusCreated, retraction)
+	s.retractCheckResultAs(w, r, actor, r.PathValue("id"), reason, nil,
+		func(_ core.Queryer, retraction model.CheckResultRetraction) (core.WriteAnswer, error) {
+			return core.WriteAnswer{Status: http.StatusCreated, Body: retraction}, nil
+		})
 }
 
 func (s *Server) retractCheckResultAs(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, resultID, reason string,
 	unchanged func(model.CheckResultRetracted) bool,
-) (model.CheckResultRetraction, bool) {
+	answer func(q core.Queryer, retraction model.CheckResultRetraction) (core.WriteAnswer, error),
+) {
 	person := s.CallerHoldsScope(r, model.ScopePerson)
 	callerProject, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
+		return
 	}
 	if !s.RequireCallerReads(w, r, missingResultV1(resultID), routing.ProjectPathResult) {
-		return model.CheckResultRetraction{}, false
+		return
 	}
 	var result retractedResult
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -83,20 +83,26 @@ func (s *Server) retractCheckResultAs(
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
+		return
 	}
 	defer tx.Rollback(r.Context())
 	if err := s.RefuseRetractionBy(r.Context(), tx, actor, person, result); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
+		return
 	}
 	repeats, err := RepeatsStandingRetraction(r.Context(), tx, resultID, unchanged)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
+		return
 	}
 	if repeats {
-		return model.CheckResultRetraction{}, true
+		standing, err := answer(tx, model.CheckResultRetraction{})
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		routing.WriteJSON(w, standing.Status, standing.Body)
+		return
 	}
 
 	event, err := s.AppendEvent(r.Context(), tx, model.ResultRetracted.New(
@@ -106,7 +112,7 @@ func (s *Server) retractCheckResultAs(
 		}))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
+		return
 	}
 	seq := int64(event.Seq)
 	retraction := model.CheckResultRetraction{
@@ -114,14 +120,14 @@ func (s *Server) retractCheckResultAs(
 	}
 	if err := insertCheckResultRetraction(r.Context(), tx, &retraction); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
+		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
+	written, err := answer(tx, retraction)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
+		return
 	}
-	s.Publish(r.Context(), event)
-	return retraction, true
+	s.CommitAnswer(w, r, tx, written.Status, written.Body, event)
 }
 
 func RetractionReasonRefusal(reason string) error {

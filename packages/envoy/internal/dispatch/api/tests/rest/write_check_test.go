@@ -304,7 +304,7 @@ func TestTheSharedWriteCheckAdmitsBothDeliveryWriters(t *testing.T) {
 	if stored := apitest.CountRows(t, pair.Database, `select count(*) from delivery_settings`); stored != 0 {
 		t.Errorf("the refused delivery settings are stored %d times, want none", stored)
 	}
-	if _, _, err := delivery.RecordDeploy(ctx, pair.Database.Pool, api.ServerDepsForTest(pair.B.Served).Events, model.Deploy{}); !errors.Is(err, refused) {
+	if _, _, err := delivery.RecordDeploy(ctx, pair.Database.Pool, api.ServerDepsForTest(pair.B.Served).Events, model.Deploy{}, nil); !errors.Is(err, refused) {
 		t.Errorf("deploy recording answered %v, want the common check's refusal", err)
 	}
 }

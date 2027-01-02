@@ -19,15 +19,14 @@ import (
 )
 
 func (s *server) followCommentThreadV2(w http.ResponseWriter, r *http.Request) {
-	var following conversations.CommentThreadFollower
-	if s.changeThreadFollowerV2(w, r, true, func(ctx context.Context, tx pgx.Tx, root, sessionID, stamped string) error {
-		var err error
-		following, err = (&conversations.Server{Server: s.Server}).ReadCommentThreadFollower(ctx, tx, root, sessionID)
+	s.changeThreadFollowerV2(w, r, true, func(ctx context.Context, tx pgx.Tx, root, sessionID, stamped string) (any, error) {
+		following, err := (&conversations.Server{Server: s.Server}).ReadCommentThreadFollower(ctx, tx, root, sessionID)
+		if err != nil {
+			return nil, err
+		}
 		following.Title = cmp.Or(stamped, following.Title)
-		return err
-	}) {
-		routing.WriteJSON(w, http.StatusOK, following)
-	}
+		return following, nil
+	})
 }
 
 // The kept answer holds the title that its first caller saw, and the gate in front of a repeat judges the comment alone.
@@ -56,16 +55,16 @@ func (s *server) rereadFollowerTitle(w http.ResponseWriter, r *http.Request, sto
 }
 
 func (s *server) unfollowCommentThreadV2(w http.ResponseWriter, r *http.Request) {
-	if s.changeThreadFollowerV2(w, r, false, nil) {
-		w.WriteHeader(http.StatusNoContent)
-	}
+	s.changeThreadFollowerV2(w, r, false, nil)
 }
 
-func (s *server) changeThreadFollowerV2(w http.ResponseWriter, r *http.Request, follow bool, read conversations.ThreadFollowRead) bool {
+func (s *server) changeThreadFollowerV2(w http.ResponseWriter, r *http.Request, follow bool, read conversations.ThreadFollowRead) {
 	posts := &conversations.Server{Server: s.Server}
 	if posts.RefusedDirectPostWrite(w, r) || !posts.RequireCommentV2(w, r, r.PathValue("id")) {
-		return false
+		return
 	}
 	sessionID, actor, ok := apiasks.Of(s.Server).AskRoutes().FollowerV2(w, r, follow, core.V2Body[core.ActorInput](r).Actor)
-	return ok && conversations.Of(s.Server).ChangeThreadFollower(w, r, sessionID, actor, follow, read)
+	if ok {
+		conversations.Of(s.Server).ChangeThreadFollower(w, r, sessionID, actor, follow, read)
+	}
 }

@@ -167,7 +167,7 @@ func TestAStopRunsBesideEachWriteOfAnIntentWithNoDeadlock(t *testing.T) {
 
 func stopSession(ctx context.Context, served *api.ServerForTest, session string, posts ...string) error {
 	_, _, err := conversations.WriteWithdrawalsForTest(&conversations.Server{Server: served.Server}, ctx,
-		model.Actor{Kind: "user", ID: "alice"}, session, "turn", posts, time.Now(), false)
+		model.Actor{Kind: "user", ID: "alice"}, session, "turn", posts, time.Now(), false, nil)
 	return err
 }
 

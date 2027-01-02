@@ -69,6 +69,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"has not listed the session. " +
 			checkkit.ResultLineText + " 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).recordIssueResultV2,
+		LastStep: defectToldNow,
 		Resource: "results", Kind: routing.KindCollection, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: checkkit.CheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkResultRecorded{}},

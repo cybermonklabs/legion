@@ -42,6 +42,7 @@ type KeyedRoute struct {
 	NeverKeyed             bool                                                             `json:"-" dispatch:"private"`
 	Refuse                 func(http.ResponseWriter, *http.Request, error, json.RawMessage) `json:"-" dispatch:"private"`
 	Reread                 keyedReread                                                      `json:"-" dispatch:"private"`
+	LastStep               LastStep                                                         `json:"-" dispatch:"private"`
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                `json:"-" dispatch:"private"`
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)  `json:"-" dispatch:"private"`
 	withholdsStoredSuccess func(*http.Request, []byte) (bool, error)
@@ -51,7 +52,7 @@ type KeyedRoute struct {
 func (row RouteRow) Keyed() KeyedRoute {
 	keyed := row.Recovery.Keyed
 	keyed.Resumes = keyed.Resumes || row.Resumes
-	keyed.Reread, keyed.AuthorizeStoredSuccess = row.Reread, row.AuthorizeStoredSuccess
+	keyed.Reread, keyed.LastStep, keyed.AuthorizeStoredSuccess = row.Reread, row.LastStep, row.AuthorizeStoredSuccess
 	keyed.withholdsStoredSuccess = row.WithholdsStoredSuccess
 	return keyed
 }
@@ -173,6 +174,7 @@ type HeldRequestKey struct {
 	OwnRefusal       bool                              `json:"-" dispatch:"private"`
 	Problem          *apirefusal.ProblemRepresentation `json:"-" dispatch:"private"`
 	Kept             bool                              `json:"-" dispatch:"private"`
+	Unsettled        bool                              `json:"-" dispatch:"private"`
 	Recovery         json.RawMessage                   `json:"-" dispatch:"private"`
 	Finished         bool                              `json:"-" dispatch:"private"`
 	Committed        bool                              `json:"-" dispatch:"private"`

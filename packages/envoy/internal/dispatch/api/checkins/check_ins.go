@@ -242,6 +242,18 @@ func (s *Server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		_, err = tx.Exec(ctx, `update check_ins set anchor_at = $2, updated_at = $2 where id = $1`, row.ID, now)
 	}
+	answer := recordedCheckInReminder{
+		Reminder: checkInReminderRecord{
+			ID: strconv.FormatInt(event.ID, 10), DueAt: due, RecordedAt: now,
+			Message: checkins.Message(checkins.MessageInput{
+				IssueKey: row.IssueKey, ThreadID: row.ThreadID, Person: person, DueAt: due, Prompt: row.Prompt, Tasks: tasks, Questions: questions,
+			}),
+		},
+		NextDueAt: checkins.NextDue(now, row.IntervalHours), Now: now,
+	}
+	if err == nil {
+		err = core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusCreated, Body: answer, Events: []model.Event{event}})
+	}
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
@@ -250,13 +262,7 @@ func (s *Server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(ctx, event)
-	reminder := checkInReminderRecord{
-		ID: strconv.FormatInt(event.ID, 10), DueAt: due, RecordedAt: now,
-		Message: checkins.Message(checkins.MessageInput{
-			IssueKey: row.IssueKey, ThreadID: row.ThreadID, Person: person, DueAt: due, Prompt: row.Prompt, Tasks: tasks, Questions: questions,
-		}),
-	}
-	routing.WriteJSON(w, http.StatusCreated, recordedCheckInReminder{Reminder: reminder, NextDueAt: checkins.NextDue(now, row.IntervalHours), Now: now})
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 // reminderTasks reads the tasks under way that the form of a reminder gives a line, as the report

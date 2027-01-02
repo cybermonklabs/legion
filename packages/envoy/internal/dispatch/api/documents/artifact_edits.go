@@ -212,8 +212,29 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 			return mutation.Keep(ctx, tx, core.GoingKept{Status: http.StatusOK, Body: core.GoingValue(editAnswer(removal, input.Precondition, responsePayload))})
 		}
 	}
+	answer := func(lost []int, checks []displaymodel.DecisionBlockCheck) any {
+		payload := responsePayload
+		payload.LostOps = lost
+		edited := editAnswer(removal, input.Precondition, payload)
+		blocks := &displaymodel.EditBlocks{
+			DecisionBlocksAdded: len(edit.AddedAskBlocks), DecisionBlockChecks: checks, AnsweredAsksReverting: reverting,
+		}
+		if artifact.IssueKey == nil || advice == nil {
+			return displaymodel.WithRawAdvice(edited, DocumentWriteAdvice{
+				EditBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
+			})
+		}
+		advised := *advice
+		advised.EditBlocks, advised.SupersededApproval, advised.MovedApprovalRequest = blocks, superseded, moved
+		return displaymodel.WithAdvice(edited, &advised)
+	}
 	s.PublishFirst(r.Context(), ledger, published...)
-	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, keep, func() core.WriteAnswer {
+		return core.WriteAnswer{
+			Status: http.StatusOK, Body: answer(nil, replayedDecisionBlockChecks(edit.AddedAskBlocks)),
+			Events: core.AppendedEvents(published...), Later: []string{"lost_ops", "advice.decision_block_checks"},
+		}
+	})); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -221,24 +242,9 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 	if edit.Applied > 0 {
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
 	}
-	responsePayload.LostOps = lostOps(ledger, artifact.ID)
-	answer := editAnswer(removal, input.Precondition, responsePayload)
-	blocks := &displaymodel.EditBlocks{
-		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.DecisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, committed,
-			func(ctx context.Context) (model.Viewer, error) { return s.CallerViewer(r.WithContext(ctx)) }),
-		AnsweredAsksReverting: reverting,
-	}
-	if artifact.IssueKey == nil || advice == nil {
-		routing.WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(answer, DocumentWriteAdvice{
-			EditBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
-		}))
-		return
-	}
-	advice.EditBlocks = blocks
-	advice.SupersededApproval = superseded
-	advice.MovedApprovalRequest = moved
-	routing.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(answer, advice))
+	checks := s.DecisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, committed,
+		func(ctx context.Context) (model.Viewer, error) { return s.CallerViewer(r.WithContext(ctx)) })
+	routing.WriteJSON(w, http.StatusOK, answer(lostOps(ledger, artifact.ID), checks))
 }
 
 func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {

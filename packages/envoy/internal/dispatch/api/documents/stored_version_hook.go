@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -48,7 +50,11 @@ func (s *Server) seedStoredVersion(w http.ResponseWriter, r *http.Request) {
 	if input.TaskProgress != nil {
 		progress = docs.SeedTaskProgress(*input.TaskProgress)
 	}
-	version, err := s.Deps.Docs.SeedStoredVersionForTest(r.Context(), artifact.ID, *input.Markdown, input.YjsUpdateV1, progress)
+	var answer storedVersionAnswer
+	_, err = s.Deps.Docs.SeedStoredVersionForTest(r.Context(), artifact.ID, *input.Markdown, input.YjsUpdateV1, progress, func(tx pgx.Tx, version model.Version) error {
+		answer.Version = version
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: answer})
+	})
 	switch {
 	case errors.Is(err, docs.ErrSeedMarkdownUncounted), errors.Is(err, docs.ErrSeedTreeRefused), errors.Is(err, docs.ErrSeedTaskProgress):
 		core.WriteError(w, r, apicode.InvalidBody, err.Error())
@@ -57,6 +63,6 @@ func (s *Server) seedStoredVersion(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		routing.WriteJSON(w, http.StatusOK, storedVersionAnswer{Version: version})
+		routing.WriteJSON(w, http.StatusOK, answer)
 	}
 }

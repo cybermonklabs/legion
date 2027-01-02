@@ -2,6 +2,7 @@ package issuekit
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,35 +17,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// WriteDecisionKeep records the actor's agreement with the decision, as the text it was read at. It appends decision.kept
-// where the agreement changed, and with eachAct for one that stands already too.
+// WriteDecisionKeep records the actor's agreement with the decision, as the text it was read at, and answers r with it. It
+// appends decision.kept where the agreement changed, and with eachAct for one that stands already too.
 func (s *Server) WriteDecisionKeep(
-	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, eachAct bool,
-) (model.DecisionKeep, error) {
+	w http.ResponseWriter, r *http.Request, actor model.Actor, document model.Artifact, decision displaymodel.Decision, eachAct bool,
+) {
+	ctx := r.Context()
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return store.LockOwner(ctx, tx, store.IssueOwner(*document.IssueKey))
 	})
 	if err != nil {
-		return model.DecisionKeep{}, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	defer tx.Rollback(ctx)
 	document, err = documentkit.LoadLiveArtifactRowByID(ctx, tx, document.ID)
 	if err != nil {
-		return model.DecisionKeep{}, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	current, err := s.KeptDecision(ctx, tx, actor, document, decision.BlockID)
 	if err != nil {
-		return model.DecisionKeep{}, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	if current.TextSHA256 != decision.TextSHA256 {
-		return model.DecisionKeep{}, core.Errorf(apicode.DecisionChanged,
-			"the decision changed since it was read; read it again and keep what it says now")
+		s.WriteHandlerError(w, r, core.Errorf(apicode.DecisionChanged,
+			"the decision changed since it was read; read it again and keep what it says now"))
+		return
 	}
 	agreement, changed, err := agreements.Agree(ctx, tx, model.CanonicalLogin(actor.ID), agreements.Decision{
 		ArtifactID: document.ID, BlockID: current.BlockID, TextSHA256: current.TextSHA256, ChangedVersion: current.ChangedVersion,
 	}, agreements.MakerOf(actor))
 	if err != nil {
-		return model.DecisionKeep{}, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	var appended []model.Event
 	if changed || eachAct {
@@ -52,15 +59,12 @@ func (s *Server) WriteDecisionKeep(
 			ArtifactID: document.ID, BlockID: current.BlockID, ChangedVersion: current.ChangedVersion,
 		}))
 		if err != nil {
-			return model.DecisionKeep{}, err
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		appended = append(appended, event)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.DecisionKeep{}, err
-	}
-	s.Publish(ctx, appended...)
-	return agreement.Keep(document.ID, current.BlockID), nil
+	s.CommitAnswer(w, r, tx, http.StatusOK, agreement.Keep(document.ID, current.BlockID), appended...)
 }
 
 func (s *Server) KeptDecision(ctx context.Context, q core.Queryer, who model.Actor, document model.Artifact, blockID string) (displaymodel.Decision, error) {

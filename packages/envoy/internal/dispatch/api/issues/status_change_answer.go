@@ -14,14 +14,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) WriteStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer core.StatusChangeAnswer) {
-	answer.Changed = s.projectStatusChange(r.Context(), answer.Issue.Key, &answer.Issue, answer.Changed)
-	routing.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, projectedStatusChange(r.Context(), s.Database(), answer))
 }
 
-func (s *Server) projectStatusChange(ctx context.Context, named string, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {
+func projectedStatusChange(ctx context.Context, q store.Queryer, answer core.StatusChangeAnswer) core.StatusChangeAnswer {
+	answer.Changed = projectStatusChange(ctx, q, answer.Issue.Key, &answer.Issue, answer.Changed)
+	return answer
+}
+
+func projectStatusChange(ctx context.Context, q store.Queryer, named string, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {
 	if core.ContextAPIVersion(ctx) == core.ApiV1 {
 		if issue != nil {
 			issue.IssueEligibility = model.IssueEligibility{}
@@ -54,10 +59,10 @@ func (s *Server) projectStatusChange(ctx context.Context, named string, issue *m
 		projection.Issue(answered)
 		core.WithholdPriorities(ctx, &answered.Advances, &answered.AdvancesRevision)
 	}
-	core.WithholdHiddenAdvances(ctx, s.Deps.Store.Pool, issues...)
-	withheld := core.WithheldIssueKeys(ctx, s.Deps.Store.Pool, append(keys, projection.Keys()...))
+	core.WithholdHiddenAdvances(ctx, q, issues...)
+	withheld := core.WithheldIssueKeys(ctx, q, append(keys, projection.Keys()...))
 	projection.Withhold(withheld)
-	below, err := core.BelowHiddenIssues(ctx, s.Deps.Store.Pool, named)
+	below, err := core.BelowHiddenIssues(ctx, q, named)
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: omit unverified issues from a status change's reply", "route", core.RouteName(ctx), "error", err)
 	}
@@ -74,7 +79,7 @@ const statusChangeConflict = "another write was in the way of this one; the chan
 // WriteStatusChangeRefusal answers a status change that err ended, and lists the changes that stand. The
 // handler and the request's key (RefuseStatusChangeKey) refuse through it.
 func (s *Server) WriteStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []core.StatusChangeEntry) {
-	changed = s.projectStatusChange(r.Context(), r.PathValue("key"), nil, changed)
+	changed = projectStatusChange(r.Context(), s.Database(), r.PathValue("key"), nil, changed)
 	if changed == nil {
 		changed = []core.StatusChangeEntry{}
 	}

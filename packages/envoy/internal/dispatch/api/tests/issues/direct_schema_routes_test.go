@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -15,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
-// The census has two parts because one test of all its rows comes to the cap of 60 s that a test has.
+// The census has four parts because half of its rows come to the cap of 60 s that a test has.
 //
 //nolint:paralleltest // pmdoctest.UseBlockSchema, which runDirectSchemaPart calls, sets the schema of the whole process.
 func TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart1(t *testing.T) {
@@ -24,6 +25,16 @@ func TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart1(t *testin
 
 //nolint:paralleltest // pmdoctest.UseBlockSchema, which runDirectSchemaPart calls, sets the schema of the whole process.
 func TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart2(t *testing.T) {
+	runDirectSchemaPart(t)
+}
+
+//nolint:paralleltest // pmdoctest.UseBlockSchema, which runDirectSchemaPart calls, sets the schema of the whole process.
+func TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart3(t *testing.T) {
+	runDirectSchemaPart(t)
+}
+
+//nolint:paralleltest // pmdoctest.UseBlockSchema, which runDirectSchemaPart calls, sets the schema of the whole process.
+func TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart4(t *testing.T) {
 	runDirectSchemaPart(t)
 }
 
@@ -100,12 +111,12 @@ var directSchemaRefusals = map[string]string{
 }
 
 func directSchemaParts() map[string][]testserver.TourStep {
-	steps := directSchemaSteps()
-	middle := len(steps) / 2
-	return map[string][]testserver.TourStep{
-		"TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart1": steps[:middle],
-		"TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart2": steps[middle:],
+	parts := map[string][]testserver.TourStep{}
+	for index, step := range directSchemaSteps() {
+		part := fmt.Sprintf("TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart%d", index%4+1)
+		parts[part] = append(parts[part], step)
 	}
+	return parts
 }
 
 func directSchemaSteps() []testserver.TourStep {

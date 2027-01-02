@@ -620,6 +620,15 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 		held := keys[path]
 		keys[path] = uuid.NewString()
 		fresh, now := retry(path)
+		var kept retried
+		var whole bool
+		if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
+			select convert_from(response, 'UTF8')::jsonb, recovery is null from request_keys where idempotency_key = $1`, keys[path]).Scan(&kept, &whole); err != nil {
+			t.Fatal(err)
+		}
+		if _, repeated := retry(path); !whole || !reflect.DeepEqual(kept, now) || !reflect.DeepEqual(repeated, now) {
+			t.Errorf("HIDDEN is private: the key of one more attempt by %s holds %+v, whole %t, and its repeat answers %+v, want the first attempt whole in both: %+v", path, kept, whole, repeated, now)
+		}
 		keys[path] = held
 		if response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || !reflect.DeepEqual(again, now) || now.Attempt != 1 || len(now.Recipients.Items)+len(now.Recipients.EventIDs) != 0 {
 			t.Errorf("HIDDEN is private again: the repeat by %s answers %s, and another attempt %s, want the first attempt as it was committed and no recipient", path, response.Body.String(), fresh.Body.String())

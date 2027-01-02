@@ -101,6 +101,13 @@ type parentApprovalResponse struct {
 	created bool
 }
 
+func (answer parentApprovalResponse) status() int {
+	if answer.created {
+		return http.StatusCreated
+	}
+	return http.StatusOK
+}
+
 type parentApprovalNotice string
 
 func (n parentApprovalNotice) Error() string { return string(n) }
@@ -135,7 +142,7 @@ func (s *Server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	answer, refusal, err := s.takeParentApproval(r.Context(), r.PathValue("key"), core.TieOf(actor), recorded, input)
+	answer, refusal, err := s.takeParentApproval(w, r, core.TieOf(actor), recorded, input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -144,15 +151,12 @@ func (s *Server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.ParentApprovalNeedsPerson, refusal)
 		return
 	}
-	status := http.StatusOK
-	if answer.created {
-		status = http.StatusCreated
-	}
-	routing.WriteJSON(w, status, answer)
+	routing.WriteJSON(w, answer.status(), answer)
 }
 
-func (s *Server) takeParentApproval(ctx context.Context, key string, project core.ProjectTie, actor model.Actor, input parentApprovalInput) (parentApprovalResponse, string, error) {
+func (s *Server) takeParentApproval(w http.ResponseWriter, r *http.Request, project core.ProjectTie, actor model.Actor, input parentApprovalInput) (parentApprovalResponse, string, error) {
 	var response parentApprovalResponse
+	ctx, key := r.Context(), r.PathValue("key")
 	owner := core.IssueOwner(key)
 	var parent string
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -302,7 +306,9 @@ func (s *Server) takeParentApproval(ctx context.Context, key string, project cor
 			return parentApprovalResponse{}, "", err
 		}
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := ledger.CommitReading(ctx, core.HandingOver(w, r, nil, func() core.WriteAnswer {
+		return core.WriteAnswer{Status: response.status(), Body: response}
+	})); err != nil {
 		return parentApprovalResponse{}, "", err
 	}
 	return response, "", nil

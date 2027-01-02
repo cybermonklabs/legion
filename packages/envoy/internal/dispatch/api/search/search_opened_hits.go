@@ -42,7 +42,10 @@ func (s *Server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.SearchRecordNotFound, "no search record has this id, which is no uuid")
 		return
 	}
-	hit, err := s.storeSearchOpenedHit(core.WithRequestViewer(r.Context(), caller), caller, search, core.V2Body[searchOpenedHitInput](r))
+	hit, err := s.storeSearchOpenedHit(core.WithRequestViewer(r.Context(), caller), caller, search, core.V2Body[searchOpenedHitInput](r),
+		func(tx pgx.Tx, hit searchOpenedHit) error {
+			return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusCreated, Body: hit})
+		})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -50,7 +53,9 @@ func (s *Server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusCreated, hit)
 }
 
-func (s *Server) storeSearchOpenedHit(ctx context.Context, caller model.Actor, search string, input searchOpenedHitInput) (searchOpenedHit, error) {
+func (s *Server) storeSearchOpenedHit(
+	ctx context.Context, caller model.Actor, search string, input searchOpenedHitInput, last func(pgx.Tx, searchOpenedHit) error,
+) (searchOpenedHit, error) {
 	if err := s.requireOpenedHitAtRank(ctx, caller, search, input); err != nil {
 		return searchOpenedHit{}, err
 	}
@@ -69,6 +74,9 @@ func (s *Server) storeSearchOpenedHit(ctx context.Context, caller model.Actor, s
 	}
 	if err != nil {
 		return searchOpenedHit{}, fmt.Errorf("store an opened hit of search record %s: %w", search, err)
+	}
+	if err := last(tx, hit); err != nil {
+		return searchOpenedHit{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return searchOpenedHit{}, fmt.Errorf("commit an opened hit of search record %s: %w", search, err)

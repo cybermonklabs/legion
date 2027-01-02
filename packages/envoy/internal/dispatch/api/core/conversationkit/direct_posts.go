@@ -154,25 +154,31 @@ func LoadReadersAttempt(ctx context.Context, q core.Queryer, commentID, target s
 	return shown, nil
 }
 
-// ProjectKeptAttempt is the kept answer of one more attempt to deliver a post, on a comment route or on a message route. A caller who
-// may not read what became of it (core.ReadersAttempt) gets what their first answer would be now: the post's first attempt as it was
-// committed, with no recipient. An agent goes on reading the post that it wrote once the session that it wrote to is hidden, so its
-// repeat reaches the answer that was kept before. What an attempt leaves out for its reader, its kept answer leaves out too.
-func ProjectKeptAttempt(ctx context.Context, q core.Queryer, stored []byte) ([]byte, error) {
+// KeptAttempt is the attempt that stored answers, the kept body of a retry, and whether a message route answered it.
+func KeptAttempt(ctx context.Context, q core.Queryer, stored []byte) (attempt model.CommentDelivery, onMessageRoute bool, err error) {
 	var kept struct {
 		model.CommentDelivery
 		MessageID string `json:"message_id"`
 	}
 	if err := json.Unmarshal(stored, &kept); err != nil {
-		return nil, fmt.Errorf("decode a kept attempt: %w", err)
+		return model.CommentDelivery{}, false, fmt.Errorf("decode a kept attempt: %w", err)
 	}
-	attempt := kept.CommentDelivery
-	if kept.MessageID != "" {
-		target, err := core.MessageMention(ctx, q, kept.MessageID)
-		if err != nil {
-			return nil, err
-		}
-		attempt.CommentID, attempt.Target = kept.MessageID, core.Deref(target)
+	if kept.MessageID == "" {
+		return kept.CommentDelivery, false, nil
+	}
+	target, err := core.MessageMention(ctx, q, kept.MessageID)
+	kept.CommentID, kept.Target = kept.MessageID, core.Deref(target)
+	return kept.CommentDelivery, true, err
+}
+
+// ProjectKeptAttempt is the kept answer of one more attempt to deliver a post, on a comment route or on a message route. A caller who
+// may not read what became of it (core.ReadersAttempt) gets what their first answer would be now: the post's first attempt as it was
+// committed, with no recipient. An agent goes on reading the post that it wrote once the session that it wrote to is hidden, so its
+// repeat reaches the answer that was kept before. What an attempt leaves out for its reader, its kept answer leaves out too.
+func ProjectKeptAttempt(ctx context.Context, q core.Queryer, stored []byte) ([]byte, error) {
+	attempt, onMessageRoute, err := KeptAttempt(ctx, q, stored)
+	if err != nil {
+		return nil, err
 	}
 	shown, withheld, err := core.ReadersAttempt(ctx, q, attempt)
 	if err != nil {
@@ -199,7 +205,7 @@ func ProjectKeptAttempt(ctx context.Context, q core.Queryer, stored []byte) ([]b
 		return nil, err
 	}
 	var committed any = first
-	if kept.MessageID != "" {
+	if onMessageRoute {
 		committed = core.MessageDeliveryOf(first)
 	}
 	body, err := json.Marshal(committed)

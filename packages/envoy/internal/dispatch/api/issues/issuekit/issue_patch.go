@@ -2,7 +2,6 @@ package issuekit
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -89,6 +88,8 @@ func (s *Server) PatchStatusRights(
 	return authority, labelController, nil
 }
 
+// IssueWriteResult is what an issue write did. Answer is the answer that its commit gave to the last step of the call, nil
+// where the write committed nothing or the call has no last step.
 type IssueWriteResult struct {
 	Issue           model.Issue               `json:"-" dispatch:"private"`
 	Advice          *displaymodel.WriteAdvice `json:"-" dispatch:"private"`
@@ -100,7 +101,14 @@ type IssueWriteResult struct {
 	NeedsChange     *core.IssueNeedsChange    `json:"-" dispatch:"private"`
 	ReopenedAbove   reopenedIssues            `json:"-" dispatch:"private"`
 	Displays        map[string]string         `json:"-" dispatch:"private"`
-	AdmissionReply  json.RawMessage           `json:"-" dispatch:"private"`
+	Answer          any                       `json:"-" dispatch:"private"`
+}
+
+// PatchAnswer is the answer to a PATCH of the issue that made this write.
+func (written IssueWriteResult) PatchAnswer(admissionChecked bool) any {
+	return displaymodel.WithAdvice(core.IssuePatchAnswer{
+		Issue: written.Issue, NeedsChange: written.NeedsChange, AdmissionChecked: admissionChecked,
+	}, written.Advice)
 }
 
 type PreparedIssueWrite func() (IssueWriteResult, error)

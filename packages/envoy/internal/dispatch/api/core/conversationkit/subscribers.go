@@ -278,6 +278,7 @@ func (s *Server) refuseUnseenSubscriber(ctx context.Context, w http.ResponseWrit
 
 func (s *Server) recordUnsubscribeRequest(
 	ctx context.Context, actor model.Actor, own core.Owner, sessionID string, listed []string, refusal error,
+	last func(tx pgx.Tx, request model.Event) error,
 ) (model.Event, error) {
 	column, value, err := core.SubscriptionOwnerColumn(own)
 	if err != nil {
@@ -316,6 +317,9 @@ func (s *Server) recordUnsubscribeRequest(
 	if err != nil {
 		return model.Event{}, err
 	}
+	if err := last(tx, request); err != nil {
+		return model.Event{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.Event{}, err
 	}
@@ -341,7 +345,10 @@ func (s *Server) UnsubscribeSession(
 		s.WriteEnvoyError(w, r, err)
 		return
 	}
-	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal)
+	answer := UnsubscribeAnswer{}
+	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal, func(tx pgx.Tx, request model.Event) error {
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusAccepted, Body: answer, Events: []model.Event{request}})
+	})
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
 		return
@@ -360,7 +367,7 @@ func (s *Server) UnsubscribeSession(
 					apirefusal.LogFields(err)...)...)
 		}
 	}
-	routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
+	routing.WriteJSON(w, http.StatusAccepted, answer)
 }
 
 func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, own core.Owner, requestID int64, sessionID string, topics []string) error {

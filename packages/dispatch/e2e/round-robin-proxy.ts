@@ -66,6 +66,18 @@ interface AnswerCapture {
   readonly waiting: Set<ProxiedRequest>;
 }
 
+export interface WithheldAnswer extends ProxiedRequest {
+  readonly at: number;
+  readonly status: number;
+}
+
+interface Withholding {
+  readonly method: string | null;
+  readonly path: string | null;
+  readonly answers: WithheldAnswer[];
+  readonly ended: ReturnType<typeof Promise.withResolvers<void>>;
+}
+
 interface RoundRobinSocket extends RelaySocket {
   readonly path: string;
   readonly target: DispatchProcess;
@@ -95,6 +107,7 @@ let refusedUpgrades: RefusedUpgradeRecord[] = [];
 const stopped = new Set<DispatchProcess>();
 const unanswered: Record<DispatchProcess, Set<Promise<void>>> = { a: new Set(), b: new Set() };
 let capture: AnswerCapture | undefined;
+let withholding: Withholding | undefined;
 const captureRum = process.env.DISPATCH_E2E_RUM_FIXTURE === "1";
 
 function takeTurn(kind: keyof typeof turns): DispatchProcess {
@@ -187,6 +200,12 @@ async function forward(
       return await forwardWhole(request, forwarded, capture, url, headers, body);
     }
     const response = await relayHttp(request, url, headers, body);
+    const held = withholding;
+    if (held?.method === forwarded.method && held.path === forwarded.path) {
+      held.answers.push({ ...forwarded, at: Date.now(), status: response.status });
+      await held.ended.promise;
+      return unreachable(upstream, "E2E_ANSWER_WITHHELD", "answered, and the proxy withheld it");
+    }
     return attributed(response, response.body, forwarded);
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
@@ -251,7 +270,15 @@ async function forwardWhole(
   }
 }
 
-const ownRoutes: Record<string, { readonly method: string; readonly answer: () => Response }> = {
+function endWithholding(): void {
+  withholding?.ended.resolve();
+  withholding = undefined;
+}
+
+const ownRoutes: Record<
+  string,
+  { readonly method: string; readonly answer: (request: Request) => Response }
+> = {
   "/_proxy/answers": {
     answer: () =>
       capture === undefined
@@ -305,6 +332,7 @@ const ownRoutes: Record<string, { readonly method: string; readonly answer: () =
       refusedUpgrades = [];
       handshake = "eager";
       capture = undefined;
+      endWithholding();
       turns.http = 0;
       turns.websocket = 0;
       return new Response(null, { status: 204 });
@@ -312,6 +340,28 @@ const ownRoutes: Record<string, { readonly method: string; readonly answer: () =
     method: "POST",
   },
   "/_proxy/sockets": { answer: () => Response.json(sockets), method: "GET" },
+  "/_proxy/withheld": { answer: () => Response.json(withholding?.answers ?? []), method: "GET" },
+  "/_proxy/withheld/start": {
+    answer: (request) => {
+      endWithholding();
+      const { searchParams } = new URL(request.url);
+      withholding = {
+        answers: [],
+        ended: Promise.withResolvers(),
+        method: searchParams.get("method"),
+        path: searchParams.get("path"),
+      };
+      return new Response(null, { status: 204 });
+    },
+    method: "POST",
+  },
+  "/_proxy/withheld/stop": {
+    answer: () => {
+      endWithholding();
+      return new Response(null, { status: 204 });
+    },
+    method: "POST",
+  },
 };
 
 type ProcessAction = "stopped" | "drained" | "started";
@@ -362,7 +412,7 @@ function answerOwn(request: Request, path: string): Response | Promise<Response>
       { headers: { Allow: route.method }, status: 405 }
     );
   }
-  return route.answer();
+  return route.answer(request);
 }
 
 async function receiveRum(request: Request): Promise<Response> {

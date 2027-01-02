@@ -56,7 +56,7 @@ func lockExternalIssueCreation(ctx context.Context, tx pgx.Tx, reference string)
 	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtextextended('issue-create-external:' || $1, 0)`, Arg: reference})
 }
 
-func (s *Server) existingExternalIssue(ctx context.Context, input CreateIssueInput, external issueCreationExternal, existingKey string, actor model.Actor) (CreatedIssue, error) {
+func (s *Server) existingExternalIssue(ctx context.Context, input CreateIssueInput, external issueCreationExternal, existingKey string, actor model.Actor, handOver HandCreated) (CreatedIssue, error) {
 	if err := ExternalProjectRefusal(ctx, s.Deps.Store.Pool, input.External, existingKey, input.Project); err != nil {
 		return CreatedIssue{}, err
 	}
@@ -68,13 +68,13 @@ func (s *Server) existingExternalIssue(ctx context.Context, input CreateIssueInp
 			return CreatedIssue{}, err
 		}
 	}
-	return s.existingIssue(ctx, existingKey, input.Project, actor, opening)
+	return s.existingIssue(ctx, existingKey, input.Project, actor, opening, handOver)
 }
 
-func (s *Server) externalIssueOfRace(ctx context.Context, input CreateIssueInput, external issueCreationExternal, actor model.Actor) (CreatedIssue, error) {
+func (s *Server) externalIssueOfRace(ctx context.Context, input CreateIssueInput, external issueCreationExternal, actor model.Actor, handOver HandCreated) (CreatedIssue, error) {
 	existingKey, err := s.ResolveIssueRef(ctx, external.reference)
 	if err != nil {
 		return CreatedIssue{}, err
 	}
-	return s.existingExternalIssue(ctx, input, external, existingKey, actor)
+	return s.existingExternalIssue(ctx, input, external, existingKey, actor, handOver)
 }

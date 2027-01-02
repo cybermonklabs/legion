@@ -232,7 +232,12 @@ const clearSeededTaskProgress = `
 // takes that lock, runs after the version and writes none. The document's lock
 // (lockDocumentRoom), which the room's append takes too, comes once the room has stored the tree,
 // and the head is read under it.
-func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress) (model.Version, error) {
+//
+// last, where it is not nil, is the last step of the version's transaction, with the version as the
+// commit stores it. An error of it stores no version.
+func (s *Service) SeedStoredVersionForTest(
+	ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress, last func(tx pgx.Tx, version model.Version) error,
+) (model.Version, error) {
 	if progress != SeedCounted && progress != SeedUncounted {
 		return model.Version{}, fmt.Errorf("%w: %q", ErrSeedTaskProgress, progress)
 	}
@@ -298,6 +303,11 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 		}
 	case SeedUncounted:
 		if err := writeExec(ctx, tx, "clear the seeded issue's task progress", clearSeededTaskProgress, artifactID); err != nil {
+			return model.Version{}, err
+		}
+	}
+	if last != nil {
+		if err := last(tx, version); err != nil {
 			return model.Version{}, err
 		}
 	}

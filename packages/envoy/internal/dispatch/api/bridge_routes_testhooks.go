@@ -83,6 +83,8 @@ var RouteRefusalPolicyForTest = routeRefusalPolicy
 
 var ServerAdmittedCallerForTest = (*server).AdmittedCaller
 
+func ServerBeforeDefectNoticeForTest(v *server) *func() { return &v.Hooks.BeforeDefectNotice }
+
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
 	return &v.Hooks.AfterControllerAdmitted
 }

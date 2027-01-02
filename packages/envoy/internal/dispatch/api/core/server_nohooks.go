@@ -29,6 +29,8 @@ func (*serverTestHooks) AfterDeliveryCommitForAPI(context.Context, DeliveryWrite
 
 func (*serverTestHooks) RunAfterControllerAdmitted(context.Context) {}
 
+func (*serverTestHooks) RunBeforeDefectNotice() {}
+
 func (*serverTestHooks) RunAfterRepeatFoundInFlight() {}
 
 func (*serverTestHooks) RunAfterKeptSuccessWithheld(*http.Request) {}

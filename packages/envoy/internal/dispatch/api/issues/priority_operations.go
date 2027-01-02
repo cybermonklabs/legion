@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -119,12 +120,7 @@ func (h priorityHandlers) create(ctx context.Context, in *priorities.CreateInput
 	if err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	s.Publish(ctx, event)
-	graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, input.Description)
-	return &priorities.Answer{Body: priorityAnswer(displaymodel.Priority{
+	answer := priorityAnswer(displaymodel.Priority{
 		ID:          id,
 		Title:       input.Title,
 		Description: input.Description,
@@ -133,7 +129,12 @@ func (h priorityHandlers) create(ctx context.Context, in *priorities.CreateInput
 		State:       prioritystore.StateLive,
 		MadeAt:      at,
 		MadeBy:      actor,
-	}, wantsTrees(ctx))}, nil
+	}, wantsTrees(ctx))
+	if err := s.CommitIn(ctx, tx, core.WriteAnswer{Status: http.StatusCreated, Body: answer, Events: []model.Event{event}}); err != nil {
+		return nil, err
+	}
+	graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, input.Description)
+	return &priorities.Answer{Body: answer}, nil
 }
 
 func (h priorityHandlers) change(ctx context.Context, in *priorities.ChangeInput) (*priorities.Answer, error) {
@@ -173,11 +174,7 @@ func (h priorityHandlers) delete(ctx context.Context, in *priorities.DeleteInput
 	if err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	s.Publish(ctx, event)
-	return nil, nil
+	return nil, s.CommitIn(ctx, tx, core.WriteAnswer{Status: http.StatusNoContent, Events: []model.Event{event}})
 }
 
 func (s *Server) priorityHeld(ctx context.Context, id string) error {

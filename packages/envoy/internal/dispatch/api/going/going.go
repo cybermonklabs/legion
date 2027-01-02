@@ -57,7 +57,9 @@ type GoingRunState struct {
 	Withdrawn    bool
 }
 
-func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, project, words string) (GoingRequest, error) {
+func (s *Server) RecordGoingRequest(
+	ctx context.Context, author model.Actor, project, words string, last func(pgx.Tx, GoingRequest) error,
+) (GoingRequest, error) {
 	run := graphstore.Interaction{Author: author.Recorded(), Project: project, Words: words}
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -78,10 +80,16 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 	`, run.ID, words, run.At, run.EndsAt, shortCardPerson(run.Author), access.WriterMark(author)); err != nil {
 		return GoingRequest{}, err
 	}
+	request := GoingRequest{ID: run.ID, Author: run.Author, Project: project, Words: words, CreatedAt: run.At, EndsAt: run.EndsAt}
+	if last != nil {
+		if err := last(tx, request); err != nil {
+			return GoingRequest{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return GoingRequest{}, err
 	}
-	return GoingRequest{ID: run.ID, Author: run.Author, Project: project, Words: words, CreatedAt: run.At, EndsAt: run.EndsAt}, nil
+	return request, nil
 }
 
 var goingRequestHeld = `id = $1::uuid::text and not ` + graphstore.RunRowGoneSQL("$1::uuid")

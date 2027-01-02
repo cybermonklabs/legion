@@ -2537,7 +2537,7 @@ func TestARefusalAtCommitLeavesTheKeyToTheNewLeader(t *testing.T) {
 			if err := write(fenced, nil); err != nil {
 				t.Errorf("the write's first transaction: %v", err)
 			}
-			if _, err := legion.RaiseFence(context.Background(), rig.Database.Pool, fenceTestProject, 1, fenceTestDaemon, legion.RaiseHooks{}); err != nil {
+			if _, err := legion.RaiseFence(context.Background(), rig.Database.Pool, fenceTestProject, 1, fenceTestDaemon, nil, legion.RaiseHooks{}); err != nil {
 				t.Errorf("raise the fence between the write's two transactions: %v", err)
 			}
 			rig.Server.WriteHandlerError(w, r, write(fenced, nil))

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
@@ -47,35 +46,26 @@ func TestACommittedCreateSurvivesAProcessKillBeforeItsAnswer(t *testing.T) {
 
 	held := run.park(t, asKeyed(dispatchTestLogin, killedKey))
 	committed := run.requirePopulation(t, createKillMarker, 1)[0]
-	run.requireUnansweredKey(t, killedKey, committed.ID)
+	run.requireAnsweredKey(t, killedKey, committed.ID)
 	held.requireNoAnswer(t, "at the independently observed commit")
 	before := run.events(t)
-	live := run.pair.a.send(t, http.MethodPost, run.path, createKillBody, asKeyed(dispatchTestLogin, killedKey))
-	requireCreateInFlight(t, "while the original process is alive and parked", live)
-	run.pair.a.awaitLiveWriteParked(t, run.artifactID, docs.PauseAfterCommit)
-	run.requireUnansweredKey(t, killedKey, committed.ID)
-	held.requireNoAnswer(t, "after the live same-key refusal and immediately before the kill")
+	repeat := func(process *dispatchProcess, phase string) createProofACK {
+		answer := process.send(t, http.MethodPost, run.path, createKillBody, asKeyed(dispatchTestLogin, killedKey))
+		ack := recordCreateACK(t, phase, createKillBody, answer)
+		if ack.ID != committed.ID || answer.header.Get(contracts.IdempotencyReplayedHeader) != "?1" {
+			t.Fatalf("%s = %v, id %s replayed %q; want the committed comment %s replayed", phase, answer, ack.ID,
+				answer.header.Get(contracts.IdempotencyReplayedHeader), committed.ID)
+		}
+		return ack
+	}
+	live := repeat(run.pair.a, "a repeat while the original process is alive and parked")
+	held.requireNoAnswer(t, "after the live repeat and immediately before the kill")
 	run.requireEventsUnchanged(t, before)
 
 	run.kill(t, held, committed.ID)
 	replacement := startReplacement(t, run.pair)
 	run.requirePopulation(t, createKillMarker, 1)
-	repeat := func() httpAnswer {
-		return replacement.send(t, http.MethodPost, run.path, createKillBody, asKeyed(dispatchTestLogin, killedKey))
-	}
-	setKeyLeaseAge(t, run.pair.database, killedKey, 0)
-	refusals := []httpAnswer{live, repeat()}
-	requireCreateInFlight(t, "after restart inside the dead holder's lease", refusals[1])
-	run.requireUnansweredKey(t, killedKey, committed.ID)
-	setKeyLeaseAge(t, run.pair.database, killedKey, contracts.IdempotencyLease-leaseMargin)
-	requireCreateInFlight(t, "before the dead holder's lease ends", repeat())
-	setKeyLeaseAge(t, run.pair.database, killedKey, contracts.IdempotencyLease+time.Second)
-	recovered := repeat()
-	recoveryACK := recordCreateACK(t, "post-lease recovery, not the killed request", createKillBody, recovered)
-	if recoveryACK.ID != committed.ID || recovered.header.Get(contracts.IdempotencyReplayedHeader) != "?1" {
-		t.Fatalf("post-lease recovery = %v, id %s replayed %q; want the committed comment %s replayed", recovered,
-			recoveryACK.ID, recovered.header.Get(contracts.IdempotencyReplayedHeader), committed.ID)
-	}
+	recovered := repeat(replacement, "a repeat after the restart, not the killed request")
 	prefixReplay := replacement.send(t, http.MethodPost, run.path, createPrefixBody, asKeyed(dispatchTestLogin, prefixKey))
 	prefixAgain := recordCreateACK(t, "prefix replay", createPrefixBody, prefixReplay)
 	if prefixAgain.ID != prefixACK.ID || prefixReplay.header.Get(contracts.IdempotencyReplayedHeader) != "?1" ||
@@ -87,8 +77,7 @@ func TestACommittedCreateSurvivesAProcessKillBeforeItsAnswer(t *testing.T) {
 	run.requirePopulation(t, createKillMarker, 1)
 	run.requireDocument(t, []createProofComment{committed})
 	run.requireEventsUnchanged(t, before)
-	t.Logf("refusals_not_ACKs=%v; killed_request_ACK=false; recovery_ACK_is_separate=true", refusals)
-	run.reconcile(t, "keyed-crash", []createProofACK{prefixACK, recoveryACK, prefixAgain}, []string{committed.ID}, 0, 0)
+	run.reconcile(t, "keyed-crash", []createProofACK{prefixACK, live, recovered, prefixAgain}, []string{committed.ID}, 0, 0)
 }
 
 func TestUnkeyedCreateControlStoresBothCreations(t *testing.T) {
@@ -240,12 +229,20 @@ type createProofResult struct {
 func (run *createKillRun) park(t *testing.T, header http.Header) *createProofCall {
 	t.Helper()
 	run.pair.a.armLiveWritePause(t, run.artifactID, docs.PauseAfterCommit)
+	call := startHeldCall(t, run.pair.a, run.path, createKillBody, header)
+	run.pair.a.awaitLiveWriteParked(t, run.artifactID, docs.PauseAfterCommit)
+	call.requireNoAnswer(t, "at PauseAfterCommit")
+	return call
+}
+
+func startHeldCall(t *testing.T, process *dispatchProcess, path, content string, header http.Header) *createProofCall {
+	t.Helper()
 	call := &createProofCall{done: make(chan createProofResult, 1)}
 	trace := &httptrace.ClientTrace{GotFirstResponseByte: func() { call.firstByte.Store(true) }}
 	ctx := httptrace.WithClientTrace(t.Context(), trace)
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, run.pair.a.url(run.path), strings.NewReader(createKillBody))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, process.url(path), strings.NewReader(content))
 	if err != nil {
-		t.Fatalf("build the traced create request: %v", err)
+		t.Fatalf("build the traced request: %v", err)
 	}
 	request.Header = header.Clone()
 	request.Header.Set("Content-Type", "application/json")
@@ -263,19 +260,17 @@ func (run *createKillRun) park(t *testing.T, header http.Header) *createProofCal
 		body, err := io.ReadAll(response.Body)
 		call.done <- createProofResult{answer: httpAnswer{status: response.StatusCode, header: response.Header, body: body}, err: err}
 	}()
-	run.pair.a.awaitLiveWriteParked(t, run.artifactID, docs.PauseAfterCommit)
-	call.requireNoAnswer(t, "at PauseAfterCommit")
 	return call
 }
 
 func (call *createProofCall) requireNoAnswer(t *testing.T, when string) {
 	t.Helper()
 	if call.firstByte.Load() {
-		t.Fatalf("the held create received its first response byte %s", when)
+		t.Fatalf("the held request received its first response byte %s", when)
 	}
 	select {
 	case result := <-call.done:
-		t.Fatalf("the held create finished %s: %v, %v", when, result.answer, result.err)
+		t.Fatalf("the held request finished %s: %v, %v", when, result.answer, result.err)
 	default:
 	}
 	t.Logf("original_client first_response_byte=false answer=false %s", when)
@@ -284,17 +279,22 @@ func (call *createProofCall) requireNoAnswer(t *testing.T, when string) {
 func (run *createKillRun) kill(t *testing.T, call *createProofCall, committedID string) {
 	t.Helper()
 	run.pair.a.awaitLiveWriteParked(t, run.artifactID, docs.PauseAfterCommit)
+	call.killServer(t, run.pair.a, "comment "+committedID)
+}
+
+func (call *createProofCall) killServer(t *testing.T, process *dispatchProcess, committed string) {
+	t.Helper()
 	call.requireNoAnswer(t, "immediately before Process.Kill")
-	if err := run.pair.a.Cmd.Process.Kill(); err != nil {
-		t.Fatalf("kill the serving process after comment %s committed: %v", committedID, err)
+	if err := process.Cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill the serving process after %s committed: %v", committed, err)
 	}
-	testwait.Receive(t, "the actual serving process exit", run.pair.a.Exited)
-	result := testwait.Receive(t, "the killed create client's failure", call.done)
+	testwait.Receive(t, "the actual serving process exit", process.Exited)
+	result := testwait.Receive(t, "the killed client's failure", call.done)
 	if result.err == nil || result.answer.status != 0 || call.firstByte.Load() {
-		t.Fatalf("killed create %s returned %v, %v, first byte %t; want failure without any response", committedID,
+		t.Fatalf("killed %s returned %v, %v, first byte %t; want failure without any response", committed,
 			result.answer, result.err, call.firstByte.Load())
 	}
-	t.Logf("killed_request id=%s ACK=false first_response_byte=false process_exited=true client_error=%v", committedID, result.err)
+	t.Logf("killed_request %s ACK=false first_response_byte=false process_exited=true client_error=%v", committed, result.err)
 }
 
 func requireCreateInFlight(t *testing.T, when string, answer httpAnswer) {
@@ -307,24 +307,23 @@ func requireCreateInFlight(t *testing.T, when string, answer httpAnswer) {
 	t.Logf("refusal_not_ACK when=%q answer=%v", when, answer)
 }
 
-func (run *createKillRun) requireUnansweredKey(t *testing.T, key, commentID string) {
+func (run *createKillRun) requireAnsweredKey(t *testing.T, key, commentID string) {
 	t.Helper()
-	var committedAt time.Time
-	var unanswered, leased bool
-	var recoveryID, digest string
+	var committed, leased bool
+	var status *int
+	var recoveryID, answerID string
 	if err := run.observer.QueryRow(t.Context(), `
-		select committed_at, status is null and headers is null and response is null,
-			leased_at is not null, recovery->>'comment_id', request_digest
+		select committed_at is not null, leased_at is not null, status, recovery->>'comment_id',
+			coalesce(convert_from(response, 'UTF8')::jsonb->>'id', '')
 		from request_keys where login = $1 and idempotency_key = $2
-	`, dispatchTestLogin, key).Scan(&committedAt, &unanswered, &leased, &recoveryID, &digest); err != nil {
-		t.Fatalf("independently read the committed unanswered key %s: %v", key, err)
+	`, dispatchTestLogin, key).Scan(&committed, &leased, &status, &recoveryID, &answerID); err != nil {
+		t.Fatalf("independently read the committed key %s: %v", key, err)
 	}
-	if committedAt.IsZero() || !unanswered || !leased || recoveryID != commentID || digest == "" {
-		t.Fatalf("key %s: commit %v unanswered %t leased %t recovery %s digest %q; want committed %s without any retained answer",
-			key, committedAt, unanswered, leased, recoveryID, digest, commentID)
+	if !committed || leased || status == nil || *status != http.StatusCreated || recoveryID != commentID || answerID != commentID {
+		t.Fatalf("key %s: committed %t leased %t status %v recovery %s answer %s; want the commit to hold the 201 of %s",
+			key, committed, leased, status, recoveryID, answerID, commentID)
 	}
-	t.Logf("independent_key key=%s committed_at=%s status=NULL headers=NULL response=NULL recovery_comment=%s request_digest=%s",
-		key, committedAt.Format(time.RFC3339Nano), recoveryID, digest)
+	t.Logf("independent_key key=%s committed=true status=201 recovery_comment=%s", key, recoveryID)
 }
 
 func (run *createKillRun) requireNoRequestKeys(t *testing.T) {

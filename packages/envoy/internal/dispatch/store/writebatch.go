@@ -17,6 +17,7 @@ type WriteBatch struct {
 	last   []*lastStatement
 	run    string
 	locks  queuedLocks
+	events batchEvents
 	owners []Owner
 	rows   []*pgx.QueuedQuery
 
@@ -185,6 +186,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 
 func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
 	b.locks.sent(tx)
+	b.events.sentIn(tx)
 	last := b.last
 	b.last = nil
 	for _, statement := range last {

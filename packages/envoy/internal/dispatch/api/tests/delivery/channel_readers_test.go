@@ -69,7 +69,7 @@ func TestAGoingRunsWritesWakeItsReaders(t *testing.T) {
 			return err
 		}},
 		{"the run's end", everyRun, func() error {
-			return goingrun.Stop(t.Context(), database.Pool, run, model.BrowserActor("alice"), going.GoingStoppedByPersonForTest)
+			return goingrun.Stop(t.Context(), database.Pool, run, model.BrowserActor("alice"), going.GoingStoppedByPersonForTest, nil)
 		}},
 	} {
 		settle()

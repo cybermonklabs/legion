@@ -152,6 +152,7 @@ const (
 	OptionUnlinkChildren        = wirekit.OptionUnlinkChildren
 	PodViewReadBound            = wirekit.PodViewReadBound
 	PointOutside                = wirekit.PointOutside
+	PointUnsettled              = wirekit.PointUnsettled
 	QuestionMapETagPrefix       = wirekit.QuestionMapETagPrefix
 	RelatedVectorArmsLead       = wirekit.RelatedVectorArmsLead
 	SearchVectorArmsLead        = wirekit.SearchVectorArmsLead

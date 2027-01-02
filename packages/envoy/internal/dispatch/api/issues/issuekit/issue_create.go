@@ -112,6 +112,18 @@ type CreatedIssue struct {
 	Suggestions *displaymodel.Suggestions `json:"-" dispatch:"private"`
 }
 
+func (created CreatedIssue) answer() (status int, body any) {
+	status = http.StatusCreated
+	if created.Existing {
+		status = http.StatusOK
+	}
+	return status, displaymodel.WithSuggestions(created.Issue, created.Advice, created.Suggestions)
+}
+
+// HandCreated is the last step of the transaction of a create. It hands over (core.HandOver) the answer that its route gives
+// for created, with the events that the transaction stored. later names the parts that CreateIssue fills after the commit.
+type HandCreated func(tx pgx.Tx, created CreatedIssue, stored []model.Event, later ...string) error
+
 // ErrOutageIssueExists is CreateIssue's error where OutageCreate.Before finds the outage's issue:
 // the create is rolled back, and the outage route joins that issue instead.
 var ErrOutageIssueExists = errors.New("another join made the issue of this outage")
@@ -145,7 +157,10 @@ func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	created, err := s.CreateIssue(r.Context(), writer, input, nil)
+	created, err := s.CreateIssue(r.Context(), writer, input, nil, func(tx pgx.Tx, created CreatedIssue, stored []model.Event, later ...string) error {
+		status, body := created.answer()
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: status, Body: body, Events: stored, Later: later})
+	})
 	switch {
 	case err == nil:
 	case WriteDuplicateRefusal(w, r, err):
@@ -154,11 +169,8 @@ func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	status := http.StatusCreated
-	if created.Existing {
-		status = http.StatusOK
-	}
-	routing.WriteJSON(w, status, displaymodel.WithSuggestions(created.Issue, created.Advice, created.Suggestions))
+	status, body := created.answer()
+	routing.WriteJSON(w, status, body)
 }
 
 // CreateIssue is the create both versions of POST issues make of the body each has read, with
@@ -170,7 +182,9 @@ func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input
 // credential beside the actor the create records, which carries none (model.Actor.Recorded), for
 // the p0 check, and the one project the credential names (CallerProject), for the project checks,
 // as the PATCH reads it.
-func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input CreateIssueInput, outage *OutageCreate) (CreatedIssue, error) {
+func (s *Server) CreateIssue(
+	ctx context.Context, writer core.IssueWriter, input CreateIssueInput, outage *OutageCreate, handOver HandCreated,
+) (CreatedIssue, error) {
 	ctx = documentkit.Of(s.Server).WithWriterOfDocuments(ctx, writer.Caller)
 	input.Project = strings.TrimSpace(input.Project)
 	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, writer, input.Project,
@@ -183,7 +197,7 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 		return CreatedIssue{}, err
 	}
 	if create.Existing != "" {
-		return s.existingExternalIssue(ctx, input, create.external, create.Existing, actor)
+		return s.existingExternalIssue(ctx, input, create.external, create.Existing, actor, handOver)
 	}
 	input.Title = create.title
 	waits, advances, assignee := create.Waits, create.Advances, create.assignee
@@ -281,7 +295,7 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 			return err
 		})
 		if errors.Is(err, errExternalIssueExists) {
-			return s.externalIssueOfRace(ctx, input, external, actor)
+			return s.externalIssueOfRace(ctx, input, external, actor, handOver)
 		}
 		if err != nil {
 			return CreatedIssue{}, err
@@ -492,7 +506,7 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 			if err := tx.Rollback(ctx); err != nil {
 				return CreatedIssue{}, err
 			}
-			return s.externalIssueOfRace(ctx, input, external, actor)
+			return s.externalIssueOfRace(ctx, input, external, actor, handOver)
 		}
 	}
 
@@ -566,7 +580,38 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 			return CreatedIssue{}, err
 		}
 	}
-	if err := ledger.CommitReading(ctx, s.GoingIssueCommit(ctx, "create", model.Issue{}, key, http.StatusCreated)); err != nil {
+	if advice != nil && input.SeededSpec() != "" {
+		advice.DocumentBlocks = documentkit.DocumentBlocksFor(documentReadBack, markdown)
+	}
+	answered := func(suggestions *displaymodel.Suggestions) CreatedIssue {
+		suggestions.TitleMatches = outcome.TitleMatches
+		suggestions.LikelyDuplicate = outcome.LikelyDuplicate
+		suggestions.NearCopyCheck = outcome.NearCopyCheck
+		return CreatedIssue{Issue: issue, Advice: advice, Suggestions: suggestions}
+	}
+	published := func() []model.Event {
+		appended := []*model.Event{event}
+		if outageComment != nil {
+			appended = append(appended, outageComment)
+		}
+		return core.AppendedEvents(appended...)
+	}
+	going := s.GoingIssueCommit(ctx, "create", model.Issue{}, key, http.StatusCreated)
+	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx, ofDocuments []model.Event) error {
+		if outage == nil {
+			ProjectWrittenIssue(ctx, tx, &issue)
+		}
+		if going != nil {
+			if err := going(ctx, tx); err != nil {
+				return err
+			}
+		}
+		stored := slices.Concat(ofDocuments, published())
+		if outage != nil {
+			return handOver(tx, CreatedIssue{Issue: issue}, stored)
+		}
+		return handOver(tx, answered(searchkit.ReplayedSuggestions()), stored, "advice.suggestions")
+	}); err != nil {
 		return CreatedIssue{}, err
 	}
 	committed := s.Clock().Now()
@@ -574,18 +619,12 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
 	// transaction is durable.
 	s.Deps.Docs.ScheduleSettlement(artifactID)
-	s.PublishAt(ctx, ledger.CommittedAt(), *event)
-	if outageComment != nil {
-		s.PublishAt(ctx, ledger.CommittedAt(), *outageComment)
-	}
+	s.PublishAt(ctx, ledger.CommittedAt(), published()...)
 	if outage != nil {
 		return CreatedIssue{Issue: issue}, nil
 	}
 	if !recordInTx {
 		graphkit.Of(s.Server).RecordNearCopyCheck(ctx, nearCopyRecord, outcome.Check)
-	}
-	if advice != nil && input.SeededSpec() != "" {
-		advice.DocumentBlocks = documentkit.DocumentBlocksFor(documentReadBack, markdown)
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
 	// result rides the advice even if the advice read fails. Its time runs from the commit, so the
@@ -610,11 +649,7 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 		Step: accesslog.CreateStepRan, MS: searchkit.Milliseconds(answeredAt.Sub(committed)), AnswerMS: answerMS,
 		EmbedMS: embedding.Took(answeredAt),
 	})
-	suggestions.TitleMatches = outcome.TitleMatches
-	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
-	suggestions.NearCopyCheck = outcome.NearCopyCheck
-	ProjectWrittenIssue(ctx, s.Deps.Store.Pool, &issue)
-	return CreatedIssue{Issue: issue, Advice: advice, Suggestions: suggestions}, nil
+	return answered(suggestions), nil
 }
 
 var errExternalIssueExists = errors.New("another create made the issue of this external reference")
@@ -858,6 +893,7 @@ func (s *Server) existingIssue(
 	project string,
 	actor model.Actor,
 	opening *model.OpeningGitHubReference,
+	handOver HandCreated,
 ) (CreatedIssue, error) {
 	var existingStatus string
 	adviceReadTx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -905,15 +941,21 @@ func (s *Server) existingIssue(
 	if err := adviceReadTx.SendBatch(ctx, stored).Close(); err != nil {
 		return CreatedIssue{}, err
 	}
+	var appended []model.Event
+	if verified.ID != 0 {
+		existing.LastSeq = verified.Seq
+		appended = append(appended, verified)
+	}
+	ProjectWrittenIssue(ctx, adviceReadTx, &existing)
+	found := CreatedIssue{Issue: existing, Existing: true, Advice: advice, Suggestions: check.Suggestions}
+	if err := handOver(adviceReadTx, found, appended); err != nil {
+		return CreatedIssue{}, err
+	}
 	if err := adviceReadTx.Commit(ctx); err != nil {
 		return CreatedIssue{}, err
 	}
-	if verified.ID != 0 {
-		existing.LastSeq = verified.Seq
-		s.Publish(ctx, verified)
-	}
-	ProjectWrittenIssue(ctx, s.Deps.Store.Pool, &existing)
-	return CreatedIssue{Issue: existing, Existing: true, Advice: advice, Suggestions: check.Suggestions}, nil
+	s.Publish(ctx, appended...)
+	return found, nil
 }
 
 func IsUniqueViolation(err error) bool {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const relayOutcomeBound = time.Second
@@ -52,23 +53,42 @@ func (s *Server) AwaitRelayOutcome(
 }
 
 func (s *Server) relayReceipts(ctx context.Context, write core.DeliveryWrite, intents []string) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, `
+	receipts, err := receiptsOf(ctx, s.Deps.Store.Pool, `
 		select receipt_event_id from delivery_intents
 		where id = any($1::uuid[]) and receipt_event_id is not null
 		order by receipt_event_id
 	`, intents)
 	if err == nil {
-		var receipts []int64
-		if receipts, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err == nil {
-			for _, receipt := range receipts {
-				events.ObserveCommittedID(ctx, receipt)
-			}
-			return
+		for _, receipt := range receipts {
+			events.ObserveCommittedID(ctx, receipt)
 		}
+		return
 	}
 	PartialWriteRecipients(ctx)
 	if ctx.Err() == nil {
 		slog.Warn("dispatch: read the receipts the relay appended for a waiting request",
 			"post_kind", write.PostKind, "post", write.PostID, "error", err)
 	}
+}
+
+func receiptsOf(ctx context.Context, q core.Queryer, statement string, args ...any) ([]int64, error) {
+	rows, err := q.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+// AttemptReceipts are the events with which the relay recorded what became of attempt.
+func AttemptReceipts(ctx context.Context, q core.Queryer, attempt model.CommentDelivery) ([]model.Event, error) {
+	ids, err := receiptsOf(ctx, q, `
+		select receipt_event_id from delivery_intents
+		where post_kind = any($1) and post_id = $2 and target = $3 and attempt = $4 and receipt_event_id is not null
+		order by receipt_event_id
+	`, model.IntentPostKinds, attempt.CommentID, attempt.Target, attempt.Attempt)
+	receipts := make([]model.Event, len(ids))
+	for at, id := range ids {
+		receipts[at].ID = id
+	}
+	return receipts, err
 }

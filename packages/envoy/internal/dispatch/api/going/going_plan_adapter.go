@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type goingRunWithPlan struct {
@@ -32,8 +33,9 @@ func (s *Server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	answer, ok := s.readGoingRunWithPlan(w, r, id, caller)
-	if !ok {
+	answer, err := s.readGoingRunWithPlan(r.Context(), s.Deps.Store.Pool, id, caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if answer.Plan == nil {
@@ -43,24 +45,24 @@ func (s *Server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, answer.Plan)
 }
 
-func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingRunWithPlan, bool) {
-	ctx, pool := r.Context(), s.Deps.Store.Pool
-	run, err := goingrun.Read(ctx, pool, id, caller)
+func (answer *goingRunWithPlan) shape(reader *texttrees.Reader) {
+	reader.Text(&answer.WordsTree, answer.Words)
+}
+
+func (s *Server) readGoingRunWithPlan(ctx context.Context, q core.Queryer, id string, caller model.Actor) (goingRunWithPlan, error) {
+	run, err := goingrun.Read(ctx, q, id, caller)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		writeGoingRunNotFound(w, r)
-		return goingRunWithPlan{}, false
+		return goingRunWithPlan{}, goingRunNotFound()
 	case err != nil:
-		s.WriteHandlerError(w, r, err)
-		return goingRunWithPlan{}, false
+		return goingRunWithPlan{}, err
 	}
-	plan, err := goingplan.PlanOf(ctx, pool, id, model.CanonicalLogin(caller.ID))
+	plan, err := goingplan.PlanOf(ctx, q, id, model.CanonicalLogin(caller.ID))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return goingRunWithPlan{}, false
+		return goingRunWithPlan{}, err
 	}
 	if plan != nil {
-		reader, err := s.GoingPlanReader(ctx, pool, caller)
+		reader, err := s.GoingPlanReader(ctx, q, caller)
 		if err == nil {
 			err = reader.ReleaseForAPI(ctx, plan)
 		}
@@ -72,19 +74,17 @@ func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		case errors.As(err, &refused):
 			plan = nil
 		case err != nil:
-			s.WriteHandlerError(w, r, err)
-			return goingRunWithPlan{}, false
+			return goingRunWithPlan{}, err
 		}
 	}
 	undoable := false
 	if plan != nil && goingrun.Ended(run.State) {
-		undoable, err = goingplan.UndoOf(ctx, pool, id)
+		undoable, err = goingplan.UndoOf(ctx, q, id)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return goingRunWithPlan{}, false
+			return goingRunWithPlan{}, err
 		}
 	}
-	return goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable}, true
+	return goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable}, nil
 }
 
 var ErrPlanClaimContended = goingplan.Refusal{Reason: "the issue's claim changed while the plan was checked"}

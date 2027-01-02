@@ -107,7 +107,10 @@ func (s *Server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	stored, err := s.storeProjectController(ctx, key, writer, session, statusSession, revision)
+	stored, err := s.storeProjectController(ctx, key, writer, session, statusSession, revision,
+		func(tx pgx.Tx, stored legionwire.ProjectControllerRecord, appended []model.Event) error {
+			return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: stored, Events: appended})
+		})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -115,7 +118,10 @@ func (s *Server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, stored)
 }
 
-func (s *Server) storeProjectController(ctx context.Context, key string, writer core.IssueWriter, session, statusSession *string, revision *int64) (legionwire.ProjectControllerRecord, error) {
+func (s *Server) storeProjectController(
+	ctx context.Context, key string, writer core.IssueWriter, session, statusSession *string, revision *int64,
+	last func(pgx.Tx, legionwire.ProjectControllerRecord, []model.Event) error,
+) (legionwire.ProjectControllerRecord, error) {
 	tx, err := s.BeginProjectWrite(ctx, key)
 	if err != nil {
 		return legionwire.ProjectControllerRecord{}, err
@@ -157,18 +163,22 @@ func (s *Server) storeProjectController(ctx context.Context, key string, writer 
 	`, key, session, statusSession, p0Changed, revision).Scan(&stored.Session, &stored.StatusSession, &stored.WrittenAt, &stored.Revision); err != nil {
 		return legionwire.ProjectControllerRecord{}, fmt.Errorf("store the controller of %s: %w", key, err)
 	}
-	if !p0Changed {
-		return stored, tx.Commit(ctx)
+	var appended []model.Event
+	if p0Changed {
+		event, err := s.AppendEvent(ctx, tx, model.ProjectControllerChanged.New(model.Event{ProjectKey: &key}, writer.Actor, model.ProjectControllerEventPayload{
+			PreviousSession: before.Session, Session: stored.Session, WrittenAt: *stored.WrittenAt,
+		}))
+		if err != nil {
+			return legionwire.ProjectControllerRecord{}, err
+		}
+		appended = append(appended, event)
 	}
-	event, err := s.AppendEvent(ctx, tx, model.ProjectControllerChanged.New(model.Event{ProjectKey: &key}, writer.Actor, model.ProjectControllerEventPayload{
-		PreviousSession: before.Session, Session: stored.Session, WrittenAt: *stored.WrittenAt,
-	}))
-	if err != nil {
+	if err := last(tx, stored, appended); err != nil {
 		return legionwire.ProjectControllerRecord{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return legionwire.ProjectControllerRecord{}, err
 	}
-	s.Publish(ctx, event)
+	s.Publish(ctx, appended...)
 	return stored, nil
 }

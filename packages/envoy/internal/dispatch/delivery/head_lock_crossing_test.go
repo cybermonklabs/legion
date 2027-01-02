@@ -705,11 +705,11 @@ func TestAFanOutPassesOverADeployAnotherWriterHolds(t *testing.T) {
 	pool, _ := deliveryTestPool(t)
 	ctx := testwait.Context(t)
 	issue := seedLiveCheck(t, ctx, pool, 66, "")
-	held, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1))
+	held, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1), nil)
 	if err != nil {
 		t.Fatalf("record the deploy to hold: %v", err)
 	}
-	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("worker", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("worker", 1), nil); err != nil {
 		t.Fatalf("record the next deploy: %v", err)
 	}
 	holder := holdOneRow(t, ctx, pool, `select 1 from deploys where id = $1`, held.ID)

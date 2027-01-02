@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 
@@ -134,7 +135,17 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, at rewriteAddre
 		return
 	}
 	defer worker.Release()
-	requested, err := h.Asks.StartRun(r.Context(), run, person)
+	answerOf := func(requested asking.RunRequested) AskRewriteAnswer {
+		answer := AskRewriteAnswer{AskID: id, Started: requested.Run != nil, Rewrite: texttrees.AskRewriteOf(requested.Rewrite)}
+		texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
+			reader.RewriteOriginal(&answer.Rewrite, requested.Rewrite.Original)
+		})
+		return answer
+	}
+	requested, err := h.Asks.StartRun(r.Context(), run, person, func(tx pgx.Tx, started asking.RunRequested) error {
+		h.Kit.PartialRecipients(r.Context())
+		return h.Kit.HandOver(w, r, tx, http.StatusAccepted, answerOf(started), started.Events)
+	})
 	if requested.Found {
 		h.Kit.RunRewrite(r.Context(), worker, person, r.Method, at.route, requested, with, err)
 	}
@@ -145,11 +156,7 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, at rewriteAddre
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	answer := AskRewriteAnswer{AskID: id, Started: requested.Run != nil, Rewrite: texttrees.AskRewriteOf(requested.Rewrite)}
-	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
-		reader.RewriteOriginal(&answer.Rewrite, requested.Rewrite.Original)
-	})
-	h.Kit.Answer(w, http.StatusAccepted, answer)
+	h.Kit.Answer(w, http.StatusAccepted, answerOf(requested))
 }
 
 func (h *Routes) projectReader(w http.ResponseWriter, r *http.Request, caller Caller, id string, missing func(id string) *apicode.Refused) (model.Viewer, bool) {

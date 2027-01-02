@@ -4,8 +4,9 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -60,6 +61,8 @@ type IssueWriteCall struct {
 	RankVisibility []byte                                 `json:"-" dispatch:"private"`
 	Admission      RecoveryHandle[IssueAdmissionRecovery] `json:"-" dispatch:"private"`
 	FirstRead      *FirstIssueRead                        `json:"-" dispatch:"private"`
+
+	Last func(tx pgx.Tx, answer WriteAnswer) error `json:"-" dispatch:"private"`
 }
 
 type IssueWriteCallStep struct {

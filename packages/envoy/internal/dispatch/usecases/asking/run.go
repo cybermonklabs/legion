@@ -47,8 +47,9 @@ type RunRequested struct {
 	CommittedAt time.Time
 }
 
-// StartRun starts a run on an open question, unless one goes on.
-func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (RunRequested, error) {
+// StartRun starts a run on an open question, unless one goes on. last is the last step of the transaction that starts
+// it, with what StartRun returns but for the time of its commit.
+func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor, last func(tx store.Tx, requested RunRequested) error) (RunRequested, error) {
 	var requested RunRequested
 	var facts asks.Facts
 	var lock store.OwnerLock
@@ -116,12 +117,16 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 	if err != nil {
 		return requested, err
 	}
+	started := requested
+	started.Rewrite, started.Run, started.Events = rewrite, &run, []model.Event{event}
+	if err := last(tx, started); err != nil {
+		return requested, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return requested, err
 	}
-	requested.CommittedAt = a.Events.CommitReturned()
-	requested.Rewrite, requested.Run, requested.Events = rewrite, &run, []model.Event{event}
-	return requested, nil
+	started.CommittedAt = a.Events.CommitReturned()
+	return started, nil
 }
 
 // FailRun ends a run that rewords nothing, for a reason that its person reads. It changes nothing

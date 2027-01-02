@@ -71,6 +71,7 @@ type keptRemarks struct {
 	handled, replayed atomic.Int32
 	committed         func()
 	keep              func(ctx context.Context, bind func() error) error
+	later             []string
 	refuses           error
 }
 
@@ -129,6 +130,9 @@ func (served *keptRemarks) add(ctx context.Context, text string) (*keepRemarkOut
 	if err := served.keep(ctx, func() error {
 		return core.RecoveryHandle[core.DefinitionRecovery]{}.Bind(ctx, tx, core.DefinitionRecovery{DefinitionID: remark.ID})
 	}); err != nil {
+		return nil, err
+	}
+	if err := core.HandOverIn(ctx, tx, core.WriteAnswer{Status: http.StatusCreated, Body: remark, Later: served.later}); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -264,6 +268,32 @@ func TestARepeatOfACommittedWriteIsAnsweredFromItsPoint(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestTheCommitOfATypedWriteStoresItsFirstAnswer repeats the write between its commit and its answer.
+func TestTheCommitOfATypedWriteStoresItsFirstAnswer(t *testing.T) {
+	t.Parallel()
+	for _, reader := range []string{byTheDecoder, byHuma} {
+		t.Run(reader, func(t *testing.T) {
+			t.Parallel()
+			served := newKeptRemarks(t, reader, routing.ReplaysLost)
+			var during *httptest.ResponseRecorder
+			served.committed = func() { during = served.text(t.Context(), "first") }
+			first := served.text(t.Context(), "first")
+			var written keptRemark
+			if err := json.Unmarshal(first.Body.Bytes(), &written); err != nil || first.Code != http.StatusCreated {
+				t.Fatalf("the write answered %d %s, want 201 and the remark", first.Code, first.Body)
+			}
+			repeatAnswered(t, "the repeat before the first answer", during, http.StatusCreated, written, true)
+			if during.Body.String() != first.Body.String() {
+				t.Errorf("the repeat answered %s, want the first answer %s", during.Body, first.Body)
+			}
+			served.wroteOnce(t, "after the repeat")
+			if runs := served.replayed.Load(); runs != 0 {
+				t.Errorf("the replay ran %d times, want none, since the commit stored the answer", runs)
+			}
+		})
 	}
 }
 
@@ -585,6 +615,7 @@ func TestARecoveryThatRefusesGetsThePointOfTheWrite(t *testing.T) {
 					})
 				}
 			})
+			served.later = []string{"advice"}
 			var during *httptest.ResponseRecorder
 			served.committed = func() { during = served.text(t.Context(), "first") }
 			var written keptRemark

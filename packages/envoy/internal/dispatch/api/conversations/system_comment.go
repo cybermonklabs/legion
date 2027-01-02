@@ -32,7 +32,7 @@ func (s *Server) queueSystemComment(ctx context.Context, tx pgx.Tx, actor model.
 	}
 	return func(ctx context.Context, last func(context.Context, pgx.Tx) error) (time.Time, error) {
 		defer ledger.Discard()
-		if err := ledger.CommitReading(ctx, last); err != nil {
+		if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx, _ []model.Event) error { return last(ctx, tx) }); err != nil {
 			return time.Time{}, err
 		}
 		s.PublishAt(ctx, ledger.CommittedAt(), *event)

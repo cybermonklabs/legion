@@ -18,7 +18,6 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -145,7 +144,7 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 }
 
 func (w *issueWrite) answerUnchanged(ctx context.Context) (*IssueWriteResult, error) {
-	call, key, ledger, before := w.call, w.call.Key, w.opened.Ledger, w.found.before
+	call, ledger, before := w.call, w.opened.Ledger, w.found.before
 	if !w.changing.changed {
 		if call.OutageEnd != nil {
 			if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
@@ -154,17 +153,15 @@ func (w *issueWrite) answerUnchanged(ctx context.Context) (*IssueWriteResult, er
 				return nil, err
 			}
 		}
-		current := before
+		written := IssueWriteResult{
+			Issue: before, Advice: w.prepared.advice, PreviousLastSeq: before.LastSeq, Appended: w.rows.gateEvents, NeedsChange: w.decided.needsChange,
+		}
 		if w.scope.commits() {
-			if err := ledger.CommitReading(ctx, w.server.GoingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+			if err := w.commit(ctx, &w.found.before, &w.rows.gateEvents, &written); err != nil {
 				return nil, err
 			}
-			if len(w.rows.gateEvents) > 0 {
-				current.LastSeq = appendedIssueLastSeq(key, w.rows.gateEvents)
-				w.server.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(w.rows.gateEvents...)...)
-			}
 		}
-		return &IssueWriteResult{Issue: current, Advice: w.prepared.advice, PreviousLastSeq: before.LastSeq, Appended: w.rows.gateEvents, NeedsChange: w.decided.needsChange}, nil
+		return &written, nil
 	}
 	return nil, nil
 }
@@ -583,43 +580,18 @@ func (w *issueWrite) queueReadBacks(ctx context.Context) (*IssueWriteResult, err
 }
 
 func (w *issueWrite) commitAndPublish(ctx context.Context) (*IssueWriteResult, error) {
-	call, input, key, ledger, before := w.call, w.call.Fields, w.call.Key, w.opened.Ledger, w.found.before
-	goingCommit := w.server.GoingIssueCommit(ctx, "field", before, key, http.StatusOK)
-	var admissionReply json.RawMessage
-	if _, keyed := ctx.Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); keyed && input.CheckAdmission && w.decided.statusChanged {
-		priorCommit := goingCommit
-		goingCommit = func(ctx context.Context, tx pgx.Tx) error {
-			if priorCommit != nil {
-				if err := priorCommit(ctx, tx); err != nil {
-					return err
-				}
-			}
-			issue := w.change.after
-			issue.LastSeq = appendedIssueLastSeq(key, w.changing.appended)
-			ProjectWrittenIssue(ctx, tx, &issue)
-			reply, err := json.Marshal(displaymodel.WithAdvice(core.IssuePatchAnswer{Issue: issue, NeedsChange: w.decided.needsChange, AdmissionChecked: true}, w.prepared.advice))
-			if err != nil {
-				return fmt.Errorf("encode the checked admission reply: %w", err)
-			}
-			admissionReply = reply
-			point := core.IssueAdmissionRecovery{Reply: string(reply), Issue: issue.Key, Project: issue.Project, Revision: issue.LastSeq}
-			for _, event := range w.changing.appended {
-				if event.ID != 0 && !slices.Contains(point.EventIDs, event.ID) {
-					point.EventIDs = append(point.EventIDs, event.ID)
-				}
-			}
-			return call.Admission.Bind(ctx, tx, point)
-		}
+	call, input, key, before := w.call, w.call.Fields, w.call.Key, w.found.before
+	written := IssueWriteResult{
+		Advice: w.prepared.advice, PreviousLastSeq: before.LastSeq, Wrote: true,
+		Moved: w.found.moved, NeedsChange: w.decided.needsChange, ReopenedAbove: w.above.moved,
 	}
-	if err := ledger.CommitReading(ctx, goingCommit); err != nil {
+	if err := w.commit(ctx, &w.change.after, &w.changing.appended, &written); err != nil {
 		return nil, writeIDTaken(err, call.WriteID)
 	}
-	written := w.change.after
-	written.LastSeq = appendedIssueLastSeq(key, w.changing.appended)
+	written.NamedEvents = w.readBack.namedEvents
 	for index, moved := range w.above.moved {
 		w.above.moved[index].issue.LastSeq = appendedIssueLastSeq(moved.issue.Key, w.changing.appended)
 	}
-	w.server.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(w.changing.appended...)...)
 	if input.ExternalLinks != nil {
 		w.server.leaveRelinkedHeadsUnread(call.Outliving, w.readBack.changedLinks)
 	}
@@ -629,11 +601,61 @@ func (w *issueWrite) commitAndPublish(ctx context.Context) (*IssueWriteResult, e
 	for _, moved := range w.prepared.above.keys() {
 		conversationkit.Of(w.server.Server).StoreBodyDisplayTrees(ctx, moved, w.above.comments[moved])
 	}
-	return &IssueWriteResult{
-		Issue: written, Advice: w.prepared.advice, PreviousLastSeq: before.LastSeq, Wrote: true, Appended: w.changing.appended,
-		NamedEvents: w.readBack.namedEvents, Moved: w.found.moved, NeedsChange: w.decided.needsChange,
-		ReopenedAbove: w.above.moved, AdmissionReply: admissionReply,
-	}, nil
+	return &written, nil
+}
+
+func (w *issueWrite) commit(ctx context.Context, after *model.Issue, queued *[]*model.Event, written *IssueWriteResult) error {
+	call, before, ledger := w.call, w.found.before, w.opened.Ledger
+	going := w.server.GoingIssueCommit(ctx, "field", before, call.Key, http.StatusOK)
+	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx, ofDocuments []model.Event) error {
+		if going != nil {
+			if err := going(ctx, tx); err != nil {
+				return err
+			}
+		}
+		written.Issue, written.Appended = *after, *queued
+		if len(written.Appended) > 0 {
+			written.Issue.LastSeq = appendedIssueLastSeq(call.Key, written.Appended)
+		}
+		if call.Last == nil {
+			return nil
+		}
+		answered := *written
+		ProjectWrittenIssue(ctx, tx, &answered.Issue)
+		written.Answer = answered.PatchAnswer(call.Fields.CheckAdmission)
+		appended := core.AppendedEvents(written.Appended...)
+		if call.Fields.CheckAdmission && written.Issue.Status != before.Status {
+			if err := bindIssueAdmission(ctx, tx, call, *written, appended); err != nil {
+				return err
+			}
+		}
+		return call.Last(tx, core.WriteAnswer{
+			Status: http.StatusOK, Body: written.Answer, Events: slices.Concat(ofDocuments, appended),
+		})
+	}); err != nil {
+		return err
+	}
+	w.server.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(written.Appended...)...)
+	return nil
+}
+
+func bindIssueAdmission(ctx context.Context, tx pgx.Tx, call core.IssueWriteCall, written IssueWriteResult, appended []model.Event) error {
+	if _, keyed := ctx.Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); !keyed {
+		return nil
+	}
+	reply, err := json.Marshal(written.Answer)
+	if err != nil {
+		return fmt.Errorf("encode the checked admission reply: %w", err)
+	}
+	point := core.IssueAdmissionRecovery{
+		Reply: string(reply), Issue: written.Issue.Key, Project: written.Issue.Project, Revision: written.Issue.LastSeq,
+	}
+	for _, event := range appended {
+		if event.ID != 0 && !slices.Contains(point.EventIDs, event.ID) {
+			point.EventIDs = append(point.EventIDs, event.ID)
+		}
+	}
+	return call.Admission.Bind(ctx, tx, point)
 }
 
 func writeReopenedAbove(ctx context.Context, tx pgx.Tx, above reopenAbove) error {

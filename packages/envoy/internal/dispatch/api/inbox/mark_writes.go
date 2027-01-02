@@ -162,7 +162,7 @@ func (s *Server) SeesMarked(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
+func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite, last lastMarkStep) bool {
 	dismissals := markDismissals{
 		dismiss: inboxDismissRows{seenVersions: map[string]int64{}, seenNewest: map[string]string{}},
 		mute:    inboxDismissRows{seenVersions: map[string]int64{}},
@@ -171,26 +171,26 @@ func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	for _, write := range writes {
 		step, ok := s.planMarkWrite(w, r, actor, write, &dismissals)
 		if !ok {
-			return 0, false
+			return false
 		}
 		if step != nil {
 			steps = append(steps, step)
 		}
 	}
-	updated, events, committed, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
+	events, committed, err := s.writeMarksIn(r.Context(), actor, steps, dismissals, last)
 	var stale *markStale
 	if errors.As(err, &stale) {
 		core.WriteBody(w, r, apicode.StateStale, 0, func(name string) any {
 			return markStaleV2{Code: name, Error: stale.Error(), State: stale.mark}
 		})
-		return 0, false
+		return false
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return 0, false
+		return false
 	}
 	s.PublishAt(r.Context(), committed, events...)
-	return updated, true
+	return true
 }
 
 func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*http.Request, error) {
@@ -218,7 +218,9 @@ func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 	return apiaccess.MarkHidden(r, nil, slices.Sorted(maps.Keys(hidden))), nil
 }
 
-func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, time.Time, error) {
+func (s *Server) writeMarksIn(
+	ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals, last lastMarkStep,
+) ([]model.Event, time.Time, error) {
 	login := model.CanonicalLogin(actor.ID)
 	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.mute, &dismissals.restore} {
 		slices.Sort(rows.threads)
@@ -229,7 +231,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	asked := dismissals.dismiss.named() || dismissals.mute.named() || dismissals.restore.named()
 	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
-		return 0, nil, time.Time{}, err
+		return nil, time.Time{}, err
 	}
 	var found *markTargets
 	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -252,7 +254,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		return lockMarkTargets(ctx, tx, login, *found)
 	})
 	if err != nil {
-		return 0, nil, time.Time{}, err
+		return nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
 	updated := 0
@@ -261,7 +263,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	for _, pass := range []markPass{found.dismiss, found.mute, found.restore} {
 		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor, pass.plan, pass.read, credential)
 		if err != nil {
-			return 0, nil, time.Time{}, err
+			return nil, time.Time{}, err
 		}
 		dismissed += newlyDismissed
 		updated += changed
@@ -270,7 +272,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	for _, step := range steps {
 		changed, announced, err := step(ctx, tx, found.threads.projects)
 		if err != nil {
-			return 0, nil, time.Time{}, err
+			return nil, time.Time{}, err
 		}
 		updated += changed
 		events = append(events, announced...)
@@ -279,18 +281,21 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	for _, event := range events {
 		written, err := s.AppendEvent(ctx, tx, event)
 		if err != nil {
-			return 0, nil, time.Time{}, err
+			return nil, time.Time{}, err
 		}
 		appended = append(appended, written)
 	}
+	if err := last(tx, updated, appended); err != nil {
+		return nil, time.Time{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, nil, time.Time{}, err
+		return nil, time.Time{}, err
 	}
 	committed := s.Deps.Events.CommitReturned()
 	if asked {
 		accesslog.NoteInboxDismissed(ctx, dismissed)
 	}
-	return updated, appended, committed, nil
+	return appended, committed, nil
 }
 
 type markTargets struct {

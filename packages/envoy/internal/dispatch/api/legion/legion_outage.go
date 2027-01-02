@@ -104,7 +104,12 @@ func (s *Server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 			return recovery.Queue(ctx, b, core.OutageRecovery{Answer: core.LegionOutageRecord{Project: project, Item: input.Item, Issue: issue}})
 		},
 	}
-	created, err := issuekit.Of(s.Server).CreateIssue(ctx, daemon, create, outage)
+	recorded := func(created issuekit.CreatedIssue) core.LegionOutageRecord {
+		return core.LegionOutageRecord{Project: project, Item: input.Item, Issue: created.Issue.Key}
+	}
+	created, err := issuekit.Of(s.Server).CreateIssue(ctx, daemon, create, outage, func(tx pgx.Tx, created issuekit.CreatedIssue, stored []model.Event, _ ...string) error {
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: recorded(created), Events: stored})
+	})
 	if errors.Is(err, issuekit.ErrOutageIssueExists) {
 		s.outageJoin(w, r, project, input, writer, recovery)
 		return
@@ -113,7 +118,7 @@ func (s *Server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.LegionOutageRecord{Project: project, Item: input.Item, Issue: created.Issue.Key})
+	core.WriteJSON(w, http.StatusOK, recorded(created))
 }
 
 func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, project, issue string, input core.LegionOutageInput, writer core.IssueWriter, recovery core.RecoveryHandle[core.OutageRecovery]) {
@@ -150,11 +155,7 @@ func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := tx.Commit(ctx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, answer)
+		s.CommitAnswer(w, r, tx, http.StatusOK, answer)
 		return
 	}
 	writes := writequeue.New(tx, writequeue.Hooks{})
@@ -172,12 +173,18 @@ func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := writes.Commit(ctx); err != nil {
+	appended := func() []model.Event {
+		if event == nil {
+			return nil
+		}
+		return core.AppendedEvents(event)
+	}
+	if err := writes.CommitReading(ctx, func(_ context.Context, tx pgx.Tx) error {
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: answer, Events: appended()})
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if event != nil {
-		s.Publish(ctx, *event)
-	}
+	s.Publish(ctx, appended()...)
 	core.WriteJSON(w, http.StatusOK, answer)
 }

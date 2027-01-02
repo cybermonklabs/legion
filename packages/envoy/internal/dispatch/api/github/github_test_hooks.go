@@ -50,9 +50,6 @@ func (s *Server) ageGitHubState(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 	aged, err := dispatchgithub.AgeForTest(r.Context(), tx, aging)
-	if err == nil {
-		err = tx.Commit(r.Context())
-	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -61,7 +58,7 @@ func (s *Server) ageGitHubState(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.NothingToAge, "no matching durable GitHub state exists")
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	s.CommitAnswer(w, r, tx, http.StatusNoContent, nil)
 }
 
 func (s *Server) getGitHubAuthority(w http.ResponseWriter, r *http.Request) {

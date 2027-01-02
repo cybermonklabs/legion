@@ -75,7 +75,7 @@ func TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection(t *testing.T) {
 		return value
 	}
 	bob := snapshot("bob")
-	ended, err := connections.Unlink(t.Context(), database.Pool, principal, nil)
+	ended, err := connections.Unlink(t.Context(), database.Pool, principal, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection(t *testing.T) {
 		t.Fatalf("disconnect retained tokens or proof: %v %v", clean, err)
 	}
 	alice := snapshot("alice")
-	again, err := connections.Unlink(t.Context(), database.Pool, principal, nil)
+	again, err := connections.Unlink(t.Context(), database.Pool, principal, nil, nil)
 	if err != nil || again.ConnectionGeneration != ended.ConnectionGeneration || snapshot("alice") != alice {
 		t.Fatalf("second disconnect changed the ended connection: %+v %v", again, err)
 	}
@@ -109,7 +109,7 @@ func TestAnUnlinkAnswersTheConnectionThatItEnded(t *testing.T) {
 		exec(t, database, `update github_connections set state = 'connected', github_user_id = 11, github_login = 'again', access_token = 'gh1:never-opened',
 			connection_generation = connection_generation + 1`)
 	}}
-	ended, err := connections.Unlink(t.Context(), database.Pool, auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject}, provider)
+	ended, err := connections.Unlink(t.Context(), database.Pool, auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject}, provider, nil)
 	if err != nil || ended.State != Unlinked || ended.ConnectionGeneration != reader.Key.ConnectionGeneration+1 {
 		t.Errorf("the unlink answered %+v, %v; want the connection that it ended, at generation %d", ended, err, reader.Key.ConnectionGeneration+1)
 	}
@@ -163,7 +163,7 @@ func TestARevocationThatFailsLogsItsFieldsAndNotGitHubsAnswer(t *testing.T) {
 		t.Cleanup(github.Close)
 		logs := captureLogs(t)
 		principal := auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject}
-		if ended, err := connections.Unlink(t.Context(), database.Pool, principal, githuboauth.New("client", "client-secret", "", github.URL)); err != nil || ended.State != "unlinked" {
+		if ended, err := connections.Unlink(t.Context(), database.Pool, principal, githuboauth.New("client", "client-secret", "", github.URL), nil); err != nil || ended.State != "unlinked" {
 			t.Errorf("%s: unlink = %+v, %v; want the connection ended", answer.name, ended, err)
 		}
 		out := logs.String()
@@ -459,7 +459,7 @@ func TestARequestThatDisconnectsGitHubDeletesItsPersonsProofs(t *testing.T) {
 		}
 	}
 	disconnect := func(rules ...ownerrule.Rule) error {
-		_, err := connections.Unlink(store.WithOwnerRules(ctx, "DELETE /me/github-account", rules), requests, person, nil)
+		_, err := connections.Unlink(store.WithOwnerRules(ctx, "DELETE /me/github-account", rules), requests, person, nil, nil)
 		return err
 	}
 	for _, alone := range []ownerrule.Rule{OwnerEndsOwnConnection, OwnerEndsReaderProofs} {

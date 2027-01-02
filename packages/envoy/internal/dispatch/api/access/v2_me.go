@@ -121,7 +121,7 @@ func (s *Server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	if !held {
 		return
 	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), store.OwnerManagesPersonalTokens, r.PathValue("id"), actor.ID, reach)
+	revoked, err := s.revokeAgentTokenOf(w, r, store.OwnerManagesPersonalTokens, r.PathValue("id"), actor.ID, reach)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -201,7 +201,7 @@ func (s *Server) revokeTokenV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), revoke.rule, revoke.id, revoke.by, revoke.reach)
+	revoked, err := s.revokeAgentTokenOf(w, r, revoke.rule, revoke.id, revoke.by, revoke.reach)
 	if err == nil && !revoked {
 		err = noRevocableAgentTokenV2(r.PathValue("id"))
 	}

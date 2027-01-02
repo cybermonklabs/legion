@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -56,18 +54,17 @@ func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 	}
 	call.Writer, call.Key = writer, r.PathValue("key")
 	call.Outliving, call.AdviceRoute = core.OutlivingTheClient(r), core.RouteName(r.Context())
+	call.Last = func(tx pgx.Tx, answer core.WriteAnswer) error { return core.HandOver(w, r, tx, answer) }
 	written, err := issuekit.Of(s.Server).WriteIssue(r.Context(), call)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if written.AdmissionReply != nil {
-		routing.WriteJSON(w, http.StatusOK, written.AdmissionReply)
-		return
+	if written.Answer == nil {
+		issuekit.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &written.Issue)
+		written.Answer = written.PatchAnswer(call.Fields.CheckAdmission)
 	}
-	issuekit.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &written.Issue)
-	routing.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(core.IssuePatchAnswer{Issue: written.Issue, NeedsChange: written.NeedsChange,
-		AdmissionChecked: call.Fields.CheckAdmission}, written.Advice))
+	routing.WriteJSON(w, http.StatusOK, written.Answer)
 }
 
 func (s *Server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, point core.IssueAdmissionRecovery, _ []byte) {
