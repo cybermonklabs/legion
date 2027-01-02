@@ -579,7 +579,7 @@ func TestAMessageThatARelaunchSendsAgainTakesTheNewStartsGitHubLease(t *testing.
 	h.specs.mu.Lock()
 	h.specs.gitHubLease = "architect"
 	h.specs.mu.Unlock()
-	h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+	h.rt.ScriptResume(fake.SpawnResult{Locator: runtime.Locator{
 		Runtime: runtime.RuntimeSandbox, Claim: h.token, Incarnation: runtime.SandboxIncarnation("pod-uid-9", 2),
 		Sandbox:            &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: "pod-uid-9", Container: "roles", Generation: 2},
 		GitHubRoleSessions: true,
