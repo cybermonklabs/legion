@@ -4135,6 +4135,67 @@ func TestARecordWithBothFormsOrNeitherIsRefused(t *testing.T) {
 	}
 }
 
+// TestAStaticRunLeavesEachRecordProofToTheReplay runs finishWithoutReplay with a record proof, which
+// only the replay can make, and runs check without the replay on a candidate that adds the task fence
+// migration under the shipped record. A standalone run refuses the proof. A static run lists it as left
+// to the replay, which must pass, and refuses only what it found itself.
+func TestAStaticRunLeavesEachRecordProofToTheReplay(t *testing.T) {
+	proof := recordProof{Version: 20990101000000, Migration: filepath.Base(recordedProbe), FileSHA256: fileSum(probeSQL), Previous: unnamedRelease, path: recordedProbe}
+	unproved := "record 20990101000000 requires PostgreSQL replay to prove that migration " + recordedProbe +
+		" changes nothing in the schema of previous release " + unnamedRelease
+	refused := errors.New("migration n.up.sql: adds a CHECK constraint to public.issues")
+	for _, tc := range []struct {
+		name     string
+		problems []error
+		run      runKind
+		wantErr  []string
+		wantOut  []string
+	}{
+		{"standalone run refuses the proof", []error{nil}, runStandalone, []string{unproved}, nil},
+		{"standalone run refuses both", []error{refused}, runStandalone, []string{refused.Error(), unproved}, nil},
+		{"static run passes and lists the proof", []error{nil}, runStatic, nil,
+			[]string{"Left to the replay, which must pass: 1 record proofs", "needs the replay: " + unproved}},
+		{"static run refuses only its own finding", []error{refused}, runStatic, []string{refused.Error()},
+			[]string{"Left to the replay, which must pass: 1 record proofs", "needs the replay: " + unproved}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			err := finishWithoutReplay(&out, tc.problems, nil, []recordProof{proof}, tc.run)
+			var gotErr []string
+			if err != nil {
+				gotErr = strings.Split(err.Error(), "\n")
+			}
+			if !reflect.DeepEqual(gotErr, tc.wantErr) {
+				t.Errorf("refusals = %q, want %q", gotErr, tc.wantErr)
+			}
+			var gotOut []string
+			if text := strings.TrimSuffix(out.String(), "\n"); text != "" {
+				gotOut = strings.Split(text, "\n")
+			}
+			if !reflect.DeepEqual(gotOut, tc.wantOut) {
+				t.Errorf("output = %q, want %q", gotOut, tc.wantOut)
+			}
+		})
+	}
+	t.Run("the shipped task fence record", func(t *testing.T) {
+		record := shippedTaskFenceRecord(t)
+		gitRepository(t, claimsReader, map[string]string{taskFencePath: taskFenceSQL})
+		useRecords(t, record)
+		need := fmt.Sprintf("record %d requires PostgreSQL replay to prove that migration %s changes nothing in the schema of previous release %s",
+			record.version, taskFencePath, commitAt(t, "HEAD~1"))
+		if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err == nil || err.Error() != need {
+			t.Errorf("check = %v, want only the refusal %q", err, need)
+		}
+		var out strings.Builder
+		if err := check(&out, "HEAD~1", "HEAD", runStatic); err != nil {
+			t.Errorf("check --static = %v, want a pass that leaves the record proof to the replay", err)
+		}
+		if want := "\nLeft to the replay, which must pass: 1 record proofs\nneeds the replay: " + need + "\n"; !strings.Contains(out.String(), want) {
+			t.Errorf("check --static output = %q, want %q", out.String(), want)
+		}
+	})
+}
+
 // TestTheReplayRequiresTheRecordProofOfEachCandidateMigratedTemplate reads candidate-migrated runs in
 // which each package's template printed testdb's migrated-template line, and the applier printed the
 // record's proof line for some of them. The replay passes only when each template proved the record
