@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { inline, runOn, storeTest } from "./store-fixture.test-helper";
+
 storeTest("the literal fixture sends both integer bounds to the store", async () => {
   const rows = await runOn(
     "SELECT {from:Int64} AS lo, {to:Int64} AS hi FROM events.fixture",
