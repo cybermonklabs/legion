@@ -1969,10 +1969,6 @@ func newDispatchClusterOnlySettings(args *DispatchArgs) (dispatchSettings, error
 }
 
 func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
-	if args.IapAudience != nil {
-		return dispatchSettings{}, core.InputErrorf("iapAudience", "iapAudience was removed: Identity-Aware Proxy signs people in outside Dispatch, so Dispatch cannot see Google refuse their sign-in. "+
-			"Unset iapAudience and configure Google sign-in with signInClientId, signInClientSecret and signInDomain")
-	}
 	for _, in := range []dispatchInput{
 		{"signInOutside", args.SignInOutside != nil},
 		{"signInPasskey", args.SignInPasskey != nil},
