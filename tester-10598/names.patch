@@ -1,0 +1,34 @@
+diff --git a/packages/envoy/internal/dispatch/store/cmd/baseline/rights_test.go b/packages/envoy/internal/dispatch/store/cmd/baseline/rights_test.go
+index 0fc1977c9f..52dd45042f 100644
+--- a/packages/envoy/internal/dispatch/store/cmd/baseline/rights_test.go
++++ b/packages/envoy/internal/dispatch/store/cmd/baseline/rights_test.go
+@@ -372,6 +372,8 @@ func TestTheCutNamesWhatIsLeftOfADeclaredRevokeOnEachKindOfObject(t *testing.T)
+ 		{"revoke usage on type colour, shade from public, " + app, "are left: public.tone."},
+ 		{"revoke usage on domain amount, price from public, " + app, "are left: public.price."},
+ 		{"revoke usage on schema old_s, new_s from " + app, "are left: new_s."},
++		{"revoke usage on sequence twin from " + app, "are left: public.twin."},
++		{"revoke usage on sequence pair from " + app, "are left: public.pair."},
+ 		{"revoke usage on language plpgsql from " + app, "did not look"},
+ 		{"revoke select on all tables in schema public from " + app, "did not look"},
+ 		{"revoke pg_monitor from " + app, "did not look"},
+@@ -388,16 +390,16 @@ func TestTheCutNamesWhatIsLeftOfADeclaredRevokeOnEachKindOfObject(t *testing.T)
+ 	}
+ 	set := crafted{
+ 		role: "do $$ begin if to_regrole('" + app + "') is null then create role " + app + " nologin; end if; end $$;\n",
+-		objects: "create table gone (id integer primary key);\ncreate table also_gone (id integer primary key);\ncreate sequence counts;\ncreate sequence numbers;\n" +
++		objects: "create sequence twin;\ncreate sequence pair;\ncreate table gone (id integer primary key);\ncreate table also_gone (id integer primary key);\ncreate sequence counts;\ncreate sequence numbers;\n" +
+ 			"create function h(a integer) returns integer language sql as $$ select 1 $$;\ncreate function h(a text) returns integer language sql as $$ select 1 $$;\ncreate function k() returns integer language sql as $$ select 1 $$;\n" +
+-			"do $$ begin create type colour as enum ('a'); create type shade as enum ('a'); create type again as enum ('a'); create type quiet as enum ('a'); create domain amount as integer; create domain price as integer; " +
++			"do $$ begin create type twin as enum ('a'); create type pair as enum ('a'); create type colour as enum ('a'); create type shade as enum ('a'); create type again as enum ('a'); create type quiet as enum ('a'); create domain amount as integer; create domain price as integer; " +
+ 			"create schema old_s; create schema new_s; create schema again_s; end $$;\n",
+ 		take: taken.String(),
+ 		later: "do $$ begin drop table gone, also_gone; drop sequence counts; drop function h(text); drop type colour; drop domain amount; drop schema old_s; end $$;\n" +
+-			"alter type shade rename to tone;\ndrop type again;\ndrop schema again_s;\ndo $$ begin create type again as enum ('a'); create schema again_s; end $$;\n",
++			"drop type twin;\nalter type pair rename to other;\nalter type shade rename to tone;\ndrop type again;\ndrop schema again_s;\ndo $$ begin create type again as enum ('a'); create schema again_s; end $$;\n",
+ 	}
+ 	lists := declarations{guards: []guard{{file: role, statements: []string{"do $$"}, role: app}},
+-		dumped: []guard{{file: take, statements: declared}, {file: later, statements: []string{"alter type shade"}}}}
++		dumped: []guard{{file: take, statements: declared}, {file: later, statements: []string{"alter type pair", "alter type shade"}}}}
+ 	repo := newScratchRepo(t)
+ 	commit := repo.commit(set)
+ 	repo.setMain(commit)
