@@ -44,7 +44,7 @@ type LoginFacts struct {
 // that is not read.
 func ForLogin(answer Introspection, database string) LoginIntrospection {
 	return LoginIntrospection{Introspection: answer, Login: LoginFacts{
-		Path: answer.Path, Records: answer.Records, HoldPerson: answer.HoldPerson, Database: database,
+		Path: answer.Path, Records: answer.Records, Database: database,
 	}}
 }
 
