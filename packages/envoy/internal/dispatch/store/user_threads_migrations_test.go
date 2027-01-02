@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	userThreadsMutedMigration       = 20270102042730
-	issueMessageRootRepairMigration = 20270102042731
+	userThreadsMutedMigration       = 20270102060300
+	issueMessageRootRepairMigration = 20270102060301
 )
 
 type userThread struct {

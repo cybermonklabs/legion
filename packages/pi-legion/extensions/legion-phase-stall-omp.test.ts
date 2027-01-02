@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher";
 import type { LegionOwed } from "@legion/contracts/legion-api";
 import type { LegionPaneProgress, Request } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -16,6 +17,7 @@ import {
   noWakeAfterNewestTurn,
   OWED_ROUTE,
   OWES_NOTHING,
+  PANE_ROW_GUARD_MS,
   STALL_WORK,
   stallCounts,
   TASK_ROUTE,
@@ -408,4 +410,86 @@ test.skipIf(skip)(
     expect(wakeReportsAfter(pane, 2).at(-1)).not.toBeNull();
   },
   COLD_PANE_GUARD_MS
+);
+
+function owesOnce(): {
+  readonly answers: LegionOwed[];
+  readonly answer: (url: URL) => Response | undefined;
+} {
+  const answers: LegionOwed[] = [];
+  return {
+    answers,
+    answer: (url) => {
+      if (url.pathname !== OWED_ROUTE) return undefined;
+      const owed = answers.length === 0 ? { owes: true, work: STALL_WORK } : OWES_NOTHING;
+      answers.push(owed);
+      return Response.json(owed);
+    },
+  };
+}
+
+const REMINDER_MS = 500;
+
+test.skipIf(skip)(
+  "beside the launcher, a worker the daemon says owes work ends its turn with no reminder and no owed read, and its activity still reaches the daemon",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    const daemon = owesOnce();
+    const pane = await stallPane(setup(), [[{ type: "text", text: "Pushed the change." }], NEVER], {
+      env: {
+        [LAUNCHER_SOCKET_VARIABLE]: "/run/legion-launcher/agent.sock",
+        LEGION_STALL_REMINDER_MS: String(REMINDER_MS),
+      },
+      settledWhen: {
+        what: "an activity report after the prompt's turn",
+        done: (progress) => wakeReportsAfter(progress, 1).length > 0,
+        quiet: {
+          ms: 4 * REMINDER_MS,
+          why: "a reminder armed at the turn's end would start a turn in this time",
+        },
+      },
+      answer: daemon.answer,
+    });
+
+    const turns = pane.turns();
+    expect(turns).toHaveLength(1);
+    expect(toolNames(turns[0] as Request)).not.toContain("legion");
+    expect(daemon.answers).toEqual([]);
+    expect(calls(pane, TASK_ROUTE)).toBe(0);
+    expect(await pane.transcriptEntries("legion-phase-reminder")).toEqual([]);
+    expect(await pane.phaseEntries()).toEqual([]);
+    const wakes = wakeReportsAfter(pane, 1);
+    expect(wakes.length).toBeGreaterThan(0);
+    for (const wake of wakes) expect(wake).toBeNull();
+  },
+  60_000
+);
+
+test.skipIf(skip)(
+  "control: with no launcher, the same worker is reminded at the end of its turn of the work the daemon says it owes",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    const daemon = owesOnce();
+    const pane = await stallPane(
+      setup(),
+      [[{ type: "text", text: "Pushed the change." }], [{ type: "text", text: "Still pushing." }]],
+      {
+        env: { LEGION_STALL_REMINDER_MS: String(REMINDER_MS) },
+        settledWhen: {
+          what: "the reminder's turn, and the owed read at its end that answered nothing is owed",
+          done: (progress) => progress.turns().length >= 2 && daemon.answers.length >= 2,
+        },
+        answer: daemon.answer,
+      }
+    );
+
+    const turns = pane.turns();
+    expect(turns).toHaveLength(2);
+    expect(toolNames(turns[0] as Request)).toContain("legion");
+    expect(userText(turns[1] as Request)).toContain(
+      `Your turn ended with ${STALL_WORK} still owed`
+    );
+    expect(daemon.answers[0]).toEqual({ owes: true, work: STALL_WORK });
+  },
+  60_000
 );
