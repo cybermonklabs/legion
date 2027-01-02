@@ -1440,7 +1440,7 @@ func execute(cfg runConfig, sf seedFile) error {
 		st.setWindow(winStart)
 	}
 	if st.mix != nil {
-		st.mix.sessions.measure(nil)
+		st.mix.sessions.measure(st.winStart, nil)
 	}
 	meta.Start, meta.WindowStart, meta.WindowEnd = st.start, st.winStart, st.winEnd
 	writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)

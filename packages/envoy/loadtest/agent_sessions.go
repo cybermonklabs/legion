@@ -42,8 +42,9 @@ type agentSessions struct {
 	multiple   func(time.Time) float64
 	successors map[int]string
 	nextNew    time.Time
+	born       int
 	started    int
-	unmeasured int
+	from       time.Time
 	sent       map[string]int64
 }
 
@@ -124,17 +125,25 @@ func newAgentSessions(spread agentSessionSpread, multiple float64, run string) (
 	return s, nil
 }
 
-// measure counts from now on. multiple, where it is given, is the load's multiple of production's at each moment.
-func (s *agentSessions) measure(multiple func(time.Time) float64) {
+// measure counts the requests from that moment on. multiple, where it is given, is the load's multiple
+// of production's at each moment.
+func (s *agentSessions) measure(from time.Time, multiple func(time.Time) float64) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.unmeasured = s.started; multiple != nil {
+	s.from, s.started = from, 0
+	if multiple != nil {
 		s.multiple = multiple
 	}
 	clear(s.sent)
+}
+
+func (s *agentSessions) count(session string, now time.Time) {
+	if !now.Before(s.from) {
+		s.sent[session]++
+	}
 }
 
 func heldAgentSession(at int) string { return mixBrokerSession + "_" + strconv.Itoa(at+1) }
@@ -152,15 +161,17 @@ func (s *agentSessions) next(route string, now time.Time) string {
 	}
 	if !now.Before(s.nextNew) {
 		s.nextNew = s.nextNew.Add(every)
-		s.started++
+		if s.born++; !now.Before(s.from) {
+			s.started++
+		}
 		at = s.replica(int(s.random()*float64(s.held)), multiple)
-		s.successors[at] = mixBrokerSession + "_" + s.run + "_" + strconv.Itoa(s.started)
+		s.successors[at] = mixBrokerSession + "_" + s.run + "_" + strconv.Itoa(s.born)
 	}
 	name := s.successors[at]
 	if name == "" {
 		name = heldAgentSession(at)
 	}
-	s.sent[name]++
+	s.count(name, now)
 	return name
 }
 
@@ -180,7 +191,7 @@ func (s *agentSessions) credential(req mixRequest, own *callerCredential) *calle
 	mount := req.entry.Method + " " + req.entry.Route
 	if mixOwnSessionReads[mount] {
 		s.mu.Lock()
-		s.sent[mixBrokerSession]++
+		s.count(mixBrokerSession, time.Now())
 		s.mu.Unlock()
 		return own
 	}
@@ -242,7 +253,7 @@ func primeAgentSession(ctx context.Context, a *api, credential *callerCredential
 func (s *agentSessions) report() agentSessionsReport {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r := agentSessionsReport{Sessions: len(s.sent), New: s.started - s.unmeasured}
+	r := agentSessionsReport{Sessions: len(s.sent), New: s.started}
 	counts := slices.SortedFunc(maps.Values(s.sent), func(a, b int64) int { return int(b - a) })
 	var ten int64
 	for i, n := range counts {

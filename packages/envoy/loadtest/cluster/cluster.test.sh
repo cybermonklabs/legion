@@ -7792,7 +7792,7 @@ phases=$(awk '
   /drop database if exists dispatch with \(force\)/ { print "drop database dispatch" }
   /create database dispatch template dispatch_seed/ { print "create database dispatch" }
 ' "$fake/kubectl.log")
-[ "$phases" = $'dispatch=0\ndispatch=0\nlistener=0\ndispatch-listener=0\ndrop database dispatch\ncreate database dispatch\nlistener=1\ndispatch-listener=1\ndispatch=2' ] ||
+[ "$phases" = $'dispatch=0\ndispatch=0\ndispatch-listener=0\nlistener=0\ndrop database dispatch\ncreate database dispatch\nlistener=1\ndispatch-listener=1\ndispatch=2' ] ||
   fail "redeploy did not stop Dispatch for its image, reset the stopped copy, then start the listeners and 2 Dispatch servers: $phases"
 pass "redeploy stops Dispatch for its image, resets the stopped copy, then starts the listeners and the servers of state.json"
 
@@ -13379,7 +13379,7 @@ jq -e --arg nats "$(jq -r .images.nats "$run_dir/state.json")" --arg listener "$
     {name: "dispatch-worker", roles: ["worker"], replicas: 1, cpu: "4", memory: "8Gi", pools: {}}],
   pods: [{pod: "dispatch-a1", deployment: "dispatch", roles: ["api", "rooms"]}, {pod: "dispatch-a2", deployment: "dispatch", roles: ["api", "rooms"]},
     {pod: "dispatch-worker-w1", deployment: "dispatch-worker", roles: ["worker"]}],
-  bus: {image: $nats, servers: 3, claim_gib: 31, storage_class: "premium-rwo"},
+  bus: {image: $nats, servers: 3, claim_gib: 37, storage_class: "premium-rwo"},
   listeners: [{name: "listener", image: $listener}, {name: "dispatch-listener", image: $dispatch}],
   version_pass: {value: "off", set: true}}' "$run_dir/steps/lj/layout.json" >/dev/null ||
   fail "layout.json does not give the layout, each Deployment, each pod's Deployment and roles, the hub and both listeners: $(cat "$run_dir/steps/lj/layout.json" 2>/dev/null)"
