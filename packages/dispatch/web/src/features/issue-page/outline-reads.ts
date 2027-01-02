@@ -26,6 +26,7 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
             {
               ...namesFailure,
               bringsQuestions: false,
+              hashes: [],
               key: "names",
               message: STATE_LINES.names_unreadable,
               placesRows: false,

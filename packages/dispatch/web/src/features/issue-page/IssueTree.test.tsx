@@ -9245,6 +9245,7 @@ function MainBlurOutline({
               {
                 bringsQuestions: true,
                 failure: 1,
+                hashes: [],
                 key: "asks",
                 message: STATE_LINES.asks_unreadable,
                 placesRows: true,

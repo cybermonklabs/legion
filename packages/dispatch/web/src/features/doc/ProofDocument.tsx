@@ -184,7 +184,7 @@ type OwnerAsk = Ask & Pick<AskWithTrees, "question_tree">;
 export const ownerAsksQueryOptions = (
   artifactId: string,
   issueKey: string | null,
-  isSpec = false
+  ofDocument = false
 ) => {
   const { queryKey, queryFn } =
     issueKey === null
@@ -192,7 +192,7 @@ export const ownerAsksQueryOptions = (
           queryKey: ["artifact", artifactId, "asks"],
           queryFn: () => api.listArtifactAsks(artifactId),
         }
-      : isSpec
+      : ofDocument
         ? issueDocumentAsksQuery(issueKey, artifactId)
         : issueAsksQuery(issueKey);
   return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({ queryKey, queryFn });
@@ -559,6 +559,7 @@ export function ProofDocument({
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
+    meta: undefined,
     enabled: version === undefined,
   });
   const hasBlockReferences = blockReferencesQuery.data?.some(
@@ -569,7 +570,7 @@ export function ProofDocument({
   const liveTextRead = usePageRead(liveTextQueryOptions(artifact.id).queryKey, liveTextQuery);
   const shownReads = showDiff ? [versionRead, liveTextRead] : [versionRead];
   const asksQuery = useQuery(
-    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, artifact.primary)
+    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, true)
   );
   const blockAsks = useMemo(
     () =>

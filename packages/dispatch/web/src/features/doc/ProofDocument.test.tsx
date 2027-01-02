@@ -20,6 +20,7 @@ import { savePriority } from "../../__tests__/save-priority";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { trackQueryFetches } from "../../api/query-refresh";
 import type {
   Artifact,
   ArtifactText,
@@ -926,9 +927,10 @@ test("ProofDocument shows the current document when Version changes back to Curr
   }
 });
 
-test("the block reference gutter filters the margin and focuses its block", async () => {
+test("the block reference gutter filters the margin and focuses its block, and stays with the focus on it when a later read of the blocks is refused", async () => {
   const user = userEvent.setup();
   const queryClient = createQueryClient();
+  trackQueryFetches(queryClient);
   queryClient.setQueryData(
     ["artifact", artifact.id, "blocks"],
     [
@@ -946,11 +948,24 @@ test("the block reference gutter filters the margin and focuses its block", asyn
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    await user.click(
-      await within(view.container).findByRole("button", { name: "2 references on block" })
-    );
+    const references = await within(view.container).findByRole("button", {
+      name: "2 references on block",
+    });
+    await user.click(references);
     expect(editors[0]?.focusedBlocks).toEqual(["block-1"]);
     expect(margin.current?.blockFilterId).toBe("block-1");
+
+    const refused = spyOn(api, "getArtifactBlocks").mockRejectedValue(refusal());
+    try {
+      act(() => references.focus());
+      await act(() =>
+        queryClient.refetchQueries({ queryKey: ["artifact", artifact.id, "blocks"] })
+      );
+      expect(refused).toHaveBeenCalled();
+      expect(references).toHaveFocus();
+    } finally {
+      refused.mockRestore();
+    }
   } finally {
     view.unmount();
   }

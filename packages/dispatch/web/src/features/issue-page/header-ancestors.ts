@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { hasAnswer, readState } from "../../api/page-error";
 import { issueQuery } from "../../api/queries";
 
 export interface HeaderAncestor {
@@ -21,16 +22,20 @@ export function useHeaderAncestors(
       while (next !== null && !seen.has(next)) {
         seen.add(next);
         const key = next;
+        const query = issueQuery(key);
         try {
           const read = await client.fetchQuery({
-            ...issueQuery(key),
+            ...query,
             staleTime: Number.POSITIVE_INFINITY,
           });
           chain.unshift({ key, title: read.title });
           next = read.parent;
         } catch {
-          chain.unshift({ key, title: undefined });
-          next = null;
+          const held = hasAnswer(readState(client, query.queryKey))
+            ? client.getQueryData(query.queryKey)
+            : undefined;
+          chain.unshift({ key, title: held?.title });
+          next = held?.parent ?? null;
         }
       }
       return chain;

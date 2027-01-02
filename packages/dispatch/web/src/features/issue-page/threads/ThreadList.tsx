@@ -1,5 +1,6 @@
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import {
+  hashKey,
   type InfiniteData,
   type QueryKey,
   type UseInfiniteQueryResult,
@@ -25,10 +26,10 @@ import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { type FailedRead, failedRead } from "../../../api/query-client";
 import { backgroundRead, readContext, readingAs } from "../../../api/read-purpose";
 import { type ButtonRead, errorOf, ownRead, retryPages } from "../../../hooks/read-button";
+import { useRowReads } from "../../../hooks/row-reads";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies";
-import { useRowReads } from "../../issue/row-reads";
 import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
@@ -40,7 +41,7 @@ import { PageButton } from "../PageButton";
 import { pageChrome, pressLine } from "../page-structure";
 import { ANSWER_LINES, DASHBOARD_WORDS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import { ShowNext } from "../ShowNext";
-import { FailedReadLine } from "../slots/failed-read-line";
+import { RefusedReadLine } from "../slots/failed-read-line";
 import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
 import { type MarkReads, recordMark } from "./thread-marks";
@@ -94,6 +95,7 @@ export function useWaitingCount(issueKey: string, project: string): number | und
 
 interface FailedLine {
   readonly error: unknown;
+  readonly hashes: readonly string[];
   readonly id: string;
   readonly failure: number;
   readonly retry: () => void;
@@ -112,6 +114,7 @@ export interface ChoiceView {
 }
 
 interface RouteRead {
+  readonly hash: string;
   readonly id: string;
   readonly pages: readonly ThreadPage[] | undefined;
   readonly error: unknown;
@@ -127,6 +130,7 @@ interface RouteRead {
 function routeRead<P extends ThreadPage>(
   id: string,
   query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>,
+  hash: string,
   failed: FailedRead | undefined,
   retry: () => void
 ): RouteRead {
@@ -136,6 +140,7 @@ function routeRead<P extends ThreadPage>(
     failure: query.errorUpdateCount,
     fetching: query.fetchStatus !== "idle",
     hasNext: query.hasNextPage,
+    hash,
     id,
     next: () => void query.fetchNextPage({ cancelRefetch: false }),
     nextFailed: query.isFetchNextPageError,
@@ -151,6 +156,7 @@ function failedRoute(route: RouteRead): FailedLine[] {
       {
         error: route.error,
         failure: route.failure,
+        hashes: [route.hash],
         id: route.id,
         retry: route.retry,
         retrying: route.fetching,
@@ -254,6 +260,7 @@ function useWaitingChoice({
       : [],
   });
   const fetched = new Map<string, readonly ThreadRecord[]>();
+  const stood = useRef(new Set<string>());
   const failed: FailedLine[] = [];
   for (const [at, row] of unheld.entries()) {
     const read = reads[at];
@@ -264,6 +271,9 @@ function useWaitingChoice({
       failed.push({
         error: read.error,
         failure: read.errorUpdateCount,
+        hashes: stood.current.has(row.thread_id)
+          ? [hashKey(threadQuery(issueKey, row).queryKey)]
+          : [],
         id: `thread-${row.thread_id}`,
         retry: () => void read.refetch(),
         retrying: read.fetchStatus !== "idle",
@@ -290,6 +300,7 @@ function useWaitingChoice({
   const whole = on && rows !== undefined && ready === asked.length;
   useLayoutEffect(() => {
     if (whole) lastWhole.current = now;
+    for (const { thread } of now?.rows ?? []) stood.current.add(thread);
   });
   const pages = whole || !on ? now : (lastWhole.current ?? now);
   return {
@@ -343,6 +354,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
     routeRead(
       id,
       query,
+      hashKey(queryKey),
       failedRead(queryClient, queryKey),
       retryPages(query, queryClient, queryKey)
     );
@@ -411,16 +423,17 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
           state: state.data,
         };
   const markFailures: FailedLine[] = [
-    { id: "viewer", query: viewer },
-    { id: "replies", query: replies },
-    { id: "state", query: state },
-    { id: "events", query: events },
-  ].flatMap(({ id, query }) =>
+    { id: "viewer", of: whoAmIQuery(), query: viewer },
+    { id: "replies", of: dashboardRepliesQuery(key), query: replies },
+    { id: "state", of: userStateQuery(), query: state },
+    { id: "events", of: threadEventsQuery(key), query: events },
+  ].flatMap(({ id, of, query }) =>
     standsFailed(query)
       ? [
           {
             error: query.error,
             failure: query.errorUpdateCount,
+            hashes: [hashKey(of.queryKey)],
             id,
             retry: () => void query.refetch(),
             retrying: query.fetchStatus !== "idle",
@@ -515,9 +528,10 @@ export function ThreadList({
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />
       {view.failed.map((read) => (
-        <FailedReadLine
+        <RefusedReadLine
           error={read.error}
           failure={read.failure}
+          hashes={read.hashes}
           key={read.id}
           message={ANSWER_LINES.threads_unreadable}
           onRetry={read.retry}

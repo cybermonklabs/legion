@@ -13,12 +13,12 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { PageError } from "../../components/PageError";
+import { useRowReads } from "../../hooks/row-reads";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { decisionHeading } from "../issue/decision-heading";
-import { useRowReads } from "../issue/row-reads";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { ANSWER_LINES, DASHBOARD_WORDS, STATE_LINES } from "../issue-page/page-words";
+import { STATE_LINES } from "../issue-page/page-words";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { CachedNaming } from "../refs/agent-registry";
 import { PublishedReferenceNames } from "../refs/reference-names";
@@ -166,25 +166,17 @@ export default function DashboardTab({
             ref={walkRoot}
           >
             <PhaseTrack
-              error={
-                handoffsRead.replaced ? (
-                  <PageError message={ANSWER_LINES.handoffs_unreadable} reads={[handoffsRead]} />
-                ) : undefined
-              }
               handoffs={handoffs.data ?? undefined}
               issueKey={issueKey}
               legion={legion}
+              lost={handoffsRead.replaced ? handoffsRead : undefined}
             />
             <WaitingList
               active={active}
               drawn={drawn}
-              error={
-                waitingLost ? (
-                  <PageError message={DASHBOARD_WORDS.waiting_unreadable} reads={reads} />
-                ) : undefined
-              }
               issue={readableIssue}
               items={loaded ? items : undefined}
+              lost={waitingLost ? reads : undefined}
               names={names}
               onMore={() => setDrawn((count) => count + WAITING_STEP)}
               page={page}

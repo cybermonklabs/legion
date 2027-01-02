@@ -4,14 +4,17 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { noAnswer } from "../../../__tests__/kept-page";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
+import { trackQueryFetches } from "../../../api/query-refresh";
+import { pressOfSave, pressSaveStarts } from "../../../components/focus-place";
 import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { threadEventsQuery } from "../../issue-threads/thread-events";
+import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -20,11 +23,13 @@ import {
   THREADS_WORDS,
 } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
+import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
+import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { commentThreadsQuery, messageThreadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
@@ -366,4 +371,125 @@ describe("load, failure, an older build and empty", () => {
       window.restore();
     }
   });
+});
+
+const REFUSED_LANDINGS = [
+  { lands: THREADS_WORDS.new_thread, reads: 403, width: DESKTOP_WIDTH },
+  { lands: THREADS_WORDS.back_to_list, reads: 403, width: PHONE_WIDTH },
+  { lands: CONTROL_LABELS.retry, reads: 503, width: DESKTOP_WIDTH },
+  { lands: CONTROL_LABELS.retry, reads: 503, width: PHONE_WIDTH },
+];
+
+describe("an open thread whose list Dispatch answers no more", () => {
+  const editControl = () => screen.findByRole("button", { name: CONTROL_LABELS.edit });
+  const open = async (width: number, saves: boolean, path = recordPath, find = editControl) => {
+    const window = stubWindow(width);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    answerThreads();
+    const client = signedInAsReader(
+      new DispatchQueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
+    );
+    trackQueryFetches(client);
+    const drawn = drawThreads(path, { client });
+    const restore = () => {
+      drawn.done();
+      client.clear();
+      stopFocusFixup();
+      window.restore();
+    };
+    const control = await find();
+    await act(afterFrameAndTasks);
+    if (saves) {
+      const lands = pressSaveStarts(pressOfSave());
+      act(() => lands(true));
+    }
+    act(() => control.focus());
+    const readAgain = async (list: number, reads: number) => {
+      const answers = (status: number) => () => Response.json({ error: "no" }, { status });
+      answerRequests(
+        http.get("/api/v1/issues/:key/comments", answers(list)),
+        ...["asks/:id", "comments/:id", "messages/:id", "messages/:id/thread"].map((read) =>
+          http.get(`/api/v1/${read}`, answers(reads))
+        )
+      );
+      await act(async () => {
+        await client.refetchQueries({ queryKey: commentThreadsQuery(KEY).queryKey });
+      });
+    };
+    return { control, readAgain, restore };
+  };
+  const focused = () =>
+    document.activeElement === document.body
+      ? "the page body"
+      : document.activeElement?.textContent;
+
+  test.each(REFUSED_LANDINGS)(
+    "hands the focus on to $lands at $width px where its own reads get $reads after a save, and moves no focus with none",
+    async ({ lands, reads, width }) => {
+      for (const saves of [false, true]) {
+        const page = await open(width, saves);
+        try {
+          await page.readAgain(403, reads);
+          await waitFor(() => expect(record()).toBeNull());
+          await act(afterFrameAndTasks);
+          expect(
+            screen.getByText(
+              reads === 403 ? ANSWER_LINES.threads_not_found : ANSWER_LINES.threads_unreadable,
+              { selector: "[data-thread-main] *" }
+            )
+          ).toBeVisible();
+          expect(focused()).toBe(saves ? lands : "the page body");
+        } finally {
+          page.restore();
+        }
+      }
+    }
+  );
+
+  test("hands the focus of its row in Waiting on me to the line of its own refused read after a save, and moves no focus with none", async () => {
+    const waiting = repliesUnreadBody.rows.find(({ kind }) => kind === "comment")?.thread_id;
+    const rowLink = async () => {
+      answerRequests(
+        http.get(`/api/v1/comments/${commentReplyToBody.comment.id}`, () =>
+          Response.json(commentReplyToBody)
+        )
+      );
+      await waitFor(() => expect(rows().length).toBe(20));
+      const choice = screen.getByRole("button", { name: THREADS_WORDS.choices.waiting });
+      await userEvent.setup().click(choice);
+      return waitFor(() => {
+        const link = document.querySelector<HTMLElement>(
+          `[data-thread-list] a[href="${threadsAt(waiting)}"]`
+        );
+        if (link === null) throw new Error("Waiting on me drew no row of the comment");
+        return link;
+      });
+    };
+    for (const saves of [false, true]) {
+      const page = await open(DESKTOP_WIDTH, saves, listPath, rowLink);
+      try {
+        await page.readAgain(403, 403);
+        await waitFor(() => expect(page.control.isConnected).toBe(false));
+        await act(afterFrameAndTasks);
+        expect(focused()).toBe(saves ? CONTROL_LABELS.retry : "the page body");
+      } finally {
+        page.restore();
+      }
+    }
+  });
+
+  test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
+    "keeps the thread and its focus at %i px where the list gets no answer after a save",
+    async (width) => {
+      const page = await open(width, true);
+      try {
+        await page.readAgain(503, 503);
+        await act(afterFrameAndTasks);
+        expect(record()).not.toBeNull();
+        expect(document.activeElement).toBe(page.control);
+      } finally {
+        page.restore();
+      }
+    }
+  );
 });

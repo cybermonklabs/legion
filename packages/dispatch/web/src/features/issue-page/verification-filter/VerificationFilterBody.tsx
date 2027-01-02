@@ -67,7 +67,7 @@ import {
 } from "../page-words";
 import { EDITED_MARKS } from "../RowLabel";
 import { RowText } from "../RowText";
-import { FailedReadLine } from "../slots/failed-read-line";
+import { RefusedReadLine } from "../slots/failed-read-line";
 import { moveToRow } from "../useTreeKeymap";
 import {
   type CheckReading,
@@ -93,6 +93,7 @@ export type VerificationReads =
 export interface FailedRead {
   readonly error?: unknown;
   readonly failure: number;
+  readonly hashes: readonly string[];
   readonly retry: () => void;
   readonly retrying: boolean;
 }
@@ -156,6 +157,7 @@ export function VerificationFilterBody({
             {
               error: line.error,
               failure: line.failure,
+              hashes: line.hashes,
               key: read,
               message: UNREADABLE_LINES[read],
               retry: line.retry,
@@ -267,9 +269,10 @@ export function VerificationFilterBody({
       {}
       {failedLines.map((line) => (
         <div data-verification-unreadable={line.key} key={line.key}>
-          <FailedReadLine
+          <RefusedReadLine
             error={line.error}
             failure={line.failure}
+            hashes={line.hashes}
             message={line.message}
             onRetry={line.retry}
             retrying={line.retrying}

@@ -37,7 +37,7 @@ import type { OutlineReads } from "../outline-reads";
 import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
-import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
+import { FailedLineLeaves, RefusedReadLine } from "../slots/failed-read-line";
 import type { FailedRead } from "../tree-read-state";
 import { GanttChart, type GanttChartProps } from "./GanttChart";
 import { useMinute } from "./gantt-clock";
@@ -59,7 +59,10 @@ import {
  *  bars come from. */
 export type PlanRead = "plan" | "statements" | "steps";
 
-export type PlanFailedRead = Pick<FailedRead, "error" | "failure" | "retry" | "retrying"> & {
+export type PlanFailedRead = Pick<
+  FailedRead,
+  "error" | "failure" | "hashes" | "retry" | "retrying"
+> & {
   readonly read: PlanRead;
 };
 
@@ -214,9 +217,10 @@ export function PlanFilterBody({
   );
   const unreadable = reads.state === "failed" ? reads.failed : [];
   const failedLines = [
-    ...unreadable.map(({ error, failure, read, retry, retrying }) => ({
+    ...unreadable.map(({ error, failure, hashes, read, retry, retrying }) => ({
       error,
       failure,
+      hashes,
       key: read,
       message: UNREADABLE_LINES[read],
       retry,
@@ -281,9 +285,10 @@ export function PlanFilterBody({
       {}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
-          <FailedReadLine
+          <RefusedReadLine
             error={line.error}
             failure={line.failure}
+            hashes={line.hashes}
             message={line.message}
             onRetry={line.retry}
             retrying={line.retrying}

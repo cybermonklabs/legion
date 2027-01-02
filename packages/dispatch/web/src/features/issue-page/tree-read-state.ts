@@ -1,5 +1,5 @@
 import type { IssueDetails } from "@legion/contracts";
-import type { QueryObserverResult } from "@tanstack/react-query";
+import { hashKey, type QueryKey, type QueryObserverResult } from "@tanstack/react-query";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { standsFailed } from "../refs/reference-target";
 import { STATE_LINES } from "./page-words";
@@ -8,6 +8,7 @@ export interface FailedRead {
   readonly bringsQuestions: boolean;
   readonly error?: unknown;
   readonly failure: number;
+  readonly hashes: readonly string[];
   readonly key: string;
   readonly message: string;
   readonly placesRows: boolean;
@@ -58,15 +59,20 @@ export type ReadKey = (typeof SOURCE_LINES)[keyof typeof SOURCE_LINES]["key"] | 
 export const blocksKey = (id: string): ReadKey => `blocks:${id}`;
 
 export function failedLines(
-  reads: readonly (readonly [QueryObserverResult<unknown>, ReadLine])[]
+  reads: readonly (readonly [
+    QueryObserverResult<unknown>,
+    ReadLine,
+    { readonly queryKey: QueryKey },
+  ])[]
 ): FailedRead[] {
-  return reads.flatMap(([answer, line]) => {
+  return reads.flatMap(([answer, line, { queryKey }]) => {
     if (!standsFailed(answer)) return [];
     return [
       {
         ...line,
         error: answer.error,
         failure: answer.errorUpdateCount,
+        hashes: [hashKey(queryKey)],
         placesRows: true,
         retry: answer.refetch,
         retrying: answer.fetchStatus !== "idle",

@@ -292,13 +292,14 @@ Each concern goes through one module (paths under `web/src/`):
   A next or previous page's answer clears only a failure of pagination; a failed refresh of pages already held stays until a read from the first page succeeds, and its Retry reads from the first page.
   A page keeps what it shows through a later read that got no answer, under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away; once the line goes because its reads have answered, the parts whose reads had no answer either are read again too (`readUnansweredAgain`), since nothing else would ask them before the next event or the reader's return to the window; a version's text that is not text counts as no answer, since a proxy's page, or JSON that is no version, can come with status 200.
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
-  A query that carries `discardOnAccessRefusal` loses its answer at a refusal (`api/query-refresh.ts`), so a part that asks only whether it has an answer draws its error too.
+  A query of which one mounted reader carries `discardOnAccessRefusal` loses its answer at a refusal (`api/query-refresh.ts`), so a part that asks only whether it has an answer draws its error too.
   A lost live connection and an event that names a change of access are no refusal, so neither takes a drawn page away.
   After such an event, and when Dispatch cannot say that the replay after a lost connection is complete, the reads of `readsKeptWhileDrawn`, which are those of `lostConnectionReads` and the check-ins, lose their answers at once where nothing observes them; the others keep theirs until they are answered or refused.
   The issue query that a document draws is the exception (`discardData`): its rows go at once, drawn or not, since an access change can take single rows out of it.
   At a change of access and after an incomplete replay, the references of an issue and their counts go at once for the same reason (`accessChangeReads`).
   A read that loses its answer so forgets that it failed, but not that it was refused.
-  A refusal outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
+
+- A refusal outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
   The thread open beside the list follows the read that lists it, also under a filter that asks for no threads.
   The replies drawn inline on a question or a request follow their own read under a line of their own (`saysItsRead` in `features/inbox/AskThread.tsx`); a thread's card and Done draw one line for the whole, and the Conversation and the margin draw none.
   With a refused issue, document or agent file go its name in the browser tab, and with an issue or a project's document everything of it in the margin, but not the reader's unsent words (`useMarginItems`); beside a document at its issue's address the margin stays.
@@ -320,7 +321,9 @@ Each concern goes through one module (paths under `web/src/`):
   The default assignees in Settings keep what they have under the line of the projects, and have a line of their own where Dispatch refuses the read or a listed project has none in it.
   The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, but for the handoffs and the reader's unread replies, which a refusal takes out, under one line, with Retry unless Dispatch refused the read: a reader who loses the issue loses the page at the issue's own read.
 
-- The line of an issue page answers for the issue's own read and for each read that the shown view draws its rows from: a view names its reads (`useRowReads` in `features/issue/row-reads.tsx`), so a part that only adds to the page is not among them.
+- The line of an issue page answers for the issue's own read and for each read that the shown view draws its rows from: a view names its reads (`useRowReads` in `hooks/row-reads.tsx`), so a part that only adds to the page is not among them.
+  Such a part keeps its old answer at a refusal: its reader carries no `discardOnAccessRefusal` (the block references in `ProofDocument`), and it reads a query of its own where another reader of the shared one carries that mark (the questions of a document, `issueDocumentAsksQuery`).
+  In the body of a view of the new issue page, `RefusedReadLine` (`features/issue-page/slots/failed-read-line.tsx`) draws the error of a read that fills the view, so that after a save its Retry takes the focus of a row that the refusal took away.
   The Decisions view of the new page keeps the decisions and the questions out of that line, since it says itself that they are old.
   On the Dashboard, an error takes the place of "Waiting on you" while one of its reads has no answer.
   The counts under Progress go while one of theirs has none, since they would count to zero; where only the checks' results have none, an error says so in their place, as one in Phase does for the handoffs.

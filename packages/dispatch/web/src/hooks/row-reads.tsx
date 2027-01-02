@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { type PageRead, useCachedReads } from "../../api/page-error";
+import { type PageRead, useCachedReads } from "../api/page-error";
 
 interface RowReads {
   readonly add: (hashes: readonly string[]) => () => void;

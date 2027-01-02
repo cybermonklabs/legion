@@ -13,7 +13,9 @@ import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
+import { PageError } from "../../components/PageError";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
+import type { PageRead } from "../../lib/page-read";
 import { pageHairBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
@@ -252,9 +254,9 @@ function itemKey(item: WaitingItem): string {
 export function WaitingList({
   active = true,
   drawn,
-  error,
   issue,
   items,
+  lost,
   names,
   onMore,
   page,
@@ -262,9 +264,9 @@ export function WaitingList({
 }: {
   active?: boolean;
   drawn: number;
-  error?: ReactNode;
   issue: IssueDetails | undefined;
   items: readonly WaitingItem[] | undefined;
+  lost?: readonly PageRead[];
   names: DashboardNames;
   onMore: () => void;
   page: DashboardPage;
@@ -373,8 +375,8 @@ export function WaitingList({
           {DASHBOARD_WORDS.parts.waiting}
         </h2>
       </div>
-      {error !== undefined ? (
-        error
+      {lost !== undefined ? (
+        <PageError message={DASHBOARD_WORDS.waiting_unreadable} reads={lost} />
       ) : items === undefined || issue === undefined ? null : shown.length === 0 ? (
         <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
           {EMPTY_STATE_LINES.dashboard}

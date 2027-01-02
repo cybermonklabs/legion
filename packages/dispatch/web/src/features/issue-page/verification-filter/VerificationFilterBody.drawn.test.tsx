@@ -1,6 +1,6 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "@legion/contracts";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { hashKey, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   type RenderHookResult,
@@ -18,6 +18,7 @@ import { issueSummary, pictureDocument } from "../../../__tests__/document-rows"
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { ApiError, api } from "../../../api/client";
+import { issueCoverageQuery } from "../../../api/queries";
 import { shortCommit } from "../../../lib/commits";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -199,7 +200,7 @@ function refusedReads(
 ): VerificationReads {
   const failed: Partial<Record<VerificationRead, FailedRead>> = {};
   for (const read of reads) {
-    failed[read] = { failure: 1, retry: () => retried.push(read), retrying: false };
+    failed[read] = { failure: 1, hashes: [], retry: () => retried.push(read), retrying: false };
   }
   return { failed, state: "failed" };
 }
@@ -1553,7 +1554,7 @@ test("a failed read's alert is drawn again for each refusal, and not when its ru
   const statements = [statementNode("r1", "The page draws it.", [checkNode(met)])];
   const retry = () => undefined;
   const refused = (failure: number, retrying: boolean): VerificationReads => ({
-    failed: { coverage: { failure, retry, retrying } },
+    failed: { coverage: { failure, hashes: [], retry, retrying } },
     state: "failed",
   });
   const client = testClient();
@@ -1844,6 +1845,7 @@ test("a refused read asked again reads as failed, with its Retry running, while 
           coverage: {
             error: expect.any(Error),
             failure: 1,
+            hashes: [hashKey(issueCoverageQuery(ISSUE_KEY).queryKey)],
             retry: expect.any(Function),
             retrying: false,
           },
@@ -1861,7 +1863,13 @@ test("a refused read asked again reads as failed, with its Retry running, while 
         "the coverage read asked again does not read as failed, its Retry running, while its request is out"
       ).toEqual({
         failed: {
-          coverage: { error: null, failure: 1, retry: expect.any(Function), retrying: true },
+          coverage: {
+            error: null,
+            failure: 1,
+            hashes: [hashKey(issueCoverageQuery(ISSUE_KEY).queryKey)],
+            retry: expect.any(Function),
+            retrying: true,
+          },
         },
         state: "failed",
       })
@@ -1895,7 +1903,13 @@ test("a refused read asked again while the browser is offline still reads as fai
       "the coverage read asked again while the browser is offline does not still read as failed"
     ).toEqual({
       failed: {
-        coverage: { error: null, failure: 1, retry: expect.any(Function), retrying: true },
+        coverage: {
+          error: null,
+          failure: 1,
+          hashes: [hashKey(issueCoverageQuery(ISSUE_KEY).queryKey)],
+          retry: expect.any(Function),
+          retrying: true,
+        },
       },
       state: "failed",
     });
