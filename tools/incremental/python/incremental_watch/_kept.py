@@ -94,13 +94,23 @@ class _Call(NamedTuple):
     f_back: Any
 
 
+class _Modules(NamedTuple):
+    """Those that Python had at a look."""
+
+    all: list[int]  # the address of each
+    without_file: list[int]  # the places of those in `all`
+    own: dict[int, Space]  # the names of the project's
+
+
+_NO_MODULES = _Modules([], [], {})
+
+
 class Kept:
     """`is_of_project` says of a source file whether it is the project's own."""
 
     def __init__(self, is_of_project: Callable[[str], bool]) -> None:
         self._is_of_project = is_of_project
-        self._modules: dict[int, Space] = {}
-        self._imported = self._in_place = 0
+        self._modules = _NO_MODULES
         self._reach = Reach(self._is_heard_of, self._spaces)
         # Of each library that looked at something: what it held then, or as its import was over.
         # Also of one that only ran in another thread as something was looked at: not `_asking`.
@@ -511,23 +521,26 @@ class Kept:
     def _spaces(self, *, is_sure: bool = False) -> dict[int, Space]:
         """The names of the project's modules. Where it `is_sure`, also if somebody put a module
         into the place of another one, for which each has to be looked at."""
-        is_same = self._imported == len(sys.modules)
-        if is_sure:
-            now = hash(tuple(map(address, list(sys.modules.values()))))
-            is_same, self._in_place = is_same and self._in_place == now, now
-        if not is_same:
-            self._imported = len(sys.modules)
-            modules = [
-                (address(module), names_in(module))
-                for module in list(sys.modules.values())
-                if issubclass(type(module), types.ModuleType)
-            ]
-            self._modules = {
-                at: space
-                for at, space in modules
-                if isinstance(file := space.get("__file__"), str) and self._is_of_project(file)
-            }
-        return self._modules
+        before = self._modules  # once, since another thread can be here too
+        if not is_sure and len(before.all) == len(sys.modules):
+            return before.own
+        modules = list(sys.modules.values())
+        now, known = [*map(address, modules)], len(before.all)
+        if now[:known] != before.all:
+            before, known = _NO_MODULES, 0
+        found, without_file = dict[int, Space](), list[int]()
+        # One that somebody made by hand can get its file later.
+        for at in [*before.without_file, *range(known, len(now))]:
+            if not issubclass(type(module := modules[at]), types.ModuleType):
+                continue
+            file = (space := names_in(module)).get("__file__")
+            if not isinstance(file, str):
+                without_file.append(at)
+            elif self._is_of_project(file):
+                found[address(space)] = space
+        own = before.own | found if found else before.own
+        self._modules = _Modules(now, without_file, own)
+        return own
 
 
 def _note_importer(
