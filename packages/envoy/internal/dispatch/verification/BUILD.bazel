@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "verification",
     srcs = [
@@ -9,6 +11,7 @@ go_library(
         "writer.go",
         "writer_publish.go",
         "writer_text.go",
+        "writer_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/verification",
     visibility = ["//packages/envoy:__subpackages__"],
