@@ -4,9 +4,9 @@ package access_test
 
 import (
 	"context"
-	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -70,7 +70,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 			{"the shared token", core.AuthSharedTokenForTest, http.StatusOK, func() *httptest.ResponseRecorder {
 				return apitest.AgentRequest(t, handler, http.MethodGet, apitest.WhoamiTarget, nil, "agent-token")
 			}},
-			{"a service-account token", core.AuthServiceTokenForTest, http.StatusOK, func() *httptest.ResponseRecorder {
+			{"an off-route service-account token", core.AuthServiceTokenForTest, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
 				return apitest.AgentRequest(t, handler, http.MethodGet, apitest.WhoamiTarget, nil, serviceAccount)
 			}},
 			{"no credential", core.AuthNoneForTest, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
@@ -149,21 +149,23 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 			return rig.Serve(caller.Presenting(t, http.MethodGet, apitest.WhoamiTarget, presented, nil))
 		}}.requireTimedOnce(t, registry)
 	})
-	t.Run("on an IAP server", func(t *testing.T) {
-		t.Parallel()
-		registry := metrics.New()
-		database := storetest.Open(t)
-		keys := apitest.NewIAPSocketKeys(t, database, clock.Real())
-		handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Metrics: registry, Identity: keys.Identity})
-		assertion := keys.Assertion(t, time.Now().Add(9*time.Minute))
-		authRow{"an IAP assertion", core.AuthIAPForTest, http.StatusOK, func() *httptest.ResponseRecorder {
-			request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.WhoamiTarget, nil, "")
-			maps.Copy(request.Header, assertion)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			return response
-		}}.requireTimedOnce(t, registry)
-	})
+}
+
+func TestAuthDurationHelpDoesNotAdvertiseTheRemovedCredential(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	requestkit.RegisterAuthSeconds(registry).Observe(0.01, [2]string{"credential", "cookie"})
+	recorder := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for line := range strings.Lines(recorder.Body.String()) {
+		if strings.HasPrefix(line, "# HELP "+requestkit.AuthSecondsMetricForTest+" ") {
+			if !strings.Contains(line, "cookie") || strings.Contains(line, ", iap,") {
+				t.Fatalf("authentication metric help = %q; want the supported cookie credential and no IAP label", line)
+			}
+			return
+		}
+	}
+	t.Fatal("the authentication metric emitted no help line")
 }
 
 func TestARouteThatResolvesNoCallerRecordsNoAuthTime(t *testing.T) {

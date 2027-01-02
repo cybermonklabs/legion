@@ -62,7 +62,7 @@ type KeptToken struct {
 //
 //   - a sign-in cookie's, by login: the session generation the database holds and, for a server
 //     that confirms membership, a confirmation that stands at least as long as the entry;
-//   - a person's record, by login: that Identity-Aware Proxy or header identity recorded them
+//   - a person's record, by login: that header identity recorded them
 //     (auth.PeopleStore.Record), so Record runs once for each entry;
 //   - a personal token's, by the SHA-256 of the token (KeptToken), with an index from the token's
 //     id to that hash, so a writer that knows only the id drops it (ForgetToken).

@@ -14,10 +14,6 @@ import (
 
 func (s *Server) DecideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.DecidesServiceTokens(r.Context()) {
-			handler(w, r)
-			return
-		}
 		if token, present := auth.BearerToken(r); !present || !oidc.LooksLikeJWT(token) {
 			handler(w, r)
 			return

@@ -226,7 +226,7 @@ func readRUMConfig(env settingValues) *routes.RUMConfig {
 // or one derived from DISPATCH_DEV_SIGNIN_SHARED_KEY under a dev-only label (sessionSigningKey),
 // which the other processes of its harness derive too and a production server never signs with.
 func devSignInFence(boot bootConfig, env settingValues, problems *settingProblems) {
-	if (boot.IdentityHeader != "" || boot.IAPAudience != "") && !problems.has("DISPATCH_IDENTITY") {
+	if boot.IdentityHeader != "" && !problems.has("DISPATCH_IDENTITY") {
 		problems.add("DISPATCH_IDENTITY", "conflict", errors.New("DISPATCH_DEV_SIGNIN=1 mints session cookies, so DISPATCH_IDENTITY must be cookie"))
 	}
 	if boot.SignInIssuer != "" {

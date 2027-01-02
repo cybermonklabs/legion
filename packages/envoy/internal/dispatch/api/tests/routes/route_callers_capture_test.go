@@ -253,7 +253,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	}
 	requests := callerfixture.CallerRequests(t, callerfixture.CallerMounts(t))
 	run := &callerRun{capture: true}
-	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	service := apitest.NewServiceTokenIssuer(t)
 	t.Run("worlds", func(t *testing.T) {
 		for _, server := range callerServers {
 			var reads []callerfixture.CallerMount
@@ -267,7 +267,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				}
 				t.Run(mount.Name()+", "+server.String(), func(t *testing.T) {
 					t.Parallel()
-					world := callerfixture.NewCallerWorld(t, server, mount, service, iap)
+					world := callerfixture.NewCallerWorld(t, server, mount, service)
 					run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
 				})
 			}
@@ -276,7 +276,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			}
 			t.Run("reads, "+server.String(), func(t *testing.T) {
 				t.Parallel()
-				world := callerfixture.NewCallerReads(t, server, service, iap, callerfixture.CallerQuiet)
+				world := callerfixture.NewCallerReads(t, server, service, callerfixture.CallerQuiet)
 				for _, mount := range reads {
 					t.Run(mount.Name(), func(t *testing.T) {
 						run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))

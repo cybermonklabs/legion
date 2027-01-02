@@ -160,9 +160,14 @@ const (
 
 func signInThrough(t *testing.T, p *dispatchProcess, issuer *oidctest.Issuer) *http.Cookie {
 	t.Helper()
+	return signInThroughAs(t, p, issuer, cookiePerson)
+}
+
+func signInThroughAs(t *testing.T, p *dispatchProcess, issuer *oidctest.Issuer, person string) *http.Cookie {
+	t.Helper()
 	issuer.SignInAs(map[string]any{
 		"sub":              "alice-subject",
-		"cognito:username": "ExampleIdP_" + cookiePerson,
+		"cognito:username": "ExampleIdP_" + person,
 		"cognito:groups":   []string{cookieGroup},
 		"identities":       []map[string]any{{"providerName": "ExampleIdP"}},
 	})

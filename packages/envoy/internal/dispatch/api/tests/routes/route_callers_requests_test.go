@@ -14,7 +14,7 @@ func callerReleaseProof(t *testing.T, mount callerfixture.CallerMount, kind call
 		return send
 	}
 	switch kind.Id {
-	case "cookie", "cookie-changed-login", "iap", "outsider", "restricted":
+	case "cookie", "cookie-changed-login", "outsider", "restricted":
 		return callerBodyEdited(t, send, func(body map[string]any) { body["verified_team_stop"] = true })
 	default:
 		return send

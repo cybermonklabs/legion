@@ -73,7 +73,7 @@ var unreadHeaders = []struct {
 
 const addedCallerHeader = "Dispatch-Caller"
 
-var callerVaryFields = []string{"Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}
+var callerVaryFields = []string{"Authorization", "Cookie", "X-Dispatch-User"}
 
 type readingBuilds int
 
@@ -148,7 +148,6 @@ func TestReadBackAllowsOnlyTheCallerCachePolicyDelta(t *testing.T) {
 			current := previous.Clone()
 			current.Add("Vary", "Authorization")
 			current.Add("Vary", "X-Dispatch-User")
-			current.Add("Vary", "X-Goog-IAP-JWT-Assertion")
 			current.Set(addedCallerHeader, `kind="user", person="alice"`)
 			if row.want != "" {
 				current.Set("Cache-Control", row.want)

@@ -112,9 +112,6 @@ func newDispatchSignInFrontend(args *DispatchArgs, s dispatchSettings, taken []d
 	if len(s.roles) == 0 {
 		return nil, core.InputErrorf("signInFrontend", "signInFrontend needs roles: it renders a Deployment that runs api alone beside the role entries, and without roles the single app's Deployment is the only one")
 	}
-	if s.iap {
-		return nil, core.InputErrorf("signInFrontend", "signInFrontend is refused beside iapAudience: behind the IAP door Identity-Aware Proxy signs every person in, and the sign-in frontend would sign people in without it")
-	}
 	if err := refuseDispatchSignInFrontendName(f.Name, s); err != nil {
 		return nil, err
 	}

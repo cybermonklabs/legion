@@ -736,7 +736,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	for _, rule := range runGrantRules {
 		gated = append(gated, gatedRoute{api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Identity: rule.identity}}), "POST /api/v2/going-runs", rule.cases})
 	}
-	for _, identity := range []identity.Identity{identity.HeaderIdentity{}, identity.IAPIdentity{}} {
+	for _, identity := range []identity.Identity{identity.HeaderIdentity{}} {
 		served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Identity: identity}})
 		gated = append(gated,
 			gatedRoute{served, "PUT /api/v2/going-runs/{id}/plan-review", []callerCase{

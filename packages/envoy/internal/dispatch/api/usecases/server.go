@@ -44,7 +44,7 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 // mount's own admission asked again, never a wider one: the live socket's is callerStillResolves,
 // which resolves whichever credential admitted it, and the document socket's is
 // documentSocketStillResolves, which checks only the selected credential: a broker-issued token, a
-// personal bearer, a cookie, or an Identity-Aware Proxy assertion. A different credential cannot
+// personal bearer or a session cookie. A different credential cannot
 // keep the socket open once the selected one ends. The check runs beside the handler, which holds
 // pooled connections of its own while it admits and serves the socket, so it takes a mark of its
 // own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
@@ -78,24 +78,7 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 // whenever it began: the document service reads this request's context itself, as well as the
 // socket's own, each time it decides a frame either way (docs/socket_end.go).
 //
-// Under DISPATCH_IDENTITY=iap a websocket is the one request whose assertion ages. IAP signs a
-// fresh assertion for every request it passes. Google gives an assertion at most ten minutes.
-// The verifier also allows oidc.IAPClockSkew past its expiry. A check returns
-// identity.ErrCredentialExpired only for an expired assertion whose other checks still pass:
-// IAP's key set verifies it and its person is still admitted. The first check that observes this
-// error cancels the context with errCredentialExpired to rotate the socket.
-//
-// The live socket closes with contracts.LiveSocketMaxAgeClose (4001, reason "credential expired",
-// liveSocket.write), on which the page reopens it at once and shows nothing. The document socket
-// closes with the frame ygo sends for that cause: contracts.DocumentAdmissionRevokedCloseCode
-// (4412, DOC_ADMISSION_REVOKED), on which the provider reconnects. The reopened socket's upgrade
-// carries a fresh assertion, judged again as any upgrade is. An expired assertion cannot admit
-// the reopened socket, and the rotation does not treat its person as no longer admitted.
-// An IAP user's sockets each reopen about every ten minutes.
-//
-// Any other refusal at a check closes the live socket with 1008 and the document socket with
-// no close frame, which its peer reads as 1006. This includes an expired assertion that IAP's keys
-// no longer verify (a key IAP withdrew) or whose person is no longer admitted.
+// A refused check closes the live socket with 1008 and the document socket without a close frame.
 //
 // A broker-issued token's check that reaches its own deadline or cannot reach the broker closes
 // its socket for a reopen in the same way; the reopened upgrade asks the broker afresh.
@@ -150,7 +133,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 			if ctx.Err() == nil {
 				end.Hold(err)
 			}
-			if errors.Is(err, identity.ErrCredentialExpired) || errors.Is(err, apiaccess.ErrCheckPastBound) ||
+			if errors.Is(err, apiaccess.ErrCheckPastBound) ||
 				errors.Is(err, identity.ErrStaleAnswer) || errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
 				closeConnection(core.ErrCredentialExpired)
 			} else {

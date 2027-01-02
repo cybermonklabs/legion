@@ -190,7 +190,7 @@ func compareSecondAddresses(t *testing.T) {
 		t.Fatalf("secondAddressParts does not list %s, so nothing says which addresses it compares", t.Name())
 	}
 	mounts, requests, want := sharedCallerParts(t)
-	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	service := apitest.NewServiceTokenIssuer(t)
 	for _, address := range secondAddressesOfPart(secondAddresses(t, apptest.ReadOnlyTable(), mounts), part) {
 		t.Run(address.Name(), func(t *testing.T) {
 			t.Parallel()
@@ -204,7 +204,7 @@ func compareSecondAddresses(t *testing.T) {
 				runs := map[string]*callerRun{}
 				for where, moved := range map[string]func(callerfixture.CallerSend) callerfixture.CallerSend{"the public address": nil, "the internal address": internal} {
 					if world == nil || address.public.Method != http.MethodGet {
-						world = newWorld(t, address.server, service, iap, callerfixture.CallerQuiet)
+						world = newWorld(t, address.server, service, callerfixture.CallerQuiet)
 					}
 					run := &callerRun{want: want, held: map[callerRow]bool{}, failures: map[string][]string{}, counts: map[string]map[string]int{},
 						reached: map[callerReach]bool{}, moved: moved, unkeyed: unkeyed, bodies: map[string]callerfixture.WalkedAnswer{}, beside: map[string]string{}}

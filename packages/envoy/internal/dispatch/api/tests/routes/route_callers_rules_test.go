@@ -398,7 +398,7 @@ func callerAdminRule(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, 
 func callerSignedRunRule(w *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 	allowed := false
 	switch w.Deps.Identity.(type) {
-	case identity.CookieIdentity, identity.IAPIdentity, identity.HeaderIdentity:
+	case identity.CookieIdentity, identity.HeaderIdentity:
 		allowed = call.human && (call.actor.Act == nil || call.actor.Act.Agent != model.ActAgentCommandBar)
 	}
 	return callerExpect(allowed, true)
