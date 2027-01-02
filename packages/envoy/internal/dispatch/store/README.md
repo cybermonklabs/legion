@@ -409,7 +409,7 @@ So keep the read from the sources for them, with its tests and its time limits.
 A step has begun once its row has a `started_at` that differs from its `done_at`.
 The migration that makes a table can set both to one time, because a new table has no row to fill, and that is no beginning.
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
-Leave the rows of `check_ins`, `comment_thread_follows`, `issue_role_holders`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: migrations write the rows of the first three, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
+Leave the rows of `check_ins`, `comment_thread_follows`, `decision_keeps`, `issue_role_holders`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: migrations write the rows of the first four, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
 In the first case the migration also ends the table's row there: it sets `started_at` and `done_at` to one time where they are empty, and inserts the row where there is none.
 It sets both, because the fill of an earlier release passes over a step at once only where the row has both.
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
@@ -421,6 +421,11 @@ That migration writes each propagation that named the table again without it, an
 The key fill ends such a row again wherever a restore has opened it, and no other step waits for it.
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
 The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
+That release moves the table's entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
+It also takes the table out of `contentRelations`, and the table's stamp out of `onePlanFunctions`, which leaves it in `firstOnePlanFunctions`.
+Where the table holds direct posts, the files `direct_post_columns_other`, `direct_post_policy_other` and `direct_post_stamps` name it in a list, and `standingContentTables` has to keep it there.
+Two migrations with which tables leave can write one function again, and the later one leaves out the tables of both.
+So give yours the highest number, and after each merge of `main` render it again with `go test -tags testhooks ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
 
 **`issue_role_holders` leaves the key fill in the release that drops it, also while a fill runs.**
 No trigger of another table writes keys into it, and the fill of a release before passes over the ended step wherever it stands.
