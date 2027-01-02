@@ -66,8 +66,12 @@ function stubDispatch(): string {
     port: 0,
     fetch(request) {
       const url = new URL(request.url);
-      if (url.pathname === "/api/v1/issues") {
-        return Response.json([{ key: "TEST-1" }, { key: "TEST-2" }]);
+      if (url.pathname === "/api/v2/issues") {
+        return Response.json(
+          url.searchParams.has("page_token")
+            ? { items: [{ key: "TEST-2" }], next: null }
+            : { items: [{ key: "TEST-1" }], next: `${url.pathname}${url.search}&page_token=2` }
+        );
       }
       if (url.pathname === "/api/v1/issues/TEST-1/asks") return Response.json(issueOneAsks);
       if (url.pathname === "/api/v1/issues/TEST-2/asks") return Response.json(issueTwoAsks);

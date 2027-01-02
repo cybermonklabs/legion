@@ -5,8 +5,10 @@ import type {
   Ask,
   AskApproval,
   DispatchEvent,
-  Issue,
 } from "../../packages/contracts/src/dispatch-api";
+import { MAX_ISSUE_PAGE_LIMIT } from "../../packages/contracts/src/dispatch-api-constants";
+import type { IssueListPageV2 } from "../../packages/contracts/src/dispatch-api-v2";
+import { rowsOfEveryPage } from "../../packages/contracts/src/whole-list";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import {
   DISPATCH_TOOL_DEADLINE_MS,
@@ -505,12 +507,17 @@ async function run(options: RunOptions): Promise<void> {
   const codes =
     options.codesPath === undefined ? {} : parseCodes(await readFile(options.codesPath, "utf8"));
   const projectIssues = await Promise.all(
-    options.projects.map((project) =>
-      get<Pick<Issue, "key">[]>(
-        config,
-        `/api/v1/issues?project=${encodeURIComponent(project)}&updated_since=${encodeURIComponent(options.from)}`
-      )
-    )
+    options.projects.map((project) => {
+      const query = new URLSearchParams({
+        project,
+        updated_from: options.from,
+        sort: "created",
+        limit: `${MAX_ISSUE_PAGE_LIMIT}`,
+      });
+      return rowsOfEveryPage(`/api/v2/issues?${query}`, (address) =>
+        get<IssueListPageV2>(config, address)
+      );
+    })
   );
   const census = await censusIssues(
     config,

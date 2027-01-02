@@ -11,8 +11,10 @@ import {
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
+import { MAX_ISSUE_PAGE_LIMIT } from "../../packages/contracts/src/dispatch-api-constants";
+import type { IssueListPageV2 } from "../../packages/contracts/src/dispatch-api-v2";
 import { isAttachment, outage } from "../../packages/contracts/src/http-status";
-import { everyRow, type ListPage } from "../../packages/contracts/src/whole-list";
+import { everyRow, type ListPage, rowsOfEveryPage } from "../../packages/contracts/src/whole-list";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../packages/envoy-client/src/dispatch-http";
 import { formatDispatchWarning } from "../../packages/envoy-client/src/dispatch-warning";
@@ -297,11 +299,9 @@ function projectUnits(project: string): Unit[] {
     {
       unit: `project-issues/${project}`,
       async read(config, rate, spend) {
-        const issues = await get<{ key: string }[]>(
-          config,
-          `/api/v1/issues?project=${encoded}`,
-          rate,
-          spend
+        const issues = await rowsOfEveryPage(
+          `/api/v2/issues?project=${encoded}&sort=created&limit=${MAX_ISSUE_PAGE_LIMIT}`,
+          (address) => get<IssueListPageV2>(config, address, rate, spend)
         );
         return { texts: [], issues: issues.map((issue) => issue.key) };
       },

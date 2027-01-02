@@ -3,9 +3,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Comment, IssueCoverage, MessageRead, StepRecord } from "@legion/contracts";
-import type { PageOfStepTask, StepTask } from "@legion/contracts/dispatch-api-v2";
+import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import type { IssueListPageV2, PageOfStepTask, StepTask } from "@legion/contracts/dispatch-api-v2";
 import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import { everyRow } from "@legion/contracts/whole-list";
+import { everyRow, rowsOfEveryPage } from "@legion/contracts/whole-list";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { listMoved } from "@legion/envoy-client/dispatch-http";
 import {
@@ -1308,10 +1309,19 @@ async function listIssues(
   project: string,
   from: string
 ): Promise<{ key: string }[]> {
-  const query = new URLSearchParams({ project, updated_since: `${from}T00:00:00Z` });
-  const issues = await dispatch.get<unknown>(`/api/v1/issues?${query}`);
-  if (!Array.isArray(issues)) throw new ReadFailed("the issue listing is not an array");
-  return issues as { key: string }[];
+  const query = new URLSearchParams({
+    project,
+    updated_from: `${from}T00:00:00Z`,
+    sort: "created",
+    limit: `${MAX_ISSUE_PAGE_LIMIT}`,
+  });
+  return rowsOfEveryPage(`/api/v2/issues?${query}`, async (address) => {
+    const page = await dispatch.get<Partial<IssueListPageV2>>(address);
+    const { items, next } = page;
+    if (!Array.isArray(items) || next === undefined)
+      throw new ReadFailed("the issue listing is not a page of issues");
+    return { items, next };
+  });
 }
 
 async function lineOf(input: {

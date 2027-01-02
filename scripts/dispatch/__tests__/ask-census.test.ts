@@ -449,7 +449,7 @@ test("ask-census's own read hands its credential the request's deadline", async 
   try {
     await get(
       { url: "http://dispatch.test", credential: held.credential },
-      "/api/v1/issues?project=ACME"
+      "/api/v2/issues?project=ACME"
     );
     held.expectEachRequestBoundByItsDeadline("ask-census's read");
   } finally {

@@ -726,19 +726,23 @@ async function main(): Promise<void> {
       const [project = "", ...words] = args;
       const title = words.join(" ");
       if (project === "" || title === "") throw new Unreadable("issue needs a project and a title");
-      const query = new URLSearchParams({ project, limit: "250", offset: "0" });
-      const answer = await call("GET", dispatch(`/api/v1/issues?${query}`));
-      const issues: unknown =
-        typeof answer.body === "object" && answer.body !== null
-          ? Reflect.get(answer.body, "issues")
-          : undefined;
-      let key: string | null = null;
-      for (const issue of Array.isArray(issues) ? issues : []) {
-        if (typeof issue !== "object" || issue === null) continue;
-        const named: unknown = Reflect.get(issue, "key");
-        if (Reflect.get(issue, "title") === title && typeof named === "string") key = named;
-      }
-      print({ ...flat(answer), key });
+      const query = new URLSearchParams({ project, limit: "250", sort: "-created" });
+      let address: unknown = `/api/v2/issues?${query}`;
+      let answer: Answer;
+      let key: unknown;
+      do {
+        answer = await call("GET", dispatch(String(address)));
+        const page: object =
+          typeof answer.body === "object" && answer.body !== null ? answer.body : {};
+        const issues: unknown = Reflect.get(page, "items");
+        const named = (Array.isArray(issues) ? issues : []).find(
+          (issue) =>
+            typeof issue === "object" && issue !== null && Reflect.get(issue, "title") === title
+        );
+        key = named === undefined ? undefined : Reflect.get(named, "key");
+        address = Reflect.get(page, "next");
+      } while (typeof key !== "string" && typeof address === "string");
+      print({ ...flat(answer), key: typeof key === "string" ? key : null });
       return;
     }
     case "comment-find": {
