@@ -237,12 +237,17 @@ type opensLater struct {
 	lost bool
 }
 
+func opensNow() *opensLater {
+	open := &opensLater{done: make(chan struct{})}
+	close(open.done)
+	return open
+}
+
 func startWayOut(t *testing.T, hub string) *wayOut {
 	t.Helper()
 	parts, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	out := &wayOut{url: "nats://" + parts.Addr().String(), open: &opensLater{done: make(chan struct{})}}
-	close(out.open.done)
+	out := &wayOut{url: "nats://" + parts.Addr().String(), open: opensNow()}
 	t.Cleanup(func() {
 		_ = parts.Close()
 		out.opens()
@@ -313,6 +318,7 @@ func (w *wayOut) ends(lost bool) {
 	default:
 		w.open.lost = lost
 		close(w.open.done)
+		w.open = opensNow()
 	}
 }
 
