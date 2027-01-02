@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	intakeConnectionName        = "dispatch-intake"
-	pullIntakeConnectionName    = "dispatch-pull-intake"
-	ciRecordWatchConnectionName = "dispatch-ci-record-watch"
+	intakeConnectionName          = "dispatch-intake"
+	authorityIntakeConnectionName = "dispatch-authority-intake"
+	pullIntakeConnectionName      = "dispatch-pull-intake"
+	ciRecordWatchConnectionName   = "dispatch-ci-record-watch"
 )
 
 const IntakeWriteDeadline = 5 * time.Second
@@ -35,9 +36,8 @@ func DurableLeaseCallers(durable string) []string {
 }
 
 func IntakeLeaseCallers() []string {
-	// Each process runs one delivery consumer. Without a reader, the CI record
-	// watch takes and renews a separate hold while the pull consumer runs.
-	return append(DurableLeaseCallers(bus.DispatchDeliveryDurable), ciRecordWatchHoldName, ciRecordWatchHoldName+" renewal")
+	names := append(DurableLeaseCallers(bus.DispatchDeliveryDurable), DurableLeaseCallers(bus.DispatchAuthorityDurable)...)
+	return append(names, ciRecordWatchHoldName, ciRecordWatchHoldName+" renewal")
 }
 
 func DurableDuties(durable string) []string {
@@ -46,6 +46,7 @@ func DurableDuties(durable string) []string {
 
 func IntakeDuties() []string {
 	duties := append(DurableDuties(bus.DispatchDeliveryDurable), DurableDuties(bus.DispatchPullRequestDurable)...)
+	duties = append(duties, DurableDuties(bus.DispatchAuthorityDurable)...)
 	return append(duties, ciRecordWatchHoldName)
 }
 
@@ -68,19 +69,21 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // A caller names only the fields it sets, so a dependency one caller adds leaves every other caller,
 // the tests among them, unedited.
 type IntakeDeps struct {
-	Connect      func(name string) (*bus.Client, error)
-	Pool         *store.Pool
-	Leases       IntakeLeases
-	GitHub       *githubapp.Client
-	Broker       *events.Broker
-	SettingsWake <-chan struct{}
-	Pushes       ArchitectureImports
-	Attributor   *Attributor
-	WindowRepos  []string
-	WindowCI     CIRecords
-	Cancels      []cancel.Entry
-	Projections  *ProjectionTimer
-	Outcomes     *EventOutcomes
+	Connect            func(name string) (*bus.Client, error)
+	Pool               *store.Pool
+	Leases             IntakeLeases
+	GitHub             *githubapp.Client
+	Broker             *events.Broker
+	SettingsWake       <-chan struct{}
+	Pushes             ArchitectureImports
+	Attributor         *Attributor
+	WindowRepos        []string
+	WindowCI           CIRecords
+	Cancels            []cancel.Entry
+	Projections        *ProjectionTimer
+	Outcomes           *EventOutcomes
+	AuthorityRetryWake <-chan struct{}
+	AuthorityOnShared  bool
 }
 
 func (deps IntakeDeps) missing() []string {
@@ -124,6 +127,11 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	if err != nil {
 		return nil, fmt.Errorf("connect the intake: %w", err)
 	}
+	authorityClient, err := deps.Connect(authorityIntakeConnectionName)
+	if err != nil {
+		intakeClient.Close()
+		return nil, fmt.Errorf("connect the GitHub authority intake: %w", err)
+	}
 	settings := newSettingsCache(deps.Pool, deps.SettingsWake, tuning)
 	intake := newIntake(tuning, intakeClient, deps.Pool, deps.Leases.events, deps.GitHub, deps.Broker, settings, deps.Attributor)
 	intake.pushes = deps.Pushes
@@ -132,11 +140,25 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	intake.cancels = deps.Cancels
 	intake.projections = deps.Projections
 	intake.outcomes = deps.Outcomes
+	intake.sharedAuthority = true
+	if !deps.AuthorityOnShared {
+		intake.refreshPeer = intake.checkAuthorityCoverage
+	}
+	authority := newAuthorityIntake(tuning, authorityClient, deps)
+	attempted := make(chan struct{})
+	authority.firstAttempt = attempted
 	var running sync.WaitGroup
 	running.Go(func() { settings.Run(ctx) })
-	running.Go(func() { intake.Run(ctx) })
+	running.Go(func() { authority.runAuthority(ctx) })
+	running.Go(func() {
+		select {
+		case <-attempted:
+			intake.Run(ctx)
+		case <-ctx.Done():
+		}
+	})
 	return sync.OnceFunc(func() {
-		stopIntakes(&running, &intake.heldDurable)
+		stopIntakes(&running, &intake.heldDurable, &authority.heldDurable)
 	}), nil
 }
 

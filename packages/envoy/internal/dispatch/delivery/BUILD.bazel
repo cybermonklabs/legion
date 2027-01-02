@@ -27,6 +27,7 @@ go_library(
         "attribution.go",
         "attribution_reason.go",
         "attribution_testhooks.go",
+        "authority_retry.go",
         "blocker_evidence.go",
         "branch.go",
         "cache_state_testhooks.go",
