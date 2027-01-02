@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	dispatchroutes "github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -14,27 +13,22 @@ import (
 func TestOnlyAnUnknownRouteAnEndedRouteAndAnUnknownQueryFieldAreNotServed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	serve := func(end time.Time) *api {
-		server := httptest.NewServer(newWholeTestServer(t, database, func(o *dispatchroutes.AppContextOptions) { o.APIV1End = end }))
-		t.Cleanup(server.Close)
-		return newAPI(server.URL, "", 1)
-	}
-	current, ended := serve(time.Time{}), serve(time.Now().Add(-time.Hour))
+	server := httptest.NewServer(newWholeTestServer(t, database, func(*dispatchroutes.AppContextOptions) {}))
+	t.Cleanup(server.Close)
+	current := newAPI(server.URL, "", 1)
 	for _, c := range []struct {
 		name   string
-		a      *api
 		path   string
 		status int
 		want   string
 	}{
-		{"an unknown v1 route", current, "/api/v1/issues/ED-1/no-such-read", http.StatusNotFound, notServedNoRoute},
-		{"an unknown v2 route", current, "/api/v2/issues/ED-1/no-such-read", http.StatusNotFound, notServedNoRoute},
-		{"a missing item of v1", current, "/api/v1/issues/ED-999", http.StatusNotFound, ""},
-		{"a missing item of v2", current, "/api/v2/issues/ED-999", http.StatusNotFound, ""},
-		{"an unknown query field", current, "/api/v2/me/inbox?no_such_field=1", http.StatusBadRequest, notServedQueryKey},
-		{"a v1 route after v1 ended", ended, "/api/v1/issues/ED-1", http.StatusGone, notServedEnded},
+		{"a v1 route that no build serves", "/api/v1/issues/ED-1/no-such-read", http.StatusGone, notServedEnded},
+		{"an unknown v2 route", "/api/v2/issues/ED-1/no-such-read", http.StatusNotFound, notServedNoRoute},
+		{"a missing item of v1", "/api/v1/issues/ED-999", http.StatusNotFound, ""},
+		{"a missing item of v2", "/api/v2/issues/ED-999", http.StatusNotFound, ""},
+		{"an unknown query field", "/api/v2/me/inbox?no_such_field=1", http.StatusBadRequest, notServedQueryKey},
 	} {
-		res := c.a.send(t.Context(), http.MethodGet, c.path, who{person: "alice"}, "", nil, "", sendOptions{})
+		res := current.send(t.Context(), http.MethodGet, c.path, who{person: "alice"}, "", nil, "", sendOptions{})
 		if res.err != nil || res.status != c.status {
 			t.Errorf("%s: GET %s answered %d %s (%v), want %d", c.name, c.path, res.status, res.body, res.err, c.status)
 			continue
@@ -56,16 +50,13 @@ func TestOnlyAnUnknownRouteAnEndedRouteAndAnUnknownQueryFieldAreNotServed(t *tes
 func TestAStartIsRefusedForEachPlannedRouteThatTheServerLacks(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	serve := func(end time.Time) routeSet {
-		server := httptest.NewServer(newWholeTestServer(t, database, func(o *dispatchroutes.AppContextOptions) { o.APIV1End = end }))
-		t.Cleanup(server.Close)
-		served, err := servedRoutes(t.Context(), newAPI(server.URL, "", 1))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return served
+	server := httptest.NewServer(newWholeTestServer(t, database, func(*dispatchroutes.AppContextOptions) {}))
+	t.Cleanup(server.Close)
+	current, err := servedRoutes(t.Context(), newAPI(server.URL, "", 1))
+	if err != nil {
+		t.Fatal(err)
 	}
-	current, ended := serve(time.Time{}), serve(time.Now().Add(-time.Hour))
+	ended := newRouteSet("GET /api/v2/issues/{key}")
 	for _, c := range []struct {
 		served        routeSet
 		method, route string
@@ -89,7 +80,7 @@ func TestAStartIsRefusedForEachPlannedRouteThatTheServerLacks(t *testing.T) {
 	}
 	s := &mixSetup{entries: []*mixEntry{entry("/api/v1/issues/{key}", 900), entry("/api/v1/gone/{id}", 40), entry("/api/v2/gone-too", 70), entry("/ws/live", 5)}}
 	s.entries = append(s.entries, &mixEntry{Name: "GET /api/v1/never", Method: http.MethodGet, Route: "/api/v1/never", perDay: 9})
-	err := s.missingRoutes(current)
+	err = s.missingRoutes(current)
 	if err == nil || !strings.Contains(err.Error(), "does not serve 2 routes") ||
 		!strings.Contains(err.Error(), "\n  GET /api/v2/gone-too (70 requests a day)\n  GET /api/v1/gone/{id} (40 requests a day)\n") {
 		t.Errorf("a server without two planned routes gave %v, want a refusal that names both, the larger first, and no route that the plan sends nothing to", err)

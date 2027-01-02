@@ -91,6 +91,7 @@ type mixRun struct {
 	setup                  *mixSetup
 	ids                    []string
 	tags                   *mixTags
+	sessions               *agentSessions
 	inflightCap            int64
 	counts                 map[string]*mixEntryCounts
 	numbers                *collector[effectsNumber]
@@ -451,6 +452,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 		return
 	}
 	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, asks: req.asks, credential: mr.setup.credentials.of(req), userAgent: mixReplayAgent}
+	opts.credential = mr.sessions.credential(req, opts.credential)
 	opts.unread = req.entry.Method == http.MethodGet && req.entry.Family != familySearch && !req.pages
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path, req.browser)
