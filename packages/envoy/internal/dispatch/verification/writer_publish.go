@@ -115,10 +115,7 @@ func (w *Writer) unloggedRuns(ctx context.Context, lease *pgxpool.Conn, repo str
 	rows, err := lease.Query(ctx, `
 		select v.head_sha, v.check_run_id, v.conclusion, v.title, v.summary_sha256, v.decision_revision
 		from check_run_verdicts v
-		left join verification_logged_runs l on l.repo = v.repo and l.head_sha = v.head_sha
-		where v.repo = $1 and v.check_name = $2 and v.app_id = $3 and v.confirmed and v.head_sha = any($4::text[])
-		  and (v.check_run_id, v.conclusion, v.title, v.summary_sha256, v.decision_revision)
-		    is distinct from (l.check_run_id, l.conclusion, l.title, l.summary_sha256, l.decision_revision)`,
+		where v.repo = $1 and v.check_name = $2 and v.app_id = $3 and v.confirmed and v.head_sha = any($4::text[])`,
 		repo, checknames.DispatchVerificationCheck, w.AppID, heads)
 	if err != nil {
 		return nil, fmt.Errorf("read the journal of %s: %w", repo, err)
