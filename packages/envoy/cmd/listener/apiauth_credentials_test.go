@@ -649,3 +649,98 @@ func TestAPIAuthRefusesAnAuthItCannotServe(t *testing.T) {
 		})
 	}
 }
+
+func TestTheRouteLabelIsAPatternNeverAPath(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	logger := logging.NewWithWriter("test-machine", io.Discard)
+	gate := newStartingGate("v1", logger)
+	handler := v1API(listenerAPIAuth{logger: logger, requests: newListenerRequests(met), route: gate.route}, gate, newOldPrograms(met, logger))
+	outer := http.NewServeMux()
+	outer.Handle("/v1", handler)
+	outer.Handle("/v1/", handler)
+	call := func(path string) {
+		t.Helper()
+		outer.ServeHTTP(httptest.NewRecorder(), bearerRequest(path, ""))
+	}
+
+	call("/v1/registry/ses_before_the_gate_opens")
+	routes := http.NewServeMux()
+	routes.Handle("/v1/registry/", served)
+	routes.Handle("GET /v1/github/checks/wait", served)
+	gate.open(routes)
+	call("/v1/github/checks/wait?repo=example%2Frepo&pr=42")
+	call("/v1/registry/ses_one")
+	call("/v1/registry/ses_two")
+	call("/v1/no-route/of/any/kind")
+
+	want := map[[2]string]int64{
+		{credentialNone, "/v1/"}:                       1,
+		{credentialNone, "/v1/registry/"}:              2,
+		{credentialNone, "GET /v1/github/checks/wait"}: 1,
+	}
+	if got := requestSeries(t, met); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("series = %v, want %v", got, want)
+	}
+}
+
+func TestTheRouteLabelStaysBoundedForUnusualRequests(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, method, path, host, token string
+		closed                          bool
+		wantStatus                      int
+		wantPath                        string
+	}{
+		{name: "a session path", method: http.MethodGet, path: "/v1/registry/ses_one", host: "localhost", wantStatus: http.StatusNoContent, wantPath: "/v1/registry/"},
+		{name: "a repeated slash redirects before admission", method: http.MethodGet, path: "/v1//registry/ses_one", host: "localhost", wantStatus: http.StatusTemporaryRedirect},
+		{name: "a dot segment redirects before admission", method: http.MethodGet, path: "/v1/registry/../unknown", host: "localhost", wantStatus: http.StatusTemporaryRedirect},
+		{name: "an escaped slash stays in its route", method: http.MethodGet, path: "/v1/registry/ses%2fone", host: "localhost", wantStatus: http.StatusNoContent, wantPath: "/v1/registry/"},
+		{name: "an inner slash redirect", method: http.MethodGet, path: "/v1/registry", host: "localhost", wantStatus: http.StatusTemporaryRedirect, wantPath: "/v1/registry/"},
+		{name: "CONNECT with an inner slash redirect", method: http.MethodConnect, path: "/v1/registry", host: "localhost", wantStatus: http.StatusTemporaryRedirect, wantPath: "/v1/registry/"},
+		{name: "CONNECT leaves a repeated slash alone", method: http.MethodConnect, path: "/v1//registry/ses_one", host: "localhost", wantStatus: http.StatusNotFound, wantPath: "/v1/"},
+		{name: "CONNECT leaves a dot segment alone", method: http.MethodConnect, path: "/v1/registry/../ses_one", host: "localhost", wantStatus: http.StatusNoContent, wantPath: "/v1/registry/"},
+		{name: "an empty Host is refused when open", method: http.MethodGet, path: "/v1/registry/ses_one", wantStatus: http.StatusMisdirectedRequest},
+		{name: "an empty Host is unused beside a bearer", method: http.MethodGet, path: "/v1/registry/ses_one", token: "shared-example", wantStatus: http.StatusNoContent, wantPath: "/v1/registry/"},
+		{name: "a closed gate refuses before admission", method: http.MethodGet, path: "/v1/registry/ses_one", host: "localhost", closed: true, wantStatus: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			met := metrics.New()
+			logger := logging.NewWithWriter("test-machine", io.Discard)
+			gate := newStartingGate("v1", logger)
+			if !tc.closed {
+				routes := http.NewServeMux()
+				routes.Handle("/v1/registry/", served)
+				gate.open(routes)
+			}
+			handler := v1API(listenerAPIAuth{token: tc.token, logger: logger, requests: newListenerRequests(met), route: gate.route}, gate, newOldPrograms(met, logger))
+			outer := http.NewServeMux()
+			outer.Handle("/v1", handler)
+			outer.Handle("/v1/", handler)
+			request := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			request.Method, request.Host = tc.method, tc.host
+			if tc.token != "" {
+				request.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			recorder := httptest.NewRecorder()
+			outer.ServeHTTP(recorder, request)
+			if recorder.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body = %s", recorder.Code, tc.wantStatus, recorder.Body.String())
+			}
+			series := requestSeries(t, met)
+			if tc.wantPath == "" {
+				if len(series) != 0 {
+					t.Fatalf("a request refused before admission counted: %v", series)
+				}
+				return
+			}
+			credential := credentialNone
+			if tc.token != "" {
+				credential = credentialSharedToken
+			}
+			if len(series) != 1 || series[[2]string{credential, tc.wantPath}] != 1 {
+				t.Fatalf("series = %v, want one request under %s and %s", series, credential, tc.wantPath)
+			}
+		})
+	}
+}

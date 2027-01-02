@@ -34,8 +34,8 @@ func validateBucketProvisioning(hub *ClusteredNatsHubArgs, listener *clusteredHu
 	if hub.HeldRender {
 		return core.InputErrorf("bucketProvisioning", "bucketProvisioning cannot be used with heldRender, which removes the bucket operator's JetStream access")
 	}
-	if hub.AuthCallout != nil && hub.StreamsOperatorMade != nil && *hub.StreamsOperatorMade {
-		return core.InputErrorf("bucketProvisioning", "bucketProvisioning cannot be used with streamsOperatorMade and authCallout together, which remove the bucket operator's stream creation grants")
+	if hub.StreamsOperatorMade != nil && *hub.StreamsOperatorMade {
+		return core.InputErrorf("bucketProvisioning", "bucketProvisioning cannot be used with streamsOperatorMade, which removes the bucket operator's stream creation grants")
 	}
 	if hub.AccountLayout != "" {
 		return core.InputErrorf("bucketProvisioning", "bucketProvisioning cannot be used with accountLayout: its Job makes buckets before the deploy can compare the accounts of the hub's servers (AccountGate)")

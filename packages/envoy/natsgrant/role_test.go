@@ -93,7 +93,7 @@ func TestOnlyASessionUnderItsContextPublishesAHoldersCall(t *testing.T) {
 		case strings.HasPrefix(name, "RoleSession("), strings.HasPrefix(name, "NativeSession("):
 			require.Len(t, published, len(calls), "the holder's calls that %s publishes", name)
 		case strings.HasPrefix(name, "RoleListener("):
-			require.Len(t, published, 3, "%s claims, releases and asks who holds a role, and no more: %q", name, published)
+			require.Len(t, published, 1, "%s asks who holds a role, and no more: %q", name, published)
 		case strings.HasPrefix(name, "RoleDispatch("):
 			require.Len(t, published, 1, "%s asks who holds a role, and no more: %q", name, published)
 		case strings.HasPrefix(name, "WithinProjects(Daemon(), PRIV,"):
@@ -112,21 +112,8 @@ const (
 func roleListenerPublishes(identity, contextID string) []string {
 	return []string{
 		"envoy.roles.v1.send.listener." + identity + "." + contextID,
-		"envoy.roles.v1.claim.listener." + identity + "." + contextID,
-		"envoy.roles.v1.release.listener." + identity + "." + contextID,
 		"envoy.roles.v1.read.listener." + identity + "." + contextID,
 		"envoy.roles.v1.holders.listener." + identity + "." + contextID,
-		"$JS.API.STREAM.INFO.KV_envoy_role_groups",
-		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups",
-		"$JS.API.STREAM.INFO.KV_envoy_role_groups_copy",
-		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy",
-		"$JS.API.STREAM.INFO.KV_envoy_role_leases",
-		"$JS.API.STREAM.INFO.KV_envoy_role_succession",
-		"$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
-		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
-		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
-		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
-		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
 	}
 }
 
@@ -219,10 +206,10 @@ func TestOnlyACallersOwnGrantPublishesItsCalls(t *testing.T) {
 	require.Equal(t, []string{"send", "claim", "release", "read"}, calls["NativeSession"])
 	require.Equal(t, []string{"send", "read"}, calls["RoleDispatch"])
 	require.Equal(t, []string{"holders"}, calls["Dispatch"])
-	require.Equal(t, []string{"send", "claim", "release", "read", "holders"}, calls["RoleListener"])
+	require.Equal(t, []string{"send", "read", "holders"}, calls["RoleListener"])
 }
 
-func TestOnlyAListenersOwnGrantReadsTheRoleGroupsAndNoneWritesAStoreOfTheRoleService(t *testing.T) {
+func TestTheRoleServicesStorageAloneReadsItsStores(t *testing.T) {
 	stores := []string{"KV_envoy_role_groups", "KV_envoy_role_groups_copy", "KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes",
 		"ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3"}
 	readers := map[string]bool{}
@@ -235,24 +222,14 @@ func TestOnlyAListenersOwnGrantReadsTheRoleGroupsAndNoneWritesAStoreOfTheRoleSer
 			if publishes(grant, "$JS.API.STREAM.MSG.GET."+store) {
 				readers[builder] = true
 			}
-			if bucket, ok := strings.CutPrefix(store, "KV_"); ok && builder == "RoleListener" {
-				require.False(t, publishes(grant, "$KV."+bucket+".group.small"), "%s writes a key of %s", name, bucket)
-			}
 		}
 	}
-	require.Equal(t, map[string]bool{"RoleListener": true, "RoleStorage": true}, readers)
+	require.Equal(t, map[string]bool{"RoleStorage": true}, readers)
 }
 
-func TestOnlyRolePassListenerTakesTheHandOverAndOnlyInItsQueue(t *testing.T) {
-	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"_INBOX_envoy.role-service.>"},
-		Subscribe: []string{"envoy.roles.v1.pass.send envoy-role-pass", "envoy.roles.v1.pass.read envoy-role-pass"},
-	}, natsgrant.RolePassListener())
+func TestNoGrantTakesAHandOverAndTheRoleServiceAlonePublishesIt(t *testing.T) {
 	handOvers := []string{"envoy.roles.v1.pass.send", "envoy.roles.v1.pass.read"}
 	for name, grant := range grantTable(t) {
-		if name == "RolePassListener()" {
-			continue
-		}
 		for _, entry := range grant.Subscribe {
 			subject, _, _ := strings.Cut(entry, " ")
 			for _, handOver := range handOvers {
@@ -260,18 +237,35 @@ func TestOnlyRolePassListenerTakesTheHandOverAndOnlyInItsQueue(t *testing.T) {
 			}
 		}
 		require.False(t, publishes(grant, "_INBOX_envoy.role-service.reply"), "%s answers a hand-over", name)
-		if name != "RoleService()" {
-			for _, handOver := range handOvers {
-				require.False(t, publishes(grant, handOver), "%s publishes %s", name, handOver)
-			}
+		for _, handOver := range handOvers {
+			require.Equal(t, name == "RoleService()", publishes(grant, handOver), "%s publishes %s", name, handOver)
 		}
 	}
 }
 
-func TestAListenersEntryIsRefusedForAnotherKindAndForAnEdgeOfNoProject(t *testing.T) {
-	for _, kind := range []string{natsgrant.KindDaemon, natsgrant.KindRoleService, "", natsgrant.KindEdgeListener} {
-		grant, err := natsgrant.ListenerEntry(kind, "example-hub", storeWords, true, nil)
+func TestAListenersEntryIsRefusedForAnotherKind(t *testing.T) {
+	for _, kind := range []string{natsgrant.KindDaemon, natsgrant.KindRoleService, "", "edge-listener"} {
+		grant, err := natsgrant.ListenerEntry(kind, "example-hub", storeWords, true)
 		require.Error(t, err, kind)
 		require.Zero(t, grant, kind)
+	}
+}
+
+func TestAListenersEntryOfNotEveryProjectCallsNoRoleService(t *testing.T) {
+	calls := []string{"envoy.roles.v1.>"}
+	for _, kind := range []string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDispatchListener} {
+		every, err := natsgrant.ListenerEntry(kind, "example-hub", storeWords, true)
+		require.NoError(t, err, kind)
+		require.Len(t, collisions(every, calls), 3, "%s sends, asks who holds a role and reads the holders", kind)
+		require.True(t, slices.ContainsFunc(every.Subscribe, func(entry string) bool { return strings.Contains(entry, ".roles.") }), "%s hears no answer of the role service", kind)
+
+		without, err := natsgrant.ListenerEntry(kind, "example-hub", storeWords, false)
+		require.NoError(t, err, kind)
+		require.Empty(t, collisions(without, calls), kind)
+		require.False(t, slices.ContainsFunc(without.Subscribe, func(entry string) bool { return strings.Contains(entry, ".roles.") }), kind)
+		for _, read := range natsgrant.PrivateProjectsRead() {
+			require.True(t, publishes(every, read), "%s does not publish %s", kind, read)
+			require.True(t, publishes(without, read), "%s does not publish %s", kind, read)
+		}
 	}
 }

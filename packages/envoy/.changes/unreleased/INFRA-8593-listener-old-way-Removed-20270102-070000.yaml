@@ -1,0 +1,27 @@
+kind: Removed
+body: |-
+  The Envoy listener no longer delivers messages to sessions and no longer serves roles.
+  A session gets its messages by its own login at the message servers, and the role service serves the roles.
+  The listener keeps the webhooks with the CI records, the news of merge conflicts and the wait for checks.
+  It also keeps the HTTP calls that publish and send a message, read a role, a session and the list of sessions, and register a Legion daemon's agents.
+
+  Gone with it: the calls that register a session, follow or leave a topic, claim or release a role and delete a session; the edge listener; the tool `envoy-admin session move`; the secrets broker's wakes through the listener; and the login kinds `session-move` and `edge-listener` of the auth service.
+  A hub without an auth service is refused, because a session gets its messages only through a login that the auth service gives it.
+  To update such a hub, run the auth service and give the hub its issuer, its xkey and the entry of `users` that it connects as, in `authCallout` on Google or `authorization.callout` on Amazon.
+
+  Before this release on a stack, all of this must be true:
+  - Every session and every group of roles there is on the new path. An agent that still registers at the listener gets a refusal that says what to install.
+  - Dispatch there runs a release that neither sends nor reads through the listener.
+  - The broker publishes its wakes itself: `BROKER_ENVOY_WAKE_LANE=brokerwake` has been set for 72 hours.
+  - Nothing sets `ENVOY_LISTENER_ROLE` or `ENVOY_EDGE_PROJECTS` on a listener: one that is given either refuses to start.
+
+  The order on a stack:
+  1. Move the delivery probe and its alert rule, and then the listener, to this release. The listener refuses the registrations of an earlier probe.
+  2. Take the `session-move` and `edge-listener` entries out of `BROKER_NATS_SERVICES`, and `BROKER_ENVOY_URL`, `BROKER_ENVOY_ACCOUNT_TOKEN_FILE`, `BROKER_PROJECT_REPOSITORIES_URL` and `BROKER_PROJECT_REPOSITORIES_TOKEN_FILE` out of the broker's settings.
+  3. Move the auth service and the broker. An older listener cannot run beside them.
+  4. When the new listener is healthy, run `envoy-infra buckets retire`, which deletes the stores and the consumers that only the old way used.
+
+  After step 3, an older listener cannot come back. After step 4, neither can an older Dispatch that reads those stores.
+time: 2027-01-02T07:00:00Z
+custom:
+    Issue: INFRA-8593

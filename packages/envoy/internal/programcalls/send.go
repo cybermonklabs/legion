@@ -34,7 +34,6 @@ const (
 
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-// dispatchFieldRefusal says why the caller may not send field, which only Dispatch may, or is empty.
 func (c *call) dispatchFieldRefusal(field string) string {
 	switch {
 	case c.dispatchPrincipal == "":
@@ -47,7 +46,6 @@ func (c *call) dispatchFieldRefusal(field string) string {
 	return fmt.Sprintf("%s is taken from Dispatch's own principal alone, and this request's credential proves %s", field, c.caller.Principal)
 }
 
-// boundTo refuses a broker token that acts as another session than its own.
 func (c *call) boundTo(sessionID, path string) error {
 	if !c.caller.Broker || sessionID == "" || c.caller.Token.Session == sessionID {
 		return nil
@@ -58,7 +56,6 @@ func (c *call) boundTo(sessionID, path string) error {
 	return forbidden(fmt.Sprintf("this access token acts as session %s, so it may not act as %s", c.caller.Token.Session, sessionID), "source_session")
 }
 
-// keepForRefusal judges keep_for, which Dispatch and a Legion daemon alone may send, and only for a role.
 func (c *call) keepForRefusal(raw, role string) error {
 	const field = "keep_for"
 	if raw == "" {
@@ -395,8 +392,6 @@ func (s *directSend) deliver(ctx context.Context, sender requestSender) (listene
 	return answer, nil
 }
 
-// recipientRefusal is why nothing is stored for the recipient: nobody knows the session, its mail goes
-// another way, no login of it gives it a post of Dispatch's, or it does not take the delivery mode.
 func (s *directSend) recipientRefusal(found recipient) error {
 	switch {
 	case found.last == nil && found.state == listenerwire.SessionGone && found.unknown != nil:

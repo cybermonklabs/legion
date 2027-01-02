@@ -60,7 +60,7 @@ func TestNATSCalloutSettings(t *testing.T) {
 		e["BROKER_NATS_ISSUER_SEED_FILE"] = account
 		e["BROKER_NATS_XKEY_SEED_FILE"] = curve
 		e["BROKER_NATS_SERVICES"] = "listener/dev-stack/*=system:serviceaccount:example-ns:example-listener"
-		e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "dev-stack edge-a"
+		e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "dev-stack"
 		return e
 	}
 
@@ -112,71 +112,13 @@ func TestNATSCalloutSettings(t *testing.T) {
 			}
 		})
 	}
-	t.Run("only edge-listener services is no service", func(t *testing.T) {
-		e := validEnv()
-		e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "broker"
-		e["BROKER_NATS_SERVICES"] = "edge-listener/edge-a/PRIV=system:serviceaccount:example-ns:example-edge-listener"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cfg.NATS.Enabled() || entryTexts(cfg.NATS.Services) != e["BROKER_NATS_SERVICES"] || len(cfg.NATS.URLs) != 0 || cfg.NATS.SeedFile != "" {
-			t.Fatalf("an environment naming only edge-listener services configured %+v, want them read and no service", cfg.NATS)
-		}
-	})
-	t.Run("a Kubernetes edge listener beside named cluster issuers", func(t *testing.T) {
-		e := namedIssuersEnv()
-		e["BROKER_NATS_SERVICES"] = "edge-listener/edge-a/PRIV=system:serviceaccount:example-ns:example-edge-listener=" + secondIssuer.Name
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if edges := cfg.NATS.EdgeListeners(); len(edges) != 1 || !slices.Equal(edges[0].Issuers, []string{secondIssuer.Name}) {
-			t.Fatalf("an edge listener naming the issuer %s read as %+v, want that issuer alone", secondIssuer.Name, edges)
-		}
-	})
-	t.Run("a Google edge listener is the audience's Google caller", func(t *testing.T) {
-		e := validEnv()
-		e["BROKER_GOOGLE_OIDC_AUDIENCE"] = "https://broker.example/machines"
-		e["BROKER_NATS_SERVICES"] = "edge-listener/edge-g/PRIV=google:example-edge@example-project.iam.gserviceaccount.com"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		machines, _ := boot.ConfigOf[google.Config](cfg.Identity, google.Kind)
-		if machines.Audience != e["BROKER_GOOGLE_OIDC_AUDIENCE"] || entryTexts(cfg.NATS.Services) != e["BROKER_NATS_SERVICES"] || cfg.NATS.Enabled() {
-			t.Fatalf("a Google edge listener with its audience configured audience %q and %+v", machines.Audience, cfg.NATS)
-		}
-	})
-	for name, row := range map[string]struct {
-		edit  map[string]string
-		names string
-	}{
-		"a Google edge listener with no Google audience": {map[string]string{
-			"BROKER_NATS_SERVICES": "edge-listener/edge-g/PRIV=google:example-edge@example-project.iam.gserviceaccount.com",
-		}, "BROKER_GOOGLE_OIDC_AUDIENCE"},
-		"a Kubernetes edge listener with no cluster issuer": {map[string]string{
-			"BROKER_NATS_SERVICES": "edge-listener/edge-a/PRIV=system:serviceaccount:example-ns:example-edge-listener",
-		}, "BROKER_K8S_OIDC_ISSUER"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			e := validEnv()
-			for key, value := range row.edit {
-				e[key] = value
-			}
-			_, err := Load(env(e))
-			if err == nil || !strings.Contains(err.Error(), row.names) || !strings.Contains(err.Error(), "edge-listener") {
-				t.Fatalf("want a refusal naming %s and the edge-listener entry, got %v", row.names, err)
-			}
-		})
-	}
 	for name, row := range map[string]struct {
 		env   func() map[string]string
 		entry string
 	}{
-		"an edge listener's entry with no account, and no cluster issuer": {validEnv, "edge-listener/edge-a/PRIV"},
-		"a listener's entry with no account, beside the auth service":     {full, "listener/dev-stack/*"},
-		"an edge listener's entry with two machine ids":                   {validEnv, "edge-listener/edge-a/edge-b/PRIV=system:serviceaccount:example-ns:example-edge-listener"},
+		"a listener's entry with no account, and no cluster issuer":   {validEnv, "listener/dev-stack/*"},
+		"a listener's entry with no account, beside the auth service": {full, "listener/dev-stack/*"},
+		"a listener's entry with two machine ids":                     {validEnv, "listener/host-a/host-b/*=system:serviceaccount:example-ns:example-listener"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := row.env()
@@ -208,26 +150,16 @@ func TestNATSCalloutSettings(t *testing.T) {
 				delete(e, name)
 			}
 		}, "BROKER_NATS_URLS"},
-		{"only the services, an edge listener among them", func(e map[string]string) {
-			for _, name := range []string{"BROKER_NATS_URLS", "BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE"} {
-				delete(e, name)
-			}
-			e["BROKER_NATS_SERVICES"] = "edge-listener/edge-a/PRIV=system:serviceaccount:example-ns:example-edge-listener " + e["BROKER_NATS_SERVICES"]
-		}, "BROKER_NATS_URLS"},
-		{"edge-listener services and a seed file", func(e map[string]string) {
+		{"the services and a seed file", func(e map[string]string) {
 			for _, name := range []string{"BROKER_NATS_URLS", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE"} {
 				delete(e, name)
 			}
-			e["BROKER_NATS_SERVICES"] = "edge-listener/edge-a/PRIV=system:serviceaccount:example-ns:example-edge-listener"
 		}, "BROKER_NATS_URLS"},
 		{"a user seed in the issuer file", func(e map[string]string) { e["BROKER_NATS_ISSUER_SEED_FILE"] = user }, "BROKER_NATS_ISSUER_SEED_FILE"},
 		{"a user seed in the xkey file", func(e map[string]string) { e["BROKER_NATS_XKEY_SEED_FILE"] = user }, "BROKER_NATS_XKEY_SEED_FILE"},
 		{"an account seed in the seed file", func(e map[string]string) { e["BROKER_NATS_SEED_FILE"] = account }, "BROKER_NATS_SEED_FILE"},
 		{"a seed file that is not there", func(e map[string]string) { e["BROKER_NATS_SEED_FILE"] = user + ".missing" }, "BROKER_NATS_SEED_FILE"},
 		{"a Kubernetes audience with no Kubernetes issuer", func(e map[string]string) { e["BROKER_NATS_K8S_AUDIENCE"] = "envoy-nats" }, "BROKER_K8S_OIDC_ISSUER"},
-		{"the shared Envoy bearer", func(e map[string]string) { e["BROKER_ENVOY_TOKEN"] = "shared" }, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE"},
-		{"the shared Envoy bearer's file", func(e map[string]string) { e["BROKER_ENVOY_TOKEN_FILE"] = "/run/token" }, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE"},
-		{"an Envoy URL with no account token", func(e map[string]string) { e["BROKER_ENVOY_URL"] = "https://listener.example" }, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE"},
 		{"a wake lane with no token to publish on it", func(e map[string]string) { e["BROKER_ENVOY_WAKE_LANE"] = "brokerwake" }, "BROKER_ENVOY_WAKE_TOKEN_FILE"},
 		{"a wake lane's address with no token to publish there", func(e map[string]string) {
 			e["BROKER_ENVOY_WAKE_NATS_URLS"] = "nats://hub-b:4222"
@@ -428,18 +360,6 @@ func TestNATSCalloutSettings(t *testing.T) {
 			}
 		})
 	}
-	t.Run("an Envoy URL and its account token file", func(t *testing.T) {
-		e := validEnv()
-		e["BROKER_ENVOY_URL"] = "https://listener.example"
-		e["BROKER_ENVOY_ACCOUNT_TOKEN_FILE"] = "/var/run/secrets/tokens/envoy"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cfg.EnvoyAccountTokenFile != "/var/run/secrets/tokens/envoy" {
-			t.Fatalf("read %q", cfg.EnvoyAccountTokenFile)
-		}
-	})
 	for _, row := range []struct {
 		name, lane string
 		onLane     bool
@@ -730,15 +650,12 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 			}
 		})
 	}
-	for _, kind := range []string{"listener", "webhook-listener", "dispatch", "edge-listener"} {
+	for _, kind := range []string{"listener", "webhook-listener", "dispatch", "dispatch-listener"} {
 		t.Run("unlisted "+kind+" machine", func(t *testing.T) {
 			e := full()
 			e["BROKER_NATS_SERVICES"] = kind + "/dev-stack/*=system:serviceaccount:example-ns:example-listener"
 			e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "example-broker"
 			e["BROKER_NATS_K8S_AUDIENCE"] = "example-nats"
-			if kind == "edge-listener" {
-				e["BROKER_NATS_SERVICES"] = strings.Replace(e["BROKER_NATS_SERVICES"], "/*=", "/INFRA=", 1)
-			}
 			_, err := Load(env(e))
 			for _, word := range []string{"BROKER_NATS_LISTENER_MACHINE_IDS", "BROKER_NATS_SERVICES", "dev-stack"} {
 				if err == nil || !strings.Contains(err.Error(), word) {
@@ -756,11 +673,8 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 		off                  bool
 	}{
 		{"a listener's machine id that the list omits", "listener/" + seeds[0] + "/*", "BROKER_NATS_SERVICES entry 2 ", false},
-		{"an edge listener's machine id that the list omits", "edge-listener/" + seeds[0] + "/INFRA", "BROKER_NATS_SERVICES entry 2 ", false},
 		{"a proof-frontier project", "proof-frontier/-/" + seeds[0], "BROKER_NATS_SERVICES entry 2 ", false},
-		{"an edge listener's project", "edge-listener/example-machine/" + seeds[0], "BROKER_NATS_SERVICES entry 2 ", false},
 		{"a listener's entry with no hub", "listener/" + seeds[0] + "/*", "BROKER_NATS_SERVICES entry 2 ", true},
-		{"an edge listeners' list with the auth service off", "edge-listener/" + seeds[0] + "/INFRA", "BROKER_NATS_SERVICES entry 2 ", true},
 		{"two entries", "listener/" + firstHalf + "\n" + secondHalf + "/*", "BROKER_NATS_SERVICES: ", false},
 	} {
 		t.Run("a seed in "+row.name, func(t *testing.T) {
@@ -769,7 +683,7 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 			if row.off {
 				e = validEnv()
 			}
-			e["BROKER_NATS_SERVICES"] = "edge-listener/example-machine/INFRA=system:serviceaccount:example-ns:example-edge " +
+			e["BROKER_NATS_SERVICES"] = "webhook-listener/example-machine/*=system:serviceaccount:example-ns:example-webhook " +
 				row.entry + "=system:serviceaccount:example-ns:example-service"
 			e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "example-broker"
 			_, err := Load(env(e))
@@ -786,33 +700,22 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 			}
 		})
 	}
-	for _, row := range []struct {
-		kind    string
-		refused bool
-	}{{"proof-frontier/-", true}, {"edge-listener/example-machine", false}} {
-		t.Run("a project the list lacks in "+row.kind, func(t *testing.T) {
-			e := full()
-			e["BROKER_NATS_SERVICES"] = row.kind + "/INFRA,OTHER=system:serviceaccount:example-ns:example-service"
-			e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "example-broker"
-			e["BROKER_NATS_K8S_AUDIENCE"] = "example-nats"
-			_, err := Load(env(e))
-			if !row.refused {
-				if err != nil {
-					t.Fatalf("the entry was refused: %v", err)
-				}
-				return
+	t.Run("a project the list lacks in a proof-frontier entry", func(t *testing.T) {
+		e := full()
+		e["BROKER_NATS_SERVICES"] = "proof-frontier/-/INFRA,OTHER=system:serviceaccount:example-ns:example-service"
+		e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "example-broker"
+		e["BROKER_NATS_K8S_AUDIENCE"] = "example-nats"
+		_, err := Load(env(e))
+		for _, word := range []string{"BROKER_NATS_LEGION_PROJECTS", "BROKER_NATS_SERVICES", "OTHER"} {
+			if err == nil || !strings.Contains(err.Error(), word) {
+				t.Fatalf("want refusal naming %s, got %v", word, err)
 			}
-			for _, word := range []string{"BROKER_NATS_LEGION_PROJECTS", "BROKER_NATS_SERVICES", "OTHER"} {
-				if err == nil || !strings.Contains(err.Error(), word) {
-					t.Fatalf("want refusal naming %s, got %v", word, err)
-				}
-			}
-			e["BROKER_NATS_LEGION_PROJECTS"] += " OTHER"
-			if _, err := Load(env(e)); err != nil {
-				t.Fatalf("the listed project was refused: %v", err)
-			}
-		})
-	}
+		}
+		e["BROKER_NATS_LEGION_PROJECTS"] += " OTHER"
+		if _, err := Load(env(e)); err != nil {
+			t.Fatalf("the listed project was refused: %v", err)
+		}
+	})
 	for _, variables := range [][]string{
 		{"BROKER_NATS_LEGION_PROJECTS"},
 		{"BROKER_NATS_LISTENER_MACHINE_IDS"},

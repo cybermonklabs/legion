@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -718,7 +719,7 @@ func TestAListenerWhoseOIDCIssuerFailsAtStartServesOnceItAnswers(t *testing.T) {
 	}
 	callProjected := func() *http.Response {
 		t.Helper()
-		request := mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/v1/sessions")
+		request := mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+signedInRead)
 		request.Header.Set("Authorization", "Bearer "+projected)
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
@@ -729,8 +730,8 @@ func TestAListenerWhoseOIDCIssuerFailsAtStartServesOnceItAnswers(t *testing.T) {
 	}
 
 	wantHealthz(false)
-	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusOK {
-		t.Fatalf("/v1 on the shared token while discovery fails = %d %s, want 200", status, body)
+	if status, body := callListener(t, listener.port, http.MethodGet, signedInRead, ""); status != signedInStatus {
+		t.Fatalf("/v1 on the shared token while discovery fails = %d %s, want %d", status, body, signedInStatus)
 	}
 	if response := callProjected(); response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" {
 		t.Fatalf("a projected token while discovery fails = %d (Retry-After %q), want 503 with Retry-After", response.StatusCode, response.Header.Get("Retry-After"))
@@ -739,7 +740,7 @@ func TestAListenerWhoseOIDCIssuerFailsAtStartServesOnceItAnswers(t *testing.T) {
 	issuer.FailDiscovery(0)
 	answering := time.Now()
 	waitFor(t, "a projected token to be admitted once the issuer answers", func() bool {
-		return callProjected().StatusCode == http.StatusOK
+		return callProjected().StatusCode == signedInStatus
 	})
 	t.Logf("a projected token was admitted %s after the issuer began to answer discovery", time.Since(answering).Round(time.Millisecond))
 	wantHealthz(true)
@@ -748,4 +749,56 @@ func TestAListenerWhoseOIDCIssuerFailsAtStartServesOnceItAnswers(t *testing.T) {
 		t.Fatalf("the listener exited while it waited for its issuer:\n%s", listener.Output.String())
 	default:
 	}
+}
+
+// A listener that takes Google identities serves while Google's discovery fails, as it does while
+// its cluster issuer's does: /v1 serves the shared token and a projected token beside it, and
+// answers a listed account's Google identity token 503 with Retry-After: 1 until Google's issuer
+// answers, then admits it. /healthz's "google" field reads false until then and true after, beside
+// "oidc", which is true once the projected token has been checked.
+func TestAPIAuthAndHealthzServeWhileGoogleDiscoveryFails(t *testing.T) {
+	t.Parallel()
+	cluster := newClusterIssuer(t)
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "google-signing-key")
+	claims := issuer.Claims("118000000000000000001", listenerGoogleAudience)
+	claims["email"], claims["email_verified"] = listenerGoogleAccount, true
+	googleToken := issuer.Mint(t, key, claims)
+	issuer.FailDiscovery(http.StatusServiceUnavailable)
+	google := &googleIdentities{audience: listenerGoogleAudience, verifier: oidc.NewLazyVerifier(issuer.URL(), listenerGoogleAudience), accounts: []string{listenerGoogleAccount}}
+	var logged cmdtest.LockedBuffer
+	auth := listenerAPIAuth{token: "expected-token", verifier: cluster.verifier, google: google, logger: logging.NewWithWriter("test-machine", &logged)}
+	handler := apiAuth(auth, served)
+	serve := func(bearer string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, bearerRequest("/v1/sessions", "Bearer "+bearer))
+		return recorder
+	}
+	var starting atomic.Pointer[listenerDeps]
+	healthz := healthzHandler(&starting, nil, func(health *listenerwire.Health) { issuerHealthFields(auth, health) })
+	wantIssuers := func(oidcRead, googleRead bool) {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		healthz.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		var body listenerwire.Health
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || body.OIDC == nil || body.Google == nil || *body.OIDC != oidcRead || *body.Google != googleRead {
+			t.Fatalf("/healthz = %s (%v), want oidc %t and google %t", recorder.Body.String(), err, oidcRead, googleRead)
+		}
+	}
+
+	for name, bearer := range map[string]string{"the shared token": "expected-token", "a projected token": cluster.token(t, listenerTestSubject)} {
+		if recorder := serve(bearer); recorder.Code != http.StatusNoContent {
+			t.Fatalf("%s while Google's discovery fails = %d %q, want it served", name, recorder.Code, recorder.Body.String())
+		}
+	}
+	if recorder := serve(googleToken); recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" {
+		t.Fatalf("a Google identity token while Google's discovery fails = %d (Retry-After %q) %q, want 503 with Retry-After: 1", recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
+	}
+	wantIssuers(true, false)
+
+	issuer.FailDiscovery(0)
+	waitFor(t, "the Google identity token to be admitted once Google's issuer answers", func() bool {
+		return serve(googleToken).Code == http.StatusNoContent
+	})
+	wantIssuers(true, true)
 }

@@ -1,7 +1,0 @@
---- a/packages/envoy/cmd/listener/finished_body_limit.go
-+++ b/packages/envoy/cmd/listener/finished_body_limit.go
-@@ -34,3 +34,3 @@
- 	size, tooLarge, err := copyrules.FinishedBody(item)
--	if err != nil || !tooLarge {
-+	if err != nil || !tooLarge && size != copyrules.MaxFinishedBody {
- 		return err

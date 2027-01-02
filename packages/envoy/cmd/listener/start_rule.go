@@ -51,10 +51,6 @@ const (
 	classAccountState
 	classSubjectsOverlap
 	classOther
-	classEdgeStreamMissing
-	classReleaseRefused
-	classCredentialWait
-	classStoreNotMade
 
 	classCount
 )
@@ -64,15 +60,7 @@ type startLine struct {
 	attrs []slog.Attr
 }
 
-type startHook func(backoff *startBackoff, err error) hookAnswer
-
-type hookAnswer int
-
-const (
-	hookPass hookAnswer = iota
-	hookWaited
-	hookStop
-)
+type startHook func(err error) (stop bool)
 
 type startStep struct {
 	logger            *logging.Logger
@@ -178,10 +166,7 @@ func (s *startStep) classify(err error) startFailure {
 
 func (s *startStep) waitOut(backoff *startBackoff, err error) (stop bool) {
 	for _, hook := range s.hooks {
-		switch hook(backoff, err) {
-		case hookWaited:
-			return false
-		case hookStop:
+		if hook(err) {
 			return true
 		}
 	}

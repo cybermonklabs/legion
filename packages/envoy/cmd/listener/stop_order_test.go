@@ -1,0 +1,214 @@
+package main
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type stopRig struct {
+	client  *bus.Client
+	server  *httptest.Server
+	entered chan struct{}
+	release func()
+	clock   *clocktest.Fake
+	logs    logtest.Buffer
+	answer  chan string
+}
+
+func newStopRig(t *testing.T, serve func(r *http.Request) error) *stopRig {
+	t.Helper()
+	client, err := bus.Connect([]string{testnats.URL(t)}, heldClient(t)...)
+	if err != nil {
+		t.Fatalf("connect the listener's bus: %v", err)
+	}
+	t.Cleanup(client.Close)
+	released, release := newRelease(t)
+	rig := &stopRig{client: client, entered: make(chan struct{}), release: release, clock: clocktest.New(time.Unix(0, 0)), answer: make(chan string, 1)}
+	rig.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(rig.entered)
+		<-released
+		if err := serve(r); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, "served")
+	}))
+	t.Cleanup(rig.server.Close)
+	t.Cleanup(release)
+	go func() {
+		response, err := rig.server.Client().Get(rig.server.URL)
+		if err != nil {
+			rig.answer <- err.Error()
+			return
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			rig.answer <- err.Error()
+			return
+		}
+		rig.answer <- string(body)
+	}()
+	testwait.Receive(t, "the request to reach its route", rig.entered)
+	return rig
+}
+
+func (r *stopRig) stop(parts listenerParts) <-chan struct{} {
+	parts.server, parts.client, parts.clock = r.server.Config, r.client, r.clock
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		stopListener(logging.NewWithWriter("stop-order", &r.logs), parts)
+	}()
+	return stopped
+}
+
+func (r *stopRig) awaitNoNewConnections(t *testing.T) {
+	t.Helper()
+	address := r.server.Listener.Addr().String()
+	testwait.Eventually(t, "the stopping listener to take no new connection", func() bool {
+		conn, err := net.Dial("tcp", address)
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err != nil
+	})
+}
+
+func TestAStopAnswersTheRequestUnderWayAndThenEndsEachPartAfterItsUsers(t *testing.T) {
+	t.Parallel()
+	programs, stopPrograms := context.WithCancel(context.Background())
+	intake, stopIntake := context.WithCancel(context.Background())
+	pushes, stopPushes := context.WithCancel(context.Background())
+	t.Cleanup(func() { stopPrograms(); stopIntake(); stopPushes() })
+	var served, loopUsedTheBus atomic.Bool
+	rig := newStopRig(t, func(r *http.Request) error {
+		served.Store(true)
+		return programs.Err()
+	})
+
+	intakeDone, intakeRead := make(chan struct{}), make(chan struct{})
+	go func() {
+		<-intake.Done()
+		<-intakeRead
+		close(intakeDone)
+	}()
+	loop := make(chan struct{})
+	go func() {
+		defer close(loop)
+		<-pushes.Done()
+		loopUsedTheBus.Store(rig.client.Conn.FlushWithContext(testwait.Context(t)) == nil)
+	}()
+	stopped := rig.stop(listenerParts{
+		stopIntake: stopIntake, intakeDone: intakeDone,
+		stopPrograms: func() {
+			if !served.Load() {
+				t.Error("the stop ended the program calls while a request was still under way")
+			}
+			stopPrograms()
+		},
+		stopPushes: func() {
+			select {
+			case <-intakeDone:
+			default:
+				t.Error("the stop ended the merge-state pushes before the intake reader ended")
+			}
+			stopPushes()
+		},
+		loops: []<-chan struct{}{loop},
+	})
+
+	testwait.Receive(t, "the stop to ask the intake reader to end", intake.Done())
+	rig.awaitNoNewConnections(t)
+	if programs.Err() != nil {
+		t.Fatal("the stop ended the program calls with the request under way")
+	}
+	rig.release()
+	if answer := testwait.Receive(t, "the answer to the request under way", rig.answer); answer != "served" {
+		t.Fatalf("the request under way at the stop answered %q, want it served", answer)
+	}
+	testwait.Receive(t, "the program calls to end once the request was answered", programs.Done())
+	close(intakeRead)
+	testwait.Receive(t, "the stop to end", stopped)
+	if !loopUsedTheBus.Load() {
+		t.Fatal("the background loop found the bus closed: the stop drained the client before its users ended")
+	}
+	if !rig.client.Conn.IsClosed() {
+		t.Fatal("the bus connection outlived the stop")
+	}
+	if logged := rig.logs.String(); strings.Contains(logged, `"level":"WARN"`) || !strings.Contains(logged, `"msg":"envoy-listener shutdown complete"`) {
+		t.Fatalf("an ordered stop logged:\n%s\nwant its completion and no warning", logged)
+	}
+}
+
+func TestAStopWaitsNoLongerThanItsHTTPGraceForWorkThatDoesNotEnd(t *testing.T) {
+	t.Parallel()
+	rig := newStopRig(t, func(*http.Request) error { return nil })
+	programs, stopPrograms := context.WithCancel(context.Background())
+	t.Cleanup(stopPrograms)
+	stopped := rig.stop(listenerParts{
+		stopPrograms: stopPrograms,
+		intakeDone:   make(chan struct{}),
+		monitorDone:  make(chan struct{}),
+		loops:        []<-chan struct{}{make(chan struct{})},
+	})
+	rig.awaitNoNewConnections(t)
+	graceEnds := rig.clock.AwaitArmed(t, "the stop's HTTP grace", 1)[0]
+	if grace := graceEnds.Sub(time.Unix(0, 0)); grace != stopHTTPGrace {
+		t.Fatalf("the stop waits %s for its work, want %s", grace, stopHTTPGrace)
+	}
+	rig.clock.Set(graceEnds.Add(-time.Nanosecond))
+	select {
+	case <-stopped:
+		t.Fatal("the stop ended before its grace did, with a request under way")
+	case <-programs.Done():
+		t.Fatal("the stop ended the program calls before its grace did, with a request under way")
+	default:
+	}
+	rig.clock.Set(graceEnds)
+	testwait.Receive(t, "the stop to end at its grace", stopped)
+	for _, line := range []string{
+		"http shutdown error",
+		"self-health monitor still running at shutdown",
+		"intake reader still running at shutdown",
+		"a background loop still running at shutdown",
+		"envoy-listener shutdown complete",
+	} {
+		if len(linesIn(rig.logs.String(), line, nil)) != 1 {
+			t.Errorf("the stop did not log %q once:\n%s", line, rig.logs.String())
+		}
+	}
+	if programs.Err() == nil || !rig.client.Conn.IsClosed() {
+		t.Error("the stop that ran out of its grace left the program calls or the bus connection open")
+	}
+}
+
+func TestAShutdownWaitReadsWorkThatEndedAsEndedWhenItsContextHasEndedToo(t *testing.T) {
+	t.Parallel()
+	ended, end := context.WithCancel(context.Background())
+	end()
+	done := make(chan struct{})
+	if closedWithin(ended, done) {
+		t.Fatal("work still running read as ended")
+	}
+	close(done)
+	for attempt := range 1000 {
+		if !closedWithin(ended, done) {
+			t.Fatalf("attempt %d: ended work read as still running once the context had ended", attempt)
+		}
+	}
+}

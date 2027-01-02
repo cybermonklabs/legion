@@ -36,6 +36,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+const (
+	signedInRead   = "/v1/sessions?machine="
+	signedInStatus = http.StatusBadRequest
+)
+
 func eventPublisherBounds(t *testing.T) []bus.ConnectOption {
 	return []bus.ConnectOption{
 		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
@@ -244,7 +249,7 @@ type heldScanWatcher struct {
 
 func (w *heldScanWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
 
-func replaceCIWatcher(t *testing.T, ci *cistore.Store, wrap func(jetstream.KeyValue) jetstream.KeyValue, options ...kvwatch.Option) {
+func replaceCIWatcher(t *testing.T, ci *cistore.Store, wrap func(jetstream.KeyValue) jetstream.KeyValue, options ...kvwatch.Option) *kvwatch.Watcher {
 	t.Helper()
 	slotField := reflect.ValueOf(ci).Elem().FieldByName("watcher")
 	slot := reflect.NewAt(slotField.Type(), unsafe.Pointer(slotField.UnsafeAddr())).Elem()
@@ -255,6 +260,7 @@ func replaceCIWatcher(t *testing.T, ci *cistore.Store, wrap func(jetstream.KeyVa
 	replacement := kvwatch.New("cistore", bus.NewKeyValue(old.KV().Legacy(), wrap(old.KV().WatchHandle()), old.KV().Streams()), cache, options...)
 	slot.Set(reflect.ValueOf(replacement))
 	replacement.Start()
+	return replacement
 }
 
 const staleBound = 2 * time.Minute

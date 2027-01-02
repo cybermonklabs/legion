@@ -3,11 +3,11 @@
 # must fail: TestDaemonInstructionsRefuseStrangers
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -114,7 +114,6 @@
- 		listenerWritten(contracts.LegionWakeSubject("*"), writerFanout, writerRoleStorage),
- 		listenerWritten(levelOnePrivateWakes, writerFanout, writerRoleStorage),
- 		listenerWritten(bus.PrivateLegionWakeSubjects(), writerFanout, writerRoleStorage),
+@@ -131,7 +131,6 @@
+ 		dispatchWritten(contracts.LegionWakeSubject("*"), writerFanout, writerRoleStorage),
+ 		dispatchWritten(levelOnePrivateWakes, writerFanout, writerRoleStorage),
+ 		dispatchWritten(bus.PrivateLegionWakeSubjects(), writerFanout, writerRoleStorage),
 -		family(contracts.LegionNoticeTopicPrefix+"*."+native.AgentInputSegment+"."+native.AgentInputVersion+".>", "WithinProjects(Daemon)"),
  		family(contracts.GithubRateTopicPrefix+">", "Daemon", "WithinProjects(Daemon)", "Dispatch", "static:legion-daemon", "static:dispatch", "static:dispatch-stg"),
- 		refused,
+ 		captured(bus.RefusedMessageEndSubjectPrefix+"*", bus.RefusedMessageEndSubjectPrefix+">"),
  		family(native.MailboxFencePrefix+">", writerFanout),

@@ -1,6 +1,7 @@
 package natsgrant_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -11,6 +12,9 @@ import (
 var privateProjectsReads = []string{
 	"$JS.API.STREAM.INFO.KV_envoy_private_projects",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
+}
+
+var privateProjectsWatch = []string{
 	"$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.>",
 	"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>",
 	"$JS.FC.KV_envoy_private_projects.>",
@@ -22,11 +26,12 @@ var privateProjectsWrites = []string{
 	"$KV.envoy_private_projects.PRIV",
 }
 
-func TestThePrivateProjectsReadIsItsFiveReadsAndNoWrite(t *testing.T) {
+func TestThePrivateProjectsReadIsItsTwoReadsAndNoWrite(t *testing.T) {
 	t.Parallel()
 	read := natsgrant.PrivateProjectsRead()
 	require.Equal(t, privateProjectsReads, read)
 	require.Empty(t, collisions(natsgrant.Permissions{Publish: read}, privateProjectsWrites), "the listener's read of the bucket may write it")
+	require.Empty(t, collisions(natsgrant.Permissions{Publish: read}, privateProjectsWatch), "the listener's read of the bucket may make a consumer of it")
 	t.Run("control: the bucket's write set writes it", func(t *testing.T) {
 		var want []string
 		for _, entry := range natsgrant.PrivateProjectsWrite() {
@@ -53,7 +58,7 @@ func TestThePrivateProjectsWriteHoldsReadsAndKeyWritesButNoStreamChanges(t *test
 		"$JS.FC.KV_envoy_private_projects.>",
 		"$KV.envoy_private_projects.>",
 	}, write)
-	for _, subject := range privateProjectsReads {
+	for _, subject := range slices.Concat(privateProjectsReads, privateProjectsWatch) {
 		require.Contains(t, write, subject, "Dispatch's write of the bucket lacks the read %s", subject)
 	}
 	require.Empty(t, collisions(natsgrant.Permissions{Publish: write}, privateProjectsWrites[:2]), "Dispatch must not create or update the stream")
@@ -61,7 +66,7 @@ func TestThePrivateProjectsWriteHoldsReadsAndKeyWritesButNoStreamChanges(t *test
 
 func TestNoStaticGrantReachesThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
-	subjects := append(append([]string{}, privateProjectsReads...), privateProjectsWrites...)
+	subjects := slices.Concat(privateProjectsReads, privateProjectsWatch, privateProjectsWrites)
 	got := map[string][]string{}
 	grants := grantTable(t)
 	require.NotEmpty(t, grants, "the walk read no grant")
@@ -101,7 +106,7 @@ func TestNoStaticGrantReachesThePrivateProjectsBucket(t *testing.T) {
 	}, got)
 	t.Run("control: the writer reaches every read and a key write", func(t *testing.T) {
 		grant := natsgrant.Permissions{Publish: natsgrant.PrivateProjectsWrite()}
-		for _, subject := range append(append([]string{}, privateProjectsReads...), privateProjectsWrites[2]) {
+		for _, subject := range slices.Concat(privateProjectsReads, privateProjectsWatch, privateProjectsWrites[2:]) {
 			require.NotEmpty(t, collisions(grant, []string{subject}), "the write set does not reach %s", subject)
 		}
 	})

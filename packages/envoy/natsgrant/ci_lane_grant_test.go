@@ -21,10 +21,6 @@ import (
 func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubscribesToNoneOfIt(t *testing.T) {
 	t.Parallel()
 	subject := contracts.GithubCISubject("acme", "widgets", contracts.GithubWorkflowJob)
-	edge, err := natsgrant.Edge("edge-a", []string{"PRIV"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	type user struct {
 		role         string
 		grant        natsgrant.Permissions
@@ -33,11 +29,9 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 	}
 	users := []*user{
 		{role: "listener", grant: natsgrant.Listener("box-a", storeWords)},
-		{role: "listener host", grant: natsgrant.ListenerHost("box-b", storeWords)},
-		{role: "edge listener", grant: edge},
 		{role: "host", grant: natsgrant.Host("box-c")},
 		{role: "webhook listener", grant: natsgrant.WebhookListener("hook-a", storeWords), stored: true},
-		{role: "webhook listener host", grant: natsgrant.WebhookListenerHost("hook-b", storeWords), stored: true},
+		{role: "listener beside dispatch", grant: natsgrant.DispatchListener("example-dispatch", storeWords)},
 		{role: "dispatch", grant: natsgrant.Dispatch("example-dispatch", storeWords), stored: true},
 	}
 	var granted []testnats.GrantedUser
@@ -83,7 +77,7 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 			t.Fatalf("%s: flush: %v", u.role, err)
 		}
 	}
-	held := testwait.Until(t, "the CI events stream to hold the webhook listeners' and Dispatch's messages", func() ([]string, bool) {
+	held := testwait.Until(t, "the CI events stream to hold the webhook listener's and Dispatch's messages", func() ([]string, bool) {
 		stored, err := testnats.StoredMessages(js, topology.CIEventsStream)
 		if err != nil {
 			return nil, false
@@ -148,10 +142,6 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	edge, err := natsgrant.Edge("copy-test-edge", []string{"PRIV"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	users := []struct {
 		name      string
 		grant     natsgrant.Permissions
@@ -160,10 +150,9 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 		{"session", session, false},
 		{"host", natsgrant.Host("copy-test-host"), false},
 		{"listener", natsgrant.Listener("copy-test-listener", storeWords), false},
-		{"edge", edge, false},
+		{"dispatch's listener", natsgrant.DispatchListener("copy-test-dispatch", storeWords), false},
 		{"dispatch", natsgrant.Dispatch("copy-test-dispatch", storeWords), false},
 		{"webhook", natsgrant.WebhookListener("copy-test-webhook", storeWords), true},
-		{"static webhook", natsgrant.WebhookListenerHost("copy-test-static", storeWords), true},
 		{"provisioner", natsgrant.Topology(), false},
 		{"read service", natsgrant.CatchupStore(), false},
 	}
@@ -243,10 +232,6 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 		stream = "ENVOY_CI_COPIES"
 		get    = "$JS.API.STREAM.MSG.GET." + stream
 	)
-	edge, err := natsgrant.Edge("copy-get-edge", []string{"PRIV"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	host, dispatch := natsgrant.Host("copy-get-host"), natsgrant.Dispatch("copy-get-dispatch", storeWords)
 	withBaseGrantFault := func(grant natsgrant.Permissions) natsgrant.Permissions {
 		grant.Publish = append(slices.Clone(grant.Publish), get)
@@ -258,8 +243,7 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 		gets  bool
 	}{
 		{"listener", natsgrant.Listener("copy-get-listener", storeWords), true},
-		{"static listener", natsgrant.ListenerHost("copy-get-static", storeWords), true},
-		{"edge", edge, true},
+		{"dispatch's listener", natsgrant.DispatchListener("copy-get-dispatch", storeWords), false},
 		{"host", host, false},
 		{"dispatch", dispatch, false},
 		{"host with base row fault", withBaseGrantFault(host), true},
@@ -287,11 +271,7 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 	}
 	for i, user := range users {
 		t.Run(user.name, func(t *testing.T) {
-			var opts []natsgo.Option
-			if user.name == "edge" {
-				opts = append(opts, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("copy-get-edge")))
-			}
-			conn, refusals := streamNamesConnection(t, server.URL(), seeds[i], user.name, opts...)
+			conn, refusals := streamNamesConnection(t, server.URL(), seeds[i], user.name)
 			ctx := testnats.Context(t)
 			answers := make(chan *natsgo.Msg, 1)
 			inbox := conn.NewInbox()
@@ -322,13 +302,9 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 	}
 }
 
-func TestCopyMetadataIsReadableOnlyBySessionServingListenersAndExistingReaders(t *testing.T) {
+func TestCopyMetadataIsReadableByListenersAndDispatchAlone(t *testing.T) {
 	t.Parallel()
 	const info = "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
-	edge, err := natsgrant.Edge("copy-info-edge", []string{"PRIV"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	session, err := natsgrant.Session("ses_copy_info")
 	if err != nil {
 		t.Fatal(err)
@@ -339,10 +315,8 @@ func TestCopyMetadataIsReadableOnlyBySessionServingListenersAndExistingReaders(t
 		reads bool
 	}{
 		{"listener", natsgrant.Listener("copy-info-listener", storeWords), true},
-		{"static listener", natsgrant.ListenerHost("copy-info-static", storeWords), true},
-		{"edge", edge, true},
 		{"webhook", natsgrant.WebhookListener("copy-info-webhook", storeWords), true},
-		{"static webhook", natsgrant.WebhookListenerHost("copy-info-webhook-static", storeWords), true},
+		{"dispatch's listener", natsgrant.DispatchListener("copy-info-dispatch", storeWords), false},
 		{"dispatch", natsgrant.Dispatch("copy-info-dispatch", storeWords), true},
 		{"host", natsgrant.Host("copy-info-host"), false},
 		{"session", session, false},
@@ -378,12 +352,7 @@ func TestCopyMetadataIsReadableOnlyBySessionServingListenersAndExistingReaders(t
 				}
 				return
 			}
-			var opts []natsgo.Option
-			switch user.name {
-			case "edge":
-				opts = append(opts, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("copy-info-edge")))
-			}
-			conn, refusals := streamNamesConnection(t, server.URL(), seeds[i], user.name, opts...)
+			conn, refusals := streamNamesConnection(t, server.URL(), seeds[i], user.name)
 			answers := make(chan *natsgo.Msg, 1)
 			reply := conn.NewInbox()
 			sub, err := conn.ChanSubscribe(reply, answers)
@@ -405,7 +374,7 @@ func TestCopyMetadataIsReadableOnlyBySessionServingListenersAndExistingReaders(t
 			case <-testnats.Context(t).Done():
 				t.Fatal("copy metadata drew neither a response nor a grant refusal")
 			}
-			if user.name != "listener" && user.name != "static listener" && user.name != "edge" {
+			if user.name != "listener" {
 				return
 			}
 			for _, subject := range []string{
@@ -452,7 +421,7 @@ func TestTheWebhookListenersUsersCreateTheCIEventsStreamAndAreRefusedItsUpdate(t
 	}
 	users := []*user{
 		{role: "webhook listener", grant: natsgrant.WebhookListener("hook-a", storeWords)},
-		{role: "webhook listener host", grant: natsgrant.WebhookListenerHost("hook-b", storeWords)},
+		{role: "second webhook listener", grant: natsgrant.WebhookListener("hook-b", storeWords)},
 		{role: "listener", grant: natsgrant.Listener("box-a", storeWords)},
 	}
 	var granted []testnats.GrantedUser

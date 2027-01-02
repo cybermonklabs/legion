@@ -238,7 +238,7 @@ const calloutUsers = `"users": [
 
 const calloutJSON = `"callout": {"issuer": "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", "xkey": "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", "serviceUser": "example-auth"}`
 
-const startScriptWithout = `set -eu; printf '%s' '# x
+const startScript = `set -eu; printf '%s' '# x
 authorization {
   users: [
     # example-hub
@@ -248,9 +248,18 @@ authorization {
     # example-auth
     {"nkey": "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "permissions": {"publish": {"allow": ["$SYS._INBOX.>"]}, "subscribe": {"allow": ["$SYS.REQ.USER.AUTH"]}}}
   ]
+  auth_callout {
+    issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G"
+    auth_users: ["UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5", "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN"]
+    xkey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL"
+  }
+  timeout: 2
 }
 # example-sessions: a client presenting no credential becomes this user
 no_auth_user: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"
+# a replica of the auth service that answers nothing is dropped from the callout'"'"'s queue group within 80 s
+ping_interval: "20s"
+ping_max: 2
 ' > /tmp/n.conf; exec nats-server --config /tmp/n.conf -js`
 
 // If this test fails because it is brittle, delete it.
@@ -273,30 +282,8 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 		if code != 0 || stderr != "" {
 			t.Fatalf("exit %d, stderr %q; want 0 and no stderr", code, stderr)
 		}
-		want := strings.Replace(startScriptWithout, "  ]\n}\n", "  ]\n"+
-			"  auth_callout {\n"+
-			`    issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G"`+"\n"+
-			`    auth_users: ["UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5", "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN"]`+"\n"+
-			`    xkey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL"`+"\n"+
-			"  }\n"+
-			"  timeout: 2\n"+
-			"}\n", 1)
-		want = strings.Replace(want, "\n' > /tmp/n.conf", "\n"+
-			`# a replica of the auth service that answers nothing is dropped from the callout'"'"'s queue group within 80 s`+"\n"+
-			`ping_interval: "20s"`+"\n"+
-			"ping_max: 2\n"+
-			"' > /tmp/n.conf", 1)
-		if stdout != want {
-			t.Errorf("stdout:\n%s\nwant:\n%s", stdout, want)
-		}
-	})
-	t.Run("without a callout", func(t *testing.T) {
-		stdout, stderr, code := render(t, `{`+calloutUsers+`, "noAuthUser": "example-sessions"}`)
-		if code != 0 || stderr != "" {
-			t.Fatalf("exit %d, stderr %q; want 0 and no stderr", code, stderr)
-		}
-		if stdout != startScriptWithout {
-			t.Errorf("stdout:\n%s\nwant:\n%s", stdout, startScriptWithout)
+		if stdout != startScript {
+			t.Errorf("stdout:\n%s\nwant:\n%s", stdout, startScript)
 		}
 	})
 	refused := func(t *testing.T, authorization, want string) {
@@ -307,6 +294,12 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 			t.Errorf("exit %d, stdout %q, stderr %q; want exit 2, no stdout and stderr %q", code, stdout, stderr, want)
 		}
 	}
+	t.Run("an authorization without a callout is refused", func(t *testing.T) {
+		refused(t, `{`+calloutUsers+`, "noAuthUser": "example-sessions"}`,
+			"callout is required: a session gets its messages only through a login that the auth service gives it, "+
+				"so on a hub with no auth service it gets none, and nothing says why; give callout the issuer and the xkey of the auth service, "+
+				"and serviceUser, the entry of users that the auth service connects as")
+	})
 	t.Run("a callout without an xkey is refused", func(t *testing.T) {
 		refused(t, `{`+calloutUsers+`, "callout": {"issuer": "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", "serviceUser": "example-auth"}}`,
 			"callout.xkey is required: without it nats-server sends each connecting client's token to the auth service unsealed, on $SYS.REQ.USER.AUTH")

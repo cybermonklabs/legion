@@ -4,18 +4,14 @@ The module `github.com/sjawhar/envoy` in `packages/envoy` holds the transport, t
 The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the Pulumi components that deploy them.
 `ARCHITECTURE.md` holds the components, their dependency rules and their architecture notes, and `AGENTS.md` holds the local checks and the traps of a change here.
 
-A kept message at the size limit, or so near it that the longer id past another message under its key does not fit, can arrive twice if its sender sends it again.
-One exception: a message whose key has the form that the listener mints, whether its sender or Envoy chose the key, and which is so near the limit that only a form under its event id would fit, ends at once with a letter that says it was too large.
-A repeat under any other key also arrives again where somebody deleted the copy that the holder got from the stream.
-
 ## The programs that ship
 
 | Program | Built from | Shipped in |
 | --- | --- | --- |
-| `envoy-listener` | [`cmd/listener`](cmd/listener/README.md#run-model-an-active-pod-and-standbys) | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
+| `envoy-listener` | [`cmd/listener`](cmd/listener/README.md#run-model) | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
 | `envoy-role-service` | `cmd/role-service` | the Envoy image |
 | `envoy-probe` | `cmd/envoy-probe` | the Envoy image |
-| `envoy-admin` | `cmd/envoy-admin` ([session mail](deploy/session-mail.md), [session move](deploy/session-move.md)) | the Envoy image |
+| `envoy-admin` | `cmd/envoy-admin` ([session mail](deploy/session-mail.md)) | the Envoy image |
 | `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
 | `envoy-broker` | `cmd/cipherd` | the Envoy image |
 | `agent-secrets` | `cmd/cipher` | the Envoy image, and the `agent-secrets` archives of each `legion-envoy-v` release |
@@ -83,16 +79,6 @@ On a pull request, GitHub's `ci` job runs the small tests of each changed Bazel 
 On each of the merge bot's staging pushes it runs the affected `small` tests.
 The deployment runs the full suite, with the tests that need Docker, on `main` and on a schedule of its own: `docs/deployment.md`, "The full run of `main`".
 
-The listener's mode-dependent answer-order tests run full walks in the parts of `listener_order_norace_test`.
-Their race parts run the reduced scopes; `-short` is a developer cut, not the plain CI workload.
-Each worker reuses metric registrations only after the preceding order's work drains, reads real counter deltas, and keeps fresh relay state and absolute gauges for every order.
-Four larger full walks are split by disjoint layout or scope groups into additional top-level plain tests, and `orderSplits` deals the orders of each of the six largest walks to two tests.
-Each of the two lists every order in the same sequence and plays its own blocks of them; the digests of the list that they log are equal.
-The plain parts and `consumernames_found_none_walk_test` run with `GOGC=400`: a walk makes garbage at a high rate, and fewer collections shorten it.
-
-The last parts of `listener_order_norace_test` and `consumernames_found_none_walk_test` walk every short order of the calls that reach the restart count.
-[The walks of the restart count](docs/restart-walks.md) says how they work and lists what they leave out.
-
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
 `bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.
 An amd64 Linux host checks the intake receiver's image archives for amd64 and arm64. The amd64 test also starts the packaged receiver and checks help, readiness and a signed delivery.
@@ -112,93 +98,6 @@ bazel test //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_
 Each test that calls `storetest.Restore` or `storetest.RequireClients`, such as the `TestEachReadOfABlockTextAnswersItsVersion` of five packages under `internal/dispatch`, runs a `pg_dump` and a `pg_restore` that can read the server's version, and fails without them; `storetest.RequireClients` says where it looks for them.
 
 Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test run to share Quint traces across replay packages and fault trees.
-
-## The edge listener's deployment
-
-The edge listener is the listener that `ENVOY_EDGE_PROJECTS` sets, which an outside person's agents reach Envoy through.
-`cmd/listener/project_scope.go` holds its rules.
-`cmd/listener/edge_frames.go` holds the frame rules, and `cmd/listener/edge_forwarded.go` reads the caller's address, as it does on every listener for a peer in `ENVOY_TRUSTED_PROXY_RANGES` (`deploy/README.md`).
-`readyzHandler` (`cmd/listener/starting_gate.go`) serves `/readyz`.
-That code does not show these limits, which the deployment sets:
-
-- `/metrics` and `/healthz` answer on the edge's port with no credential, so the edge's public route forwards `/v1/` alone.
-  The edge's load balancer health check reads `/readyz`, and the deployment's health-check policy for the edge names that path.
-
-- Only Google's Application Load Balancer may front the edge port.
-  Google's proxy Network Load Balancers send from the same ranges and append no `X-Forwarded-For`, and so would a sidecar in front of the edge port; behind either, a client would write the entry the edge keys on.
-
-- An IPv6 caller's subnet key is not a per-person ceiling: a caller with a larger allocation has multiple buckets.
-
-## Recovering a session whose registration key is lost
-
-A registration that presents a key the known-session record does not hold is refused `403 changing the registration principal requires its current key, its current proof, or a token of the person it names`.
-A session restored on another machine of the person whose own principal recorded the key registers again with no proof, and needs none of this.
-
-A record whose key a `named:` principal recorded is the case that needs an operator.
-That principal is what a project entry's token writes, and a machine configured to act for a project and a person writes the same string, so the listener cannot tell the two apart and keeps the key against both.
-The person's own token is therefore refused, and a session restored from a build that stored no proof has none to present.
-
-Recovery is an operator action, not a step the refused caller takes: the refusal establishes that a caller presented no key and no proof, and nothing in it establishes who owns the session.
-So the owner asks an operator, and the operator decides.
-
-Before deleting anything, establish two things: that the person asking owns the name, and that you can keep every other eligible registration out for the whole window below.
-The broker holds the session name against a principal of its own, with an expiry, and these deletes touch neither: read both with `select principal, expires_at from oauth_session_bindings where session = '<session-id>'` against the broker's database.
-Go on only where that row is still live, `expires_at` in the future, **and** its principal is the person asking (`person:<login>`, or a `named:` or `consented:` principal of that login).
-An expired row names its last holder and holds nothing: `bindSession` lets any principal take a row whose `expires_at` has passed (`internal/cipher/oauthstore/session_bindings.go`), so a matching principal on an expired row is no evidence of ownership.
-Then stop every process that registers that id except the one being restored, the old machine's session among them: a client that is still retrying is eligible to register, and the deletes give it the same opening they give the owner.
-
-The recovery is two commands, run by an operator whose NATS user reaches the hub's `envoy_known_sessions` and `envoy_sessions` buckets:
-
-```sh
-nats kv del envoy_known_sessions <session-id>
-nats kv del envoy_sessions <session-id>
-```
-
-The first deletes the known-session record, and the second the entry of the session's last registration.
-Where no record holds the session's key, the listener judges a caller by that entry, so while the entry stands a new key is answered `503` with `Retry-After: 1`.
-Two hours after the session's last registration or role claim the entry counts for nothing, and the second command then changes nothing.
-
-The session's next registration then records its new key and returns a fresh proof, and rebuilds the record's topics and scope from that registration.
-Delete the record and the entry; never write one by hand, since nothing verifies that a written copy is the session's last registration.
-
-The two deletes remove the listener's key binding alone.
-The broker's own hold on the name stays, and the listener does not read it, so from the second delete until the readback below agrees **any** caller whose broker token names that session id may take the key: the owner's restored process, the old machine still retrying, and a pod or box of another principal whose token names the id.
-A member's promotion leaves the session's old token and its new one both live, so either can register.
-Nothing in the code fences that window, and the first registration to land does not close it: a later registration of the same person takes the key again with no proof, and a different eligible caller that lands first leaves the owner refused `403`.
-So this reset belongs to an operator who can establish exclusive registration of that session id and hold it from the first delete until the readback agrees.
-An operator who cannot establish that deletes nothing: the session waits for a recovery that fences the window.
-
-Then check what the bucket's **leader** holds, which is the only authority on what landed.
-`nats req` answers with the JetStream envelope rather than the record, and the record is base64 in `.message.data`, so decode it:
-
-```sh
-nats req --raw '$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions' \
-  '{"last_by_subj":"$KV.envoy_known_sessions.<session-id>"}' |
-  jq 'if .error.err_code == 10037 then {state:"no_record"}
-      elif .error then error(.error.description // "leader read failed")
-      elif .message.data then .message.data | @base64d | fromjson | {principal, key_thumbprint}
-      elif ((.message.hdrs // "") | @base64d | contains("KV-Operation: DEL\r\n")) then {state:"deleted_wait_for_registration"}
-      else error("leader reply has no registration record") end'
-```
-
-Judge nothing by the exit status: the CLI exits 0 on a leader reply that carries an error, `no message found` (`err_code` 10037) among them, so a shell that tests `$?` reads "this session has no record" as success.
-The branches above are the check.
-
-Read the leader, not `nats kv get`: that sends a direct get, which a copy that is behind answers, so it can still show the key from before the recovery after the recovery has landed.
-`internal/bus/kv_leader_read_test.go` holds the two apart, `Get` to the direct get and `GetFromLeader` to this stream message get, and says why: "a copy that is behind answers one".
-Where `nats kv get` is used for anything here it needs `--raw`, since without it the CLI prints `Showing first 120 bytes of <size>, use --raw for full data` and stops before both fields; it is still a direct get, so it decides nothing.
-
-`{"principal": ..., "key_thumbprint": ...}` is the answer to judge: `principal` must be the owner's and `key_thumbprint` the key the restored process now holds, and that process has the `registration_proof` its registration answered.
-`no_record` and `deleted_wait_for_registration` are neither success nor a taken window: the first delete landed and the restored process has not registered yet.
-Hold the isolation, let it register, and read again; send no further delete for either.
-Where its registration is still answered `503` for an entry that names another caller, the entry's delete has not landed, and only that one is sent again.
-A recovery writes no `listener re-keyed a session's registration` line: that line records a key **replaced** on a record that held one, and this path leaves no record to replace.
-
-A record that names another principal or another key ends the procedure: stop, and delete nothing more.
-Never answer such a reading with another delete.
-Exclusivity was established before the first two, so this means either that assumption broke or this read came before the restored registration, and a delete on the second case throws away the key the owner has just restored.
-Wait for the restored process's next registration and read the leader again.
-Only where the leader then still names another principal is the window taken: find that process, stop it, and start this procedure again from the holder check.
 
 ## Local end-to-end
 

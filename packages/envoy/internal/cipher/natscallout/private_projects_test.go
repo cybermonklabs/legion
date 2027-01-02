@@ -23,8 +23,8 @@ func dispatchAnswer(machineID string) natsgrant.Permissions {
 	return grant
 }
 
-func roleListenerAnswer(machineID string, projects ...string) natsgrant.Permissions {
-	scope, err := natsgrant.RoleListenerScope(machineID, len(projects) == 0, projects)
+func roleListenerAnswer(machineID string) natsgrant.Permissions {
+	scope, err := natsgrant.RoleListenerScope(machineID, true, nil)
 	if err != nil {
 		panic(err)
 	}
@@ -35,23 +35,16 @@ func roleListenerAnswer(machineID string, projects ...string) natsgrant.Permissi
 	return calls
 }
 
-func edgeAnswer(t testing.TB, machineID string, projects ...string) natsgrant.Permissions {
-	t.Helper()
-	grant, err := natsgrant.Edge(machineID, projects)
-	require.NoError(t, err)
-	return joined(grant, roleListenerAnswer(machineID, projects...))
-}
-
 func listenerAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.Listener(machineID, natslayout.StoreAccountWords())
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
-	return joined(joined(grant, natsgrant.RolePassListener()), roleListenerAnswer(machineID))
+	return joined(grant, roleListenerAnswer(machineID))
 }
 
 func webhookListenerAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.WebhookListener(machineID, natslayout.StoreAccountWords())
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
-	return joined(joined(grant, natsgrant.RolePassListener()), roleListenerAnswer(machineID))
+	return joined(grant, roleListenerAnswer(machineID))
 }
 
 func dispatchListenerAnswer(machineID string) natsgrant.Permissions {
@@ -84,7 +77,7 @@ func reachedPrivateProjectsSubjects(grant natsgrant.Permissions) []string {
 
 func TestOnlyDispatchTheListenersAndTheSessionWatchReachThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
-	listenerCalls := slices.Concat(natsgrant.PrivateProjectsRead(), []string{"_INBOX_envoy.role-service.>"}, roleListenerAnswer("m").Publish)
+	listenerCalls := slices.Concat(natsgrant.PrivateProjectsRead(), roleListenerAnswer("m").Publish)
 	for _, row := range []struct {
 		kind       config.NATSServiceKind
 		static     natsgrant.Permissions
@@ -95,7 +88,7 @@ func TestOnlyDispatchTheListenersAndTheSessionWatchReachThePrivateProjectsBucket
 		{config.NATSDispatch, natsgrant.Dispatch("m", natslayout.StoreAccountWords()), dispatchAnswer("m"), append(natsgrant.PrivateProjectsWrite(), "envoy.roles.v1.send.dispatch.m", "envoy.roles.v1.read.dispatch.m"), true},
 		{config.NATSListener, natsgrant.Listener("m", natslayout.StoreAccountWords()), listenerAnswer("m"), listenerCalls, false},
 		{config.NATSWebhookListener, natsgrant.WebhookListener("m", natslayout.StoreAccountWords()), webhookListenerAnswer("m"), listenerCalls, false},
-		{config.NATSDispatchListener, natsgrant.DispatchListener("m", natslayout.StoreAccountWords()), dispatchListenerAnswer("m"), slices.Concat(natsgrant.PrivateProjectsRead(), roleListenerAnswer("m").Publish), false},
+		{config.NATSDispatchListener, natsgrant.DispatchListener("m", natslayout.StoreAccountWords()), dispatchListenerAnswer("m"), listenerCalls, false},
 	} {
 		t.Run(string(row.kind), func(t *testing.T) {
 			t.Parallel()
@@ -118,9 +111,6 @@ func TestOnlyDispatchTheListenersAndTheSessionWatchReachThePrivateProjectsBucket
 			require.Equal(t, []string{
 				"$JS.API.STREAM.INFO.KV_envoy_private_projects",
 				"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
-				"$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.watch.$KV.envoy_private_projects.>",
-				"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.watch",
-				"$JS.FC.KV_envoy_private_projects.watch.1",
 			}, reached, "a listener's answer reaches more of the bucket than its reads")
 			require.Nil(t, guard(config.GlobalNATSAccount, Decision{Grant: grant}))
 		})
@@ -152,7 +142,6 @@ func TestOnlyDispatchTheListenersAndTheSessionWatchReachThePrivateProjectsBucket
 		}
 		got := map[string][]string{}
 		answers := serviceAnswers(t)
-		require.Contains(t, answers, string(config.NATSEdgeListener), "the walk reads no answer to the edge listener")
 		for name, grant := range answers {
 			if reached := reachedPrivateProjectsSubjects(grant); len(reached) > 0 {
 				got[name] = reached

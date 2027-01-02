@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -37,7 +38,7 @@ func protectedInventory(t testing.TB, projects, machines []string) *natsgrant.Pr
 func fixtureInventory(t testing.TB) *natsgrant.ProtectedConsumers {
 	t.Helper()
 	return protectedInventory(t, []string{"INFRA", "AB2", "EXAMPLE", "SECOND", "PRIV", "PRIVA", "PRIVB", "ACME", "FIXTURE"},
-		[]string{"example-machine", "other-machine", "example-hub", "example-webhook", "example-dispatch", "edge-a", "fixture-listener"})
+		[]string{"example-machine", "other-machine", "example-hub", "example-webhook", "example-dispatch", "fixture-listener"})
 }
 
 func protectedHold(t *testing.T, phase natsgrant.OperatorPhase) *HoldView {
@@ -87,60 +88,43 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			var denied, kept []string
 			unchanged := true
 			switch kind {
-			case config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener:
+			case config.NATSListener, config.NATSWebhookListener, config.NATSDispatchListener:
 				entry.MachineID = "example-machine"
-				owner = natsgrant.SessionListenerOwner(entry.MachineID)
-				denied = []string{
-					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project",
-					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project%2",
-					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-AB2-dispatch",
-					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-other-machine",
-					"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.listener-example-machine",
-					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
-					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
-					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+				for _, durable := range []string{
+					"legion-go-INFRA-wake-project", "legion-go-INFRA-wake-project%2", "legion-go-AB2-dispatch",
+					"listener-example-machine", "listener-other-machine", "theorem-session-watch-wake",
+				} {
+					denied = append(denied, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable+".>",
+						"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS."+durable)
 				}
-				kept = []string{"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-example-machine"}
-				if kind == config.NATSEdgeListener {
-					entry.AllProjects, entry.Projects = false, []string{"INFRA"}
-					owner = natsgrant.ListenerPairOwner(entry.MachineID)
-					denied = append(denied, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
-				} else {
-					repairs := []string{
-						"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
-						"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
-						"$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>",
-					}
-					if kind == config.NATSWebhookListener {
-						owner = natsgrant.WebhookListenerOwner(entry.MachineID)
-						kept = append(kept, repairs...)
-					} else {
-						denied = append(denied, repairs...)
-					}
-					kept = append(kept, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
-						"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g32",
-						"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.NextRetentionDurable)
+				upkeep := []string{
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g32",
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + bus.NextRetentionDurable,
+				}
+				repairs := []string{
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+				}
+				switch kind {
+				case config.NATSListener:
+					owner, kept, denied = natsgrant.SessionListenerOwner(), upkeep, append(denied, repairs...)
+				case config.NATSWebhookListener:
+					owner, kept = natsgrant.WebhookListenerOwner(), append(upkeep, append(repairs, "$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>")...)
+				default:
+					denied = slices.Concat(denied, upkeep, repairs)
 				}
 				unchanged = false
 			case config.NATSDispatch:
 				entry.MachineID = "example-machine"
-				owner = natsgrant.DispatchOwner(entry.MachineID)
+				owner = natsgrant.DispatchOwner()
 				kept = []string{
-					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine",
-					"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-machine.>",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
 					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
 					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.ACK.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.>",
-				}
-			case config.NATSDispatchListener:
-				entry.MachineID = "example-machine"
-				owner = natsgrant.ListenerPairOwner(entry.MachineID)
-				kept = []string{
-					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine",
-					"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-machine.>",
 				}
 			case config.NATSTopology:
 				owner = natsgrant.TopologyOwner()
@@ -369,7 +353,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	configOf := func(name string) jetstream.ConsumerConfig {
-		return jetstream.ConsumerConfig{Durable: name, FilterSubject: bus.DispatchTopicPrefix + "protected.fixture", AckPolicy: jetstream.AckExplicitPolicy}
+		return jetstream.ConsumerConfig{Durable: name, FilterSubjects: []string{bus.DispatchTopicPrefix + "protected.fixture", bus.DispatchTopicPrefix + "protected.second"}, AckPolicy: jetstream.AckExplicitPolicy}
 	}
 	for _, name := range []string{"legion-go-INFRA-wake-project", "delivery-events"} {
 		_, err := adminJS.CreateConsumer(t.Context(), bus.Stream, configOf(name))
@@ -378,14 +362,11 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	var services []config.NATSService
 	tokens := map[string]platformToken{}
 	now := time.Now()
-	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener, config.NATSDispatch, config.NATSDaemon, config.NATSTopology, config.NATSOperator} {
+	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDaemon, config.NATSTopology, config.NATSOperator} {
 		account := "system:serviceaccount:example-ns:" + string(kind)
 		entry := config.NATSService{Kind: kind, Account: inCluster(account), AllProjects: true}
-		if slices.Contains([]config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener, config.NATSDispatch}, kind) {
+		if slices.Contains([]config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch}, kind) {
 			entry.MachineID = "example-machine"
-		}
-		if kind == config.NATSEdgeListener {
-			entry.AllProjects, entry.Projects = false, []string{"INFRA"}
 		}
 		services = append(services, entry)
 		tokens[string(kind)] = platformToken{account: account, issued: now, expiry: now.Add(time.Hour)}
@@ -402,9 +383,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	connect := func(t *testing.T, kind string) *operatorConn {
 		t.Helper()
 		inbox := ""
-		if kind == "edge-listener" {
-			inbox = natsgrant.EdgeInboxPrefix("example-machine")
-		} else if kind == "operator" {
+		if kind == "operator" {
 			inbox = natsgrant.OperatorInbox
 		} else if kind == "topology" {
 			inbox = natsgrant.TopologyInbox
@@ -433,58 +412,44 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 		require.NoError(t, err)
 		require.Positive(t, state.AckFloor.Consumer)
 	}
-	for _, kind := range []string{"listener", "webhook-listener", "edge-listener", "dispatch"} {
+	next := map[string]any{"batch": 1, "no_wait": true}
+	const (
+		foreignPull = "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project"
+		repairsPull = "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs"
+	)
+	for _, kind := range []string{"listener", "webhook-listener"} {
 		t.Run(kind, func(t *testing.T) {
 			client := connect(t, kind)
-			if kind != "dispatch" {
-				client.refused(t, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project", nil)
-				_, err := adminJS.Consumer(t.Context(), bus.Stream, "legion-go-INFRA-wake-project")
-				require.NoError(t, err)
-			}
-			if kind == "dispatch" {
-				inbox := nats.NewInbox()
-				sub, err := client.SubscribeSync(inbox)
-				require.NoError(t, err)
-				defer sub.Unsubscribe()
-				succeeds(t, client.Conn, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine",
-					map[string]any{"stream_name": bus.Stream, "config": nats.ConsumerConfig{
-						Durable: "listener-example-machine", FilterSubject: bus.DispatchTopicPrefix + "protected.dispatch",
-						DeliverSubject: inbox, AckPolicy: nats.AckExplicitPolicy,
-					}})
-				_, err = adminJS.Publish(t.Context(), bus.DispatchTopicPrefix+"protected.dispatch", []byte("dispatch message"))
-				require.NoError(t, err)
-				message, err := sub.NextMsgWithContext(testnats.Context(t))
-				require.NoError(t, err)
-				_, err = client.RequestWithContext(testnats.Context(t), message.Reply, []byte("+ACK"))
-				require.NoError(t, err)
-				legacyJS, err := admin.JetStream(testnats.MaxWait(t))
-				require.NoError(t, err)
-				state, err := legacyJS.ConsumerInfo(bus.Stream, "listener-example-machine", nats.Context(testnats.Context(t)))
-				require.NoError(t, err)
-				require.Positive(t, state.AckFloor.Consumer)
+			client.refused(t, foreignPull, next)
+			succeeds(t, client.Conn, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+				map[string]any{"stream_name": bus.Stream, "config": bus.ClickHouseDurableConfig()})
+			js, err := jetstream.New(client.Conn, testnats.RequestTimeout(t))
+			require.NoError(t, err)
+			lists, err := js.CreateConsumer(t.Context(), bus.Stream,
+				jetstream.ConsumerConfig{Name: "lists-" + kind, FilterSubject: native.SessionListPrefix + ">", AckPolicy: jetstream.AckNonePolicy})
+			require.NoError(t, err)
+			_, err = adminJS.Publish(t.Context(), native.SessionListPrefix+"example."+kind, []byte("example list"))
+			require.NoError(t, err)
+			batch, err := lists.Fetch(1, jetstream.FetchMaxWait(testwait.Remaining(t, time.Second)))
+			require.NoError(t, err)
+			message, ok := <-batch.Messages()
+			require.True(t, ok, "no list: %v", batch.Error())
+			require.Equal(t, "example list", string(message.Data()))
+			if kind == "listener" {
+				client.refused(t, repairsPull, next)
 			} else {
-				acknowledge(t, client, "listener-example-machine")
-				require.NoError(t, adminJS.DeleteConsumer(t.Context(), bus.Stream, "listener-example-machine"))
-			}
-			if kind == "listener" || kind == "webhook-listener" {
-				js, err := jetstream.New(client.Conn, testnats.RequestTimeout(t))
-				require.NoError(t, err)
-				_, err = js.CreateOrUpdateConsumer(t.Context(), bus.Stream, configOf("clickhouse-notifications"))
-				require.NoError(t, err)
-				if kind == "listener" {
-					_, err = js.CreateConsumer(t.Context(), bus.Stream, configOf("ses_protected_fixture"))
-					require.NoError(t, err)
-					require.NoError(t, js.DeleteConsumer(t.Context(), bus.Stream, "ses_protected_fixture"))
-					client.refused(t, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs", map[string]any{"batch": 1, "no_wait": true})
-				} else {
-					acknowledge(t, client, "listener-ci-repairs")
-				}
+				acknowledge(t, client, "listener-ci-repairs")
 			}
 		})
 	}
+	t.Run("dispatch", func(t *testing.T) {
+		client := connect(t, "dispatch")
+		client.refused(t, foreignPull, next)
+		acknowledge(t, client, "merge-bot-runner-events")
+	})
 	t.Run("daemon", func(t *testing.T) {
 		client := connect(t, "daemon")
-		client.refused(t, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.delivery-events", map[string]any{"batch": 1, "no_wait": true})
+		client.refused(t, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.delivery-events", next)
 		client.refused(t, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project", nil)
 		acknowledge(t, client, "legion-go-INFRA-wake-project")
 	})
@@ -514,15 +479,15 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 		})
 	}
 	t.Logf("slowest protected-consumer client connect: %s", slowest)
-	t.Run("inventory without INFRA admits the listener delete", func(t *testing.T) {
+	t.Run("inventory without INFRA admits the listener's pull", func(t *testing.T) {
 		service.Close()
 		settings.Protected = protectedInventory(t, projects[1:], machines)
 		startServiceWith(t, settings, deps, Decide)
 		client := connect(t, "listener")
-		js, err := jetstream.New(client.Conn, testnats.RequestTimeout(t))
+		_, err := adminJS.Publish(t.Context(), bus.DispatchTopicPrefix+"protected.fixture", []byte("example message"))
 		require.NoError(t, err)
-		require.NoError(t, js.DeleteConsumer(t.Context(), bus.Stream, "legion-go-INFRA-wake-project"))
-		_, err = adminJS.Consumer(t.Context(), bus.Stream, "legion-go-INFRA-wake-project")
-		require.ErrorIs(t, err, jetstream.ErrConsumerNotFound)
+		message, err := client.RequestWithContext(testnats.Context(t), foreignPull, encoded(t, next))
+		require.NoError(t, err)
+		require.Equal(t, "example message", string(message.Data))
 	})
 }

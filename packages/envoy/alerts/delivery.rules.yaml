@@ -15,12 +15,12 @@ rules:
 
   - name: envoy_probe_stopped
     summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
-    expr: 'time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role|native_session"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])'
+    expr: 'time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m])'
     for: 0s
     params:
       seconds:
         value: 120
-        reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too. A probe without a third session serves no native_session series, so that path neither fires nor counts as absent. With one, that path's gauge starts at the time at which the probe started, so the first deploy of the session does not fire.
+        reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape. The absent clause fires where that range holds no sample, which is so 10 minutes after the probe's process ended, and where no probe has run yet. A probe whose sends the listener refuses has no accepted send, so it fires too. The gauge starts at the time at which the probe started, so a new probe has the 2 minutes for its first accepted send. Both clauses keep the label path, so a probe that ended stays one alert.
 
   - name: envoy_probe_native_heartbeat_unanswered
     summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
@@ -29,7 +29,7 @@ rules:
     params:
       standing:
         value: 0
-        reason: The gauge is 0 while the session's last heartbeat stands, and otherwise the send time of its first heartbeat with no answer, or the moment from which it could send none. A probe with no such session, and one whose session the broker does not offer the native path, serve no sample, so neither fires.
+        reason: The gauge is 0 while the session's last heartbeat stands, and otherwise the send time of its first heartbeat with no answer, or the moment from which it could send none. A probe whose session the broker does not offer the native path serves no sample, so it does not fire.
       seconds:
         value: 80
         reason: The rule fires at most 80 s, and one 30-second evaluation, after the first heartbeat with no answer, so within 110 s and inside 2 minutes. The 10-second scrape that first carries the send time comes inside the 80 s. The read service has about 70 s to answer one of the session's next tries, which are at most 40 s apart, before the alert, since the last scrape can be 10 s old. The 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker.

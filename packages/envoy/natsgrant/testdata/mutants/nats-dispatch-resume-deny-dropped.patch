@@ -4,12 +4,11 @@
 # must fail: TestEachGrantDeniesTheLanesItDoesNotPublish
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -746,7 +746,7 @@
+@@ -332,7 +332,6 @@
  	return built(Permissions{
- 		Publish:     publish,
- 		Subscribe:   subscribe,
--		PublishDeny: append(listener.PublishDeny, resumeLane),
-+		PublishDeny: listener.PublishDeny,
+ 		Publish:       publish,
+ 		Subscribe:     subscribe,
+-		PublishDeny:   []string{resumeLane},
+ 		SubscribeDeny: []string{ciLane},
  	})
  }
- 

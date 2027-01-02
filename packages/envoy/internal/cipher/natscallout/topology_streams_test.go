@@ -32,7 +32,7 @@ func TestTheTopologyJobMakesAndUpdatesADeclaredStoreWhenStreamsAreOperatorMade(t
 		return slices.IndexFunc(topology.Declared(), func(store topology.Store) bool { return store.Name() == name })
 	}
 	const (
-		store      = "KV_" + topology.ListenerStateBucket
+		store      = "KV_" + topology.WebhookHandledBucket
 		undeclared = "KV_" + bus.InterestBucket
 	)
 	require.GreaterOrEqual(t, declared(store), 0, "the topology table declares no %s", store)
@@ -40,10 +40,10 @@ func TestTheTopologyJobMakesAndUpdatesADeclaredStoreWhenStreamsAreOperatorMade(t
 	made := topology.Declared()[declared(store)].Config()
 	made.Replicas = 1
 	other := nats.StreamConfig{Name: undeclared, Subjects: []string{"$KV." + bus.InterestBucket + ".>"}}
-	require.Subset(t, listenerAnswer("example-hub").Publish, []string{"$JS.API.STREAM.CREATE." + store, "$JS.API.STREAM.UPDATE." + store},
-		"the listener's grant holds no create and update of %s for the setting to take out", store)
+	require.Subset(t, webhookListenerAnswer("example-webhook").Publish, []string{"$JS.API.STREAM.CREATE." + store, "$JS.API.STREAM.UPDATE." + store},
+		"the webhook listener's grant holds no create and update of %s for the setting to take out", store)
 
-	listener := connectService(t, url, hourLong(listenerAccount), "")
+	listener := connectService(t, url, hourLong(webhookListenerAccount), "")
 	job := connectService(t, url, hourLong(account), natsgrant.TopologyInbox)
 	succeedsAsTheJob := func(verb string, stream nats.StreamConfig) {
 		t.Helper()

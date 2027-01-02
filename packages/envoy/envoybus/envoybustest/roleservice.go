@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// ProvisionRoleStores makes each store of the role service that the server lacks, and leaves every role to the listeners.
+// ProvisionRoleStores makes each store of the role service that the server lacks, and gives every role to the service.
 func ProvisionRoleStores(js natsgo.JetStreamContext) error {
 	return rolestoretest.ProvisionOn(js)
 }

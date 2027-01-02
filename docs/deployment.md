@@ -1734,7 +1734,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `GIT_TERMINAL_PROMPT` | sets | `0`: a git in a pane must fail rather than wait at a prompt for a credential, since nobody is there to answer it. |
 | `ENVOY_URL` | sets | The Envoy address the pane's client dials. |
 | `ENVOY_NATS_URL` | sets | The NATS address the pane's Envoy client dials. |
-| `ENVOY_NATIVE_NATS_URL` | sets | The NATS address the pane's Envoy client dials when the Envoy listener puts its session on the native path; told only where the file names `native_nats_urls`. |
+| `ENVOY_NATIVE_NATS_URL` | sets | The NATS address the pane's Envoy client dials for its session's messages; told only where the file names `native_nats_urls`. |
 | `DISPATCH_URL` | sets | The deployment's Dispatch, where the pane's own Dispatch client talks; told only where the file names `dispatch_url`. |
 | `DISPATCH_TOKEN_FILE` | sets | The file holding the shared Dispatch bearer `dispatch_token_file` names, `<state_dir>/secrets/dispatch-token`, which boot writes once; told only where the file names `dispatch_url`, and never to an Oh My Pi pane under `dispatch_token_broker`, which trades for a token of its own session ([What a pane's Dispatch credential is](#what-a-panes-dispatch-credential-is)). |
 | `DISPATCH_TOKEN_BROKER` | sets | `1` on an Oh My Pi pane under `dispatch_token_broker`: the pane's `dispatch` reads no bearer and trades at the secrets broker for a token of its own session. |

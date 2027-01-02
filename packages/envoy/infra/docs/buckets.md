@@ -3,7 +3,8 @@
 [Envoy infrastructure](../README.md)
 
 `envoy-infra buckets` manages the operator-provisioned key-value buckets listed in `bus.CopiedBuckets`.
-For a replacement, the writer hold covers every `envoy-listener` in the deployment and every `envoy-dispatch` when the replacement includes `envoy_ci_state`.
+That is `envoy_ci_state` alone, the record of the checks of each pull request commit.
+For a replacement, the writer hold covers every `envoy-listener` and every `envoy-dispatch` in the deployment.
 The `check` command looks for the same writers before a restore.
 `create` can run while writers serve because it makes only absent buckets.
 
@@ -48,15 +49,15 @@ what the command and the restore after `check` send, and nothing more (`buckets.
   and `$JS.SNAPSHOT.RESTORE.KV_<B>.*`. No stream update and no stream delete: `create` raises and
   changes no bucket, and `recreate` refuses before it connects;
 - subscribe `_INBOX_envoy_buckets.>` alone, the prefix its replies take: a user that subscribes
-  `_INBOX.>` receives every other client's replies, sessions' push deliveries among them.
+  `_INBOX.>` receives every other client's replies.
 
 This static user lasts until the cutover to the auth service's callout, which replaces it.
 
 `create` makes every absent operator-managed bucket (or each `--bucket`), at `--replicas` copies or
 else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
 own configuration: `bus.CopiedBucketConfig` (`packages/envoy/internal/bus/stream.go`), the
-configuration the listeners' bus declares for it - file storage, one value a key, and the session
-bucket's 2 hours, the known sessions' 30 days and the CI state's 7 days of age. It reads each
+configuration the listeners' bus declares for it - file storage, one value a key, and 7 days of
+age. It reads each
 named bucket first, and changes no bucket that is there, so it can run again:
 
 - a bucket there at those copies with that configuration is present: the run prints
@@ -70,10 +71,8 @@ named bucket first, and changes no bucket that is there, so it can run again:
   (`bus.CopiedBucketStreamConfig`), field by field, both read as the server answers a stream's
   configuration (`bus.ServedStreamConfig`): every field nats-server 2.15 answers, `persist_mode`,
   `allow_atomic` and the other fields nats.go's legacy configuration drops among them. A field
-  this build's nats.go does not hold, as a newer server can answer, fails the read naming it. Two
-  values are not compared: the session bucket's age, which the listeners set from
-  `ENVOY_SESSION_MAX_AGE` on the running bucket, and the metadata nats-server writes on every
-  stream itself (its `_nats.` keys);
+  this build's nats.go does not hold, as a newer server can answer, fails the read naming it. One
+  value is not compared: the metadata nats-server writes on every stream itself (its `_nats.` keys);
 - a read the server does not answer fails the run with exit 1, and nothing is created;
 - a connection that reports no server version, as one that is not connected does, refuses the run
   with exit 1 before any read (`refused: the connection reports no server version`), and nothing
@@ -148,8 +147,9 @@ restore`. It needs an inventory of every place a writer runs, and refuses with e
   (`docker run --pid host`, compose's `pid: host`); without it the query reads the container's own
   processes, finds no listener among them and passes, proving nothing.
 - `--connz <url>`, a hub server's monitoring URL, adds to the check: each page of its
-  `/connz?auth=true` is read, and an open connection named `envoy-role-lane` (every listener opens
-  one) or `envoy-session-consumers` (or `dispatch`) blocks. An empty census proves nothing absent: a
+  `/connz?auth=true` is read, and an open connection named `envoy-role-lane`,
+  `envoy-session-consumers` or `dispatch` blocks. It misses a listener, whose connection is
+  named `envoy-listener <instance>`. An empty census proves nothing absent: a
   frozen process holds no connection.
 - `--first-deployment` adds that the server holds no `ENVOY_NOTIFICATIONS` stream and none of the
   buckets. It replaces none of the inventory: an empty server is no proof that no writer runs.
@@ -176,7 +176,7 @@ Use that hub's address for `<hub>` below:
 ```sh
 NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=<listener-seed-secret> \
     --project=<the deployment's project>) \
-  envoy-infra buckets create --break-glass --operator <you> --bucket envoy_sessions \
+  envoy-infra buckets create --break-glass --operator <you> --bucket envoy_ci_state \
   --nats nats://<hub>:4222
 ```
 
@@ -196,7 +196,7 @@ it is there with another, and nothing is updated or deleted. Besides:
 The shared listener creates the `ENVOY_NOTIFICATIONS` stream when it starts.
 It creates it at the deployment's replica count, `ENVOY_NATS_REPLICAS` (1 to 5, default 1).
 It raises the stream and each bucket it finds with fewer copies, at start and every 30 seconds after.
-A listener with `ENVOY_STREAMS_OPERATOR_MADE=1` creates and raises none of them: the hub's session listener, which runs without it, makes the stream.
+A listener with `ENVOY_STREAMS_OPERATOR_MADE=1` creates and raises none of them: a listener that runs without it makes the stream.
 Give every shared listener the same count.
 JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
 Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
@@ -204,35 +204,28 @@ More than one replica requires clustered NATS.
 Use `aws:NatsService` with three members or `gcp:ClusteredNatsHub`.
 On a single server, the listener stays unready and logs `start refused by the NATS cluster's state; retrying` with the requested replica count.
 
-The operator-managed key-value buckets are `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, and `envoy_ci_state`.
+The operator-managed key-value bucket is `envoy_ci_state`.
 Deployments with automatic provisioning run `envoy-infra buckets create` before starting the listener.
 For other deployments, run the command as described under [first deployment](#first-deployment-replacement-and-restore).
-Deleting a bucket loses the writes it acknowledged.
-A listener can serve without `envoy_known_sessions`.
-Missing required buckets affect startup, writes, and health checks.
+Deleting it loses the writes it acknowledged.
+A listener without the GitHub route does not use it.
+Where it is missing, a listener with the route behaves so:
 
-- a start waits for each missing required bucket with every route answering 503.
+- a start waits for it with every route answering 503.
   A read the grant refuses waits out the shared backoff before the listener asks again.
   A read that fails for another reason holds that turn and is made again on the next;
 - a running listener answers 503 to every write that needs a missing bucket, and serves reads from
-  its last copy for at most the copy's stale bound, two minutes for these buckets
+  its last copy for at most the copy's stale bound, two minutes for this one
   (`internal/kvwatch/serving.go`), after which they answer 503 too;
-- `/healthz` answers 503 `"waiting"` naming the buckets under `"missing_buckets"` while a start
-  waits for them, so every probe that reads its status takes the listener out of service: a Docker
+- `/healthz` answers 503 `"waiting"` naming it under `"missing_buckets"` while a start
+  waits for it, so every probe that reads its status takes the listener out of service: a Docker
   or compose health check reads it unhealthy, `docker compose up --wait` and the docker provider's
   wait fail, and a readiness probe takes it out of rotation. A running listener whose bucket goes
   missing answers 200 `"degraded"` naming it under `"missing_buckets"` while every other check
   passes, and 503 when any other check fails. Every check, every 30 seconds, logs the ERROR
   `listener KV bucket is missing` with the bucket's name, until a read confirms the bucket is back.
   The AWS listener's `bucket-missing` alarm pages on that line, and the listener's
-  `envoy_kv_buckets_missing` gauge counts the buckets missing;
-- `envoy_known_sessions` missing, at the start or later, holds no start and fails no request: no
-  delivery depends on its store. `/healthz` answers 200 `"degraded"` naming it under
-  `"missing_buckets"` (the gauge counts it), the listener logs it once at WARN and never the ERROR
-  above (the AWS listener's `bucket-missing` alarm also raises on that WARN), and the known-session
-  store answers no 30-day record and writes none, so a registration is answered, a publish carries
-  no recipient count, and a send to a session with no registry entry answers 404. The store opens
-  the bucket within a check of the operator creating it, with no restart.
+  `envoy_kv_buckets_missing` gauge counts it.
 
 ## First deployment, replacement and restore
 
@@ -272,47 +265,7 @@ Missing required buckets affect startup, writes, and health checks.
   own, stops that `create` with exit 1, a `differs:` line naming each difference, and nothing is
   created, the missing buckets included: run it again with a `--bucket` for each bucket the restore
   did not bring, which leaves the restored ones as they are.
-  If the restore brought `envoy_roles`, run `envoy-listener raise-holder-epochs` next, while every
-  listener is still at zero ([Raise the role claims' epochs](#raise-the-role-claims-epochs-after-a-restore)).
   Start the writers after both commands succeed.
   Break-glass creates only missing buckets and cannot replace `check` or authorize a restore.
   Nothing holds the checked state through the restore.
   That is the "unheld restore" the command warns of.
-- **A hub moving from a listener that created its buckets:** such a listener created
-  `envoy_known_sessions` the first time it opened it once its NATS user held that bucket's grant,
-  which `envoy-infra` 10.33.0 is the first release to render, and a hub without that grant holds
-  no such bucket. A listener of this release serves without it, so the order is: first every
-  listener of the hub runs this release, read from the running images, so no listener can create
-  the bucket; then the users' render that carries the bucket's grant (`envoy-infra` 10.33.0 or
-  later) is applied; then the bucket is created once, at the hub's copies (three on a clustered
-  hub), as the deployment settles it (the break-glass create below creates only a missing bucket,
-  with no listener stopped, and runs as a listener's user, so it needs that grant), and `nats
-  stream info KV_envoy_known_sessions` reads every copy.
-  Once the grant covers an existing bucket, the listener opens it without a restart, when the
-  shared ten-minute no-grant backoff that the server's refusal started has passed.
-  A NATS reconnect inside that backoff asks nothing, so a grant applied by a reload is read
-  within ten minutes.
-  When the grant covers the bucket but the bucket is missing, the store starts retrying after
-  1 s and backs off to five minutes, and a NATS reconnect makes it try again at once.
-  An open store's watcher moves to the new connection at once after a reconnect.
-  The listener's 30-second self-health check wakes the store once a read finds the bucket.
-
-### Raise the role claims' epochs after a restore
-
-A restored `envoy_roles` holds each claim with the holder epoch that it had at the backup.
-A role that changed its holder since then has already been answered with a higher one, and its restored claim stands below that.
-So raise every claim after the restore and before any listener starts on the restored store:
-
-```sh
-NATS_URLS=<the restored hub> ENVOY_MACHINE_ID=<a listener's machine id> envoy-listener raise-holder-epochs
-```
-
-Run it with the settings and the NATS credential of a listener of that hub, and for an edge listener with its `ENVOY_EDGE_PROJECTS`.
-It opens the role bucket alone, and creates no bucket and no stream.
-It prints `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>`, and exits 0 only when every claim was raised.
-Each claim gets an epoch above its restored one, read from the clock of the machine that runs the command.
-So run it where the clock is right: behind the last holder change before the restore, it raises every claim, exits 0, and still leaves a claim below an epoch that a listener has answered.
-At any other exit keep the listeners at zero and run it again: a second run raises every claim once more, which is safe.
-For a failed claim it names the role and the cause, which you remove first.
-Where the server lists a claim and cannot read its record, the command raises no claim, prints no count, and names that claim's key on standard error; so does each later run until the record is readable or gone.
-For the claims that it left it gives the number alone: one that a write changed first means that something still writes to the bucket, and an unreadable one holds no claim that this release can decode.

@@ -224,7 +224,6 @@ const (
 
 type Site struct {
 	Setting, Entry string
-	Edge           bool
 }
 
 type Mention struct {

@@ -19,8 +19,8 @@ entry of kind `operator`: it presents the operator's platform identity token, re
 prefix, `_INBOX_envoy._operator`. The auth service answers with `natsgrant.Operator` of the hold's
 phase. Only `held` holds the stream's stored-message get and its purge: outside a hold the command
 fails with the server's permissions violation on the get, before it writes a gap row or purges.
-Dispatch's own user holds neither the purge nor the delete of `dispatch-ci`. A hub without the auth
-service admits no such token. Before purging, the command records one gap row in Dispatch's
+Dispatch's own user holds neither the purge nor the delete of `dispatch-ci`.
+Before purging, the command records one gap row in Dispatch's
 database, from the first `dispatch-ci` message above its acknowledgement floor to the purge's last
 sequence. It needs `DATABASE_URL` and the hub's NATS URLs. That span may hold messages already
 acknowledged out of order, since NATS does not report those message identities. Do not replace
@@ -189,8 +189,8 @@ and `instanceGroup`, the group's name.
 | `subnetwork` | unset | The VM's subnetwork, for a network with custom subnetworks: one in `zone`'s region. Only with `network`. May come from another resource or stack. |
 | `listener` | unset | The hub's own Envoy listener: `image`, the listener's image pinned as the images above are; `seedSecret`, the id of a Secret Manager secret in the hub's project holding its NATS user's seed; `nkey`, that seed's public key; `allowedHosts`, any further address a client dials this hub by, beyond the hub's own `<h>.<tailnetDnsName>`, which it always serves; and the listener's broker check, `agentSecretsUrl`, `agentSecretsAudience` and `publicUrl`, set together or not at all. Each `allowedHosts` entry is a plain host name or IP address, rendered as written into the listener's `ENVOY_ALLOWED_HOSTS`. Two more inputs are optional: `senderMessagesPerMinute`, from 1 to 60000, and `senderMessageBurst`, at least 1 and only with a rate, the listener's limit on the messages each agent session sends. Set `alarms` to enable [the VM listener's log alarms](#the-vm-listeners-log-alarms). See [The hub's listener](#the-hubs-listener), [The listener's broker check](#the-listeners-broker-check) and [The listener's sender limit](#the-listeners-sender-limit). |
 | `sessionUser` | unset | `name` and `nkey`, the NATS user a client presenting no credential becomes, granted `SessionPermissions`. See [The hub's users](#the-hubs-users). |
-| `authCallout` | unset | The auth service's callout, a `nats:AuthCallout`, each of whose fields is required: `issuer`, the account public key whose seed signs the service's answers; `xkey`, the curve public key the server seals each request to, without which nats-server sends each connecting client's token to the service unsealed; and `serviceUser`, the `name` of the entry of `users` the service connects as. See [The auth service](#the-auth-service). Unset, the hub renders exactly what it rendered before callouts existed. |
-| `privateProjects` | `false` | The deployment may make a Dispatch project private, as its own requirement for private projects asks. Refused without `authCallout`, beside a `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, beside the hub's own `listener`, whose user connects by a stored seed, and when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant. `gcp:ClusteredNatsHub` takes one user more, the one that its `privateProjectsDaemon` names. See [The auth service](#the-auth-service) and [The daemons' shared login](#the-daemons-shared-login). |
+| `authCallout` | required | The auth service's callout, a `nats:AuthCallout`, each of whose fields is required: `issuer`, the account public key whose seed signs the service's answers; `xkey`, the curve public key the server seals each request to, without which nats-server sends each connecting client's token to the service unsealed; and `serviceUser`, the `name` of the entry of `users` the service connects as. The hub is refused without it, since a session gets its messages only through a login that the auth service gives it. See [The auth service](#the-auth-service). |
+| `privateProjects` | `false` | The deployment may make a Dispatch project private, as its own requirement for private projects asks. Refused beside a `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, beside the hub's own `listener`, whose user connects by a stored seed, and when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant. `gcp:ClusteredNatsHub` takes one user more, the one that its `privateProjectsDaemon` names. See [The auth service](#the-auth-service) and [The daemons' shared login](#the-daemons-shared-login). |
 
 `tailnetAuthKey`, `network`, `subnetwork` and `listener.alarms.notificationChannels` may come from another resource's output.
 Every other input takes a value the program knows when it runs. The plugin refuses an output there and names the input, so the cloud-config is known at preview.
@@ -347,11 +347,12 @@ can make ECS refuse the task definition before updating the service. A listener 
 broker's NATS callout needs no generated static listener grant.
 
 The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the stores of the public `topology` table, is no kind of `users`.
-On a hub with `authCallout` it is a service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user for it.
-On a hub with no auth callout it is a `permissions` user whose rules are a copy of `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates the declared streams and their declared consumers by name, updates `ENVOY_NOTIFICATIONS`, and deletes `ENVOY_CI_REVISIONS`, and a create or update carries a configuration of its holder's choosing.
-A hub with a layout step refuses a user with these rules: such a hub has `authCallout`, so its topology identity is the auth service's.
+It is a service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user for it.
+A static user can run the Job instead: a user with rules of its own, which are a copy of `natsgrant.Topology()`, and a seed that only the provisioning Job holds.
+The grant makes and updates the declared streams and their declared consumers by name, updates `ENVOY_NOTIFICATIONS`, and deletes `ENVOY_CI_REVISIONS`, and a create or update carries a configuration of its holder's choosing.
+A hub with a layout step refuses a user with these rules.
 On AWS, `authorization.heldRender` removes a static topology user's JetStream access.
-For a topology job on a held hub, configure `authorization.callout` and use `topology.natsAudience` with `topology.taskRoleArn`.
+For a topology job on a held hub, use `topology.natsAudience` with `topology.taskRoleArn`.
 
 `ListenerPermissions`, and through it `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
 `EdgePermissions`, `HostPermissions` and `DispatchPermissions`, holds the notification stream's
@@ -510,7 +511,9 @@ operator alone writes; `envoy-infra barrier-read --role-lease-keys` refuses a us
 
 ### The auth service
 
-With `authCallout`, the server admits every client that is not one of its users through the auth
+Every hub needs the auth service: a session gets its messages only through a login that the auth service gives it.
+So each hub component refuses a hub whose callout input is missing: `authCallout` on Google, and `authorization.callout` on Amazon.
+The server admits every client that is not one of its users through the auth
 service, which reads the client's token and answers with that connection's
 grant, as NATS authorization renders it: one `auth_callout`
 block inside the authorization block, whose `auth_users` is the key of every user above, the
@@ -535,7 +538,7 @@ other kind and one granted more (below), and with `streamsOperatorMade` it refus
 There is no `accounts` block: the service places each client in the global
 account, beside the static users, so turning the callout on moves no stream.
 
-A hub with `authCallout` keeps its own session listener (`listener`, or `gcp:ClusteredNatsHub`'s
+The hub keeps its own session listener beside the auth service (`listener`, or `gcp:ClusteredNatsHub`'s
 `tailnet.listener`). With a seed, the listener connects as a user whose seed the hub stores, so its
 key is in `auth_users` beside every other static user's, and it is admitted by its nkey with its
 listener grant and never reaches the auth service (`gcp/clusteredhub_callout_live_test.go`,
@@ -685,7 +688,7 @@ The setting is a comma-separated list, and it may name `notifications.envoy.list
 Follow this order on each hub:
 
 1. Update each auth service that answers the hub, since it gives the Job the right to update the stream.
-   On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
+   Where a static user runs the Job, copy `natsgrant.Topology()` into its rules again.
 2. Raise the hub to [login level](#the-login-level) 1 or higher.
    Each of these levels denies the four lanes to every login but those that write them.
    Without it any client that may publish `notifications.>` can write them, and the services that read the lanes trust what they find.
@@ -709,7 +712,7 @@ It stays if a message was ever stored in it, if a program waits on its consumer 
 Neither run fails for it.
 An `apply` that fails never looks for this stream, so a change that needs the freed bytes has to come in a later run than the delete.
 Update each auth service that answers the hub before the Job: an earlier one refuses these calls, and the Job then says so in one line on standard error and leaves the stream.
-On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
+Where a static user runs the Job, copy `natsgrant.Topology()` into its rules again.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -726,9 +729,7 @@ WebSocket clients go through the same callout as other clients.
 `privateProjects` says the deployment may make a Dispatch project private, which the deployment's
 requirement for private projects allows only while every client connects through the auth service, but
 for the daemons' shared login that `privateProjectsDaemon` names. So it is
-refused, as a `core.InputError` naming `privateProjects`, without `authCallout`
-(`privateProjects: a project can be private only while the server admits each client through the
-auth service, and the authorization has no callout`); beside a `sessionUser`
+refused, as a `core.InputError` naming `privateProjects`, beside a `sessionUser`
 (`privateProjects: sessionUser "<name>" is noAuthUser: a client presenting no credential would
 become it while a project is private`); beside any entry of `users` but the service's
 (`privateProjects: users[<i>] "<name>": a stored client seed while a project is private`), but for
@@ -778,14 +779,14 @@ NATS authorization). nats-server copies it into every
 authorization request. The auth service does not read it yet: its private-hub admission, later
 work, is to admit Dispatch's hub-admission proof only on a request that carries it, and there to
 admit a listener only in required privacy mode. A change that brings
-the hub to what `privateProjects` demands (the callout, no session user, no client user beside the
+the hub to what `privateProjects` demands (no session user, no client user beside the
 auth service's but the one that `privateProjectsDaemon` names) reaches a running server only when that server restarts: it changes `auth_callout`,
 its `auth_users` or `no_auth_user`, and nats-server 2.15.4 refuses that whole reload, the tag that
 comes with it included (`server/reload.go:2639-2650`, `:2680-2689`). On `gcp:ClusteredNatsHub`
 each pod takes such a change as the pod roll restarts that pod (below), and until then it keeps
 its old `no_auth_user`, seeded users and tags.
 The tag alone arrives sooner. When it is the only change in `auth.conf`, as when `privateProjects`
-is set or removed on a hub that already has the callout and no user that `privateProjects` refuses, the
+is set or removed on a hub with no user that `privateProjects` refuses, the
 reloader's reload adds it to (or removes it from) a pod before the roll restarts that pod, and that
 reload closes each client the auth service admitted to that pod, since nats-server 2.15.4 closes
 every callout connection on a reload that changes the server tags, and each reconnects through the
@@ -2648,11 +2649,11 @@ The session user is the exception. nats-server 2.15.4 refuses a whole reload tha
 session user's public key into the hub pods' annotation `envoy-infra.sjawhar.dev/no-auth-user`
 (absent without a session user): adding, removing or changing the session user changes the pod
 template, and the StatefulSet replaces its pods one at a time, each server restarting on its own
-claim while the other two serve. Without `authCallout`, any other users change leaves the pod
-template as it was, unless it adds or drops a deny (the deny digest, below); while `authCallout`
-is set, a users change that adds, removes or rekeys a user rolls the pods too (the callout, below),
-and only a change of an allow, or of the name of a user with no deny, which is only a comment
-beside its key, leaves the template as it was. A users change made in the same update as
+claim while the other two serve.
+A users change that adds, removes or rekeys a user rolls the pods too (the callout, below), and so
+does one that adds or drops a deny (the deny digest, below). Only a change of an allow, or of the
+name of a user with no deny, which is only a comment beside its key, leaves the template as it was.
+A users change made in the same update as
 a session-user change applies, with it, as each pod restarts. The roll must start from the new
 `auth.conf`: a pod restarted on the old file keeps the old session user, and the reload that later
 brings the new file is refused. The same holds for the store's roll below, from the new
@@ -2691,8 +2692,8 @@ its timer's next re-arm, within one interval of 20 s. The hub writes the SHA-256
 callout lines, `core.Authorization.CalloutLines()` (the `auth_callout` block, the ping lines,
 the server tags, `privateProjects`' and the layout step's, and the login level's line, excluding the
 reloadable `timeout: 2`),
-into the hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` (absent without
-`authCallout`), which rolls the pods, by the same depends-on order as the session user's roll, on
+into the hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout`,
+which rolls the pods, by the same depends-on order as the session user's roll, on
 a change of any of them: a pod restarted on the old `auth.conf` would keep the old callout, and
 the reload that later brings the new one would be refused. nats-server also reloads `server_tags`
 (`server/reload.go:381-391`, `:2343-2344`), so a change of the tags alone reaches a pod by its
@@ -2701,10 +2702,7 @@ pod, which reconnects through the callout (above). The roll
 is there so that every server takes a change of these lines at one known moment, its pod's restart,
 after the ConfigMap is applied; a reload comes when the kubelet updates the mounted file, which
 nothing orders. The ping lines are in the digest so that every server applies an edit of them at
-that moment, with every connection's timer started fresh. The routes' own ping in
-`nats.conf`'s `cluster` block
-([below](#two-ports-guarded-by-the-networkpolicy-alone)) appears and goes with the callout, so it
-always arrives with a roll.
+that moment, with every connection's timer started fresh.
 
 The explicit `authorization.timeout: 2` line reloads without rolling a clustered hub's pods.
 The server keeps its established connections and its ten-second write deadline.
@@ -2769,7 +2767,6 @@ Unset, the hub renders one account's users with no step tag, and the auth servic
 `first-hold` and `containment` each render that step's accounts block, in place of the users' block, from the step's declaration in `packages/envoy/natslayout`: each account under a comment saying why it stands apart, with its JetStream, its exports and its imports, the hub's static users in the callout's account `CLIENTS`, the `auth_callout` block naming `account: "CLIENTS"`, and after the ping lines the server tag `envoy-layout-<step>`, in one `server_tags` line beside `envoy-private-projects` with `privateProjects`.
 nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls from one step to the next, each server's connections follow its own step (the broker's settings, "The Envoy hub's NATS auth service").
 A session on the mail path `native` is refused at each step but `native`, since those steps place sessions in `CLIENTS` ([A session's mail path](#a-sessions-mail-path)).
-A step needs `authCallout`, since it places every client the callout admits.
 A step refuses the hub's own session listener, given by `listener` or `tailnet` ([The comparison in a deploy](#the-comparison-in-a-deploy)).
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
 A step also refuses, naming the user, a static user whose publish rules admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, which only a session's own native user, outside `CLIENTS`, may publish on.
@@ -4090,15 +4087,15 @@ node, so [Route authorization](#route-authorization) adds a credential, which fe
 can connect to 6222 and not one with access to a node's network namespace or its traffic, nor one
 that joined as a route before `authorization` applied (see that section).
 
-Beside a callout, the routes keep their own ping. The top-level `ping_interval` of 20 s the callout
+The routes keep their own ping. The top-level `ping_interval` of 20 s the callout
 adds to `auth.conf` would also govern the routes, since a route reads `cluster.ping_interval` and
 falls back to the top-level value (`client.go:5957-5964`, `:6042-6049`, `:7124`). A route is pinged
 on every tick whether or not it carries traffic (`:5968-5970`), and a PING queues behind pending
 data. So a route whose queue takes longer than 2 to 3 intervals to drain is closed as stale and
 loses what is in transit. At a 3 s interval the measured route lost 30 of 40 MB. The AWS cluster
 writes `ping_interval: "30s"` and `ping_max: 2` in the NATS `cluster` block. GKE writes the same fields
-through `config.cluster.merge` when a callout is configured. Without a callout, these are the
-effective defaults: the 2-minute interval capped at `routeMaxPingInterval`, 30 s (`server/route.go:144`,
+through `config.cluster.merge`. They are what nats-server gives a route
+by default: the 2-minute interval capped at `routeMaxPingInterval`, 30 s (`server/route.go:144`,
 `:152`; `client.go:6005-6010`), and the default `ping_max` of 2 (`const.go:123`;
 `client.go:5983-5986`). Client
 connections use the callout's 20 s ping. `gcp:NatsHub` and an AWS standalone member have no routes.
@@ -4190,7 +4187,7 @@ route without one. Measured on three local servers of nats-server 2.15.1, a thre
 written every 20 ms throughout, the `routes` reloads and then the `authorization` reloads, one
 server at a time 20 s apart, split no mesh and lost no acknowledged write.
 
-On a hub that also runs an `authCallout`, the `routes` and `authorization` reloads keep every
+The `routes` and `authorization` reloads keep every
 connection the auth service admitted. They change only `nats.conf`'s `cluster` block, which holds
 no callout input, and nats-server 2.15.4 closes a callout connection on a reload only when its
 account is gone, or when the reload changes a callout input (`server/reload.go:2702-2704`,
@@ -4207,8 +4204,7 @@ new file, and reconnect no client. The auth service must be answering before `en
 reconnecting client is admitted again only if the callout answers within the hub's budget (the
 authorization timeout, explicitly 2 s, within which the service answers in 1.5 s, above), so if the
 service is down when `env` restarts a pod, every callout session of that pod stays closed until it
-answers. The stage order does not change. A rollout that runs before the callout is turned on still
-reconnects every client at `env`, as any roll does. A reload that does close callout connections,
+answers. A reload that does close callout connections,
 such as one that changes the server tags alone, closes only that server's own
 (`server/reload.go:3058-3068`), so on the three-server hub such a client can reconnect through the
 hub's client Service to a server that has not reloaded yet and be closed there too: up to one

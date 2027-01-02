@@ -134,18 +134,17 @@ func TestAWriterIsRefusedWhatAnotherOneWritesBesideIt(t *testing.T) {
 		{"kind:role-storage", "notifications.envoy.mailbox.role.2.EXAMPLE.architect.c1", "kind:role-move", []string{"notifications.envoy.mailbox.role.2.cutoff.small-0"}},
 		{heldOperator, "$KV.envoy_role_leases.hold.barrier", "kind:role-move", []string{"$KV.envoy_role_leases.cutoff.small-0", "$KV.envoy_roles.cutoff.small-0"}},
 		{"Listener", "$KV.envoy_roles.example", "kind:role-move", []string{"$KV.envoy_roles.cutoff.small-0"}},
-		{"Listener", "notifications.envoy.kept.role.example", "kind:role-move", []string{"notifications.envoy.kept.cutoff.small-0"}},
+		{"Dispatch", "notifications.envoy.kept.role.example", "kind:role-move", []string{"notifications.envoy.kept.cutoff.small-0"}},
 		{"Dispatch", "$KV.envoy_private_projects.EXAMPLE", heldOperator, barriers("envoy_private_projects")},
 		{"kind:fanout", "$KV.envoy_fanout.readiness", heldOperator, barriers("envoy_fanout")},
-		{"Listener", "$KV.envoy_presence.example.ses_a", heldOperator, barriers("envoy_presence")},
+		{"kind:catchup-store", "$KV.envoy_presence.example.ses_a", heldOperator, barriers("envoy_presence")},
 		{"Operator(released)", "$KV.envoy_fanout.sign.example", "kind:fanout", fanoutKeys},
 		{"Operator(prepare)", "$KV.envoy_fanout.sign.example", "kind:fanout", fanoutKeys},
 		{"kind:role-move", "notifications.envoy.kept.for.5.cursor.example", "Dispatch", []string{"notifications.envoy.kept.for.5.role.example"}},
 		{heldOperator, "notifications.envoy.mailbox.role.0.hold.barrier", "kind:role-storage", []string{"notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1"}},
 		{heldOperator, "notifications.envoy.mailbox.role.hold.barrier", "kind:role-move", []string{"notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1"}},
 		{"kind:fanout", "notifications.envoy.control.fanout.fence.0", "kind:catchup-store", []string{"notifications.envoy.control.catchup.visibility"}},
-		{"kind:catchup-store", "$KV.envoy_presence._read_service", "Listener", []string{"$KV.envoy_presence._listeners"}},
-		{"Listener", "$KV.envoy_presence._listeners", "kind:catchup-store", []string{"$KV.envoy_presence._read_service"}},
+		{"kind:catchup-store", "$KV.envoy_presence._read_service", heldOperator, []string{"$KV.envoy_presence._listeners"}},
 		{"kind:catchup-store", "notifications.envoy.control.catchup.visibility", "kind:fanout", []string{"notifications.envoy.control.fanout.fence.0"}},
 	}
 	records := natslevel.Records()
@@ -214,18 +213,15 @@ func TestEarlyFamilyServer(t *testing.T) {
 		return natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantListener)
 	}
 	add("Listener", listener(natsgrant.Listener(machine, storeWords)))
-	add("ListenerHost", listener(natsgrant.ListenerHost(machine, storeWords)))
 	add("WebhookListener", listener(natsgrant.WebhookListener(machine, storeWords)))
-	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine, storeWords)))
 	add("Dispatch", natsgrant.FamilyDeny(natsgrant.Dispatch(machine, storeWords), natsgrant.FamilyGrantDispatch))
 	add("DispatchListener", natsgrant.FamilyDeny(natsgrant.DispatchListener(machine, storeWords), natsgrant.FamilyGrantDispatchListener))
 	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
-	built := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener", "Host"}
+	built := []string{"Listener", "WebhookListener", "Dispatch", "DispatchListener", "Host"}
 	inboxes := map[string]string{
 		"Operator(prepare)": natsgrant.OperatorInbox, "Operator(released)": natsgrant.OperatorInbox, "Operator(held)": natsgrant.OperatorInbox, "OperatorHeldIn": natsgrant.OperatorInbox,
 		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
-		"kind:" + natsgrant.KindSessionMove: natsgrant.SessionMoveInbox, "kind:" + natsgrant.KindFanout: natsgrant.FanoutInbox,
-		"WithinProjects(Daemon)": natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
+		"kind:" + natsgrant.KindFanout: natsgrant.FanoutInbox, "WithinProjects(Daemon)": natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"),
 	}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
 	exported := make(map[string]natsgrant.Permissions)
@@ -277,7 +273,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
 		refused(name, conn, errs)
 	}
-	for _, kind := range []string{natsgrant.KindRoleStorage, natsgrant.KindCatchupStore, natsgrant.KindSessionMove} {
+	for _, kind := range []string{natsgrant.KindRoleStorage, natsgrant.KindCatchupStore} {
 		conn, errs := connected("kind:" + kind)
 		refused("kind:"+kind, conn, errs)
 	}
@@ -288,19 +284,17 @@ func TestEarlyFamilyServer(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"Host", "ListenerHost", "WebhookListenerHost"} {
-		conn, _ := intakeSeedConnection(t, server.URL(), seeds[name])
-		heard, err := conn.SubscribeSync("notifications.>")
-		require.NoError(t, err)
-		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-		for _, subject := range []string{"notifications.envoy.list.s", "notifications.envoy.brokerwake.s", notice, "notifications.example.s"} {
-			require.NoError(t, writer.Publish(subject, []byte(name)))
-		}
-		for _, subject := range []string{"notifications.envoy.brokerwake.s", notice, "notifications.example.s"} {
-			message, err := heard.NextMsgWithContext(testnats.Context(t))
-			require.NoError(t, err, "%s hears %s", name, subject)
-			require.Equal(t, subject, message.Subject, "what %s hears", name)
-		}
+	host, _ := intakeSeedConnection(t, server.URL(), seeds["Host"])
+	heard, err := host.SubscribeSync("notifications.>")
+	require.NoError(t, err)
+	require.NoError(t, host.FlushWithContext(testnats.Context(t)))
+	for _, subject := range []string{"notifications.envoy.list.s", "notifications.envoy.brokerwake.s", notice, "notifications.example.s"} {
+		require.NoError(t, writer.Publish(subject, []byte("Host")))
+	}
+	for _, subject := range []string{"notifications.envoy.brokerwake.s", notice, "notifications.example.s"} {
+		message, err := heard.NextMsgWithContext(testnats.Context(t))
+		require.NoError(t, err, "Host hears %s", subject)
+		require.Equal(t, subject, message.Subject, "what Host hears")
 	}
 
 	published := make(map[string]bool)
@@ -330,13 +324,15 @@ func TestEarlyFamilyServer(t *testing.T) {
 	for _, subject := range []string{"notifications.envoy.deadletter.s.c", "notifications.envoy.list.ses_a", notice} {
 		require.True(t, published["kind:"+natsgrant.KindCatchupStore+" "+subject], "kind:%s published no %s", natsgrant.KindCatchupStore, subject)
 	}
-	for _, name := range built[:6] {
-		for _, subject := range []string{notice, fence, "notifications.legion.INFRA.wake", "notifications.legion.wake",
-			"notifications.envoy.kept.role.example", "notifications.envoy.kept.cursor.example", "notifications.envoy.takeover.example"} {
-			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
-		}
-	}
+	const agentException = "notifications.envoy.exceptions.notifications.agent.ses_a"
 	for name, written := range map[string][]string{
+		"Listener":         {agentException},
+		"WebhookListener":  {agentException},
+		"DispatchListener": {agentException},
+		"Dispatch": {
+			notice, fence, agentException, "notifications.legion.INFRA.wake", "notifications.legion.wake",
+			"notifications.envoy.kept.role.example", "notifications.envoy.kept.cursor.example", "notifications.envoy.takeover.example",
+		},
 		"Operator(held)": {
 			"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier",
 			"notifications.envoy.mailbox.role.hold.barrier", "$KV.envoy_role_leases.accounts.moved",
@@ -365,8 +361,6 @@ func TestDaemonInstructionsRefuseStrangers(t *testing.T) {
 	require.NoError(t, err)
 	other, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"OTHER"}, "system:serviceaccount:other:daemon")
 	require.NoError(t, err)
-	edge, err := natsgrant.Edge("example-edge", []string{"EXAMPLE"})
-	require.NoError(t, err)
 	clients := []struct {
 		name  string
 		grant natsgrant.Permissions
@@ -376,7 +370,6 @@ func TestDaemonInstructionsRefuseStrangers(t *testing.T) {
 		{name: "other-daemon", grant: other, inbox: natsgrant.InboxPrefix("system:serviceaccount:other:daemon")},
 		{name: "listener", grant: natsgrant.FamilyDeny(natsgrant.Listener("example-listener", storeWords), natsgrant.FamilyGrantListener)},
 		{name: "dispatch", grant: natsgrant.FamilyDeny(natsgrant.Dispatch("example-dispatch", storeWords), natsgrant.FamilyGrantDispatch)},
-		{name: "edge", grant: natsgrant.FamilyDeny(edge, natsgrant.FamilyGrantEdge), inbox: natsgrant.EdgeInboxPrefix("example-edge")},
 		{name: "own-daemon", grant: own, inbox: natsgrant.InboxPrefix(account)},
 	}
 	var users []testnats.GrantedUser

@@ -44,16 +44,16 @@ const (
 )
 
 var listenerCloudWatchDescriptions = map[string]string{
-	"publish-failure": "Envoy listener could not publish to JetStream (`listener exception publish failed` or " +
-		"`<webhook> publish failed`, e.g. `nats: no response from stream`) — a delivery from the " +
+	"publish-failure": "Envoy listener could not publish to JetStream (`<webhook> publish failed`, " +
+		"e.g. `nats: no response from stream`) — a delivery from the " +
 		"Dispatch GitHub App (legion-envoy) waits for Dispatch's redelivery sweep, a Slack event is " +
-		"retried by Slack three times with backoff and lost only if every attempt fails, any other " +
-		"GitHub sender's delivery answered 503 is lost, and delivery-exception notices are lost. A GitHub " +
+		"retried by Slack three times with backoff and lost only if every attempt fails, and any other " +
+		"GitHub sender's delivery answered 503 is lost. A GitHub " +
 		"delivery is counted at its first failure in each listener task; a later failure of it is logged " +
 		"`redelivery <delivery>: github publish failed` and not counted. Read %s for the nats error.",
 	"webhook-refused": "Envoy listener refused a webhook delivery (`<source> publish refused`, answered 422, so " +
-		"every attempt is refused) or a CI write (`github ci record refused`, its `suite`, `suite event`, " +
-		"`status` or `head` form, or `github CI job attempt` or `github dropped CI run note` refused). " +
+		"every attempt is refused) or a CI write (`github ci record refused`, its `suite`, `suite event` " +
+		"or `status` form, or `github CI job attempt` or `github dropped CI run note` refused). " +
 		"A CI record past its bound once packed overflows, never settles and is answered 200. " +
 		"A GitHub delivery is counted at its first refusal in each listener task; " +
 		"Dispatch's redelivery sweep asks for a 422 again for 72 hours, each later refusal logged " +
@@ -62,61 +62,23 @@ var listenerCloudWatchDescriptions = map[string]string{
 		"NATS limits. `X-GitHub-Delivery is no GUID` means a signed body was replayed under a forged header: " +
 		"if the GitHub App's recent deliveries hold none at that time, rotate the webhook secret.",
 	"reconnect-hooks-stalled": "A NATS connection of an Envoy listener has reconnect hooks that have not all succeeded for " +
-		"a minute (`envoy nats reconnect hooks have not succeeded`). `/healthz` names what failed: " +
-		"`KV watch rebuild`, `cutover marker read`, or both. While the rebuild fails, the interest, " +
-		"role-claim, session and CI caches no longer follow their buckets and serve what they last held. " +
-		"The marker read is the fixed naming mode's read of `envoy.bucket` in `envoy_session_consumers`, " +
-		"on the session consumers' own connection. `/healthz` stays 200 `degraded`, " +
-		"deliberately not a 503, which would replace the only task into the same failure with empty " +
-		"caches. The bus keeps retrying the failed hooks with backoff. Read the line's `error` in %s for " +
-		"each failing bucket read: typically a JetStream that refuses or does not answer consumer " +
-		"creation for the KV streams.",
+		"a minute (`envoy nats reconnect hooks have not succeeded`). `/healthz` names what failed under " +
+		"`KV watch rebuild unavailable`. A hook checks the `ENVOY_NOTIFICATIONS` stream, watches " +
+		"`envoy_ci_state` again, reads the CI copies stream's identity, or moves the Legion agent registry " +
+		"or the spent-proof bucket to the new connection. While the watch fails, the listener's copy of " +
+		"`envoy_ci_state` no longer follows its bucket. For a failed hook `/healthz` stays 200 `degraded`, " +
+		"deliberately not a 503, which would replace the only task into the same failure with an empty " +
+		"copy. The bus keeps retrying the failed hooks with backoff. Read the line's `error` in %s for " +
+		"each failed hook: typically a JetStream that refuses or does not answer a request about a " +
+		"stream or a bucket.",
 	"stream-subject-dropped": "An Envoy listener start dropped another deployment's `ENVOY_NOTIFICATIONS` subject " +
 		"because it overlaps one of its own (`envoy nats stream subject replaced by an " +
 		"overlapping one`) — that deployment receives nothing on the dropped subject until " +
 		"it starts again; read %s for the dropped and kept subjects, then " +
 		"reconcile the subject lists across the deployments.",
-	"durable-refused": "An Envoy listener start refused its durable consumer (`subscribe refused, shutting " +
-		"down`): the durable carries an idle heartbeat or an ack policy other than explicit, " +
-		"which NATS cannot change in place, so every replacement task exits 1 while the old task " +
-		"keeps serving, until the circuit breaker rolls the deployment back and the apply fails. " +
-		"Read %s for the " +
-		"durable and the setting, then recreate the durable by the recipe in cybermonklabs/legion " +
-		"packages/envoy/deploy/README.md (Recreating a listener's durable), which keeps its cursor.",
-	"subscribe-exhausted": "An Envoy listener cannot decide delivery (`lease holder cannot deliver from the durable`): " +
-		"135 s, again every 5 min, or at an earlier monitor exit. Read `reason` and `waited_ms` in %s. " +
-		"A pod and lease call name a failed read, take or renewal; a never-read copy also alarms, " +
-		"although agent messages still flow. A standby can alarm while another pod delivers. " +
-		"Check `/healthz` and the NATS grant for `envoy_listener`. Reason " +
-		"`another subscriber holds the durable's push binding`: usually a build from before the lease. " +
-		"Find it with `nats consumer info ENVOY_NOTIFICATIONS listener-<machine id>` " +
-		"(push_bound) and stop it. Other reasons name a failed durable call. " +
-		"The holder gives the lease up unless the NATS grant refuses the call.",
 	"bucket-missing": "ERROR `listener KV bucket is missing`: writes that need the bucket return 503; " +
 		"`/healthz` lists `missing_buckets` and returns 503 `waiting` at startup. " +
-		"For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; " +
-		"the alarm clears after one five-minute period even if it is still missing. " +
 		"Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover. Read %s for the bucket.",
-	"interest-row-held": "An Envoy listener held a session consumer's filter (`listener held a session consumer " +
-		"filter: the session's interest row is missing`): its rebuild found the session's row in " +
-		"envoy_interests missing while the session is not gone, so the consumer keeps the filter it " +
-		"had and starts no pull, skipping no followed-topic message. The line is logged at the held " +
-		"rebuild and each minute while the session stays held. " +
-		"The hold ends once the row is stored or the session is gone. Many sessions at once can mean " +
-		"envoy_interests lost rows (a restore, an expiry, damage); during a rolling release a listener " +
-		"of the earlier build deletes the row at a deregistration, holding that session until its next " +
-		"registration, or until it is gone after an unclean stop. Read the session's registration " +
-		"errors and the interest bucket's health, and %s for the line's session_id, writer and cause.",
-	"handover-pending": "An Envoy listener held a role handover (`listener held a handover: the replaced session has no " +
-		"known-session record`): the replaced session has no envoy_known_sessions record, and holds " +
-		"unread mail or the mail check failed. The mail does not reach the successor while the handover " +
-		"waits. The successor's agent looks up in Dispatch what was sent to that session. An empty " +
-		"result does not mean that nothing waits: mail sent straight through Envoy and wakes from the " +
-		"secrets broker are not there, so it asks other agents again. A record also ends by age, 30 days " +
-		"after the session was last seen: no fault. It is lost only if that was within 30 days, or if " +
-		"many handovers wait at once. `GET /v1/interests/<previous_session_id>` gives about that time: " +
-		"as last_seen, or as updated_at where it has no last_seen; for 0 or a 404, take its newest " +
-		"`listener subscribe` line. Write no record by hand. Read %s for the role and session ids.",
 }
 
 var ListenerLogSignals = listenerCloudWatchSignals()
@@ -126,10 +88,10 @@ func listenerCloudWatchSignals() []LogSignal {
 	signals := make([]LogSignal, 0, len(alarms))
 	for _, alarm := range alarms {
 		signal := LogSignal{alarm: alarm.Name, metric: alarm.Metric, description: listenerCloudWatchDescriptions[alarm.Name]}
-		if len(alarm.JSON) != 0 {
-			pattern := listenerCloudWatchJSON(alarm.JSON)
+		if line := alarm.Line; line != nil {
+			pattern := fmt.Sprintf(`{ $.level = %q && $.msg = %q }`, line.Level, line.Message)
 			if alarm.LegacySlogText {
-				pattern = listenerCloudWatchSlogText(alarm.JSON[0])
+				pattern = listenerCloudWatchSlogText(*line)
 			}
 			signal.addFilter(alarm.Name+"-filter", pattern)
 		}
@@ -150,25 +112,6 @@ func listenerCloudWatchSignals() []LogSignal {
 
 func (s *LogSignal) addFilter(name, pattern string) {
 	s.filters = append(s.filters, struct{ name, pattern string }{name, pattern})
-}
-
-func listenerCloudWatchJSON(records []core.ListenerLogRecord) string {
-	parts := make([]string, 0, len(records))
-	for _, record := range records {
-		msg := record.Message
-		if record.MessagePrefix {
-			msg += "*"
-		}
-		clause := fmt.Sprintf(`$.level = %q && $.msg = %q`, record.Level, msg)
-		if record.ErrorSubstring != "" {
-			clause += fmt.Sprintf(` && $.error = %q`, "*"+record.ErrorSubstring+"*")
-		}
-		if len(records) > 1 {
-			clause = "(" + clause + ")"
-		}
-		parts = append(parts, clause)
-	}
-	return "{ " + strings.Join(parts, " || ") + " }"
 }
 
 const listenerCloudWatchDateTime = `date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%`

@@ -62,11 +62,10 @@ func storedBy(grant natsgrant.Permissions, stored map[string][]string) []string 
 func TestASessionsGrantPublishesNothingThatIsStored(t *testing.T) {
 	t.Parallel()
 	stored := storedByStream(t)
-	const operatorsMoveTool = "SessionMove"
 	var builders []string
 	for name, grant := range grantTable(t) {
 		builder, _, _ := strings.Cut(name, "(")
-		if !strings.Contains(builder, "Session") || builder == operatorsMoveTool {
+		if !strings.Contains(builder, "Session") {
 			continue
 		}
 		builders = append(builders, builder)

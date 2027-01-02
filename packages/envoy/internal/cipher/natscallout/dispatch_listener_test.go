@@ -35,9 +35,10 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		}
 		return subjects
 	}
-	keys := func(bucket string) []string {
-		return []string{"$KV." + bucket + ".k1", "$JS.API.DIRECT.GET.KV_" + bucket + ".$KV." + bucket + ".k1", "$JS.API.CONSUMER.CREATE.KV_" + bucket + ".w1.$KV." + bucket + ".>"}
+	reads := func(bucket string) []string {
+		return []string{"$JS.API.DIRECT.GET.KV_" + bucket + ".$KV." + bucket + ".k1", "$JS.API.CONSUMER.CREATE.KV_" + bucket + ".w1.$KV." + bucket + ".>"}
 	}
+	keys := func(bucket string) []string { return append(reads(bucket), "$KV."+bucket+".k1") }
 	reader := func(stream, name string, verbs ...string) []string {
 		subjects := []string{"$JS.ACK." + stream + "." + name + ".1.1.1.1.0"}
 		for _, verb := range verbs {
@@ -57,38 +58,21 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		app, listener bool
 	}{
 		{"messages-to-sessions-roles-and-teams", []string{
-			"notifications.agent.ses_a", "notifications.role.INFRA.controller", "notifications.team.t1", "notifications.envoy.deliver.ses_a",
+			"notifications.agent.ses_a", "notifications.role.INFRA.controller", "notifications.team.t1",
 		}, true, true},
-		{"delivery-exceptions", []string{
-			"notifications.envoy.exceptions.notifications.role.INFRA.controller", "notifications.envoy.exceptions.notifications.agent.ses_a",
-		}, true, true},
-		{"kept-role-messages", []string{
-			"notifications.envoy.kept.role.INFRA.controller", "notifications.envoy.kept.for.5.INFRA.controller",
-			"notifications.envoy.kept.cursor.INFRA.controller", "notifications.envoy.kept.expired.INFRA.controller",
-			"notifications.envoy.takeover.INFRA.controller.ses_a.ses_b",
-		}, true, true},
-		{"legion-wakes-and-reports", []string{"notifications.legion.wake", "notifications.legion.INFRA.wake", "notifications.legion.INFRA.reports"}, true, true},
+		{"a-delivery-exception-of-a-session", []string{"notifications.envoy.exceptions.notifications.agent.ses_a"}, true, true},
+		{"a-legion-report", []string{"notifications.legion.INFRA.reports"}, true, true},
 		{"dispatchs-copy-for-one-session", []string{"notifications.dispatch.agent.INFRA.ses_a", "notifications.dispatch.agent._.ses_a"}, true, true},
-		{"the-origin-of-a-direct-send", []string{"envoy.private.direct_send.origin.ses_a.message.1"}, true, true},
-		{"the-stream", append(calls("ENVOY_NOTIFICATIONS", "INFO", "CREATE", "UPDATE", "MSG.GET"),
-			"$JS.API.INFO", "$JS.API.STREAM.NAMES", "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"), true, true},
-		{"the-listeners-own-reader", reader("ENVOY_NOTIFICATIONS", "listener-example-dispatch", "INFO", "CREATE"), true, true},
-		{"the-delivery-lease", append(calls("KV_envoy_listener", "INFO", "CREATE", "UPDATE"), "$KV.envoy_listener.lease.listener-example-dispatch"), true, true},
-		{"the-last-seen-records", append(calls("KV_envoy_last_seen", "INFO", "UPDATE"),
-			"$KV.envoy_last_seen.seen.ses_a", "$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.ses_a"), true, true},
-		{"the-copied-buckets", slices.Concat(
-			calls("KV_envoy_interests", "INFO", "UPDATE", "PURGE"), keys("envoy_interests"),
-			calls("KV_envoy_roles", "INFO", "UPDATE"), keys("envoy_roles"),
-			calls("KV_envoy_sessions", "INFO", "UPDATE"), keys("envoy_sessions"),
-			calls("KV_envoy_known_sessions", "INFO", "UPDATE", "PURGE"), keys("envoy_known_sessions"),
-			calls("KV_legion_agents", "INFO", "CREATE", "UPDATE"), keys("legion_agents"),
-		), true, true},
-		{"the-copies-of-the-buckets-it-does-not-read", slices.Concat(
-			calls("KV_envoy_ci_state", "INFO", "UPDATE"), calls("KV_envoy_merge_state", "INFO", "UPDATE"), calls("KV_envoy_dpop_proofs", "INFO", "CREATE", "UPDATE"),
-		), true, true},
-		{"the-reads-of-the-private-projects", append(calls("KV_envoy_private_projects", "INFO", "MSG.GET"),
-			"$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.w1.$KV.envoy_private_projects.>", "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.w1", "$JS.FC.KV_envoy_private_projects.w1.1",
-		), true, true},
+		{"the-reads-of-the-stream", append(calls("ENVOY_NOTIFICATIONS", "INFO", "MSG.GET"), "$JS.API.INFO", "$JS.API.STREAM.NAMES"), true, true},
+		{"the-state-of-dispatchs-readers", []string{
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-events", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-jobs",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-state-events", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci-notifications", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+		}, true, true},
+		{"the-copies-of-the-buckets-of-ci-and-merges", slices.Concat(calls("KV_envoy_ci_state", "INFO", "UPDATE"), calls("KV_envoy_merge_state", "INFO", "UPDATE")), true, true},
+		{"the-reads-of-the-private-projects", calls("KV_envoy_private_projects", "INFO", "MSG.GET"), true, true},
+		{"the-reads-of-presence", append(calls("KV_envoy_presence", "INFO", "MSG.GET"), "$JS.API.DIRECT.GET.KV_envoy_presence"), true, true},
 
 		{"dispatchs-lane", dispatchsLane, true, false},
 		{"dispatchs-lane-in-no-form-of-a-known-family", []string{
@@ -101,41 +85,73 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"dispatchs-voice-at-the-role-service", []string{
 			"envoy.roles.v1.send.dispatch.example-dispatch", "envoy.roles.v1.read.dispatch.example-dispatch", "envoy.roles.v1.holders.dispatch.example-dispatch",
 		}, true, false},
-		{"the-write-of-the-private-projects", []string{"$KV.envoy_private_projects.INFRA"}, true, false},
+		{"a-live-delivery", []string{"notifications.envoy.deliver.ses_a"}, true, false},
+		{"the-delivery-exception-of-a-role", []string{"notifications.envoy.exceptions.notifications.role.INFRA.controller"}, true, false},
+		{"kept-role-messages", []string{
+			"notifications.envoy.kept.role.INFRA.controller", "notifications.envoy.kept.for.5.INFRA.controller",
+			"notifications.envoy.kept.cursor.INFRA.controller", "notifications.envoy.kept.expired.INFRA.controller",
+			"notifications.envoy.takeover.INFRA.controller.ses_a.ses_b",
+		}, true, false},
+		{"legion-wakes", []string{"notifications.legion.wake", "notifications.legion.INFRA.wake"}, true, false},
+		{"the-origin-of-a-direct-send", []string{"envoy.private.direct_send.origin.ses_a.message.1"}, true, false},
+		{"the-reads-of-the-roles-and-the-sessions", slices.Concat(
+			calls("KV_envoy_roles", "INFO", "MSG.GET"), reads("envoy_roles"),
+			calls("KV_envoy_sessions", "INFO", "MSG.GET"), reads("envoy_sessions"),
+		), true, false},
+		{"the-watch-and-the-write-of-the-private-projects", []string{
+			"$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.w1.$KV.envoy_private_projects.>", "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.w1",
+			"$JS.FC.KV_envoy_private_projects.w1.1", "$KV.envoy_private_projects.INFRA",
+		}, true, false},
 		{"the-document-rooms", []string{"dispatch.rooms.doc-1.relay"}, true, false},
 		{"the-live-view-of-agents", []string{"agentstream.ses_a.control"}, true, false},
 		{"dispatchs-readers", slices.Concat(
-			reader("ENVOY_NOTIFICATIONS", "delivery-events", "INFO", "CREATE", "DELETE"),
-			reader("ENVOY_NOTIFICATIONS", "delivery-jobs", "INFO", "DELETE"),
-			reader("ENVOY_NOTIFICATIONS", "legion-state-events", "INFO", "DELETE"),
-			reader("ENVOY_NOTIFICATIONS", "dispatch-ci", "INFO", "CREATE", "MSG.NEXT"),
-			reader("ENVOY_NOTIFICATIONS", "dispatch-ci-notifications", "INFO", "CREATE", "MSG.NEXT"),
+			reader("ENVOY_NOTIFICATIONS", "delivery-events", "CREATE", "DELETE"),
+			reader("ENVOY_NOTIFICATIONS", "delivery-jobs", "DELETE"),
+			reader("ENVOY_NOTIFICATIONS", "legion-state-events", "DELETE"),
+			reader("ENVOY_NOTIFICATIONS", "dispatch-ci", "CREATE", "MSG.NEXT"),
+			reader("ENVOY_NOTIFICATIONS", "dispatch-ci-notifications", "CREATE", "MSG.NEXT"),
 			reader("ENVOY_CI_COPIES", "dispatch-ci", "INFO", "MSG.NEXT"), calls("ENVOY_CI_COPIES", "INFO"),
 			reader("ENVOY_CI_RECEIPTS", "dispatch-ci-receipts", "INFO", "MSG.NEXT"), calls("ENVOY_CI_RECEIPTS", "INFO"),
-			[]string{"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications"},
 		), true, false},
-		{"the-merge-bots-reader", reader("ENVOY_NOTIFICATIONS", "merge-bot-runner-events", "INFO", "CREATE", "MSG.NEXT"), true, false},
+		{"the-merge-bots-reader", reader("ENVOY_NOTIFICATIONS", "merge-bot-runner-events", "CREATE", "MSG.NEXT"), true, false},
 		{"the-webhook-redelivery-sweep", append(calls("KV_envoy_webhook_redelivery", "INFO", "CREATE", "UPDATE"), keys("envoy_webhook_redelivery")...), true, false},
-		{"the-reads-of-presence", calls("KV_envoy_presence", "INFO", "MSG.GET"), true, true},
-		{"the-direct-read-of-presence", []string{"$JS.API.DIRECT.GET.KV_envoy_presence"}, true, false},
 		{"the-records-of-ci-and-merges", slices.Concat(keys("envoy_ci_state"), keys("envoy_merge_state")), true, false},
-		{"the-spent-proofs", keys("envoy_dpop_proofs"), true, false},
-		{"the-refusal-history", append(calls("KV_envoy_refusals", "INFO", "CREATE", "UPDATE"), "$KV.envoy_refusals.refusal.listener-example-dispatch.digest.ses_a"), true, false},
-		{"the-create-of-the-last-seen-records", calls("KV_envoy_last_seen", "CREATE"), true, false},
 
+		{"the-making-of-the-stream", append(calls("ENVOY_NOTIFICATIONS", "CREATE", "UPDATE"), "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"), false, true},
+		{"a-reader-of-the-session-lists", []string{
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.l1.notifications.envoy.list.>", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.l1",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.l1",
+		}, false, true},
+		{"the-agents-of-legion", append(calls("KV_legion_agents", "INFO", "CREATE", "UPDATE"), keys("legion_agents")...), false, true},
+		{"the-copies-of-the-spent-proofs", calls("KV_envoy_dpop_proofs", "INFO", "CREATE", "UPDATE"), false, true},
 		{"a-listeners-calls-to-the-role-service", []string{
-			"envoy.roles.v1.send.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.claim.listener.example-dispatch." + dispatchListenerContext,
-			"envoy.roles.v1.release.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.read.listener.example-dispatch." + dispatchListenerContext,
+			"envoy.roles.v1.send.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.read.listener.example-dispatch." + dispatchListenerContext,
 			"envoy.roles.v1.holders.listener.example-dispatch." + dispatchListenerContext,
 		}, false, true},
-		{"who-serves-a-role", roleGroupReads, false, true},
-		{"whether-the-role-service-has-its-stores", roleStoreLooks, false, true},
 
+		{"a-claim-and-a-release-of-a-role", []string{
+			"envoy.roles.v1.claim.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.release.listener.example-dispatch." + dispatchListenerContext,
+		}, false, false},
+		{"who-serves-a-role", roleGroupReads, false, false},
+		{"whether-the-role-service-has-its-stores", roleStoreLooks, false, false},
+		{"the-spent-proofs", keys("envoy_dpop_proofs"), false, false},
+		{"the-writes-of-the-roles-and-the-sessions", slices.Concat(
+			calls("KV_envoy_roles", "CREATE", "UPDATE"), calls("KV_envoy_sessions", "CREATE", "UPDATE"),
+			[]string{"$KV.envoy_roles.k1", "$KV.envoy_sessions.k1"},
+		), false, false},
+		{"the-stores-that-no-login-reaches", slices.Concat(
+			calls("KV_envoy_interests", "INFO", "CREATE", "UPDATE", "PURGE"), keys("envoy_interests"),
+			calls("KV_envoy_known_sessions", "INFO", "CREATE", "UPDATE", "PURGE"), keys("envoy_known_sessions"),
+			calls("KV_envoy_listener", "INFO", "CREATE", "UPDATE"), keys("envoy_listener"),
+			calls("KV_envoy_last_seen", "INFO", "CREATE", "UPDATE"), keys("envoy_last_seen"),
+			calls("KV_envoy_refusals", "INFO", "CREATE", "UPDATE"), keys("envoy_refusals"),
+		), false, false},
+		{"a-delivery-reader-of-a-listener", reader("ENVOY_NOTIFICATIONS", "listener-example-dispatch", "CREATE", "DELETE", "MSG.NEXT"), false, false},
 		{"the-hold-barriers", []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, false, false},
 		{"the-resume-lane", []string{"notifications.envoy.resume.ses_a"}, false, false},
 		{"a-sessions-presence", []string{"$KV.envoy_presence.ses_a.p1"}, false, false},
 		{"an-answer-to-a-hand-over", []string{natsgrant.RoleServiceInbox + ".reply"}, false, false},
-		{"a-sessions-reader", reader("ENVOY_NOTIFICATIONS", "s-ses_a", "INFO", "CREATE", "DELETE", "MSG.NEXT"), false, false},
+		{"a-sessions-reader", reader("ENVOY_NOTIFICATIONS", "s-ses_a", "CREATE", "DELETE"), false, false},
 	} {
 		t.Run("publish/"+row.name, func(t *testing.T) {
 			for _, subject := range row.subjects {
@@ -151,15 +167,14 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		app, listener               bool
 	}{
 		{"answers", "_INBOX.>", "", "_INBOX.reply", true, true},
-		{"the-role-lane-of-its-machine", "notifications.role.>", "envoy-listener-example-dispatch", "notifications.role.INFRA.controller", true, true},
-		{"the-role-lane-of-all-listeners", "notifications.role.>", "envoy-roles", "notifications.role.INFRA.controller", true, true},
-
 		{"dispatchs-replies", "_INBOX_envoy.dispatch.example-dispatch.>", "", "_INBOX_envoy.dispatch.example-dispatch.outbox.reply", true, false},
 		{"the-document-rooms", "dispatch.rooms.>", "", "dispatch.rooms.doc-1.relay", true, false},
 		{"the-live-view-of-agents", "agentstream.*.frames", "", "agentstream.ses_a.frames", true, false},
 
 		{"a-listeners-replies-from-the-role-service", replies + ".>", "", replies + ".reply", false, true},
 
+		{"the-role-lane-of-one-listener", "notifications.role.>", "envoy-listener-example-dispatch", "notifications.role.INFRA.controller", false, false},
+		{"the-role-lane-of-all-listeners", "notifications.role.>", "envoy-roles", "notifications.role.INFRA.controller", false, false},
 		{"a-hand-over", native.RolePassSubject, native.RolePassQueue, native.RolePassSubject, false, false},
 		{"a-question-who-holds-a-role", native.RolePassReadSubject, native.RolePassQueue, native.RolePassReadSubject, false, false},
 		{"the-ci-lane", "notifications.ci.>", "", "notifications.ci.acme.widgets.1", false, false},

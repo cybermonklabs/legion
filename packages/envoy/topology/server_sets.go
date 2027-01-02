@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -40,14 +39,11 @@ func ServersOf(stream string) (ServerSet, error) {
 		CIReceiptsStream,
 		IntakeDeliveriesStream,
 		MeasureStream,
-		"ENVOY_KEPT_NOTICES",
-		"KV_" + ListenerStateBucket,
 		"KV_" + MergeStateBucket,
 		"KV_" + PresenceBucket,
 		"KV_" + PrivateProjectsBucket,
 		"KV_" + WebhookHandledBucket,
 		"KV_" + WebhookRedeliveryBucket,
-		"KV_" + legiontasks.Bucket,
 		"KV_" + native.TransfersBucket,
 		"KV_envoy_role_groups",
 		"KV_envoy_role_groups_copy",

@@ -5,11 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,13 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
+	"github.com/sjawhar/envoy/internal/cipher/wake/waketest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The end of a request and the wake its session is owed are one write: after the expiry alone, with
-// nothing sent, each wake stands in session_wakes for the request's session, on the path the
-// broker's setting names. That is the session the requesting enrollment records, whatever the
+// nothing sent, each wake stands in session_wakes for the request's session, as a wake of the
+// broker's lane. That is the session the requesting enrollment records, whatever the
 // request named; for an enrollment that records none, as a person's sign-in on a machine records
 // none, the session the request named, which here no principal holds
 // (TestAnExpiryWakesTheNamedSessionUnlessAnotherPrincipalHoldsIt). A request that names none from
@@ -108,12 +106,13 @@ func TestAnExpiryRecordsTheWakeItsSessionIsOwed(t *testing.T) {
 }
 
 // A session name stored before the broker held every writer to exchange.ReceiptSession can be a
-// name Envoy's listener refuses as the target of the broker's receipt: one holding a '.', takeover,
-// or a task subagent address. The expiry records no wake for it, on either of the broker's paths,
-// and logs one WARN line for each such request instead, whether the name is the enrollment's or,
-// for an enrollment that records none, the request's own. A session the listener takes still gets
-// its wake, which shows the read below sees a recorded wake.
-func TestAnExpiryRecordsNoWakeForAStoredSessionTheListenerRefuses(t *testing.T) {
+// name that no service may send to: one holding a '.', takeover, or a task subagent address. The
+// broker's lane can also take fewer names than that: its subject names a session of
+// [-/_=A-Za-z0-9] alone (native.BrokerWakeSubject), so a name with a ':' is none of its targets. The
+// expiry records no wake for such a name, and logs one WARN line for each such request instead,
+// whether the name is the enrollment's or, for an enrollment that records none, the request's own. A
+// session that the lane takes still gets its wake, which shows the read below sees a recorded wake.
+func TestAnExpiryRecordsNoWakeForAStoredSessionTheLaneRefuses(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	m, named, namedKey, _ := newFixture(t)
@@ -129,7 +128,7 @@ func TestAnExpiryRecordsNoWakeForAStoredSessionTheListenerRefuses(t *testing.T) 
 		t.Fatalf("Create = %+v, %v; want it pending", woken, err)
 	}
 	unwakeable := map[string]string{}
-	for _, session := range []string{"legacy.dotted", "takeover", "subagent~YQ~worker"} {
+	for _, session := range []string{"legacy.dotted", "takeover", "subagent~YQ~worker", "ses:colon"} {
 		enrollment, key := newEnrollment(t, m.Store, "session", "box-"+session+"-"+t.Name(), new(fixtureOperator), nil)
 		if _, err := m.Store.Pool.Exec(ctx, `update enrollments set session_id = $1 where id = $2`, session, enrollment); err != nil {
 			t.Fatalf("store the session %s: %v", session, err)
@@ -150,8 +149,8 @@ func TestAnExpiryRecordsNoWakeForAStoredSessionTheListenerRefuses(t *testing.T) 
 	}
 	unwakeable[own.ID] = "request.dotted"
 
-	if n, err := m.ExpirePending(ctx, time.Now()); err != nil || n != 5 {
-		t.Fatalf("ExpirePending = %d, %v; want all 5 expired", n, err)
+	if n, err := m.ExpirePending(ctx, time.Now()); err != nil || n != 6 {
+		t.Fatalf("ExpirePending = %d, %v; want all 6 expired", n, err)
 	}
 	rows, err := m.Store.Pool.Query(ctx, `select request_id::text, session_id from session_wakes`)
 	if err != nil {
@@ -187,66 +186,6 @@ func TestAnExpiryRecordsNoWakeForAStoredSessionTheListenerRefuses(t *testing.T) 
 	}
 	if !maps.Equal(logged, unwakeable) {
 		t.Fatalf("the expiry logged no wake for the requests and sessions %v; want %v", logged, unwakeable)
-	}
-}
-
-// The broker's own lane takes fewer session names than Envoy's listener: its subject names a
-// session of [-/_=A-Za-z0-9] alone (native.BrokerWakeSubject), so a name with a ':' is a target of
-// the listener's receipt and not of the lane's. On a broker that records its wakes on the lane, the
-// expiry records no wake for such a session and logs the WARN line for its request; a broker that
-// sends its wakes through the listener records the wake.
-func TestAnExpiryOnTheLaneRecordsNoWakeForASessionTheLaneCannotName(t *testing.T) {
-	t.Parallel()
-	for _, onLane := range []bool{true, false} {
-		t.Run(fmt.Sprintf("on the lane %t", onLane), func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			m, enrollment, key, _ := newFixture(t)
-			capture := &logtest.Recorder{}
-			m.Log = slog.New(capture)
-			m.Wakes = &wake.Wakes{Pool: m.Store.Pool, OnLane: onLane}
-			if !onLane {
-				m.Wakes.Listener = &wake.Envoy{}
-			}
-			m.PendingTTL = -time.Hour
-			const session = "ses:colon"
-			if _, err := m.Store.Pool.Exec(ctx, `update enrollments set session_id = $1 where id = $2`, session, enrollment); err != nil {
-				t.Fatalf("store the session: %v", err)
-			}
-			req, err := m.Create(ctx, fixturePrincipal(t, m, enrollment), signRequest(t, m, key, "its session holds a colon", "DEEL_API_KEY"), "")
-			if err != nil || req.State != "pending" {
-				t.Fatalf("Create = %+v, %v; want it pending", req, err)
-			}
-			if n, err := m.ExpirePending(ctx, time.Now()); err != nil || n != 1 {
-				t.Fatalf("ExpirePending = %d, %v; want the request expired", n, err)
-			}
-			var owed int
-			if err := m.Store.Pool.QueryRow(ctx, `select count(*) from session_wakes where request_id = $1 and session_id = $2`, req.ID, session).Scan(&owed); err != nil {
-				t.Fatalf("read the owed wakes: %v", err)
-			}
-			warned := 0
-			for _, record := range capture.Records() {
-				if record.Message != unwakeableSessionMessage {
-					continue
-				}
-				warned++
-				attrs := map[string]string{}
-				record.Attrs(func(a slog.Attr) bool {
-					attrs[a.Key] = a.Value.String()
-					return true
-				})
-				if record.Level != slog.LevelWarn || attrs["request"] != req.ID || attrs["session"] != session {
-					t.Errorf("the line %q is at %s naming request %q and session %q; want WARN naming request %s and session %s",
-						record.Message, record.Level, attrs["request"], attrs["session"], req.ID, session)
-				}
-			}
-			if onLane && (owed != 0 || warned != 1) {
-				t.Fatalf("on the lane the expiry recorded %d wakes for %s and logged %q %d times; want none and the line once", owed, session, unwakeableSessionMessage, warned)
-			}
-			if !onLane && (owed != 1 || warned != 0) {
-				t.Fatalf("through the listener the expiry recorded %d wakes for %s and logged %q %d times; want one wake and no line", owed, session, unwakeableSessionMessage, warned)
-			}
-		})
 	}
 }
 
@@ -421,9 +360,9 @@ func owedSessions(t *testing.T, m *Machine) map[string]string {
 	return got
 }
 
-// A broker with no wake path, neither its own lane nor a listener, records no wake for any session
-// (wake.Wakes.Recording), so a stored session name the listener refuses costs it no wake either, and
-// it logs no line that says one was left out.
+// A broker that publishes on no lane records no wake for any session (wake.Wakes.Recording), so a
+// stored session name that the lane refuses costs it no wake either, and it logs no line that says
+// one was left out.
 func TestABrokerThatRecordsNoWakesLogsNoWakeLeftOut(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -453,26 +392,25 @@ func TestABrokerThatRecordsNoWakesLogsNoWakeLeftOut(t *testing.T) {
 	}
 }
 
-// The sweep that sends the owed wakes is judged on what it sent: with the listener down, a tick that
-// has no wake due writes no recovery, and the first tick whose wake the listener stored writes one.
+// The sweep that sends the owed wakes is judged on what it sent: while the hub stores no wake, a tick
+// that has no wake due writes no recovery, and the first tick whose wake the hub stored writes one.
 func TestATickWithNoWakeDueIsNoRecovery(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	m, named, namedKey, _ := newFixture(t)
-	var up atomic.Bool
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if !up.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		_, _ = w.Write([]byte(`{"event_id":"stored"}`))
-	}))
-	t.Cleanup(listener.Close)
+	hub := waketest.StartHub(t)
+	lane, err := wake.NewLane([]string{hub.URL}, hub.TokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
+	if err != nil {
+		t.Fatalf("make the lane: %v", err)
+	}
+	if err := lane.Dial(); err != nil {
+		t.Fatalf("dial the lane: %v", err)
+	}
 	capture := &logtest.Recorder{}
 	m.Log, m.PendingTTL = slog.New(capture), -time.Hour
-	m.Wakes = &wake.Wakes{Pool: m.Store.Pool, Log: m.Log,
-		Listener: &wake.Envoy{URL: listener.URL, Account: listenerToken{}, HTTP: listener.Client()}}
-	if _, err := m.Create(ctx, fixturePrincipal(t, m, named), signRequest(t, m, namedKey, "outlives the listener", "DEEL_API_KEY"), "ses-of-the-request"); err != nil {
+	m.Wakes = &wake.Wakes{Pool: m.Store.Pool, Log: m.Log, OnLane: true, Lane: lane}
+	t.Cleanup(m.Wakes.Close)
+	if _, err := m.Create(ctx, fixturePrincipal(t, m, named), signRequest(t, m, namedKey, "outlives the hub's outage", "DEEL_API_KEY"), "ses-of-the-request"); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	sweeper := sweeperOf(t, m)
@@ -491,14 +429,14 @@ func TestATickWithNoWakeDueIsNoRecovery(t *testing.T) {
 		}
 	}
 
-	tick("the tick whose wake the listener failed", "WARN "+sweeps[sweepOwedWakes].failed+" sweep="+sweeps[sweepOwedWakes].name)
+	tick("the tick whose wake the hub did not store", "WARN "+sweeps[sweepOwedWakes].failed+" sweep="+sweeps[sweepOwedWakes].name)
 	tick("a tick with no wake due")
 	due()
 	tick("the tick of a second failed send")
-	up.Store(true)
-	tick("a tick with no wake due, the listener back")
+	hub.StoreLane(t)
+	tick("a tick with no wake due, the hub storing wakes again")
 	due()
-	tick("the tick whose wake the listener stored", "INFO "+SweepRecoveredMessage+" sweep="+sweeps[sweepOwedWakes].name)
+	tick("the tick whose wake the hub stored", "INFO "+SweepRecoveredMessage+" sweep="+sweeps[sweepOwedWakes].name)
 }
 
 // An adoption moves a box's requests to the enrollment that replaces it in one transaction, its

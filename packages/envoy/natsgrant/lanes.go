@@ -20,17 +20,16 @@ const (
 // hear, beside what Daemon grants, on a hub with private projects.
 const DaemonEngineSubjects = bus.DispatchTopicPrefix + "engine.>"
 
+// WebhookListener is the static part of the grant of a listener that receives GitHub's webhook: Listener's
+// without the denies of GitHub's lane and the CI lane, and what the intake of that webhook keeps.
+// ListenerEntry adds the rest, as it does for Listener.
 func WebhookListener(machineID string, storeWords []string) Permissions {
 	return webhookListener(Listener(machineID, storeWords), topology.Declared())
 }
 
-func WebhookListenerHost(machineID string, storeWords []string) Permissions {
-	return webhookListener(ListenerHost(machineID, storeWords), topology.Declared())
-}
-
 // CICopyAdvisories are the CI copy stream's create and delete advisories, which the webhook
-// listener's grants, WebhookListener and WebhookListenerHost, subscribe and the server publishes in
-// the account that holds the stream.
+// listener's grant, WebhookListener, subscribes and the server publishes in the account that holds the
+// stream.
 func CICopyAdvisories() []string {
 	return []string{
 		"$JS.EVENT.ADVISORY.STREAM.CREATED." + topology.CICopiesStream,

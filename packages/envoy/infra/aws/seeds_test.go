@@ -13,7 +13,6 @@ import (
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	envoynats "github.com/sjawhar/envoy/infra/nats"
 )
 
 const (
@@ -170,15 +169,15 @@ func natsSeedRows() []seedRow[envoyaws.NatsServiceArgs] {
 			return a.Authorization.NoAuthUser
 		}},
 		{input: "authorization.callout.issuer", set: func(a *A, s bool) string {
-			a.Authorization.Callout = &envoynats.AuthCalloutArgs{Issuer: pick(s, testSeed, calloutIssuer), XKey: calloutXKey, ServiceUser: "example-listener"}
+			a.Authorization.Callout.Issuer = pick(s, testSeed, calloutIssuer)
 			return a.Authorization.Callout.Issuer
 		}},
 		{input: "authorization.callout.xkey", set: func(a *A, s bool) string {
-			a.Authorization.Callout = &envoynats.AuthCalloutArgs{Issuer: calloutIssuer, XKey: pick(s, lowerSeed, calloutXKey), ServiceUser: "example-listener"}
+			a.Authorization.Callout.XKey = pick(s, lowerSeed, calloutXKey)
 			return a.Authorization.Callout.XKey
 		}},
 		{input: "authorization.callout.serviceUser", set: func(a *A, s bool) string {
-			a.Authorization.Callout = &envoynats.AuthCalloutArgs{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: pick(s, splitSeed("-"), "example-daemon")}
+			a.Authorization.Callout.ServiceUser = pick(s, splitSeed("-"), "example-daemon")
 			return a.Authorization.Callout.ServiceUser
 		}},
 		{input: "configHeader[1]", set: func(a *A, s bool) string {

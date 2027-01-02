@@ -13,6 +13,6 @@ func programCaller(r *http.Request) programcalls.Caller {
 	project := provedDaemonProject(r)
 	return programcalls.Caller{
 		Token: token, Broker: broker, Daemon: project != "", DaemonProject: project,
-		Principal: principal, SharedToken: credential == credentialSharedToken,
+		Principal: principal, SharedToken: credential == credentialSharedToken, Peer: callerPeer(r), Credential: credential,
 	}
 }

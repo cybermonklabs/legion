@@ -30,7 +30,7 @@ func TestTheNatsServiceRefusesAProtectedSubjectBeforeRegistration(t *testing.T) 
 			})
 			mocks, _, err := run(t, args, true)
 			require.ErrorContains(t, err, "every static user")
-			require.ErrorContains(t, err, "users[4]")
+			require.ErrorContains(t, err, "users[5]")
 			for _, resource := range mocks.Registrations() {
 				require.NotContains(t, resource.Name, "example-nats", "the invalid grant must fail before registration")
 			}

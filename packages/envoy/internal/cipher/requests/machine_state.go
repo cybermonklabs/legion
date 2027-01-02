@@ -115,8 +115,8 @@ var (
 	// ErrSessionIDInvalid: the request's own session_id override (requests.session_id — an
 	// unsigned claim any enrolled process may send, never verified against a signature) is a name
 	// ValidSessionID refuses: longer than 128 characters; one exchange.ReceiptSession refuses, which
-	// is one the token exchange refuses (not printable, whitespace, '*' or '>') or one Envoy's
-	// listener refuses as the target of the broker's receipt (a '.', takeover, or a task subagent
+	// is one the token exchange refuses (not printable, whitespace, '*' or '>') or one that no
+	// service may send to (contracts.ServiceSendTarget: a '.', takeover, or a task subagent
 	// address); or one opening the broker's person-pod prefix, which ReceiptSession takes as the
 	// name of a person's pod and ValidSessionID refuses for a request's own name. It is refused
 	// before it is ever stored or forwarded to Envoy's wake. An unprintable character, such as the
@@ -2436,12 +2436,9 @@ const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requ
 // transaction takes no fence, and denyUndecidable, whose transaction beginFenced began.
 //
 // A session name stored before the broker held every writer to exchange.ReceiptSession can be a
-// name the path of the broker's receipt refuses as a target: Envoy's listener refuses it
-// (contracts.ServiceSendTarget), or the broker's own lane, which takes fewer names, cannot name it
-// (wake.ErrSessionRefused). No new wake is recorded for it, and one line
-// (unwakeableSessionMessage) says so once tx has committed. A wake recorded before stays, and is
-// sent on the path it was recorded with where that path takes its session. A broker that records
-// no wakes (wake.Wakes.Recording) reads no owed wake and logs no such line.
+// name that the broker's wake lane does not take as a target (wake.ErrSessionRefused). No wake is
+// recorded for it, and one line (unwakeableSessionMessage) says so once tx has committed. A broker
+// that records no wakes (wake.Wakes.Recording) reads no owed wake and logs no such line.
 func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, end requestEnd) (int, error) {
 	defer tx.Rollback(ctx)
 	ended, err := endPendingRequests(ctx, tx, scope, arg, end)

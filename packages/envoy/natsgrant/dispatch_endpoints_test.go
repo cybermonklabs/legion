@@ -17,11 +17,7 @@ func endpointSubject(t *testing.T, endpoint, machineID string) string {
 	return subject
 }
 
-// The endpoints act for whoever reaches them, on any session. So the Dispatch grant of a machine alone
-// sends that machine's requests. That grant and the DispatchListener grant of the machine take them, in
-// the endpoints' queue group alone, since a plain subscription would take a second copy of each
-// request, and those two alone publish the answers.
-func TestDispatchsGrantReachesOnlyItsOwnServiceSubjects(t *testing.T) {
+func TestDispatchAloneAsksItsOwnEndpointsAndNoGrantServesThem(t *testing.T) {
 	t.Parallel()
 	machines := []string{"example-host-a", "example-dispatch", "example-hub", "host.example"}
 	grants := grantTable(t)
@@ -32,21 +28,17 @@ func TestDispatchsGrantReachesOnlyItsOwnServiceSubjects(t *testing.T) {
 			t.Run(name+"/"+machine, func(t *testing.T) {
 				t.Parallel()
 				asks := name == "Dispatch("+machine+")"
-				serves := asks || name == "DispatchListener("+machine+")"
-				only := func(held bool, entry string) []string {
-					if held {
-						return []string{entry}
-					}
-					return nil
-				}
 				for _, endpoint := range native.DispatchEndpoints() {
 					subject := endpointSubject(t, endpoint, machine)
-					require.Equal(t, only(asks, subject), reachingEntries(grant.Publish, subject), "%s's publish entries that reach %s", name, subject)
-					require.Equal(t, only(serves, subject+" "+bus.DispatchEndpointsQueue), reachingEntries(grant.Subscribe, subject), "%s's subscribe entries that reach %s", name, subject)
-					require.False(t, admitsPlain(grant, subject), "%s subscribes %s outside the queue group", name, subject)
+					var want []string
+					if asks {
+						want = []string{subject}
+					}
+					require.Equal(t, want, reachingEntries(grant.Publish, subject), "%s's publish entries that reach %s", name, subject)
+					require.Empty(t, reachingEntries(grant.Subscribe, subject), "%s's subscribe entries that reach %s", name, subject)
 				}
 				replies := natsgrant.DispatchEndpointsReplyPrefix(machine) + ".>"
-				require.Equal(t, only(serves, replies), reachingEntries(grant.Publish, replies), "%s's publish entries that reach %s", name, replies)
+				require.Empty(t, reachingEntries(grant.Publish, replies), "%s's publish entries that reach %s", name, replies)
 			})
 		}
 	}

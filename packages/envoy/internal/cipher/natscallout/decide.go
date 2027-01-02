@@ -218,8 +218,8 @@ func credentialKind(req Request) string {
 
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
-	case config.NATSDispatch, config.NATSDispatchListener, config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener:
-		grant, _ := natsgrant.ListenerEntry(string(entry.Kind), entry.MachineID, natslayout.StoreAccountWords(), entry.AllProjects, entry.Projects)
+	case config.NATSDispatch, config.NATSDispatchListener, config.NATSListener, config.NATSWebhookListener:
+		grant, _ := natsgrant.ListenerEntry(string(entry.Kind), entry.MachineID, natslayout.StoreAccountWords(), entry.AllProjects)
 		return grant
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
@@ -274,8 +274,6 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.AuditDrill()
 	case config.NATSAuditDrillControl:
 		return natsgrant.AuditDrillControl()
-	case config.NATSSessionMove:
-		return natsgrant.SessionMove()
 	case config.NATSConnectionCut:
 		return natsgrant.ConnectionCut()
 	case config.NATSSessionWatch:
@@ -298,13 +296,11 @@ func joined(grant, added natsgrant.Permissions) natsgrant.Permissions {
 func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 	switch entry.Kind {
 	case config.NATSListener:
-		return natsgrant.SessionListenerOwner(entry.MachineID)
+		return natsgrant.SessionListenerOwner()
 	case config.NATSWebhookListener:
-		return natsgrant.WebhookListenerOwner(entry.MachineID)
-	case config.NATSEdgeListener, config.NATSDispatchListener:
-		return natsgrant.ListenerPairOwner(entry.MachineID)
+		return natsgrant.WebhookListenerOwner()
 	case config.NATSDispatch:
-		return natsgrant.DispatchOwner(entry.MachineID)
+		return natsgrant.DispatchOwner()
 	case config.NATSDaemon:
 		return natsgrant.DaemonOwner()
 	case config.NATSProofFrontier:
@@ -332,16 +328,12 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 		return natsgrant.FamilyGrantDispatch
 	case config.NATSDispatchListener:
 		return natsgrant.FamilyGrantDispatchListener
-	case config.NATSEdgeListener:
-		return natsgrant.FamilyGrantEdge
 	case config.NATSListener, config.NATSWebhookListener:
 		return natsgrant.FamilyGrantListener
 	case config.NATSRoleStorage:
 		return natsgrant.FamilyGrantRoleStorage
 	case config.NATSCatchupStore:
 		return natsgrant.FamilyGrantCatchupStore
-	case config.NATSSessionMove:
-		return natsgrant.FamilyGrantSessionMove
 	default:
 		return natsgrant.FamilyGrantNone
 	}

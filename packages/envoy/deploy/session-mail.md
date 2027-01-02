@@ -44,7 +44,7 @@ Each long list shows at most 256 entries, and the field whose name ends in `left
 `reasons_left_out` appears only where reasons that speak of other sessions are left out.
 Each gap can have fan-out's `reason`; an unknown word is printed unchanged.
 An empty list of reasons means nothing holds mail back only while `unread` is empty too.
-`not_known_here` means no store on the new path knows this name; it may still be a living session on the old path.
+`not_known_here` means no store knows this name.
 Reasons for a replaced mailbox keep its `session`.
 A reason whose `seq` is at or below the handled place speaks of the stretch in `given_again`, and appears only where no waiting mail of that mailbox is held up.
 A request with a missing or wrong rights header cannot appear in `reasons`, since nothing of it is stored; the service's log names it.
@@ -53,9 +53,6 @@ A request with a missing or wrong rights header cannot appear in `reasons`, sinc
 | --- | --- |
 | `away` | No heartbeat for 300 seconds. Without `since`, it stopped by itself or more than an hour ago. Check the runtime that owns the session, then repeat the report after it starts. |
 | `replaced` | Mail goes to the session in `by`; run the report for it. Without `by`, the chain leads nowhere and mail remains here. With `record` in `unread`, a missing `by` says only that the chain could not be read. |
-| `old_path` | This session uses the listener's old delivery path. Use the listener's operating checks. |
-| `moving` | A move is open. [The command that moves a session](session-move.md) goes on with it. |
-| `move_unknown` | Its move record is unknown or missing despite a recorded move. Follow ["A record that cannot be repaired"](session-move.md#a-record-that-cannot-be-repaired). |
 | `no_list` | No topic list counts. `direct_mail` says whether direct mail is still copied. Check the session's sign-in and list requests. |
 | `list_writing` | Its list is being written or restored. After a loss, `log_behind` says how many messages the log must still store before the list can return; any stored message counts. Repeat the report after the service finishes. |
 | `fanout_still` | The slice says it stopped, or has not written its place for 60 seconds despite later mail. Without `why`, no owner runs or it hangs. Otherwise read `why` and check the slice's health and damage alarm. `mailboxes_full` calls for the store's capacity procedure. |
@@ -100,7 +97,7 @@ The answer's `given_at` identifies this request.
 That stretch runs from behind the earlier session's own handled place to the place this successor reached for it.
 `nothing` means no copy was handled.
 On `replaced`, report on the named successor; `not_replaced` means the selected mailbox does not lead here.
-A try that gets one of these three answers, or `old_path` or `not_known_here`, has marked nothing.
+A try that gets one of these three answers, or `not_known_here`, has marked nothing.
 The stretch belongs to its mailbox: if the session is replaced, the next one in the chain gets the rest.
 If `--mailbox` names a replaced session that wakes, the stretch ends because that session reads from its own place.
 
@@ -144,7 +141,7 @@ A place is wrong when it lies above every copy of its mailbox, so the session wo
 | `set` | The place now stands just below the first copy that is still stored. Everything that is still stored comes again, and the agent is told once that mail may be missing. |
 | `right` | The place is not wrong now, so this try wrote nothing. A repeat after a lost answer gets this too. To show handled mail again, use give-again. |
 | `not_there` | Fan-out names a copy that is gone and has not ended by age, so the store has lost something. This try wrote nothing. Follow the store's loss-recovery procedure first. |
-| `not_known_here` | No store on the new path knows this name. This try wrote nothing. |
+| `not_known_here` | No store knows this name. This try wrote nothing. |
 
 If a set-place request has no answer, the place may have been set.
 The command says so, and the same command again tells how the place stands.
@@ -174,7 +171,6 @@ For a fleet alarm, use an affected session from the service's logs.
 | `reader_silent` | An old-mail request has no answer or its consumer is missing for 2 minutes. | Restore the old-mail reader and its consumer through their owner. |
 | `build_refused` | The service cannot accept or read the hub build for 1 minute. | Deploy a supported hub build. |
 | `store_settings` | The session-record store has undeclared settings for 1 minute. | Correct the settings through the provisioner. |
-| `move_unknown` | A move record is unknown or missing despite a recorded move. | Follow ["A record that cannot be repaired"](session-move.md#a-record-that-cannot-be-repaired); this command cannot choose a path. |
 | `value_too_large` | A session's record, or the names of the sessions it replaced, would no longer fit into one value. The write was not made, and the call was told to try again. | Keep the session id and its report for the read service's repair. A repeated call fails the same way while the value is too large. Do not edit the record. |
 | `renewal_late` | No pass has gone through all lists for more than an hour, or no replica reports one: the passes stand still, or the log takes nothing. Every list ends after three days without these passes. | Restore the read service, its access to `envoy_session_records`, and the log's writes. The alarm ends with the next pass that goes through. |
 | `list_old` | A list that must be renewed could not be, and the log last took it more than 48 hours ago. | Restore the log's writes within a day. Do not write a list by hand. |
@@ -199,7 +195,6 @@ An empty-disk server joins automatically only while both others are up and curre
 A session registered after a backup and ended before its restore can disappear from all records.
 Later direct mail to it then has no mailbox and no recipient; a successor can miss it.
 A session still running registers again at its next heartbeat.
-Path and move-record recovery require the deployment's separate move procedure; this build does not provide that procedure.
 
 ## Exit codes
 

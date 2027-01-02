@@ -153,18 +153,14 @@ func TestListenerAlarmsCountOnlyTheConfiguredWorkload(t *testing.T) {
 					policyCount++
 				}
 			}
-			require.Equal(t, 9, metricCount, "number of listener log metrics")
-			require.Equal(t, 9, policyCount, "number of listener alarm policies")
+			require.Equal(t, 5, metricCount, "number of listener log metrics")
+			require.Equal(t, 5, policyCount, "number of listener alarm policies")
 			wantSignals := map[string]string{
-				"publish-failure":         `jsonPayload.msg="listener exception publish failed"`,
+				"publish-failure":         `github publish failed`,
 				"webhook-refused":         `github ci suite event record`,
 				"reconnect-hooks-stalled": `envoy nats reconnect hooks have not succeeded`,
 				"stream-subject-dropped":  `envoy nats stream subject replaced by an overlapping one`,
-				"durable-refused":         `jsonPayload.msg="subscribe refused, shutting down"`,
-				"subscribe-exhausted":     `jsonPayload.msg="lease holder cannot deliver from the durable"`,
 				"bucket-missing":          `jsonPayload.msg="listener KV bucket is missing"`,
-				"interest-row-held":       `jsonPayload.msg="listener held a session consumer filter: the session's interest row is missing"`,
-				"handover-pending":        `jsonPayload.msg="listener held a handover: the replaced session has no known-session record"`,
 			}
 			for signal, wantEntry := range wantSignals {
 				logical := name + "-" + signal

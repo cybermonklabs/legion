@@ -4,8 +4,6 @@ package natscallout
 
 import (
 	"encoding/json"
-	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
@@ -13,12 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
+func TestTheReleasedOperatorReadsAndWritesNoStream(t *testing.T) {
 	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
@@ -26,39 +23,12 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	r.makeStreams(t, 20, 1024, 0)
 	_, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Name: "session-a", AckPolicy: nats.AckExplicitPolicy, InactiveThreshold: time.Hour})
 	require.NoError(t, err)
-	recordsBucket, err := js.KeyValue(sessionConsumers)
-	require.NoError(t, err)
-	writeWhenRouted(t, "the admin's put of s-ses_retired in "+sessionConsumers, func() error {
-		_, err := recordsBucket.Put("s-ses_retired", []byte(`{"name":"session-retired"}`))
-		return err
-	})
-	writeWhenRouted(t, "the admin's delete of s-ses_retired in "+sessionConsumers, func() error {
-		return recordsBucket.Delete("s-ses_retired")
-	})
 
 	operator := r.connectOperator(t, hourLong(operatorAccount))
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, 0), natsgrant.OperatorPhaseReleased)
 
-	dir := filepath.Join(t.TempDir(), "consumer-names")
-	manifest, err := kvrecords.Write(t.Context(), operator.Conn, sessionConsumers, dir, r.signer.key)
-	require.NoError(t, err, "the released operator's records copy of %s; the server sent:\n%s", kvBucket(sessionConsumers), operator.errs)
-	_, records, err := kvrecords.Read(dir, sessionConsumers, r.signer.HoldKeys, manifest.ManifestSHA256)
-	require.NoError(t, err)
-	want := storedMessages(t, adminNC, kvBucket(sessionConsumers))
-	require.Equal(t, len(want), manifest.Records)
-	require.Len(t, records, len(want), "the copy holds %d of the %d stored messages", len(records), len(want))
-	for index, record := range records {
-		require.Equal(t, want[index].Seq, record.Seq, "record %d's sequence", index)
-		require.Equal(t, want[index].Subject, record.Subject, "sequence %d's subject", record.Seq)
-		require.True(t, want[index].Time.Equal(record.Time), "sequence %d stored at %s, the record says %s", record.Seq, want[index].Time, record.Time)
-		require.Equal(t, string(want[index].Header), string(record.Headers.Block()), "sequence %d's headers", record.Seq)
-		require.Equal(t, string(want[index].Data), string(record.Data), "sequence %d's data", record.Seq)
-	}
-	require.True(t, slices.ContainsFunc(records, func(record kvrecords.Record) bool { return len(record.Headers) > 0 }),
-		"no record carries headers, so the copy's headers went untested")
-
 	succeeds(t, operator.Conn, "$JS.API.INFO", nil)
-	for _, stream := range append([]string{bus.Stream, kvBucket(sessionConsumers)}, mapped(copiedBuckets, kvBucket)...) {
+	for _, stream := range append([]string{bus.Stream}, mapped(copiedBuckets, kvBucket)...) {
 		succeeds(t, operator.Conn, "$JS.API.STREAM.INFO."+stream, nil)
 	}
 	var names struct {
@@ -72,7 +42,7 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	snapshot := map[string]any{"deliver_subject": snapshotVictim.subject, "no_consumers": true, "chunk_size": snapshotChunk}
 	measure := map[string]any{"name": "ENVOY_MEASURE", "subjects": []string{"$JS.API.STREAM.INFO.ENVOY_MEASURE"}, "no_ack": true,
 		"storage": "memory", "num_replicas": 1, "republish": map[string]any{"src": "$JS.API.STREAM.INFO.ENVOY_MEASURE", "dest": measureVictim.subject}}
-	if err := operator.outcome(t, "$JS.API.STREAM.SNAPSHOT."+kvBucket(bus.InterestBucket), snapshot); err != nil {
+	if err := operator.outcome(t, "$JS.API.STREAM.SNAPSHOT."+kvBucket(bus.CIStateBucket), snapshot); err != nil {
 		t.Error(err)
 	}
 	if err := operator.outcome(t, "$JS.API.STREAM.CREATE.ENVOY_MEASURE", measure); err != nil {
@@ -89,16 +59,16 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	require.NotNil(t, absent.Error, "ENVOY_MEASURE exists after the released operator's refused create: %s", absent.raw)
 	require.Equal(t, 10059, absent.Error.ErrCode, "the info of the absent ENVOY_MEASURE: %s", absent.raw)
 
-	sessions := streamConfig(t, adminNC, kvBucket(bus.SessionBucket))
+	states := streamConfig(t, adminNC, kvBucket(bus.CIStateBucket))
 	for _, request := range []struct {
 		subject string
 		body    any
 	}{
-		{"$JS.API.STREAM.CREATE." + kvBucket(bus.SessionBucket), sessions},
+		{"$JS.API.STREAM.CREATE." + kvBucket(bus.CIStateBucket), states},
+		{"$JS.API.STREAM.INFO." + kvBucket(bus.SessionBucket), nil},
 		{"$JS.API.STREAM.CREATE." + kvBucket(bus.LegionAgentBucket), map[string]any{"name": kvBucket(bus.LegionAgentBucket)}},
-		{"$JS.API.STREAM.UPDATE." + kvBucket(bus.SessionBucket), sessions},
-		{"$JS.API.STREAM.DELETE." + kvBucket(bus.SessionBucket), nil},
-		{"$JS.API.STREAM.SNAPSHOT." + kvBucket(sessionConsumers), map[string]any{"deliver_subject": operator.NewRespInbox()}},
+		{"$JS.API.STREAM.UPDATE." + kvBucket(bus.CIStateBucket), states},
+		{"$JS.API.STREAM.DELETE." + kvBucket(bus.CIStateBucket), nil},
 		{"$JS.API.CONSUMER.CREATE." + bus.Stream + ".x", map[string]any{"stream_name": bus.Stream, "config": map[string]any{"name": "x"}}},
 		{"$JS.API.STREAM.PURGE." + bus.Stream, nil},
 		{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", map[string]any{"seq": 1}},
@@ -106,7 +76,7 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	} {
 		operator.refused(t, request.subject, request.body)
 	}
-	info, err := js.StreamInfo(kvBucket(bus.SessionBucket))
-	require.NoError(t, err, "the released operator's refused delete removed %s", kvBucket(bus.SessionBucket))
-	require.EqualValues(t, 22, info.State.Msgs, "KV_envoy_sessions holds other than its 20 entries and the two victim keys")
+	info, err := js.StreamInfo(kvBucket(bus.CIStateBucket))
+	require.NoError(t, err, "the released operator's refused delete removed %s", kvBucket(bus.CIStateBucket))
+	require.EqualValues(t, 22, info.State.Msgs, "KV_envoy_ci_state holds other than its 20 entries and the two victim keys")
 }

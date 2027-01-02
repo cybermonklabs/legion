@@ -16,9 +16,10 @@ const (
 	oldProgramsMetric = "envoy_listener_old_programs_total"
 
 	oldProgramRefusal = "this agent's Envoy plugin is too old: it registers with the Envoy listener, which no longer delivers messages. " +
-		"Install pi-envoy or claude-envoy " + nativeRelease + " or newer, then restart the agent"
+		"In Oh My Pi, install pi-envoy " + nativeRelease + " or newer and restart the agent. " +
+		"In Claude Code and Codex, the program envoy-agent beside the agent receives its messages"
 
-	nativeRelease = "39.0.1"
+	nativeRelease = "49.0.0"
 )
 
 // oldPrograms answers a program that still registers for the listener's delivery, and passes each other
@@ -30,7 +31,7 @@ type oldPrograms struct {
 }
 
 func newOldPrograms(met *metrics.Registry, logger *logging.Logger) *oldPrograms {
-	asked := met.NewCounter(oldProgramsMetric, "Registrations of programs too old to receive messages, each refused with the release to install. Once no stack has counted one for 30 days, the answer can go")
+	asked := met.NewCounter(oldProgramsMetric, "Registrations of programs too old to receive messages, each refused with the release to install")
 	asked.Declare()
 	return &oldPrograms{asked: asked, logger: logger}
 }

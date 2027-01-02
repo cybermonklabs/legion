@@ -183,7 +183,7 @@ func servicesOfEachKind(t *testing.T) ([]config.NATSService, map[string]identity
 			Kind: kind, MachineID: "example-machine", AllProjects: true,
 			Account: inCluster("system:serviceaccount:example-ns:Example-" + string(kind)),
 		}
-		if kind == config.NATSEdgeListener || kind == config.NATSProofFrontier {
+		if kind == config.NATSProofFrontier {
 			entry.AllProjects, entry.Projects = false, []string{"PRIV"}
 		}
 		raw, pod := "token-of-"+string(kind), "Pod-Uid-of-"+string(kind)

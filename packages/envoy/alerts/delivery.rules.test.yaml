@@ -14,22 +14,18 @@ rule_files:
 evaluation_interval: 30s
 
 tests:
-  # The probe sends each path every 15 s, at 1 s past each 15-second mark. The direct path's
-  # delivery stops just after the receipt of its send at 5m46s: its next send, at 6m01s, has no
-  # receipt at 7m01s, which the 7m10s scrape serves, and the alert fires at 7m30s, 104 s after the
-  # stop and within the 115-second bound. The probe still sends, so it is not stopped.
-  - name: 'envoy_probe_delivery_overdue: one path stops just after a receipt'
+  # The probe sends every 15 s, at 1 s past each 15-second mark. Delivery stops just after the
+  # receipt of its send at 5m46s: its next send, at 6m01s, has no receipt at 7m01s, which the 7m10s
+  # scrape serves, and the alert fires at 7m30s, 104 s after the stop and within the 115-second
+  # bound. The probe still sends, so it is not stopped.
+  - name: 'envoy_probe_delivery_overdue: delivery stops just after a receipt'
     interval: 10s
     input_series:
-      - series: 'envoy_probe_overdue_messages_total{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+      - series: 'envoy_probe_overdue_messages_total{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x42 1 2 2'
-      - series: 'envoy_probe_overdue_messages_total{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x45'
       - series: 'envoy_probe_overdue_messages_total{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x45'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 1 16 16 31 46 46 61 76 76 91 106 106 121 136 136 151 166 166 181 196 196 211 226 226 241 256 256 271 286 286 301 316 316 331 346 346 361 376 376 391 406 406 421 436 436'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+      - series: 'envoy_probe_last_send_timestamp_seconds{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0 1 16 16 31 46 46 61 76 76 91 106 106 121 136 136 151 166 166 181 196 196 211 226 226 241 256 256 271 286 286 301 316 316 331 346 346 361 376 376 391 406 406 421 436 436'
       - series: 'envoy_probe_last_send_timestamp_seconds{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x45'
@@ -37,11 +33,9 @@ tests:
       - expr: sum by (path) (increase(envoy_probe_overdue_messages_total[2m]))
         eval_time: 7m30s
         exp_samples:
-          - labels: '{path="direct"}'
+          - labels: '{path="native_session"}'
             value: 2
           - labels: '{path="other"}'
-            value: 0
-          - labels: '{path="role"}'
             value: 0
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
@@ -63,85 +57,25 @@ tests:
         alertname: envoy_probe_delivery_overdue
         exp_alerts:
           - exp_labels:
-              path: direct
+              path: native_session
             exp_annotations:
               summary: A delivery probe message had no receipt 60 seconds after its send.
       - {eval_time: 7m30s, alertname: envoy_probe_stopped, exp_alerts: []}
 
-  # Both paths' delivery stops at the same moment, just after the receipts of their sends at
-  # 5m46s, and the alert fires for each path at 7m30s, 104 s after the stop.
-  - name: 'envoy_probe_delivery_overdue: both paths stop just after a receipt'
-    interval: 10s
-    input_series:
-      - series: 'envoy_probe_overdue_messages_total{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x42 1 2 2'
-      - series: 'envoy_probe_overdue_messages_total{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x42 1 2 2'
-      - series: 'envoy_probe_overdue_messages_total{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x45'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 1 16 16 31 46 46 61 76 76 91 106 106 121 136 136 151 166 166 181 196 196 211 226 226 241 256 256 271 286 286 301 316 316 331 346 346 361 376 376 391 406 406 421 436 436'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 1 16 16 31 46 46 61 76 76 91 106 106 121 136 136 151 166 166 181 196 196 211 226 226 241 256 256 271 286 286 301 316 316 331 346 346 361 376 376 391 406 406 421 436 436'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x45'
-    promql_expr_test:
-      - expr: sum by (path) (increase(envoy_probe_overdue_messages_total[2m]))
-        eval_time: 7m30s
-        exp_samples:
-          - labels: '{path="direct"}'
-            value: 2
-          - labels: '{path="other"}'
-            value: 0
-          - labels: '{path="role"}'
-            value: 2
-    alert_rule_test:
-      - {eval_time: 0s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 30s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 1m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 1m30s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 2m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 2m30s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 3m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 3m30s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 4m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 4m30s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 5m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 5m30s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 6m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 6m30s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 7m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - eval_time: 7m30s
-        alertname: envoy_probe_delivery_overdue
-        exp_alerts:
-          - exp_labels:
-              path: direct
-            exp_annotations:
-              summary: A delivery probe message had no receipt 60 seconds after its send.
-          - exp_labels:
-              path: role
-            exp_annotations:
-              summary: A delivery probe message had no receipt 60 seconds after its send.
-      - {eval_time: 7m30s, alertname: envoy_probe_stopped, exp_alerts: []}
-
-  # From the direct send at 5m01s on, each receipt comes 62 s after its send. The probe counts each
-  # such message overdue at 60 s and its late receipt takes nothing back, so the counter rises and
-  # the alert fires at 6m30s; the overdue gauge, which each late receipt lowers 2 s after it rose,
-  # reads 0 at every 10-second scrape.
+  # From the send at 5m01s on, each receipt comes 62 s after its send. The probe counts each such
+  # message overdue at 60 s and its late receipt takes nothing back, so the counter rises and the
+  # alert fires at 6m30s; the overdue gauge, which each late receipt lowers 2 s after it rose, reads
+  # 0 at every 10-second scrape.
   - name: 'envoy_probe_delivery_overdue: receipts 62 s after each send'
     interval: 10s
     input_series:
-      - series: 'envoy_probe_overdue_messages_total{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+      - series: 'envoy_probe_overdue_messages_total{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x36 1 2 2'
-      - series: 'envoy_probe_overdue_messages_total{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x39'
       - series: 'envoy_probe_overdue_messages_total{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x39'
-      - series: 'envoy_probe_overdue_messages{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+      - series: 'envoy_probe_overdue_messages{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x39'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 1 16 16 31 46 46 61 76 76 91 106 106 121 136 136 151 166 166 181 196 196 211 226 226 241 256 256 271 286 286 301 316 316 331 346 346 361 376 376'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+      - series: 'envoy_probe_last_send_timestamp_seconds{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0 1 16 16 31 46 46 61 76 76 91 106 106 121 136 136 151 166 166 181 196 196 211 226 226 241 256 256 271 286 286 301 316 316 331 346 346 361 376 376'
       - series: 'envoy_probe_last_send_timestamp_seconds{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x39'
@@ -149,16 +83,14 @@ tests:
       - expr: sum by (path) (increase(envoy_probe_overdue_messages_total[2m]))
         eval_time: 6m30s
         exp_samples:
-          - labels: '{path="direct"}'
+          - labels: '{path="native_session"}'
             value: 2
           - labels: '{path="other"}'
-            value: 0
-          - labels: '{path="role"}'
             value: 0
       - expr: max by (path) (max_over_time(envoy_probe_overdue_messages[2m]))
         eval_time: 6m30s
         exp_samples:
-          - labels: '{path="direct"}'
+          - labels: '{path="native_session"}'
             value: 0
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
@@ -178,43 +110,34 @@ tests:
         alertname: envoy_probe_delivery_overdue
         exp_alerts:
           - exp_labels:
-              path: direct
+              path: native_session
             exp_annotations:
               summary: A delivery probe message had no receipt 60 seconds after its send.
 
-  # The probe sends each path every 15 s, on each 15-second mark, and stops sending just after its
-  # send at 5m while its process runs, so every scrape serves 5m as the last send from then on. At
-  # 7m the last send is exactly 120 s old and the alert stays empty; it fires at 7m30s, 150 s after
-  # the stop.
+  # The probe sends every 15 s, on each 15-second mark, and stops sending just after its send at 5m
+  # while its process runs, so every scrape serves 5m as the last send from then on. At 7m the last
+  # send is exactly 120 s old and the alert stays empty; it fires at 7m30s, 150 s after the stop.
   - name: 'envoy_probe_stopped: the probe stops sending just after a send while it runs'
     interval: 10s
     input_series:
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 300x14'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+      - series: 'envoy_probe_last_send_timestamp_seconds{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 300x14'
       - series: 'envoy_probe_last_send_timestamp_seconds{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x45'
-      - series: 'envoy_probe_overdue_messages_total{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x45'
-      - series: 'envoy_probe_overdue_messages_total{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+      - series: 'envoy_probe_overdue_messages_total{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x45'
       - series: 'envoy_probe_overdue_messages_total{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x45'
     promql_expr_test:
-      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role|native_session"}[10m]))
+      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m]))
         eval_time: 7m
         exp_samples:
-          - labels: '{path="direct"}'
+          - labels: '{path="native_session"}'
             value: 120
-          - labels: '{path="role"}'
-            value: 120
-      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role|native_session"}[10m]))
+      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m]))
         eval_time: 7m30s
         exp_samples:
-          - labels: '{path="direct"}'
-            value: 150
-          - labels: '{path="role"}'
+          - labels: '{path="native_session"}'
             value: 150
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_probe_stopped, exp_alerts: []}
@@ -236,11 +159,7 @@ tests:
         alertname: envoy_probe_stopped
         exp_alerts:
           - exp_labels:
-              path: direct
-            exp_annotations:
-              summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
-          - exp_labels:
-              path: role
+              path: native_session
             exp_annotations:
               summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
       - {eval_time: 7m30s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
@@ -251,32 +170,24 @@ tests:
   - name: 'envoy_probe_stopped: the probe ends just after a send and its series go stale'
     interval: 10s
     input_series:
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 stale'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+      - series: 'envoy_probe_last_send_timestamp_seconds{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 stale'
       - series: 'envoy_probe_last_send_timestamp_seconds{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x30 stale'
-      - series: 'envoy_probe_overdue_messages_total{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x30 stale'
-      - series: 'envoy_probe_overdue_messages_total{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+      - series: 'envoy_probe_overdue_messages_total{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x30 stale'
       - series: 'envoy_probe_overdue_messages_total{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x30 stale'
     promql_expr_test:
-      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role|native_session"}[10m]))
+      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m]))
         eval_time: 7m
         exp_samples:
-          - labels: '{path="direct"}'
+          - labels: '{path="native_session"}'
             value: 120
-          - labels: '{path="role"}'
-            value: 120
-      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role|native_session"}[10m]))
+      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m]))
         eval_time: 7m30s
         exp_samples:
-          - labels: '{path="direct"}'
-            value: 150
-          - labels: '{path="role"}'
+          - labels: '{path="native_session"}'
             value: 150
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_probe_stopped, exp_alerts: []}
@@ -298,48 +209,38 @@ tests:
         alertname: envoy_probe_stopped
         exp_alerts:
           - exp_labels:
-              path: direct
-            exp_annotations:
-              summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
-          - exp_labels:
-              path: role
+              path: native_session
             exp_annotations:
               summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
 
   # The probe's process ends just after its send at 5m and its series end with no staleness marker,
   # as a managed Prometheus leaves them. The last-send clause fires from 7m30s while the 10-minute
-  # range holds the 5m sample; from 15m the range holds no sample of the probe's paths, and only
-  # the absent clause fires, with no path label.
+  # range holds the 5m sample; from 15m the range holds no sample of the path, and only the absent
+  # clause fires, with the same path label.
   - name: 'envoy_probe_stopped: the probe ends and its series are absent from the 10-minute range'
     interval: 10s
     input_series:
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+      - series: 'envoy_probe_last_send_timestamp_seconds{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300'
       - series: 'envoy_probe_last_send_timestamp_seconds{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x30'
-      - series: 'envoy_probe_overdue_messages_total{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x30'
-      - series: 'envoy_probe_overdue_messages_total{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+      - series: 'envoy_probe_overdue_messages_total{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x30'
       - series: 'envoy_probe_overdue_messages_total{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x30'
     promql_expr_test:
-      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role|native_session"}[10m]))
+      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m]))
         eval_time: 14m30s
         exp_samples:
-          - labels: '{path="direct"}'
+          - labels: '{path="native_session"}'
             value: 570
-          - labels: '{path="role"}'
-            value: 570
-      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role|native_session"}[10m]))
+      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m]))
         eval_time: 15m
         exp_samples: []
-      - expr: absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])
+      - expr: absent_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m])
         eval_time: 15m
         exp_samples:
-          - labels: '{}'
+          - labels: '{path="native_session"}'
             value: 1
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_probe_stopped, exp_alerts: []}
@@ -361,52 +262,74 @@ tests:
         alertname: envoy_probe_stopped
         exp_alerts:
           - exp_labels:
-              path: direct
-            exp_annotations:
-              summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
-          - exp_labels:
-              path: role
+              path: native_session
             exp_annotations:
               summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
       - eval_time: 14m30s
         alertname: envoy_probe_stopped
         exp_alerts:
           - exp_labels:
-              path: direct
-            exp_annotations:
-              summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
-          - exp_labels:
-              path: role
+              path: native_session
             exp_annotations:
               summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
       - eval_time: 15m
         alertname: envoy_probe_stopped
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              path: native_session
+            exp_annotations:
               summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
 
-  - name: 'envoy_probe_stopped: no message to a third session that starts at 1m is ever accepted'
+  # The probe's process starts at 1m, and the listener accepts none of its sends. The range holds no
+  # sample before that, so the absent clause fires. The gauge starts at the time at which the probe
+  # started, so the 1m scrape ends the alert. At 3m the start is exactly 120 s old and the alert stays
+  # empty; the last-send clause fires at 3m30s, 150 s after the start. No message was accepted, so none
+  # is overdue.
+  - name: 'envoy_probe_stopped: the probe starts at 1m and no send of it is ever accepted'
     interval: 10s
     input_series:
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 300 315 330 330 345 360'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 300 315 330 330 345 360'
       - series: 'envoy_probe_last_send_timestamp_seconds{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '_x6 60x30'
       - series: 'envoy_probe_last_send_timestamp_seconds{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x36'
-      - series: 'envoy_probe_overdue_messages_total{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x36'
-      - series: 'envoy_probe_overdue_messages_total{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x36'
+        values: '_x6 0x30'
       - series: 'envoy_probe_overdue_messages_total{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '_x6 0x30'
       - series: 'envoy_probe_overdue_messages_total{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x36'
+        values: '_x6 0x30'
+    promql_expr_test:
+      - expr: absent_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m])
+        eval_time: 30s
+        exp_samples:
+          - labels: '{path="native_session"}'
+            value: 1
+      - expr: absent_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m])
+        eval_time: 1m
+        exp_samples: []
+      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m]))
+        eval_time: 3m
+        exp_samples:
+          - labels: '{path="native_session"}'
+            value: 120
+      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m]))
+        eval_time: 3m30s
+        exp_samples:
+          - labels: '{path="native_session"}'
+            value: 150
     alert_rule_test:
-      - {eval_time: 0s, alertname: envoy_probe_stopped, exp_alerts: []}
-      - {eval_time: 30s, alertname: envoy_probe_stopped, exp_alerts: []}
+      - eval_time: 0s
+        alertname: envoy_probe_stopped
+        exp_alerts:
+          - exp_labels:
+              path: native_session
+            exp_annotations:
+              summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+      - eval_time: 30s
+        alertname: envoy_probe_stopped
+        exp_alerts:
+          - exp_labels:
+              path: native_session
+            exp_annotations:
+              summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
       - {eval_time: 1m, alertname: envoy_probe_stopped, exp_alerts: []}
       - {eval_time: 1m30s, alertname: envoy_probe_stopped, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_probe_stopped, exp_alerts: []}
@@ -428,96 +351,21 @@ tests:
               summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
       - {eval_time: 6m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
 
-  - name: 'envoy_probe_delivery_overdue: no message to the third session arrives'
+  # A healthy probe: it sends every 15 s and each receipt comes 58 s after its send, so no message is
+  # overdue by the probe's clock and the slowest receipt is 58 s. The path other, which the fixed
+  # label lists of the probe's series serve at 0, sends nothing, and no alert fires for it either.
+  - name: 'both probe rules: healthy, receipts 58 s after each send, other at 0'
     interval: 10s
     input_series:
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 300 315 330 330 345 360'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 300 315 330 330 345 360'
       - series: 'envoy_probe_last_send_timestamp_seconds{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 300 315 330 330 345 360'
       - series: 'envoy_probe_last_send_timestamp_seconds{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x36'
-      - series: 'envoy_probe_overdue_messages_total{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x36'
-      - series: 'envoy_probe_overdue_messages_total{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x36'
       - series: 'envoy_probe_overdue_messages_total{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x7 1+1x28'
-      - series: 'envoy_probe_overdue_messages_total{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x36'
-    alert_rule_test:
-      - {eval_time: 0s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 30s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - {eval_time: 1m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-      - eval_time: 1m30s
-        alertname: envoy_probe_delivery_overdue
-        exp_alerts:
-          - exp_labels:
-              path: native_session
-            exp_annotations:
-              summary: A delivery probe message had no receipt 60 seconds after its send.
-      - eval_time: 6m
-        alertname: envoy_probe_delivery_overdue
-        exp_alerts:
-          - exp_labels:
-              path: native_session
-            exp_annotations:
-              summary: A delivery probe message had no receipt 60 seconds after its send.
-      - {eval_time: 6m, alertname: envoy_probe_stopped, exp_alerts: []}
-
-  - name: 'both probe rules: a healthy probe that gets a third session at 1m'
-    interval: 10s
-    input_series:
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 300 315 330 330 345 360'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 300 315 330 330 345 360'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '_x6 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 300 315 330 330 345 360'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x36'
-      - series: 'envoy_probe_overdue_messages_total{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x36'
-      - series: 'envoy_probe_overdue_messages_total{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x36'
-      - series: 'envoy_probe_overdue_messages_total{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '_x6 0x30'
-      - series: 'envoy_probe_overdue_messages_total{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x36'
-    alert_rule_test:
-      - {eval_time: 30s, alertname: envoy_probe_stopped, exp_alerts: []}
-      - {eval_time: 1m, alertname: envoy_probe_stopped, exp_alerts: []}
-      - {eval_time: 1m30s, alertname: envoy_probe_stopped, exp_alerts: []}
-      - {eval_time: 2m, alertname: envoy_probe_stopped, exp_alerts: []}
-      - {eval_time: 2m30s, alertname: envoy_probe_stopped, exp_alerts: []}
-      - {eval_time: 3m, alertname: envoy_probe_stopped, exp_alerts: []}
-      - {eval_time: 6m, alertname: envoy_probe_stopped, exp_alerts: []}
-      - {eval_time: 6m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
-
-  # A healthy probe: it sends each path every 15 s and each receipt comes 58 s after its send, so
-  # no message is overdue by the probe's clock and the slowest receipt is 58 s. The other path,
-  # which the fixed label lists of the probe's series serve at 0, sends nothing, and no alert fires
-  # for it either.
-  - name: 'both probe rules: healthy direct and role, receipts 58 s after each send, other at 0'
-    interval: 10s
-    input_series:
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 300 315 330 330 345 360'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 0 15 30 30 45 60 60 75 90 90 105 120 120 135 150 150 165 180 180 195 210 210 225 240 240 255 270 270 285 300 300 315 330 330 345 360'
-      - series: 'envoy_probe_last_send_timestamp_seconds{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x36'
-      - series: 'envoy_probe_overdue_messages_total{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x36'
-      - series: 'envoy_probe_overdue_messages_total{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x36'
       - series: 'envoy_probe_overdue_messages_total{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x36'
-      - series: 'envoy_probe_send_to_receipt_seconds_max{path="direct",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x5 58x30'
-      - series: 'envoy_probe_send_to_receipt_seconds_max{path="role",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
+      - series: 'envoy_probe_send_to_receipt_seconds_max{path="native_session",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x5 58x30'
       - series: 'envoy_probe_send_to_receipt_seconds_max{path="other",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
         values: '0x36'
@@ -525,18 +373,14 @@ tests:
       - expr: sum by (path) (increase(envoy_probe_overdue_messages_total[2m]))
         eval_time: 6m
         exp_samples:
-          - labels: '{path="direct"}'
+          - labels: '{path="native_session"}'
             value: 0
           - labels: '{path="other"}'
             value: 0
-          - labels: '{path="role"}'
-            value: 0
-      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role|native_session"}[10m]))
+      - expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m]))
         eval_time: 6m
         exp_samples:
-          - labels: '{path="direct"}'
-            value: 0
-          - labels: '{path="role"}'
+          - labels: '{path="native_session"}'
             value: 0
     alert_rule_test:
       - {eval_time: 2m30s, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
@@ -707,9 +551,8 @@ tests:
       - {eval_time: 6m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
       - {eval_time: 7m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
 
-  # A probe without the session, or with one that the broker does not offer the native path, serves no
-  # sample of the gauge.
-  - name: 'envoy_probe_native_heartbeat_unanswered: no session on the native path'
+  # A probe whose session the broker does not offer the native path serves no sample of the gauge.
+  - name: 'envoy_probe_native_heartbeat_unanswered: the session is not offered the native path'
     interval: 10s
     input_series:
       - series: 'envoy_probe_native_heartbeats_total{result="unanswered",pod="envoy-probe-0",instance="10.0.0.21:9090"}'

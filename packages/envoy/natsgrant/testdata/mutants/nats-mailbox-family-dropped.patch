@@ -4,9 +4,9 @@
 # must fail: TestEarlyFamilyGrants
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -72,7 +72,6 @@
- 	refused := sessionListenerWritten(bus.RefusedMessageEndSubjectPrefix+">", edge...)
- 	refused.Capture = bus.RefusedMessageEndSubjectPrefix + "*"
+@@ -89,7 +89,6 @@
+ 	list := family(native.SessionListPrefix+">", writerCatchupStore)
+ 	list.unheard = true
  	rows := []protectedFamily{
 -		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleStorage, writerFanout, writerHeldOperator, writerStoreOperator, writerRoleMove),
  		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator),

@@ -23,7 +23,8 @@ import (
 )
 
 // Caller is who a request was signed in as. Token counts only where Broker is true, and DaemonProject
-// only where Daemon is true. Principal is the identity of an OIDC or a Google token.
+// only where Daemon is true. Principal is the identity of an OIDC or a Google token. Peer and Credential are
+// for the log alone: the address that the request came from, and the kind of its credential.
 type Caller struct {
 	Token         ciphertoken.Caller
 	Broker        bool
@@ -31,6 +32,8 @@ type Caller struct {
 	DaemonProject string
 	Principal     string
 	SharedToken   bool
+	Peer          string
+	Credential    string
 }
 
 // Followers is the index of the sessions by the topics of their lists. Both reads fail with

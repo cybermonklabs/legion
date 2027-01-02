@@ -80,3 +80,20 @@ func TestACheckedRouteFindsACodeless503HoweverItIsWritten(t *testing.T) {
 		}
 	}
 }
+
+type passedOnWriter struct{ http.ResponseWriter }
+
+func (w passedOnWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func TestARouteCheckedTwiceJudgesItsAnswerOnce(t *testing.T) {
+	t.Parallel()
+	var served http.ResponseWriter
+	inner := checkRefusalCodes(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { served = w }))
+	outer := checkRefusalCodes(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inner.ServeHTTP(passedOnWriter{w}, r)
+	}))
+	outer.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	if _, ok := served.(passedOnWriter); !ok || !refusalCodesChecked(served) {
+		t.Fatalf("the inner route was served %T, want the writer its caller passed, which the outer check already reads", served)
+	}
+}

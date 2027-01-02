@@ -6,9 +6,8 @@ package rolerules
 // the image, and refuses one that promises less than the deployment needs. An image with no label
 // promises nothing. Each value keeps the promises of the values below it:
 //
-//   - 0: the listener takes hand-overs from the role service.
-//   - 1: the listener reads who serves a role, itself or the role service. It passes a send, a claim, a
-//     release and a lookup of a role of the service on, and does nothing for a role that is moving.
+//   - 1: the listener serves no role that the role service serves. It passes a send and a lookup of a
+//     role on to the service.
 //
 // The release whose listener first keeps a further promise raises the value, here and in
 // docker/Dockerfile, and adds its line.

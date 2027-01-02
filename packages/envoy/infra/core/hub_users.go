@@ -280,15 +280,13 @@ func topologyUser(user User, machineID string, githubWebhook bool, protected *na
 	if protected != nil {
 		var owner natsgrant.ConsumerOwner
 		switch user.Kind {
-		case KindHost:
-			owner = natsgrant.ListenerPairOwner(machineID)
 		case KindListener, KindListenerHost:
-			owner = natsgrant.SessionListenerOwner(machineID)
+			owner = natsgrant.SessionListenerOwner()
 			if githubWebhook {
-				owner = natsgrant.WebhookListenerOwner(machineID)
+				owner = natsgrant.WebhookListenerOwner()
 			}
 		case KindDispatch:
-			owner = natsgrant.DispatchOwner(machineID)
+			owner = natsgrant.DispatchOwner()
 		case KindDaemon:
 			owner = natsgrant.DaemonOwner()
 		case KindClickHouse:

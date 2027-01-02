@@ -22,7 +22,6 @@ const (
 	KindOSSVFind          = "ossv-find"
 	KindOSSVFindConsumers = "ossv-find-consumers"
 	KindTopology          = "topology"
-	KindEdgeListener      = "edge-listener"
 	KindOperator          = "operator"
 	KindProbe             = "probe"
 	KindConsumerAge       = "consumer-age"
@@ -35,7 +34,6 @@ const (
 	KindAuditDrill        = natscred.AuditDrillUser
 	KindAuditDrillControl = natscred.AuditDrillControlUser
 	KindConnectionCut     = natscred.ConnectionCutUser
-	KindSessionMove       = "session-move"
 	KindSessionWatch      = "session-watch"
 	KindClickHouse        = natscred.ClickHouseUser
 	KindFanout            = natscred.FanoutUser

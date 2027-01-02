@@ -144,6 +144,9 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The AWS component adapts Pulumi inputs and `envoy-infra` decodes authorization JSON.
   Both call the same grant builder in `core`.
 
+- `core.HubAuthorization` refuses a hub with no auth service, because a session gets its messages only through a login that the auth service gives it.
+  The callout input is optional in the schema, so that the refusal can give this reason.
+
 - The AWS message cluster runs one Fargate service per member.
   Each service owns its own data directory, task definition, route identity and Cloud Map entry.
   New services use three members.

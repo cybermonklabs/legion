@@ -46,7 +46,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	privateProjectsSynced := flags.Bool("private-projects-synced", false, "also provision the private-projects topology row and mark its list as finished, for a rig that runs no Dispatch")
 	ciEvidence := flags.Bool("ci-evidence", false, "also provision the dedicated CI copy and receipt streams")
 	ciEvidenceMaxBytes := flags.Int64("ci-evidence-max-bytes", 64<<20, "maximum bytes per dedicated CI stream")
-	roleStores := flags.Bool("role-stores", false, "also provision the role service's stores, one copy each, with every role served by the listeners")
+	roleStores := flags.Bool("role-stores", false, "also provision the role service's stores, one copy each, with every role served by the service")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}

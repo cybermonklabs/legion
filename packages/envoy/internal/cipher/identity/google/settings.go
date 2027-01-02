@@ -165,8 +165,6 @@ func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, er
 
 func (c Config) Serves(use identity.Use, site identity.Site) error {
 	switch {
-	case use == identity.UseAPI && c.Audience == "" && site.Edge:
-		return fmt.Errorf("%s entry %q names a Google service account as an edge listener, which needs BROKER_GOOGLE_OIDC_AUDIENCE, the audience its Google identity token must carry", site.Setting, site.Entry)
 	case use == identity.UseAPI && c.Audience == "":
 		return fmt.Errorf("%s names a Google service account, which needs BROKER_GOOGLE_OIDC_AUDIENCE, the audience its caller's Google identity token must carry", site.Setting)
 	case use == identity.UseNATS && c.NATSAudience == "":
@@ -177,7 +175,7 @@ func (c Config) Serves(use identity.Use, site identity.Site) error {
 
 func (c Config) Check() error {
 	if c.Audience != "" && !c.NamedAsCaller && len(c.ServicesByAccount) == 0 {
-		return fmt.Errorf("BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS or BROKER_NATS_HOLD_READERS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted")
+		return fmt.Errorf("BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS or BROKER_NATS_HOLD_READERS, or a VM service in BROKER_VM_SERVICES; with none, no Google identity token for that audience could ever be accepted")
 	}
 	return nil
 }

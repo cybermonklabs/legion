@@ -30,8 +30,6 @@ func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 	}
 	daemon := identity.NATSService{Kind: kubernetes.Kind, Name: "daemon/" + natsDaemonAccount}
 	measure := identity.NATSService{Kind: google.Kind, Name: "measure/" + natsMeasureAccount}
-	edgeK8s := identity.NATSService{Kind: kubernetes.Kind, Name: "edge-listener/edge-a/PRIV=" + natsDaemonAccount}
-	edgeGoogle := identity.NATSService{Kind: google.Kind, Name: "edge-listener/edge-g/OTHER=google:" + natsMeasureAccount}
 
 	for _, c := range []struct {
 		name     string
@@ -44,11 +42,7 @@ func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 			refusal: []string{"BROKER_NATS_K8S_AUDIENCE", "BROKER_NATS_SERVICES", daemon.Name}},
 		{name: "a Google service with no Google audience", services: []identity.NATSService{measure}, k8s: "envoy-nats",
 			refusal: []string{"BROKER_NATS_GOOGLE_AUDIENCE", "BROKER_NATS_SERVICES", measure.Name}},
-		{name: "a Kubernetes edge listener with no cluster audience", services: []identity.NATSService{edgeK8s}, google: "envoy-nats-google",
-			refusal: []string{"BROKER_NATS_K8S_AUDIENCE", "BROKER_NATS_SERVICES", edgeK8s.Name}},
-		{name: "a Google edge listener with no Google audience", services: []identity.NATSService{edgeGoogle}, k8s: "envoy-nats",
-			refusal: []string{"BROKER_NATS_GOOGLE_AUDIENCE", "BROKER_NATS_SERVICES", edgeGoogle.Name}},
-		{name: "both audiences, every service of both kinds", services: []identity.NATSService{daemon, measure, edgeK8s, edgeGoogle},
+		{name: "both audiences, every service of both kinds", services: []identity.NATSService{daemon, measure},
 			k8s: "envoy-nats", google: "envoy-nats-google"},
 		{name: "no service and no audience", services: nil},
 	} {

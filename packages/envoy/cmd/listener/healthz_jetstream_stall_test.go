@@ -2,18 +2,26 @@ package main
 
 import (
 	"bufio"
-	"bytes"
+	"context"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type subjectStallRelay struct {
@@ -22,26 +30,10 @@ type subjectStallRelay struct {
 	relayed  string
 
 	swallowed testwait.Stream[string]
-	dropped   testwait.Stream[droppedRequest]
 
 	mu       sync.Mutex
 	prefixes []string
 	conns    []net.Conn
-	limited  bool
-	left     int
-	passes   string
-}
-
-type droppedRequest struct {
-	subject string
-	reply   string
-}
-
-func replyOf(fields []string) string {
-	if (strings.EqualFold(fields[0], "PUB") && len(fields) == 4) || (strings.EqualFold(fields[0], "HPUB") && len(fields) == 5) {
-		return fields[2]
-	}
-	return ""
 }
 
 func startSubjectStallRelay(t *testing.T, uri string) *subjectStallRelay {
@@ -103,9 +95,8 @@ func (r *subjectStallRelay) relay(client net.Conn) {
 			if _, err := io.ReadFull(lines, payload); err != nil {
 				return
 			}
-			if r.stalls(fields[1], payload) {
+			if r.stalls(fields[1]) {
 				r.swallowed.Add(fields[1])
-				r.dropped.Add(droppedRequest{subject: fields[1], reply: replyOf(fields)})
 				continue
 			}
 		}
@@ -115,29 +106,16 @@ func (r *subjectStallRelay) relay(client net.Conn) {
 	}
 }
 
-func (r *subjectStallRelay) stalls(subject string, payload []byte) bool {
+func (r *subjectStallRelay) stalls(subject string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.passes != "" && bytes.Contains(payload, []byte(r.passes)) {
-		return false
-	}
-	if !slices.ContainsFunc(r.prefixes, func(prefix string) bool { return strings.HasPrefix(subject, prefix) }) {
-		return false
-	}
-	if r.limited {
-		if r.left == 0 {
-			return false
-		}
-		r.left--
-	}
-	return true
+	return slices.ContainsFunc(r.prefixes, func(prefix string) bool { return strings.HasPrefix(subject, prefix) })
 }
 
 func (r *subjectStallRelay) stall(prefixes ...string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.prefixes = prefixes
-	r.limited = false
 }
 
 func (r *subjectStallRelay) close() {
@@ -146,5 +124,39 @@ func (r *subjectStallRelay) close() {
 	defer r.mu.Unlock()
 	for _, conn := range r.conns {
 		_ = conn.Close()
+	}
+}
+
+func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.T) {
+	t.Parallel()
+	relay := startSubjectStallRelay(t, testnats.URL(t))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener's bus through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
+	ci := openReadyCIStore(t, client)
+	fake := clocktest.New(time.Unix(0, 0))
+	handler := healthzOf(&listenerDeps{client: client, clock: fake, ciStore: ci, caches: listenerCaches(ci, nil)}, nil)
+	wantHealthy(t, handler, "with JetStream answering")
+
+	relay.stall("$JS.", "$KV.")
+	arrived := fake.Now()
+	answered := routeAnswer(t, handler, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	fake.AwaitArmed(t, "the /healthz budget", 1)
+	testwait.Next(t, "the relay to swallow a read of the CI bucket", &relay.swallowed, func(subject string) bool {
+		return subject == "$JS.API.STREAM.INFO.KV_"+bus.CIStateBucket
+	})
+	select {
+	case early := <-answered:
+		code, health := readHealth(t, early)
+		t.Fatalf("/healthz with JetStream stalled answered %d %+v before its budget ended", code, health)
+	default:
+	}
+	fake.Set(arrived.Add(healthzBudget))
+	code, health := readHealth(t, testwait.Receive(t, "/healthz with JetStream stalled to answer at its budget", answered))
+	if want := "CI KV unavailable: " + context.DeadlineExceeded.Error(); code != http.StatusServiceUnavailable || health.Status != listenerwire.HealthUnhealthy || health.Error != want {
+		t.Fatalf("/healthz with JetStream stalled = %d %+v, want 503 unhealthy with the error %q", code, health, want)
 	}
 }

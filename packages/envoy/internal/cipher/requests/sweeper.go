@@ -107,8 +107,8 @@ func (s *Sweeper) Run(ctx context.Context) {
 // spent OAuth state, then unused issuer keys, then expired browser sessions, then the airlock
 // placeholders of ended grants, then expired Google service account token records, then the
 // ordinary grade observations that no reader can use, then the wakes
-// that sessions are owed, last since a hub or a listener that does not answer holds that sweep for
-// its whole bound. Each
+// that sessions are owed, last since a hub that does not answer holds that sweep for its whole
+// bound. Each
 // sweep's own failure does not stop the others — they share nothing but the ticker — and is
 // logged when it starts a run of failures, not at every tick of that run (settle).
 // Lapsed enrollments go first, so a request whose session is gone is cancelled with it rather

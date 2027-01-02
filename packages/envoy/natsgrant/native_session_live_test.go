@@ -11,8 +11,30 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
+
+func grantedConnection(t *testing.T, uri, seed string, options ...natsgo.Option) (*natsgo.Conn, <-chan error) {
+	t.Helper()
+	errs := make(chan error, 16)
+	conn, err := testnats.AwaitConnectSeed(t, uri, seed, append(options, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+		select {
+		case errs <- err:
+		default:
+		}
+	}))...)
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	return conn, errs
+}
+
+func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
+	t.Helper()
+	msg, err := sub.NextMsgWithContext(testwait.Context(t))
+	require.NoError(t, err, "gave up waiting for %s", what)
+	return msg
+}
 
 func arrives(t *testing.T, from, at *natsgo.Conn, subject string) bool {
 	t.Helper()

@@ -1,10 +1,10 @@
 package programcalls
 
 import (
+	"cmp"
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -59,7 +59,6 @@ func newCounters(met *metrics.Registry) counters {
 	return made
 }
 
-// record holds what the one log line of a send or a publish says, and writes its answer.
 type record struct {
 	front *Front
 	w     http.ResponseWriter
@@ -77,20 +76,15 @@ type record struct {
 }
 
 func (f *Front) newRecord(w http.ResponseWriter, r *http.Request, caller Caller, route string) *record {
-	rec := &record{front: f, w: w, route: route, requestID: id.New(), peer: r.RemoteAddr, line: "listener publish", laneKey: "topic"}
+	rec := &record{
+		front: f, w: w, route: route, requestID: id.New(), peer: cmp.Or(caller.Peer, r.RemoteAddr),
+		credential: cmp.Or(caller.Credential, "none"), principal: caller.Principal, line: "listener publish", laneKey: "topic",
+	}
 	if route == sendRoute {
 		rec.line, rec.laneKey = "listener send", "target_session"
 	}
-	rec.credential, rec.principal = "none", caller.Principal
-	switch {
-	case caller.Broker:
-		rec.credential, rec.principal = "broker", caller.Token.Session
-	case caller.SharedToken:
-		rec.credential = "shared_token"
-	case strings.HasPrefix(caller.Principal, serviceAccountPrefix):
-		rec.credential = "oidc"
-	case caller.Principal != "":
-		rec.credential = "google"
+	if caller.Broker {
+		rec.principal = caller.Token.Session
 	}
 	return rec
 }

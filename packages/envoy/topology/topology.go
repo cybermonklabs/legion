@@ -15,16 +15,11 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The names of the stores the table declares.
 const (
-	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
-	// clean-hand-back marks, its delivery ledger and the failed renewals of role claims its pods
-	// share (internal/bus names its keys).
-	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
@@ -55,18 +50,14 @@ const (
 	// WebhookHandledBucket retains delivery digests, handling state and pending CI publication IDs.
 	WebhookHandledBucket = "envoy_webhook_handled"
 	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
-	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
-	// heartbeats (cmd/catchup) write it.
+	// at the one-hour gone horizon by the bucket's age. The read service of session heartbeats
+	// (cmd/catchup) writes it.
 	PresenceBucket = "envoy_presence"
 )
 
 // RecoveryMetadataPrefix starts each metadata key that an operator's recovery writes on a store that
 // carries an identity (Store.CarriesStreamID). The provisioner keeps those keys.
 const RecoveryMetadataPrefix = "envoy_recovery."
-
-// ListenerStateMaxAge is how long ListenerStateBucket keeps a record after its last write. The
-// listener opens the bucket with it too (cmd/listener), whichever of the two makes the bucket.
-const ListenerStateMaxAge = 20 * time.Minute
 
 // WebhookHandledMaxAge is the interval in which HTTP and queue readers share completed delivery IDs.
 const WebhookHandledMaxAge = 72 * time.Hour
@@ -223,16 +214,6 @@ func Declared() []Store {
 	intake := Intake(IntakeCopies)
 	return append([]Store{
 		{
-			Bucket: &nats.KeyValueConfig{
-				Bucket:   ListenerStateBucket,
-				History:  1,
-				TTL:      ListenerStateMaxAge,
-				Storage:  nats.FileStorage,
-				Replicas: 3,
-			},
-			Source: "cybermonklabs/legion#2404 at 27931d48, cmd/listener/lease_bucket.go, ensureAgedBucket and listenerStateMaxAge",
-		},
-		{
 			Stream: &nats.StreamConfig{
 				Name:      MeasureStream,
 				Subjects:  []string{measureSubjects},
@@ -242,15 +223,6 @@ func Declared() []Store {
 				Replicas:  3,
 			},
 			Source: "cybermonklabs/legion#6707 at a51db471, internal/streamset/streamset.go:93-96, and measureMaxBytes at :50-51",
-		},
-		{
-			Bucket: &nats.KeyValueConfig{
-				Bucket:   legiontasks.Bucket,
-				History:  1,
-				Storage:  nats.FileStorage,
-				Replicas: 3,
-			},
-			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
 		},
 		{
 			Bucket: &nats.KeyValueConfig{

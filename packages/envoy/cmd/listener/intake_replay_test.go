@@ -14,17 +14,20 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
 	"github.com/sjawhar/envoy/internal/intake/reader"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -753,5 +756,147 @@ func TestIntakeReplayKeepsNewerCIRecords(t *testing.T) {
 		}), webhookSecret, at, http.StatusOK)
 		wantIntakeHTTP(t, server, status("4021", "failure", "2019-05-15T15:21:59Z"), webhookSecret, at, http.StatusOK)
 		assertNewest()
+	})
+}
+
+type intakeMergeRead struct {
+	calls int
+}
+
+func (g *intakeMergeRead) MergeStates(_ context.Context, _ int64, pulls []mergestate.PullRequest) (mergestate.Read, error) {
+	g.calls++
+	return conflictingRead(pulls, "reopened-head"), nil
+}
+
+func TestIntakeReplayRetriesPushUntilMergeStateIsOpen(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	stamp := clocktest.New(time.Now())
+	fixture := queuetest.NewSQS(t, stamp.Now, nil)
+	writer, work := fixture.Queue(t, "other")
+	failed, _ := fixture.Queue(t, "failed")
+	taken := watchIntakeReplayQueue(work)
+	url := testnats.URL(t)
+	client := connectWebhookBus(t, url)
+	if err := mergestate.Open(ctx, client, 1); err != nil {
+		t.Fatal(err)
+	}
+	pull := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+	record := mergestate.Record{PullRequest: pull, Base: "main", OwedSeq: 1}
+	bucket := &mergestate.Bound{Client: client}
+	if _, err := bucket.Create(mergestate.Key(pull), mustJSON(t, record)); err != nil {
+		t.Fatal(err)
+	}
+	const eventID = "push-awaits-merge-state"
+	push := intakeGitHub("push", eventID, `{"ref":"refs/heads/main","repository":{"full_name":"acme/widgets","name":"widgets","owner":{"login":"acme"}}}`, stamp.Now())
+	logger := logging.NewWithWriter("test", io.Discard)
+	first := newStartingGate("webhook", logger)
+	openIntakeReplayRoutes(t, first, client, client, nil, nil, newMergeStateReadiness(true), stamp, webhookSecret)
+	stop := startIntakeReplay(t, first, stamp, webhookSecret, nil, taken, failed)
+	putIntakeReplay(t, writer, push)
+	if got := testwait.Receive(t, "settlement before merge state opens", taken.settled); got.id != eventID || got.confirmed || got.err != nil {
+		t.Fatalf("settlement before merge state opens = %+v, want the push returned to its queue", got)
+	}
+	written := readIntakeEnvelopes(t, client.JS(), bus.Stream)
+	if len(written) != 1 {
+		t.Fatalf("first attempt stored %d notifications, want one push before the merge-state write", len(written))
+	}
+	stop()
+	client.Close()
+
+	stamp.Advance(time.Minute)
+	replacement := connectWebhookBus(t, url)
+	bucket = &mergestate.Bound{Client: replacement}
+	merge := newMergeStateReadiness(true)
+	merge.open(ctx, &mergestate.Listener{Bucket: bucket, Subscribers: followsOf(t, replacement, ghrename.Renames{})}, func(ctx context.Context) error {
+		return mergestate.Open(ctx, replacement, 1)
+	}, logger.Slog())
+	second := newStartingGate("webhook", logger)
+	openIntakeReplayRoutes(t, second, replacement, replacement, nil, nil, merge, stamp, intakeRotatedSecret)
+	startIntakeReplay(t, second, stamp, intakeRotatedSecret, nil, taken, failed)
+	taken.confirm(t, eventID)
+	if err := merge.listener.Load().WorkPushes(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, _, err := bucket.Get(mergestate.Key(pull))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var observed mergestate.Record
+	if err := json.Unmarshal(raw, &observed); err != nil {
+		t.Fatal(err)
+	}
+	if !observed.Owed || observed.OwedSeq != 2 {
+		t.Fatalf("the replacement left owed=%v seq=%d, want exactly one owed merge-state read", observed.Owed, observed.OwedSeq)
+	}
+	replayed := readIntakeEnvelopes(t, replacement.JS(), bus.Stream)
+	for id, item := range written {
+		if len(replayed) != 1 || replayed[id] != item {
+			t.Fatalf("after retry got %v, want only the original notification %v", replayed, written)
+		}
+	}
+}
+
+func TestIntakeReplayKeepsReopenedPullRequestAfterLateClose(t *testing.T) {
+	t.Parallel()
+	withIntakeReplayQueues(t, func(t *testing.T, fixture *queuetest.Fixture, stamp *clocktest.Fake) {
+		ctx := testwait.Context(t)
+		client := connectWebhookBus(t, testnats.URL(t))
+		pull := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+		storeSessionList(t, client, "ses_intake_merge", "notifications.github.acme.widgets.pr.7.>")
+		subscriptions := followsOf(t, client, ghrename.Renames{})
+		if got := followersOf(t, subscriptions, pull).Sessions(pull); len(got) != 1 {
+			t.Fatalf("the pull request's followers = %v, want the one session", got)
+		}
+		if err := mergestate.Open(ctx, client, 1); err != nil {
+			t.Fatal(err)
+		}
+		logger := logging.NewWithWriter("test", io.Discard)
+		bucket := &mergestate.Bound{Client: client}
+		observer := &mergestate.Listener{Bucket: bucket, Subscribers: subscriptions, Publisher: client, Now: stamp.Now, Log: logger.Slog()}
+		gh := &intakeMergeRead{}
+		mergeReader := &mergestate.Reader{
+			Bucket: func() (mergestate.Bucket, error) { return bucket, nil },
+			GitHub: gh, Installation: oneInstallation, Now: stamp.Now, Log: logger.Slog(),
+		}
+		gate := newStartingGate("webhook", logger)
+		server := httptest.NewServer(gate)
+		t.Cleanup(server.Close)
+		writer, work := fixture.Queue(t, "other")
+		failed, _ := fixture.Queue(t, "failed")
+		taken := watchIntakeReplayQueue(work)
+		openIntakeReplayRoutes(t, gate, client, client, nil, nil, observer, stamp, webhookSecret)
+		startIntakeReplay(t, gate, stamp, webhookSecret, nil, taken, failed)
+
+		read := func() mergestate.Record {
+			t.Helper()
+			data, _, err := bucket.Get(mergestate.Key(pull))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var record mergestate.Record
+			if err := json.Unmarshal(data, &record); err != nil {
+				t.Fatal(err)
+			}
+			return record
+		}
+		makePull := func(action, state, updated string) delivery.Stored {
+			body := fmt.Sprintf(`{"action":%q,"number":7,"repository":{"full_name":"acme/widgets","name":"widgets","owner":{"login":"acme"}},"pull_request":{"number":7,"state":%q,"updated_at":%q,"base":{"ref":"main"}}}`, action, state, updated)
+			return intakeGitHub("pull_request", "pr-"+action, body, stamp.Now())
+		}
+		wantIntakeHTTP(t, server, makePull("reopened", "open", "2026-12-29T12:01:00Z"), webhookSecret, stamp.Now(), http.StatusOK)
+		mergeReader.Pass(ctx)
+		if record := read(); gh.calls != 1 || record.Closed || record.ClosedAt != 0 || record.First == nil || record.First.Head != "reopened-head" {
+			t.Fatalf("merge state after reopening = %+v after %d GitHub reads, want the reopened head", record, gh.calls)
+		}
+
+		putIntakeReplay(t, writer, makePull("closed", "closed", "2026-12-29T12:00:00Z"))
+		taken.confirm(t, "pr-closed")
+		stamp.Advance(mergestate.ConfirmWait)
+		mergeReader.Pass(ctx)
+		if record := read(); gh.calls != 2 || record.Closed || record.ClosedAt != 0 || record.Merged || record.Standing == nil || record.Standing.Head != "reopened-head" {
+			t.Errorf("merge state after replaying the older close = %+v after %d GitHub reads, want the reopened head still open", record, gh.calls)
+		}
 	})
 }

@@ -69,6 +69,13 @@ func writeFile(t *testing.T, text string) string {
 	return path
 }
 
+const (
+	authServiceJSON = `{"name": "example-auth", "nkey": "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4", ` +
+		`"publish": {"allow": ["$SYS._INBOX.>"]}, "subscribe": {"allow": ["$SYS.REQ.USER.AUTH"]}, "hasSeed": true}`
+	calloutJSON = `"callout": {"issuer": "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", ` +
+		`"xkey": "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", "serviceUser": "example-auth"}`
+)
+
 const authorizationJSON = `{
   "users": [
     {
@@ -91,10 +98,30 @@ const authorizationJSON = `{
       "publish": {"allow": ["envoy.public.request"]},
       "subscribe": {"allow": ["envoy.public.reply"]}
     },
-    {"name": "example-pending", "hasSeed": true}
+    {"name": "example-pending", "hasSeed": true},
+    ` + authServiceJSON + `
   ],
-  "noAuthUser": "example-fallback"
+  "noAuthUser": "example-fallback",
+  ` + calloutJSON + `
 }`
+
+func authServiceUser() envoyaws.UserArgs {
+	return envoyaws.UserArgs{
+		Name:      "example-auth",
+		NKey:      "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4",
+		Publish:   &envoynats.RulesArgs{Allow: []string{"$SYS._INBOX.>"}},
+		Subscribe: &envoynats.RulesArgs{Allow: []string{"$SYS.REQ.USER.AUTH"}},
+		HasSeed:   true,
+	}
+}
+
+func authCallout() *envoynats.AuthCalloutArgs {
+	return &envoynats.AuthCalloutArgs{
+		Issuer:      "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G",
+		XKey:        "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL",
+		ServiceUser: "example-auth",
+	}
+}
 
 func exampleAuthorization() *envoyaws.AuthorizationArgs {
 	return &envoyaws.AuthorizationArgs{
@@ -120,8 +147,10 @@ func exampleAuthorization() *envoyaws.AuthorizationArgs {
 				Subscribe: &envoynats.RulesArgs{Allow: []string{"envoy.public.reply"}},
 			},
 			{Name: "example-pending", HasSeed: true},
+			authServiceUser(),
 		},
 		NoAuthUser: "example-fallback",
+		Callout:    authCallout(),
 	}
 }
 
@@ -245,14 +274,14 @@ func TestNatsStartScriptIsTheScriptNatsServiceLaunches(t *testing.T) {
 			name:   "no header line, one server argument, no fallback user",
 			header: []string{},
 			file: `{"users": [{"name": "example-host-a", "nkey": "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO", ` +
-				`"publish": {"allow": ["envoy.host-a.>"]}, "subscribe": {"allow": [">"]}, "hasSeed": true}]}`,
-			authorization: &envoyaws.AuthorizationArgs{Users: []envoyaws.UserArgs{{
+				`"publish": {"allow": ["envoy.host-a.>"]}, "subscribe": {"allow": [">"]}, "hasSeed": true}, ` + authServiceJSON + `], ` + calloutJSON + `}`,
+			authorization: &envoyaws.AuthorizationArgs{Callout: authCallout(), Users: []envoyaws.UserArgs{{
 				Name:      "example-host-a",
 				NKey:      "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO",
 				Publish:   &envoynats.RulesArgs{Allow: []string{"envoy.host-a.>"}},
 				Subscribe: &envoynats.RulesArgs{Allow: []string{">"}},
 				HasSeed:   true,
-			}}},
+			}, authServiceUser()}},
 			serverArgs:   []string{"--jetstream"},
 			configPath:   "/etc/nats/example server.conf",
 			memberConfig: `{"name":"example-bus","primary":true}`,
@@ -610,8 +639,8 @@ func TestNatsStartScriptRefusals(t *testing.T) {
 		},
 		{
 			name: "a case-folded alias replaces an authorization array",
-			args: with(writeFile(t, strings.TrimSuffix(authorizationJSON, "}")+`,"accountLayoutEdgeMachines":["example-a"],"accountlayoutedgemachines":[]}`)),
-			want: `refused: --authorization-file: key "accountlayoutedgemachines" is spelled "accountLayoutEdgeMachines" in the schema`,
+			args: with(writeFile(t, strings.TrimSuffix(authorizationJSON, "}")+`,"staticPublishDeny":["example.a"],"staticpublishdeny":[]}`)),
+			want: `refused: --authorization-file: key "staticpublishdeny" is spelled "staticPublishDeny" in the schema`,
 		},
 		{
 			name: "an --authorization-file with a rule's key in another case",
@@ -630,7 +659,7 @@ func TestNatsStartScriptRefusals(t *testing.T) {
 		},
 		{
 			name: "an authorization the component refuses",
-			args: with(writeFile(t, `{"users": []}`)),
+			args: with(writeFile(t, `{"users": [], `+calloutJSON+`}`)),
 			want: "refused: --authorization-file: authorization: users: at least one user is required",
 		},
 		{
@@ -651,7 +680,7 @@ func TestNatsStartScriptRefusals(t *testing.T) {
 		{
 			name: "a null authorization",
 			args: with(writeFile(t, `null`)),
-			want: "refused: --authorization-file: ",
+			want: "refused: --authorization-file: authorization: callout is required",
 		},
 		{
 			name: "an empty --config-path",
@@ -689,9 +718,11 @@ func TestNatsStartScriptChecksAnonymousSubjectScope(t *testing.T) {
 			file := writeFile(t, fmt.Sprintf(`{
   "users": [
     {"name":"example-authenticated","nkey":"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO","publish":{"allow":["envoy.authenticated.>"]},"subscribe":{"allow":[">"]},"hasSeed":true},
-    {"name":"example-fallback","nkey":"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD","publish":%s,"subscribe":%s}
+    {"name":"example-fallback","nkey":"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD","publish":%s,"subscribe":%s},
+    `+authServiceJSON+`
   ],
-  "noAuthUser":"example-fallback"
+  "noAuthUser":"example-fallback",
+  `+calloutJSON+`
 }`, row.publish, row.subscribe))
 			stdout, stderr, code := run("nats-start-script", "--authorization-file", file, "--config-path", "/tmp/nats-server.conf")
 			if row.refuse != "" {

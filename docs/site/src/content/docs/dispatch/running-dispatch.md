@@ -69,7 +69,7 @@ The `DISPATCH_POOL_SIZE_*` settings are optional, and only for pools the process
 When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads the NATS address
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
 whatever that file's `envoy.enabled` says, so set one of them explicitly.
-With NATS on, set `ENVOY_MACHINE_ID` to the machine id Dispatch's NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry, which is its listener's machine id, and envoy-infra's `gcp:Dispatch` and `aws:Dispatch` set it only with `ownReplyInbox`.
+With NATS on, set `ENVOY_MACHINE_ID` to the machine id Dispatch's NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry. envoy-infra's `gcp:Dispatch` and `aws:Dispatch` set it only with `ownReplyInbox`.
 `gcp:Dispatch` sets it to its `hostname`, and `aws:Dispatch` to its component name.
 Unset, Dispatch starts and sends each event by a single publish, with no fast batch, and takes the answers under `_INBOX.`; it logs one WARNING line, and `/healthz` reports `outbox_one_at_a_time` `true`.
 Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit and is not `listener-ci-repairs`, which Envoy keeps for its reader of CI repairs.
@@ -90,7 +90,7 @@ A list that Dispatch cannot read stops it at startup, but servers that are down,
 Set `DISPATCH_NATS_DISABLED=1` only where one Dispatch process uses the database ([Running more than one copy](#running-more-than-one-copy)).
 
 Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper.
-Before starting Dispatch on a new bus, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
+Before starting Dispatch on a new bus, start an [Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
 Dispatch first tries each server of its NATS address list for up to five seconds, and begins no new try once 12 seconds have passed.
 With `NATS_SERVICE_GOOGLE_AUDIENCE`, reading the Google credential can add up to ten seconds to a try.
 It then waits up to five more seconds for the connection and a read of the stream together.
@@ -119,14 +119,14 @@ From then on the topology Job still makes the redelivery bucket, but no program'
 So the hub must hold every store that a running program needs before you turn the setting on.
 The [hub guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-auth-service) says how to make such a store later ("The stores that the Job does not make").
 
-`DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role: `listener`, the default, through the Envoy listener and the notification stream, or `service`, through Envoy's role service.
+`DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role. Set it to `service`: each then goes through Envoy's role service.
+At `listener`, the default, no message to a role goes out: the Envoy listener answers `503` to each request of Dispatch about a role, and Dispatch tries again.
 At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot in it: the outbox takes an id with a dot, the role service does not.
 Without the id, with a dot in it, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
 Give each process of the server the same value: the one with the `worker` role sends, and the one with the `api` role takes the replies and records whom they came from.
-Update the listeners first: each one that the role service hands messages to needs the release of this Dispatch or a later one. An earlier listener can hand a kept message to a role's holder twice.
-While nobody serves, messages to roles wait, and they go out once the role service answers. None goes to the listener instead.
-A comment, a direct message or an event that is too large for one message arrives without its long parts, such as the replacement text of a suggestion, at either value, and the agent reads the item in Dispatch.
-An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
+While nobody serves, messages to roles wait, and they go out once the role service answers.
+A comment, a direct message or an event that is too large for one message arrives without its long parts, such as the replacement text of a suggestion, and the agent reads the item in Dispatch.
+An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue.
 While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
 The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
 Meanwhile Dispatch logs a warning, `dispatch outbox: role sends wait`.
@@ -139,7 +139,6 @@ It logs an error, `dispatch outbox: role sends are not taken`, when somebody has
 
 Dispatch writes each of these lines once a minute at most.
 `count` is how many sends the line stands for: its own, and those since the line before it with the same reason. Sends that no later line follows are not counted anywhere.
-To go back, set `listener`: the waiting messages then go out that way.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -1065,9 +1064,9 @@ holder`). An event that reaches the dead-letter threshold logs at ERROR however 
 A comment's mention waits until every earlier event of its issue or document that its recipient may
 take first has been published, so the recipient takes them in order. The recipient is the mentioned session,
 or, for a mention of a role, that role: such a mention waits behind an earlier event the outbox
-still owes the issue's topics, any session, or the role itself, and, where the listener keeps the
-mention for a role no live session holds, the first session that holds the role live takes the
-role's kept copies in the order they were kept. The wait ends at the mention's send limit at the
+still owes the issue's topics, any session, or the role itself, and, where the role service keeps the
+mention for a role no live session holds, the next session that holds the role takes the
+role's messages in the order they were kept. The wait ends at the mention's send limit at the
 latest, and the mention then ends `failed`. The limit is 72 hours after the commit of its delivery
 intent or the creation of its delivery attempt, whichever is earlier. If a process first tries to
 send the mention within 24 hours of that commit, the limit is the end of those 24 hours instead,

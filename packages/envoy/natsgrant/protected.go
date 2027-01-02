@@ -56,7 +56,6 @@ const (
 )
 
 const consumerReaderCalls = consumerCreate | consumerPull | consumerAck
-const consumerListenerCalls = consumerReaderCalls | consumerDelete
 
 var protectedCallForms = [...]struct {
 	call       consumerCalls
@@ -89,7 +88,6 @@ const (
 	ownerNone consumerOwnerKind = iota
 	ownerSessionListener
 	ownerWebhookListener
-	ownerListenerPair
 	ownerDispatch
 	ownerDaemon
 	ownerOperator
@@ -104,26 +102,26 @@ const (
 )
 
 type ConsumerOwner struct {
-	kind      consumerOwnerKind
-	machineID string
-	projects  []string
-	phase     OperatorPhase
+	kind     consumerOwnerKind
+	projects []string
+	phase    OperatorPhase
 }
 
-func SessionListenerOwner(machineID string) ConsumerOwner {
-	return ConsumerOwner{kind: ownerSessionListener, machineID: machineID}
+// SessionListenerOwner is the listener of any machine: it makes ClickHouse's durable and the one that keeps
+// the stream's messages, and deletes those that kept them before.
+func SessionListenerOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerSessionListener}
 }
 
-func WebhookListenerOwner(machineID string) ConsumerOwner {
-	return ConsumerOwner{kind: ownerWebhookListener, machineID: machineID}
+// WebhookListenerOwner is the listener of any machine that receives GitHub's webhook: SessionListenerOwner
+// and the reader of the CI repairs.
+func WebhookListenerOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerWebhookListener}
 }
 
-func ListenerPairOwner(machineID string) ConsumerOwner {
-	return ConsumerOwner{kind: ownerListenerPair, machineID: machineID}
-}
-
-func DispatchOwner(machineID string) ConsumerOwner {
-	return ConsumerOwner{kind: ownerDispatch, machineID: machineID}
+// DispatchOwner is Dispatch, which reads its own durables and those of its CI intake.
+func DispatchOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerDispatch}
 }
 
 func DaemonOwner() ConsumerOwner {
@@ -335,14 +333,9 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 		if name.family == consumerRetention {
 			return consumerCreate | consumerDelete
 		}
-		fallthrough
-	case ownerListenerPair:
-		if name.family == consumerListener && name.key == owner.machineID {
-			return consumerListenerCalls
-		}
 	case ownerDispatch:
-		if name.family == consumerDispatch || name.family == consumerListener && name.key == owner.machineID {
-			return consumerListenerCalls
+		if name.family == consumerDispatch {
+			return consumerReaderCalls | consumerDelete
 		}
 		if name.family == consumerDispatchReader || name.family == consumerDispatchCI {
 			return consumerReaderCalls

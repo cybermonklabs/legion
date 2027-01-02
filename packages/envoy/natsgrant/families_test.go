@@ -1,10 +1,8 @@
 package natsgrant_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -32,11 +30,9 @@ func barrierStores() []string {
 }
 
 func earlyFamilyRows() []earlyFamilyRow {
-	listeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"}
-	statics := []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"}
-	writers := func(first []string, last ...string) []string { return slices.Concat(first, listeners, last, statics) }
-	edge := []string{"Edge", "static:edge-a", "static:edge-b"}
-	sessionListeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "static:gke", "static:envoy-hub"}
+	writers := func(others ...string) []string {
+		return append(others, "Dispatch", "static:dispatch", "static:dispatch-stg")
+	}
 	rows := []earlyFamilyRow{
 		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.>", []string{"kind:role-storage", "kind:fanout", "Operator(held)", "OperatorHeldIn", "kind:role-move"}},
 		{"notifications.envoy.agentinput.cut", "notifications.envoy.agentinput.cut", []string{"Operator(held)", "OperatorHeldIn"}},
@@ -60,29 +56,29 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.kept.session.>", "notifications.envoy.kept.session.>", nil},
 		{"notifications.envoy.kept.daemon.>", "notifications.envoy.kept.daemon.>", []string{"kind:role-storage", "kind:role-move"}},
 		{"notifications.envoy.kept.cutoff.>", "notifications.envoy.kept.cutoff.>", []string{"kind:role-move"}},
-		{"notifications.envoy.kept.fence.>", "notifications.envoy.kept.fence.>", writers(nil)},
-		{"notifications.envoy.kept.role.>", "notifications.envoy.kept.role.>", writers(nil, "kind:role-move")},
-		{"notifications.envoy.kept.expired.>", "notifications.envoy.kept.expired.>", writers(nil, "kind:role-storage", "kind:role-move")},
-		{"notifications.envoy.kept.for.>", "notifications.envoy.kept.for.>", writers(nil, "kind:role-move")},
-		{"notifications.envoy.kept.for.*.role.>", "notifications.envoy.kept.for.*.role.>", writers(nil)},
-		{"notifications.envoy.kept.cursor.>", "notifications.envoy.kept.cursor.>", writers(nil, "kind:role-move")},
-		{"notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.kept.for.*.cursor.>", writers(nil, "kind:role-move")},
+		{"notifications.envoy.kept.fence.>", "notifications.envoy.kept.fence.>", writers()},
+		{"notifications.envoy.kept.role.>", "notifications.envoy.kept.role.>", writers("kind:role-move")},
+		{"notifications.envoy.kept.expired.>", "notifications.envoy.kept.expired.>", writers("kind:role-storage", "kind:role-move")},
+		{"notifications.envoy.kept.for.>", "notifications.envoy.kept.for.>", writers("kind:role-move")},
+		{"notifications.envoy.kept.for.*.role.>", "notifications.envoy.kept.for.*.role.>", writers()},
+		{"notifications.envoy.kept.cursor.>", "notifications.envoy.kept.cursor.>", writers("kind:role-move")},
+		{"notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.kept.for.*.cursor.>", writers("kind:role-move")},
 		{"notifications.envoy.kept.unseen", "notifications.envoy.kept.unseen", []string{"Dispatch", "static:dispatch", "static:dispatch-stg"}},
-		{"notifications.envoy.resume.>", "notifications.envoy.resume.>", slices.Concat(edge, sessionListeners)},
-		{"notifications.envoy.takeover.>", "notifications.envoy.takeover.>", writers(nil)},
-		{"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.agent.>", writers(edge)},
-		{"notifications.envoy.exceptions.notifications.team.>", "notifications.envoy.exceptions.notifications.team.>", writers(nil)},
-		{"notifications.envoy.exceptions.notifications.role.>", "notifications.envoy.exceptions.notifications.role.>", writers(edge)},
-		{"notifications.envoy.deliver.>", "notifications.envoy.deliver.>", writers(edge)},
-		{"notifications.envoy.relayreply.>", "notifications.envoy.relayreply.>", edge},
-		{"notifications.envoy.notice.>", "notifications.envoy.notice.>", writers([]string{"kind:catchup-store", "kind:role-storage", "kind:role-move"})},
-		{"notifications.legion.wake", "notifications.legion.wake", writers(nil, "kind:fanout", "kind:role-storage")},
-		{"notifications.legion.*.wake", "notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
-		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
-		{"private.*.notifications.legion.wake", "private.*.notifications.legion.wake", writers(nil, "kind:fanout", "kind:role-storage")},
+		{"notifications.envoy.resume.>", "notifications.envoy.resume.>", nil},
+		{"notifications.envoy.takeover.>", "notifications.envoy.takeover.>", writers()},
+		{"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.agent.>", writers("Listener", "WebhookListener", "DispatchListener", "static:gke", "static:envoy-hub")},
+		{"notifications.envoy.exceptions.notifications.team.>", "notifications.envoy.exceptions.notifications.team.>", writers()},
+		{"notifications.envoy.exceptions.notifications.role.>", "notifications.envoy.exceptions.notifications.role.>", writers()},
+		{"notifications.envoy.deliver.>", "notifications.envoy.deliver.>", writers()},
+		{"notifications.envoy.relayreply.>", "notifications.envoy.relayreply.>", nil},
+		{"notifications.envoy.notice.>", "notifications.envoy.notice.>", writers("kind:catchup-store", "kind:role-storage", "kind:role-move")},
+		{"notifications.legion.wake", "notifications.legion.wake", writers("kind:fanout", "kind:role-storage")},
+		{"notifications.legion.*.wake", "notifications.legion.*.wake", writers("kind:fanout", "kind:role-storage")},
+		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", writers("kind:fanout", "kind:role-storage")},
+		{"private.*.notifications.legion.wake", "private.*.notifications.legion.wake", writers("kind:fanout", "kind:role-storage")},
 		{"notifications.legion.*.input.v1.>", "notifications.legion.*.input.v1.>", []string{"WithinProjects(Daemon)"}},
 		{"notifications.envoy.github_rate.>", "notifications.envoy.github_rate.>", []string{"Daemon", "WithinProjects(Daemon)", "Dispatch", "static:legion-daemon", "static:dispatch", "static:dispatch-stg"}},
-		{"notifications.envoy.refused_message_end.*", "notifications.envoy.refused_message_end.>", slices.Concat(edge, sessionListeners)},
+		{"notifications.envoy.refused_message_end.*", "notifications.envoy.refused_message_end.>", nil},
 		{"notifications.envoy.mailbox.fence.>", "notifications.envoy.mailbox.fence.>", []string{"kind:fanout"}},
 		{"notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
 		{"notifications.envoy.mailbox.session.>", "notifications.envoy.mailbox.session.>", []string{"kind:fanout"}},
@@ -91,10 +87,10 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.mailbox.role.*.cutoff.>", "notifications.envoy.mailbox.role.*.cutoff.>", []string{"kind:role-move"}},
 		{"notifications.envoy.mailbox.role.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
 		{"notifications.envoy.mailbox.role.*.hold.barrier", "notifications.envoy.mailbox.role.*.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_presence.>", "$KV.envoy_presence.>", slices.Concat([]string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn"}, edge, sessionListeners)},
+		{"$KV.envoy_presence.>", "$KV.envoy_presence.>", []string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_presence._read_service", "$KV.envoy_presence._read_service", []string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_presence._listeners", "$KV.envoy_presence._listeners", slices.Concat([]string{"Operator(held)", "OperatorHeldIn"}, edge, sessionListeners)},
-		{"$KV.envoy_waiting_items.>", "$KV.envoy_waiting_items.>", slices.Concat([]string{"Operator(held)", "OperatorHeldIn"}, sessionListeners)},
+		{"$KV.envoy_presence._listeners", "$KV.envoy_presence._listeners", []string{"Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_waiting_items.>", "$KV.envoy_waiting_items.>", []string{"Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_session_records.>", "$KV.envoy_session_records.>", []string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_fanout.>", "$KV.envoy_fanout.>", []string{"kind:fanout", "Operator(held)", "OperatorHeldIn", "Operator(prepare)", "Operator(released)"}},
 		{"$KV.envoy_fanout_liveness.>", "$KV.envoy_fanout_liveness.>", []string{"kind:fanout", "Operator(held)", "OperatorHeldIn"}},
@@ -106,7 +102,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"$KV.envoy_role_groups.>", "$KV.envoy_role_groups.>", []string{"kind:role-storage", "kind:role-move", "Topology", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_role_groups_copy.>", "$KV.envoy_role_groups_copy.>", []string{"kind:role-storage", "kind:role-move", "Topology", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_role_groups.proof.pod_logins", "$KV.envoy_role_groups.proof.pod_logins", []string{"kind:role-move", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_transfers.>", "$KV.envoy_transfers.>", []string{"kind:session-move", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_transfers.>", "$KV.envoy_transfers.>", []string{"Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_private_projects.>", "$KV.envoy_private_projects.>", []string{"Dispatch", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_privacy_answer.>", "$KV.envoy_privacy_answer.>", []string{"Dispatch", "Topology", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_fanout.newest.>", "$KV.envoy_fanout.newest.>", []string{"kind:fanout", "Operator(held)", "OperatorHeldIn"}},
@@ -130,18 +126,24 @@ func earlyFamilyRows() []earlyFamilyRow {
 }
 
 func TestEarlyFamilyListenerLanesAreLostByTheStatedGrantsAlone(t *testing.T) {
-	const relayReceipts = "notifications.envoy.relayreply.>"
+	const (
+		relayReceipts   = "notifications.envoy.relayreply.>"
+		agentExceptions = "notifications.envoy.exceptions.notifications.agent.>"
+	)
 	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"FIXTURE"}, storeWords, jetStreamWord, tableDaemonAccount)
 	require.NoError(t, err)
 	for _, lane := range []string{
 		"notifications.envoy.kept.role.>", "notifications.envoy.kept.expired.>", "notifications.envoy.kept.for.>", "notifications.envoy.kept.for.*.role.>",
 		"notifications.envoy.kept.cursor.>", "notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.resume.>", "notifications.envoy.takeover.>",
-		"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.team.>",
+		agentExceptions, "notifications.envoy.exceptions.notifications.team.>",
 		"notifications.envoy.exceptions.notifications.role.>", "notifications.envoy.deliver.>", relayReceipts, "notifications.legion.wake",
 	} {
-		want := []string{"Host"}
-		if lane == relayReceipts {
-			want = []string{"Dispatch", "DispatchListener", "Host", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}
+		want := []string{"DispatchListener", "Host", "Listener", "WebhookListener"}
+		switch lane {
+		case agentExceptions:
+			want = []string{"Host"}
+		case relayReceipts:
+			want = append(want, "Dispatch")
 		}
 		var lost []string
 		for label, grant := range grants {
@@ -181,8 +183,6 @@ func earlyFamilyName(label string) string {
 		return "kind:catchup-store"
 	case "Fanout":
 		return "kind:fanout"
-	case "SessionMove":
-		return "kind:session-move"
 	}
 	return name
 }
@@ -214,12 +214,10 @@ func narrowedBuilders(deny, narrower string) []natsgrant.Builder {
 func TestEarlyFamilyGrants(t *testing.T) {
 	const machine = "m"
 	listeners := map[string]natsgrant.Permissions{
-		"Listener":            natsgrant.Listener(machine, storeWords),
-		"ListenerHost":        natsgrant.ListenerHost(machine, storeWords),
-		"WebhookListener":     natsgrant.WebhookListener(machine, storeWords),
-		"WebhookListenerHost": natsgrant.WebhookListenerHost(machine, storeWords),
-		"Dispatch":            natsgrant.Dispatch(machine, storeWords),
-		"DispatchListener":    natsgrant.DispatchListener(machine, storeWords),
+		"Listener":         natsgrant.Listener(machine, storeWords),
+		"WebhookListener":  natsgrant.WebhookListener(machine, storeWords),
+		"Dispatch":         natsgrant.Dispatch(machine, storeWords),
+		"DispatchListener": natsgrant.DispatchListener(machine, storeWords),
 	}
 	host := natsgrant.Host(machine)
 	for name, built := range listeners {
@@ -234,21 +232,6 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	}
 	requireEarlyFamilyDenies(t, "Host", host, natsgrant.FamilyDeny(host, natsgrant.FamilyGrantHost))
 
-	golden, err := os.ReadFile("testdata/edge.golden.json")
-	require.NoError(t, err)
-	var pinned struct {
-		PublishDeny []string `json:"publish_deny"`
-	}
-	require.NoError(t, json.Unmarshal(golden, &pinned))
-	require.Equal(t, []string{
-		"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>",
-		"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier",
-	}, pinned.PublishDeny)
-	built, err := natsgrant.Edge(machine, []string{"PRIV"})
-	require.NoError(t, err)
-	require.Equal(t, pinned.PublishDeny, built.PublishDeny)
-	require.Equal(t, pinned.PublishDeny, natsgrant.FamilyDeny(built, natsgrant.FamilyGrantNone).PublishDeny)
-	requireEarlyFamilyDenies(t, "Edge", built, earlyFamilyBuilder(t, "Edge"))
 	require.Equal(t, []string{"notifications.envoy.resume.>"}, natsgrant.Dispatch(machine, storeWords).PublishDeny, "a pin rule compares the builder's own list")
 
 	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"FIXTURE"}, storeWords, jetStreamWord, tableDaemonAccount)
@@ -256,7 +239,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	for label, grant := range grants {
 		name := earlyFamilyName(label)
 		exported := earlyFamilyBuilder(t, name)
-		if _, listener := listeners[name]; listener || slices.Contains([]string{"Host", "Edge", "kind:role-storage", "kind:catchup-store", "kind:session-move"}, name) {
+		if _, listener := listeners[name]; listener || slices.Contains([]string{"Host", "kind:role-storage", "kind:catchup-store"}, name) {
 			requireEarlyFamilyDenies(t, name, grant, exported)
 			continue
 		}
@@ -331,13 +314,13 @@ func TestEarlyFamilyExports(t *testing.T) {
 	require.Equal(t, []string{
 		"AuditDrill", "AuditDrillControl", "AuditRead",
 		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
-		"Dispatch", "DispatchListener", "Edge", "FanoutAnswer",
+		"Dispatch", "DispatchListener", "FanoutAnswer",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
-		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "NativeSession", "OSSVFind", "OSSVFindConsumers",
+		"IntakeReceiver", "JSRead", "Listener", "Measure", "NativeSession", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "OperatorReleasedIn", "ProofFrontier",
-		"RoleDispatch", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern", "SessionWatch",
-		"StepDown", "Topology", "WakeAdvisories", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
-		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:fanout", "kind:role-storage", "kind:session-move",
+		"RoleDispatch", "RoleListener", "RoleService", "RoleSession", "Session", "SessionPattern", "SessionWatch",
+		"StepDown", "Topology", "WakeAdvisories", "WebhookListener", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
+		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:fanout", "kind:role-storage",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {
@@ -418,24 +401,13 @@ func TestAProtectedConsumerAddsNoComparisonForEachFamily(t *testing.T) {
 		return protected
 	}
 	few, many := inventory(1), inventory(24)
-	edge, err := natsgrant.Edge(machine, []string{"P0"})
-	require.NoError(t, err)
-	for _, row := range []struct {
-		name   string
-		grant  natsgrant.Permissions
-		owner  natsgrant.ConsumerOwner
-		family natsgrant.FamilyGrant
-	}{
-		{"listener", natsgrant.Listener(machine, storeWords), natsgrant.SessionListenerOwner(machine), natsgrant.FamilyGrantListener},
-		{"edge", edge, natsgrant.ListenerPairOwner(machine), natsgrant.FamilyGrantEdge},
-	} {
-		small, large := few.Deny(row.grant, row.owner), many.Deny(row.grant, row.owner)
-		added := len(large.PublishDeny) - len(small.PublishDeny)
-		require.Greater(t, added, 100, "%s: the larger inventory adds too few denies to show their cost", row.name)
-		before := natsgrant.FamilyDenyComparisons(small, row.family)
-		require.Positive(t, before, "%s", row.name)
-		require.Equal(t, before, natsgrant.FamilyDenyComparisons(large, row.family), "%s: the comparisons with %d further denies", row.name, added)
-	}
+	listener := natsgrant.Listener(machine, storeWords)
+	small, large := few.Deny(listener, natsgrant.SessionListenerOwner()), many.Deny(listener, natsgrant.SessionListenerOwner())
+	added := len(large.PublishDeny) - len(small.PublishDeny)
+	require.Greater(t, added, 100, "the larger inventory adds too few denies to show their cost")
+	before := natsgrant.FamilyDenyComparisons(small, natsgrant.FamilyGrantListener)
+	require.Positive(t, before)
+	require.Equal(t, before, natsgrant.FamilyDenyComparisons(large, natsgrant.FamilyGrantListener), "the comparisons with %d further denies", added)
 }
 
 //nolint:paralleltest // testing.AllocsPerRun counts the allocations of the whole process.

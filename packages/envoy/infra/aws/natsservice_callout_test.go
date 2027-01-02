@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
@@ -27,11 +28,15 @@ func authServiceUser() envoyaws.UserArgs {
 	}
 }
 
+func authCallout() *envoynats.AuthCalloutArgs {
+	return &envoynats.AuthCalloutArgs{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"}
+}
+
 func privateNatsService() *envoyaws.NatsServiceArgs {
 	args := exampleArgs()
 	args.Authorization = &envoyaws.AuthorizationArgs{
 		Users:           []envoyaws.UserArgs{authServiceUser()},
-		Callout:         &envoynats.AuthCalloutArgs{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"},
+		Callout:         authCallout(),
 		PrivateProjects: true,
 	}
 	return args
@@ -77,11 +82,6 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 			want: `privateProjects: users[1] "example-listener": a stored client seed while a project is private`,
 		},
 		{
-			name: "without a callout", who: "no callout",
-			edit: func(a *envoyaws.AuthorizationArgs) { a.Callout = nil },
-			want: "privateProjects: a project can be private only while the server admits each client through the auth service, and the authorization has no callout",
-		},
-		{
 			name: "with a client user as the auth service's user", who: `the user "example-listener" as the auth service's user`,
 			edit: func(a *envoyaws.AuthorizationArgs) {
 				a.Users = []envoyaws.UserArgs{exampleAuthorization().Users[0]}
@@ -109,6 +109,48 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, m.Types(), taskDefinitionType)
 	})
+}
+
+func TestNatsServiceWithoutTheAuthServiceIsRefused(t *testing.T) {
+	const want = "authorization: callout is required: a session gets its messages only through a login that the auth service gives it, " +
+		"so on a hub with no auth service it gets none, and nothing says why; give callout the issuer and the xkey of the auth service, " +
+		"and serviceUser, the entry of users that the auth service connects as"
+	store, size := boundedTopologyStore(t)
+	withTopologyJob := func() *envoyaws.NatsServiceArgs {
+		return topologyNatsArgs(store, (2*size)>>30+1, envoyaws.NatsTopologyArgs{
+			NatsAudience: "fixture-topology",
+			TaskRoleArn:  pulumi.String("arn:aws:iam::000000000000:role/example-topology"),
+		})
+	}
+	noCallout := func(a *envoyaws.NatsServiceArgs) { a.Authorization.Callout = nil }
+	for _, row := range []struct {
+		name string
+		args func() *envoyaws.NatsServiceArgs
+		drop func(*envoyaws.NatsServiceArgs)
+	}{
+		{"static users alone", exampleArgs, noCallout},
+		{"no authorization", exampleArgs, noAuthorization},
+		{"private projects", privateNatsService, noCallout},
+		{"a websocket", websocketNatsArgs, noCallout},
+		{"a topology job", withTopologyJob, noCallout},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			require.NoError(t, row.args().Validate(), "the same hub with the auth service")
+			args := row.args()
+			row.drop(args)
+			err := args.Validate()
+			requireInputError(t, err, "authorization")
+			require.ErrorContains(t, err, want)
+			m, _, err := run(t, args, true)
+			require.ErrorContains(t, err, want)
+			require.Equal(t, []string{awsProviderType}, m.Types(), "nothing but the provider is registered")
+			for _, preview := range []bool{true, false} {
+				m, _, err := construct(t, natsServiceType, "example-nats", inputs(t, args, fromUpstream), preview)
+				require.ErrorContains(t, err, want, "preview: %v", preview)
+				require.Empty(t, m.Registrations(), "preview: %v", preview)
+			}
+		})
+	}
 }
 
 // If this test fails because it is brittle, delete it.

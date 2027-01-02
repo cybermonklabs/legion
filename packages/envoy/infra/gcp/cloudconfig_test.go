@@ -207,16 +207,16 @@ func TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers(t *testing.T) {
 		user  gcp.NATSUserArgs
 		grant core.Permissions
 	}{
-		{args.Users[0], core.WithProtectedConsumerDenies(kindGrant(core.KindHost, "example-host-a"), pc, natsgrant.ListenerPairOwner("example-host-a"))},
+		{args.Users[0], core.WithProtectedConsumerDenies(kindGrant(core.KindHost, "example-host-a"), pc, natsgrant.ConsumerOwner{})},
 		{args.Users[1], core.Permissions{Publish: *args.Users[1].Permissions.Publish.Core(), Subscribe: *args.Users[1].Permissions.Subscribe.Core()}},
-		{args.Users[2], core.WithProtectedConsumerDenies(kindGrant(core.KindDispatch, "example-dispatch"), pc, natsgrant.DispatchOwner("example-dispatch"))},
-		{args.Users[3], core.WithProtectedConsumerDenies(kindGrant(core.KindListenerHost, "example-listener-a"), pc, natsgrant.SessionListenerOwner("example-listener-a"))},
+		{args.Users[2], core.WithProtectedConsumerDenies(kindGrant(core.KindDispatch, "example-dispatch"), pc, natsgrant.DispatchOwner())},
+		{args.Users[3], core.WithProtectedConsumerDenies(kindGrant(core.KindListenerHost, "example-listener-a"), pc, natsgrant.SessionListenerOwner())},
 		{args.Users[4], core.Permissions{Publish: *args.Users[4].Permissions.Publish.Core(), Subscribe: *args.Users[4].Permissions.Subscribe.Core()}},
 	} {
 		users = append(users, core.User{Name: row.user.Name, NKey: row.user.NKey,
 			Publish: &row.grant.Publish, Subscribe: &row.grant.Subscribe, HasSeed: true})
 	}
-	listener := core.WithProtectedConsumerDenies(kindGrant(core.KindListener, args.Hostname), pc, natsgrant.SessionListenerOwner(args.Hostname))
+	listener := core.WithProtectedConsumerDenies(kindGrant(core.KindListener, args.Hostname), pc, natsgrant.SessionListenerOwner())
 	session := core.SessionPermissions()
 	users = append(users,
 		core.User{Name: args.Hostname, NKey: keyListener, Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true, Label: "listener"},

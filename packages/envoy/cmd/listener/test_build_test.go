@@ -43,3 +43,8 @@ func fastHealthListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.selfHealthIntervalBuild=250ms")
 }
+
+func silentCutListenerBinary(t testing.TB) string {
+	t.Helper()
+	return listenerTestBinary(t, " -X main.silentCutPingIntervalBuild=250ms")
+}

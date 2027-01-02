@@ -105,7 +105,7 @@ func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 }
 
 // ProvisionOn makes, on one server whose groups have no record yet, each store of Configs that is missing,
-// and leaves both groups to the listeners, as a deployment stands before it moves a group.
+// and gives both groups to the role service.
 func ProvisionOn(js nats.JetStreamContext) error {
 	for name, config := range Configs() {
 		switch _, err := js.StreamInfo(name); {
@@ -120,7 +120,7 @@ func ProvisionOn(js nats.JetStreamContext) error {
 		}
 	}
 	for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
-		value, err := roles.EncodeGroup(key, roles.Group{Side: roles.GroupListener, Number: 1})
+		value, err := roles.EncodeGroup(key, roles.Group{Side: roles.GroupService, Number: 1})
 		if err != nil {
 			return err
 		}

@@ -8,11 +8,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
 )
 
-// RoleServiceInbox is the inbox prefix (nats.CustomInboxPrefix) of the role service's connection. A
-// listener answers there what the role service hands to it: a role send, or a question who holds a role.
+// RoleServiceInbox is the inbox prefix (nats.CustomInboxPrefix) of the role service's connection.
 const RoleServiceInbox = ReplyRoot + ".role-service"
 
 // MailLoginLife is the longest that the auth service lets a login of a service that hands out mail
@@ -30,10 +28,10 @@ var roleHolderVerbs = []string{
 // RoleService is the grant of the role service. Subscribe: every caller's send subject, the six calls
 // of a role's holder, the read of the held roles and the read of a holder's successors, each in the
 // micro service's queue alone, the micro service's monitoring subjects and its own inbox. Publish: the
-// hand-over of a send to a listener and the question to one who holds a role, for each caller kind the
-// prefix of its role replies (native.RoleServiceReplyPrefix) and no other reply, since a program can
-// take a message on its inbox for a stream's confirmation, and LoginSubject. It holds no JetStream call
-// and no notification topic.
+// hand-over of a send to a listener and the question to one who holds a role, which no listener takes, so
+// the role service hears at once that none does, for each caller kind the prefix of its role replies
+// (native.RoleServiceReplyPrefix) and no other reply, since a program can take a message on its inbox for a
+// stream's confirmation, and LoginSubject. It holds no JetStream call and no notification topic.
 func RoleService() Permissions {
 	subscribe := []string{RoleServiceInbox + ".>"}
 	for _, verb := range append([]string{native.RoleSendVerb, native.RoleHoldersVerb, native.RoleChainVerb}, roleHolderVerbs...) {
@@ -113,45 +111,21 @@ func RoleListenerScope(machineID string, allProjects bool, projects []string) (n
 	return scope, nil
 }
 
-var roleListenerVerbs = []string{
-	native.RoleSendVerb, native.RoleCallVerbClaim, native.RoleCallVerbRelease, native.RoleCallVerbRead, native.RoleHoldersVerb,
-}
+var roleListenerVerbs = []string{native.RoleSendVerb, native.RoleCallVerbRead, native.RoleHoldersVerb}
 
-// RoleListener is what the verified identity of a listener, one of every project or an edge listener,
-// adds to its grant. It calls the role service with a send, a claim, a release, a question who holds a
-// role and a read of the holders, and takes the answers under its own reply prefix, each under machineID
-// in the listener's spelling (bus.ListenerSpelling) and under the context id of scope, which
-// RoleListenerScope makes from its entry. The role service believes the scope that a listener states
-// because this grant lets it state no other.
-//
-// It also has RoleListenerReads, and writes none of the role service's stores.
+// RoleListener is what the verified identity of a listener adds to its grant. It calls the role service
+// with a send, a question who holds a role and a read of the holders, and takes the answers under its own
+// reply prefix, each under machineID in the listener's spelling (bus.ListenerSpelling) and under the context
+// id of scope, which RoleListenerScope makes from its entry. The role service believes the scope that a
+// listener states because this grant lets it state no other. It can neither claim nor release a role, and
+// reads and writes none of the role service's stores.
 func RoleListener(machineID string, scope native.CanonicalScope) (Permissions, error) {
 	identity := bus.ListenerSpelling(machineID)
 	contextID, err := native.ListenerContextID(identity, scope)
 	if err != nil {
 		return Permissions{}, err
 	}
-	grant, err := roleCaller(native.RoleCallerListener, identity, contextID, roleListenerVerbs...)
-	if err != nil {
-		return Permissions{}, err
-	}
-	grant.Publish = append(grant.Publish, RoleListenerReads()...)
-	return built(grant), nil
-}
-
-// RoleListenerReads are what a listener asks of the stores of the role service, each answered by the
-// stream's leader: the info of each store, which says whether the hub has it, and the two records that
-// say who serves a role, each in both of its copies.
-func RoleListenerReads() []string {
-	reads := slices.Concat(KVRead(bus.RoleGroupsBucket), KVRead(bus.RoleGroupsCopyBucket), []string{
-		jsAPI + "STREAM.INFO." + kvStream + bus.RoleLeasesBucket,
-		jsAPI + "STREAM.INFO." + kvStream + bus.RoleSuccessionBucket,
-		jsAPI + "STREAM.INFO." + kvStream + bus.RoleOutcomesBucket,
-	})
-	for n := range topology.RoleMailStreams {
-		reads = append(reads, jsAPI+"STREAM.INFO."+n.Name())
-	}
-	return reads
+	return roleCaller(native.RoleCallerListener, identity, contextID, roleListenerVerbs...)
 }
 
 func roleCaller(kind, identity, contextID string, verbs ...string) (Permissions, error) {
@@ -170,72 +144,43 @@ func roleCaller(kind, identity, contextID string, verbs ...string) (Permissions,
 	return built(Permissions{Publish: calls, Subscribe: []string{reply + ".>"}}), nil
 }
 
-// RolePassListener is what the verified identity of an all-project listener, one that receives
-// webhooks or not, adds to Listener or WebhookListener: the role service's hand-overs and its
-// questions who holds a role, in the listeners' queue alone, so that one listener takes each and none
-// takes a second copy, and the answers to them. An edge listener and a static user hold none of it.
-func RolePassListener() Permissions {
-	return built(Permissions{
-		Publish: []string{RoleServiceInbox + ".>"},
-		Subscribe: []string{
-			native.RolePassSubject + " " + native.RolePassQueue,
-			native.RolePassReadSubject + " " + native.RolePassQueue,
-		},
-	})
-}
-
-// ListenerEntry is the grant with which the auth service answers a client of a BROKER_NATS_SERVICES
-// entry that a listener signs in under: one of KindListener, KindWebhookListener, KindEdgeListener or
-// KindDispatchListener, or one of KindDispatch, which envoy-dispatch signs in under and, until a
-// deployment gives it an entry of its own, the listener beside it too. allProjects is the entry's scope
-// *, and projects are the keys that an edge listener's entry names. Where the role service takes no
-// caller of machineID, the grant lacks the calls to that service and nothing else. It refuses every
-// other kind, and what Edge refuses.
+// ListenerEntry is the whole grant of a listener, or of Dispatch: what the auth service answers a client of
+// a BROKER_NATS_SERVICES entry of KindListener, KindWebhookListener, KindDispatchListener or KindDispatch,
+// and what a hub renders for its own listener. To the kind's static grant it adds the calls to the role
+// service and, for a listener, the reads of the list of private projects, or, for Dispatch, its writes.
+// allProjects is the entry's scope *. Without it a listener gets no call to the role service, and it ends at
+// its start. Where the role service takes no caller of machineID, the grant lacks those calls and nothing
+// else. It refuses every other kind.
 //
 // It lacks the denies that the auth service adds as it issues the grant (ProtectedConsumers.Deny and
 // FamilyDeny): each release carries it (cmd/dispatch-grant -listeners) for a comparison with another
 // release's, which would take a new deny for a right withdrawn.
-func ListenerEntry(kind, machineID string, storeWords []string, allProjects bool, projects []string) (Permissions, error) {
-	var static, pass Permissions
-	var privateProjects []string
+func ListenerEntry(kind, machineID string, storeWords []string, allProjects bool) (Permissions, error) {
+	var static, calls Permissions
+	privateProjects := PrivateProjectsRead()
 	switch kind {
 	case KindDispatch:
 		static, privateProjects = Dispatch(machineID, storeWords), PrivateProjectsWrite()
 	case KindDispatchListener:
-		static, privateProjects = DispatchListener(machineID, storeWords), PrivateProjectsRead()
+		static = DispatchListener(machineID, storeWords)
 	case KindListener:
-		static, privateProjects = Listener(machineID, storeWords), PrivateProjectsRead()
+		static = Listener(machineID, storeWords)
 	case KindWebhookListener:
-		static, privateProjects = WebhookListener(machineID, storeWords), PrivateProjectsRead()
-	case KindEdgeListener:
-		var err error
-		if static, err = Edge(machineID, projects); err != nil {
-			return Permissions{}, err
-		}
+		static = WebhookListener(machineID, storeWords)
 	default:
 		return Permissions{}, fmt.Errorf("natsgrant: no listener signs in under an entry of kind %q", kind)
 	}
-	if allProjects && (kind == KindListener || kind == KindWebhookListener) {
-		pass = RolePassListener()
-	}
-	calls := entryRoleCalls(kind, machineID, allProjects, projects)
-	return Permissions{
-		Publish:       slices.Concat(static.Publish, privateProjects, pass.Publish, calls.Publish),
-		Subscribe:     slices.Concat(static.Subscribe, pass.Subscribe, calls.Subscribe),
-		PublishDeny:   slices.Concat(static.PublishDeny, pass.PublishDeny, calls.PublishDeny),
-		SubscribeDeny: slices.Concat(static.SubscribeDeny, pass.SubscribeDeny, calls.SubscribeDeny),
-	}, nil
-}
-
-func entryRoleCalls(kind, machineID string, allProjects bool, projects []string) Permissions {
 	if kind == KindDispatch {
-		calls, _ := RoleDispatch(machineID)
-		return calls
+		calls, _ = RoleDispatch(machineID)
+	} else if allProjects {
+		if scope, err := RoleListenerScope(machineID, true, nil); err == nil {
+			calls, _ = RoleListener(machineID, scope)
+		}
 	}
-	scope, err := RoleListenerScope(machineID, allProjects, projects)
-	if err != nil {
-		return Permissions{}
-	}
-	calls, _ := RoleListener(machineID, scope)
-	return calls
+	return Permissions{
+		Publish:       slices.Concat(static.Publish, privateProjects, calls.Publish),
+		Subscribe:     slices.Concat(static.Subscribe, calls.Subscribe),
+		PublishDeny:   slices.Concat(static.PublishDeny, calls.PublishDeny),
+		SubscribeDeny: slices.Concat(static.SubscribeDeny, calls.SubscribeDeny),
+	}, nil
 }

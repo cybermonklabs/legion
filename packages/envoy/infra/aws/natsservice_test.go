@@ -223,8 +223,10 @@ func exampleAuthorization() *envoyaws.AuthorizationArgs {
 				Subscribe: &envoynats.RulesArgs{Allow: []string{"envoy.public.reply"}},
 			},
 			{Name: "example-pending", HasSeed: true},
+			authServiceUser(),
 		},
 		NoAuthUser: "example-fallback",
+		Callout:    authCallout(),
 	}
 }
 
@@ -751,29 +753,30 @@ func TestConstructTakesEveryInputFieldFromAnotherResource(t *testing.T) {
 
 func TestNatsServiceConstructRefusesOpenAuthorization(t *testing.T) {
 	for _, test := range []struct {
-		name string
-		edit func(map[string]property.Value)
+		name, want string
+		edit       func(map[string]property.Value)
 	}{
-		{"omitted authorization", func(in map[string]property.Value) {
+		{"omitted authorization", "authorization: callout is required", func(in map[string]property.Value) {
 			delete(in, "authorization")
 			delete(in, "configHeader")
 			delete(in, "configPath")
 		}},
-		{"empty authorization", func(in map[string]property.Value) {
+		{"empty authorization", "authorization", func(in map[string]property.Value) {
 			in["authorization"] = property.New(property.NewMap(map[string]property.Value{}))
 		}},
-		{"empty static user list", func(in map[string]property.Value) {
-			in["authorization"] = property.New(property.NewMap(map[string]property.Value{
-				"users": property.New(property.NewArray(nil)),
-			}))
+		{"empty static user list", "authorization: users: at least one user is required", func(in map[string]property.Value) {
+			args := exampleArgs()
+			args.Authorization.Users = []envoyaws.UserArgs{}
+			args.Authorization.NoAuthUser = ""
+			in["authorization"] = inputs(t, args, fromUpstream)["authorization"]
 		}},
-		{"pending users only", func(in map[string]property.Value) {
+		{"pending users only", "every user is pending", func(in map[string]property.Value) {
 			args := exampleArgs()
 			args.Authorization.Users = []envoyaws.UserArgs{{Name: "pending", HasSeed: true}}
 			args.Authorization.NoAuthUser = ""
 			in["authorization"] = inputs(t, args, fromUpstream)["authorization"]
 		}},
-		{"unrestricted anonymous user", func(in map[string]property.Value) {
+		{"unrestricted anonymous user", "authorization", func(in map[string]property.Value) {
 			args := exampleArgs()
 			for i := range args.Authorization.Users {
 				if u := &args.Authorization.Users[i]; u.Name == args.Authorization.NoAuthUser {
@@ -783,7 +786,7 @@ func TestNatsServiceConstructRefusesOpenAuthorization(t *testing.T) {
 			}
 			in["authorization"] = inputs(t, args, fromUpstream)["authorization"]
 		}},
-		{"anonymous wildcard with unrelated deny", func(in map[string]property.Value) {
+		{"anonymous wildcard with unrelated deny", "authorization", func(in map[string]property.Value) {
 			args := exampleArgs()
 			for i := range args.Authorization.Users {
 				if u := &args.Authorization.Users[i]; u.Name == args.Authorization.NoAuthUser {
@@ -797,10 +800,7 @@ func TestNatsServiceConstructRefusesOpenAuthorization(t *testing.T) {
 			in := inputs(t, exampleArgs(), fromUpstream)
 			test.edit(in)
 			m, _, err := construct(t, natsServiceType, "example-nats", in, true)
-			require.ErrorContains(t, err, "authorization")
-			if test.name == "pending users only" {
-				require.ErrorContains(t, err, "every user is pending")
-			}
+			require.ErrorContains(t, err, test.want)
 			require.Empty(t, m.Registrations())
 		})
 	}

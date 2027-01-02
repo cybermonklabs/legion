@@ -66,15 +66,15 @@ func TestClusteredHubBucketProvisioningChecksOperatorModes(t *testing.T) {
 			args.HeldRender = true
 			return args
 		}, []string{"heldRender"}},
-		{"operator-made streams with a callout", func() *gcp.ClusteredNatsHubArgs {
+		{"operator-made streams", func() *gcp.ClusteredNatsHubArgs {
 			args := clusteredArgs()
 			args.StreamsOperatorMade = pulumi.BoolRef(true)
 			return args
-		}, []string{"streamsOperatorMade", "authCallout"}},
+		}, []string{"streamsOperatorMade"}},
 		{"accounts at first-hold", accountsWithAListener(natslayout.StepFirstHold), []string{"accountLayout"}},
 		{"accounts at containment", accountsWithAListener(natslayout.StepContainment), []string{"accountLayout"}},
 		{"accounts at native", accountsWithAListener(natslayout.StepNative), []string{"accountLayout"}},
-		{"callout with automatic stream creation", clusteredArgs, nil},
+		{"automatic stream creation", clusteredArgs, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := row.args()

@@ -28,6 +28,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -79,7 +82,7 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 			env:          append([]string{"ENVOY_OIDC_ACCOUNTS=" + listenerListedSubject + ", system:serviceaccount:example:other"}, pair...),
 			wantUnlisted: http.StatusUnauthorized, wantOIDC: 1},
 		{name: "with no list, as before", machineID: "oidc-accounts-unset", env: pair,
-			wantUnlisted: http.StatusOK, wantOIDC: 2},
+			wantUnlisted: signedInStatus, wantOIDC: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener := startListenerProcess(t, binary, uri, tc.machineID, tc.env...)
@@ -87,20 +90,20 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 			base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
 			call := func(bearer string) int {
 				t.Helper()
-				request := mustRequest(t, http.MethodGet, base+"/v1/sessions").WithContext(testwait.Context(t))
+				request := mustRequest(t, http.MethodGet, base+signedInRead).WithContext(testwait.Context(t))
 				request.Header.Set("Authorization", "Bearer "+bearer)
 				status, _ := do(t, request)
 				return status
 			}
 
-			if status := call(listed); status != http.StatusOK {
-				t.Fatalf("the listed subject's token: status %d, want 200\n%s", status, listener.Output.String())
+			if status := call(listed); status != signedInStatus {
+				t.Fatalf("the listed subject's token: status %d, want %d\n%s", status, signedInStatus, listener.Output.String())
 			}
 			if status := call(unlisted); status != tc.wantUnlisted {
 				t.Fatalf("the unlisted subject's token: status %d, want %d\n%s", status, tc.wantUnlisted, listener.Output.String())
 			}
-			if status := call(listenerTestToken); status != http.StatusOK {
-				t.Fatalf("the shared token: status %d, want 200", status)
+			if status := call(listenerTestToken); status != signedInStatus {
+				t.Fatalf("the shared token: status %d, want %d", status, signedInStatus)
 			}
 
 			_, metrics := do(t, mustRequest(t, http.MethodGet, base+"/metrics"))
@@ -157,7 +160,7 @@ func TestAListenerWhoseGoogleIssuerFailsAtStartServesOnceItAnswers(t *testing.T)
 	base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
 	call := func(bearer string) *http.Response {
 		t.Helper()
-		request := mustRequest(t, http.MethodGet, base+"/v1/sessions")
+		request := mustRequest(t, http.MethodGet, base+signedInRead)
 		request.Header.Set("Authorization", "Bearer "+bearer)
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
@@ -176,8 +179,8 @@ func TestAListenerWhoseGoogleIssuerFailsAtStartServesOnceItAnswers(t *testing.T)
 	}
 
 	wantGoogleHealth(false)
-	if response := call(listenerTestToken); response.StatusCode != http.StatusOK {
-		t.Fatalf("/v1 with the shared token while Google's discovery fails = %d, want 200:\n%s", response.StatusCode, listener.Output.String())
+	if response := call(listenerTestToken); response.StatusCode != signedInStatus {
+		t.Fatalf("/v1 with the shared token while Google's discovery fails = %d, want %d:\n%s", response.StatusCode, signedInStatus, listener.Output.String())
 	}
 	if response := call(googleToken); response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") != "1" {
 		t.Fatalf("/v1 with a listed account's Google identity token while Google's discovery fails = %d (Retry-After %q), want 503 with Retry-After: 1:\n%s",
@@ -186,7 +189,7 @@ func TestAListenerWhoseGoogleIssuerFailsAtStartServesOnceItAnswers(t *testing.T)
 
 	failed := google.answer()
 	waitFor(t, "a listed account's Google identity token to be admitted once Google's issuer answers", func() bool {
-		return call(googleToken).StatusCode == http.StatusOK
+		return call(googleToken).StatusCode == signedInStatus
 	})
 	wantGoogleHealth(true)
 	discovered := func() int {
@@ -405,4 +408,20 @@ func googleIssuerCertificate(t *testing.T) (authorityPEM []byte, leaf tls.Certif
 		t.Fatalf("the stand-in's certificate: %v", err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: authorityDER}), tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}
+}
+
+func TestTheListenerBinaryMasksACredentialInItsStandardLog(t *testing.T) {
+	t.Parallel()
+	planted := credentialformtest.Planteds(t)[0].Text
+	cmd := exec.CommandContext(testwait.Context(t), cmdtest.Build(t, "envoy-listener"))
+	cmd.Env = []string{"ENVOY_MACHINE_ID=masked-log", "NATS_URLS=nats://127.0.0.1:1", config.SourceCheckEnvVar + "=" + planted}
+	output, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("envoy-listener ended with %v, want exit 1:\n%s", err, output)
+	}
+	refusal := "invalid " + config.SourceCheckEnvVar + " " + strconv.Quote(credentialform.Mark) + ": want true, false, or unset\n"
+	if !strings.Contains(string(output), refusal) || strings.Contains(string(output), planted) {
+		t.Errorf("envoy-listener refuses its setting with %q, want %q and nowhere the credential the setting holds", output, refusal)
+	}
 }

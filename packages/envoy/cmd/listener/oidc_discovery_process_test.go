@@ -44,7 +44,7 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 	ctx := testwait.Context(t)
 	call := func(bearer string) *http.Response {
 		t.Helper()
-		request := mustRequest(t, http.MethodGet, base+"/v1/sessions").WithContext(ctx)
+		request := mustRequest(t, http.MethodGet, base+signedInRead).WithContext(ctx)
 		request.Header.Set("Authorization", "Bearer "+bearer)
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
@@ -54,8 +54,8 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 		return response
 	}
 
-	if response := call(listenerTestToken); response.StatusCode != http.StatusOK {
-		t.Fatalf("the shared token while neither issuer can be read: status %d, want 200\n%s", response.StatusCode, listener.Output.String())
+	if response := call(listenerTestToken); response.StatusCode != signedInStatus {
+		t.Fatalf("the shared token while neither issuer can be read: status %d, want %d\n%s", response.StatusCode, signedInStatus, listener.Output.String())
 	}
 	for name, token := range map[string]string{"a projected token": projected, "a Google identity token": google} {
 		if response := call(token); response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" {
@@ -69,10 +69,10 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 	cluster.FailDiscovery(0)
 	testwait.Until(t, "a projected token admitted at the listener's next discovery of its issuer, with no restart", func() (string, bool) {
 		status := call(projected).StatusCode
-		if status != http.StatusOK && status != http.StatusServiceUnavailable {
-			t.Fatalf("a projected token once its issuer answers: status %d, want 503 until the listener's next discovery and 200 from then on\n%s", status, listener.Output.String())
+		if status != signedInStatus && status != http.StatusServiceUnavailable {
+			t.Fatalf("a projected token once its issuer answers: status %d, want 503 until the listener's next discovery and %d from then on\n%s", status, signedInStatus, listener.Output.String())
 		}
-		return "status " + strconv.Itoa(status), status == http.StatusOK
+		return "status " + strconv.Itoa(status), status == signedInStatus
 	})
 	if response := call(google); response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("a Google identity token while Google's issuer still cannot be read: status %d, want 503", response.StatusCode)

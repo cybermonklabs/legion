@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func protectedHubArgs() *ProtectedConsumersArgs {
@@ -88,21 +89,17 @@ func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
 	require.NoError(t, err)
 
 	gke := protectedHubRules(t, auth, "gke")
-	require.Contains(t, gke.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-edge-a")
-	require.Contains(t, gke.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project%2")
-	require.NotContains(t, gke.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
+	require.Contains(t, gke.Publish.Deny, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project%2")
 	require.NotContains(t, gke.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
 	require.NotContains(t, gke.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs")
-	require.Equal(t, core.WebhookListenerHostPermissions("gke").Publish.Allow, gke.Publish.Allow)
-	require.Equal(t, core.WebhookListenerHostPermissions("gke").Subscribe.Allow, gke.Subscribe.Allow)
-	require.Equal(t, append(core.WebhookListenerHostPermissions("gke").Subscribe.Deny, "notifications.envoy.list.>"), gke.Subscribe.Deny)
+	webhook, built := core.KindGrant(core.KindListenerHost, "gke", true)
+	require.True(t, built)
+	require.Equal(t, webhook.Publish.Allow, gke.Publish.Allow)
+	require.Equal(t, webhook.Subscribe, gke.Subscribe)
 	plain := protectedHubRules(t, auth, "edge-a")
-	require.Contains(t, plain.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
-	require.NotContains(t, plain.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-edge-a")
 	require.NotContains(t, plain.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
 	require.Contains(t, plain.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs")
-	require.Equal(t, core.ListenerHostPermissions("edge-a").Publish.Allow, plain.Publish.Allow)
-	require.Contains(t, protectedHubRules(t, auth, "envoy-hub").Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
+	require.Equal(t, protectedHubKind(t, core.KindListenerHost, "edge-a").Publish.Allow, plain.Publish.Allow)
 
 	daemonRules := protectedHubRules(t, auth, "daemon")
 	require.Contains(t, daemonRules.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci")
@@ -120,15 +117,29 @@ func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
 			}), "daemon must keep %s", subject)
 		}
 	}
+	inventory := protectedHubArgs()
+	pc, err := natsgrant.NewProtectedConsumers(inventory.Projects, inventory.ListenerMachineIDs)
+	require.NoError(t, err)
 	for name, want := range map[string]core.Permissions{
-		"dispatch":   protectedHubKind(t, core.KindDispatch, "dispatch"),
-		"host-a":     protectedHubKind(t, core.KindHost, "host-a"),
+		"dispatch":   core.WithProtectedConsumerDenies(protectedHubKind(t, core.KindDispatch, "dispatch"), pc, natsgrant.DispatchOwner()),
+		"host-a":     core.WithProtectedConsumerDenies(protectedHubKind(t, core.KindHost, "host-a"), pc, natsgrant.ConsumerOwner{}),
 		"clickhouse": core.ClickHousePermissions(),
 		"explicit":   {Publish: *explicit.Permissions.Publish.Core(), Subscribe: *explicit.Permissions.Subscribe.Core()},
 	} {
 		require.Equal(t, want, protectedHubRules(t, auth, name), name)
 	}
 	require.Equal(t, core.SessionPermissions(), protectedHubRules(t, auth, "sessions"))
+	for _, user := range auth.Users {
+		rules := protectedHubRules(t, auth, user.Name).Publish
+		for _, machineID := range inventory.ListenerMachineIDs {
+			for _, call := range []string{"CREATE", "MSG.NEXT", "DELETE"} {
+				subject := "$JS.API.CONSUMER." + call + ".ENVOY_NOTIFICATIONS.listener-" + machineID
+				covers := func(rule string) bool { return natsserver.SubjectMatchesFilter(subject, rule) }
+				admitted := slices.ContainsFunc(rules.Allow, covers) && !slices.ContainsFunc(rules.Deny, covers)
+				require.Equal(t, user.Name == "explicit", admitted, "only a user with rules of its own reaches a listener durable: %s, %s", user.Name, subject)
+			}
+		}
+	}
 }
 
 func TestProtectedConsumerHubRefusesAConsumerNamingUserWithout(t *testing.T) {
@@ -249,8 +260,9 @@ func TestProtectedConsumerHubRefusesAnInputItCannotRead(t *testing.T) {
 				&ProtectedConsumersArgs{Projects: []string{"INFRA"}, ListenerMachineIDs: []string{id}})
 			require.NoError(t, err)
 			create := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + durable
-			require.NotContains(t, protectedHubRules(t, auth, "listener").Publish.Deny, create)
-			require.Contains(t, protectedHubRules(t, auth, "daemon").Publish.Deny, create)
+			for _, name := range []string{"listener", "daemon"} {
+				require.Contains(t, protectedHubRules(t, auth, name).Publish.Deny, create, name)
+			}
 		})
 	}
 	for _, id := range []string{"ci-repairs", "ci repairs"} {

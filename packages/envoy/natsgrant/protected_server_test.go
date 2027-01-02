@@ -119,18 +119,18 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a", "host.example"})
 	require.NoError(t, err)
 	listener, daemon := natsgrant.Listener("hub-a", storeWords), natsgrant.Daemon()
-	edge, err := natsgrant.Edge("hub-a", []string{"INFRA"})
-	require.NoError(t, err)
+	everyConsumerCall := listener
+	everyConsumerCall.Publish = append(slices.Clone(listener.Publish), "$JS.API.CONSUMER.>", "$JS.ACK.>")
 	listenerSeed, listenerPublic := testnats.User(t)
 	daemonSeed, daemonPublic := testnats.User(t)
-	edgeSeed, edgePublic := testnats.User(t)
+	retainedSeed, retainedPublic := testnats.User(t)
 	controlListenerSeed, controlListenerPublic := testnats.User(t)
 	controlDaemonSeed, controlDaemonPublic := testnats.User(t)
 	server := testnats.StartGranted(t,
-		testnats.GrantedUser{Public: listenerPublic, Grant: intakeTestGrant(pc.Deny(listener, natsgrant.SessionListenerOwner("hub-a")))},
+		testnats.GrantedUser{Public: listenerPublic, Grant: intakeTestGrant(pc.Deny(everyConsumerCall, natsgrant.SessionListenerOwner()))},
 		testnats.GrantedUser{Public: daemonPublic, Grant: intakeTestGrant(pc.Deny(daemon, natsgrant.DaemonOwner()))},
-		testnats.GrantedUser{Public: edgePublic, Grant: intakeTestGrant(pc.Deny(edge, natsgrant.ListenerPairOwner("hub-a")))},
-		testnats.GrantedUser{Public: controlListenerPublic, Grant: intakeTestGrant(listener)},
+		testnats.GrantedUser{Public: retainedPublic, Grant: intakeTestGrant(pc.Deny(listener, natsgrant.SessionListenerOwner()))},
+		testnats.GrantedUser{Public: controlListenerPublic, Grant: intakeTestGrant(everyConsumerCall)},
 		testnats.GrantedUser{Public: controlDaemonPublic, Grant: intakeTestGrant(daemon)},
 	)
 	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
@@ -139,11 +139,11 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 	require.NoError(t, err)
 	lc, listenerErrs := intakeSeedConnection(t, server.URL(), listenerSeed)
 	dc, daemonErrs := intakeSeedConnection(t, server.URL(), daemonSeed)
-	ec, _ := intakeSeedConnection(t, server.URL(), edgeSeed, nats.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("hub-a")))
+	rc, retainedErrs := intakeSeedConnection(t, server.URL(), retainedSeed)
 	cl, _ := intakeSeedConnection(t, server.URL(), controlListenerSeed)
 	cd, _ := intakeSeedConnection(t, server.URL(), controlDaemonSeed)
 	const wake = "notifications.legion.infra.wake"
-	names := []string{"legion-go-INFRA-wake-project", "legion-go-INFRA-wake-project%2", "legion-go-INFRA-dispatch", "legion-go-INFRA-github", "delivery-events", "dispatch-ci", "listener-host%2Eexample", natsgrant.SessionWatchDurable}
+	names := []string{"legion-go-INFRA-wake-project", "legion-go-INFRA-wake-project%2", "legion-go-INFRA-dispatch", "legion-go-INFRA-github", "delivery-events", "dispatch-ci", "listener-hub-a", "listener-host%2Eexample", natsgrant.SessionWatchDurable}
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
 			config := protectedServerConfig(name, wake)
@@ -252,42 +252,17 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 	})
 
 	t.Run("listener retained calls", func(t *testing.T) {
-		for _, name := range []string{"listener-hub-a", "listener-hub-a%2"} {
-			config := protectedServerConfig(name, wake)
-			protectedServerCreate(t, lc, config, false)
-			protectedServerAck(t, lc, protectedServerPull(t, lc, name))
-			protectedServerRefused(t, lc, listenerErrs, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+name, map[string]any{"pause_until": time.Now().Add(24 * time.Hour)})
-			protectedServerRefused(t, lc, listenerErrs, "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS."+name, map[string]any{"seq": 1})
-			protectedServerAPI(t, cl, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+name, map[string]any{"pause_until": time.Now().Add(24 * time.Hour)})
-			protectedServerAPI(t, cl, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+name, map[string]any{"pause_until": time.Time{}})
-			reset := protectedServerAPI(t, cl, "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS."+name, map[string]any{"seq": 1})
-			require.Equal(t, json.RawMessage("1"), reset["reset_seq"])
-			protectedServerAPI(t, lc, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+name, nil)
-			protectedServerCreate(t, ec, config, false)
-			protectedServerAPI(t, ec, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS."+name, nil)
-			protectedServerAPI(t, ec, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+name, nil)
-		}
-		sessionName, ok := bus.SessionConsumerName("ses_a")
-		require.True(t, ok)
-		session := protectedServerConfig(sessionName, wake)
-		protectedServerCreate(t, lc, session, false)
-		protectedServerAck(t, lc, protectedServerPull(t, lc, session.Durable))
-		protectedServerAPI(t, lc, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+session.Durable, map[string]any{"pause_until": time.Now().Add(24 * time.Hour)})
-		protectedServerAPI(t, lc, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+session.Durable, map[string]any{"pause_until": time.Time{}})
-		reset := protectedServerAPI(t, lc, "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS."+session.Durable, map[string]any{"seq": 1})
-		require.Equal(t, json.RawMessage("1"), reset["reset_seq"])
-		protectedServerAPI(t, lc, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+session.Durable, nil)
-		protectedServerCreate(t, lc, protectedServerConfig("clickhouse-notifications", wake), false)
-		for _, name := range []string{bus.RetentionDurable, bus.NextRetentionDurable, "keep-to-max-age-g5"} {
-			retention := bus.RetentionDurableConfig()
-			retention.Durable = name
-			retention.MemoryStorage = true
-			protectedServerCreate(t, lc, retention, false)
-		}
+		protectedServerCreate(t, rc, protectedServerConfig(bus.ClickHouseDurable, wake), false)
+		protectedServerRefused(t, rc, retainedErrs, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+bus.ClickHouseDurable, nil)
+		retention := bus.RetentionDurableConfig()
+		retention.MemoryStorage = true
+		protectedServerCreate(t, rc, retention, false)
+		protectedServerRefused(t, rc, retainedErrs, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+bus.RetentionDurable, nil)
 		older := bus.RetentionDurableConfig()
-		older.Durable = "keep-to-max-age-g6"
+		older.Durable = bus.RetentionDurableName(1)
+		protectedServerRefused(t, rc, retainedErrs, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+older.Durable, map[string]any{"stream_name": bus.Stream, "config": older})
 		protectedServerCreate(t, admin, older, false)
-		protectedServerAPI(t, lc, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g6", nil)
+		protectedServerAPI(t, rc, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+older.Durable, nil)
 	})
 }
 

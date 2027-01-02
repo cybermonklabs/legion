@@ -22,8 +22,8 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 // accountLayout set to first-hold puts the step's server tag and its accounts block, every static
 // user in CLIENTS and the callout's account CLIENTS, into the hub's rendered auth.conf, and rolls
 // the pods: the callout annotation differs from the unset hub's. Unset, the hub renders the
-// single-account text, with no accounts block and no step tag. A value that names no step and edge
-// machines without a step are each refused naming their input.
+// single-account text, with no accounts block and no step tag. A value that names no step is refused,
+// naming its input.
 func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	t.Parallel()
 	unset, err := gcp.ResolveClusteredNatsHub(accountLayoutArgs())
@@ -54,9 +54,6 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 		edit                 func(a *gcp.ClusteredNatsHubArgs)
 	}{
 		{"an unknown step", "accountLayout", `"serving" is no layout step`, func(a *gcp.ClusteredNatsHubArgs) { a.AccountLayout = "serving" }},
-		{"edge machines without a step", "accountLayoutEdgeMachines", "accountLayout", func(a *gcp.ClusteredNatsHubArgs) {
-			a.AccountLayoutEdgeMachines = []string{"example-edge"}
-		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

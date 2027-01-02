@@ -120,7 +120,7 @@ func TestNatsServiceRollsThreeFencedMembersWithoutReplacingPrimaryStorage(t *tes
 	}
 }
 
-func TestNatsServiceConstructPublishesOnlyTheWebsocketTLSFrontDoor(t *testing.T) {
+func websocketNatsArgs() *envoyaws.NatsServiceArgs {
 	args := clusterNatsArgs()
 	args.Authorization = privateNatsService().Authorization
 	args.Websocket = &envoyaws.NatsWebsocketArgs{
@@ -128,7 +128,11 @@ func TestNatsServiceConstructPublishesOnlyTheWebsocketTLSFrontDoor(t *testing.T)
 		CertificateArn:    pulumi.String("arn:aws:acm:example-region-1:000000000000:certificate/01234567-89ab-cdef-0123-456789abcdef"),
 		IngressCidrBlocks: []string{"10.9.0.0/16"},
 	}
-	m, out, err := construct(t, natsServiceType, "example-nats", inputs(t, args, fromUpstream), false)
+	return args
+}
+
+func TestNatsServiceConstructPublishesOnlyTheWebsocketTLSFrontDoor(t *testing.T) {
+	m, out, err := construct(t, natsServiceType, "example-nats", inputs(t, websocketNatsArgs(), fromUpstream), false)
 	require.NoError(t, err)
 	children := childrenOf(t, m)
 	listener := m.One(t, "aws:lb/listener:Listener")
@@ -372,7 +376,7 @@ func TestNatsServiceRefusesAStaticTopologySeedBesideOperatorMadeStreams(t *testi
 		args := topologyNatsArgs(store, (2*size)>>30+1, credential)
 		args.Authorization = &envoyaws.AuthorizationArgs{
 			Users:               []envoyaws.UserArgs{authServiceUser()},
-			Callout:             &envoynats.AuthCalloutArgs{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"},
+			Callout:             authCallout(),
 			StreamsOperatorMade: operatorMade,
 		}
 		return args
@@ -395,13 +399,14 @@ func TestNatsServiceRefusesAStaticTopologySeedOnHeldRender(t *testing.T) {
 		})
 		args.Authorization = &envoyaws.AuthorizationArgs{
 			HeldRender: held,
+			Callout:    authCallout(),
 			Users: []envoyaws.UserArgs{{
 				Name:      "example-topology",
 				NKey:      "UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG",
 				HasSeed:   true,
 				Publish:   &envoynats.RulesArgs{Allow: []string{"$JS.API.STREAM.CREATE." + store}},
 				Subscribe: &envoynats.RulesArgs{Allow: []string{"_INBOX_envoy._topology.>"}},
-			}},
+			}, authServiceUser()},
 		}
 		return args
 	}
@@ -421,7 +426,7 @@ func TestNatsServiceRefusesAStaticTopologySeedOnHeldRender(t *testing.T) {
 		})
 		args.Authorization = &envoyaws.AuthorizationArgs{
 			Users:               []envoyaws.UserArgs{authServiceUser()},
-			Callout:             &envoynats.AuthCalloutArgs{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"},
+			Callout:             authCallout(),
 			HeldRender:          true,
 			StreamsOperatorMade: true,
 		}

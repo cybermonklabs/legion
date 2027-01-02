@@ -999,7 +999,6 @@
 //packages/envoy/natscred:natscred_test	medium	moderate	300
 //packages/envoy/presence:presence_test_shard_1	medium	moderate	-	//packages/envoy/presence:presence_test
 //packages/envoy/scripts:e2e_local	medium	moderate	-
-//packages/envoy/scripts:e2e_refill	small	short	-
 //packages/envoy/scripts:forced_order_linked_test	small	short	-
 //packages/envoy/scripts:forced_order_v2_10_29_test	small	short	-
 //packages/envoy/testopen:testopen_test	medium	moderate	-

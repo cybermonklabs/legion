@@ -299,8 +299,6 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "boolean", hub.InputProperties["privateProjects"].Type)
 	require.Equal(t, "string", hub.InputProperties["privateProjectsDaemon"].Type)
 	require.Equal(t, "string", hub.InputProperties["accountLayout"].Type)
-	require.Equal(t, "array", hub.InputProperties["accountLayoutEdgeMachines"].Type)
-	require.Equal(t, "string", hub.InputProperties["accountLayoutEdgeMachines"].Items.Type)
 	require.Equal(t, "boolean", hub.InputProperties["heldRender"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubListener", hub.InputProperties["listener"].Ref)

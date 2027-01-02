@@ -51,8 +51,6 @@ func (o sendOutcome) deliveryStatus() string {
 	return string(sendFailed)
 }
 
-// toRoleService gives the publish to the role service, which stores and delivers it, and answers with what
-// the service says of it.
 func (p *publication) toRoleService(ctx context.Context) {
 	p.rec.writeRoleSend()
 	p.role, p.warnings = readRole(p.lane)
@@ -305,7 +303,7 @@ func (p *publication) refusedByRole(ctx context.Context, reason string) (sendOut
 	return sendFailed, forbidden(fmt.Sprintf("the role service refuses this sender for role %s: %s", p.role, reason))
 }
 
-// holderRefusal says why role has no live holder. sameName are the topics of the same name under projects.
+// holderRefusal gets in sameName the topics of the roles of the same name that sessions hold for projects.
 func holderRefusal(role string, held roleHolder, sameName []string) listenerwire.RoleRefusal {
 	answer := listenerwire.RoleRefusal{Reason: held.state}
 	if held.state != roles.Lapsed {

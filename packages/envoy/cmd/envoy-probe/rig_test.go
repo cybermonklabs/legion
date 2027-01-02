@@ -457,7 +457,9 @@ func (p *probeProcess) scrape(t *testing.T) string {
 
 func series(name string) string { return name + `{path="` + probe.PathNativeSession + `"}` }
 
-func heartbeats(result string) string { return probe.NativeHeartbeatsMetric + `{result="` + result + `"}` }
+func heartbeats(result string) string {
+	return probe.NativeHeartbeatsMetric + `{result="` + result + `"}`
+}
 
 func sample(t *testing.T, body, series string) float64 {
 	t.Helper()

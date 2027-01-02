@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -46,6 +47,32 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 	}
 	if strings.Contains(afterSignal, "envoy nats recovery attempt") {
 		t.Fatalf("the listener reconnected to NATS during its shutdown:\n%s", afterSignal)
+	}
+}
+
+func TestTheListenerShutdownEndsItsBucketWatcherOnTheServer(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	listener := startListenerProcess(t, promptListenerBinary(t), uri, "watcher-end", githubWebhookEnv...)
+	listener.waitHealthy(t)
+	js, err := testnats.Connect(t, uri).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	watchers := func() int {
+		info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+		if err != nil {
+			t.Fatalf("read the CI bucket's stream: %v", err)
+		}
+		return info.State.Consumers
+	}
+	if watchers() == 0 {
+		t.Fatal("a healthy listener holds no consumer on the CI bucket, so its stop has no watcher to end")
+	}
+	listener.Terminate(t)
+	listener.WaitExit(t, "SIGTERM")
+	if left := watchers(); left != 0 {
+		t.Fatalf("the stop left %d consumers on the CI bucket, want none:\n%s", left, listener.Output.String())
 	}
 }
 
@@ -277,4 +304,18 @@ const healthPoll = 200 * time.Millisecond
 func lastOutputLine(output string) string {
 	trimmed := strings.TrimRight(output, "\n")
 	return trimmed[strings.LastIndexByte(trimmed, '\n')+1:]
+}
+
+func callListenerWithinTest(t *testing.T, ctx context.Context, port int, method, path, body string) (int, string) {
+	t.Helper()
+	return do(t, listenerRequest(t, ctx, port, method, path, body))
+}
+
+func firstErrorLine(output string) string {
+	for line := range strings.SplitSeq(output, "\n") {
+		if errorLine.MatchString(line) {
+			return line
+		}
+	}
+	return ""
 }

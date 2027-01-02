@@ -231,9 +231,8 @@ func TestEachRoleServiceCallIsItsCallersOwn(t *testing.T) {
 	ids := []string{"example-host-a", "example-dispatch", "example-hub", dotted}
 	grants := grantTable(t)
 	for name, grant := range map[string]natsgrant.Permissions{
-		"Dispatch": natsgrant.Dispatch(dotted, storeWords), "Listener": natsgrant.Listener(dotted, storeWords), "ListenerHost": natsgrant.ListenerHost(dotted, storeWords),
-		"WebhookListener": natsgrant.WebhookListener(dotted, storeWords), "WebhookListenerHost": natsgrant.WebhookListenerHost(dotted, storeWords),
-		"Host": natsgrant.Host(dotted), "Edge": edge(t, dotted, "PRIV"),
+		"Dispatch": natsgrant.Dispatch(dotted, storeWords), "DispatchListener": natsgrant.DispatchListener(dotted, storeWords), "Listener": natsgrant.Listener(dotted, storeWords),
+		"WebhookListener": natsgrant.WebhookListener(dotted, storeWords), "Host": natsgrant.Host(dotted),
 	} {
 		grants[name+"("+dotted+")"] = grant
 	}
@@ -246,8 +245,7 @@ func TestEachRoleServiceCallIsItsCallersOwn(t *testing.T) {
 			chain, err := native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(id))
 			require.NoError(t, err)
 			require.Equal(t, function == "Dispatch" && own == id, serverPublishes(grant, holders), "%s publishes %s", name, holders)
-			listens := slices.Contains([]string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Edge"}, function)
-			require.Equal(t, listens && own == id, serverPublishes(grant, chain), "%s publishes %s", name, chain)
+			require.False(t, serverPublishes(grant, chain), "%s publishes %s", name, chain)
 		}
 	}
 	for _, id := range []string{"", "a\x00b"} {

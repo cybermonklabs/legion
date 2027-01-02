@@ -118,8 +118,6 @@ func clusteredHubSelector(release string) map[string]string {
 // rolls no pod. A step is refused beside Listener and Tailnet, in the preview too: the hub's own
 // session listener starts with the servers, so before a deploy can compare their accounts with the
 // file (docs/nats-hub.md, "The comparison in a deploy"). Websocket needs neither.
-// AccountLayoutEdgeMachines are the machine ids of the edge listeners whose inbox prefixes the
-// step's delivery exports name; refused without AccountLayout.
 //
 // HeldRender is the held render (core.Authorization.Held): the static writers with no stop path,
 // the session user, each daemon user and each permissions user whose publish allow overlaps the
@@ -143,45 +141,44 @@ func clusteredHubSelector(release string) map[string]string {
 // the auth service listens in the queue envoy-auth: no other answers a sign-in from then on
 // (infra/docs/nats-hub.md, "The judge's queue").
 type ClusteredNatsHubArgs struct {
-	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig,optional" provider:"secret"`
-	GkeCluster                *ClusteredHubGkeClusterArgs         `pulumi:"gkeCluster,optional"`
-	Namespace                 string                              `pulumi:"namespace"`
-	Name                      string                              `pulumi:"name"`
-	ServiceName               string                              `pulumi:"serviceName"`
-	NatsImage                 string                              `pulumi:"natsImage"`
-	ReloaderImage             string                              `pulumi:"reloaderImage"`
-	ExporterImage             string                              `pulumi:"exporterImage"`
-	NatsReplicas              *int                                `pulumi:"natsReplicas,optional"`
-	StreamMaxBytes            *int                                `pulumi:"streamMaxBytes,optional"`
-	StreamsOperatorMade       *bool                               `pulumi:"streamsOperatorMade,optional"`
-	NotificationsRetention    *string                             `pulumi:"notificationsRetention,optional"`
-	MaxFileStoreGb            *int                                `pulumi:"maxFileStoreGb,optional"`
-	SyncAlways                bool                                `pulumi:"syncAlways,optional"`
-	DiskSizeGb                *int                                `pulumi:"diskSizeGb,optional"`
-	StorageClassName          *string                             `pulumi:"storageClassName,optional"`
-	NatsCpu                   *string                             `pulumi:"natsCpu,optional"`
-	NatsMemory                *string                             `pulumi:"natsMemory,optional"`
-	NatsComputeClassName      *string                             `pulumi:"natsComputeClassName,optional"`
-	PriorityClassName         *string                             `pulumi:"priorityClassName,optional"`
-	ClientNamespaces          []string                            `pulumi:"clientNamespaces"`
-	MonitorNamespaces         []string                            `pulumi:"monitorNamespaces,optional"`
-	MetricsNamespaces         []string                            `pulumi:"metricsNamespaces,optional"`
-	Users                     []NATSUserArgs                      `pulumi:"users,optional"`
-	SessionUser               *SessionUserArgs                    `pulumi:"sessionUser,optional"`
-	AuthCallout               *nats.AuthCalloutArgs               `pulumi:"authCallout,optional"`
-	Websocket                 *ClusteredHubWebsocketArgs          `pulumi:"websocket,optional"`
-	PrivateProjects           bool                                `pulumi:"privateProjects,optional"`
-	PrivateProjectsDaemon     string                              `pulumi:"privateProjectsDaemon,optional"`
-	AccountLayout             string                              `pulumi:"accountLayout,optional"`
-	AccountLayoutEdgeMachines []string                            `pulumi:"accountLayoutEdgeMachines,optional"`
-	HeldRender                bool                                `pulumi:"heldRender,optional"`
-	RouteAuthorization        *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
-	Listener                  *ClusteredHubListenerArgs           `pulumi:"listener,optional"`
-	BucketProvisioning        *BucketProvisioningArgs             `pulumi:"bucketProvisioning,optional"`
-	Tailnet                   *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
-	TailnetAuthKey            pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
-	TailnetIdentity           *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
-	ProtectedConsumers        *ProtectedConsumersArgs             `pulumi:"protectedConsumers,optional"`
+	Kubeconfig             pulumi.StringInput                  `pulumi:"kubeconfig,optional" provider:"secret"`
+	GkeCluster             *ClusteredHubGkeClusterArgs         `pulumi:"gkeCluster,optional"`
+	Namespace              string                              `pulumi:"namespace"`
+	Name                   string                              `pulumi:"name"`
+	ServiceName            string                              `pulumi:"serviceName"`
+	NatsImage              string                              `pulumi:"natsImage"`
+	ReloaderImage          string                              `pulumi:"reloaderImage"`
+	ExporterImage          string                              `pulumi:"exporterImage"`
+	NatsReplicas           *int                                `pulumi:"natsReplicas,optional"`
+	StreamMaxBytes         *int                                `pulumi:"streamMaxBytes,optional"`
+	StreamsOperatorMade    *bool                               `pulumi:"streamsOperatorMade,optional"`
+	NotificationsRetention *string                             `pulumi:"notificationsRetention,optional"`
+	MaxFileStoreGb         *int                                `pulumi:"maxFileStoreGb,optional"`
+	SyncAlways             bool                                `pulumi:"syncAlways,optional"`
+	DiskSizeGb             *int                                `pulumi:"diskSizeGb,optional"`
+	StorageClassName       *string                             `pulumi:"storageClassName,optional"`
+	NatsCpu                *string                             `pulumi:"natsCpu,optional"`
+	NatsMemory             *string                             `pulumi:"natsMemory,optional"`
+	NatsComputeClassName   *string                             `pulumi:"natsComputeClassName,optional"`
+	PriorityClassName      *string                             `pulumi:"priorityClassName,optional"`
+	ClientNamespaces       []string                            `pulumi:"clientNamespaces"`
+	MonitorNamespaces      []string                            `pulumi:"monitorNamespaces,optional"`
+	MetricsNamespaces      []string                            `pulumi:"metricsNamespaces,optional"`
+	Users                  []NATSUserArgs                      `pulumi:"users,optional"`
+	SessionUser            *SessionUserArgs                    `pulumi:"sessionUser,optional"`
+	AuthCallout            *nats.AuthCalloutArgs               `pulumi:"authCallout,optional"`
+	Websocket              *ClusteredHubWebsocketArgs          `pulumi:"websocket,optional"`
+	PrivateProjects        bool                                `pulumi:"privateProjects,optional"`
+	PrivateProjectsDaemon  string                              `pulumi:"privateProjectsDaemon,optional"`
+	AccountLayout          string                              `pulumi:"accountLayout,optional"`
+	HeldRender             bool                                `pulumi:"heldRender,optional"`
+	RouteAuthorization     *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
+	Listener               *ClusteredHubListenerArgs           `pulumi:"listener,optional"`
+	BucketProvisioning     *BucketProvisioningArgs             `pulumi:"bucketProvisioning,optional"`
+	Tailnet                *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
+	TailnetAuthKey         pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	TailnetIdentity        *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
+	ProtectedConsumers     *ProtectedConsumersArgs             `pulumi:"protectedConsumers,optional"`
 
 	StaticPublishDeny []string `pulumi:"staticPublishDeny,optional"`
 	LoginLevel        *int     `pulumi:"loginLevel,optional"`
@@ -352,7 +349,6 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	list("monitorNamespaces", args.MonitorNamespaces)
 	list("metricsNamespaces", args.MetricsNamespaces)
 	fields = append(fields, field{"privateProjectsDaemon", args.PrivateProjectsDaemon}, field{"accountLayout", args.AccountLayout})
-	list("accountLayoutEdgeMachines", args.AccountLayoutEdgeMachines)
 	list("staticPublishDeny", args.StaticPublishDeny)
 	for i, u := range args.Users {
 		for _, id := range userMachineIDs(u) {
@@ -569,7 +565,6 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if auth.Layout != natslayout.StepNone && listenerArgs != nil {
 		return clusteredHubSettings{}, listenerBesideAccounts(listenerPath)
 	}
-	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 	auth.Held = args.HeldRender
 	auth.LoginLevel = args.LoginLevel
 	auth.PrivateProjectsDaemon = args.PrivateProjectsDaemon

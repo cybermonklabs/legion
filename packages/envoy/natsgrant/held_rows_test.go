@@ -143,7 +143,7 @@ func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 		"notifications.github.pr.1",
 		"notifications.ci.run.1",
 	}
-	for _, name := range []string{"Listener", "Dispatch", "WebhookListener", "Host", "Edge"} {
+	for _, name := range []string{"Listener", "Dispatch", "WebhookListener", "DispatchListener", "Host"} {
 		grant := earlyFamilyBuilder(t, name)
 		before := grant
 		before.PublishDeny = slices.DeleteFunc(slices.Clone(grant.PublishDeny), func(entry string) bool {
@@ -158,8 +158,7 @@ func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 
 var heldStreams = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_ROLE_MAILBOXES", "ENVOY_HOLD_BARRIER", "ENVOY_MEASURE",
-	"KV_envoy_session_consumers", "KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
-	"KV_envoy_known_sessions", "KV_envoy_ci_state", "KV_legion_agents", "KV_envoy_dpop_proofs",
+	"KV_envoy_ci_state", "KV_legion_agents", "KV_envoy_dpop_proofs",
 	"KV_envoy_webhook_redelivery", "KV_envoy_role_leases", "ENVOY_CI_COPIES", "KV_envoy_fanout",
 }
 
@@ -248,8 +247,8 @@ func TestEveryHeldEntryIsAttributed(t *testing.T) {
 		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES":    "ENVOY_MAILBOXES",
 		"$KV.envoy_fanout.sign.*":                           "KV_envoy_fanout",
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*":       "ENVOY_NOTIFICATIONS",
-		"$JS.SNAPSHOT.RESTORE.KV_envoy_roles.*":             "KV_envoy_roles",
-		"$KV.envoy_roles.hold.barrier.*":                    "KV_envoy_roles",
+		"$JS.SNAPSHOT.RESTORE.KV_envoy_ci_state.*":       "KV_envoy_ci_state",
+		"$KV.envoy_ci_state.hold.barrier.*":              "KV_envoy_ci_state",
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER":          "ENVOY_HOLD_BARRIER",
 		"notifications.envoy.mailbox.hold.barrier":          "ENVOY_MAILBOXES",
 		"notifications.envoy.mailbox.role.hold.barrier":     "ENVOY_ROLE_MAILBOXES",
@@ -258,7 +257,7 @@ func TestEveryHeldEntryIsAttributed(t *testing.T) {
 		"$JS.API.STREAM.PURGE.*":                            "",
 		"$JS.API.CONSUMER.CREATE.*.*":                       "",
 		"notifications.envoy.writer.x":                      "",
-		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers": "KV_envoy_session_consumers",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_leases":    "KV_envoy_role_leases",
 	} {
 		require.Equal(t, stream, natsgrant.HeldEntryStream(entry), "the stream %q names", entry)
 	}
@@ -480,7 +479,7 @@ func TestFlowControlDenyIsIdempotent(t *testing.T) {
 
 func subjectCorpus(t *testing.T) []string {
 	t.Helper()
-	corpus := append(natsgrant.FlowControlDenyForms(), "$JS.FC.KV_envoy_listener.>", "$JS.FC._.*.KV_envoy_context_records.>")
+	corpus := append(natsgrant.FlowControlDenyForms(), "$JS.FC.KV_envoy_ci_state.>", "$JS.FC._.*.KV_envoy_context_records.>")
 	for _, grant := range grantTable(t) {
 		for _, entry := range slices.Concat(grant.Publish, grant.PublishDeny) {
 			if strings.Contains(entry, "KV_") || strings.HasPrefix(entry, "$KV.") || strings.HasPrefix(entry, "$JS.FC.") {

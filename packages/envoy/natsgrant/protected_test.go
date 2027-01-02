@@ -124,9 +124,6 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 		if name.family == "clickhouse" && call == "create" || name.family == "retention" && (call == "create" || call == "delete") {
 			return true
 		}
-		fallthrough
-	case "listener-pair":
-		return name.family == "listener" && name.key == key && (call == "create" || call == "delete" || call == "pull" || call == "ack")
 	case "dispatch":
 		if name.family == "dispatch" {
 			return call == "create" || call == "delete" || call == "pull" || call == "ack"
@@ -137,7 +134,6 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 		if name.family == "provisioned" {
 			return call == "pull" || call == "ack"
 		}
-		return protectedTestKeeps("listener-pair", key, name, call, current)
 	case "daemon":
 		return name.family == "daemon" && (call == "create" || call == "pull" || call == "ack")
 	case "held":
@@ -274,14 +270,12 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 				}
 				for _, machine := range machines {
 					switch label {
-					case "Listener(" + machine + ")", "ListenerHost(" + machine + ")":
-						owner, kind, key = natsgrant.SessionListenerOwner(machine), "session-listener", machine
-					case "WebhookListener(" + machine + ")", "WebhookListenerHost(" + machine + ")":
-						owner, kind, key = natsgrant.WebhookListenerOwner(machine), "webhook-listener", machine
-					case "Host(" + machine + ")", "Edge(" + machine + ", AB2, INFRA)":
-						owner, kind, key = natsgrant.ListenerPairOwner(machine), "listener-pair", machine
+					case "Listener(" + machine + ")":
+						owner, kind = natsgrant.SessionListenerOwner(), "session-listener"
+					case "WebhookListener(" + machine + ")":
+						owner, kind = natsgrant.WebhookListenerOwner(), "webhook-listener"
 					case "Dispatch(" + machine + ")":
-						owner, kind, key = natsgrant.DispatchOwner(machine), "dispatch", machine
+						owner, kind = natsgrant.DispatchOwner(), "dispatch"
 					}
 				}
 			}
@@ -309,7 +303,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 					requireNothingDenied(t, got, []string{"$JS.API.CONSUMER.INFO." + stream + "." + name.name})
 				}
 			}
-			for _, call := range protectedTestCalls(protectedTestName{name: "s-ses_a"}) {
+			for _, call := range protectedTestCalls(protectedTestName{name: "example-unlisted"}) {
 				requireNothingDenied(t, got, call.forms)
 			}
 		})
@@ -338,10 +332,9 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 		kind, key string
 		owner     natsgrant.ConsumerOwner
 	}{
-		{"session-listener", "hub-a", natsgrant.SessionListenerOwner("hub-a")},
-		{"webhook-listener", "host.example", natsgrant.WebhookListenerOwner("host.example")},
-		{"listener-pair", "host.example", natsgrant.ListenerPairOwner("host.example")},
-		{"dispatch", "hub-a", natsgrant.DispatchOwner("hub-a")},
+		{"session-listener", "", natsgrant.SessionListenerOwner()},
+		{"webhook-listener", "", natsgrant.WebhookListenerOwner()},
+		{"dispatch", "", natsgrant.DispatchOwner()},
 		{"daemon", "", natsgrant.DaemonOwner()},
 		{"held", "", natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld)},
 		{"", "", natsgrant.OperatorOwner(natsgrant.OperatorPhasePrepare)},
@@ -393,15 +386,15 @@ func TestProtectedConsumerGrantsCheckNamesEachDroppedDeny(t *testing.T) {
 	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a", "host.example"})
 	require.NoError(t, err)
 	grant := natsgrant.Listener("hub-a", storeWords)
-	got := pc.Deny(grant, natsgrant.SessionListenerOwner("hub-a"))
+	got := pc.Deny(grant, natsgrant.SessionListenerOwner())
 	added := got.PublishDeny[len(grant.PublishDeny):]
-	want := protectedTestExpected(grant, "session-listener", "hub-a", protectedTestGeneration(t, bus.RetentionDurable))
+	want := protectedTestExpected(grant, "session-listener", "", protectedTestGeneration(t, bus.RetentionDurable))
 	require.Empty(t, protectedTestCheck(want, added))
 	for index, subject := range added {
 		mutant := append(slices.Clone(added[:index]), added[index+1:]...)
 		require.Equal(t, []string{"missing " + subject}, protectedTestCheck(want, mutant))
 	}
-	owned := "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-hub-a"
+	owned := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications"
 	require.Equal(t, []string{"unexpected " + owned}, protectedTestCheck(want, append(slices.Clone(added), owned)))
 }
 

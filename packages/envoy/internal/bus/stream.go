@@ -42,26 +42,16 @@ const StreamIDMetadataKey = consumernames.StreamIdentityMetadataKey
 
 // The JetStream KV buckets Envoy's stores keep, each named for what it holds.
 const (
-	// InterestBucket holds each session's interests, the topics it subscribes to, keyed by session
-	// id (internal/store). A stopped row keeps its topics for the next registration, but
-	// names no listener and does not route delivery.
-	InterestBucket = "envoy_interests"
-	// RoleClaimBucket holds each role lane's claim, its holder session, keyed by role
-	// (internal/store).
-	RoleClaimBucket = "envoy_roles"
-	// SessionBucket holds each live session's registration, keyed by session id
-	// (internal/session).
-	SessionBucket = "envoy_sessions"
-	// KnownSessionBucket holds one record per session that registered in the last 30 days, keyed
-	// by session id (internal/session). A record says the session was known in the last 30 days,
-	// never that it is registered now: it outlives the session entry (SessionBucket), so a send
-	// to a stopped session is queued rather than refused and a publish counts that session as a
-	// recipient. A stopped interest row (InterestBucket) is kept for the same retention interval
-	// and names no listener. The code that needs a live session or a role holder therefore never
-	// reads the known-session record: role resolution (roleHolderSessions.Holder in
-	// cmd/listener/role_holder.go) and the reapers each ask the session store, whose records
-	// end when the session is gone.
-	KnownSessionBucket = "envoy_known_sessions"
+	// InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, ListenerStateBucket and
+	// LastSeenBucket are stores of the listener's earlier way to deliver messages
+	// (topology.RetiredBuckets). Of them Dispatch alone still reads any, RoleClaimBucket and
+	// SessionBucket, to find who holds a role (internal/roles). No login may make or write one.
+	InterestBucket      = "envoy_interests"
+	RoleClaimBucket     = "envoy_roles"
+	SessionBucket       = "envoy_sessions"
+	KnownSessionBucket  = "envoy_known_sessions"
+	ListenerStateBucket = "envoy_listener"
+	LastSeenBucket      = "envoy_last_seen"
 	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore). Its
 	// name is the CI evidence contract's (cievidence.BucketName), which Dispatch's senders of a
 	// read request open it by.
@@ -79,45 +69,11 @@ const (
 	// (cmd/listener/brokerauth.go). Its records are the only ones Envoy keeps on a bucket TTL
 	// alone: nothing but a create of the same key reads a record back, and a key that has outlived
 	// the window its proof could be presented in says nothing, so each key expires rather than being
-	// deleted, except the record an edge listener deletes to give a proof back after a 503 it
-	// answered before serving anything (proofSpend.release in cmd/listener).
+	// deleted.
 	DPoPProofBucket = "envoy_dpop_proofs"
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = topology.WebhookRedeliveryBucket
-	// ListenerStateBucket holds the state every listener pod of a machine shares: the machine's
-	// delivery lease (ListenerLeaseKey, cmd/listener), the clean-hand-back marks of its stopping
-	// pods (ListenerHandBackPrefix), the standby marks of its pods that delivered without a lease
-	// (ListenerStandbyPrefix), its delivery ledger (ListenerLedgerPrefix, internal/dedupe) and the
-	// failed renewals of role claims each pod recorded (ListenerRenewalFailurePrefix), which every
-	// pod of the machine reads. The listener keeps its keys 20 minutes past their last write
-	// (topology.ListenerStateMaxAge). Like LastSeenBucket it is in no ListenerBuckets list: its
-	// grant is narrower than KVWrite (natsgrant.ListenerState). The topology table owns its name
-	// and declares the same retention policy.
-	ListenerStateBucket = topology.ListenerStateBucket
-	// LastSeenBucket holds every session's last-seen record (LastSeenPrefix, internal/session),
-	// the answer every listener pod that has opened it gives for a lapsed session's last_seen (an
-	// edge listener, and a pod that has not opened it yet, answer from their own process). It
-	// is a bucket of its own because its records must outlive the session's last-seen window, 4
-	// hours at the default session settings, and the lease records beside them must not: a record
-	// must stay for that window and the interest reaper's allowance (cmd/listener's lastSeenAge),
-	// and ListenerStateBucket's for 20 minutes. No listener makes the bucket or changes its age:
-	// the listener only opens it, keeps last-seen times in its own process until the bucket is
-	// there, and logs a WARN when the bucket keeps a record for less than lastSeenAge. Like
-	// ListenerStateBucket it is in no ListenerBuckets list: its grant is narrower than KVWrite
-	// (natsgrant.LastSeen), and the keeper keeps it only once the listener has opened it.
-	LastSeenBucket = "envoy_last_seen"
-	// RefusalsBucket holds refusal history by machine. It is outside ListenerBuckets because
-	// its grant permits only the machine's own record subjects.
-	RefusalsBucket = "envoy_refusals"
-	// ConsumerRepairsBucket is for the claims under which a listener repairs a session consumer
-	// past the stream's end in the fixed naming mode: one key per repair, under the session's id,
-	// so two listeners that each find the consumer past the end do not both delete it. It is
-	// created only, never updated, with a fixed age of one hour, one value per key and the
-	// notification stream's copies. No listener of this build opens it yet. Like ListenerStateBucket
-	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
-	// narrower than KVWrite (natsgrant.ConsumerRepairs).
-	ConsumerRepairsBucket = "envoy_consumer_repairs"
 	// PrivateProjectsBucket holds one key for each Dispatch project that is private or turns
 	// private, the project's key, beside the writer's completion marker (PrivateProjectsSyncedKey).
 	// Each project key's value is the revision and the state of the switch it stands for in
@@ -127,9 +83,8 @@ const (
 	// An entry that Dispatch did not write (ForeignEntry) counts as private at a listener until
 	// Dispatch's next pass, which puts what the database says in its place.
 	// The topology provisioner creates the bucket and Dispatch alone writes its keys. It is not a
-	// copied bucket (CopiedBuckets) and no static listener grant reaches it (ListenerBuckets). The
-	// auth service grants its calls to Dispatch and the listeners. Before a listener first sees a
-	// synced listing, a missing or unsynced bucket is absent; thereafter either is a failed read.
+	// copied bucket (CopiedBuckets) and not in ListenerBuckets: a listener gets its two reads
+	// (natsgrant.PrivateProjectsRead) with the grant of its entry (natsgrant.ListenerEntry).
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
 	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch,
 	// RoleSuccessionBucket its succession records, and RoleGroupsBucket the two records under
@@ -165,41 +120,29 @@ const (
 	RoleGroupKeys  = "group.*"
 )
 
-// ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists
-// them: the interest and role-claim buckets (internal/store), the session registry and the
-// known-session store (internal/session), the Legion agent registry (internal/legionagents), the
-// CI state bucket, which only a listener with the GitHub webhook route opens (internal/cistore),
-// the merge-state bucket, which that listener opens too and Dispatch's merge-state reader writes
-// (internal/mergestate), and the spent-proof bucket, which every listener opens at its start so an
-// edge listener, whose grant creates no bucket, finds it (cmd/listener/brokerauth.go). The
-// listener's keeper raises each of them (WithKeptBuckets), and envoy-infra grants the listener and
-// the host each one's calls (packages/envoy/infra/core/permissions.go), so a bucket named here is
-// both kept and granted.
-// A bucket named here is granted to the host and Dispatch users too; the note on that file's
-// ListenerBuckets loop (listenerGrant) says where what that widens is written down.
-// Each call returns a fresh slice, so no caller changes another's list.
+// ListenerBuckets reports the KV buckets that envoy-listener opens and its keeper raises
+// (WithKeptBuckets), in the order its NATS grant lists them: the Legion agent registry
+// (internal/legionagents); the CI state bucket (internal/cistore) and the merge-state bucket
+// (internal/mergestate), which only a listener with the GitHub webhook route opens; and the spent-proof
+// bucket (cmd/listener/brokerauth.go). Each call returns a fresh slice, so no caller changes another's
+// list.
 func ListenerBuckets() []string {
-	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, MergeStateBucket, DPoPProofBucket}
+	return []string{LegionAgentBucket, CIStateBucket, MergeStateBucket, DPoPProofBucket}
 }
 
-// CopiedBuckets lists the watcher-fed buckets that the operator provisions. It includes the
-// interest and role-claim buckets (internal/store), the session registry and the known-session
-// store (internal/session), and the CI state bucket (internal/cistore). No program of a
-// deployment creates one (EnsureKeyValue): a write one of them acknowledged
-// is lost when it is deleted and created again, and its writer was told it landed, so the operator
-// alone creates them, with `envoy-infra buckets create`, while writers run, since that creates
+// CopiedBuckets lists the watcher-fed buckets that the operator provisions: the CI state bucket
+// (internal/cistore). No program of a deployment creates one (EnsureKeyValue): a write one of them
+// acknowledged is lost when it is deleted and created again, and its writer was told it landed, so the
+// operator alone creates them, with `envoy-infra buckets create`, while writers run, since that creates
 // only a bucket the server reports missing (CreateMissingCopiedBucket), which loses nothing to a
 // create. `recreate`, which would delete a bucket, refuses until a `recreate` that runs inside
 // the writer hold, `envoy-infra hold`, replaces the refusal. Each call returns a fresh slice.
 func CopiedBuckets() []string {
-	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, CIStateBucket}
+	return []string{CIStateBucket}
 }
 
-// The ages the copied buckets are created with: the session registry's record lifetime, which
-// ENVOY_SESSION_MAX_AGE changes on a running bucket (session.BucketMaxAge: session.GoneHorizon, an
-// hour, plus an hour, written out here since this package cannot import that one); a known
-// session's 30-day record (session.KnownSessionRetention); and a pull request commit's CI record, a
-// week. The interest and role-claim buckets keep their records until they are deleted.
+// CIStateBucketMaxAge is the age that CIStateBucket is created with, a week for a commit's CI record.
+// SessionBucketMaxAge and KnownSessionBucketMaxAge are those of SessionBucket and KnownSessionBucket.
 const (
 	SessionBucketMaxAge      = 2 * time.Hour
 	KnownSessionBucketMaxAge = 30 * 24 * time.Hour
@@ -207,30 +150,15 @@ const (
 )
 
 // CopiedBucketConfig is the configuration a copied bucket (CopiedBuckets) is created with, at
-// replicas copies: file storage, and the age above where it has one. It answers false for any
-// other bucket.
+// replicas copies: file storage and its age. It answers false for any other bucket.
 func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool) {
-	config := nats.KeyValueConfig{Bucket: bucket, Replicas: replicas, Storage: nats.FileStorage}
-	switch bucket {
-	case InterestBucket, RoleClaimBucket:
-	case SessionBucket:
-		config.TTL = SessionBucketMaxAge
-	case KnownSessionBucket:
-		config.TTL = KnownSessionBucketMaxAge
-	case CIStateBucket:
-		config.TTL = CIStateBucketMaxAge
-	default:
+	if bucket != CIStateBucket {
 		return nats.KeyValueConfig{}, false
 	}
-	return config, true
+	return nats.KeyValueConfig{Bucket: bucket, Replicas: replicas, Storage: nats.FileStorage, TTL: CIStateBucketMaxAge}, true
 }
 
-// LastSeenPrefix begins each session's last-seen record in LastSeenBucket. The listener's grant
-// (natsgrant.LastSeen) allows a read and a write of these keys for every session, whichever
-// machine registered it: a role claim (RoleClaimBucket, one bucket for the whole fleet) names its
-// holder session and no machine, so GET /v1/roles/<role> on any listener answers a lapsed
-// holder's last_seen out of that session's record whichever machine the holder registered
-// through. A key scoped to the writing machine would leave every such read with no record to find.
+// LastSeenPrefix begins each session's last-seen record in LastSeenBucket.
 const LastSeenPrefix = "seen."
 
 // LastSeenKey is sessionID's last-seen record's key in LastSeenBucket: LastSeenPrefix and the
@@ -239,61 +167,11 @@ func LastSeenKey(sessionID string) string {
 	return LastSeenPrefix + SessionKeyToken(sessionID)
 }
 
-// ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
-// key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
-// other machine's lease key. The machine's token in it is its durable's name in the bucket's
-// spelling (listenerStateToken).
-func ListenerLeaseKey(machineID string) string {
-	return "lease." + listenerStateToken(ListenerDurable(machineID))
-}
-
-// ListenerLedgerPrefix begins each key for the delivery ledger in ListenerStateBucket of the
-// listeners that bind durable (ListenerDurable), durable spelled as one token of the bucket's keys
-// (listenerStateToken). By a key write, the listener's grant (natsgrant.ListenerState) allows a
-// write of its own machine's ledger keys and of no other machine's.
-func ListenerLedgerPrefix(durable string) string {
-	return "delivery." + listenerStateToken(durable) + "."
-}
-
-// RefusalPrefix starts a refusal record key with the listener's durable encoded as one token.
-func RefusalPrefix(durable string) string {
-	return "refusal." + listenerStateToken(durable) + "."
-}
-
-// ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
-// that bind durable (ListenerDurable): a pod that stopped gracefully writes
-// `handback.<durable>.<revision>` to vouch for the lease record it released at that revision, and
-// the pod that takes that record reads the mark before it shortens its settle hold
-// (cmd/listener, lease.MarkHandBack and lease.HandBackMarked). The listener's grant writes its own
-// machine's marks and no other's, and the bucket's MaxAge removes a mark nobody reads. A mark is
-// keyed by the revision it vouches for, not by the machine alone, so a stopping pod writes
-// nothing about the lease record once another pod has taken it. durable is spelled in the key as
-// listenerStateToken spells it.
-func ListenerHandBackPrefix(durable string) string {
-	return "handback." + listenerStateToken(durable) + "."
-}
-
-// ListenerStandbyPrefix begins each standby mark in ListenerStateBucket of the listeners that bind
-// durable (ListenerDurable): a pod that delivered without a lease and stands by once its join reads
-// another pod holding the lease writes `standby.<durable>.<holder boot>`, the boot that record
-// names, and that holder's relays, which may have started beside this pod's binding, wait for the
-// mark before they restart a session's consumer (cmd/listener, lease.MarkStandby and
-// lease.StandbyMarked). The listener's grant writes its own machine's marks and no other's, and
-// the bucket's MaxAge removes a mark nobody reads. durable is spelled in the key as
-// listenerStateToken spells it.
-func ListenerStandbyPrefix(durable string) string {
-	return "standby." + listenerStateToken(durable) + "."
-}
-
 // ListenerRenewalFailurePrefix begins each record in ListenerStateBucket of a failed renewal of a
 // role's claim that a listener binding durable (ListenerDurable) recorded: the key
-// `renewal.<durable>.<digest>` holds the last failure written of one role's claim for one session
-// (store.Registry's shared record of renewal failures), the digest the 32 hex digits
-// store.RenewalFailureDigest makes of the role and the session id, so a role or session id of any
-// spelling is one key token. Every pod of the machine writes these records and reads them, so the
-// grant guard of POST /v1/roles/set answers alike on each. By a key write, the listener's grant
-// (natsgrant.ListenerState) allows a write of its own machine's records and of no other machine's.
-// durable is spelled in the key as listenerStateToken spells it.
+// `renewal.<durable>.<digest>` holds the last failure written of one role's claim for one session, the
+// digest the 32 hex digits store.RenewalFailureDigest makes of the role and the session id. durable is
+// spelled in the key as listenerStateToken spells it.
 func ListenerRenewalFailurePrefix(durable string) string {
 	return "renewal." + listenerStateToken(durable) + "."
 }
@@ -329,12 +207,11 @@ func listenerStateToken(durable string) string {
 
 var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-// SessionKeyToken is the session's token in a delivery ledger key of ListenerStateBucket
-// (ListenerLedgerPrefix, internal/dedupe) and in a last-seen key of LastSeenBucket (LastSeenKey):
-// the id itself when plainSessionID holds, so an operator reading the bucket sees whose record it
-// is, else "=" and id.Keyed of the id, since an id can hold a character a KV key refuses (a dot
-// splits a token, `:` leaves nats.go's key alphabet) or run past the key bound. A plain id holds
-// no "=", so the two forms never meet.
+// SessionKeyToken is the session's token in a last-seen key of LastSeenBucket (LastSeenKey): the id
+// itself when plainSessionID holds, so an operator reading the bucket sees whose record it is, else "="
+// and id.Keyed of the id, since an id can hold a character a KV key refuses (a dot splits a token, `:`
+// leaves nats.go's key alphabet) or run past the key bound. A plain id holds no "=", so the two forms
+// never meet.
 func SessionKeyToken(sessionID string) string {
 	if plainSessionID.MatchString(sessionID) {
 		return sessionID
@@ -451,9 +328,8 @@ func PrivateLegionWakeSubjects() string {
 // message with a reserved outbox key and a proved daemon of the role's project, the first live
 // forward owes one take receipt there. An onward anonymous takeover owes none. Other dead letters
 // addressed to a sender stay on its agent subject. The report subject is a leaf under
-// notifications.legion.>, which the stream already carries. A shared listener's grant publishes
-// every project's report subject. An edge listener's grant publishes the report subjects of the
-// projects it serves (natsgrant.Edge). No session's grant publishes any (natsgrant.Session).
+// notifications.legion.>, which the stream already carries. A listener's grant publishes every
+// project's report subject. No session's grant publishes any (natsgrant.Session).
 // A host user its sessions share can also publish reports, as it can publish wakes. The listener's
 // publish route refuses report subjects to every caller (IsLegionReportSubject).
 func LegionReportSubject(project string) string {
@@ -512,8 +388,8 @@ func ListenerQueue(machineID string) string {
 }
 
 // ListenerSpelling is machineID in the listener's spelling (listenerName) with no prefix: the token
-// ListenerDurable and ListenerQueue carry after theirs. An edge listener's inbox prefix and its
-// receipt family carry it too (natsgrant.EdgeInboxPrefix, natsgrant.EdgeRelayReplyPrefix), so a
+// ListenerDurable and ListenerQueue carry after theirs. A listener's subjects at the role service and
+// its reply prefixes carry it too (natsgrant.RoleListener, natsgrant.ListenerAccountReplyPrefix), so a
 // dotted id, such as a fully qualified host name, is one subject token there as well. An id that
 // holds none of the characters listenerName escapes stays as it is.
 func ListenerSpelling(machineID string) string {
@@ -590,17 +466,9 @@ func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }
 
-// RelayReplyPrefix begins the receipt family of the edge listeners: an edge machine's relay frame
-// receipts are this prefix and its machine id in the listener's spelling (ListenerSpelling), then a
-// nuid, the session id and a token
-// (relayreply.<machine>.<nuid>.<session id>.<token>; natsgrant.EdgeRelayReplyPrefix).
-// Its grant subscribes only its own machine's and publishes every machine's, since the listener
-// serving a session's relay socket answers on the family of the machine holding the session's
-// consumer (natsgrant.Edge). The edge's session relay names its frames' receipts here, and the
-// relay socket publishes each receipt its client sends on the subject the frame named
-// (cmd/listener's startSessionRelays and relay_socket.go). No stream subject captures it
-// (StreamCaptures), so a receipt travels over core NATS, as the frame does, and the stream stores
-// none.
+// RelayReplyPrefix begins the receipt family of earlier edge listeners. No program publishes or reads
+// it, no stream subject captures it (StreamCaptures), and every grant is refused it
+// (natsgrant.ProtectedFamilies).
 const RelayReplyPrefix = NotificationTopicPrefix + "envoy.relayreply."
 
 // The replies a session sends on a relay frame's reply subject, each exactly one ASCII word: the

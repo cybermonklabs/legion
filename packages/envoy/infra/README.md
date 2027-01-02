@@ -59,7 +59,8 @@ Give each caller its own NATS identity.
 Prefer the generated `listenerMachineId`, `dispatchMachineId`, `daemon` and `clickHouse` grants over handwritten rules for seeded users.
 Give a seeded listener that receives GitHub webhooks `listenerMachineId` with `githubWebhook: true`.
 The [NATS grant guide](docs/nats-hub.md#the-hubs-users) describes the available grants and the protected subjects each custom grant must deny.
-For a broker-backed hub, configure the broker's callout in `authorization.callout` and pass `natsAudience` to the listener.
+Every hub needs the auth service. Give `authorization.callout` its issuer, its xkey and the user that it connects as.
+Pass `natsAudience` to a listener that signs in through the auth service.
 Run `aws iam enable-outbound-web-identity-federation` once in the AWS account that owns the task role before starting a token-backed listener. [AWS IAM outbound identity federation](https://docs.aws.amazon.com/IAM/latest/APIReference/API_EnableOutboundWebIdentityFederation.html)
 `envoy-infra aws-role-token` requests up to one hour and starts refreshing with 12 minutes left. It requests a shorter token if the current task-role session cannot cover the full hour.
 Register `webhook-listener/<machineId>/*` for a listener that receives GitHub webhooks, or `listener/<machineId>/*` for other listeners, with the exact AWS Identity and Access Management (IAM) task role ARN.
@@ -92,8 +93,8 @@ So run the job again once the log stands, with `pulumi up --replace <urn>`.
 The `<urn>` is that of the command whose name ends in `-topology-apply`, which `pulumi stack --show-urns` shows.
 Set `topology.image` to a digest-pinned Envoy image that includes `envoy-infra`.
 Use `topology.seedSecretArn` or the pair `topology.natsAudience` and `topology.taskRoleArn`.
-Use the token option when both `authorization.callout` and `authorization.streamsOperatorMade` are set. Those settings remove stream creation from static users.
-With `authorization.heldRender`, configure `authorization.callout` and use the token option because the static topology user loses its JetStream access.
+Use the token option when `authorization.streamsOperatorMade` is set. That setting removes stream creation from static users.
+With `authorization.heldRender`, use the token option because the static topology user loses its JetStream access.
 The task role needs the matching AWS role-token policy and the broker's `topology` grant.
 The topology grant covers the stores listed by `envoy-infra topology list --json --set one`, and the update of `ENVOY_NOTIFICATIONS`.
 Use the dedicated bucket operator for the copied listener buckets.
@@ -106,7 +107,7 @@ For a database with ownerless projects, set `projectOwnerFallback` to the lowerc
 
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
-Omit `bucketProvisioning` during `heldRender` and when both `streamsOperatorMade` and `authCallout` are enabled. These modes remove permissions the Job needs.
+Omit `bucketProvisioning` during `heldRender` and when `streamsOperatorMade` is enabled. These modes remove permissions the Job needs.
 A hub with `accountLayout` takes neither `bucketProvisioning` nor `listener`: both run before [`AccountGate`](docs/nats-hub.md#the-comparison-in-a-deploy) can compare the accounts of the hub's servers.
 The static bucket grant is for hubs without `privateProjects`.
 For a private-project hub, follow the [operator procedure for a first deployment](docs/buckets.md#first-deployment-replacement-and-restore) before starting the listener.
@@ -377,7 +378,7 @@ envoy-infra fanout sign \
 
 Give one name for a server that stands alone, or all three names of a cluster.
 The name of a server is its `server_name`, which its monitoring port shows at `/varz`.
-For a hub without the auth service, give the seed file of a static user with an operator's rights with `--seed-file <file>` in place of `--token-file`.
+To sign in as a static user with an operator's rights, give its seed file with `--seed-file <file>` in place of `--token-file`.
 Where that user may take replies only below `_INBOX_envoy._operator`, give `--inbox-prefix _INBOX_envoy._operator` too.
 The server of `single-node.compose.yml` has the name `envoy-nats`.
 It checks no login, so any text in the file of `--token-file` is enough there.

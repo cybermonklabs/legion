@@ -39,7 +39,8 @@ func (b *heldBody) Read(p []byte) (int, error) {
 func TestAListenerMarksEachPushItAnswersUntilItsStop(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "merge-state-pushes", githubWebhookEnv...)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "merge-state-pushes",
+		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+webhookTestSecret, "ENVOY_VERDICT_APP_ID=123")
 	listener.waitHealthy(t)
 
 	client, err := bus.Connect([]string{uri})

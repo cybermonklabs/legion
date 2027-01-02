@@ -13,7 +13,7 @@ import (
 )
 
 var movedStores = []string{
-	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_ROLE_MAILBOXES", "ENVOY_HOLD_BARRIER", "KV_envoy_interests",
+	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_ROLE_MAILBOXES", "ENVOY_HOLD_BARRIER", "KV_envoy_ci_state",
 	"KV_envoy_role_leases", "KV_envoy_role_outcomes", "ENVOY_CI_EVENTS",
 }
 
@@ -77,7 +77,7 @@ func TestGlobalSourceMoveRowsAreTheAdditions(t *testing.T) {
 	require.NotEmpty(t, want, "Operator(held) already holds every source row")
 	require.Equal(t, want, natsgrant.GlobalSourceMoveRows(movedStores))
 	require.Equal(t, want, natsgrant.GlobalSourceMoveRows(slices.Concat(movedStores, movedStores)), "a store named twice")
-	require.Empty(t, natsgrant.GlobalSourceMoveRows([]string{"KV_envoy_interests"}), "a copied bucket's source rows")
+	require.Empty(t, natsgrant.GlobalSourceMoveRows([]string{"KV_envoy_ci_state"}), "a copied bucket's source rows")
 	require.Empty(t, natsgrant.GlobalSourceMoveRows(nil))
 }
 

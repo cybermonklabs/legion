@@ -29,18 +29,27 @@ const largestAllowed = 838860
 
 const listedMachines = 5
 
-const unencodableProjects = 64
+const unencodableProjects = 96
 
 const noHub = "nats://127.0.0.1:1"
 
-var largestSubject = answerSubject{kind: "edge-listener", step: "first-hold"}
+// largeSubjects are the answers with the most denies. Which of them is the largest depends on how many
+// projects the lists hold, since the operator's holds more that is not a deny.
+var (
+	largeKinds    = []config.NATSServiceKind{config.NATSDispatchListener, config.NATSOperator}
+	largeSubjects = []answerSubject{
+		{kind: "dispatch-listener", step: "first-hold"},
+		{kind: "operator", user: natscred.ServiceUser, phase: "held"},
+		{kind: "operator", user: "operator-notifications", phase: "held", step: "first-hold"},
+	}
+)
 
 var sizedKinds = []config.NATSServiceKind{
 	config.NATSAuditDrill, config.NATSAuditDrillControl, config.NATSAuditRead, config.NATSBrokerWake,
 	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch, config.NATSDispatchListener,
-	config.NATSEdgeListener, config.NATSFanout, config.NATSFanoutAnswer, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
+	config.NATSFanout, config.NATSFanoutAnswer, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
 	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
-	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionMove, config.NATSSessionWatch, config.NATSStepDown, config.NATSTopology, config.NATSWakeAdvisories, config.NATSWebhookListener,
+	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionWatch, config.NATSStepDown, config.NATSTopology, config.NATSWakeAdvisories, config.NATSWebhookListener,
 }
 
 func numbered(form string, n int) []string {
@@ -225,10 +234,24 @@ func (r *sizeRig) check(settings Settings) error {
 	return checkAnswerSize(settings, r.deps, r.level, r.issuer, r.xkey, settings.Account)
 }
 
+func (r *sizeRig) largest(t *testing.T, settings Settings) (largest answerSubject, bytes int) {
+	t.Helper()
+	for _, subject := range largeSubjects {
+		if !slices.ContainsFunc(settings.Services, func(entry config.NATSService) bool { return string(entry.Kind) == subject.kind }) {
+			continue
+		}
+		if sent := r.sent(t, settings, subject); sent > bytes {
+			largest, bytes = subject, sent
+		}
+	}
+	return largest, bytes
+}
+
 func (r *sizeRig) longestAccepted(t *testing.T) int {
 	t.Helper()
 	const near = 11
-	one, more := r.sent(t, r.listing(t, 1), largestSubject), r.sent(t, r.listing(t, near), largestSubject)
+	_, one := r.largest(t, r.listing(t, 1))
+	_, more := r.largest(t, r.listing(t, near))
 	accepted := min(1+(largestAllowed-one)*(near-1)/(more-one), unencodableProjects-2)
 	for r.check(r.listing(t, accepted)) != nil {
 		accepted--
@@ -270,7 +293,11 @@ func TestLoginSizeOfEachAnswerIsWhatTheServiceSends(t *testing.T) {
 	for _, subject := range sizedSubjects(t) {
 		require.Equal(t, sent[subject], r.sent(t, settings, subject), "%s with the shortest login", subject)
 	}
-	require.Equal(t, slices.Max(slices.Collect(maps.Values(sent))), sent[largestSubject], "another answer is the largest")
+	var large []int
+	for _, subject := range largeSubjects {
+		large = append(large, sent[subject])
+	}
+	require.Equal(t, slices.Max(slices.Collect(maps.Values(sent))), slices.Max(large), "another answer is the largest")
 }
 
 // TestLoginSizeMeasuresTheLongestAccountName names the hub's account by its key, which is longer than the
@@ -338,12 +365,23 @@ func TestLoginSizeNamesTheClient(t *testing.T) {
 
 func TestLoginSizeLongestAcceptedListIsTheLongestThatFits(t *testing.T) {
 	t.Parallel()
-	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSServiceKind(largestSubject.kind))
-	longest := r.longestAccepted(t)
-	t.Logf("the longest accepted list: %d projects and %d machine ids", longest, listedMachines)
-	fits, over := r.sent(t, r.listing(t, longest), largestSubject), r.sent(t, r.listing(t, longest+1), largestSubject)
-	require.LessOrEqual(t, fits, largestAllowed)
-	require.Greater(t, over, largestAllowed)
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), largeKinds...)
+	var longest, fits int
+	for _, r.deps.StreamsOperatorMade = range []bool{true, false} {
+		longest = r.longestAccepted(t)
+		t.Logf("the longest accepted list with the streams made by the operator %t: %d projects and %d machine ids", r.deps.StreamsOperatorMade, longest, listedMachines)
+		_, fits = r.largest(t, r.listing(t, longest))
+		subject, over := r.largest(t, r.listing(t, longest+1))
+		require.LessOrEqual(t, fits, largestAllowed)
+		require.Greater(t, over, largestAllowed)
+
+		service, err := start(t.Context(), r.listing(t, longest), r.deps, Decide)
+		require.NoError(t, err)
+		service.Close()
+		_, err = start(t.Context(), r.listing(t, longest+1), r.deps, Decide)
+		require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to %s is %d bytes, and the limit is 838860 bytes; "+
+			"it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", subject, over, longest+1, listedMachines))
+	}
 
 	every := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), sizedKinds...)
 	for _, held := range []bool{false, true} {
@@ -351,25 +389,16 @@ func TestLoginSizeLongestAcceptedListIsTheLongestThatFits(t *testing.T) {
 			every.holdDaemon(longest, map[string]bool{"": true})
 		}
 		measured := every.measured(t, every.listing(t, longest))
-		t.Logf("the answers of %d projects: %d bytes to an edge listener, %d to a daemon held to its projects %t", longest, fits, atAnyStep(measured)[answerSubject{kind: "daemon"}], held)
+		t.Logf("the answers of %d projects: at most %d bytes, %d to a daemon held to its projects %t", longest, fits, atAnyStep(measured)[answerSubject{kind: "daemon"}], held)
 		require.Equal(t, fits, slices.Max(slices.Collect(maps.Values(measured))), "another kind's answer is the largest")
-	}
-
-	service, err := start(t.Context(), r.listing(t, longest), r.deps, Decide)
-	require.NoError(t, err)
-	service.Close()
-	for _, r.deps.StreamsOperatorMade = range []bool{true, false} {
-		_, err = start(t.Context(), r.listing(t, longest+1), r.deps, Decide)
-		require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind edge-listener (layout step first-hold) is %d bytes, and the limit is 838860 bytes; "+
-			"it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", over, longest+1, listedMachines))
 	}
 }
 
 func TestLoginSizeOverTheLongestTokenHasNoNumber(t *testing.T) {
 	t.Parallel()
-	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSServiceKind(largestSubject.kind))
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSDispatchListener)
 	_, err := start(t.Context(), r.listing(t, unencodableProjects), r.deps, Decide)
-	require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind edge-listener (layout step first-hold) is over 1 MiB and cannot be encoded, and the limit is 838860 bytes; "+
+	require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind dispatch-listener (layout step first-hold) is over 1 MiB and cannot be encoded, and the limit is 838860 bytes; "+
 		"it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", unencodableProjects, listedMachines))
 }
 

@@ -4,12 +4,12 @@
 # must fail: TestEarlyFamilyServer
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -226,8 +226,6 @@
+@@ -247,8 +247,6 @@
+ 		name = "Dispatch"
+ 	case FamilyGrantDispatchListener:
  		name = "DispatchListener"
- 	case FamilyGrantEdge:
- 		name = "Edge"
 -	case FamilyGrantRoleStorage:
 -		name = writerRoleStorage
  	case FamilyGrantCatchupStore:
  		name = writerCatchupStore
- 	case FamilyGrantSessionMove:
+ 	}

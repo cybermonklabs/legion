@@ -10,19 +10,18 @@ import (
 // Pulumi input into it. Each key is a named field, never an embedded one, so the renderer's
 // re-encoding of a decoded file names every key that the file can hold.
 type NatsAuthorization struct {
-	Users                     []NatsUser              `json:"users"`
-	NoAuthUser                string                  `json:"noAuthUser"`
-	Callout                   *core.AuthCallout       `json:"callout"`
-	PrivateProjects           bool                    `json:"privateProjects"`
-	PrivateProjectsDaemon     string                  `json:"privateProjectsDaemon"`
-	ProtectedConsumers        *NatsProtectedConsumers `json:"protectedConsumers"`
-	StreamsOperatorMade       bool                    `json:"streamsOperatorMade"`
-	AccountLayout             string                  `json:"accountLayout"`
-	AccountLayoutEdgeMachines []string                `json:"accountLayoutEdgeMachines"`
-	HeldRender                bool                    `json:"heldRender"`
-	StaticPublishDeny         []string                `json:"staticPublishDeny"`
-	LoginLevel                *int                    `json:"loginLevel"`
-	LoginJudge                bool                    `json:"loginJudge"`
+	Users                 []NatsUser              `json:"users"`
+	NoAuthUser            string                  `json:"noAuthUser"`
+	Callout               *core.AuthCallout       `json:"callout"`
+	PrivateProjects       bool                    `json:"privateProjects"`
+	PrivateProjectsDaemon string                  `json:"privateProjectsDaemon"`
+	ProtectedConsumers    *NatsProtectedConsumers `json:"protectedConsumers"`
+	StreamsOperatorMade   bool                    `json:"streamsOperatorMade"`
+	AccountLayout         string                  `json:"accountLayout"`
+	HeldRender            bool                    `json:"heldRender"`
+	StaticPublishDeny     []string                `json:"staticPublishDeny"`
+	LoginLevel            *int                    `json:"loginLevel"`
+	LoginJudge            bool                    `json:"loginJudge"`
 }
 
 // NatsUser is one user of NatsAuthorization, keyed as the schema's aws:User type: a topology grant
@@ -84,7 +83,6 @@ func (a *NatsAuthorization) Core() (*core.Authorization, error) {
 	if auth.Layout, err = natslayout.ParseStep(a.AccountLayout); err != nil {
 		return nil, core.InputErrorf("authorization", "authorization.accountLayout: %w", err)
 	}
-	auth.EdgeMachines = a.AccountLayoutEdgeMachines
 	auth.Held = a.HeldRender
 	auth.LoginLevel = a.LoginLevel
 	auth.LoginJudge = a.LoginJudge

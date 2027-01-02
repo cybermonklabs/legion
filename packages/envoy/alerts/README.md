@@ -38,7 +38,7 @@ Every expression aggregates away the labels of the scrape's target (`pod`, `inst
 ## The render
 
 `alertrules` renders the file as one Prometheus rule group, `envoy_delivery`, each rule an alerting rule: `alert` is the rule's `name`, `expr` its expression with each placeholder replaced by its parameter's value, `for` its `for`, `summary` an annotation, and `owner`, where the rule names one, an annotation too.
-It renders with the production values, or with a caller's values for some parameters, `alertrules.Values` keyed by rule name and then by parameter name, since two rules name a parameter `count`.
+It renders with the production values, or with a caller's values for some parameters, `alertrules.Values` keyed by rule name and then by parameter name, since several rules name a parameter `seconds`.
 It refuses a value for a rule or a parameter the file does not have, so a value for one rule's parameter never sets another's.
 The render with the production values is committed beside the file as `delivery.rules.rendered.yaml`.
 `TestTheCommittedRenderIsAFreshRender` (`packages/envoy/alertrules`) holds it equal to a fresh render, so a change to the rules file commits its render in the same change; `go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update`, from `packages/envoy`, writes it.
@@ -48,7 +48,7 @@ The render with the production values is committed beside the file as `delivery.
 | Rule | Expression | `for` | Parameter and production value | Reason |
 | --- | --- | --- | --- | --- |
 | `envoy_probe_delivery_overdue` | `sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}` | `0s` | `messages`: 0 | One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery; the counter keeps a message whose receipt came at 62 s, which the gauge `envoy_probe_overdue_messages` would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase |
-| `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role\|native_session"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too; a probe without a third session serves no `native_session` series, so that path neither fires nor counts as absent; with one, that path's gauge starts at the time at which the probe started, so the first deploy of the session does not fire |
+| `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path="native_session"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape; the absent clause fires where that range holds no sample, which is so 10 minutes after the probe's process ended, and where no probe has run yet; a probe whose sends the listener refuses has no accepted send, so it fires too; the gauge starts at the time at which the probe started, so a new probe has the 2 minutes for its first accepted send; both clauses keep the label `path`, so a probe that ended stays one alert |
 | `envoy_probe_native_heartbeat_unanswered` | `time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > ${standing}) > ${seconds}` | `0s` | `standing`: 0; `seconds`: 80 | The gauge is 0 while the session's last heartbeat stands, and otherwise the send time of its first heartbeat with no answer, or the moment from which it could send none; 80 s and one evaluation of 30 s end 110 s after that heartbeat, inside 2 minutes, and leave the read service about 70 s to answer one of the session's next tries, which are at most 40 s apart; the 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker |
 | `envoy_catchup_away` | `time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}` | `0s` | `seconds`: 90; `replicas`: 0 | A record that is older than 90 seconds counts as a break (`presence.ServiceRecord`), and each replica writes one every 15 seconds; with a scrape every 30 seconds it looks at most about 60 seconds old in good times, that is 15 until the next write, 30 until the scrape that shows it, and the rest for a slow write and the next evaluation; after a restart of the NATS server that all replicas are on it looks at most about 90 seconds old, since a replica attends for 41 seconds before it writes again; the 10-minute range keeps the samples from before a failed scrape, and without any sample in it, a Deployment that is meant to run counts as one whose last record is from the epoch, so the rule fires for as long as the service is away; a Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_catchup_lists_uncompared` | `max(envoy_catchup_lists_uncompared) > ${sessions}` | `10m` | `sessions`: 0 | The service tries such a list again every 5 seconds, so a store that was away for a moment does not show for 10 minutes, and what is left then is a value that this build cannot read; only the replica that holds the duty counts, so the 10 minutes can begin anew where another one takes it over |
@@ -92,30 +92,31 @@ The cluster deployment's alert policies link to these headings.
 
 ### envoy_probe_delivery_overdue
 
-The alert's `path` says what had no receipt: `direct`, a message to the probe's session, `role`, a message to its role, or `native_session`, a message to the session of `ENVOY_PROBE_NATIVE_SESSION_ID`.
+A message to the probe's session, that of `ENVOY_PROBE_NATIVE_SESSION_ID`, had no receipt; the alert's `path` is `native_session`.
 The probe counts only a message the listener accepted, so a listener that is down or refuses the probe's sends fires `envoy_probe_stopped`.
-A listener that goes down with an accepted message undelivered can fire both rules.
-It can fire while other sessions get their messages: the probe takes its messages over one hub connection of its own, so a fault of that connection fires it on `direct` and `role`.
-`role` alone fires where the listener lost the probe's role claim: a role message then finds no holder until a heartbeat of the probe reads that the claim is lost and claims the role again.
-A heartbeat comes every 90 seconds, and one whose read the listener does not answer leaves the claim to the next.
-`native_session` has a connection of its own, on the mail path that the broker names for that session.
-It can also fire while that session moves from one mail path to the other: a move that takes longer than 60 seconds holds the mail of the session for as long.
+The listener only stores an accepted message, and the session takes it over a hub connection of its own.
+A fault of that connection fires the rule while other sessions get their messages.
 A receipt that came late counts as one that never came, and the alert closes 2 minutes after the last such message.
+
 Look first at the probe's standard output: an `overdue` line names the message, and a later `receipt` line of the same `id` shows a delay and not a loss.
-For `native_session`, the last line with `"event":"native"` says whether that session is on the native path, and the one with `"event":"topics"` which topics it follows there.
-Then look at the probe's log on standard error for `the listener lost the role claim`, for a registration that was refused or not answered, and for its hub connection.
-If the probe's log shows none of these, look at the listener's log at the message's `sent_at`.
+The last line with `"event":"native"` says whether the session runs on the native path.
+Where it does not say `stands`, follow [`envoy_probe_native_heartbeat_unanswered`](#envoy_probe_native_heartbeat_unanswered), also when that rule does not fire.
+Then look at the probe's log on standard error for `the session on the native path gets no mail now`, which gives the `reason`.
+If the probe shows none of these, look at [fan-out's rules](#envoy_fanout_late), and at the listener's log at the message's `sent_at`.
 
 ### envoy_probe_stopped
 
-The alert's `path` is the one whose last accepted send is more than 2 minutes old; an alert with no `path` means that no scrape of the last 10 minutes holds the series.
-The rule also fires while the probe is deployed for the first time, and closes once the listener has accepted a send on each path.
-It does not fire for the first deploy of the third session, whose gauge starts at the time at which the probe started.
-Taking the third session away fires the rule for about 8 minutes, since the rule looks back 10 minutes and the series of `native_session` has ended.
-Going back to an image whose probe sends that session no messages does the same.
-Only an accepted send moves the series, so a listener that is down or refuses the probe's sends fires it although the probe runs.
-A probe that cannot start fires it: the process exits 1 where a session's first trade at the broker fails, or where it cannot connect to the hub.
+The probe's last accepted send is more than 2 minutes old, or no scrape of the last 10 minutes holds the series.
+The alert's `path` is `native_session` in both cases.
+The rule fires on a stack that runs no probe, and so at the first deploy until the first scrape of the probe.
+The gauge starts at the time at which the probe started, so a probe that starts has 2 minutes for its first accepted send.
+Each restart starts these 2 minutes again, so a probe that restarts more often than that raises no such alert.
+
+Only an accepted send moves the series, so a listener that is down or refuses the probe's sends fires the rule although the probe runs.
+A probe that cannot start fires it: the process exits 2 for a setting that is missing or wrong, and 1 where the sender's first trade at the broker fails or the bus refuses its list of NATS servers.
+A hub that the probe cannot reach does not fire it, since the probe sends through the listener.
 A scrape that fails for 2 minutes fires it although the probe sends.
+
 Look first at whether the probe's pod runs; the last line of an ended probe on standard error names why it ended.
 If the pod runs, each `send` line on its standard output has the send's `result`, and one that was not accepted has the listener's answer or the failure in `detail`.
 If those sends are `accepted`, look at the scrape.
@@ -125,7 +126,7 @@ If those sends are `accepted`, look at the scrape.
 Since the time that the gauge holds, no answer has said that the presence of the probe's session on the native path stands.
 The cause is the read service, or something the probe needs to reach it: the broker, the hub or the probe's own settings.
 The session sends a heartbeat every 90 seconds, so the first one with no answer can come that long after the read service stops, and the rule fires within 110 seconds of it.
-It also fires at the first deploy of `ENVOY_PROBE_NATIVE_SESSION_ID` where the broker does not admit that id for the probe's machine, or where it offers the native path before a read service answers.
+It also fires at the first deploy of the probe where the broker does not admit the id of `ENVOY_PROBE_NATIVE_SESSION_ID` for the probe's machine, or where it offers the native path before a read service answers.
 
 Look first at the probe's last line with `"event":"native"` on its standard output.
 Its `result` and `code` say what the last heartbeat, connection or sign-in showed, and `detail` gives the error (`cmd/envoy-probe/README.md`, "Standard output").
@@ -147,12 +148,10 @@ The hub in this table is the servers that this session dials: those of `NATIVE_N
 
 The rule's silence is no proof that the read service answers:
 
-- A probe without the setting serves no `envoy_probe_native_` series.
-
 - A session that the broker does not offer the native path has the two counters and no sample of the gauge, and its last line says `not_offered`.
-  Once a stack has moved that session to the native path, this is a fault that no rule reports.
+  Nothing takes its mail then: `envoy_probe_delivery_overdue` fires for the messages that the listener accepts, and `envoy_probe_stopped` where it refuses them.
 
-- The probe hears of a move of its session only at its next token request, at most half a token's life later: 7.5 minutes by default.
+- Once the broker begins to offer the path, the probe hears of it only at its next token request, at most half a token's life later: 7.5 minutes by default.
   Until then the gauge has no sample.
 
 - Each restart of the probe starts the 80 seconds again, so a probe that restarts more often than that raises no such alert.
@@ -160,7 +159,7 @@ The rule's silence is no proof that the read service answers:
 - For a probe that has ended or that no scrape reaches, the gauge has no fresh sample; `envoy_probe_stopped` reports that.
 
 A heartbeat that stands says nothing of mail.
-`envoy_probe_delivery_overdue` with the `path` `native_session` watches the messages to this session.
+`envoy_probe_delivery_overdue` watches the messages to this session.
 
 ## The read service's rules
 
@@ -618,10 +617,16 @@ Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 
 For each rule it gives an input past the production threshold, whose alert fires, and an input at the threshold, whose alert list is empty.
 A group shows where its input stands with a `promql_expr_test` of the expression the rule compares with its threshold, at the evaluation its `alert_rule_test` names: a list that could not be compared at 1 for 10 minutes and three of them that go back to 0 after nine and a half, overdue messages at 2 and at 0, a last send 150 s and 120 s old, and a heartbeat with no answer 110 s and 80 s old.
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
-For the probe it gives a message with no receipt 60 s after its send, on one path and on both, with the stop just after a receipt, which fires 104 s after the stop; receipts that come 62 s after each send, which fire, since the overdue counter keeps each such message while the overdue gauge reads 0 at every scrape; a probe that stops sending while it runs, with the stop just after a send, which fires 150 s after the stop; a probe whose series go stale, which fires in the same 150 s; a probe whose series end with no staleness marker, which the last-send clause fires for until the 10-minute range holds no sample of its paths, and only the absent clause after that, so a rule without the absent clause fails that case alone; and receipts that come 58 s after each send, which fire nothing.
-That last group also serves `other` at 0 beside the two healthy paths, and requires no stopped-probe alert.
-For the messages to the probe's third session it gives a listener that accepts none of them from the start, which fires the stopped-probe rule for `native_session` alone; messages that it accepts and that never arrive, which fire the overdue rule for that path alone; and healthy ones, which fire nothing; the groups above serve no such path, as a probe without a third session does.
-For the probe's session on the native path it gives heartbeats that get no answer from one on, at the phase that fires last, 110 s after the first of them, and a sign-in that never comes; and, each with no alert, heartbeats that are all answered with a scrape between a send and its answer, an answer that comes again after 68 s, a probe that serves no sample of the gauge, and samples that end without a staleness marker while a heartbeat has no answer.
+For the overdue messages of the probe it gives two groups that fire.
+In one, delivery stops just after a receipt, and the alert comes 104 s after the stop.
+In the other, each receipt comes 62 s after its send: the overdue counter keeps each such message, while the overdue gauge reads 0 at every scrape.
+For the stopped probe it gives four groups that fire.
+A probe that stops sending just after a send while it runs fires 150 s after the stop, and so does one whose series go stale.
+Where the series end with no staleness marker, the last-send clause fires until the 10-minute range holds no sample of the path, and only the absent clause after that.
+Where the probe starts at 1 minute and the listener accepts none of its sends, the absent clause fires until the first scrape, and the last-send clause from 150 s after the start, with no alert in between.
+A rule without the absent clause fails these last two groups alone.
+Receipts that come 58 s after each send fire neither rule, and neither does the path `other`, which that group serves at 0.
+For the probe's session on the native path it gives heartbeats that get no answer from one on, at the phase that fires last, 110 s after the first of them, and a sign-in that never comes; and, each with no alert, heartbeats that are all answered with a scrape between a send and its answer, an answer that comes again after 68 s, a session that is not offered the path, for which the probe serves no sample of the gauge, and samples that end without a staleness marker while a heartbeat has no answer.
 For the renewal of the lists it gives, from a `start_timestamp` on, since a time of 0 is an hour old only an hour after the epoch: passes that stop, 60 minutes old with no alert and firing ten and a half minutes later, beside a fresh run of the other duty; both replicas that end, which only the Deployment's series fires for once the range is empty; and a first pass that does not end, as on a hub without `envoy_session_records`.
 With no alert it gives scrapes that fail for 15 minutes after another replica has taken the duty, a start of all replicas whose first pass ends just before the 10 minutes are over, and stacks without the Deployment or with one that asks for no replica.
 For each kind of the read service's calls it also gives answers that are no failure, and a start at which each new replica has refused calls before its first scrape and none after it, which fires at the second scrape.
@@ -649,7 +654,7 @@ They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the s
 `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops` and `TestTheProgramCopiesOnTwoSetsOfServers` write them under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels.
 
 - `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each selector names its series by exactly one `__name__` matcher, an equality, each sample name an expression selects is served by the probe, the read service or fan-out, or is `kube_deployment_spec_replicas` or `kube_deployment_status_replicas_available`, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
-  Each value a label matcher of a selector selects or excludes is that label's value on a listed sample of the series, a sample without the label reading as empty: an equality or inequality matcher names its one value, and a regular expression the values `labels.Matcher.SetMatches` lists for it, `direct` and `role` for `path=~"direct|role"`.
+  Each value a label matcher of a selector selects or excludes is that label's value on a listed sample of the series, a sample without the label reading as empty: an equality or inequality matcher names its one value, and a regular expression the values `labels.Matcher.SetMatches` lists for it, `unavailable` and `no_place` for `outcome=~"unavailable|no_place"`.
   A matcher on a label the scrape adds rather than the process (`project_id`, `location`, `cluster`, `namespace`, `job`, `instance` and `pod`, Managed Prometheus's target labels) is not read against the lists, which hold the process's own labels only.
   No list holds the labels of these two, which kube-state-metrics serves: a matcher of them may name `deployment` or a label that the scrape adds, whose values the test does not read, and the test refuses every other label.
   The test names each matcher whose value no listed sample carries, so a value renamed in code fails it once the served-series test writes its list again, and refuses a regular expression whose values that cannot list, such as `.+`.

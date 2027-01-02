@@ -3,12 +3,12 @@
 # must fail: TestNoClientsGrantPublishesACatchupSession
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -59,7 +59,7 @@
- 		jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + durable,
- 		jsAck + bus.Stream + "." + durable + ".>",
- 		jsAPI + "INFO",
--		jsAPI + "STREAM.NAMES",
-+		jsAPI + "STREAM.NAMES", bus.CatchupSessionSubjects,
- 	}
- 	for _, bucket := range bus.ListenerBuckets() {
- 		publish = append(publish, KVWrite(bucket)...)
+@@ -51,7 +51,7 @@
+ }
+ 
+ func listenerGrant(machineID string, storeWords []string) Permissions {
+-	publish := slices.Concat([]string{bus.NotificationTopicPrefix + ">"}, logReads(), []string{
++	publish := slices.Concat([]string{bus.NotificationTopicPrefix + ">", bus.CatchupSessionSubjects}, logReads(), []string{
+ 		jsAPI + "STREAM.CREATE." + bus.Stream,
+ 		jsAPI + "STREAM.UPDATE." + bus.Stream,
+ 		bus.StreamConsumerNamesSubject,

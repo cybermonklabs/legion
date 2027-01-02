@@ -107,7 +107,7 @@ func TestTheSessionPathsStandInForNoSettingOfTheHub(t *testing.T) {
 		"BROKER_NATS_GOOGLE_AUDIENCE":  "envoy-nats-google",
 		NATSAccountVariable:            "CLIENTS",
 		NATSClickHouseIssuerVariable:   clickHouseIssuer,
-		NATSServicesVariable:           "edge-listener/edge-a/PRIV=" + account + " operator/-/*=" + account + "-operator",
+		NATSServicesVariable:           "operator/-/*=" + account,
 		"BROKER_ENVOY_WAKE_TOKEN_FILE": "/run/wake-token",
 	} {
 		t.Run(variable, func(t *testing.T) {
@@ -118,10 +118,8 @@ func TestTheSessionPathsStandInForNoSettingOfTheHub(t *testing.T) {
 			}
 		})
 	}
-	edge := map[string]string{NATSServicesVariable: "edge-listener/edge-a/PRIV=" + account}
-	cfg, err := load(fourSessionPathSettings(), edge)
+	cfg, err := load(fourSessionPathSettings())
 	require.NoError(t, err)
-	require.Equal(t, edge[NATSServicesVariable], entryTexts(cfg.NATS.Services))
 	require.Equal(t, "tool 1.2.3", cfg.NATS.SessionPaths.Install)
 }
 

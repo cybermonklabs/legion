@@ -7,21 +7,18 @@
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-ci-lane
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -763,7 +763,7 @@
+@@ -354,13 +354,12 @@
  // Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
- // in Dispatch cannot take a role from an agent at work.
+ // in Dispatch cannot speak to the role service as a listener.
  func DispatchListener(machineID string, storeWords []string) Permissions {
--	grant := publishing(listenerGrant(machineID), dispatchLane)
-+	grant := publishing(listenerGrant(machineID), dispatchLane, githubLane, ciLane)
- 	unused := append(Refusals(machineID), jsAPI+"STREAM.CREATE."+kvStream+bus.LastSeenBucket)
- 	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
+-	grant := publishing(listenerGrant(machineID, storeWords), dispatchLane)
++	grant := publishing(listenerGrant(machineID, storeWords), dispatchLane, githubLane, ciLane)
+ 	grant.Publish = append(grant.Publish, KVWrite(bus.LegionAgentBucket)...)
+ 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.CREATE."+kvStream+bus.DPoPProofBucket)
  	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
-@@ -777,7 +777,7 @@
- 	served := dispatchEndpointsServed(machineID)
- 	grant.Publish = append(grant.Publish, served.Publish...)
- 	grant.Subscribe = append(grant.Subscribe, served.Subscribe...)
--	grant.PublishDeny = slices.Concat(grant.PublishDeny, []string{resumeLane}, dispatchLaneButSessionCopies())
-+	grant.PublishDeny = append(grant.PublishDeny, resumeLane)
+ 		grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
+ 	}
+-	grant.PublishDeny = append(grant.PublishDeny, dispatchLaneButSessionCopies()...)
  	return built(grant)
  }
  

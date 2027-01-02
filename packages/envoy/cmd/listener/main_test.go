@@ -108,7 +108,7 @@ func TestStartingGate_Closed_Returns503(t *testing.T) {
 	handler := newStartingGate("v1", logging.NewWithWriter("test", io.Discard))
 
 	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, httptest.NewRequest("GET", "/v1/interests/subscribe", nil))
+	handler.ServeHTTP(rr, httptest.NewRequest("GET", "/v1/sessions", nil))
 
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503, got %d", rr.Code)

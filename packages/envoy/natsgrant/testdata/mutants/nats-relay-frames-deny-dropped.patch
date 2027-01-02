@@ -4,11 +4,11 @@
 # must fail: TestEarlyFamilyListenerLanesAreLostByTheStatedGrantsAlone
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -109,7 +109,6 @@
- 		listenerWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", edge...),
- 		listenerWritten(bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "team.>"),
- 		listenerWritten(bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">", edge...),
--		listenerWritten(bus.DeliverSubjectPrefix+">", edge...),
- 		family(bus.RelayReplyPrefix+">", edge...),
- 		listenerWritten(envoyLane+"notice.>", writerCatchupStore, writerRoleStorage, writerRoleMove),
- 		listenerWritten(bus.LegionWakeTopic, writerFanout, writerRoleStorage),
+@@ -124,7 +124,6 @@
+ 		dispatchWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", "Listener", "WebhookListener", "DispatchListener", "static:gke", "static:envoy-hub"),
+ 		dispatchWritten(bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "team.>"),
+ 		dispatchWritten(bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"),
+-		dispatchWritten(bus.DeliverSubjectPrefix + ">"),
+ 		family(bus.RelayReplyPrefix + ">"),
+ 		dispatchWritten(envoyLane+"notice.>", writerCatchupStore, writerRoleStorage, writerRoleMove),
+ 		dispatchWritten(bus.LegionWakeTopic, writerFanout, writerRoleStorage),

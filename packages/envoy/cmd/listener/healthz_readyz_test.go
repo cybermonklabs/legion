@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -73,9 +74,53 @@ func TestHealthzReadyzOfTheListenerBinaryAnswers200OnlyOnceV1Serves(t *testing.T
 		}
 		return fmt.Sprintf("503 starting %d times; the listener's last line was %q", starting, lastOutputLine(listener.Output.String())), false
 	})
-	status, answer := callListener(t, listener.port, http.MethodGet, "/v1/registry/ses_readyz_probe", "")
-	if status == http.StatusServiceUnavailable {
-		t.Fatalf("/readyz answered 200, and /v1 then answered 503: %s", answer)
+	status, answer := callListener(t, listener.port, http.MethodGet, signedInRead, "")
+	if status != signedInStatus {
+		t.Fatalf("/readyz answered 200, and /v1 then answered %d %s, want %d", status, answer, signedInStatus)
 	}
 	t.Logf("/readyz answered 503 starting %d times, then 200 serving; /v1 then answered %d", starting, status)
+}
+
+func TestHealthzReadyzAnswers503WhileTheBusIsDownAndServingOnceItIsBack(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.Start(t)
+	const instance = "readyz-bus-cut-pod"
+	listener := startListenerProcess(t, promptListenerBinary(t), uri, "readyz-bus-cut", "ENVOY_INSTANCE_ID="+instance)
+	listener.waitHealthy(t)
+	ctx := testwait.Context(t)
+	starting := readyzAnswer{code: http.StatusServiceUnavailable, status: "starting"}
+	serving := readyzAnswer{code: http.StatusOK, status: "serving"}
+	unavailable := readyzAnswer{code: http.StatusServiceUnavailable, status: "unavailable", err: "nats unavailable"}
+	until := func(what string, want, before readyzAnswer) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("/readyz %s to answer %+v", what, want), func() (string, bool) {
+			got := getReadyz(t, ctx, listener, what)
+			if got != want && got != before {
+				t.Fatalf("/readyz %s answered %+v, want %+v after any of %+v", what, got, want, before)
+			}
+			return fmt.Sprintf("%+v", got), got == want
+		})
+	}
+	until("once /v1 serves", serving, starting)
+
+	server.Stop(t)
+	testwait.Until(t, "the listener to record its main connection lost", func() (string, bool) {
+		output := listener.Output.String()
+		return lastOutputLine(output), mainConnectionLost(output, instance)
+	})
+	if got := getReadyz(t, ctx, listener, "while the bus is down"); got != unavailable {
+		t.Fatalf("/readyz with the main connection lost answered %+v, want %+v", got, unavailable)
+	}
+
+	server.Start(t)
+	until("once the bus is back", serving, unavailable)
+}
+
+func mainConnectionLost(output, instance string) bool {
+	for line := range strings.SplitSeq(output, "\n") {
+		if strings.Contains(line, "envoy nats disconnected") && strings.Contains(line, `"envoy-listener `+instance+`"`) {
+			return true
+		}
+	}
+	return false
 }

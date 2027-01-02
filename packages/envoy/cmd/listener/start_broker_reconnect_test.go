@@ -261,3 +261,66 @@ func waitReconnectOutput(t *testing.T, listener *listenerProcess, from int, what
 		return output[from:], false
 	})
 }
+
+func TestBrokerTokensAreServedAfterTheServerRefusedTheListenersCredential(t *testing.T) {
+	t.Parallel()
+	const (
+		machineID    = "box-credential-refused"
+		token        = "access-token-credential-refused"
+		path         = "/v1/messages/publish"
+		body         = `{"topic":"notifications.team.credential-refused","source":"agent","source_session":"ses_credential_refused","message":"still served"}`
+		servedWithin = 15 * time.Second
+	)
+	seed, public := testnats.User(t)
+	user := testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, machineID)}
+	_, sparePublic := testnats.User(t)
+	spare := testnats.GrantedUser{Public: sparePublic, Grant: user.Grant}
+	granted := testnats.StartGranted(t, user, spare)
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	broker.Says(token, sessionAnswer("ses_credential_refused", "person@example.com", caller.JKT()))
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
+		append(tokenStoreProcessEnv(t, broker), bus.NkeySeedEnvVar+"="+seed, "ENVOY_INSTANCE_ID=pod-"+machineID)...)
+	listener.waitHealthy(t)
+	used, usedAt := caller.Signed(t, http.MethodPost, listenerBrokerOrigin+path, token), time.Now()
+	if status, answer, err := presentSigned(testwait.Context(t), listener.port, used, body); err != nil || status != http.StatusOK {
+		t.Fatalf("a broker token's request before the fault = %d %s (%v), want 200:\n%s", status, answer, err, listener.Output.String())
+	}
+	granted.Regrant(t, spare)
+	awaitMainConnection(t, listener, "envoy nats reconnect attempt failed")
+	recovered, cancel := context.WithTimeout(t.Context(), servedWithin)
+	defer cancel()
+	granted.Regrant(t, user, spare)
+	var status int
+	var answer string
+	var err error
+	if !testwait.Holds(servedWithin, 200*time.Millisecond, func() bool {
+		code, response, requestErr := presentSigned(recovered, listener.port, caller.Signed(t, http.MethodPost, listenerBrokerOrigin+path, token), body)
+		err = requestErr
+		if requestErr != nil {
+			return false
+		}
+		status, answer = code, response
+		if status != http.StatusOK {
+			return false
+		}
+		for line := range strings.SplitSeq(listener.Output.String(), "\n") {
+			if strings.Contains(line, "envoy nats reconnected") &&
+				strings.Contains(line, `"envoy-listener pod-`+machineID+`"`) {
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("no broker token's request with a new proof was served within %s after the credential was restored: last HTTP answer = %d %s, last request error = %v:\n%s",
+			servedWithin, status, answer, err, listener.Output.String())
+	}
+	status, answer, err = presentSigned(testwait.Context(t), listener.port, used, body)
+	if age := time.Since(usedAt); age >= ciphertoken.ProofClockSkew {
+		t.Fatalf("the used proof was %s old when it was presented again, want under %s: past that its age alone refuses it", age, ciphertoken.ProofClockSkew)
+	}
+	if err != nil || status != http.StatusUnauthorized {
+		t.Fatalf("the proof used before the refusal, presented again = %d %s (%v), want 401 as a replay", status, answer, err)
+	}
+}

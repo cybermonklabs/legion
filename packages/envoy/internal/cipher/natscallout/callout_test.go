@@ -576,7 +576,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	short := newSession(t, "ses_short", 7*time.Minute)
 	deadline := newSession(t, "ses_deadline", time.Hour)
 	deadline.answer.NotHeldUntil = time.Now().Add(5 * time.Minute).Unix()
-	more, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount+" role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
+	more, err := config.ParseNATSServices("role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
 	require.NoError(t, err)
 
 	capped := func(time.Time) time.Duration { return limit }
@@ -597,7 +597,6 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"dispatch", natscred.ServiceUser, long("system:serviceaccount:dispatch:dispatch"), capped},
 		{"listener", natscred.ServiceUser, long(listenerAccount), capped},
 		{"webhook-listener", natscred.ServiceUser, long(webhookListenerAccount), capped},
-		{"edge-listener", natscred.ServiceUser, long(edgeAccount), capped},
 		{"daemon", natscred.ServiceUser, long(daemonAccount), capped},
 		{"catchup-store", natscred.CatchupStoreUser, long(catchupAccount), tenMinutes},
 		{"catchup-answer", natscred.CatchupAnswerUser, long(catchupAccount), tenMinutes},

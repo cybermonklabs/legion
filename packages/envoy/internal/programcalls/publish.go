@@ -27,7 +27,7 @@ const (
 
 var publisherLanes = []string{listenerLanePrefix, bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, native.ProgramTopicPrefix}
 
-// publication is one message to a topic. lane is the role that a role topic names.
+// publication has in lane the role that its topic names, and nothing there for a topic of no role.
 type publication struct {
 	*call
 	rec     *record
@@ -98,7 +98,6 @@ func (p *publication) until(ctx context.Context, window time.Duration) (context.
 	return shown, cancel
 }
 
-// check refuses a publish for what the request itself says, and makes the message of one that passes.
 func (p *publication) check(r *http.Request) error {
 	request := &p.request
 	source := strings.TrimSpace(request.SourceSession)
@@ -315,7 +314,6 @@ func (p *publication) recipients(ctx context.Context) (all, connected *int) {
 	return &counted, &live
 }
 
-// readRole is the key of the role that lane names, and a warning where the name is of the old form.
 func readRole(lane string) (key string, warnings []string) {
 	claim, _ := contracts.RoleClaimOf(lane)
 	if claim.Legacy && roles.Valid(claim.Role) {

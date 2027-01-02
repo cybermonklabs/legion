@@ -26,19 +26,14 @@ func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t 
 		"$JS.API.STREAM.DELETE." + stream,
 		"$JS.API.STREAM.PURGE." + stream,
 	}
-	for name, pair := range map[string][2]Permissions{
-		"WebhookListener":     {Listener("example-hub", nil), WebhookListener("example-hub", nil)},
-		"WebhookListenerHost": {ListenerHost("example-hub", nil), WebhookListenerHost("example-hub", nil)},
-	} {
-		base, grant := pair[0], pair[1]
-		require.GreaterOrEqual(t, len(grant.Publish), len(base.Publish)+len(created), "%s publish adds nothing to its listener set's", name)
-		require.Equal(t, base.Publish, grant.Publish[:len(base.Publish)], "%s publish begins with its listener set's", name)
-		for _, subject := range created {
-			require.Contains(t, grant.Publish[len(base.Publish):], subject, "%s publish after its listener set's", name)
-		}
-		for _, subject := range forbidden {
-			require.False(t, ciEventsAdmits(grant.Publish, subject), "%s publish admits %s", name, subject)
-		}
+	base, grant := Listener("example-hub", nil), WebhookListener("example-hub", nil)
+	require.GreaterOrEqual(t, len(grant.Publish), len(base.Publish)+len(created), "WebhookListener adds nothing to Listener's publish")
+	require.Equal(t, base.Publish, grant.Publish[:len(base.Publish)], "WebhookListener's publish begins with Listener's")
+	for _, subject := range created {
+		require.Contains(t, grant.Publish[len(base.Publish):], subject, "WebhookListener's publish after Listener's")
+	}
+	for _, subject := range forbidden {
+		require.False(t, ciEventsAdmits(grant.Publish, subject), "WebhookListener's publish admits %s", subject)
 	}
 	for _, subject := range forbidden {
 		require.True(t, ciEventsAdmits([]string{"$JS.API.STREAM.>"}, subject), "the control does not admit %s", subject)
@@ -67,18 +62,14 @@ func TestADurableDeclaredOnTheCIEventsRowReachesTheWebhookListenersGrants(t *tes
 		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>",
 	}
-	for name, grant := range map[string]Permissions{
-		"WebhookListener":     webhookListener(Listener("example-hub", nil), table),
-		"WebhookListenerHost": webhookListener(ListenerHost("example-hub", nil), table),
-	} {
-		callStart := slices.Index(grant.Publish, want[0])
-		require.GreaterOrEqual(t, callStart, 0, "%s has no declared durable calls", name)
-		require.Equal(t, want, grant.Publish[callStart:callStart+len(want)], "%s includes only the declared durable's calls in this group", name)
-		require.True(t, ciEventsAdmits(grant.Publish, "$JS.API.CONSUMER.CREATE."+stream+".example-ci-reader.notifications.ci.acme.widgets.workflow_job"),
-			"%s does not admit the filtered create nats.go sends", name)
-		for _, entry := range grant.Publish {
-			require.NotContains(t, entry, "example-measure-reader", "%s names a durable of another row", name)
-		}
+	grant := webhookListener(Listener("example-hub", nil), table)
+	callStart := slices.Index(grant.Publish, want[0])
+	require.GreaterOrEqual(t, callStart, 0, "the grant has no declared durable calls")
+	require.Equal(t, want, grant.Publish[callStart:callStart+len(want)], "the grant includes only the declared durable's calls in this group")
+	require.True(t, ciEventsAdmits(grant.Publish, "$JS.API.CONSUMER.CREATE."+stream+".example-ci-reader.notifications.ci.acme.widgets.workflow_job"),
+		"the grant does not admit the filtered create nats.go sends")
+	for _, entry := range grant.Publish {
+		require.NotContains(t, entry, "example-measure-reader", "the grant names a durable of another row")
 	}
 }
 
@@ -87,8 +78,6 @@ func TestCopyIncarnationAdvisoriesReachOnlyWebhookListeners(t *testing.T) {
 	const prefix = "$JS.EVENT.ADVISORY.STREAM."
 	const info = "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
 	advisories := []string{prefix + "CREATED.ENVOY_CI_COPIES", prefix + "DELETED.ENVOY_CI_COPIES"}
-	edge, err := Edge("test-edge", []string{"PRIV"})
-	require.NoError(t, err)
 	session, err := Session("ses_copy_epoch")
 	require.NoError(t, err)
 	listener := Listener("test-listener", nil)
@@ -99,26 +88,25 @@ func TestCopyIncarnationAdvisoriesReachOnlyWebhookListeners(t *testing.T) {
 	mutant.Subscribe = append(slices.Clone(listener.Subscribe), advisories[0])
 	require.True(t, subscribes(mutant), "the control must detect one leaked advisory")
 	for name, grant := range map[string]Permissions{
-		"Listener": listener, "ListenerHost": ListenerHost("test-hub", nil),
-		"Edge": edge, "Host": Host("test-host"), "Dispatch": Dispatch("test-dispatch", nil), "Session": session,
+		"Listener": listener, "DispatchListener": DispatchListener("test-dispatch", nil),
+		"Host": Host("test-host"), "Dispatch": Dispatch("test-dispatch", nil), "Session": session,
 	} {
 		require.False(t, subscribes(grant), "%s receives a copy-stream advisory", name)
 		if name == "Host" || name == "Session" {
 			require.False(t, ciEventsAdmits(grant.Publish, info), "%s can read copy-stream metadata", name)
 		}
 	}
-	for _, grant := range []Permissions{WebhookListener("test-webhook", nil), WebhookListenerHost("test-hub", nil)} {
-		require.Contains(t, grant.Publish, info)
-		for _, advisory := range advisories {
-			require.Contains(t, grant.Subscribe, advisory)
-		}
-		for _, subject := range []string{
-			prefix + "CREATED.ENVOY_NOTIFICATIONS",
-			prefix + "DELETED.ENVOY_NOTIFICATIONS",
-			prefix + "UPDATED.ENVOY_CI_COPIES",
-		} {
-			require.False(t, ciEventsAdmits(grant.Subscribe, subject), "webhook grant is not literal: %s", subject)
-		}
+	webhook := WebhookListener("test-webhook", nil)
+	require.Contains(t, webhook.Publish, info)
+	for _, advisory := range advisories {
+		require.Contains(t, webhook.Subscribe, advisory)
+	}
+	for _, subject := range []string{
+		prefix + "CREATED.ENVOY_NOTIFICATIONS",
+		prefix + "DELETED.ENVOY_NOTIFICATIONS",
+		prefix + "UPDATED.ENVOY_CI_COPIES",
+	} {
+		require.False(t, ciEventsAdmits(webhook.Subscribe, subject), "webhook grant is not literal: %s", subject)
 	}
 }
 

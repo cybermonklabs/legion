@@ -49,7 +49,7 @@ import (
 )
 
 func encodeAnswer(issuer nkeys.KeyPair, req Request, now time.Time, decision Decision, refusal error) (string, error) {
-	inventory, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "EXAMPLE", "PRIV"}, []string{"example-hub", "example-webhook", "example-dispatch", "edge-a"})
+	inventory, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "EXAMPLE", "PRIV"}, []string{"example-hub", "example-webhook", "example-dispatch"})
 	if err != nil {
 		return "", err
 	}
@@ -175,7 +175,6 @@ const (
 	webhookListenerAccount   = "system:serviceaccount:example-ns:example-webhook-listener"
 	daemonAccount            = "system:serviceaccount:example-ns:example-daemon"
 	measureAccount           = "envoy-measure@example-project.iam.gserviceaccount.com"
-	edgeAccount              = "system:serviceaccount:example-ns:example-edge-listener"
 	jsreadAccount            = "system:serviceaccount:example-ns:example-jsread"
 	proofFrontierAccount     = "system:serviceaccount:example-ns:example-proof-frontier"
 	stepdownAccount          = "system:serviceaccount:example-ns:example-stepdown"
@@ -329,9 +328,9 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	}
 	deps := Deps{ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
 	for raw, want := range map[string]Decision{
-		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.ForCallout(dispatchAnswer("example-dispatch")), Owner: natsgrant.DispatchOwner("example-dispatch"), Families: natsgrant.FamilyGrantDispatch, Expires: now.Add(time.Hour), Drawn: true},
-		"listener-token":         {Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true},
-		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: natsgrant.ForCallout(webhookListenerAnswer("example-webhook")), Owner: natsgrant.WebhookListenerOwner("example-webhook"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true},
+		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.ForCallout(dispatchAnswer("example-dispatch")), Owner: natsgrant.DispatchOwner(), Families: natsgrant.FamilyGrantDispatch, Expires: now.Add(time.Hour), Drawn: true},
+		"listener-token":         {Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Owner: natsgrant.SessionListenerOwner(), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true},
+		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: natsgrant.ForCallout(webhookListenerAnswer("example-webhook")), Owner: natsgrant.WebhookListenerOwner(), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true},
 		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.ForCallout(natsgrant.Daemon()), Owner: natsgrant.DaemonOwner(), Expires: now.Add(30 * time.Minute), Drawn: true},
 		"measure-token":          {Name: "measure/" + measureAccount, Grant: natsgrant.ForCallout(natsgrant.Measure()), Expires: now.Add(time.Hour), Drawn: true},
 	} {
@@ -745,9 +744,9 @@ func TestTheAdmittedUserIsNarrowedAndDeniedTheProtectedConsumers(t *testing.T) {
 		streams      []string
 	}{
 		{token: "listener-token", phase: natsgrant.OperatorPhaseReleased,
-			denied: []string{consumerDelete + "delivery-events", control}, kept: []string{consumerDelete + "listener-example-hub"}},
+			denied: []string{consumerCreate + "delivery-events", control}, kept: []string{consumerCreate + "clickhouse-notifications"}},
 		{token: "webhook-listener-token", phase: natsgrant.OperatorPhaseReleased,
-			denied: []string{consumerDelete + "delivery-events", control}, kept: []string{consumerDelete + "listener-example-webhook"}},
+			denied: []string{consumerCreate + "delivery-events", control}, kept: []string{consumerCreate + "listener-ci-repairs"}},
 		{token: "dispatch-token", phase: natsgrant.OperatorPhaseReleased,
 			denied: []string{control}, kept: []string{consumerDelete + "delivery-events"}},
 		{token: "daemon-token", phase: natsgrant.OperatorPhaseReleased,
@@ -939,21 +938,6 @@ func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "consumer-drill/" + account, Grant: natsgrant.ConsumerDrill(), Expires: expires, Drawn: true}, decision)
 }
 
-func TestASessionMoveServiceIsAnsweredWithTheMoveGrant(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	const account = "system:serviceaccount:example-ns:example-session-move"
-	services, err := config.ParseNATSServices("session-move/-/*="+account, boot.Settings{})
-	require.NoError(t, err)
-	expires := now.Add(time.Hour)
-	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
-		"move-token": {account: account, issued: now, expiry: expires},
-	})}
-	decision, err := Decide(t.Context(), deps, services, serviceRequest("move-token"))
-	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "session-move/" + account, Grant: natsgrant.SessionMove(), Families: natsgrant.FamilyGrantSessionMove, Expires: expires, Drawn: true}, decision)
-}
-
 // The session watch is answered with natsgrant.SessionWatch, its owner and nothing broader: from a
 // server of each step this release carries, in CLIENTS, where the step places it; from a server that
 // names no step, in the account that BROKER_NATS_ACCOUNT names, as the other services there are.
@@ -1084,7 +1068,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	}
 }
 
-func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
+func TestADottedMachineIDStartsAndTakesItsAnswers(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
 	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener} {
@@ -1095,75 +1079,11 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 			require.Equal(t, []config.NATSService{{Kind: kind, MachineID: machineID, Account: inCluster(listenerAccount), AllProjects: true, Text: text}}, services)
 			require.Equal(t, string(kind)+"/"+machineID, services[0].Name())
 			grant := serviceGrant(services[0])
-			durable, queue := bus.ListenerDurable(machineID), bus.ListenerQueue(machineID)
-			require.False(t, strings.ContainsAny(durable, ".*> "), "the durable %q is not one token", durable)
-			require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
-			require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
-			require.Contains(t, grant.Subscribe, "notifications.role.> "+queue)
 			require.Contains(t, grant.Subscribe, "_INBOX_envoy.listener.host%2Eexample%2Einternal.legacy.>")
 			_, found := natsgrant.NamesSystemSubject(grant)
 			require.False(t, found)
 		})
 	}
-}
-
-func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
-		"edge-token": {account: edgeAccount, issued: now, expiry: now.Add(time.Hour)},
-	})}
-	for _, test := range []struct {
-		entry    string
-		projects []string
-	}{
-		{entry: "edge-listener/edge-a/PRIV=" + edgeAccount, projects: []string{"PRIV"}},
-		{entry: "edge-listener/edge-a/PRIV,OTHER=" + edgeAccount, projects: []string{"OTHER", "PRIV"}},
-	} {
-		t.Run(test.entry, func(t *testing.T) {
-			services, err := config.ParseNATSServices(test.entry, boot.Settings{})
-			require.NoError(t, err)
-			decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
-			require.NoError(t, err)
-			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: edgeAnswer(t, "edge-a", test.projects...), Owner: natsgrant.ListenerPairOwner("edge-a"), Families: natsgrant.FamilyGrantEdge, Expires: now.Add(time.Hour), Drawn: true}, decision)
-			for _, project := range test.projects {
-				require.Contains(t, decision.Grant.Publish, "notifications.role."+project+".>")
-				require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role."+project+".>")
-			}
-			require.NotContains(t, decision.Grant.Publish, "notifications.role.INFRA.>")
-			require.NotEqual(t, natsgrant.Listener("edge-a", natslayout.StoreAccountWords()), decision.Grant)
-			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, decision.Grant.PublishDeny)
-			require.Nil(t, guard(config.GlobalNATSAccount, decision))
-		})
-	}
-}
-
-func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
-	t.Parallel()
-	const machineID = "host.example.internal"
-	text := "edge-listener/" + machineID + "/PRIV=" + edgeAccount
-	services, err := config.ParseNATSServices(text, boot.Settings{})
-	require.NoError(t, err)
-	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
-	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
-	grant := serviceGrant(services[0])
-	require.Equal(t, edgeAnswer(t, machineID, services[0].Projects...), grant)
-	require.Contains(t, grant.Publish, "envoy.roles.v1.successors.listener.host%2Eexample%2Einternal")
-	durable := bus.ListenerDurable(machineID)
-	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
-	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
-	require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, grant.PublishDeny)
-	require.Nil(t, guard(config.GlobalNATSAccount, Decision{Grant: grant}))
-}
-
-func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
-	t.Parallel()
-	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"*"}})
-	require.Equal(t, natsgrant.Permissions{}, grant)
-	refused := guard(config.GlobalNATSAccount, Decision{Grant: grant})
-	require.NotNil(t, refused)
-	require.Equal(t, labelOpenDirection, refused.Label)
 }
 
 func TestRefusals(t *testing.T) {
@@ -1613,7 +1533,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				want Decision
 			}{
 				{"a session", sessionReq, Decision{Name: "session/ses_a", Grant: natsgrant.ForCallout(sessionAnswer(t, a)), Expires: now.Add(10 * time.Minute)}},
-				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true}},
+				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Owner: natsgrant.SessionListenerOwner(), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true}},
 				{"the hold probe", serviceRequest("probe-token"), Decision{Name: "probe/" + probeAccount, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour), Drawn: true}},
 			}
 			for _, other := range others {

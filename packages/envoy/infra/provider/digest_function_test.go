@@ -22,13 +22,12 @@ func invokeDigest(t *testing.T, authConf string) (p.InvokeResponse, error) {
 	return prov.Invoke(t.Context(), p.InvokeRequest{Token: "envoy-infra:index:declaredGraphDigest", Args: property.NewMap(map[string]property.Value{"authConf": property.New(authConf)})})
 }
 
-func renderedDigestFixture(t *testing.T, step natslayout.Step, machines []string) string {
+func renderedDigestFixture(t *testing.T, step natslayout.Step) string {
 	t.Helper()
 	a := core.Authorization{
-		Layout:       step,
-		EdgeMachines: machines,
-		Users:        []core.User{{Name: "auth", NKey: "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", HasSeed: true, Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}}},
-		Callout:      &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "auth"},
+		Layout:  step,
+		Users:   []core.User{{Name: "auth", NKey: "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", HasSeed: true, Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}}},
+		Callout: &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "auth"},
 	}
 	text, err := a.Render([]string{"graph fixture"})
 	require.NoError(t, err)
@@ -82,7 +81,7 @@ func TestDeclaredGraphDigestUsesTheServedSchema(t *testing.T) {
 			})
 		}
 	})
-	t.Run("digest of a rendered layout follows its accounts and not its edge machines", func(t *testing.T) {
+	t.Run("digest of a rendered layout follows its accounts", func(t *testing.T) {
 		digestOf := func(t *testing.T, text string) string {
 			t.Helper()
 			response, err := invokeDigest(t, text)
@@ -94,9 +93,8 @@ func TestDeclaredGraphDigestUsesTheServedSchema(t *testing.T) {
 		}
 		var digests []string
 		for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
-			layout := renderedDigestFixture(t, step, []string{"one", "host.example"})
+			layout := renderedDigestFixture(t, step)
 			digest := digestOf(t, layout)
-			require.Equal(t, digest, digestOf(t, renderedDigestFixture(t, step, []string{"different", "another.example", "third"})))
 			withoutJetStream := strings.Replace(layout, "jetstream: enabled", "jetstream: false", 1)
 			require.NotEqual(t, layout, withoutJetStream)
 			require.NotEqual(t, digest, digestOf(t, withoutJetStream))

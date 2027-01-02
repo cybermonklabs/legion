@@ -29,15 +29,12 @@ func TestListenerGrantsHoldNoTaskBucketSubjects(t *testing.T) {
 	require.NoError(t, err)
 	for name, grant := range map[string]natsgrant.Permissions{
 		"Listener":            natsgrant.Listener(id, storeWords),
-		"ListenerHost":        natsgrant.ListenerHost(id, storeWords),
 		"WebhookListener":     natsgrant.WebhookListener(id, storeWords),
-		"WebhookListenerHost": natsgrant.WebhookListenerHost(id, storeWords),
 		"Host":                natsgrant.Host(id),
 		"Dispatch":            natsgrant.Dispatch(id, storeWords),
 		"DispatchListener":    natsgrant.DispatchListener(id, storeWords),
 		"SessionPattern":      natsgrant.SessionPattern(),
 		"Session":             session,
-		"Edge":                edge(t, id, "OTHER", "PRIV"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, entry := range slices.Concat(grant.Publish, grant.Subscribe, grant.PublishDeny, grant.SubscribeDeny) {

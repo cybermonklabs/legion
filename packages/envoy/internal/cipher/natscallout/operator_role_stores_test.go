@@ -54,7 +54,7 @@ func TestTheOperatorDeletesTheRoleServicesStores(t *testing.T) {
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	admin, js := r.admin(t)
 	listener := connectService(t, r.url, hourLong(listenerAccount), "")
-	others := []string{"ENVOY_ROLE_MAILBOXES_4", "KV_envoy_role_other", kvBucket(bus.InterestBucket)}
+	others := []string{"ENVOY_ROLE_MAILBOXES_4", "KV_envoy_role_other", kvBucket(bus.CIStateBucket)}
 	subjectOf := func(store string) string { return "role.stores." + store }
 	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare} {
 		t.Run(string(phase), func(t *testing.T) {

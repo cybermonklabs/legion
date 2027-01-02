@@ -38,12 +38,7 @@ func openCIEventsStream(ctx context.Context, conn reconcile.Requester, operatorM
 	}
 	var notMade *bus.StoreNotMadeError
 	step := ciEventsStreamStep(logger, row.Config().Replicas)
-	step.hooks = []startHook{func(_ *startBackoff, err error) hookAnswer {
-		if errors.As(err, &notMade) {
-			return hookStop
-		}
-		return hookPass
-	}}
+	step.hooks = []startHook{func(err error) bool { return errors.As(err, &notMade) }}
 	var unanswered []reconcile.Change
 	runStartStep(step, func() (struct{}, error) {
 		return struct{}{}, ensureCIEventsStream(ctx, conn, row, logger, &unanswered)

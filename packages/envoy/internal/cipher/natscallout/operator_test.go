@@ -226,34 +226,27 @@ func (r *operatorRig) admin(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 func kvBucket(bucket string) string { return "KV_" + bucket }
 
 var (
-	copiedBuckets       = []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket, bus.CIStateBucket}
-	sessionConsumers    = "envoy_session_consumers"
+	copiedBuckets       = []string{bus.CIStateBucket}
 	otherProtected      = []string{bus.LegionAgentBucket, bus.DPoPProofBucket, bus.WebhookRedeliveryBucket}
 	retiredHoldBucketKV = "$KV.envoy_maintenance.hold"
 )
 
-var rigBuckets = slices.Concat(copiedBuckets, []string{sessionConsumers}, otherProtected)
+var rigBuckets = slices.Concat(copiedBuckets, otherProtected)
 
 func (r *operatorRig) makeStreams(t *testing.T, entries, entryBytes, maxConsumers int) nats.JetStreamContext {
 	t.Helper()
 	admin, js := r.admin(t)
 	for _, bucket := range rigBuckets {
 		replicas := 1
-		if bucket == bus.SessionBucket {
+		if bucket == bus.CIStateBucket {
 			replicas = 3
 		}
 		kv := testnats.CreateKeyValueOn(t, admin, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: replicas})
-		if bucket == sessionConsumers {
-			writeWhenRouted(t, "the admin's put of listener.example-hub in "+bucket, func() error {
-				_, err := kv.Put("listener.example-hub", []byte(`{"name":"session-a"}`))
-				return err
-			})
-		}
-		if bucket == bus.SessionBucket {
+		if bucket == bus.CIStateBucket {
 			for index := range entries {
 				value := make([]byte, entryBytes)
 				_, _ = rand.Read(value)
-				key := fmt.Sprintf("ses_%03d", index)
+				key := fmt.Sprintf("entry_%03d", index)
 				writeWhenRouted(t, "the admin's put of "+key+" in "+bucket, func() error {
 					_, err := kv.Put(key, value)
 					return err
@@ -526,58 +519,25 @@ type protectedKey struct {
 
 func putProtectedKey(t *testing.T, js nats.JetStreamContext, key string) protectedKey {
 	t.Helper()
-	kv, err := js.KeyValue(bus.SessionBucket)
+	kv, err := js.KeyValue(bus.CIStateBucket)
 	require.NoError(t, err)
 	var sequence uint64
-	writeWhenRouted(t, "the admin's put of "+key+" in "+bus.SessionBucket, func() error {
+	writeWhenRouted(t, "the admin's put of "+key+" in "+bus.CIStateBucket, func() error {
 		var err error
 		sequence, err = kv.Put(key, []byte("put by the admin"))
 		return err
 	})
-	return protectedKey{subject: "$KV." + bus.SessionBucket + "." + key, sequence: sequence, value: "put by the admin"}
+	return protectedKey{subject: "$KV." + bus.CIStateBucket + "." + key, sequence: sequence, value: "put by the admin"}
 }
 
 func (k protectedKey) checkUnchanged(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
-	msg, err := js.GetLastMsg(kvBucket(bus.SessionBucket), k.subject)
+	msg, err := js.GetLastMsg(kvBucket(bus.CIStateBucket), k.subject)
 	require.NoError(t, err, "read %s", k.subject)
 	if msg.Sequence != k.sequence || string(msg.Data) != k.value {
 		t.Errorf("the protected key %s was written: sequence %d (%q) became sequence %d (%q, headers %v)",
 			k.subject, k.sequence, k.value, msg.Sequence, msg.Data, msg.Header)
 	}
-}
-
-type storedMessage struct {
-	Subject string    `json:"subject"`
-	Seq     uint64    `json:"seq"`
-	Header  []byte    `json:"hdrs"`
-	Data    []byte    `json:"data"`
-	Time    time.Time `json:"time"`
-}
-
-func storedMessages(t *testing.T, nc *nats.Conn, stream string) []storedMessage {
-	t.Helper()
-	var info struct {
-		State struct {
-			FirstSeq uint64 `json:"first_seq"`
-			LastSeq  uint64 `json:"last_seq"`
-		} `json:"state"`
-	}
-	require.NoError(t, json.Unmarshal(succeeds(t, nc, "$JS.API.STREAM.INFO."+stream, nil).raw, &info))
-	var messages []storedMessage
-	for seq := max(info.State.FirstSeq, 1); seq <= info.State.LastSeq; seq++ {
-		answer := answered(t, nc, "$JS.API.STREAM.MSG.GET."+stream, map[string]uint64{"seq": seq})
-		if answer.Error != nil {
-			require.Equal(t, 10037, answer.Error.ErrCode, "%s sequence %d: %s", stream, seq, answer.raw)
-			continue
-		}
-		var got struct {
-			Message storedMessage `json:"message"`
-		}
-		require.NoError(t, json.Unmarshal(answer.raw, &got))
-		messages = append(messages, got.Message)
-	}
-	return messages
 }
 
 func mapped(in []string, f func(string) string) []string {
