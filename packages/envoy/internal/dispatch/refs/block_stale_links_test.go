@@ -331,6 +331,36 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(ctx)
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+			for _, statement := range []string{`
+				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+				select 'block', $2 || '#block-' || i, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+				from generate_series(1, $3::int) as i where $1::uuid is not null
+			`, `
+				insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+				select $1::uuid, 'block-' || i, $2 || '#block-' || i, 'issue', 'CORE-' || i, 'mentions', 1
+				from generate_series(1, $3::int) as i
+			`} {
+				if _, err := tx.Exec(ctx, statement, document, refKey, links); err != nil {
+					t.Fatalf("store the links: %v", err)
+				}
+			}
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+			for _, statement := range []string{`
+				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+				select 'block', $2 || '#block-' || i, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+				from generate_series(1, $3::int) as i where $1::uuid is not null
+			`, `
+				insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+				select $1::uuid, 'block-' || i, $2 || '#block-' || i, 'issue', 'CORE-' || i, 'mentions', 1
+				from generate_series(1, $3::int) as i
+			`} {
+				if _, err := tx.Exec(ctx, statement, document, refKey, links); err != nil {
+					t.Fatalf("store the links: %v", err)
+				}
+			}
+=======
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 			if _, err := tx.Exec(ctx, `
 				insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at)
 				select 'artifact', $1::uuid, '', 'mentions', 'issue', 'CORE-' || i, null, now() from generate_series(1, $2::int) as i

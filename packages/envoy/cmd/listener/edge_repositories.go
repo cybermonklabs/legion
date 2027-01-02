@@ -99,6 +99,7 @@ func (e *edgeRepositories) read(ctx context.Context, project string) ([]string, 
 		return nil, fmt.Errorf("%w: %w", errRepositoriesUnknown, err)
 	}
 	request.Header.Set("Authorization", "Bearer "+bearer)
+	// arch: sends id=listener-broker-repositories in="Envoy listener" to="Secrets broker" via="HTTP or HTTPS" crosses="Allowed repository names for a project at the listener edge" direction="two-way" when="ENVOY_EDGE_PROJECTS"
 	response, err := e.client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("%w: ask the broker: %w", errRepositoriesUnknown, err)

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -353,12 +354,37 @@ func compactSQL(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+type sqlTextWord struct {
+	name      string
+	wholeWord bool
+}
+
+var sqlTextWords = [...]sqlTextWord{
+	{name: "execute", wholeWord: true},
+	{name: "dblink"},
+	{name: "ts_stat"},
+	{name: "ts_rewrite"},
+	{name: "query_to_xml"},
+}
+
 var (
-	runsTextAsSQL    = regexp.MustCompile(`(?i)\bexecute\b|dblink|ts_stat|ts_rewrite|query_to_xml`)
+	runsTextAsSQL    = regexp.MustCompile(sqlTextPattern())
 	languageWord     = regexp.MustCompile(`(?i)\blanguage\b`)
 	readableLanguage = regexp.MustCompile(`\b[lL][aA][nN][gG][uU][aA][gG][eE]\s+(?:[pP][lL][pP][gG])?[sS][qQ][lL](?:[\s;]|$)`)
 	continuedString  = regexp.MustCompile(`'(?:[ \t\f\v]|--[^\n\r]*)*[\n\r](?:[ \t\f\v\n\r]|--[^\n\r]*[\n\r])*'`)
 )
+
+func sqlTextPattern() string {
+	patterns := make([]string, 0, len(sqlTextWords))
+	for _, word := range sqlTextWords {
+		pattern := regexp.QuoteMeta(word.name)
+		if word.wholeWord {
+			pattern = `\b` + pattern + `\b`
+		}
+		patterns = append(patterns, pattern)
+	}
+	return "(?i)" + strings.Join(patterns, "|")
+}
 
 // couldWriteAProjection says whether sql needs the parser to clear it. A statement that writes a
 // projected table names it, unless it runs from text: through EXECUTE, a function that takes SQL
@@ -377,10 +403,9 @@ func couldWriteAProjection(sql string) bool {
 		return true
 	}
 	const longS = 'ſ'
-	if (strings.Contains(lower, "execute") || strings.Contains(lower, "dblink") ||
-		strings.Contains(lower, "ts_stat") || strings.Contains(lower, "ts_rewrite") ||
-		strings.Contains(lower, "query_to_xml") || strings.ContainsRune(sql, longS)) &&
-		runsTextAsSQL.MatchString(sql) {
+	if (slices.ContainsFunc(sqlTextWords[:], func(word sqlTextWord) bool {
+		return strings.Contains(lower, word.name)
+	}) || strings.ContainsRune(sql, longS)) && runsTextAsSQL.MatchString(sql) {
 		return true
 	}
 	return strings.Contains(lower, "language") &&
@@ -962,6 +987,7 @@ var (
 		"create policy dispatch_open_role on %s to dispatch_open using (true) with check (true)", "drop policy dispatch_open_role on %s"}
 	otherTextSource = regexp.MustCompile(`(?i):=|\binto\b`)
 	executedText    = regexp.MustCompile(`(?i)\bexecute\b[^;]*`)
+	requestRolesIn  = regexp.MustCompile(`(?i)create function public\.dispatch_equal_request_roles\(\)`)
 )
 
 func changesOnlyRequestRoles(definition string) bool {
@@ -974,14 +1000,21 @@ func changesOnlyRequestRoles(definition string) bool {
 }
 
 func requestRolesFunction(migration string) string {
-	_, made, _ := strings.Cut(migration, "create function public.dispatch_equal_request_roles()")
-	definition, _, _ := strings.Cut(made, "$$;")
+	at := requestRolesIn.FindStringIndex(migration)
+	if at == nil {
+		return ""
+	}
+	definition, _, _ := strings.Cut(migration[at[1]:], "$$;")
 	return definition
 }
 
 func openRoleRuns(migration, unresolved string) bool {
 	return unresolved == "execute: pg_catalog.format('revoke dispatch_app from dispatch_open granted by %s', held.grantor)" ||
 		unresolved == "execute: change" && changesOnlyRequestRoles(requestRolesFunction(migration))
+}
+
+func changesRolesOfARequest(name, sql string, unresolved []string, i int) bool {
+	return (name == openRoleFile || pgmigrate.IsBaselineText(sql)) && openRoleRuns(sql, unresolved[i]) && !slices.Contains(unresolved[:i], unresolved[i])
 }
 
 func TestSQLProjectionGuardKnowsTheTextsOfTheRequestRoles(t *testing.T) {
@@ -1008,9 +1041,61 @@ func TestSQLProjectionGuardKnowsTheTextsOfTheRequestRoles(t *testing.T) {
 	}
 }
 
+// TestSQLProjectionGuardJudgesTheStatementsOfABaselineByTheirText: a baseline repeats the functions and the blocks of the
+// files it covers under its own name and in pg_dump's capitals, so the name of a judged file can't admit them there.
+func TestSQLProjectionGuardJudgesTheStatementsOfABaselineByTheirText(t *testing.T) {
+	t.Parallel()
+	const marker = "-- pgmigrate:baseline\n"
+	body, err := fs.ReadFile(store.Migrations(), "migrations/"+openRoleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := marker + strings.NewReplacer("create function ", "CREATE FUNCTION ", "\nas $", "\nAS $").Replace(string(body))
+	const requestRoles = "CREATE FUNCTION public.dispatch_equal_request_roles()"
+	for _, tc := range []struct {
+		name, old, replacement string
+		findings               []string
+	}{
+		{"the judged statements", marker, marker, nil},
+		{"a write of a projected table", marker, marker + "delete from public.comments;\n", []string{"delete from comments"}},
+		{"the same statements in a file that is no baseline", marker, "",
+			[]string{"execute: pg_catalog.format('revoke dispatch_app from dispatch_open granted by %s', held.grantor)", "execute: change"}},
+		{"another statement of the request roles", "'drop policy dispatch_open_role on %s'", "'delete from %s'", []string{"execute: change"}},
+		{"one more function that runs a text of the same name", requestRoles,
+			"CREATE FUNCTION public.dispatch_run(change text) returns void language plpgsql as $$ begin execute change; end $$;\n" + requestRoles, []string{"execute: change"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if strings.Count(baseline, tc.old) != 1 {
+				t.Fatalf("the baseline does not hold %q once", tc.old)
+			}
+			sql := strings.Replace(baseline, tc.old, tc.replacement, 1)
+			report, err := inspectSQLForProjectionWrites(sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var findings []string
+			for _, write := range report.writes {
+				if write.held {
+					findings = append(findings, write.clause)
+				}
+			}
+			for i, unresolved := range report.unresolved {
+				if !changesRolesOfARequest("20990101000000_baseline.up.sql", sql, report.unresolved, i) {
+					findings = append(findings, unresolved)
+				}
+			}
+			if !slices.Equal(slices.Sorted(slices.Values(findings)), slices.Sorted(slices.Values(tc.findings))) {
+				t.Errorf("the guard finds %q; want %q", findings, tc.findings)
+			}
+		})
+	}
+}
+
 // TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files of the item vector alter each table that
-// the catalog names meaning_vectors_p_ and a project's key, and no tuple projects such a table. The guard can't read the
-// catalog, so it holds each file to the text that was read. One more text stands here, since a baseline takes each file away.
+// the catalog names meaning_vectors_p_ and a project's key, and the two search files run a select that they build over
+// search_items. The guard can't read such a statement, so it holds each file to the text that was read. One more text
+// stands here, since a baseline takes each file away.
 func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testing.T) {
 	t.Parallel()
 	const standing, fromTheCatalog = "a text that stands here", `do $$

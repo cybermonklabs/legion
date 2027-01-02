@@ -15,16 +15,9 @@ import (
 )
 
 type AnswerSet struct {
-	Status             int
-	Response           any
-	Headers            map[string]string
-	Nullable           bool
-	Advice             any
-	OtherAdvice        []any
-	Also, Refusals     []StatusBody
-	Opaque             string
-	OpaqueContentTypes []string
-	NoETag, TaggedAtV1 string
+	Status   int
+	Response any
+	AnswerForm
 }
 
 type ResponseEntry struct {

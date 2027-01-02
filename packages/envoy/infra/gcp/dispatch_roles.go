@@ -363,8 +363,9 @@ func (p dispatchPodCounts) terms(connections int) []connectionTerm {
 }
 
 type dispatchWorkload struct {
-	term dispatchRoleConnectionTerm
-	pods dispatchPodCounts
+	term    dispatchRoleConnectionTerm
+	pods    dispatchPodCounts
+	subject string
 }
 
 func (w dispatchWorkload) processes() int {
@@ -391,7 +392,7 @@ func dispatchWorkloads(s dispatchSettings, previous map[string]int) iter.Seq[dis
 			if s.migrateStep {
 				migrateJob = dispatchConnectionsPerPod
 			}
-			yield(dispatchWorkload{dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod, migrateJob}, pods})
+			yield(dispatchWorkload{dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod, migrateJob}, pods, fmt.Sprintf("role entry %q", s.hostname)})
 			return
 		}
 		for _, entry := range s.roles {
@@ -405,9 +406,14 @@ func dispatchWorkloads(s dispatchSettings, previous map[string]int) iter.Seq[dis
 			}
 			pods := dispatchRolePods(entry.strategyReplicas, maximum, previous[term.budgetKey(s.hostname)], entry.maxSurge, entry.autoscaler != nil, s.replaceUnderHold)
 			term.PodsAtOneTime = pods.total()
-			if !yield(dispatchWorkload{term, pods}) {
+			if !yield(dispatchWorkload{term, pods, fmt.Sprintf("role entry %q", entry.name)}) {
 				return
 			}
+		}
+		if f := s.signInFrontend; f != nil {
+			pods := dispatchRolePods(f.replicas, f.replicas, previous[f.name], dispatchDefaultMaxSurge, false, s.replaceUnderHold)
+			term := dispatchRoleConnectionTerm{Name: f.name, PodsAtOneTime: pods.total(), ConnectionsPerPod: dispatchRoleDemand(roles.Set(roles.API), nil)}
+			yield(dispatchWorkload{term, pods, fmt.Sprintf("signInFrontend %q", f.name)})
 		}
 	}
 }

@@ -38,16 +38,19 @@ _TABLE_CLASSES = [
     "TestACommentBlockTakesTheProjectThatCommitsWhileItsStampWaits",
     "TestACommentBlockWithoutItsStampLockKeepsTheFormerProject",
     "TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo",
-    "TestARefusedTableIsShownTheTablesNamedLikeIt",
+    "TestAKindLeftInACopyOfTheTemplateFailsItsTest",
     "TestARestampTakesRowsInTheOrderOfTheServersStatements",
-    "TestATableStatementIsRefused",
     "TestCheckInRowSecurityHidesTheIssueFromAnOutsider",
     "TestCheckInRowSecurityStampsInsertsFromBothRequestRoles",
+    "TestEveryKindOfTheViewSaysWhatItIs",
+    "TestEveryNodeTypeSaysWhatItIs",
     "TestEveryTableIsClassedForRowSecurity",
     "TestEveryTableStatesWhatItHolds",
     "TestEveryTableStatesWhereItsProtectionComesFrom",
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
+    "TestOnlyATableWithRowsOfItsOwnHasAStatement",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
+    "TestTheReadOfTheKindsTakesEveryTableThatHasOne",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
     "TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen",
 ]
@@ -119,7 +122,10 @@ go_library(
     ),  # keep
     embedsrcs = glob(["migrations/**"]) + ["busy_tables.txt"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
@@ -217,6 +223,8 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/roles/rolestest",
+        "//packages/envoy/internal/dispatch/statements",
+        "//packages/envoy/internal/dispatch/statements/kindstest",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
@@ -425,6 +433,7 @@ filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/**"]),
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",

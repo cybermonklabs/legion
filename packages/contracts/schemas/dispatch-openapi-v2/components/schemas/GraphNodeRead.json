@@ -88,6 +88,9 @@
         "null"
       ]
     },
+    "moved_to": {
+      "type": "string"
+    },
     "parent": {
       "anyOf": [
         {

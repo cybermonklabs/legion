@@ -750,9 +750,31 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 	other := newParentDocument(t, database, "OTHER", "spec")
 	const noise, hot, dense, chosen = 4000, 12000, 4096, 1000
 	if _, err := database.Pool.Exec(ctx, `
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+		with node as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ('block', $2 || '#noise', 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
+			returning kind, id
+		)
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq, node_kind, node_address)
+		select $1::uuid, 'noise-' || n || '`+suffix+`', $2 || '#noise-' || n, 'issue', 'NOISE-' || n, 'mentions', 1, -7, node.kind, node.id
+		from generate_series(1, $3::int) n cross join node
+	`, document.artifact, document.refKey, noise); err != nil {
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+		with node as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ('block', $2 || '#noise', 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
+			returning kind, id
+		)
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq, node_kind, node_address)
+		select $1::uuid, 'noise-' || n || '`+suffix+`', $2 || '#noise-' || n, 'issue', 'NOISE-' || n, 'mentions', 1, -7, node.kind, node.id
+		from generate_series(1, $3::int) n cross join node
+	`, document.artifact, document.refKey, noise); err != nil {
+=======
 		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, source_seq, created_at)
 		select 'artifact', $1::uuid, 'noise-' || n, 'mentions', 'issue', 'NOISE-' || n, 1, -7, now() from generate_series(1, $2::int) n
 	`, document.artifact, noise); err != nil {
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 		t.Fatalf("store distinct targets for the statistics: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `analyze text_links`); err != nil {
@@ -763,6 +785,48 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+	for _, statement := range []string{`
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select case when block_id = 'destination' then 'ask' else 'block' end,
+		       $2 || '#' || block_id, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+		from (select 'hot-' || n || '` + suffix + `' as block_id from generate_series(1, $3::int) n
+		      union all select 'dense` + suffix + `' union all select 'destination') blocks
+		where $1::uuid is not null and $4::int > 0
+	`, `
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+		select $1::uuid, 'hot-' || n || '` + suffix + `', $2 || '#hot-' || n || '` + suffix + `', 'issue', 'HOT', 'mentions', 1
+		from generate_series(1, $3::int) n
+		union all
+		select $1::uuid, 'dense` + suffix + `', $2 || '#dense` + suffix + `', 'issue', 'DENSE-' || n, 'mentions', 1
+		from generate_series(1, $4::int) n
+	`} {
+		if _, err := tx.Exec(ctx, statement, document.artifact, document.refKey, hot, dense); err != nil {
+			t.Fatalf("store links the target statistics have not seen: %v", err)
+		}
+	}
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+	for _, statement := range []string{`
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select case when block_id = 'destination' then 'ask' else 'block' end,
+		       $2 || '#' || block_id, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+		from (select 'hot-' || n || '` + suffix + `' as block_id from generate_series(1, $3::int) n
+		      union all select 'dense` + suffix + `' union all select 'destination') blocks
+		where $1::uuid is not null and $4::int > 0
+	`, `
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+		select $1::uuid, 'hot-' || n || '` + suffix + `', $2 || '#hot-' || n || '` + suffix + `', 'issue', 'HOT', 'mentions', 1
+		from generate_series(1, $3::int) n
+		union all
+		select $1::uuid, 'dense` + suffix + `', $2 || '#dense` + suffix + `', 'issue', 'DENSE-' || n, 'mentions', 1
+		from generate_series(1, $4::int) n
+	`} {
+		if _, err := tx.Exec(ctx, statement, document.artifact, document.refKey, hot, dense); err != nil {
+			t.Fatalf("store links the target statistics have not seen: %v", err)
+		}
+	}
+=======
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 	if _, err := tx.Exec(ctx, `
 		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at)
 		select 'artifact', $1::uuid, 'hot-' || n, 'mentions', 'issue', 'HOT', 1, now() from generate_series(1, $3::int) n

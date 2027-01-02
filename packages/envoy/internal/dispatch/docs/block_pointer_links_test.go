@@ -226,7 +226,7 @@ func TestATargetsChangeReachesStoredPointersAtOnce(t *testing.T) {
 
 //nolint:paralleltest // it installs pmdoc's process-wide block schema from the store.
 func TestASaveKeepsTheLinksOfAFieldThatANewerBlockSchemaAdds(t *testing.T) {
-	const field = "covers"
+	const field = "invented_covers"
 	if _, declared := graphstore.DeclaredLink(field); declared {
 		t.Fatalf("graphstore declares %q, so this test needs the name of a field that no build has", field)
 	}
@@ -256,8 +256,8 @@ func TestASaveKeepsTheLinksOfAFieldThatANewerBlockSchemaAdds(t *testing.T) {
 
 	writeIndexedDocument(t, database, service, "target", ":::requirement{#r1}\nA requirement.\n:::\n")
 	covering := writeIndexedDocument(t, database, service, "covering",
-		":::requirement{#r2 covers=\"dispatch://CORE-1/artifact/target#b-r1\"}\nA wider requirement.\n:::\n")
-	requireLinksTo(t, database, "a save that uses the field", "CORE-1/target#r1", "covers CORE-1/covering#r2")
+		":::requirement{#r2 "+field+"=\"dispatch://CORE-1/artifact/target#b-r1\"}\nA wider requirement.\n:::\n")
+	requireLinksTo(t, database, "a save that uses the field", "CORE-1/target#r1", field+" CORE-1/covering#r2")
 
 	editIndexedDocument(t, service, covering, model.EditOp{Op: "delete", Block: "r2"})
 	requireLinksTo(t, database, "a save without the block", "CORE-1/target#r1")

@@ -512,6 +512,38 @@ func triggersThatPassOver(t *testing.T, tx pgx.Tx, relation string, events int, 
 	return idle
 }
 
+func projectTriggersThatPassOver(t *testing.T, s *Store, appends string) []string {
+	t.Helper()
+	tx, _ := beginTitlesWrite(t, s, "a save that appends one event")
+	marksOf := func(what, write string) int {
+		t.Helper()
+		if _, err := tx.Exec(t.Context(), `delete from pull_request_item_claim_marks`); err != nil {
+			t.Fatalf("remove the marks before the test can %s: %v", what, err)
+		}
+		if _, err := tx.Exec(t.Context(), write); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		var marks int
+		if err := tx.QueryRow(t.Context(), `select count(*) from pull_request_item_claim_marks`).Scan(&marks); err != nil {
+			t.Fatalf("count the marks of %s: %v", what, err)
+		}
+		return marks
+	}
+	marksOf("store a pull request without a head row", `insert into delivery_pull_requests (repo, number, title, url, author, issue_key)
+		values ('acme/pnode', 7, 'A change', 'https://github.com/acme/pnode/pull/7', 'octocat', 'PNODE-1')`)
+	marksOf("make its repository the project's", `update projects set default_repo = 'acme/pnode' where key = 'PNODE'`)
+	if marks := marksOf("append an event", appends); marks != 0 {
+		t.Errorf("an event of the feed marks %d pull requests, want none", marks)
+	}
+	if marks := marksOf("give the project another repository", `update projects set default_repo = 'acme/elsewhere' where key = 'PNODE'`); marks != 1 {
+		t.Errorf("another default repository marks %d pull requests, want 1", marks)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"projects.projects_item_claims_update"}
+}
+
 func commitTimeTriggersThatStartAnother(t *testing.T, s *Store, idleBehind map[string][]string) map[string][]string {
 	t.Helper()
 	type trigger struct {
@@ -613,7 +645,7 @@ func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 	const feedEvent = `select append_controller_feed('PNODE', 1, 'issue.created', '{"kind":"user","id":"alice"}', '[]', 'Created')`
 	const followLink = "comment_thread_follows.comment_thread_follows_link"
 	idle := map[string][]string{
-		"events.events_controller_feed": eventTriggersThatPassOver(t, s, feedEvent),
+		"events.events_controller_feed": append(eventTriggersThatPassOver(t, s, feedEvent), projectTriggersThatPassOver(t, s, feedEvent)...),
 		followLink:                      followTriggersThatPassOver(t, s),
 	}
 	maps.Copy(idle, triggersThatPassOverAnAgreement(t))

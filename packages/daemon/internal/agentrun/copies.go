@@ -12,8 +12,9 @@ import (
 
 func (r *runner) agent(conn *acpclient.Conn) acp.InitializeResponse {
 	agent := conn.Agent()
-	if _, copies := r.program.(Forker); !copies {
-		agent.AgentCapabilities.SessionCapabilities.Fork = nil
+	session := &agent.AgentCapabilities.SessionCapabilities
+	if program, copies := r.program.(Forker); !copies || !program.Forks(session.Fork) {
+		session.Fork = nil
 	}
 	return agent
 }
@@ -78,7 +79,11 @@ func (a asked) EndCopy(copied string) {
 	a.mu.Lock()
 	delete(a.copies, copied)
 	a.mu.Unlock()
-	if err := session.Delete(a.life); err != nil && a.life.Err() == nil && !errors.Is(err, acpclient.ErrLost) {
+	err := session.Delete(a.life)
+	if errors.Is(err, acpclient.ErrNotOffered) {
+		err = session.Close(a.life)
+	}
+	if err != nil && a.life.Err() == nil && !errors.Is(err, acpclient.ErrLost) {
 		a.log.Error("the copy of a side question is still there", "session", copied, "error", err)
 	}
 }

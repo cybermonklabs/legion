@@ -26,7 +26,11 @@ var (
 
 func reserveForAuthor(t *testing.T, tx pgx.Tx, kind, id string) {
 	t.Helper()
-	if err := graphseedtest.SeedRow(context.Background(), tx, kind, kind, graphstore.Node{
+	supertag := kind
+	if kind == graphstore.TypeDocument.Kind() {
+		supertag = graphstore.TypeDocument.Supertag()
+	}
+	if err := graphseedtest.SeedRow(context.Background(), tx, kind, supertag, graphstore.Node{
 		ID: id, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: privateAuthor, SourceEvent: graphstore.NoEvent,
 	}); err != nil {

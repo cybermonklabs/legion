@@ -413,7 +413,7 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 					when 2 then (select ref_key || '#b1' from artifacts where id = @open_spec::uuid) else md5('replaced-result')::uuid::text end, @base, @bob, 0, true
 			from generate_series(1, 8) n`},
 		{"the findings, risks and constraints", nodes + `
-			select 'block', ` + finding + `, 'finding', ` + visibility + `, ` + state + `, '{}', @base + n * interval '5 hours', ` + author + `, 0, '` + replacedOpenProject + `'
+			select 'block', ` + finding + `, 'block', ` + visibility + `, ` + state + `, '{}', @base + n * interval '5 hours', ` + author + `, 0, '` + replacedOpenProject + `'
 			from generate_series(1, 8) n
 			union all
 			select 'risk', ` + standing("risk") + `, 'risk', ` + visibility + `, ` + state + `, jsonb_build_object('heading', 'Risk ' || n), @base + n * interval '6 hours', ` + author + `, 0, '` + replacedHiddenProject + `'
@@ -444,7 +444,7 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 		{"the risks that reached the person", tuples + `
 			select 'risk', ` + standing("risk") + `, 'delivered_to', 'session', 'replaced-two', @base, @bob, 0, true from generate_series(1, 8, 2) n`},
 		{"nodes of the kinds the list never shows", nodes + `
-			select kind, 'replaced-' || kind || '-' || n, kind, 'project', ` + state + `, '{}', @base, @bob, 0, '` + replacedOpenProject + `'
+			select kind, 'replaced-' || kind || '-' || n, case kind when 'artifact' then 'document' else kind end, 'project', ` + state + `, '{}', @base, @bob, 0, '` + replacedOpenProject + `'
 			from unnest(array['ask', 'message', 'issue', 'artifact', 'block', 'session']) kind, generate_series(1, 6) n`},
 		{"who wrote and received them", tuples + `
 			select kind, 'replaced-' || kind || '-' || n, relation, to_kind, to_id, @base, @bob, 0, true

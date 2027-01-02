@@ -22,6 +22,12 @@ var listedKindMakers = map[string]string{
 	"SchemaLink(field) in internal/dispatch/refs/block_nodes.go, blockPublications":                           "the field of the installed block schema that a stored publication holds",
 	"SchemaLink(field) in internal/dispatch/refs/blocks.go, storedLinks":                                      "the field of the installed block schema that a stored link of a document holds",
 	"SchemaLink(pointer.Attribute) in internal/dispatch/docs/reference_excerpts.go, blockPointers":            "the field of the installed block schema that a block of the version holds",
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+	"SchemaLink(row.kind) in internal/dispatch/graphcensus/backfill_block_refs.go, writeHeldBlockRefs":        "the field of the installed block schema that a stored block reference holds",
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+	"SchemaLink(row.kind) in internal/dispatch/graphcensus/backfill_block_refs.go, writeBlockRefBatch":        "the field of the installed block schema that a stored block reference holds",
+=======
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 	"WithdrawnLink(link.kind) in internal/dispatch/refs/held_document_blocks.go, unheldLinks":                 "the kind of the stored link that no block holds",
 	"WithdrawnLink(link.kind.String()) in internal/dispatch/refs/block_nodes.go, BlockIndexing.planBlockRefs": "the kind of the stored link that the version no longer holds",
 	"WithdrawnLink(link.kind.String()) in internal/dispatch/refs/block_nodes.go, BlockIndexing.rehome":        "the kind of the stored link that moves to another node",

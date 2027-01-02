@@ -142,9 +142,34 @@ func seedCostShapeAlone(ctx context.Context, pool *store.Pool, shape issueReadCo
 	return seeded, nil
 }
 
+const costSeedActor = `{"kind":"user","id":"alice"}`
+
+var costSeedBase = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+func seedCostIssues(ctx context.Context, pool *store.Pool, shape issueReadCostShape) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			insert into projects (key, name, default_assignee, created_at)
+			values ($1, $2, 'alice', $3)
+		`, shape.project, "Cost "+shape.name, costSeedBase.Add(-2*time.Minute)); err != nil {
+			return fmt.Errorf("seed %s (project): %w", shape.name, err)
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into issues (key, project_key, number, title, parent_key, created_by, rank, created_at, updated_at)
+			select $1 || '-' || n, $1, n, 'Cost ' || $2 || ' issue ' || n,
+			       case when n between 3 and 2 + $3 then $1 || '-1' end,
+			       $4::jsonb, 'U', $5, $5
+			from generate_series(1, 2 + $3) n
+		`, shape.project, shape.name, shape.children, costSeedActor, costSeedBase.Add(-time.Minute)); err != nil {
+			return fmt.Errorf("seed %s (issues and children): %w", shape.name, err)
+		}
+		return nil
+	})
+}
+
 func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, specMarkdown string, specUpdate []byte) (seededCostIssue, error) {
-	const actor = `{"kind":"user","id":"alice"}`
-	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	const actor = costSeedActor
+	base := costSeedBase
 	issueKey := shape.project + "-1"
 	hostKey := shape.project + "-2"
 
@@ -165,19 +190,6 @@ func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, spe
 			failed = fmt.Errorf("seed %s (%s): %w", shape.name, what, err)
 		}
 	}
-
-	exec("project", `
-		insert into projects (key, name, default_assignee, created_at)
-		values ($1, $2, 'alice', $3)
-	`, shape.project, "Cost "+shape.name, base.Add(-2*time.Minute))
-
-	exec("issues and children", `
-		insert into issues (key, project_key, number, title, parent_key, created_by, rank, created_at, updated_at)
-		select $1 || '-' || n, $1, n, 'Cost ' || $2 || ' issue ' || n,
-		       case when n between 3 and 2 + $3 then $4 end,
-		       $5::jsonb, 'U', $6, $6
-		from generate_series(1, 2 + $3) n
-	`, shape.project, shape.name, shape.children, issueKey, actor, base.Add(-time.Minute))
 
 	exec("documents", `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
@@ -365,6 +377,8 @@ func TestIssueReadCostDoesNotGrowWithTheIssuesDocuments(t *testing.T) {
 	checkIssueReadCost(t, smallCostShape, mediumCostShape, wideCostShape)
 }
 
+// checkIssueReadCost stores the issues of one shape after another and fills the shapes at the same time. Each new issue takes a
+// lock until its transaction ends, so two transactions that store many can wait for each other.
 func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 	database := storetest.Open(t)
 	sent := &storetest.SentStatements{}
@@ -383,6 +397,11 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 
 	seededAll := make([]seededCostIssue, len(shapes))
 	seedErrors := make([]error, len(shapes))
+	for _, shape := range shapes {
+		if err := seedCostIssues(ctx, database.Pool, shape); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var seeding sync.WaitGroup
 	for index, shape := range shapes {
 		seeding.Go(func() {

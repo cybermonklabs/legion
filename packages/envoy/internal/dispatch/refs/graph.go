@@ -286,9 +286,47 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 // statement's text from its first token, and so drops a comment before it.
 const EdgesTag = "/* refs.Edges */"
 
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+// readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
+// narrow. A read of a message, or of a block of one, is the read of the comment, or the comment's
+// block, with the same id (MovedPostTarget). A document's, comment's or ask's read adds the edges
+// at its blocks — an ask's parts among them (see Query) — and every inbound read lists an item's
+// mention from the block holding it (heldByABlock). A whole-document read lists each citer by its
+// item instead, an ask citing the document from a part included (asksCitingTheDocument). The
+// statement it sends opens with `select` and then EdgesTag.
+//
+// An inbound read's arm over the node's blocks reads the node's current block ids once, and then
+// each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
+// to_id in those ids: the planner does not push that set into the view's arms, so that form read
+// refs by to_kind alone and hash-joined every block of that kind before a semi-join kept the
+// node's own. Measured at --scale 1 with jit off, it took 165 of the 166 ms of the statement for
+// the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
+// anchored document, and it grew with every block link of that kind in the database. The arm over
+// the node itself (nodeEdges) reads the links that the tables of comments, asks, documents and
+// components hold from those tables, by their keys, and the other links from graph_edges by
+// to_kind and to_id, which reach each arm's index.
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+// readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
+// narrow. A read of a message, or of a block of one, is the read of the comment, or the comment's
+// block, with the same id (MovedPostTarget). A document's, comment's or ask's read adds the edges
+// at its blocks — an ask's parts among them (see Query) — and every inbound read lists an item's
+// mention from the block holding it (heldByABlock). A whole-document read lists each citer by its
+// item instead, an ask citing the document from a part included (asksCitingTheDocument). The
+// statement it sends opens with `select` and then EdgesTag.
+//
+// An inbound read's arm over the node's blocks reads the node's current block ids once, and then
+// each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
+// to_id in those ids: the planner does not push that set into the view's arms, so that form read
+// refs by to_kind alone and hash-joined every block of that kind before a semi-join kept the
+// node's own. Measured at --scale 1 with jit off, it took 165 of the 166 ms of the statement for
+// the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
+// anchored document, and it grew with every block link of that kind in the database. The arm over
+// the node itself reads graph_edges by to_kind and to_id, which reach each arm's index.
+=======
 // readEdgeRows reads the rows a query lists, the links of text_links and the edges of graph_ties. A
 // read of a message, or of a block of one, is the read of the comment, or the comment's block, with
 // the same id (MovedPostTarget). The statement it sends opens with `select` and then EdgesTag.
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 //
 // Every arm carries the visibility predicate of the end it answers, bound from the registry
 // (visibility.go) and never applied to the rows in Go: an edge whose far end who may not see is

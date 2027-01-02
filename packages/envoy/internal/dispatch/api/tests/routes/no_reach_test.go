@@ -690,23 +690,51 @@ func olderBuildReadsTheGraph(t *testing.T) {
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+		values ('invented_telepathy', 'a-kind-no-build-knows', 'invented_telepathy', 'project', 'live', now(), '{}'::jsonb, 0)`); err != nil {
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+		values ('telepathy', 'a-kind-no-build-knows', 'telepathy', 'project', 'live', now(), '{}'::jsonb, 0)`); err != nil {
+=======
 		values ('telepathy', 'a-kind-no-build-knows', 'telepathy', 'project', 'live', now(), '{}'::jsonb, 0),
 			('issue', $1, 'issue', 'project', 'live', now(), '{}'::jsonb, 0)
 		on conflict do nothing`, issue.Key); err != nil {
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 		t.Fatalf("write a node of an unknown kind: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+		insert into refs (from_kind, from_id, kind, to_kind, to_id) values
+			('invented_telepathy', 'a-kind-no-build-knows', 'mentions', 'issue', $1),
+			('issue', $1, 'mentions', 'invented_telepathy', 'a-kind-no-build-knows')`, issue.Key); err != nil {
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+		insert into refs (from_kind, from_id, kind, to_kind, to_id) values
+			('telepathy', 'a-kind-no-build-knows', 'mentions', 'issue', $1),
+			('issue', $1, 'mentions', 'telepathy', 'a-kind-no-build-knows')`, issue.Key); err != nil {
+=======
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
 			('telepathy', 'a-kind-no-build-knows', 'changed_by_run', 'issue', $1, now(), '{}'::jsonb, 0, true),
 			('issue', $1, 'changed_by_run', 'telepathy', 'a-kind-no-build-knows', now(), '{}'::jsonb, 0, true)`, issue.Key); err != nil {
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 		t.Fatalf("write the edges of an unknown kind: %v", err)
 	}
 	var listed int
 	if err := database.Pool.QueryRow(ctx, `
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+		select count(*) from graph_edges
+		where (from_kind = 'invented_telepathy' and to_kind = 'issue' and to_id = $1)
+		   or (from_kind = 'issue' and from_id = $1 and to_kind = 'invented_telepathy')`, issue.Key).Scan(&listed); err != nil {
+		t.Fatalf("read the unknown kind's edges out of graph_edges: %v", err)
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+		select count(*) from graph_edges
+		where (from_kind = 'telepathy' and to_kind = 'issue' and to_id = $1)
+		   or (from_kind = 'issue' and from_id = $1 and to_kind = 'telepathy')`, issue.Key).Scan(&listed); err != nil {
+		t.Fatalf("read the unknown kind's edges out of graph_edges: %v", err)
+=======
 		select count(*) from graph_ties
 		where (from_kind = 'telepathy' and to_kind = 'issue' and to_id = $1)
 		   or (from_kind = 'issue' and from_id = $1 and to_kind = 'telepathy')`, issue.Key).Scan(&listed); err != nil {
 		t.Fatalf("read the unknown kind's edges out of graph_ties: %v", err)
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 	}
 	if listed != 2 {
 		t.Fatalf("graph_ties holds %d of the two edges of the unknown kind, so the read below never meets them", listed)

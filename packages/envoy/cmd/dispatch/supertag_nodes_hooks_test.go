@@ -34,7 +34,7 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	file := readBlockSchemaFile(t)
 	drift := &schemaDrift{}
 
-	requireClosedSupertagList(t, ctx, pool)
+	requireSupertagNodesCarryTheBaseAttributes(t, ctx, pool)
 	requireAttributeNodesMatchTheFile(t, ctx, pool, file, drift)
 	requireTheStoreBuildsTheFilesSchema(t, ctx, pool, file, drift)
 	drift.report(t)
@@ -384,8 +384,8 @@ func requireAnUnknownKindIsSkipped(t *testing.T, ctx context.Context, pool *stor
 	if _, err := pool.Exec(ctx, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values
-			('supertag', 'lantern', 'supertag', 'project', 'live', '{}'::jsonb, now(), $1::jsonb, 0),
-			('lantern', 'one', 'lantern', 'project', 'live', '{}'::jsonb, now(), $1::jsonb, 0)
+			('supertag', 'invented_lantern', 'supertag', 'project', 'live', '{}'::jsonb, now(), $1::jsonb, 0),
+			('invented_lantern', 'one', 'invented_lantern', 'project', 'live', '{}'::jsonb, now(), $1::jsonb, 0)
 	`, writer); err != nil {
 		t.Fatalf("add a supertag and a node of a kind this build cannot address: %v", err)
 	}
@@ -394,7 +394,7 @@ func requireAnUnknownKindIsSkipped(t *testing.T, ctx context.Context, pool *stor
 		t.Fatalf("read the schema beside a kind this build cannot address: %v", err)
 	}
 	for _, typ := range built.Types {
-		if typ.Name == "lantern" {
+		if typ.Name == "invented_lantern" {
 			t.Errorf("the reader took the supertag %q, which declares no block type", typ.Name)
 		}
 	}

@@ -46,9 +46,8 @@ func movedTarget(toID string) string {
 				select coalesce(probe.node_id, case when moved.kind = 'block' then moved.id end) as node_id,
 				       case when moved.kind = 'ask' then moved.id end as ask_id,
 				       case when moved.kind = 'ask' then (
-				           select asked_in.ref_key from asks moved_ask
-				           join artifacts asked_in on asked_in.id = moved_ask.block_artifact_id
-				           where moved_ask.id = moved.id::uuid) end as ask_document
+				           select asked_in.ref_key from ` + store.RowByKey(`asks`, `moved_ask`, `id`, `moved.id::uuid`) + `
+				           join artifacts asked_in on asked_in.id = moved_ask.block_artifact_id) end as ask_document
 				from (select (select d.node_id from document_blocks d where d.node_id = ` + toID + ` limit 1) as node_id) probe
 				left join lateral (
 					select reach.kind, reach.id from moved_to_reach(` + toID + `) reach where probe.node_id is null offset 0
@@ -62,9 +61,8 @@ var itemBlockHeld = func() string {
 		arms = append(arms, `select '`+string(item)+`', b.`+tables.item+`::text from `+tables.blocks+` b
 				where r.to_kind = '`+item.BlockKind()+`' and b.node_id = r.to_id and `+itemBlockCurrent)
 	}
-	arms = append(arms, `select 'comment', b.comment_id::text from comment_blocks b
-				where r.to_kind = '`+ItemMessage.BlockKind()+`' and b.node_id = `+commentBlockSpelling(`r.to_id`)+`
-				and `+itemBlockCurrent)
+	arms = append(arms, `select 'comment', b.comment_id::text from `+store.RowByKey(`comment_blocks`, `b`, `node_id`, commentBlockSpelling(`r.to_id`))+`
+				where r.to_kind = '`+ItemMessage.BlockKind()+`' and `+itemBlockCurrent)
 	return `left join lateral (
 				` + strings.Join(arms, `
 				union all
@@ -95,6 +93,17 @@ const closureLinkKinds = "$3"
 
 const closureViewer = "$4"
 
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+type linkParameters struct{ issue, seen, kinds string }
+
+var closureParameters = linkParameters{issue: "$1", seen: closureSeen, kinds: closureLinkKinds}
+
+func blockRefLinked(alias, kinds, declared string) string {
+	return textLink(alias, kinds) + ` and ` + blockRefListedAmong(alias, alias+`.to_id`, declared)
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+func blockRefLinked(alias, declared string) string {
+	return textLink(alias, closureLinkKinds) + ` and ` + blockRefListedAmong(alias, alias+`.to_id`, declared)
+=======
 func linkCounts(alias, address, declared string) string {
 	shown := `when 'artifact' then ` + unhiddenKind(BlockNodeKind, address, closureSeen)
 	for _, item := range itemKinds {
@@ -105,6 +114,7 @@ func linkCounts(alias, address, declared string) string {
 				and (` + alias + `.kind = 'mentions' or ` + alias + `.from_kind <> 'artifact' or block_ref_listed(` + declared + `, ` + alias + `.to_id))
 				and (` + alias + `.block_id = '' or case ` + alias + `.from_kind
 					` + shown + ` end)`
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 }
 
 const declaredTargets = `declared_targets (type, name, seq, targets) as materialized (
@@ -168,7 +178,33 @@ var (
 
 func linksOut(created, kinds string) string {
 	ownItems := make([]string, 0, len(itemKinds))
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+	sources := []string{`select 'artifact', o.id::text from own_documents o where o.visible`}
+	blockLinks := []string{`select 'artifact', o.id::text, r.kind, r.to_kind, r.to_id, r.counts, r.created_at
+			from own_documents o
+			cross join lateral (
+				select r.kind, r.to_kind, r.to_id,
+				       ` + blockRefLinked("r", closureLinkKinds, blockPointerTargets("r")) + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + ` as counts, ` + created + ` as created_at
+				from block_refs r
+				where r.artifact_id = o.id` + kinds + `
+				offset 0
+			) r
+			where o.visible`}
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+	sources := []string{`select 'artifact', o.id::text from own_documents o where o.visible`}
+	blockLinks := []string{`select 'artifact', o.id::text, r.kind, r.to_kind, r.to_id, r.counts, r.created_at
+			from own_documents o
+			cross join lateral (
+				select r.kind, r.to_kind, r.to_id,
+				       ` + blockRefLinked("r", blockPointerTargets("r")) + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + ` as counts, ` + created + ` as created_at
+				from block_refs r
+				where r.artifact_id = o.id` + kinds + `
+				offset 0
+			) r
+			where o.visible`}
+=======
 	sources := []string{`select 'artifact', o.id, o.ref_key from own_documents o where o.visible`}
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		own := `own_` + tables.items
@@ -217,25 +253,126 @@ func linksOut(created, kinds string) string {
 		)` + oneRowPerNode(`(f.node_kind, f.node_id) not in (select x.kind, x.id from own x where x.id is not null)`, movedDocument)
 }
 
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+func linksInto(at linkParameters, created, kinds string) string {
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+func linksIn(viewer func() string, created, kinds string) string {
+=======
 const citingBlock = `holder.ref_key || '#' || r.block_id`
 
 func linksIn(viewer func() string, created, kinds string) string {
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 	ownItems := make([]string, 0, len(itemKinds))
 	targets := []string{
-		`select 'issue', $1::text where ` + unhiddenKind("issue", `$1::text`, closureSeen),
+		`select 'issue', ` + at.issue + `::text where ` + unhiddenKind("issue", at.issue+`::text`, at.seen),
 		`select 'artifact', o.ref_key from own_documents o where o.visible`,
 	}
 	ranges := []string{`select 'block', ` + nodeIDRange(`o.ref_key`) + `, 'artifact', o.ref_key from own_documents o where o.visible`}
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+	byKeys := func(table, columns, from, names string) string {
+		id := `r.to_id`
+		if kinds == onPurpose && slices.Contains(onPurposeIndexed, table) {
+			id += ` collate "C"`
+		}
+		return `select r.*, case r.to_kind when '` + string(ItemMessage) + `' then '` + string(ItemComment) + `' else r.to_kind end, r.to_id
+			from keys k
+			cross join lateral (
+				select ` + columns + `
+				from ` + from + `
+				where r.to_kind = k.kind and ` + id + ` = any(k.ids)` + kinds + `
+				offset 0
+			) r (` + names + `)`
+	}
+	byRange := func(table, columns, from, names string) string {
+		return `select '` + table + `', r.*, g.via_kind, g.via_id
+			from ranges g
+			cross join lateral (
+				select ` + columns + `
+				from ` + from + `
+				where r.to_kind in ` + blockNodeKinds + ` and r.to_kind = g.kind
+				  and r.to_id collate "C" >= g.low and r.to_id collate "C" < g.high` + kinds + `
+				offset 0
+			) r (` + names + `)`
+	}
+	const refsNames, blockNames = `from_kind, from_id, kind, to_kind, to_id, created_at`, `from_kind, from_id, kind, to_kind, to_id, counts, created_at`
+	refsColumns := `r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id`
+	documentColumns := `'artifact', r.artifact_id::text, r.kind, r.to_kind, r.to_id,
+					` + blockRefLinked("r", at.kinds, declaredPointerTargets("r")) + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, at.seen) + `, ` + created
+	blockLinks := []string{byKeys(`block_refs`, documentColumns, `block_refs r`, blockNames)}
+	rangeReads := []string{
+		byRange("refs", refsColumns+`, true, `+created, `refs r`, blockNames),
+		byRange("block_refs", documentColumns, `block_refs r`, blockNames),
+	}
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+	byKeys := func(table, columns, from, names string) string {
+		id := `r.to_id`
+		if kinds == onPurpose && slices.Contains(onPurposeIndexed, table) {
+			id += ` collate "C"`
+		}
+		return `select r.*, case r.to_kind when '` + string(ItemMessage) + `' then '` + string(ItemComment) + `' else r.to_kind end, r.to_id
+			from keys k
+			cross join lateral (
+				select ` + columns + `
+				from ` + from + `
+				where r.to_kind = k.kind and ` + id + ` = any(k.ids)` + kinds + `
+				offset 0
+			) r (` + names + `)`
+	}
+	byRange := func(table, columns, from, names string) string {
+		return `select '` + table + `', r.*, g.via_kind, g.via_id
+			from ranges g
+			cross join lateral (
+				select ` + columns + `
+				from ` + from + `
+				where r.to_kind in ` + blockNodeKinds + ` and r.to_kind = g.kind
+				  and r.to_id collate "C" >= g.low and r.to_id collate "C" < g.high` + kinds + `
+				offset 0
+			) r (` + names + `)`
+	}
+	const refsNames, blockNames = `from_kind, from_id, kind, to_kind, to_id, created_at`, `from_kind, from_id, kind, to_kind, to_id, counts, created_at`
+	refsColumns := `r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id`
+	documentColumns := `'artifact', r.artifact_id::text, r.kind, r.to_kind, r.to_id,
+					` + blockRefLinked("r", declaredPointerTargets("r")) + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + `, ` + created
+	blockLinks := []string{byKeys(`block_refs`, documentColumns, `block_refs r`, blockNames)}
+	rangeReads := []string{
+		byRange("refs", refsColumns+`, true, `+created, `refs r`, blockNames),
+		byRange("block_refs", documentColumns, `block_refs r`, blockNames),
+	}
+=======
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		own := `own_` + tables.items
 		ownItems = append(ownItems, own+` as (
-			select x.id from `+tables.items+` x where x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
+			select x.id from `+tables.items+` x where x.issue_key = `+at.issue+` and `+unhiddenKind(string(item), `x.id::text`, at.seen)+`
 		)`)
 		targets = append(targets, `select '`+string(item)+`', o.id::text from `+own+` o`)
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
+		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
+					` + unhiddenKind(item.BlockKind(), `r.from_node`, at.seen) + `, ` + created
+		from := tables.refs + ` r`
+		blockLinks = append(blockLinks, byKeys(tables.refs, columns, from, blockNames))
+		rangeReads = append(rangeReads, byRange(tables.refs, columns, from, blockNames))
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
+		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
+					` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen) + `, ` + created
+		from := tables.refs + ` r`
+		blockLinks = append(blockLinks, byKeys(tables.refs, columns, from, blockNames))
+		rangeReads = append(rangeReads, byRange(tables.refs, columns, from, blockNames))
+=======
 		ranges = append(ranges, `select '`+graphstore.StoredLinkKind(item.BlockKind())+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 	}
 	ranges = append(ranges, `select '`+ItemMessage.BlockKind()+`', `+nodeIDRange(`'`+string(ItemMessage)+`/' || o.id::text`)+`, '`+string(ItemComment)+`', o.id::text from own_comments o`)
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+	readable := ""
+	if viewer != nil {
+		readable = ` and (r.node_kind = 'artifact' or ` + sourceReadable("r.node_kind", "r.node_id", true, viewer) + `)`
+	}
+=======
 	linked := `
 				select r.from_kind, r.from_id, r.kind, ` + graphstore.FactKindSQL("r.to_kind", "r.to_id") + ` as to_kind, r.to_id, ` + created + ` as created_at
 				from text_links r
@@ -246,10 +383,11 @@ func linksIn(viewer func() string, created, kinds string) string {
 	if viewer != nil {
 		readable = ` and (r.node_kind = 'artifact' or ` + sourceReadable("r.node_kind", "r.node_id", true, viewer) + `)`
 	}
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 	return `
 		with own_documents as (
-			select a.id, a.ref_key, ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + ` as visible
-			from artifacts a where a.issue_key = $1
+			select a.id, a.ref_key, ` + unhiddenKind("artifact", `a.ref_key`, at.seen) + ` as visible
+			from artifacts a where a.issue_key = ` + at.issue + `
 		),
 		` + strings.Join(ownItems, `,
 		`) + `,
@@ -269,6 +407,42 @@ func linksIn(viewer func() string, created, kinds string) string {
 			union all
 			`) + `
 		),
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+		ranged (link_table, from_kind, from_id, kind, to_kind, to_id, counts, created_at, via_kind, via_id) as (
+			select r.* from (
+				` + strings.Join(rangeReads, `
+				union all
+				`) + `
+				offset 0
+			) r (link_table, from_kind, from_id, kind, to_kind, to_id, counts, created_at, via_kind, via_id)
+			where ` + ownBlock(at, `r.to_kind`, `r.to_id`) + `
+		),
+		block_links (from_kind, from_id, kind, to_kind, to_id, counts, created_at, via_kind, via_id) as (
+			` + strings.Join(blockLinks, `
+			union all
+			`) + `
+			union all
+			select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.counts, r.created_at, r.via_kind, r.via_id from ranged r where r.link_table <> 'refs'
+		),
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+		ranged (link_table, from_kind, from_id, kind, to_kind, to_id, counts, created_at, via_kind, via_id) as (
+			select r.* from (
+				` + strings.Join(rangeReads, `
+				union all
+				`) + `
+				offset 0
+			) r (link_table, from_kind, from_id, kind, to_kind, to_id, counts, created_at, via_kind, via_id)
+			where ` + ownBlock(`r.to_kind`, `r.to_id`) + `
+		),
+		block_links (from_kind, from_id, kind, to_kind, to_id, counts, created_at, via_kind, via_id) as (
+			` + strings.Join(blockLinks, `
+			union all
+			`) + `
+			union all
+			select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.counts, r.created_at, r.via_kind, r.via_id from ranged r where r.link_table <> 'refs'
+		),
+=======
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 		links (from_kind, from_id, kind, via_kind, via_id, created_at) as (
 			select r.from_kind, r.from_id, r.kind, case r.to_kind when '` + string(ItemMessage) + `' then '` + string(ItemComment) + `' else r.to_kind end, r.to_id, r.created_at
 			from keys k
@@ -278,6 +452,61 @@ func linksIn(viewer func() string, created, kinds string) string {
 			union all
 			select r.from_kind, r.from_id, r.kind, r.via_kind, r.via_id, r.created_at
 			from (
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+				` + byKeys(`refs`, refsColumns+`, `+created, `refs r`, refsNames) + `
+				union all
+				select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.via_kind, r.via_id from ranged r where r.link_table = 'refs'
+			) r (from_kind, from_id, kind, to_kind, to_id, created_at, via_kind, via_id)
+			where ` + releaseOneEdge("r") + ` and not exists (
+				select 1 from block_links h
+				where r.kind = 'mentions' and h.from_kind = r.from_kind and h.from_id = r.from_id
+				  and h.to_kind = r.to_kind and h.to_id = r.to_id
+			)
+			union all
+			select b.from_kind, b.from_id, b.kind, b.via_kind, b.via_id, b.created_at from block_links b where b.counts
+		)`
+}
+
+// ReferencingItems is the opening of a statement, its common tables down to
+// referencing_items (kind, id, referenced_at): each item outside the issue that links to it, to its
+// content or to a block of that, once, with the time of its newest link. issue, seen and kinds are
+// the placeholders of the issue's key, of VisibilityArg and of pmdoc.LinkKinds. The links are the ones
+// that Closure reads, without those to a node that the reader may not see. The caller tests what the
+// reader may see of the items themselves.
+func ReferencingItems(issue, seen, kinds string) string {
+	return linksInto(linkParameters{issue: issue, seen: seen, kinds: kinds}, linkTime, everyKind) + `,
+		referencing_items (kind, id, referenced_at) as (
+			select l.from_kind, l.from_id, max(l.created_at)
+			from links l
+			where (l.from_kind, l.from_id) not in (
+				select 'artifact', o.id::text from own_documents o
+				union all
+				select t.kind, t.id from targets t where t.kind <> 'artifact'
+			)
+			group by l.from_kind, l.from_id
+		)`
+}
+
+func linksIn(viewer func() string, created, kinds string) string {
+	readable := ""
+	if viewer != nil {
+		readable = ` and (r.node_kind = 'artifact' or ` + sourceReadable("r.node_kind", "r.node_id", true, viewer) + `)`
+	}
+	return linksInto(closureParameters, created, kinds) + `,
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+				` + byKeys(`refs`, refsColumns+`, `+created, `refs r`, refsNames) + `
+				union all
+				select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.via_kind, r.via_id from ranged r where r.link_table = 'refs'
+			) r (from_kind, from_id, kind, to_kind, to_id, created_at, via_kind, via_id)
+			where ` + releaseOneEdge("r") + ` and not exists (
+				select 1 from block_links h
+				where r.kind = 'mentions' and h.from_kind = r.from_kind and h.from_id = r.from_id
+				  and h.to_kind = r.to_kind and h.to_id = r.to_id
+			)
+			union all
+			select b.from_kind, b.from_id, b.kind, b.via_kind, b.via_id, b.created_at from block_links b where b.counts
+		),
+=======
 				select r.*, g.via_kind, g.via_id
 				from ranges g
 				cross join lateral (` + linked + ` and r.to_kind in ` + blockNodeKinds + ` and r.to_kind = g.kind
@@ -288,6 +517,7 @@ func linksIn(viewer func() string, created, kinds string) string {
 			) r
 			where ` + ownBlock(`r.to_kind`, `r.to_id`) + `
 		),
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 		far (node_kind, node_id, kind, via_kind, via_id, created_at) as (
 			select r.node_kind, r.node_id, r.kind, r.via[1], r.via[2], r.created_at
 			from (
@@ -298,29 +528,39 @@ func linksIn(viewer func() string, created, kinds string) string {
 					group by l.from_kind, l.from_id, l.kind
 				) l (from_kind, from_id, kind, via, created_at)
 				left join lateral (
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+					select a.ref_key from ` + store.RowByKey(`artifacts`, `a`, `id`, store.CanonicalUUID(`l.from_id`)) + ` where l.from_kind = 'artifact'` + documentAccess("a", viewer) + ` limit 1
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+					select a.ref_key from artifacts a where l.from_kind = 'artifact' and a.id::text = l.from_id` + documentAccess("a", viewer) + ` limit 1
+=======
 					select a.ref_key from artifacts a where l.from_kind = 'artifact' and a.id = l.from_id` + documentAccess("a", viewer) + ` limit 1
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 				) src on true
 			) r (node_kind, node_id, kind, via, created_at)
 			where r.node_id is not null` + readable + `
 		)` + oneRowPerNode(`(f.node_kind, f.node_id) not in (select own_node.kind, own_node.id from targets own_node where own_node.id is not null)
-		  and (f.node_kind not in `+blockNodeKinds+` or not `+ownBlock(`f.node_kind`, `f.node_id`)+`)`, `null::text`)
+		  and (f.node_kind not in `+blockNodeKinds+` or not `+ownBlock(closureParameters, `f.node_kind`, `f.node_id`)+`)`, `null::text`)
 }
 
-func ownBlock(kindExpr, idExpr string) string {
+func ownBlock(at linkParameters, kindExpr, idExpr string) string {
 	arms := []string{`when '` + BlockNodeKind + `' then exists (
 				select 1 from document_blocks d
 				cross join lateral (select a.ref_key, a.issue_key from artifacts a where a.id = d.artifact_id offset 0) a
-				where d.node_id = ` + idExpr + ` and a.issue_key = $1 and ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + `
+				where d.node_id = ` + idExpr + ` and a.issue_key = ` + at.issue + ` and ` + unhiddenKind("artifact", `a.ref_key`, at.seen) + `
 				offset 0
-			) and ` + unhiddenKind(BlockNodeKind, idExpr, closureSeen)}
+			) and ` + unhiddenKind(BlockNodeKind, idExpr, at.seen)}
 	arm := func(kind string, item ItemKind, node string) {
 		tables, _ := item.tables()
+		block := tables.blocks + ` b`
+		if kind == ItemMessage.BlockKind() {
+			block = store.RowByKey(tables.blocks, `b`, `node_id`, node)
+		}
 		arms = append(arms, `when '`+kind+`' then exists (
-				select 1 from `+tables.blocks+` b
+				select 1 from `+block+`
 				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.`+tables.item+` offset 0) x
-				where b.node_id = `+node+` and `+itemBlockCurrent+` and x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
+				where b.node_id = `+node+` and `+itemBlockCurrent+` and x.issue_key = `+at.issue+` and `+unhiddenKind(string(item), `x.id::text`, at.seen)+`
 				offset 0
-			) and `+unhiddenKind(item.BlockKind(), node, closureSeen))
+			) and `+unhiddenKind(item.BlockKind(), node, at.seen))
 	}
 	for _, item := range itemKinds {
 		arm(item.BlockKind(), item, idExpr)

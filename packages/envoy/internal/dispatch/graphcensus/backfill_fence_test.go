@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -226,3 +227,206 @@ func TestTheBackfillHoldsTheOwnerRowWhileItWaitsForTheOwedRow(t *testing.T) {
 		t.Errorf("the backfill reports %#v for blocks once the owed row was released, want the one block written", blocks)
 	}
 }
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+
+func TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	document := seedPreStoreDocument(t, database, "only")
+	block := document.refKey + "#only"
+	if _, err := Backfill(ctx, database, io.Discard); err != nil {
+		t.Fatalf("backfill the block before its references exist: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+		values ($1::uuid, 'only', $2, 'issue', 'CORE-1', 'mentions', 1),
+		       ($1::uuid, 'only', $2, 'issue', 'CORE-2', 'mentions', 1)
+	`, document.artifactID, block); err != nil {
+		t.Fatalf("write the block's two references: %v", err)
+	}
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the version write: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := store.LockOwner(ctx, holder, store.IssueOwner("CORE-1")); err != nil {
+		t.Fatalf("the version write could not take the owner lock: %v", err)
+	}
+	for _, statement := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{"take the owed row", `select 1 from document_block_versions where artifact_id = $1 for no key update`, []any{document.artifactID}},
+		{"delete the reference", `delete from block_refs where artifact_id = $1 and block_id = 'only' and to_id = 'CORE-1'`, []any{document.artifactID}},
+	} {
+		if _, err := holder.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("the version write could not %s: %v", statement.what, err)
+		}
+	}
+	if err := graphstore.Write(ctx, holder, nil, []graphstore.Tuple{{
+		FromKind: refs.BlockNodeKind, FromID: block, Kind: graphstore.LinkMentions, ToKind: "issue", ToID: "CORE-1",
+		At: time.Now(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: false,
+	}}); err != nil {
+		t.Fatalf("the version write could not retract the mention it dropped: %v", err)
+	}
+
+	pid, answered := startBackfill(t, database)
+	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered); done {
+		t.Fatalf("the backfill answered (report %#v, err %v) without waiting on the version write's locks", early.report, early.err)
+	}
+	waited := lockstep.WaitingStatement(t, database, pid)
+	t.Logf("the backfill waits behind the version write at: %s", waited)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit the version write: %v", err)
+	}
+	report := awaitBackfill(t, answered)
+
+	current, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, block, []string{"mentions"})
+	if err != nil {
+		t.Fatalf("read the block's current mentions: %v", err)
+	}
+	mentioned := make([]string, 0, len(current))
+	for _, tuple := range current {
+		mentioned = append(mentioned, tuple.ToKind+":"+tuple.ToID)
+	}
+	if !slices.Equal(mentioned, []string{"issue:CORE-2"}) {
+		t.Errorf("the block's current mentions are %v, want issue:CORE-2 alone: the mention of issue:CORE-1, whose row a version write deleted while the backfill waited, reads as current with no row behind it",
+			mentioned)
+	}
+	var nodeKind, nodeAddress *string
+	if err := database.Pool.QueryRow(ctx, `
+		select node_kind, node_address from block_refs
+		where artifact_id = $1::uuid and block_id = 'only' and to_id = 'CORE-2'
+	`, document.artifactID).Scan(&nodeKind, &nodeAddress); err != nil {
+		t.Fatalf("read the kept reference back: %v", err)
+	}
+	if nodeKind == nil || *nodeKind != refs.BlockNodeKind || nodeAddress == nil || *nodeAddress != block {
+		t.Errorf("the kept reference names (%v, %v), want (%s, %s)", nodeKind, nodeAddress, refs.BlockNodeKind, block)
+	}
+	if done := reportedKind(t, report, "block_ref"); done.Rows != 1 || done.Tuples != 1 || !done.Complete {
+		t.Errorf("the backfill reports %#v for block references, want 1 row, 1 tuple and the cutover complete", done)
+	}
+	if !strings.HasPrefix(strings.ToLower(waited), lockstep.OwnerLockStatement) {
+		t.Errorf("the backfill waited behind the version write at %q, want the document's owner lock (%q)", waited, lockstep.OwnerLockStatement)
+	}
+}
+
+func TestABackfilledBatchWaitsForItsBusyIssueWithNoConnection(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		run  func(ctx context.Context, database *store.Store) (KindBackfill, error)
+	}{
+		{"of blocks", func(ctx context.Context, database *store.Store) (KindBackfill, error) {
+			return backfillBlocks(ctx, database, refs.BlockIndexMarkingRule)
+		}},
+		{"of comments", backfillComments},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			facts.LetRowsDiffer(t, database.Pool)
+			seedPreStoreDocument(t, database, "kept")
+			if _, err := database.Pool.Exec(context.Background(), `
+				insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Written before the store existed.')
+			`); err != nil {
+				t.Fatalf("write the comment: %v", err)
+			}
+			var done KindBackfill
+			storetest.RequireWaitWithoutConnection(t, database, store.IssueOwner("CORE-1"), "the backfill "+row.name, func(ctx context.Context) (err error) {
+				done, err = row.run(ctx, database)
+				return err
+			})
+			if done.Rows != 1 || !done.Complete {
+				t.Errorf("after the wait the backfill %s wrote %d rows and is complete: %t; want 1 and true", row.name, done.Rows, done.Complete)
+			}
+		})
+	}
+}
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+
+func TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	document := seedPreStoreDocument(t, database, "only")
+	block := document.refKey + "#only"
+	if _, err := Backfill(ctx, database, io.Discard); err != nil {
+		t.Fatalf("backfill the block before its references exist: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+		values ($1::uuid, 'only', $2, 'issue', 'CORE-1', 'mentions', 1),
+		       ($1::uuid, 'only', $2, 'issue', 'CORE-2', 'mentions', 1)
+	`, document.artifactID, block); err != nil {
+		t.Fatalf("write the block's two references: %v", err)
+	}
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the version write: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := store.LockOwner(ctx, holder, store.IssueOwner("CORE-1")); err != nil {
+		t.Fatalf("the version write could not take the owner lock: %v", err)
+	}
+	for _, statement := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{"take the owed row", `select 1 from document_block_versions where artifact_id = $1 for no key update`, []any{document.artifactID}},
+		{"delete the reference", `delete from block_refs where artifact_id = $1 and block_id = 'only' and to_id = 'CORE-1'`, []any{document.artifactID}},
+	} {
+		if _, err := holder.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("the version write could not %s: %v", statement.what, err)
+		}
+	}
+	if err := graphstore.Write(ctx, holder, nil, []graphstore.Tuple{{
+		FromKind: refs.BlockNodeKind, FromID: block, Kind: graphstore.LinkMentions, ToKind: "issue", ToID: "CORE-1",
+		At: time.Now(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: false,
+	}}); err != nil {
+		t.Fatalf("the version write could not retract the mention it dropped: %v", err)
+	}
+
+	pid, answered := startBackfill(t, database)
+	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered); done {
+		t.Fatalf("the backfill answered (report %#v, err %v) without waiting on the version write's locks", early.report, early.err)
+	}
+	waited := lockstep.WaitingStatement(t, database, pid)
+	t.Logf("the backfill waits behind the version write at: %s", waited)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit the version write: %v", err)
+	}
+	report := awaitBackfill(t, answered)
+
+	current, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, block, []string{"mentions"})
+	if err != nil {
+		t.Fatalf("read the block's current mentions: %v", err)
+	}
+	mentioned := make([]string, 0, len(current))
+	for _, tuple := range current {
+		mentioned = append(mentioned, tuple.ToKind+":"+tuple.ToID)
+	}
+	if !slices.Equal(mentioned, []string{"issue:CORE-2"}) {
+		t.Errorf("the block's current mentions are %v, want issue:CORE-2 alone: the mention of issue:CORE-1, whose row a version write deleted while the backfill waited, reads as current with no row behind it",
+			mentioned)
+	}
+	var nodeKind, nodeAddress *string
+	if err := database.Pool.QueryRow(ctx, `
+		select node_kind, node_address from block_refs
+		where artifact_id = $1::uuid and block_id = 'only' and to_id = 'CORE-2'
+	`, document.artifactID).Scan(&nodeKind, &nodeAddress); err != nil {
+		t.Fatalf("read the kept reference back: %v", err)
+	}
+	if nodeKind == nil || *nodeKind != refs.BlockNodeKind || nodeAddress == nil || *nodeAddress != block {
+		t.Errorf("the kept reference names (%v, %v), want (%s, %s)", nodeKind, nodeAddress, refs.BlockNodeKind, block)
+	}
+	if done := reportedKind(t, report, "block_ref"); done.Rows != 1 || done.Tuples != 1 || !done.Complete {
+		t.Errorf("the backfill reports %#v for block references, want 1 row, 1 tuple and the cutover complete", done)
+	}
+	if !strings.HasPrefix(strings.ToLower(waited), lockstep.OwnerLockStatement) {
+		t.Errorf("the backfill waited behind the version write at %q, want the document's owner lock (%q)", waited, lockstep.OwnerLockStatement)
+	}
+}
+=======
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342

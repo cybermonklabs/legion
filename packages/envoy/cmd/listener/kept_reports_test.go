@@ -55,7 +55,7 @@ func newTestReportKeeper(t testing.TB, clk clock.Clock) *reportKeeper {
 
 func newTestWakeReporter(t testing.TB, client *bus.Client) *wakeReporter {
 	t.Helper()
-	return newWakeReporter(newTestReportKeeper(t, clock.Real()), client)
+	return newWakeReporter(newTestReportKeeper(t, clock.Real()), client, wakeStore{})
 }
 
 func publishTestException(client *bus.Client, item contracts.Envelope, reason, recipientSession string) error {
@@ -72,7 +72,7 @@ func publishTestException(client *bus.Client, item contracts.Envelope, reason, r
 }
 
 func publishWakeReport(keeper *reportKeeper, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) {
-	if wake, ok := (wakeStore{}).newWakeReport(keeper, client, logger, report, key, func(context.Context) wakeProject { return project }); ok {
+	if wake, ok := (wakeStore{}).newWakeReport(keeper, client, logger, report, key, func(context.Context) wakeProject { return project }, nil); ok {
 		keeper.send(keeper.lifetime, wake)
 	}
 }
@@ -146,7 +146,7 @@ func newKeptRig(t *testing.T, client *bus.Client) *keptRig {
 		clock:  fake,
 		keeper: keeper,
 		cfg:    listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)), reports: keeper, ledger: dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)},
-		deps:   &listenerDeps{client: client, wakes: newWakeReporter(keeper, client)},
+		deps:   &listenerDeps{client: client, wakes: newWakeReporter(keeper, client, wakeStore{})},
 		logs:   logs,
 	}
 }
@@ -1570,7 +1570,9 @@ func TestListenerReadyWaitsUntriedWhileEveryFirstTryIsTaken(t *testing.T) {
 		rig.deps.wakes.slots <- struct{}{}
 	}
 	next := rig.clock.Now().Add(interval)
-	startListenerReadyReports(t.Context(), rig.deps.wakes, rig.cfg.logger, interval)
+	raising, stopRaising := context.WithCancel(t.Context())
+	defer stopRaising()
+	startListenerReadyReports(raising, rig.deps.wakes, rig.cfg.logger, interval)
 	key := ""
 	for tick := range ticks {
 		rig.clock.AwaitArmedAt(t, fmt.Sprintf("the loop's wait after tick %d", tick), next)
@@ -1582,6 +1584,14 @@ func TestListenerReadyWaitsUntriedWhileEveryFirstTryIsTaken(t *testing.T) {
 		rig.clock.Set(next)
 		next = next.Add(interval)
 	}
+	// A loop that looks once the keeper has sent the report raises another, which waits for a pass
+	// that no later move of the clock brings.
+	rig.clock.AwaitArmedAt(t, "the loop's wait after the last tick", next)
+	stopRaising()
+	testwait.Until(t, "the loop to end", func() ([]time.Time, bool) {
+		armed := rig.clock.Armed()
+		return armed, !slices.ContainsFunc(armed, next.Equal)
+	})
 	rig.nextPass(t)
 	awaitNothingUnsent(t, rig.keeper)
 	if stored := storedWakeCopies(t, rig.client, wakeKindReady, "")[bus.LegionWakeTopic]; len(stored) == 0 || stored[0].msgID != key {

@@ -89,11 +89,11 @@ func seedInbox(t *testing.T) seeded {
 	s.unread, s.read, s.gone = thread(), thread(), thread()
 	exec(t, db, `update user_threads set read_through = now() where login = $1 and thread_id = $2`, alice, s.read)
 	exec(t, db, `update user_threads set read_through = now(), dismissed_at = now() where login = $1 and thread_id = $2`, alice, s.gone)
-	if err := db.Pool.QueryRow(t.Context(), `insert into messages (target, author, body) values ('session:s1', $1, 'Deploy is tonight.') returning id::text`,
+	if err := db.Pool.QueryRow(t.Context(), `insert into comments (direct_session_id, author, body) values ('s1', $1, 'Deploy is tonight.') returning id::text`,
 		map[string]string{"kind": "user", "id": alice}).Scan(&s.agentRoot); err != nil {
 		t.Fatal(err)
 	}
-	exec(t, db, `insert into messages (target, author, body, in_reply_to) values ('session:s1', '{"kind":"session","id":"s1"}', 'Noted.', $1::uuid)`, s.agentRoot)
+	exec(t, db, `insert into comments (direct_session_id, author, body, reply_to, answers) values ('s1', '{"kind":"session","id":"s1"}', 'Noted.', $1::uuid, $1::uuid)`, s.agentRoot)
 	return s
 }
 
@@ -328,27 +328,27 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 		values ('s1', 'CORE'), ('core', 'CORE'), ('secret-1', 'SECRET'), ('secret-2', 'SECRET')`)
 	const each, seen, agents = 5, 6, 4
 	exec(t, s.db, `with asked as (
-			insert into messages (target, author, body)
-			select 'session:' || agent, $1::jsonb, 'Deploy is tonight.'
+			insert into comments (direct_session_id, author, body)
+			select agent, $1::jsonb, 'Deploy is tonight.'
 			from unnest(array['core', 'secret-1', 'secret-2']) agent, generate_series(1, $2)
-			returning id, target
+			returning id, direct_session_id
 		)
-		insert into messages (target, author, body, in_reply_to)
-		select target, jsonb_build_object('kind', 'session', 'id', substr(target, 9)), 'Noted.', id from asked`,
+		insert into comments (direct_session_id, author, body, reply_to, answers)
+		select direct_session_id, jsonb_build_object('kind', 'session', 'id', direct_session_id), 'Noted.', id, id from asked`,
 		map[string]string{"kind": "user", "id": alice}, each)
 	exec(t, s.db, `with asked as (
-			insert into messages (target, author, body)
-			select 'session:' || agent, $1::jsonb, 'Was the deploy fine?' from unnest(array['core', 'secret-1']) agent
-			returning id, target
+			insert into comments (direct_session_id, author, body)
+			select agent, $1::jsonb, 'Was the deploy fine?' from unnest(array['core', 'secret-1']) agent
+			returning id, direct_session_id
 		), replied as (
-			insert into messages (target, author, body, in_reply_to)
-			select target, jsonb_build_object('kind', 'session', 'id', substr(target, 9)), 'It was.', id from asked
-			returning id, target
+			insert into comments (direct_session_id, author, body, reply_to, answers)
+			select direct_session_id, jsonb_build_object('kind', 'session', 'id', direct_session_id), 'It was.', id, id from asked
+			returning id, direct_session_id
 		)
-		insert into user_agent_reply_read (login, session_id, reply_id) select $2, substr(target, 9), id from replied`,
+		insert into user_agent_reply_read (login, session_id, reply_id) select $2, direct_session_id, id from replied`,
 		map[string]string{"kind": "user", "id": alice}, alice)
 	sessions := map[string]string{}
-	rows, err := s.db.Pool.Query(t.Context(), `select id::text, substr(target, 9) from messages where in_reply_to is null and target like 'session:%'`)
+	rows, err := s.db.Pool.Query(t.Context(), `select id::text, direct_session_id from comments where reply_to is null and direct_session_id is not null`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,8 +428,8 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 // TestSeenConversationsAreTheRulesOfAnAnswer: of each of a person's direct posts to agents,
 // SeenConversations and access.ConversationClause answer what access.PostClause answers of an
 // answer from the agent it is addressed to, for each kind of agent that a conversation can be with
-// or begun by and each kind of reader, whether the older build stored the first post as a message
-// or this one stored it as a comment. The first groups the conversations by their parties, the
+// or begun by and each kind of reader, whether the first post is a moved post of an older build or
+// one that this build stored. The first groups the conversations by their parties, the
 // second judges one conversation and the third one post.
 func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	t.Parallel()
@@ -461,8 +461,8 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 			author["act"] = map[string]any{"session": root.writer}
 		}
 		for kept, statement := range map[string]string{
-			"a message": `insert into messages (target, author, body) values ('session:' || $1::text, $2, 'Deploy is tonight.') returning id::text`,
-			"a comment": `insert into comments (direct_session_id, author, body) values ($1, $2, 'Deploy is tonight.') returning id::text`,
+			"a moved post": `insert into comments (direct_session_id, author, body, moved) values ($1, $2, 'Deploy is tonight.', true) returning id::text`,
+			"a comment":    `insert into comments (direct_session_id, author, body) values ($1, $2, 'Deploy is tonight.') returning id::text`,
 		} {
 			var id string
 			if err := s.db.Pool.QueryRow(t.Context(), statement, root.session, author).Scan(&id); err != nil {
@@ -1018,7 +1018,13 @@ func TestReadTakesAnExactStoredCountWithoutReadingTheAsksLinks(t *testing.T) {
 	linksRead := func(mode string) (rows float64, scans []explaintest.ScanRead) {
 		for _, scan := range explaintest.ScanReads(t, explaintest.ExplainBuffered(t, t.Context(), s.db.Pool, asks, mode, "json")) {
 			switch scan.Relation {
+<<<<<<< 8070ef8d88344ac37717fec3ff8ef5c2ddf6e889
+			case "refs", "block_refs", "ask_block_refs", "comment_block_refs":
+||||||| f9254d1281db75fc7a68718569b4eb9b6cb87b37
+			case "refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs":
+=======
 			case "text_links":
+>>>>>>> abac30f31911fe080cf79f8e00c72be0b2c83342
 				rows, scans = rows+scan.RowsRead, append(scans, scan)
 			}
 		}

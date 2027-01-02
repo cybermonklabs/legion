@@ -99,7 +99,7 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 		`, citing, b.id, node(b.id))
 		exec("store block "+b.id+"'s node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $1, 'paragraph', $2, $3, now(), $4::jsonb, 0)
+			values ('block', $1, 'block', $2, $3, now(), $4::jsonb, 0)
 		`, node(b.id), b.visibility, b.state, author)
 	}
 	tuple := func(blockID, kind, toKind, toID string, asserted bool) {
@@ -210,7 +210,7 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 		insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, 'an answer', $3::uuid)
 	`, issue, author, cited)
 
-	mention("future", "x#y", "issue", issue)
+	mention("invented_future", "x#y", "issue", issue)
 
 	return linkSeed{
 		Author: model.Actor{Kind: "user", ID: "alice"},
