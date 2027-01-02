@@ -34,7 +34,7 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 	ctx := context.Background()
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.SeedNearCopyPlanCorpus(t, database, 3000)
-	picked := searchkit.RelatedTermsForTest{}
+	picked := searchkit.RelatedTerms{}
 	quoted := make([]string, 0, 4)
 	for k := range 4 {
 		lexeme := apitest.NearCopyPlanWord(k)

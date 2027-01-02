@@ -102,11 +102,11 @@ func BlockPointerSchema(claimAttributes pmdoc.BlockAttributes) pmdoc.BlockSchema
 
 // EncodeTokenJSON validates n, which need not be a whole document, and answers its token JSON as
 // pmdoc.ValidDocument.TokenJSON does for a document.
-func EncodeTokenJSON(n *pmdoc.Node, blocks *[]pmdoc.TokenSpan) ([]byte, error) {
+func EncodeTokenJSON(n *pmdoc.Node) ([]byte, error) {
 	if err := n.Validate(); err != nil {
 		return nil, err
 	}
-	return pmdoc.ValidDocument{}.BlockTokenJSON(n, blocks)
+	return pmdoc.ValidDocument{}.BlockTokenJSON(n, nil)
 }
 
 // NearestFirst lists every match of quote by its distance from near, the earlier of two as near first.

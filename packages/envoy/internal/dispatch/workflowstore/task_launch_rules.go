@@ -88,6 +88,22 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerg
 	return ready && sameAttemptInputs(expected, a.Inputs)
 }
 
+// LaunchNeedsAssignedChecker checks the implementation type that only the repository could supply.
+// Existing sessions keep the authority they had when they started.
+func (w *TaskWorkflow) LaunchNeedsAssignedChecker(a *TaskAttempt, resolved PlanTask, launch RunLaunch) bool {
+	if w.Plan == nil || !w.NeedsIndependentPass(resolved) || PlanTask(a.Definition).ProducesWork() ||
+		slices.ContainsFunc(a.Launches, func(l AttemptLaunch) bool { return l.Session != "" }) {
+		return false
+	}
+	// The daemon can start the process after typed confirmation and register its session later.
+	if held := a.LatestLaunch(); held != nil && !held.Retired && held.Number == launch.Number &&
+		report.IsProducerTask("", held.RoleType, nil) && w.LaunchHasBinding(a.ID, launch.Number, launch.BindingID) {
+		return false
+	}
+	selected := w.Plan.TaskByKey(a.TaskKey)
+	return selected != nil && !planAttestations(w.Plan)[selected.ID]
+}
+
 func (w *TaskWorkflow) MatchesCurrentInputs(a *TaskAttempt) bool {
 	_, task := w.MatchTask(a.TaskKey)
 	if task == nil || task.TaskKey() != a.TaskKey {
@@ -125,8 +141,13 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		return false
 	}
 	if a.Report == nil {
-		return (latest == nil || latest.Retired) &&
+		return (latest == nil || latest.Retired || latest.Session == "") &&
 			(!sameAttemptInputs(inputs, a.Inputs) || !slices.Equal(w.dependencies[slot.Key].inputs, a.Definition.DependencyInputs))
+	}
+	if w.returnableAttempt(a) && slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+		return slices.Contains(round.Failed, a.ID) && w.roundInputsCurrent(round)
+	}) {
+		return false
 	}
 	if a.PassStands {
 		return false
@@ -146,7 +167,7 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 	// both it can never settle, so it no longer holds the slot. A changed check also releases it to
 	// run again.
 	member := slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
-		return slices.Contains(round.Members, a.ID) && !slices.Contains(round.Released, a.ID)
+		return slices.Contains(round.Members, a.ID) && !slices.Contains(round.Released, a.ID) && w.roundInputsCurrent(round)
 	})
 	return !a.Delivered && (a.Decision != report.TaskWaiting || w.changedCheckAwaitsRun(a) || !w.InputsCurrent(a) && !member)
 }
