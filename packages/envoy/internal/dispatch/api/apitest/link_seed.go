@@ -82,14 +82,9 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 	}
 	blocks := []block{
 		{id: "once", visibility: "project", state: "live"},
-		{id: "twice", visibility: "project", state: "live"},
-		{id: "retracted", visibility: "project", state: "live"},
-		{id: "restated", visibility: "project", state: "live"},
-		{id: "uncarried", visibility: "project", state: "live"},
 		{id: "gone", visibility: "project", state: "gone"},
 		{id: "private", visibility: "author", state: "live"},
 		{id: "pointer", visibility: "project", state: "live"},
-		{id: "legacy", visibility: "project", state: "live"},
 	}
 	node := func(id string) string { return citingRef + "#" + id }
 	for _, b := range blocks {
@@ -102,57 +97,20 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 			values ('block', $1, 'paragraph', $2, $3, now(), $4::jsonb, 0)
 		`, node(b.id), b.visibility, b.state, author)
 	}
-	tuple := func(blockID, kind, toKind, toID string, asserted bool) {
+	link := func(fromKind, fromID, blockID, kind, toKind, toID string) {
 		t.Helper()
-		exec("state a tuple of "+blockID, `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			values ('block', $1, $2, $3, $4, now(), $5::jsonb, 0, $6)
-		`, node(blockID), kind, toKind, toID, author, asserted)
+		exec("link "+toID+" from "+fromKind+" "+blockID, `
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			values ($1, $2::uuid, $3, $4, $5, $6, now())
+		`, fromKind, fromID, blockID, kind, toKind, toID)
 	}
-	carry := func(blockID, kind, toKind, toID string, named bool) {
-		t.Helper()
-		nodeKind, nodeAddress := any(nil), any(nil)
-		if named {
-			nodeKind, nodeAddress = "block", node(blockID)
-		}
-		exec("carry "+blockID+"'s link", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-			values ($1::uuid, $2, $3, $4, $5, $6, 1, $7, $8)
-		`, citing, blockID, node(blockID), toKind, toID, kind, nodeKind, nodeAddress)
-	}
-	tuple("once", "mentions", "issue", issue, true)
-	carry("once", "mentions", "issue", issue, true)
-	tuple("once", "mentions", "ask_block", citedPart, true)
-	carry("once", "mentions", "ask_block", citedPart, true)
-	tuple("once", "mentions", "ask_block", removedCitedPart, true)
-	carry("once", "mentions", "ask_block", removedCitedPart, true)
-	tuple("twice", "mentions", "issue", issue, true)
-	tuple("twice", "mentions", "issue", issue, true)
-	carry("twice", "mentions", "issue", issue, true)
-	tuple("retracted", "mentions", "issue", issue, true)
-	tuple("retracted", "mentions", "issue", issue, false)
-	carry("retracted", "mentions", "issue", issue, true)
-	tuple("restated", "mentions", "issue", issue, true)
-	tuple("restated", "mentions", "issue", issue, false)
-	tuple("restated", "mentions", "issue", issue, true)
-	carry("restated", "mentions", "issue", issue, true)
-	tuple("uncarried", "mentions", "issue", issue, true)
-	tuple("gone", "mentions", "issue", issue, true)
-	carry("gone", "mentions", "issue", issue, true)
-	tuple("private", "mentions", "issue", issue, true)
-	carry("private", "mentions", "issue", issue, true)
-	tuple("pointer", linkSeedPointer, "issue", issue, true)
-	carry("pointer", linkSeedPointer, "issue", issue, true)
-	carry("legacy", "mentions", "issue", issue, false)
-
-	mention := func(fromKind, fromID, toKind, toID string) {
-		t.Helper()
-		exec("mention "+toID+" from "+fromKind, `
-			insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, $3, $4)
-		`, fromKind, fromID, toKind, toID)
-	}
-	mention("artifact", citing, "issue", issue)
-	mention("artifact", plain, "issue", issue)
+	link("artifact", citing, "once", "mentions", "issue", issue)
+	link("artifact", citing, "once", "mentions", "ask_block", citedPart)
+	link("artifact", citing, "once", "mentions", "ask_block", removedCitedPart)
+	link("artifact", citing, "gone", "mentions", "issue", issue)
+	link("artifact", citing, "private", "mentions", "issue", issue)
+	link("artifact", citing, "pointer", linkSeedPointer, "issue", issue)
+	link("artifact", plain, "", "mentions", "issue", issue)
 
 	heldComment := scan("create the comment that holds blocks", `
 		insert into comments (issue_key, author, body) values ($1, $2::jsonb, 'two paragraphs') returning id::text
@@ -168,11 +126,7 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 			        now(), 1, now(), case when $3::int is null then now() end)
 		`, heldComment, b.id, b.position)
 	}
-	exec("cite the issue from the comment's current block", `
-		insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-		values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 'issue', $2, 'mentions')
-	`, heldComment, issue)
-	mention("comment", heldComment, "issue", issue)
+	link("comment", heldComment, "b1", "mentions", "issue", issue)
 
 	privateComment := scan("create the private comment", `
 		insert into comments (issue_key, author, body) values ($1, $2::jsonb, 'only alice sees this') returning id::text
@@ -180,7 +134,7 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 	exec("reserve the private comment for its author", `
 		update graph_nodes set visibility = 'author' where kind = 'comment' and id = $1
 	`, privateComment)
-	mention("comment", privateComment, "issue", issue)
+	link("comment", privateComment, "", "mentions", "issue", issue)
 
 	message := scan("create the message", `
 		insert into messages (issue_key, author, body) values ($1, $2::jsonb, 'a message') returning id::text
@@ -189,29 +143,19 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
 		values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 0, 'paragraph', 'sha', 'excerpt', now(), now())
 	`, message)
-	exec("cite the issue from the message's block", `
-		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-		values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'issue', $2, 'mentions')
-	`, message, issue)
-	mention("message", message, "issue", issue)
+	link("message", message, "b1", "mentions", "issue", issue)
 
-	exec("cite the issue from the citing ask's part", `
-		insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
-		values ($1::uuid, 'seed-1', 'ask/' || $1 || '#seed-1', 'issue', $2, 'mentions')
-	`, citingAsk, issue)
-	mention("ask", citingAsk, "issue", issue)
+	link("ask", citingAsk, "seed-1", "mentions", "issue", issue)
 
 	citer := scan("create the comment citing the ask", `
 		insert into comments (issue_key, author, body) values ($1, $2::jsonb, 'about that ask') returning id::text
 	`, host, author)
-	mention("comment", citer, "ask", cited)
-	mention("comment", citer, "ask_block", citedPart)
-	mention("comment", citer, "ask_block", removedCitedPart)
+	link("comment", citer, "", "mentions", "ask", cited)
+	link("comment", citer, "", "mentions", "ask_block", citedPart)
+	link("comment", citer, "", "mentions", "ask_block", removedCitedPart)
 	exec("reply to the cited ask", `
 		insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, 'an answer', $3::uuid)
 	`, issue, author, cited)
-
-	mention("future", "x#y", "issue", issue)
 
 	return linkSeed{
 		Author: model.Actor{Kind: "user", ID: "alice"},

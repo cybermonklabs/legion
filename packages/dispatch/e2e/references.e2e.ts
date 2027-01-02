@@ -18,7 +18,6 @@ import { coveredPresses } from "./design-audits";
 import { documentEditor } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
 import { issueFootReferences } from "./issue-details";
-import { sql } from "./psql";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 
@@ -396,32 +395,6 @@ test("the count at an issue's foot follows an ask whose question cites it @phone
   await expect(foot.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible({
     timeout: 30_000,
   });
-});
-
-test("an issue's backlinks skip an edge of a node kind this build does not know", async ({
-  page,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  await createProject({ key: "OPS", name: "Operations" });
-  const target = await createIssue({ project: "CORE", title: "Cited by two builds" });
-  const source = await createIssue({ project: "OPS", title: "Citing issue" });
-  await createMessage(source.key, { body: `Waiting on dispatch://${target.key} to land.` });
-  await sql(
-    `insert into refs (from_kind, from_id, to_kind, to_id) values ('future', 'x#y', 'issue', '${target.key}')`
-  );
-
-  await page.goto(`/issues/${target.key}`);
-  const foot = issueFootReferences(page);
-  await foot.getByRole("button", { exact: true, name: "Referenced by" }).click();
-  await expect(foot.getByRole("button", { name: /^Referenced by \(2\)$/ })).toBeVisible();
-  const references = foot.getByRole("region", { name: "Referenced by" });
-  await expect(references).toContainText(`Message · ${source.key}`);
-  await expect(references).toContainText(`Waiting on ${target.key} to land.`);
-  await expectIssueReference(
-    references.locator(`a[data-dispatch-ref="dispatch://${target.key}"]`),
-    target
-  );
-  await expect(references).not.toContainText("Referenced by unavailable.");
 });
 
 test("an Inbox of twenty asks reads no backlinks until a card is opened", async ({ page }) => {

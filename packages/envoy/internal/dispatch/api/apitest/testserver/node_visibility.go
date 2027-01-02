@@ -81,14 +81,14 @@ func SeedPrivateNode(t *testing.T, private bool) apitest.PrivateNodeFixture {
 	apitest.SeedExec(t, database, "the private block's text at version 1", `
 		insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, 1, $3)
 	`, fixture.SpecID, apitest.PrivateBlockID, "A passage about "+apitest.PrivateNodePhrase+".")
-	for _, link := range []struct{ from, fromNode, to string }{
-		{"first", fixture.First, fixture.Private},
-		{apitest.PrivateBlockID, fixture.Private, fixture.Last},
+	for _, link := range []struct{ from, to string }{
+		{"first", fixture.Private},
+		{apitest.PrivateBlockID, fixture.Last},
 	} {
 		apitest.SeedExec(t, database, "a link of the chain", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-			values ($1::uuid, $2, $3, 'block', $4, 'mentions', 1)
-		`, fixture.SpecID, link.from, link.fromNode, link.to)
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			values ('artifact', $1::uuid, $2, 'mentions', 'block', $3, now(), 1)
+		`, fixture.SpecID, link.from, link.to)
 	}
 	if err := database.Pool.QueryRow(ctx, `
 		insert into comments (issue_key, author, body, replies_to_block)
@@ -98,7 +98,7 @@ func SeedPrivateNode(t *testing.T, private bool) apitest.PrivateNodeFixture {
 		t.Fatalf("seed the public comment: %v", err)
 	}
 	apitest.SeedExec(t, database, "the comment's citation of the private block", `
-		insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('comment', $1, 'mentions', 'block', $2)
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ('comment', $1, '', 'mentions', 'block', $2, now())
 	`, fixture.Comment, fixture.Private)
 	author := apitest.PrivateNodeAuthor()
 	var drawn string

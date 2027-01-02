@@ -47,20 +47,8 @@ func (s *referencesAccessSeeder) inventoryScalars() (map[string]*time.Time, map[
 			select 'ask_blocks/' || jsonb_build_array(ask_id, block_id)::text,
 			       jsonb_build_object('created_at', created_at, 'made_at', made_at, 'changed_at', changed_at, 'removed_at', removed_at) from ask_blocks
 			union all
-			select 'refs/' || jsonb_build_array(from_kind, from_id, kind, to_kind, to_id)::text,
-			       jsonb_build_object('created_at', created_at) from refs
-			union all
-			select 'block_refs/' || jsonb_build_array(artifact_id, block_id, kind, to_kind, to_id)::text,
-			       jsonb_build_object('created_at', created_at) from block_refs
-			union all
-			select 'comment_block_refs/' || jsonb_build_array(comment_id, block_id, kind, to_kind, to_id)::text,
-			       jsonb_build_object('created_at', created_at) from comment_block_refs
-			union all
-			select 'message_block_refs/' || jsonb_build_array(message_id, block_id, kind, to_kind, to_id)::text,
-			       jsonb_build_object('created_at', created_at) from message_block_refs
-			union all
-			select 'ask_block_refs/' || jsonb_build_array(ask_id, block_id, kind, to_kind, to_id)::text,
-			       jsonb_build_object('created_at', created_at) from ask_block_refs
+			select 'text_links/' || jsonb_build_array(from_kind, from_id, block_id, kind, to_kind, to_id)::text,
+			       jsonb_build_object('created_at', created_at) from text_links
 			union all
 			select 'issue_links/' || jsonb_build_array(issue_key, kind, target_key)::text,
 			       jsonb_build_object('created_at', created_at) from issue_links
@@ -105,20 +93,8 @@ func (s *referencesAccessSeeder) inventoryScalars() (map[string]*time.Time, map[
 		s.t.Fatalf("read the references seed's stored times: %v", err)
 	}
 	rows, err = tx.Query(s.t.Context(), `
-		select 'refs/' || jsonb_build_array(from_kind, from_id, kind, to_kind, to_id)::text || '/source_seq', source_seq
-		from refs
-		union all
-		select 'block_refs/' || jsonb_build_array(artifact_id, block_id, kind, to_kind, to_id)::text || '/source_seq', source_seq
-		from block_refs
-		union all
-		select 'comment_block_refs/' || jsonb_build_array(comment_id, block_id, kind, to_kind, to_id)::text || '/source_seq', source_seq
-		from comment_block_refs
-		union all
-		select 'message_block_refs/' || jsonb_build_array(message_id, block_id, kind, to_kind, to_id)::text || '/source_seq', source_seq
-		from message_block_refs
-		union all
-		select 'ask_block_refs/' || jsonb_build_array(ask_id, block_id, kind, to_kind, to_id)::text || '/source_seq', source_seq
-		from ask_block_refs`)
+		select 'text_links/' || jsonb_build_array(from_kind, from_id, block_id, kind, to_kind, to_id)::text || '/source_seq', source_seq
+		from text_links`)
 	if err != nil {
 		s.t.Fatalf("inventory the references seed's stored source sequences: %v", err)
 	}

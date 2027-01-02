@@ -14,113 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func doubleCounts(baseline refs.CountStatement) refs.CountStatement {
-	return func(statement, toKind string, excludeKinds []string, one bool) string {
-		return `select to_id, (n * 2)::int from (` +
-			baseline(statement, toKind, excludeKinds, one) + `) doubled(to_id, n)`
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	ctx := context.Background()
-
-	apitest.CreateReferenceAPIProject(t, handler, "SEED")
-	create := func(fields map[string]any) string {
-		t.Helper()
-		fields["project"] = "SEED"
-		return apitest.CreateIssue(t, handler, fields, "alice").Key
-	}
-	issue := create(map[string]any{"title": "Counted by every arm of its backlinks"})
-	create(map[string]any{"title": "Child of the counted issue", "parent": issue})
-	blocked := create(map[string]any{"title": "Waits on the counted issue"})
-	if patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+blocked, map[string]any{
-		"blocked_by": []string{issue},
-	}, "alice"); patched.Code != http.StatusOK {
-		t.Fatalf("block an issue on the counted one: status=%d body=%s", patched.Code, patched.Body.String())
-	}
-	issues := apitest.LinkSeedIssues{
-		Project: "SEED", Issue: issue,
-		Host:      create(map[string]any{"title": "Holds what cites the counted issue"}),
-		CitedAsk:  apitest.CreateIssueAsk(t, handler, issue, "Is this ask cited?"),
-		CitingAsk: apitest.CreateIssueAsk(t, handler, issue, "Does this ask cite the issue?"),
-	}
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the seed's transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	seed := apitest.WriteLinkSeed(t, tx, issues)
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the seed: %v", err)
-	}
-	var now time.Time
-	if err := database.Pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
-		t.Fatalf("read the database's time: %v", err)
-	}
-	cut := asof.CutAt(now)
-
-	atMain := refstest.Main16d6d3e2Statement(t)
-	twice := doubleCounts(atMain)
-	read := func(reader model.Actor, target string, trees bool, rewrite refs.CountStatement) string {
-		t.Helper()
-		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, reader.ID)
-		if trees {
-			request.Header.Set(texttrees.Header, "1")
-		}
-		if rewrite != nil {
-			request = request.WithContext(refs.WithCountStatement(request.Context(), rewrite))
-		}
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s as %s (trees %v): status=%d body=%s", target, reader.ID, trees, response.Code, response.Body.String())
-		}
-		return response.Body.String()
-	}
-
-	for _, reader := range []model.Actor{seed.Author, seed.Reader} {
-		for _, form := range []struct {
-			name   string
-			target string
-			trees  bool
-			live   bool
-		}{
-			{name: "a plain read", target: "/api/v1/issues/" + issue, live: true},
-			{name: "a plain read with trees", target: "/api/v1/issues/" + issue, trees: true, live: true},
-			{name: "a read at a past time", target: testserver.WithAsOf(t, "/api/v1/issues/"+issue, cut)},
-			{name: "a read at a past time with trees", target: testserver.WithAsOf(t, "/api/v1/issues/"+issue, cut), trees: true},
-		} {
-			oracle := read(reader, form.target, form.trees, atMain)
-			if got := read(reader, form.target, form.trees, nil); got != oracle {
-				t.Errorf("%s as %s answered\n%s\nwhere main's statement at 16d6d3e2 answered\n%s", form.name, reader.ID, got, oracle)
-			}
-			control := read(reader, form.target, form.trees, twice)
-			switch {
-			case form.live && control == oracle:
-				t.Errorf("%s as %s answered main's answer at 16d6d3e2 with counts doubled, so the comparison cannot tell a wrong count:\n%s",
-					form.name, reader.ID, control)
-			case !form.live && control != oracle:
-				t.Errorf("%s as %s answered otherwise with counts doubled, though a read at a past time sends no count:\n%s\nwhere main's statement at 16d6d3e2 answered\n%s",
-					form.name, reader.ID, control, oracle)
-			}
-		}
-	}
-}
-
-// A read at a past time sends no count, so the test reads each such form once and checks that no
-// count statement ran; each live read that asks for the count runs one, which shows that the check
-// can see it.
-// If this test fails because it is brittle, delete it.
-func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) {
+func TestAnIssueReadCountsTheLinksThatItsViewerMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
@@ -169,11 +67,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		}
 		return answer.Count
 	}
-	type issueFixture struct {
-		key    string
-		seeded bool
-	}
-	var issues []issueFixture
+	var issues []string
 	for _, name := range []string{"first", "second"} {
 		key := create("Count parity for " + name + " issue")
 		host := create("Sources for " + name + " issue")
@@ -221,9 +115,9 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 				t.Fatalf("create %s block of %s issue: %v", block.id, name, err)
 			}
 			if _, err := database.Pool.Exec(ctx, `
-				insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-				values ($1::uuid, $2, $3, 'issue', $4, 'mentions')
-			`, comment, block.id, node, key); err != nil {
+				insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+				values ('comment', $1::uuid, $2, 'mentions', 'issue', $3, now())
+			`, comment, block.id, key); err != nil {
 				t.Fatalf("link %s block of %s issue: %v", block.id, name, err)
 			}
 			if block.visibility != "" {
@@ -246,58 +140,39 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 					name, who.name, n, before[who.name], added)
 			}
 		}
-		issues = append(issues, issueFixture{key: key, seeded: true})
+		issues = append(issues, key)
 	}
-	issues = append(issues, issueFixture{key: create("An issue without incoming links")})
+	issues = append(issues, create("An issue without incoming links"))
 	var now time.Time
 	if err := database.Pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		t.Fatalf("read the database's time: %v", err)
 	}
 	cut := asof.CutAt(now)
-	before := refstest.Main1c54deaeStatement(t)
-	twice := doubleCounts(before)
 	var counted atomic.Bool
-	noticed := func(statement, toKind string, excludeKinds []string, one bool) string {
+	noticed := func(statement, _ string, _ []string, _ bool) string {
 		counted.Store(true)
-		return before(statement, toKind, excludeKinds, one)
+		return statement
 	}
 	for _, issue := range issues {
 		for _, who := range viewers {
-			for _, noCount := range []bool{false, true} {
-				for _, past := range []bool{false, true} {
-					for _, trees := range []bool{false, true} {
-						target := "/api/v1/issues/" + issue.key
-						if noCount {
-							target += "?referenced_by_count=none"
-						}
-						if past {
-							target = testserver.WithAsOf(t, target, cut)
-						}
-						counted.Store(false)
-						oracle := read(who, target, trees, noticed)
-						if past {
-							if counted.Load() {
-								t.Errorf("GET %s as %s (trees %v): a read at a past time sent a count, so its answer can change with the count's statement", target, who.name, trees)
-							}
-							if noCount && count(oracle) != nil {
-								t.Errorf("GET %s as %s: no-count answer has a count: %s", target, who.name, oracle)
-							}
-							continue
-						}
-						if !noCount && !counted.Load() {
-							t.Errorf("GET %s as %s (trees %v): the live read sent no count through the test's statement, so the check of reads at a past time cannot see one", target, who.name, trees)
-						}
-						got := read(who, target, trees, nil)
-						if got != oracle {
-							t.Errorf("GET %s as %s (trees %v): current answer\n%s\npre-change answer\n%s", target, who.name, trees, got, oracle)
-						}
-						if noCount && count(got) != nil {
-							t.Errorf("GET %s as %s: no-count answer has a count: %s", target, who.name, got)
-						}
-						control := read(who, target, trees, twice)
-						if issue.seeded && control == oracle {
-							t.Errorf("GET %s as %s (trees %v): doubled counts did not change the answer: %s", target, who.name, trees, control)
-						}
+			for _, trees := range []bool{false, true} {
+				for _, form := range []struct {
+					query       string
+					past, count bool
+				}{
+					{count: true},
+					{query: "?referenced_by_count=none"},
+					{past: true},
+					{query: "?referenced_by_count=none", past: true},
+				} {
+					target := "/api/v1/issues/" + issue + form.query
+					if form.past {
+						target = testserver.WithAsOf(t, target, cut)
+					}
+					counted.Store(false)
+					answer := count(read(who, target, trees, noticed))
+					if counted.Load() != form.count || (answer != nil) != form.count {
+						t.Errorf("GET %s as %s (trees %v) ran a count: %t, and answers the count %v, want both: %t", target, who.name, trees, counted.Load(), answer, form.count)
 					}
 				}
 			}

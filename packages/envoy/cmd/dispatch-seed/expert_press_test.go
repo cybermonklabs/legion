@@ -33,7 +33,7 @@ func TestExpertPressSeedProfile(t *testing.T) {
 	}
 	for table, want := range map[string]int{
 		"issues": 16, "artifacts": 110, "asks": 12, "comments": 211, "messages": 35,
-		"refs": 992, "block_refs": 1303, "events": 1671,
+		"text_links": 1395, "events": 1671,
 		"document_blocks": 4460, "artifact_versions": 602,
 	} {
 		if got := counts[table]; got != want {
@@ -48,18 +48,19 @@ func TestExpertPressSeedProfile(t *testing.T) {
 
 	var docRefs, askRefs, commentRefs, messageRefs, repeats int
 	if err := database.Pool.QueryRow(ctx, `
+		with mention as (select from_kind, count(*) as links from text_links group by from_kind, from_id, to_kind, to_id)
 		select count(*) filter (where from_kind = 'artifact'), count(*) filter (where from_kind = 'ask'),
 		       count(*) filter (where from_kind = 'comment'), count(*) filter (where from_kind = 'message'),
-		       (select count(*) - count(distinct (artifact_id, to_kind, to_id)) from block_refs)
-		from refs`).Scan(&docRefs, &askRefs, &commentRefs, &messageRefs, &repeats); err != nil {
+		       sum(links - 1) filter (where from_kind = 'artifact')
+		from mention`).Scan(&docRefs, &askRefs, &commentRefs, &messageRefs, &repeats); err != nil {
 		t.Fatal(err)
 	}
 	if docRefs != 900 || askRefs != 10 || commentRefs != 65 || messageRefs != 17 || repeats != 403 {
-		t.Errorf("stored refs: document=%d ask=%d comment=%d message=%d repeat=%d; want 900, 10, 65, 17, 403",
+		t.Errorf("stored mentions: document=%d ask=%d comment=%d message=%d repeat=%d; want 900, 10, 65, 17, 403",
 			docRefs, askRefs, commentRefs, messageRefs, repeats)
 	}
 
-	rows, err := database.Pool.Query(ctx, `select distinct to_kind, to_id from refs order by 1, 2`)
+	rows, err := database.Pool.Query(ctx, `select distinct to_kind, to_id from text_links order by 1, 2`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func TestExpertPressSeedProfile(t *testing.T) {
 		  (select count(*) from comments c
 		   join comments p on p.id = c.reply_to or c.replies_to_block = 'comment/' || p.id::text || '#b1'
 		   where (c.issue_key, c.artifact_id, c.ask_id) is distinct from (p.issue_key, p.artifact_id, p.ask_id)),
-		  (select count(*) from refs r join artifacts d on d.id::text = r.from_id
+		  (select count(*) from text_links r join artifacts d on d.id = r.from_id
 		   join issues i on i.key = r.to_id join projects p on p.key = i.project_key
 		   where d.ref_key = 'SEED1-1/spec' and r.from_kind = 'artifact' and r.to_kind = 'issue'
 		   and p.visibility = 'private')`).Scan(&longThread, &anchors, &wrongOwners, &privateTargets); err != nil {

@@ -282,7 +282,7 @@ func TestTheSeedsMessageBatchKeepsTheEarlierParsersRemovedBlock(t *testing.T) {
 	}
 	var sessionMentions int
 	if err := f.database.Pool.QueryRow(ctx, `
-		select count(*) from refs where from_kind = 'message' and from_id = $1
+		select count(*) from text_links where from_kind = 'message' and from_id = $1
 		  and to_kind = 'session' and to_id = 'seed-batch-session'
 	`, first.ID).Scan(&sessionMentions); err != nil {
 		t.Fatalf("read the message's session mention: %v", err)

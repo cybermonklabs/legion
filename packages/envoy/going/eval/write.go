@@ -772,17 +772,11 @@ func (w *seedWriter) indexItem(ctx context.Context, kind refs.ItemKind, id, body
 	if _, err := refs.WriteItemWindows(ctx, w.tx, kind, id); err != nil {
 		return fmt.Errorf("write its windows: %w", err)
 	}
-	for _, ref := range text.Refs(located) {
-		target, ok := refs.TargetOf(ref)
-		if !ok {
-			continue
-		}
-		if _, err := w.tx.Exec(ctx, `
-			insert into refs (from_kind, from_id, to_kind, to_id, created_at) values ($1, $2, $3, $4, $5)
-			on conflict (from_kind, from_id, to_kind, to_id) do nothing
-		`, string(kind), id, target.Kind, target.ID, at); err != nil {
-			return fmt.Errorf("its mention of %s %s: %w", target.Kind, target.ID, err)
-		}
+	if err := store.RunWrite(ctx, w.tx, func(b *store.WriteBatch) error {
+		refs.PlanReplaceFrom(nil, string(kind), id, text.Refs(located), &at).Queue(b)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("write its mentions: %w", err)
 	}
 	return nil
 }

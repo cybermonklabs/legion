@@ -37,9 +37,9 @@ var reportTables = []string{
 	"architecture_snapshots", "components", "component_depends",
 	"artifacts", "artifact_versions", "document_blocks", "document_block_texts",
 	"document_block_versions", "document_indexed_versions", "asks", "ask_followers", "ask_blocks",
-	"ask_block_texts", "ask_block_state", "ask_block_refs", "comments",
+	"ask_block_texts", "ask_block_state", "comments",
 	"comment_blocks", "comment_block_texts", "comment_block_state", "messages", "message_blocks",
-	"message_block_state", "refs", "block_refs", "comment_block_refs", "message_block_refs",
+	"message_block_state", "text_links",
 	"events", "embeddings", "embedding_queue", "search_term_stats", "search_term_totals",
 	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
 	"issue_facts", "issue_facts_computed", "issue_filings",
@@ -135,8 +135,7 @@ func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
 		{"asks", s.Asks + s.reader.asks()},
 		{"comments", s.Comments + s.reader.comments()},
 		{"messages", s.Messages + s.reader.messages()},
-		{"refs", s.DocumentMentions + s.AskMentions + s.CommentMentions + s.MessageMentions + 1},
-		{"block_refs", s.DocumentBlockRefs},
+		{"text_links", s.DocumentBlockRefs + s.AskMentions + s.CommentMentions + s.MessageMentions + 1},
 		{"events", s.TotalEvents},
 		{"document_blocks", s.DocumentBlocks},
 		{"artifact_versions", s.Versions},
@@ -318,7 +317,7 @@ func (r *seedRun) distributionReadings(deliveries string) []reading {
 				from counts`},
 			reading{"expert-press blocks per document", `select n || ' blocks=' || count(*)
 				from (select count(*) n from document_blocks group by artifact_id) b group by n order by n`},
-			reading{"expert-press refs by source", `select from_kind || '=' || count(*) from refs group by from_kind order by from_kind`},
+			reading{"expert-press mentions by source", `select from_kind || '=' || count(distinct (from_id, to_kind, to_id)) from text_links group by from_kind order by from_kind`},
 		)
 	}
 	return readings

@@ -592,8 +592,8 @@ func (r *seedRun) writeSessionMention(ctx context.Context, tx pgx.Tx, from, to i
 		return nil
 	}
 	_, err := tx.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-		values ('message', $1, 'session', $2, $3)
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ('message', $1, '', 'mentions', 'session', $2, $3)
 		on conflict do nothing
 	`, r.plan.messages[0].ID, r.plan.sessions[0], r.plan.messages[0].CreatedAt)
 	return err
@@ -633,10 +633,13 @@ func (m *mentionRows) write(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	_, err := tx.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-		select $1, r.id, r.kind, r.target, r.at
-		from unnest($2::text[], $3::text[], $4::text[], $5::timestamptz[]) as r (id, kind, target, at)
-		on conflict (from_kind, from_id, to_kind, to_id) do nothing
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		select $1, r.id, '', 'mentions', r.kind, r.target, r.at
+		from unnest($2::uuid[], $3::text[], $4::text[], $5::timestamptz[]) as r (id, kind, target, at)
+		where not exists (
+			select from text_links l
+			where l.from_kind = $1 and l.from_id = r.id and l.to_kind = r.kind and l.to_id = r.target)
+		on conflict (from_kind, from_id, block_id, kind, to_kind, to_id) do nothing
 	`, m.kind, m.ids, m.kinds, m.targets, m.times)
 	if err != nil {
 		return fmt.Errorf("write %s mentions: %w", m.kind, err)
