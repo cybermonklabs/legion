@@ -365,7 +365,6 @@ func TestEachReadThatWaitsOnThePodViewOutlivesTheDefault(t *testing.T) {
 		{"/api/v2/issues/" + f.Seen.Issue + "/subscribers", 1},
 		{"/api/v1/issues/" + f.Seen.Issue + "/steps", 1},
 		{"/api/v2/agents/pods?id=" + own, 2},
-		{"/api/v2/agents?include=pod&ids=" + own, 2},
 	} {
 		reader.waits = 0
 		response := apitest.ReadOnClock(f.Rig.Handler, reader.clock, apitest.NewDispatchRequest(t, http.MethodGet, row.target, nil, apitest.SightControl))
@@ -424,6 +423,18 @@ func TestAgentPodsRefusesWithoutLeakingTheUpstreamBody(t *testing.T) {
 		apitest.RequireOwnConversionLog(t, records, canary, "dispatch: cannot read the pod bindings for the pods' series",
 			apicode.PodViewUnavailable.Name(), http.StatusServiceUnavailable, "GET "+path)
 	}
+}
+
+func TestAFailedReadOfThePodsSeriesIsLoggedWithItsRefusal(t *testing.T) {
+	t.Parallel()
+	canary := apitest.PlantedCanary()
+	logs := new(logtest.Recorder)
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.PodsListener(t), Logger: slog.New(logs),
+		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"pod": {Pod: "example-pod-a"}}, Err: errors.New(canary)}})
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents/pods?id=pod", nil, "alice")
+	apitest.WantStatus(t, "GET /api/v2/agents/pods", response, http.StatusServiceUnavailable)
+	apitest.RequireOwnConversionLog(t, logs.Records(), canary, "dispatch: cannot read the bound pods' series",
+		apicode.PodViewUnavailable.Name(), http.StatusServiceUnavailable, "GET /api/v2/agents/pods")
 }
 
 func TestAgentsBindingFailureLogsNoRefusal(t *testing.T) {

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A role message that waits in the mail of `envoy-role-service` ends after 72 hours, and its sender is told, also while a listener serves its role. Before, a message that was left there when its group of roles went back to a listener stayed for good, and nobody heard of it. While the move of a group is not finished, no message of its roles ends by its age. `envoy_role_service_unreadable_copies` now counts the messages of a role that a listener serves too.
+time: 2026-12-31T07:00:00Z
+custom:
+  Issue: INFRA-8535

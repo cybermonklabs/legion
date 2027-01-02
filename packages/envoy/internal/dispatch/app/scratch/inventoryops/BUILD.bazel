@@ -9,7 +9,10 @@ go_library(
         "read_remarks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app/scratch/inventoryops",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/platform/absent",

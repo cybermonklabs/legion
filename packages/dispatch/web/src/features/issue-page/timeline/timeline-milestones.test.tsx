@@ -515,6 +515,9 @@ test("on an open issue, an opened milestone offers a due-day box named for it: E
     expect(sent).toEqual([]);
     await user.keyboard("{Enter}");
     await waitFor(() => expect(sent).toHaveLength(1));
+    expect(writesOf(client as QueryClient).rows()).toMatchObject([
+      { label: `Due day of First part on ${TIMELINE_KEY}` },
+    ]);
     expect(sent[0]).toEqual({
       body: { milestones: { m1: { due_date: "2026-12-10" } } },
       method: "PATCH",
@@ -686,6 +689,145 @@ test("an issue whose only work is its milestones, with member issues and no task
   ]);
   try {
     expect(rowKeys(view)).toEqual(["milestone:m1"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+function stateOf(view: RenderResult, id: string) {
+  const row = view.container.querySelector(`[data-timeline-task="milestone:${id}"]`);
+  const glyph = row?.querySelector("[data-timeline-milestone-state]");
+  return {
+    glyph: glyph?.getAttribute("data-timeline-milestone-state"),
+    name: row?.querySelector("[data-timeline-milestone-name]")?.textContent,
+    tone: [...(glyph?.classList ?? [])].filter((one) => one.startsWith("text-")),
+  };
+}
+
+test("a milestone its owner marked blocked starts its words with the reason in the page's amber and a blocked glyph, keeps late in red, and its opened details say who marked it blocked and what its tasks show", async () => {
+  const user = userEvent.setup();
+  const running = timelineTask("b", {
+    estimate_minutes: 10 * 60,
+    needs: ["a"],
+    runs: [timelineRun("implement", -2, null)],
+  });
+  const view = renderWith(timelineRead(TASKS.map((task) => (task.key === "b" ? running : task))), [
+    milestone({
+      due_date: "2026-11-23",
+      status: "blocked",
+      status_note: "Waits for the keys",
+      status_set_at: iso(-24),
+      status_set_by: LEAD,
+      tasks: ["b"],
+    }),
+  ]);
+  try {
+    const due = day(Date.parse("2026-11-23T12:00:00"));
+    const facts = view.container.querySelector("[data-timeline-milestone-facts]");
+    expect(facts?.textContent).toStartWith(
+      `Blocked: Waits for the keys. Late: due ${due}. No estimate.`
+    );
+    expect(
+      [...(facts?.querySelectorAll(".text-page-step") ?? [])].map((one) => one.textContent)
+    ).toEqual(["Blocked:", "Waits for the keys."]);
+    expect(facts?.querySelector(".text-page-failed")?.textContent).toBe(`Late: due ${due}.`);
+    expect(stateOf(view, "m1")).toEqual({
+      glyph: "blocked",
+      name: "Blocked: First part",
+      tone: ["text-page-step"],
+    });
+    await openMilestone(view, user);
+    const details = view.container.querySelector("[data-timeline-milestone-details]")?.textContent;
+    expect(details).toMatch(
+      new RegExp(`Marked blocked by \\S+ on ${day(TIMELINE_NOW - 24 * HOUR)}\\.`, "u")
+    );
+    expect(details).toContain("Its tasks show it under way.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a blocked milestone's row says Blocked once to a screen reader, in its button's name, then the reason, and the reason may break inside a long word", () => {
+  const long = `Needs build-${"x".repeat(160)}`;
+  const view = renderWith(timelineRead(TASKS), [
+    milestone({ due_date: "2026-11-23", status: "blocked", status_note: long, tasks: ["b"] }),
+    milestone({ id: "m2", name: "Second part", order: 1, status: "blocked", tasks: ["c"] }),
+  ]);
+  try {
+    const due = day(Date.parse("2026-11-23T12:00:00"));
+    const first = view.container.querySelector('[data-timeline-task="milestone:m1"]');
+    const second = view.container.querySelector('[data-timeline-task="milestone:m2"]');
+    expect(view.getByRole("button", { name: "Blocked: First part" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Blocked: Second part" })).toBeTruthy();
+    expect(view.getByRole("treeitem", { name: /First part/u })).toBe(first as HTMLElement);
+    expect(
+      view.getByRole("treeitem", {
+        name: new RegExp(`^Blocked: First part ${long}\\. Late: due ${due}\\.(?!.*Blocked)`, "u"),
+      })
+    ).toBe(first as HTMLElement);
+    expect(view.getByRole("treeitem", { name: /^Blocked: Second part(?!.*Blocked)/u })).toBe(
+      second as HTMLElement
+    );
+    const facts = first?.querySelector("[data-timeline-milestone-facts]");
+    expect(facts?.textContent).toStartWith(`Blocked: ${long}. Late: due ${due}.`);
+    const reason = [...(facts?.querySelectorAll(".text-page-step") ?? [])].find((one) =>
+      one.textContent?.includes(long)
+    );
+    expect(reason?.classList.contains("wrap-anywhere")).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an owner's status wins over what the tasks show: under way opens first although no task has started, and the details say who set it and that its tasks show it not started; a milestone with no status says neither", () => {
+  const view = renderWith(timelineRead(TASKS), [
+    milestone({ tasks: ["c"] }),
+    milestone({
+      id: "m2",
+      name: "Second part",
+      order: 1,
+      status: "under_way",
+      status_set_at: iso(-3),
+      status_set_by: LEAD,
+      tasks: ["b"],
+    }),
+  ]);
+  try {
+    expect(stateOf(view, "m2")).toEqual({
+      glyph: "under_way",
+      name: "Under way: Second part",
+      tone: ["text-issue-ring-active"],
+    });
+    expect(stateOf(view, "m1").glyph).toBe("not_started");
+    const group = view.container.querySelector('[data-timeline-task="milestone:m2"]');
+    expect(group?.getAttribute("aria-expanded")).toBe("true");
+    const details = view.container.querySelector("[data-timeline-milestone-details]")?.textContent;
+    expect(details).toMatch(
+      new RegExp(`Marked under way by \\S+ on ${day(TIMELINE_NOW - 3 * HOUR)}\\.`, "u")
+    );
+    expect(details).toContain("Its tasks show it not started.");
+    expect(details).not.toContain("blocked");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a milestone with no tasks whose member issues are all closed is done and says so, not late, although its due day has passed", () => {
+  const view = renderWith(timelineRead([]), [
+    milestone({
+      due_date: "2026-11-23",
+      issue_details: [
+        { closed_at: iso(-30), due_date: null, key: "OTHER-2", status: "done", title: "Build" },
+      ],
+      issues: ["OTHER-2"],
+      omitted_issues: 0,
+    }),
+  ]);
+  try {
+    expect(stateOf(view, "m1").glyph).toBe("done");
+    const facts = view.container.querySelector("[data-timeline-milestone-facts]");
+    expect(facts?.textContent).toBe("All issues closed, not marked done.");
+    expect(facts?.querySelector(".text-page-failed")).toBeNull();
   } finally {
     view.unmount();
   }
