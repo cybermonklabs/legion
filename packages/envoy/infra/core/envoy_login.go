@@ -250,7 +250,6 @@ var envoyLoginWritten = map[string]string{
 	"ENVOY_LOGIN_CIPHER_ACCOUNTS":     "cipher",
 	"ENVOY_LOGIN_CIPHER_PUBLIC_URL":   "cipher",
 	"ENVOY_LOGIN_CIPHER_URL":          "cipher or signInService",
-	"ENVOY_LOGIN_DATABASE_ID":         "databaseId",
 	"ENVOY_LOGIN_HUB_KEYS":            "authCallout and loginUser",
 	"ENVOY_LOGIN_LISTEN_ADDR":         "",
 	"ENVOY_LOGIN_METRICS_LISTEN_ADDR": "",
