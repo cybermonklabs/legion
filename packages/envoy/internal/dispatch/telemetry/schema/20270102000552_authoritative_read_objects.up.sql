@@ -27,17 +27,22 @@ ALTER TABLE events.authoritative_reads
 -- string, or null where the element's is ''), a job the record's run_id, and a run its created_at
 -- (null where the element's is). So a reader that reads a returned object reads the run or job that
 -- the checks counted, and objects holds no key the writer built otherwise. JSONType names a missing
--- key 'Null', so JSONHas tells a null from no key.
+-- key 'Null', so JSONHas tells a null from no key. Each of those integers is at least 0: JSONType
+-- names -1 'Int64' and JSONExtractUInt reads it as 0, so an 'Int64' must read at least 0 with
+-- JSONExtractInt; an integer past Int64's range is 'UInt64'.
 ALTER TABLE events.authoritative_reads
     ADD CONSTRAINT IF NOT EXISTS returned_are_the_listed_objects CHECK empty(returned) OR (length(returned) = length(objects)
         AND arrayAll(i -> isValidJSON(returned[i]) AND JSONType(returned[i]) = 'Object'
-            AND JSONType(returned[i], 'id') IN ('Int64', 'UInt64') AND JSONExtractUInt(returned[i], 'id') = objects[i].id
-            AND JSONType(returned[i], 'run_attempt') IN ('Int64', 'UInt64') AND JSONExtractUInt(returned[i], 'run_attempt') = objects[i].run_attempt
+            AND (JSONType(returned[i], 'id') = 'UInt64' OR (JSONType(returned[i], 'id') = 'Int64' AND JSONExtractInt(returned[i], 'id') >= 0))
+            AND JSONExtractUInt(returned[i], 'id') = objects[i].id
+            AND (JSONType(returned[i], 'run_attempt') = 'UInt64' OR (JSONType(returned[i], 'run_attempt') = 'Int64' AND JSONExtractInt(returned[i], 'run_attempt') >= 0))
+            AND JSONExtractUInt(returned[i], 'run_attempt') = objects[i].run_attempt
             AND JSONType(returned[i], 'status') = 'String' AND JSONExtractString(returned[i], 'status') = objects[i].status
             AND JSONHas(returned[i], 'conclusion') AND if(JSONType(returned[i], 'conclusion') = 'Null', objects[i].conclusion = '',
                 JSONType(returned[i], 'conclusion') = 'String' AND JSONExtractString(returned[i], 'conclusion') = objects[i].conclusion)
             AND (kind != 'workflow_job'
-                OR (JSONType(returned[i], 'run_id') IN ('Int64', 'UInt64') AND JSONExtractUInt(returned[i], 'run_id') = run_id))
+                OR ((JSONType(returned[i], 'run_id') = 'UInt64' OR (JSONType(returned[i], 'run_id') = 'Int64' AND JSONExtractInt(returned[i], 'run_id') >= 0))
+                    AND JSONExtractUInt(returned[i], 'run_id') = run_id))
             AND (kind != 'workflow_run' OR (JSONHas(returned[i], 'created_at') AND if(objects[i].created_at IS NULL,
                 JSONType(returned[i], 'created_at') = 'Null',
                 JSONType(returned[i], 'created_at') = 'String'
@@ -162,11 +167,11 @@ FROM events.delivery_record_objects(repository = {repository:String}, since = {s
 WHERE o.stored_rank < o.listed_rank
 GROUP BY repository, kind, run_id, run_attempt, job_id;
 
--- The top-level fields of each kind's objects that each reader's code reads from its main read, so
--- that a reader takes an object from a record only where GitHub returned each of them; a nested
--- field (head_repository.full_name) counts as its top-level one. They are read from each reader's
--- code at agent-infra commit 0859dd6a. A login or kind with no row here compares no field. A later
--- migration replaces the view to change one.
+-- The top-level fields of each kind's objects that each reader's code reads from its main read (the
+-- listing or the one run's read a record stands in for), so that a reader takes an object from a
+-- record only where GitHub returned each of them; a nested field (head_repository.full_name) counts
+-- as its top-level one. They are read from each reader's code at agent-infra commit 0859dd6a. A
+-- login and kind with no row here answers no record. A later migration replaces the view to change one.
 CREATE OR REPLACE VIEW events.delivery_reader_fields
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT login, kind, arrayJoin(fields) AS field
@@ -179,7 +184,7 @@ FROM VALUES('login String, kind String, fields Array(String)',
         'runner_group_name', 'conclusion', 'name', 'created_at']),
     ('ci_lane_alert', 'workflow_run', ['id', 'status', 'conclusion', 'head_branch', 'head_repository',
         'event', 'display_title', 'actor', 'path', 'head_sha', 'run_attempt', 'node_id',
-        'check_suite_node_id']),
+        'check_suite_node_id', 'created_at']),
     ('ci_lane_alert', 'workflow_job', ['id', 'run_id', 'run_attempt', 'name', 'status', 'conclusion',
         'completed_at', 'steps']),
     ('deploy_state', 'workflow_run', ['id', 'run_attempt', 'status', 'conclusion', 'actor', 'display_title',
@@ -191,20 +196,24 @@ FROM VALUES('login String, kind String, fields Array(String)',
     ('trial_measure', 'workflow_job', ['id', 'name', 'run_id', 'run_attempt', 'head_sha', 'check_run_url',
         'status', 'conclusion']));
 
--- Each object of delivery_record_objects of a kind that login's scope names for the repository,
--- with the fields of that kind the login's code reads (delivery_reader_fields) that the object as
--- GitHub returned it lacks (missing, in order of name), and answers: 1 where the record returned the
--- object and it lacks none. An object whose record returned none lacks each field and answers no
--- reader. A reader takes a run or a job from a record only where answers is 1; where it is 0, the
--- record is no answer for that reader, which sends its main read. login is the login that recorded
--- the read, reader the login the view is read for.
+-- Each object of delivery_record_objects, for the reader login: the fields of its kind that login's
+-- code reads (delivery_reader_fields) where login's scope names the kind for the repository, and
+-- none where it does not; the fields of those that the object as GitHub returned it lacks (missing,
+-- in order of name); and answers, 1 only where the record is complete, returned the object, the
+-- login reads at least one listed field of its kind, and the object lacks none. Each other object
+-- answers 0: of an incomplete record, of a record that returned none (which lacks each field), of a
+-- kind outside the login's scope, or of a kind with no field listed for the login. A reader takes a
+-- run or a job from a record only where answers is 1; where it is 0, the record is no answer for that
+-- reader, which sends its main read. login is the login that recorded the read, reader the login the
+-- view is read for.
 CREATE OR REPLACE VIEW events.delivery_record_answers
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT o.repository AS repository, o.kind AS kind, {login:String} AS reader, o.login AS login, o.read_id AS read_id,
     o.complete AS complete, o.started_at AS started_at, o.run_id AS run_id, o.run_attempt AS run_attempt, o.job_id AS job_id,
-    o.object AS object, arrayFilter(f -> NOT JSONHas(o.object, f), c.fields) AS missing, toUInt8(o.object != '' AND empty(missing)) AS answers
+    o.object AS object, arrayFilter(f -> NOT JSONHas(o.object, f), c.fields) AS missing,
+    toUInt8(o.complete = 1 AND o.object != '' AND notEmpty(c.fields) AND empty(missing)) AS answers
 FROM events.delivery_record_objects(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}) AS o
-INNER JOIN (
+LEFT JOIN (
     SELECT k.kind AS kind, arraySort(groupArrayIf(f.field, f.field != '')) AS fields
     FROM events.delivery_reader_kinds(repository = {repository:String}) AS k
     LEFT JOIN events.delivery_reader_fields AS f ON f.login = k.login AND f.kind = k.kind
