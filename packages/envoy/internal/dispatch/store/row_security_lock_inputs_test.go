@@ -26,7 +26,7 @@ const (
 
 func lockBodyClasses() RowSecurityList {
 	classes := cloneRowSecurityClasses(RowSecurityClasses)
-	for _, name := range []string{"graph_nodes", "graph_tuples", "refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs"} {
+	for _, name := range []string{"graph_nodes", "graph_tuples", "text_links", "message_block_refs"} {
 		table := classes[name]
 		table.Unkeyed, table.Activated = false, true
 		classes[name] = table
@@ -60,7 +60,7 @@ func TestRowSecurityLockBodyRefusesIncompleteSpecifications(t *testing.T) {
 	}{
 		{"unknown child", RowSecurityLockInput{Table: "not_a_row_security_class", Rows: "select 1 as id"}},
 		{"missing child column", RowSecurityLockInput{Table: "graph_nodes", Rows: "select 'x'::text as id, null::text as project_key"}},
-		{"missing owning comment", RowSecurityLockInput{Table: "comment_block_refs", Rows: "select 'comment'::text as to_kind, 'x'::text as to_id"}},
+		{"missing owning message", RowSecurityLockInput{Table: "message_block_refs", Rows: "select 'comment'::text as to_kind, 'x'::text as to_id"}},
 		{"missing request identity", RowSecurityLockInput{Table: "going_request_posts", Rows: "select null::uuid as comment_id, null::uuid as message_id"}},
 		{"whole row", RowSecurityLockInput{Table: "graph_nodes", Rows: "select input.* from unnest(node_ids) input(id)"}},
 		{"duplicate alias", RowSecurityLockInput{Table: "graph_nodes", Rows: "select 'comment'::text as kind, 'x'::text as id, 'y'::text as id"}},
@@ -549,21 +549,10 @@ from unnest(node_kinds, node_ids, node_projects) as input(kind, id, project_key)
 		{Table: "graph_tuples", Rows: `select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)`},
-		{Table: "refs", Rows: `select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
+		{Table: "text_links", Rows: `select input.from_kind, input.from_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
-from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
+from unnest(link_from_kinds, link_from_ids, link_to_kinds, link_to_ids)
   as input(from_kind, from_id, to_kind, to_id)`},
-		{Table: "block_refs", Rows: `select input.artifact_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(document_ids, document_to_kinds, document_to_ids)
-  as input(artifact_id, to_kind, to_id)`},
-		{Table: "ask_block_refs", Rows: `select input.ask_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(ask_ids, ask_to_kinds, ask_to_ids) as input(ask_id, to_kind, to_id)`},
-		{Table: "comment_block_refs", Rows: `select input.comment_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(comment_ids, comment_to_kinds, comment_to_ids)
-  as input(comment_id, to_kind, to_id)`},
 		{Table: "message_block_refs", Rows: `select input.message_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(message_ids, message_to_kinds, message_to_ids)
@@ -576,19 +565,14 @@ from unnest(message_ids, message_to_kinds, message_to_ids)
 	const signature = `public.lock_body_graph(
   node_kinds text[], node_ids text[], node_projects text[],
   tuple_from_kinds text[], tuple_from_ids text[], tuple_kinds text[], tuple_to_kinds text[], tuple_to_ids text[],
-  ref_from_kinds text[], ref_from_ids text[], ref_to_kinds text[], ref_to_ids text[],
-  document_ids uuid[], document_to_kinds text[], document_to_ids text[],
-  ask_ids uuid[], ask_to_kinds text[], ask_to_ids text[],
-  comment_ids uuid[], comment_to_kinds text[], comment_to_ids text[],
+  link_from_kinds text[], link_from_ids uuid[], link_to_kinds text[], link_to_ids text[],
   message_ids uuid[], message_to_kinds text[], message_to_ids text[])`
 	const identity = `public.lock_body_graph(
-  text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],
-  uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[])`
+  text[],text[],text[],text[],text[],text[],text[],text[],text[],uuid[],text[],text[],uuid[],text[],text[])`
 	installLockBodyFunction(t, database, signature, identity, body)
 	request, _ := beginLockBodyRequest(t, ctx, database)
 	const call = `select public.lock_body_graph(
-  '{}','{}','{}','{}','{}','{}','{}','{}','{}','{}','{}','{}',
-  '{}','{}','{}','{}','{}','{}',array[$1::uuid],'{}','{}','{}','{}','{}')`
+  '{}','{}','{}','{}','{}','{}','{}','{}',array['comment'],array[$1::uuid],'{}','{}','{}','{}','{}')`
 	if _, err := request.Exec(ctx, call, lockBodyOlder); err != nil {
 		t.Fatal(err)
 	}

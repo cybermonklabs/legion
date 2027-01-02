@@ -131,7 +131,7 @@ func movedCensusStore(t *testing.T) *store.Store {
 			($1, 'REL-1', jsonb_build_object('kind', 'user', 'id', $3::text), 'A message only its author wrote.'),
 			($2, 'REL-1', jsonb_build_object('kind', 'session', 'id', $4::text), 'A message only its session wrote.')`,
 		movedCensusByPerson, movedCensusBySession, movedCensusPerson, movedCensusSession)
-	if err := db.Migrate(ctx); err != nil {
+	if err := storetest.MigrateToMovedPostsCopy(ctx, db); err != nil {
 		t.Fatalf("migrate the base's messages through release 1: %v", err)
 	}
 
@@ -165,6 +165,12 @@ func movedCensusStore(t *testing.T) *store.Store {
 	}
 	drainMovedCensusBlockIndex(t, service)
 	storetest.CopyMovedPosts(t, db)
+	if err := releasePasses[textLinksReleasePass].Run(ctx, releasePassEnv{Database: db}); err != nil {
+		t.Fatalf("end the copy of the links: %v", err)
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the store whose messages are copied: %v", err)
+	}
 	return db
 }
 

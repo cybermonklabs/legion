@@ -88,10 +88,10 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 	database, classes := openTestStore(t), graphPropagationClasses()
 	facts.LoadHandWrittenRows(t, database.Pool)
 	names := []string{
-		"ask_block_refs", "block_refs", "broadcasts", "comment_block_refs", "delivery_intents", "embedding_window_states", "embeddings",
+		"broadcasts", "delivery_intents", "embedding_window_states", "embeddings",
 		"events", "going_events", "going_request_posts", "going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions",
 		"kept_delivery_expiries", "message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys",
-		"messages", "post_body_history", "refs", "request_keys", "search_items", "search_text_versions", "text_links", "user_agent_thread_dismissed",
+		"messages", "post_body_history", "request_keys", "search_items", "search_text_versions", "text_links", "user_agent_thread_dismissed",
 		"user_threads", "workflow_tuples", "write_suggestions",
 	}
 	var canonical []string
@@ -177,6 +177,11 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 			values ($1::uuid, 1, 'item', jsonb_build_object('kind', 'message', 'id', $2::text))`,
 			`where name = 'item' and data ->> 'id' = '` + closureMessage + `'`, alpha, widened, []any{closureRequest, closureMessage}},
 	}
+	for kind, id := range map[string]string{"message": closureMessage, "message_block": blockID} {
+		children = append(children, child{"message_block_refs", kind + " block reference",
+			`insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1::uuid, $2, 'message-closure/' || $2, $2, $3)`,
+			`where to_kind = '` + kind + `' and to_id = '` + id + `'`, alpha, widened, []any{closureMessage, kind, id}})
+	}
 	for index, kind := range []string{"message", "message_block"} {
 		id := closureMessage
 		if kind == "message_block" {
@@ -186,10 +191,9 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 			child{"graph_nodes", kind + " node", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 				values ($1, $2, $1, 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`,
 				`where kind = '` + kind + `' and id = '` + id + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{kind, id}},
-			child{"refs", kind + " source reference", `insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, 'issue', 'ALPHA-2')`,
-				`where from_kind = '` + kind + `' and from_id = '` + id + `'`, alpha, widened, []any{kind, id}},
-			child{"refs", kind + " target reference", `insert into refs (from_kind, from_id, to_kind, to_id) values ('issue', 'ALPHA-2', $1, $2)`,
-				`where from_kind = 'issue' and to_kind = '` + kind + `' and to_id = '` + id + `'`, alpha, widened, []any{kind, id}},
+			child{"text_links", kind + " target link", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+				values ('comment', $1, '', 'mentions', $2, $3, now())`,
+				`where from_kind = 'comment' and to_kind = '` + kind + `' and to_id = '` + id + `'`, alpha, widened, []any{racedComment, kind, id}},
 			child{"graph_tuples", kind + " target tuple", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 				values ('attribute', 'message-closure', 'mentions', $1, $2, now(), '{"kind":"user","id":"carol"}', 0)`,
 				`where from_kind = 'attribute' and from_id = 'message-closure' and to_kind = '` + kind + `' and to_id = '` + id + `'`, targetAlpha, targetWidened, []any{kind, id}},
@@ -200,18 +204,6 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 				values ('issue', 'ALPHA-2', 'user', 'carol', 'related', $1, $2, $3)`,
 				`where suggested_kind = '` + kind + `' and suggested_id = '` + id + `'`, alpha, widened, []any{index + 1, kind, id}},
 		)
-		for _, ref := range []struct{ table, column, owner string }{
-			{"ask_block_refs", "ask_id", racedAsk}, {"block_refs", "artifact_id", racedFile},
-			{"comment_block_refs", "comment_id", racedComment}, {"message_block_refs", "message_id", closureMessage},
-		} {
-			columns, values := "", ""
-			if ref.table == "block_refs" {
-				columns, values = ", created_version", ", 1"
-			}
-			children = append(children, child{ref.table, kind + " block reference",
-				"insert into " + ref.table + " (" + ref.column + ", block_id, from_node, to_kind, to_id" + columns + ") values ($1::uuid, $2, 'message-closure/' || $2, $2, $3" + values + ")",
-				`where to_kind = '` + kind + `' and to_id = '` + id + `'`, alpha, widened, []any{ref.owner, kind, id}})
-		}
 	}
 	children = append(children,
 		child{"graph_tuples", "live source tuple", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
