@@ -105,31 +105,19 @@ func ReadIssueActorRole(ctx context.Context, q core.Queryer, issueKey string, ac
 	return held, nil
 }
 
-// CurrentRoleHolder reads the issue's eligible holder of role, preferring the one that works the
-// issue's step, then the one recorded last. A session with launches on the issue must have at least
-// one launch that has neither ended nor retired. It returns "" if no session qualifies.
-func CurrentRoleHolder(ctx context.Context, q core.Queryer, issueKey, role string) (string, error) {
-	var session string
-	err := q.QueryRow(ctx, `
-		select h.session
-		from issue_role_session_holders h
-		join issues i on i.key = h.issue_key
-		join projects p on p.key = i.project_key
-		where h.issue_key = $1 and h.role = $2 and `+roleHolderEligibleSQL+`
-		  and not coalesce((
-			select bool_and(l.ended_at is not null or l.retired)
-			from workflow_run_launches l
-			where l.issue_key = h.issue_key and l.session = h.session
-		  ), false)
-		order by h.works_step desc, h.recorded_at desc, h.session collate "C" desc
-		limit 1`, issueKey, role).Scan(&session)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+// HoldsIssueRole reports whether session is an eligible holder of role on the issue.
+func HoldsIssueRole(ctx context.Context, q core.Queryer, issueKey, role, session string) (bool, error) {
+	var held bool
+	if err := q.QueryRow(ctx, `
+		select exists (
+			select from issue_role_session_holders h
+			join issues i on i.key = h.issue_key
+			join projects p on p.key = i.project_key
+			where h.issue_key = $1 and h.role = $2 and h.session = $3 and `+roleHolderEligibleSQL+`
+		)`, issueKey, role, session).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether session %s holds %s of %s: %w", session, role, issueKey, err)
 	}
-	if err != nil {
-		return "", fmt.Errorf("read the session that holds %s of %s: %w", role, issueKey, err)
-	}
-	return session, nil
+	return held, nil
 }
 
 const issueRoleHolderSetStatement = `

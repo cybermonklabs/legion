@@ -27,11 +27,11 @@ func StagingModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (s
 }
 
 // StagingCommitTx answers the commit that the bot built for left's staging, or "" where it built
-// none, as for a conflict.
-func StagingCommitTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (string, error) {
-	var commit string
-	err := tx.QueryRow(ctx, `select coalesce(sha, '') from merge_bot_stagings where repo=$1 and id=$2`, left.Repo, left.Staging).Scan(&commit)
-	return commit, err
+// none, as for a conflict, and whether the staging both started and ended in land mode.
+func StagingCommitTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (commit string, landed bool, err error) {
+	err = tx.QueryRow(ctx, `select coalesce(sha, ''), coalesce(started_mode = 'land' and ended_mode = 'land', false)
+		from merge_bot_stagings where repo=$1 and id=$2`, left.Repo, left.Staging).Scan(&commit, &landed)
+	return commit, landed, err
 }
 
 // ForkToldTx reports whether the issue of left's pull request already holds a comment on a fork

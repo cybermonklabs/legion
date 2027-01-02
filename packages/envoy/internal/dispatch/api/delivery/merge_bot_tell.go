@@ -77,15 +77,16 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 				return tx.Commit(ctx)
 			}
 			var mode, commit, session string
+			var landed bool
 			if left.Reason != mergebot.LeftFromFork {
 				if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
 					return err
 				}
-				if commit, err = mergebotstore.StagingCommitTx(ctx, tx, left); err != nil {
+				if commit, landed, err = mergebotstore.StagingCommitTx(ctx, tx, left); err != nil {
 					return err
 				}
 			}
-			if mode == mergebot.ModeLand && mergeBotRepairs(left) {
+			if mode == mergebot.ModeLand && landed && mergeBotRepairs(left) {
 				if session, err = mergeBotRepairSession(ctx, tx, left); err != nil {
 					return err
 				}
@@ -151,20 +152,20 @@ func mergeBotRepairs(left mergebot.StagingLeft) bool {
 }
 
 func mergeBotRepairSession(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (string, error) {
-	merger, err := legionkit.CurrentRoleHolder(ctx, tx, left.IssueKey, "merger")
-	if err != nil || merger != "" {
-		return merger, err
-	}
-	attempt, err := workflowstore.ReadHeadReporter(ctx, tx, left.IssueKey, left.Repo, left.Number, left.Head)
+	agents, err := workflowstore.ReadPullAgents(ctx, tx, left.IssueKey, left.Repo, left.Number, left.Head)
 	if err != nil {
-		return "", fmt.Errorf("read the attempt that reported the head of #%d on %s: %w", left.Number, left.IssueKey, err)
+		return "", fmt.Errorf("read the sessions that work #%d of %s on %s: %w", left.Number, left.Repo, left.IssueKey, err)
 	}
-	if attempt != nil {
-		if launch := attempt.LatestLaunch(); launch != nil {
-			return launch.Session, nil
+	if agents.Merger != "" {
+		held, err := legionkit.HoldsIssueRole(ctx, tx, left.IssueKey, "merger", agents.Merger)
+		if err != nil {
+			return "", err
+		}
+		if held {
+			return agents.Merger, nil
 		}
 	}
-	return "", nil
+	return agents.Reporter, nil
 }
 
 func mergeBotTellBody(left mergebot.StagingLeft, mode, commit, session string) (string, error) {

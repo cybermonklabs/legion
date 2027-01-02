@@ -446,13 +446,14 @@ func TestMergeBotTellsCanRetryAfterAnIntentWriteRollsBack(t *testing.T) {
 	requireRepairDeliveries(t, repairDeliveries(t, f.Database, comment), repairDelivery{"session:session-work", "steer"})
 }
 
-func TestMergeBotTellsTheNewestProducerOfTheHead(t *testing.T) {
+func TestMergeBotTellsTheNewestProducerOfTheHeadWhileItsLaunchLives(t *testing.T) {
 	t.Parallel()
 	firstStart := time.Unix(1, 0)
 	secondStart := firstStart.Add(time.Second)
 	newAttempt := func(id, role string, started time.Time) report.TaskAttempt {
 		return report.TaskAttempt{
 			ID: id, Definition: report.AttemptPlanTask{Role: role}, StartedAt: &started,
+			Launches: []report.AttemptLaunch{{Number: 1, Session: "session-" + id}},
 			Report: &report.Receipt{Facts: report.Facts{
 				Commit: apitest.TaskWorkflowHead, PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
 			}},
@@ -464,8 +465,23 @@ func TestMergeBotTellsTheNewestProducerOfTheHead(t *testing.T) {
 		newAttempt("new-producer", "implementer", secondStart),
 		newAttempt("reviewer", "reviewer", secondStart.Add(time.Second)),
 	}
-	if got := workflow.HeadReporter(apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead); got == nil || got.ID != "new-producer" {
-		t.Fatalf("the head's reporter = %+v, want the newest producer", got)
+	reporter := func() string {
+		return workflow.PullAgents(apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead).Reporter
+	}
+	if got := reporter(); got != "session-new-producer" {
+		t.Fatalf("the head's reporter = %q, want the newest producer", got)
+	}
+	ended := time.Unix(3, 0)
+	for _, end := range []func(*report.AttemptLaunch){
+		func(launch *report.AttemptLaunch) { launch.Retired = true },
+		func(launch *report.AttemptLaunch) { launch.EndedAt = &ended },
+		func(launch *report.AttemptLaunch) { launch.ScopeEndedAt = &ended },
+	} {
+		workflow.Attempts[1].Launches = []report.AttemptLaunch{{Number: 1, Session: "session-new-producer"}}
+		end(&workflow.Attempts[1].Launches[0])
+		if got := reporter(); got != "" {
+			t.Fatalf("the head's reporter after its launch ended = %q, want none", got)
+		}
 	}
 }
 

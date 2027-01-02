@@ -235,70 +235,82 @@ func (w *TaskWorkflow) ReportedPull(attempt *TaskAttempt) *TaskPull {
 	return w.Pull(pull.Repository, pull.Number)
 }
 
-// ReadHeadReporter reads the attempt that reported the pull at head, if the issue has a saved
-// report at that head. It does not derive task standings or delivery readiness.
-func ReadHeadReporter(ctx context.Context, q store.Queryer, issue, repo string, number int, head string) (*TaskAttempt, error) {
-	if head == "" {
-		return nil, nil
-	}
-	var reported bool
+// PullAgents names the sessions that work a pull request of the issue. Each is "" where the attempt
+// has no launch that has neither ended nor retired.
+type PullAgents struct {
+	// Merger is the session of the generated merger whose merged work reports the pull request.
+	Merger string
+	// Reporter is the session of the work whose report names the pull request at the head.
+	Reporter string
+}
+
+// ReadPullAgents reads the PullAgents of pull request number of repo at head on issue. It reads the
+// issue's task facts only where the issue has a launch that has neither ended nor retired, and it
+// derives no task standing or delivery readiness.
+func ReadPullAgents(ctx context.Context, q store.Queryer, issue, repo string, number int, head string) (PullAgents, error) {
+	var live bool
 	if err := q.QueryRow(ctx, `select exists (
-		select from workflow_run_reports
-		where issue_key = $1 and commit_id = $2 and state in ('accepted', 'applied')
-	)`, issue, head).Scan(&reported); err != nil || !reported {
-		return nil, err
+		select from workflow_run_launches where issue_key = $1 and ended_at is null and not retired
+	)`, issue).Scan(&live); err != nil || !live {
+		return PullAgents{}, err
 	}
 	workflow, err := readTaskWorkflowFacts(ctx, q, issue)
 	if err != nil {
-		return nil, err
+		return PullAgents{}, err
 	}
-	return workflow.HeadReporter(repo, number, head), nil
+	return workflow.PullAgents(repo, number, head), nil
 }
 
-// HeadReporter returns the attempt of work whose report identifies pull request number of repo at
-// head. Where several did, it returns the one that started last. Where none did, it returns nil.
-func (w *TaskWorkflow) HeadReporter(repo string, number int, head string) *TaskAttempt {
+// PullAgents returns the sessions that work pull request number of repo at head. Of several mergers
+// or reporters, the attempt that started last names the session.
+func (w *TaskWorkflow) PullAgents(repo string, number int, head string) PullAgents {
 	current := w.pullFacts(w.Pull(repo, number))
 	if !current.latest {
 		if named := w.pullFacts(w.pullByName(w.namedPullObservations, repo, number)); named.latest {
 			current = named
 		}
 	}
-	var found *TaskAttempt
+	var merger, reporter *TaskAttempt
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
-		if attempt.Report == nil || attempt.Report.Commit != head || !w.TaskForAttempt(attempt).ProducesWork() {
-			continue
+		if source := w.MergerSource(attempt); source != nil && w.reportsPull(source, current, repo, number) {
+			merger = newerAttempt(merger, attempt)
 		}
-		if !w.headReporterMatchesPull(attempt, current, repo, number) {
-			continue
-		}
-		if found == nil || startedAfter(attempt, found) {
-			found = attempt
+		if head != "" && attempt.Report != nil && attempt.Report.Commit == head && w.TaskForAttempt(attempt).ProducesWork() &&
+			w.reportsPull(attempt, current, repo, number) {
+			reporter = newerAttempt(reporter, attempt)
 		}
 	}
-	return found
+	return PullAgents{Merger: liveSession(merger), Reporter: liveSession(reporter)}
 }
 
-func (w *TaskWorkflow) headReporterMatchesPull(attempt *TaskAttempt, current taskPullState, repo string, number int) bool {
+func (w *TaskWorkflow) reportsPull(attempt *TaskAttempt, current taskPullState, repo string, number int) bool {
 	pull := w.RecordedResultPull(attempt)
 	if pull == nil {
 		return false
 	}
 	if current.repositoryID > 0 && current.pullRequestID > 0 {
-		delivered := w.pullFacts(w.DeliveryPull(attempt))
-		if delivered.repositoryID > 0 && delivered.pullRequestID > 0 {
-			return delivered.repositoryID == current.repositoryID && delivered.pullRequestID == current.pullRequestID
-		}
-		if pull.RepositoryID > 0 && pull.PullID > 0 {
-			return false
-		}
+		return pull.RepositoryID == current.repositoryID && pull.PullID == current.pullRequestID
 	}
 	return pull.Number == number && strings.EqualFold(pull.Repository, repo)
 }
 
-func startedAfter(a, b *TaskAttempt) bool {
-	return a.StartedAt != nil && (b.StartedAt == nil || a.StartedAt.After(*b.StartedAt))
+func newerAttempt(found, attempt *TaskAttempt) *TaskAttempt {
+	if found == nil || attempt.StartedAt != nil && (found.StartedAt == nil || attempt.StartedAt.After(*found.StartedAt)) {
+		return attempt
+	}
+	return found
+}
+
+func liveSession(attempt *TaskAttempt) string {
+	if attempt == nil {
+		return ""
+	}
+	launch := attempt.LatestLaunch()
+	if launch == nil || launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil {
+		return ""
+	}
+	return launch.Session
 }
 
 func (w *TaskWorkflow) ReportedPullObservation(attempt *TaskAttempt) *TaskPull {

@@ -74,7 +74,7 @@
   If a GitHub request fails, wait as below and retry the read on the next wake.
   Send a missing required review to the reviewer, or to the architect where only a person can give it.
   A staging departure comment starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line, and a `Staging commit:` line where the bot built one.
-  In land mode Dispatch also delivers the comment to you, as the issue’s merger, when the departure needs a new head.
+  In land mode Dispatch also delivers the comment to you, as the merger of this pull request, when the departure needs a new head.
   Act on it in the same way whether it came as a delivery or you read it in the comments. A comment that says `The merge bot is in stage mode` needs nothing from you.
   For a departure of this head with `Reason: the failed test reads a file that this pull request changes`, a `Reason:` that starts `its staging held only it` or `the staging run did not prove a check`, or the line `This unit is held until a new head.`, follow “Diagnosis”, repair the change and push a new head: the bot tests it in a later group.
   Do not close the pull request, make it a draft, take it off this route or end your task for it.
