@@ -331,7 +331,7 @@ func (f *fixEnd) takeMerger(task, head string, pull int) attestationTask {
 		at := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == id })
 		return at >= 0 && (view.Tasks[at].Ready || view.Tasks[at].LaunchReady || view.Tasks[at].Attempt != "")
 	}) {
-		f.t.Fatalf("the merger of %s did not become ready: tasks %+v; %s", task, f.view().Tasks, describeFixEnd(f.view()))
+		f.t.Fatalf("the merger of %s did not become ready: %s", task, describeFixEnd(f.view()))
 	}
 	return f.take(id, claim.RoleMerger, head, pull)
 }
@@ -465,14 +465,22 @@ func (f *fixEnd) architectComments(fragments ...string) []fixEndDelivery {
 	return f.commentsTo(f.architect.session, fragments...)
 }
 
+// returns lists the attempts that return the work of attempt of: later attempts of the same task that name it as
+// their previous attempt. A generated role, such as a retrospective, also names the work it follows; it is no return.
 func (f *fixEnd) returns(view dispatch.WorkflowSnapshot, of string) []dispatch.WorkflowAttempt {
 	var back []dispatch.WorkflowAttempt
 	for _, attempt := range view.Attempts {
-		if attempt.Previous == of {
+		if attempt.Previous == of && sameTaskAsPrevious(view, attempt) {
 			back = append(back, attempt)
 		}
 	}
 	return back
+}
+
+func sameTaskAsPrevious(view dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) bool {
+	return slices.ContainsFunc(view.Attempts, func(previous dispatch.WorkflowAttempt) bool {
+		return previous.ID == attempt.Previous && previous.Definition.ID == attempt.Definition.ID
+	})
 }
 
 func (f *fixEnd) awaitReturn(task, from, why string) dispatch.WorkflowSnapshot {
@@ -496,11 +504,21 @@ func describeFixEnd(view dispatch.WorkflowSnapshot) string {
 		if a.Report != nil {
 			decision = a.Report.Facts.Verdict + "@" + a.Report.Facts.Commit
 		}
-		fmt.Fprintf(&b, "[%s %s current=%t decision=%q report=%q previous=%s fix=%q delivered=%t stands=%t findings=%v] ",
-			a.Definition.ID, a.ID, a.Current, a.Decision, decision, a.Previous, a.FixCheck, a.Delivered, a.PassStands, a.Findings)
+		fmt.Fprintf(&b, "[%s %.8s cur=%t dec=%q rep=%.20q prev=%.8s fix=%q dlv=%t stands=%t launches=%d] ",
+			a.Definition.ID, a.ID, a.Current, a.Decision, decision, a.Previous, a.FixCheck, a.Delivered, a.PassStands, len(a.Launches))
 	}
-	fmt.Fprintf(&b, "failures=%+v rounds=%+v defects=%+v pulls=%+v checks=%+v", view.CIFailures, view.FailureRounds, view.Defects,
-		view.PullRequests, view.Checks)
+	for _, slot := range view.Tasks {
+		fmt.Fprintf(&b, "<slot %s ready=%t launch=%t attempt=%.8s cancelled=%t> ", slot.ID, slot.Ready, slot.LaunchReady, slot.Attempt, slot.Cancelled)
+	}
+	fmt.Fprintf(&b, "failures=%d rounds=%d defects=%d", len(view.CIFailures), len(view.FailureRounds), len(view.Defects))
+	for _, pull := range view.PullRequests {
+		fmt.Fprintf(&b, " pull#%d@%.8s %s protected=%t", pull.Number, pull.Head, pull.State, pull.Protected)
+	}
+	for _, set := range view.Checks {
+		for _, check := range set.Checks {
+			fmt.Fprintf(&b, " check %s@%.8s=%s/%s", check.ID, set.Head, check.State, check.Reason)
+		}
+	}
 	return b.String()
 }
 
@@ -833,7 +851,7 @@ func fixEndUnchangedFixThenPass(t *testing.T) {
 	})
 	var ordinary []dispatch.WorkflowAttempt
 	for _, attempt := range view.Attempts {
-		if attempt.Previous != "" && attempt.FixCheck == "" {
+		if attempt.Previous != "" && attempt.FixCheck == "" && sameTaskAsPrevious(view, attempt) {
 			ordinary = append(ordinary, attempt)
 		}
 	}
