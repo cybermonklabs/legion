@@ -118,6 +118,7 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "comment.reopened", sample: model.CommentEventPayload{}},
 	{kind: "comment.resolved", sample: model.CommentEventPayload{}},
 	{kind: "comment.withdrawn", sample: model.CommentWithdrawnEventPayload{}},
+	{kind: "comment.written", sample: model.CommentWrittenEventPayload{}},
 	{kind: "controller.feed", sample: model.ControllerFeedEventPayload{}},
 	{kind: "decision.kept", explicitFields: []string{"artifact_id", "block_id", "text_sha256", "changed_version", "kept_by", "kept_at"}},
 	{kind: "deploy.recorded", sample: model.DeployRecordedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the deploys row"},

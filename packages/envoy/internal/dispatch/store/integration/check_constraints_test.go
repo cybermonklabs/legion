@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -64,6 +65,44 @@ func resultRoleRows() []storetest.CheckRow {
 		Name: "controller, on a result older than the rule", Values: map[string]any{"role": "controller", "created_at": rule.Add(-time.Second)},
 		Go: legionclaim.IsRole("controller"), Clause: &accepted,
 	})
+}
+
+func writeReceiptRows() []storetest.CheckRow {
+	receipts := []string{
+		model.WriteReceiptPending, model.WriteReceiptUnconfirmed, model.WriteReceiptWritten, model.WriteReceiptNotWritten,
+		"", "unknown", "Written", "not written", model.WriteReceiptWritten + "\n",
+	}
+	at := time.Unix(0, 0).UTC()
+	after := at.Add(time.Second)
+	rows := make([]storetest.CheckRow, 0, 12*(len(receipts)+1))
+	for _, receiptAt := range []any{nil, at} {
+		for _, acceptedAt := range []any{nil, at} {
+			for _, promisedAt := range []any{nil, at, after} {
+				coherent := promisedAt == nil || (receiptAt != nil && promisedAt != after)
+				acceptsNull := receiptAt == nil && promisedAt == nil
+				rows = append(rows, storetest.CheckRow{
+					Name: fmt.Sprintf("null receipt_at=%t accepted_at=%t promised=%v", receiptAt != nil, acceptedAt != nil, promisedAt),
+					Values: map[string]any{"write_receipt": nil, "write_receipt_at": receiptAt, "accepted_at": acceptedAt,
+						"write_receipt_promised_at": promisedAt},
+					Go: true, Clause: &acceptsNull,
+				})
+				for _, receipt := range receipts {
+					row := storetest.CheckRow{
+						Name: fmt.Sprintf("%q receipt_at=%t accepted_at=%t promised=%v", receipt, receiptAt != nil, acceptedAt != nil, promisedAt),
+						Values: map[string]any{"write_receipt": receipt, "write_receipt_at": receiptAt, "accepted_at": acceptedAt,
+							"write_receipt_promised_at": promisedAt},
+						Go: slices.Contains(model.WriteReceipts, receipt),
+					}
+					if receiptAt == nil || acceptedAt == nil || !coherent {
+						refused := false
+						row.Clause = &refused
+					}
+					rows = append(rows, row)
+				}
+			}
+		}
+	}
+	return rows
 }
 
 func commandOutcomeRows() []storetest.CheckRow {
@@ -206,6 +245,7 @@ func TestTheCheckRowsAgreeWithTheirGoCode(t *testing.T) {
 		{"github_read_attempts_cause_fits", causeLengthRows()},
 		{"handoffs_phase_check", handoffPhaseRows()},
 		{"message_deliveries_command_outcome_check", commandOutcomeRows()},
+		{"comment_deliveries_write_receipt_check", writeReceiptRows()},
 		{"projects_key_check", projectKeyRows()},
 		{"spec_check_results_commit_sha_check", commitIDRows("commit_sha")},
 		{"spec_check_results_attempt_check", ciRunNumberRows("attempt")},

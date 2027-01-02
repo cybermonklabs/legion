@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  Dispatch records whether a person's direct post stands in the conversation of the session that
+  took it. A take at `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` with
+  `write_receipt: "required"` stores the attempt's `write_receipt` as `pending`. The same session
+  then sends `{"state": "written"}` when the post's row is saved in its conversation, or
+  `{"state": "not_written"}` when it is not. A take with the state `saved` stores `written` at once.
+  Each receipt appends the event `comment.written`. A receipt only goes forward, and a database
+  trigger refuses any write that would move it back. A promise still pending five minutes after the
+  take, whose session the listener reports gone, becomes `unconfirmed`, which never says that the
+  post is missing. A bad `write_receipt` is `400 INVALID_INPUT`, a receipt for an attempt that no
+  session took is `409 WRITE_RECEIPT_UNACCEPTED`, and one from another session is
+  `403 ACCEPT_FORBIDDEN`. The page's event feed, issue history and activity view say what each
+  receipt says. In the live view, a taken Send that the session reports `written` has no line and
+  no Send again, and one it reports `not_written` says that the message is not in the session's
+  conversation and offers Send again.
+time: 2027-01-02T03:31:07Z
+custom:
+    Issue: INFRA-10057

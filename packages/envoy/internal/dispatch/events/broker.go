@@ -652,6 +652,8 @@ func agentEventSessionID(e model.Event) (string, error) {
 		return directPostSession(&payload.DirectSessionID)
 	case model.CommentWithdrawnEventPayload:
 		return directPostSession(&payload.DirectSessionID)
+	case model.CommentWrittenEventPayload:
+		return directPostSession(&payload.DirectSessionID)
 	}
 	route, err := model.ParseRoute(target)
 	if err != nil || route.Kind != "session" {
@@ -727,7 +729,7 @@ func ReachesNobody(e model.Event) bool {
 
 func Quiet(e model.Event) bool {
 	switch e.Type {
-	case "message.delivery", "comment.delivery", "message.withdrawn", "comment.withdrawn":
+	case "message.delivery", "comment.delivery", "message.withdrawn", "comment.withdrawn", "comment.written":
 		return true
 	case "message.created", "message.answered":
 		if message, decoded := model.DecodedEventPayload(e).(model.MessageEventPayload); decoded && message.Target != nil {

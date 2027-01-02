@@ -660,7 +660,7 @@ test("carried agent-only threads join history, while threads tied to text stay i
   ]);
 });
 
-test("no event that creates, edits, deletes, answers, takes or withdraws a post is a line, whichever thread it is of", () => {
+test("no event that creates, edits, deletes, answers, takes or withdraws a post, or reports whether its session saved it, is a line, whichever thread it is of", () => {
   seq = 0;
   const daemon = message("daemon", "2026-11-15T09:00:00Z", DAEMON);
   const daemonReply = message("daemon-reply", "2026-11-15T09:01:00Z", PERSON, {
@@ -677,6 +677,7 @@ test("no event that creates, edits, deletes, answers, takes or withdraws a post 
       ),
       event("comment.accepted", at, { comment_id: id }),
       event("comment.withdrawn", at, { comment_id: id }),
+      event("comment.written", at, { comment_id: id }),
     ]),
     ...["daemon", "daemon-reply", "note"].flatMap((id) => [
       ...["message.created", "message.edited", "message.deleted", "message.answered"].map((type) =>

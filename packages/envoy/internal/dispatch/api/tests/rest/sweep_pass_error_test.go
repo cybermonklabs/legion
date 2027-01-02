@@ -270,25 +270,35 @@ func TestASettlementThatItsOwnLimitStopsIsNotTheEndOfThePass(t *testing.T) {
 	}
 }
 
+// A settlement's statement_timeout is the time left in its pass, rounded up to a whole
+// millisecond, and so is its lock_timeout unless the settlement's lock bound is shorter.
 func TestASettlementBoundIsTheTimeLeftRoundedUp(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		left time.Duration
-		ms   string
+		left, lockBound time.Duration
+		lock, statement string
 	}{
-		{1500 * time.Microsecond, "2"},
-		{time.Millisecond, "1"},
-		{time.Nanosecond, "1"},
-		{1999 * time.Millisecond, "1999"},
+		{1500 * time.Microsecond, 0, "2", "2"},
+		{time.Millisecond, 0, "1", "1"},
+		{time.Nanosecond, 0, "1", "1"},
+		{1999 * time.Millisecond, 0, "1999", "1999"},
+		{usecases.MaintenanceSweepInterval, conversations.WriteReceiptSettleLockWait, "500", "60000"},
+		{1999 * time.Millisecond, 1500 * time.Microsecond, "2", "1999"},
+		{300 * time.Millisecond, conversations.WriteReceiptSettleLockWait, "300", "300"},
 	} {
 		ticks := clocktest.New(time.Now())
 		recorded := &boundRecordingTx{}
 		settlement := conversations.NewSettlementTxForTest(core.SettlementTxFieldsForTest{Tx: recorded, Cutoff: *core.NewSweepCutoffForTest(core.SweepCutoffFieldsForTest{Clock: ticks, At: ticks.Now().Add(row.left)})})
+		if row.lockBound > 0 {
+			if err := conversations.BoundSettlementLocksForTest(t.Context(), settlement, row.lockBound); err != nil {
+				t.Fatalf("bound the locks at %s: %v", row.lockBound, err)
+			}
+		}
 		if err := conversations.SettlementTxBeforeForTest(settlement, t.Context()); err != nil {
 			t.Fatalf("before with %s left: %v", row.left, err)
 		}
-		if len(recorded.args) != 1 || len(recorded.args[0]) != 1 || recorded.args[0][0] != row.ms {
-			t.Errorf("before with %s left set the bounds %v, want [[%s]]", row.left, recorded.args, row.ms)
+		if want := []any{row.lock, row.statement}; len(recorded.args) != 1 || !slices.Equal(recorded.args[0], want) {
+			t.Errorf("before with %s left and locks bound at %s set the bounds %v, want [%v]", row.left, row.lockBound, recorded.args, want)
 		}
 	}
 }

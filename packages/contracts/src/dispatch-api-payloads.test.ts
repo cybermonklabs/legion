@@ -11,6 +11,7 @@ import {
   AskSchema,
   CheckStateChangedEventPayloadSchema,
   CommentEventPayloadSchema,
+  CommentWrittenEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
   InboundNodeChangedEventPayloadSchema,
   MessageDeliverySchema,
@@ -346,6 +347,56 @@ test("delivery rows and written comment events keep an attempt's two times, one 
       comment,
     ]);
   }
+});
+
+test("comment attempts and the written event carry a write receipt, and an attempt reads without one", () => {
+  const attempt = {
+    comment_id: "11111111-1111-4111-8111-111111111111",
+    target: "session:ses_one",
+    attempt: 1,
+    delivery: "steer",
+    session_id: "ses_one",
+    envelope_id: "env-1",
+    state: "sent",
+    error: null,
+    resolve_error: null,
+    reply_id: null,
+    created_at: "2026-12-01T00:00:00Z",
+  } as const;
+  for (const mark of [
+    {},
+    { write_receipt: null, write_receipt_at: null },
+    { write_receipt: "pending", write_receipt_at: "2026-12-01T00:00:01Z" },
+    { write_receipt: "written", write_receipt_at: "2026-12-01T00:00:02Z" },
+    { write_receipt: "not_written", write_receipt_at: "2026-12-01T00:00:03Z" },
+    { write_receipt: "unconfirmed", write_receipt_at: "2026-12-01T00:00:04Z" },
+  ] as const) {
+    const shape = { ...attempt, ...mark };
+    expect(WrittenCommentDeliverySchema.parse(shape)).toEqual(shape);
+  }
+  expect(
+    WrittenCommentDeliverySchema.safeParse({ ...attempt, write_receipt: "delivered" }).success
+  ).toBe(false);
+  const written = {
+    comment_id: attempt.comment_id,
+    attempt: 1,
+    session_id: "ses_one",
+    target: "session:ses_one",
+    direct_session_id: "ses_one",
+    write_receipt: "written",
+    write_receipt_at: "2026-12-01T00:00:02Z",
+  } as const;
+  expect(CommentWrittenEventPayloadSchema.parse(written)).toEqual(written);
+  for (const receipt of ["not_written", "unconfirmed"] as const) {
+    const settled = { ...written, write_receipt: receipt };
+    expect(CommentWrittenEventPayloadSchema.parse(settled)).toEqual(settled);
+  }
+  expect(
+    CommentWrittenEventPayloadSchema.safeParse({ ...written, body: "not carried" }).success
+  ).toBe(false);
+  expect(
+    CommentWrittenEventPayloadSchema.safeParse({ ...written, write_receipt: null }).success
+  ).toBe(false);
 });
 
 test("a retired document's superseded approval accepts a carried version, null and older events", () => {

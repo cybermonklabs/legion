@@ -91,6 +91,19 @@
     "withdrawn_at": {
       "format": "date-time",
       "type": "string"
+    },
+    "write_receipt": {
+      "enum": [
+        "pending",
+        "unconfirmed",
+        "written",
+        "not_written"
+      ],
+      "type": "string"
+    },
+    "write_receipt_at": {
+      "format": "date-time",
+      "type": "string"
     }
   },
   "required": [

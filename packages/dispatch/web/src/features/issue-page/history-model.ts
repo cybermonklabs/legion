@@ -189,6 +189,7 @@ const POST_WRITES: ReadonlySet<string> = new Set([
   ...POST_WRITE_TYPES,
   "comment.accepted",
   "comment.withdrawn",
+  "comment.written",
   "message.withdrawn",
 ]);
 
