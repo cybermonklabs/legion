@@ -214,6 +214,7 @@ func eventPayloadTypes() map[string]reflect.Type {
 		"check_in.reminded":        reflect.TypeFor[model.CheckInRemindedPayload](),
 		"comment.accepted":         reflect.TypeFor[model.CommentAcceptedEventPayload](),
 		"comment.withdrawn":        reflect.TypeFor[model.CommentWithdrawnEventPayload](),
+		"comment.written":          reflect.TypeFor[model.CommentWrittenEventPayload](),
 		"comment.anchor_refreshed": comment, "comment.answered": comment, "comment.created": comment, "comment.deleted": comment, "comment.edited": comment,
 		"comment.reopened": comment, "comment.resolved": comment, "suggestion.accepted": comment, "suggestion.rejected": comment,
 		"comment.delivery": reflect.TypeFor[model.CommentDeliveryEventPayload](), "controller.feed": reflect.TypeFor[model.ControllerFeedEventPayload](),
