@@ -24,7 +24,7 @@ var namedByTheirCaller = []string{
 	"issues.ProjectOf", "issues.LockedProjectOf",
 	"workflowstore.ReadRunLaunch", "legionkit.ReadIssueActorRole", "sightkit.seenIssueKeysOf", "searchkit.searchReads.send", "searchkit.searchReads.Query", "searchkit.searchReads.QueryRow", "core.(*Server).SendInOneTrip",
 	"github.(*Connections).Account", "github.(*Connections).AccessToken", "github.Authority",
-	"events.RepositoryProjects", "refs.readIssueDescendantRows", "refs.IssueDescendantRows", "mergebotstore.(*Store).StagingMembers",
+	"events.RepositoryProjects", "refs.readIssueDescendantRows", "refs.IssueDescendantRows", "mergebotstore.Reader.stagingMembers", "mergebotstore.Reader.StagingMembers", "mergebotstore.Reader.DayStagingMembers",
 }
 
 var closureSuffix = regexp.MustCompile(`(\.func\d+|-range\d+|\.\d+|\[\.\.\.\])+$`)

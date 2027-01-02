@@ -217,9 +217,13 @@ func (g *GateReads) watched(by string, handler http.HandlerFunc) http.HandlerFun
 	}
 }
 
-func (g *GateReads) Serve(served *api.ServerForTest) http.Handler {
+func (g *GateReads) Serve(served *api.ServerForTest, mounted http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(served) {
+		if route.Ref.NamesOperation() {
+			mux.Handle(route.Method+" "+route.Pattern, mounted)
+			continue
+		}
 		if !route.HasCases() {
 			route.Handler = g.watched("its handler", route.Handler)
 		}
