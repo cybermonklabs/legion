@@ -20,6 +20,8 @@ const sourceGroups = [
 ] as const;
 const groupLimit = 20;
 const linkLook = "font-medium text-(--activity-link) underline underline-offset-2";
+// A source link's press area: 44 px on a phone, 24 px rows on a laptop.
+const rowLook = "flex min-h-11 w-full items-center text-left sm:min-h-6";
 
 function UtcTime({ value }: { value: string }) {
   return <time dateTime={value}>{`${value.slice(0, 16).replace("T", " ")} UTC`}</time>;
@@ -163,7 +165,7 @@ function TranscriptLink({ link }: { link: AskHrefLink }) {
         type="button"
         aria-expanded={open}
         aria-controls={panel}
-        className={`text-left ${linkLook}`}
+        className={`${rowLook} ${linkLook}`}
         onClick={() => setOpen(!open)}
       >
         {link.label}
@@ -204,7 +206,7 @@ function SourceLink({
     const href = `/timeline?${selectionParams({ scope: { kind: "roots", roots: [link.issue] }, window })}`;
     return (
       <a
-        className={linkLook}
+        className={`${rowLook} ${linkLook}`}
         href={href}
         onClick={(event) => {
           if (!onNavigate || event.button !== 0) return;
@@ -220,7 +222,7 @@ function SourceLink({
   if (link.kind === "transcript" && link.href.startsWith("/api/ask/transcript?"))
     return <TranscriptLink link={link} />;
   return (
-    <a className={linkLook} href={link.href} target="_blank" rel="noreferrer">
+    <a className={`${rowLook} ${linkLook}`} href={link.href} target="_blank" rel="noreferrer">
       {link.label}
       <span className="sr-only"> (opens in a new tab)</span>
     </a>
@@ -247,10 +249,7 @@ function SourceGroup({
       </h4>
       <ul aria-labelledby={heading} className="text-sm wrap-anywhere">
         {(all ? links : links.slice(0, groupLimit)).map((link) => (
-          <li
-            key={link.kind === "issue" ? link.issue : link.href}
-            className="flex min-h-11 flex-col justify-center sm:min-h-6"
-          >
+          <li key={link.kind === "issue" ? link.issue : link.href}>
             <SourceLink link={link} window={window} onNavigate={onNavigate} />
           </li>
         ))}
@@ -258,7 +257,7 @@ function SourceGroup({
       {links.length > groupLimit && (
         <button
           type="button"
-          className={`text-xs ${linkLook}`}
+          className={`min-h-11 text-xs sm:min-h-6 ${linkLook}`}
           aria-expanded={all}
           onClick={() => setAll(!all)}
         >

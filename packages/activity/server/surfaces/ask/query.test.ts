@@ -264,8 +264,8 @@ for (const question of [
     const result = await ask(deps, question);
     expect(result.kind).toBe("verified");
     expect(result.focus).toEqual({ named: ["DEMO-16"], issues: 2 });
-    expect(result.text).toStartWith("DEMO-16 ");
-    expect(result.text).toContain("Working on it: ");
+    expect(result.text).toStartWith("DEMO-16: testing");
+    expect(result.text).toContain("Sessions: ");
     expect(result.text).not.toContain("more session");
     const sessions = result.queries.find(({ source }) => source.includes("issue–session"));
     expect(sessions?.rows).toHaveLength(1);
@@ -663,7 +663,7 @@ test("a session named on an issue reads that session on that issue", async () =>
       system.startsWith("Choose one Activity") ? { read: "unsupported" } : { text: "x" },
   }).catch((cause: unknown) => cause);
   expect(result).not.toMatchObject({
-    text: expect.stringContaining("Sessions on it: none recorded"),
+    text: expect.stringContaining("Sessions: none recorded"),
   });
 });
 
@@ -794,7 +794,7 @@ test("a follow-up after a new snapshot reaches a Dispatch event and a transcript
   const question = "Investigate DEMO-16.";
   const first = await ask(deps, question);
   expect(first.focus).toEqual({ named: ["DEMO-16"], issues: 2 });
-  expect(first.text).toContain("Working on it: ");
+  expect(first.text).toContain("Sessions: ");
   expect(first.text).not.toContain("more session");
   expect(first.text).toContain("Pull request events: none recorded.");
 

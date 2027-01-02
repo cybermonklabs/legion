@@ -259,7 +259,9 @@ function periodsOf(question: string, now: number): Period[] {
   }
   const rest = text
     .replace(windowPhrase, (phrase) => " ".repeat(phrase.length))
-    .replace(sinceWhen, (phrase) => " ".repeat(phrase.length))
+    .replace(oneIssueShape.test(question.trim()) ? sinceWhen : /(?!)/g, (phrase) =>
+      " ".repeat(phrase.length)
+    )
     .replace(pullNumber, (phrase) => " ".repeat(phrase.length))
     .replace(durationUnitForm, (phrase) => " ".repeat(phrase.length));
   const left = timeWord.exec(rest) ?? capitalMay.exec(rest);
@@ -685,14 +687,16 @@ function checkPeriod(period: Period, window: Selection["window"], snapshot: Snap
       ? window.hours === weekHours
       : Math.abs(to - from - weekHours * hourMs) <= toleranceMs && atCut);
   const matches =
-    lastWeek ||
-    ("hours" in period && period.part
-      ? period.hours <= windowHours + toleranceMs / hourMs
-      : "hours" in window
-        ? "hours" in period && period.hours === window.hours
-        : "hours" in period
-          ? Math.abs(to - from - period.hours * hourMs) <= toleranceMs && atCut
-          : Math.abs(from - period.from) <= toleranceMs && Math.abs(to - period.to) <= toleranceMs);
+    "week" in period && period.week === true
+      ? lastWeek
+      : "hours" in period && period.part
+        ? period.hours <= windowHours + toleranceMs / hourMs
+        : "hours" in window
+          ? "hours" in period && period.hours === window.hours
+          : "hours" in period
+            ? Math.abs(to - from - period.hours * hourMs) <= toleranceMs && atCut
+            : Math.abs(from - period.from) <= toleranceMs &&
+              Math.abs(to - period.to) <= toleranceMs;
   if (!matches)
     throw new HttpError(
       409,

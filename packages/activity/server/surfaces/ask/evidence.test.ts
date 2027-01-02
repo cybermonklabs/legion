@@ -122,7 +122,7 @@ test("the sessions part names each session in a sentence and links every row", (
     window
   );
   expect(evidence.text).toBe(
-    "Working on it: worker on DEMO-16 (Export work); and worker on DEMO-16 (session-2)."
+    "Sessions: worker on DEMO-16 (Export work); and worker on DEMO-16 (session-2)."
   );
   expect(evidence.links).toHaveLength(2);
   const link = evidence.links?.[0];
@@ -194,10 +194,11 @@ test("the first sentence states each named issue with its open ask or its newest
       marker(1, "DEMO-4", "ask.opened", "Which queue drains first?", "7T19:04:00.000"),
     ]),
     ["DEMO-4", "DEMO-16"],
-    window
+    window,
+    true
   );
   expect(asked.text).toBe(
-    "DEMO-4 is blocked: it has waited since 19:04 for an answer to “Which queue drains first?”. DEMO-16 has been needs review since 5 Jan, 09:30."
+    "DEMO-4 is blocked: it has waited since 19:04 for an answer to “Which queue drains first?”. DEMO-16: needs review since 5 Jan, 09:30."
   );
   expect(asked.used).toEqual(["dispatch-1", "dispatch-3"]);
   const answered = leadText(
@@ -207,14 +208,29 @@ test("the first sentence states each named issue with its open ask or its newest
       marker(1, "DEMO-4", "ask.opened", "Which queue drains first?", "7T19:04:00.000"),
     ]),
     ["DEMO-4"],
-    window
+    window,
+    true
   );
-  expect(answered.text).toBe("DEMO-4 is blocked.");
+  expect(answered.text).toBe("DEMO-4: blocked, since a time not recorded.");
+  // A read that may miss a newer answer (cut short, or a window that ends before the data's end)
+  // never calls the ask open.
+  const partial = leadText(
+    issues,
+    dispatch([marker(1, "DEMO-4", "ask.opened", "Which queue drains first?", "7T19:04:00.000")]),
+    ["DEMO-4"],
+    window,
+    false
+  );
+  expect(partial.text).toBe("DEMO-4: blocked, since a time not recorded.");
+  expect(partial.used).toEqual([]);
   const moved = leadText(
     issues,
     dispatch([marker(6, "DEMO-16", "issue.updated", "in_progress", "5T09:30:00.000")]),
     ["DEMO-16", "DEMO-9"],
-    window
+    window,
+    true
   );
-  expect(moved.text).toBe("DEMO-16 is needs review. DEMO-9 is not recorded in this selection.");
+  expect(moved.text).toBe(
+    "DEMO-16: needs review, since a time not recorded. DEMO-9 is not recorded in this selection."
+  );
 });

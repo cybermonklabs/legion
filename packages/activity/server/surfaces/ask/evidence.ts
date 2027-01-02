@@ -426,8 +426,8 @@ function issueSentence({ issueKey, title, status }: z.infer<typeof issueRow>) {
   return status === null ? `${name} has no recorded status.` : `${name} is ${statusWords(status)}.`;
 }
 
-/** The issues part. With `lead`, the named issues are already answered in the first sentence,
- * so the part only counts the others. */
+/** The issues part. With `lead`, the first sentence already answers the named issues, so the
+ * part has no text and only links the issues it read. */
 export function issuesEvidence(statement: ReadStatement, result: Result, lead = false): Evidence {
   const rows = result.rows.map((row) => issueRow.parse(row));
   const first = rows[0];
@@ -505,8 +505,8 @@ export function sessionsEvidence(
       }))
     ),
     text: count
-      ? `Working on it: ${named.slice(0, -1).join("; ")}${named.length > 1 ? "; and " : ""}${named.at(-1)}.`
-      : "Sessions on it: none recorded.",
+      ? `Sessions: ${named.slice(0, -1).join("; ")}${named.length > 1 ? "; and " : ""}${named.at(-1)}.`
+      : "Sessions: none recorded.",
     links: rows.map((row, index) => ({
       kind: "transcript",
       label: labels[index] ?? row.issueKey,
@@ -624,13 +624,14 @@ function newestStatusChange(rows: readonly Marker[], key: string) {
 
 /** The first sentence of an investigation: the state of each named issue, with the open ask it
  * waits on or the time of its newest status change when the read holds one. An ask counts as
- * open only when no newer ask event of the issue was read; the events of named issues are read
- * first, newest first, so a newer answer would have been read. */
+ * open only when the read holds every Dispatch event up to the data's end (`complete`: not cut
+ * short, and the window ends at the data's end) and no newer ask event of the issue is in it. */
 export function leadText(
   issues: Result,
   dispatch: Result,
   keys: readonly string[],
-  window: Receipt["window"]
+  window: Receipt["window"],
+  complete: boolean
 ): { text: string; used: string[] } {
   const issueRows = issues.rows.map((row) => issueRow.parse(row));
   const events = dispatch.rows.map((row) => markerRow.parse(row));
@@ -646,16 +647,21 @@ export function leadText(
         (newest, row) => (newest && newest.at >= row.at ? newest : row),
         undefined
       );
-    if (issue.status !== "done" && ask?.kind === "ask.opened" && ask.label !== ask.kind) {
+    if (
+      complete &&
+      issue.status !== "done" &&
+      ask?.kind === "ask.opened" &&
+      ask.label !== ask.kind
+    ) {
       used.push(ask.id);
       return `${key} is ${status}: it has waited since ${clock(ask.at, window)} for an answer to “${plain(ask.label, 160)}”.`;
     }
     const change = newestStatusChange(events, key);
     if (change && newStatus(change) === status) {
       used.push(change.id);
-      return `${key} has been ${status} since ${clock(change.at, window)}.`;
+      return `${key}: ${status} since ${clock(change.at, window)}.`;
     }
-    return `${key} is ${status}.`;
+    return `${key}: ${status}, since a time not recorded.`;
   };
   return { text: keys.map(sentence).join(" "), used };
 }
@@ -1070,7 +1076,7 @@ export function rowLinks(read: SelectionRead, rows: readonly Record<string, unkn
     );
     add(href, {
       kind: "transcript",
-      label: `${issue ?? "session"} · ${sessionId} · ${host}`,
+      label: issue === null ? `Session ${sessionId}` : `Session ${sessionId}, ${issue}`,
       href,
     });
   }

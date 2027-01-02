@@ -487,7 +487,12 @@ export function createQuery({
         ];
         break;
       case "investigate": {
-        const lead = leadText(at("issues"), at("dispatch"), named, read.receipt.window);
+        const { window, dataThrough } = read.receipt;
+        const complete =
+          !at("dispatch").truncated &&
+          dataThrough !== undefined &&
+          Date.parse(window.to) >= Date.parse(dataThrough) - 60_000;
+        const lead = leadText(at("issues"), at("dispatch"), named, window, complete);
         evidence = [
           { text: lead.text },
           issuesEvidence(built.issues, at("issues"), named.length > 0),
