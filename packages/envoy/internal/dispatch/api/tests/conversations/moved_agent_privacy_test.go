@@ -139,21 +139,21 @@ func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *tes
 	rig := newPublicRigWith(t, nil, false, testserver.TestServerOptions{EnvoyURL: listenerURL})
 	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, dave, model.MemberRestricted) })
 	token := apitest.MintListingToken(t, rig.Handler, dave, "dave's", []string{"OPEN"})
-	claim := func(issue, agent string) *httptest.ResponseRecorder {
+	claim := func(issue, agent, token string) *httptest.ResponseRecorder {
 		return apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/claim", map[string]any{"actor": apitest.NamedSession(agent)}, token)
 	}
 	type claimed struct {
 		State    string
 		Takeable bool
 	}
-	told := func(agent string) (answers map[string][]string, claims map[string]claimed, taken *httptest.ResponseRecorder) {
+	told := func(agent, by string) (answers map[string][]string, claims map[string]claimed, taken *httptest.ResponseRecorder) {
 		t.Helper()
 		issue := apitest.CreatedIssue(t, "file an issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues",
 			map[string]any{"project": "OPEN", "title": "Issue", "force": true}, bob)).Key
 		listener.Mu.Lock()
 		listener.Interests[running] = []string{"notifications.dispatch.issue." + issue + ".>"}
 		listener.Mu.Unlock()
-		apitest.WantStatus(t, "the limited member's token claims the issue as the agent", claim(issue, agent), http.StatusOK)
+		apitest.WantStatus(t, "a token claims the issue as the agent", claim(issue, agent, by), http.StatusOK)
 		apitest.WantStatus(t, "the issue goes to the agent", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"route": "session:" + agent}, bob), http.StatusOK)
 		answers, claims = map[string][]string{}, map[string]claimed{}
 		for _, reader := range []string{bob, dave} {
@@ -172,10 +172,10 @@ func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *tes
 				strings.TrimSpace(apitest.WantStatus(t, reader+" reads the subscribers", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue+"/subscribers", nil, reader), http.StatusOK).Body.String()),
 				strconv.FormatBool(titled)}
 		}
-		return answers, claims, claim(issue, another)
+		return answers, claims, claim(issue, another, token)
 	}
-	of, claims, refused := told(running)
-	absent, free, taken := told(nobodys)
+	of, claims, refused := told(running, token)
+	absent, free, taken := told(nobodys, token)
 	if !slices.Equal(of[dave], absent[dave]) {
 		t.Errorf("of a colleague's agent that their token named, the limited member reads %q, want what an agent that nobody has reads as: %q", of[dave], absent[dave])
 	}
@@ -192,12 +192,13 @@ func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *tes
 		t.Errorf("another agent of the limited member is refused with %s, want that the agent still holds the claim, and no title", refusal)
 	}
 
+	bobsToken := apitest.MintPersonalToken(t, rig.Handler, bob, "bob's", nil).Token
 	apitest.WantStatus(t, "bob's token comments as the agent", apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.public+"/comments",
-		map[string]any{"body": "From bob's agent.", "actor": apitest.NamedSession(used)}, apitest.MintPersonalToken(t, rig.Handler, bob, "bob's", nil).Token), http.StatusCreated)
+		map[string]any{"body": "From bob's agent.", "actor": apitest.NamedSession(used)}, bobsToken), http.StatusCreated)
 	if _, err := rig.Database.Pool.Exec(t.Context(), `insert into session_titles (session_id, title, titled_at) values ($1, 'Quiet work', now())`, used); err != nil {
 		t.Fatalf("record the agent's title: %v", err)
 	}
-	if got, _, _ := told(used); got[dave][2] != "false" || got[bob][2] != "true" {
+	if got, _, _ := told(used, bobsToken); got[dave][2] != "false" || got[bob][2] != "true" {
 		t.Errorf("the title of an agent that bob used first: on the limited member's page %s, and on bob's %s; want it on bob's alone", got[dave][2], got[bob][2])
 	}
 
