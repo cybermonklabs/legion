@@ -53,7 +53,7 @@ type checkStatesComputed struct {
 	pullScopeOwed     []string
 	legacySerialMoved bool
 	heads             []headStates
-	standalone        *standaloneCheckInputs
+	ordinary          *ordinaryCheckInputs
 	retry             bool
 	recheckJoined     bool
 	ciReadErr         error
@@ -63,7 +63,9 @@ type checkStatesComputed struct {
 	offCI             *checksVersion
 }
 
-type standaloneCheckInputs struct {
+type ordinaryCheckInputs struct {
+	issue               string
+	doc                 checkapply.Doc
 	ownRepo             string
 	checks              []displaymodel.CheckBlock
 	verificationVersion int
@@ -129,7 +131,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			return computed, err
 		}
 	}
-	computed.standalone = &standaloneCheckInputs{ownRepo: ownRepo, checks: checks, verificationVersion: read.version}
+	computed.ordinary = &ordinaryCheckInputs{
+		issue: issue, doc: doc, ownRepo: ownRepo, checks: checks, verificationVersion: read.version,
+	}
 	type subjectCI struct {
 		checks, ciChecks []displaymodel.CheckBlock
 		cis              map[string]checkkit.CheckStateCI
@@ -261,7 +265,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 }
 
 func (c *checkStatesComputed) addStandaloneTestingHeads(workflow *workflowstore.TaskWorkflow) {
-	inputs := c.standalone
+	inputs := c.ordinary
 	if inputs == nil {
 		return
 	}
@@ -318,6 +322,69 @@ func ordinaryStateAtRevision(check displaymodel.CheckBlock, basis model.CheckBas
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: checkkit.NonNilStrings(state.Roles), results: checkkit.NonNilStrings(state.Results),
 	}
+}
+
+func (c *checkStatesComputed) deliveredTestingEvidence() workflowstore.DeliveredTestingEvidence {
+	if c.artifact == nil || c.ordinary == nil || len(c.ordinary.checks) == 0 {
+		return workflowstore.DeliveredTestingEvidence{}
+	}
+	return workflowstore.DeliveredTestingEvidence{
+		Artifact: *c.artifact, Version: c.ordinary.verificationVersion, Repository: c.ordinary.ownRepo, Read: c.ordinary.deliveredTestingChecks,
+	}
+}
+
+func (inputs *ordinaryCheckInputs) deliveredTestingChecks(subject workflowstore.DeliveredTestingSubject) workflowstore.DeliveredTestingChecks {
+	ids := checkapply.ChecksForPR(inputs.doc, strings.ToLower(subject.HeadRepository), subject.Branch)
+	bases := []model.CheckBasis{
+		{Kind: model.CheckBasisNamed, Repo: subject.Repository, Commit: subject.Merge},
+		{Kind: model.CheckBasisNamed, Repo: subject.HeadRepository, Commit: subject.Head},
+	}
+	var evidence workflowstore.DeliveredTestingChecks
+	for _, check := range inputs.checks {
+		if !slices.Contains(ids, check.BlockID) || docs.CarriesCICheck(docs.CheckAttributesOfBlock(check)) {
+			continue
+		}
+		scoped := check
+		scoped.Results = nil
+		for _, result := range check.Results {
+			if result.IssueKey == inputs.issue && result.OrderTime().After(subject.MergedAt) {
+				scoped.Results = append(scoped.Results, result)
+			}
+		}
+		settled := workflowstore.TaskCheck{ID: check.BlockID}
+		var passing, failing []string
+		for _, basis := range bases {
+			state := ordinaryStateAtRevision(scoped, basis, inputs.ownRepo)
+			cursor := int64(0)
+			for _, result := range scoped.Results {
+				if result.EventSeq != nil && slices.Contains(state.results, result.ID) {
+					cursor = max(cursor, *result.EventSeq)
+				}
+			}
+			if cursor == 0 {
+				continue
+			}
+			if settled.Cursor == 0 || state.reason == model.PassSubjectReasonFail ||
+				settled.State == model.PassStandsYes && state.state != model.PassStandsYes {
+				settled.State, settled.Reason = state.state, state.reason
+			}
+			settled.Cursor = max(settled.Cursor, cursor)
+			switch {
+			case state.reason == model.PassSubjectReasonFail:
+				failing = append(failing, state.results...)
+			case state.state == model.PassStandsYes:
+				passing = append(passing, state.results...)
+			}
+		}
+		evidence.Checks = append(evidence.Checks, settled)
+		switch {
+		case settled.Reason == model.PassSubjectReasonFail:
+			evidence.FailedResults = append(evidence.FailedResults, failing...)
+		case settled.State == model.PassStandsYes:
+			evidence.PassResults = append(evidence.PassResults, passing...)
+		}
+	}
+	return evidence
 }
 
 func stateAtSubject(check displaymodel.CheckBlock, subject checkkit.CheckStateSubject, read checkkit.CheckStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {

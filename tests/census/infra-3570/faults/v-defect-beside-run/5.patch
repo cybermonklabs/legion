@@ -1,0 +1,16 @@
+Fault: Accept a defect from a retired merger launch.
+Expect: refuse the retired merger launch even from its own session
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+--- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+@@ -26,9 +26,6 @@
+ 	converted := workflow.ConvertedMerger(attempt)
+ 	if facts.Verdict == "fail" && (converted || generated && placement.PullRequest != 0) {
+ 		if source := workflow.MergedWork(attempt); source != nil && source.Delivered {
+-			if !live {
+-				return core.ErrReportStale
+-			}
+ 			return validateMergerDefect(ctx, q, workflow, source, placement, facts)
+ 		}
+ 		return legionkit.ValidateMergerReturn(workflow, attempt, placement, facts)

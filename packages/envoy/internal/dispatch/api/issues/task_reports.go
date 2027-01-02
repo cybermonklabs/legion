@@ -19,12 +19,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, slot *workflowstore.TaskSlot, placement *report.Placement, facts report.Facts) error {
+func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, slot *workflowstore.TaskSlot, placement *report.Placement, facts report.Facts, live bool) error {
 	submitted := facts.PullRequest
 	recordedMerge := submitted != nil && submitted.MergeCommit != ""
 	generated := attempt.Definition.Role == "merger" && slot != nil && slot.Serves != nil
 	converted := workflow.ConvertedMerger(attempt)
 	if facts.Verdict == "fail" && (converted || generated && placement.PullRequest != 0) {
+		if source := workflow.MergedWork(attempt); source != nil && source.Delivered {
+			if !live {
+				return core.ErrReportStale
+			}
+			return validateMergerDefect(ctx, q, workflow, source, placement, facts)
+		}
 		return legionkit.ValidateMergerReturn(workflow, attempt, placement, facts)
 	}
 	if !generated && !converted || placement.PullRequest == 0 {
@@ -55,6 +61,10 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	if !workflow.MergerMergeDelivers(attempt, source, pull) {
 		return core.ErrReportStale
 	}
+	return requireProtectedFinalization(ctx, q, workflow.Issue, pull)
+}
+
+func requireProtectedFinalization(ctx context.Context, q store.Queryer, issue string, pull *workflowstore.TaskPull) error {
 	var attributed bool
 	err := q.QueryRow(ctx, `
 		select exists(
@@ -63,7 +73,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 			and payload @> jsonb_build_object(
 				'number', $4::int, 'head', $5::text, 'merge', $6::text,
 				'state', 'merged', 'base', $7::text, 'protected', true)
-		)`, workflow.Issue, delivery.FinalizedEventType, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).Scan(&attributed)
+		)`, issue, delivery.FinalizedEventType, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).Scan(&attributed)
 	if err != nil {
 		return err
 	}
@@ -71,6 +81,23 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 		return core.Errorf(apicode.RunReportConflict, "Dispatch has not recorded protected finalization for this issue and pull request")
 	}
 	return nil
+}
+
+func validateMergerDefect(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, source *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
+	if facts.PullRequest != nil || facts.ReturnTo != nil {
+		return legionkit.ErrMergerReportShape
+	}
+	pull := workflow.DeliveryPull(source)
+	if pull == nil || !pull.Protected || pull.State != "merged" || pull.Merge == "" ||
+		!strings.EqualFold(pull.Repository, placement.Repository) || pull.Number != placement.PullRequest ||
+		placement.RepositoryID != 0 && pull.RepositoryID != placement.RepositoryID ||
+		placement.PullID != 0 && pull.PullID != placement.PullID {
+		return core.Errorf(apicode.RunReportConflict, "a merger reports a defect only in the delivery of its assigned pull request")
+	}
+	if facts.Commit != pull.Head {
+		return core.Errorf(apicode.RunReportInput, "a merger's defect report names the merged pull request's head %s", pull.Head)
+	}
+	return requireProtectedFinalization(ctx, q, workflow.Issue, pull)
 }
 
 type taskReportWrite struct {
@@ -142,7 +169,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			return nil, core.Errorf(apicode.RunReportInput, "%s", refusal.Message)
 		}
 	}
-	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
+	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts, current && !historical); err != nil {
 		return nil, err
 	}
 	var roleType string

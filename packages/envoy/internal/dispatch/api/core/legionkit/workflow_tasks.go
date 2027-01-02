@@ -341,16 +341,15 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	return result, nil
 }
 
-// ErrMergerReportShape refuses a merger report that neither reports the merge of its assigned pull
-// request nor returns the work it merges.
-var ErrMergerReportShape = core.Errorf(apicode.RunReportInput, "a merger report requires the head and merge commit of its assigned pull request, "+
-	"or returns the work it merges with a failed verdict, its head and no pull_request")
+// ErrMergerReportShape refuses a report that does not match a merger completion.
+var ErrMergerReportShape = core.Errorf(apicode.RunReportInput, "a merger reports its assigned pull request with its head and merge commit, "+
+	"or sends a failed verdict with the head and no pull_request for a return or a defect in the delivery")
 
 // ValidateMergerReturn accepts a bound merger's return for a required check failure or an
 // unresolved conflict at the assigned open pull's unchanged head and current base (R13, R23). A
-// return names the head and no pull request, as every failing report of a merger does. Dispatch
-// asks it of each failing report of a live generated or converted merger, and the import of a
-// legacy workflow asks it of a live converted merger's undecided failing report.
+// return names the head and no pull request. Dispatch uses this rule for a generated or converted
+// merger's failing report before delivery. Import uses it for a converted merger's undecided
+// failing report.
 func ValidateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
 	if facts.PullRequest != nil || facts.ReturnTo != nil {
 		return ErrMergerReportShape
@@ -375,8 +374,9 @@ func ValidateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflo
 		return core.Errorf(apicode.RunReportConflict, "the assigned head %s is not the merged work's head %s, so the merger repairs what its base merge changed", pull.Head, source.Report.Commit)
 	}
 	if len(failed) == 0 && !workflow.MergerHasCurrentConflict(source, pull, placement) {
-		return core.Errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed at %s; "+
-			"a merger reports an incidental defect without returning work", pull.Head)
+		return core.Errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed at %s. "+
+			"A merger reports an incidental defect without returning work. "+
+			"For a defect in the delivery, wait until Dispatch records the merge, then send the defect report again.", pull.Head)
 	}
 	return nil
 }

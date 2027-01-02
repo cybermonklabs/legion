@@ -103,6 +103,7 @@ REPO.bazel     quality-class=config
 *.bzl          quality-class=config
 
 tests/models/**/faults/*.patch                     quality-class=test-data
+tests/census/**/faults/**/*.patch                  quality-class=test-data
 tools/moves/registry/**/diffs/*.diff                quality-class=test-data
 tools/moves/cmd/legion-carry/native_clock_compatibility.diff quality-class=test-data
 tools/moves/registry/*/table                       quality-class=config

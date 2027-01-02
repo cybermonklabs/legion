@@ -1,0 +1,5 @@
+kind: Changed
+body: The merger prompt and report form explain how to report a defect after Dispatch records the merge. Dispatch keeps the task delivered and tells the architect.
+time: 2027-01-02T08:50:14.225463223Z
+custom:
+    Issue: INFRA-3570
