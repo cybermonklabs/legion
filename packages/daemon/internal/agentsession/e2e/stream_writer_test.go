@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,11 +15,12 @@ import (
 )
 
 type streamWriter struct {
-	log   *sessionlog.PG
-	sid   uuid.UUID
-	epoch int64
-	head  atomic.Int64
-	steps int
+	log     *sessionlog.PG
+	sid     uuid.UUID
+	epoch   int64
+	head    atomic.Int64
+	steps   int
+	padding int
 }
 
 func (r *rig) streamSession() (uuid.UUID, *streamWriter) {
@@ -52,7 +54,7 @@ func (w *streamWriter) replies(t *testing.T, n int) []event.Event {
 		evs[i] = auditEvent(t, event.KindModelReply, event.ModelReply{
 			Turn: 1, Step: w.steps, Provider: "mock", API: "anthropic-messages", Model: "mock-model",
 			Items: []event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant,
-				Content: event.Parts{{Type: "output_text", Text: fmt.Sprintf("reply %d", w.steps)}}}},
+				Content: event.Parts{{Type: "output_text", Text: fmt.Sprintf("reply #%d. %s", w.steps, strings.Repeat("x", w.padding))}}}},
 		})
 	}
 	return evs

@@ -17,9 +17,9 @@ import (
 
 type stdioClient struct {
 	*client
-	stdin  *os.File
-	stdout *os.File
-	proc   *proc
+	stdin *os.File
+	wire  *wire
+	proc  *proc
 }
 
 func newStdioRig(t *testing.T, m mode) *rig {
@@ -39,10 +39,20 @@ func (r *rig) attachStdio() *stdioClient {
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	r.t.Cleanup(func() {
+		_ = inR.Close()
+		_ = inW.Close()
+	})
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	w := newWire(outR)
+	r.t.Cleanup(func() {
+		w.free()
+		_ = outR.Close()
+		_ = outW.Close()
+	})
 	r.mu.Lock()
 	r.started++
 	name := fmt.Sprintf("%s-stdio-%02d", role, r.started)
@@ -56,13 +66,9 @@ func (r *rig) attachStdio() *stdioClient {
 	cmd.Dir = r.workDir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMPDIR=" + os.TempDir()}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, logFile
-	s := &stdioClient{client: &client{ctx: r.ctx}, stdin: inW, stdout: outR}
+	s := &stdioClient{client: &client{ctx: r.ctx}, stdin: inW, wire: w}
 	s.proc = r.startProc(name, cmd, logPath, logFile, outW, inR)
-	r.t.Cleanup(func() {
-		_ = s.stdin.Close()
-		_ = s.stdout.Close()
-	})
-	s.conn = acp.NewClientSideConnection(s.client, inW, outR)
+	s.conn = acp.NewClientSideConnection(s.client, inW, w)
 	s.conn.SetLogger(slog.New(slog.DiscardHandler))
 	init := acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}
 	if err := init.ClientCapabilities.Meta.Set(legionacp.KeyExtensions, map[string]int{"version": legionacp.Version}); err != nil {
@@ -74,54 +80,45 @@ func (r *rig) attachStdio() *stdioClient {
 	return s
 }
 
-func (s *stdioClient) leave(t *testing.T) {
+func (s *stdioClient) reach(t *testing.T, who string, last int64) {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("%s to show seq %d", who, last), func() bool {
+		return highestSeq(shownOf(s.received())) >= last
+	})
+}
+
+func (s *stdioClient) leave(t *testing.T) []shownUpdate {
 	t.Helper()
 	if err := s.stdin.Close(); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, s.proc.role+" to exit once its standard input closed", func() bool {
-		select {
-		case <-s.proc.exited:
-			return true
-		default:
-			return false
-		}
-	})
-}
-
-type answer struct {
-	load    legionacp.LoadResult
-	err     error
-	head    int64
-	updates []acp.SessionNotification
+	testwait.Receive(t, s.proc.role+" to exit once its standard input closed", (<-chan struct{})(s.proc.exited))
+	testwait.Receive(t, s.proc.role+"'s standard output to end", (<-chan struct{})(s.wire.ended))
+	return s.wire.shown()
 }
 
 type asked struct {
 	done chan struct{}
-	answer
+	load legionacp.LoadResult
+	err  error
 }
 
 func newAsked() *asked { return &asked{done: make(chan struct{})} }
 
-func (c *client) ask(a *asked, head func() int64, call func() (legionacp.LoadResult, error)) {
-	sending := make(chan struct{})
+func (a *asked) send(call func() (legionacp.LoadResult, error)) {
 	go func() {
 		defer close(a.done)
-		close(sending)
 		a.load, a.err = call()
-		a.head = head()
-		a.updates = c.received()
 	}()
-	<-sending
 }
 
-func (a *asked) wait(t *testing.T, what string) answer {
+func (a *asked) wait(t *testing.T, what string) legionacp.LoadResult {
 	t.Helper()
 	testwait.Receive(t, what, (<-chan struct{})(a.done))
 	if a.err != nil {
 		t.Fatalf("%s: %v", what, a.err)
 	}
-	return a.answer
+	return a.load
 }
 
 func (c *client) loadFrom(sid uuid.UUID, dir string, after *int64) (legionacp.LoadResult, error) {

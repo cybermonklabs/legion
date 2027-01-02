@@ -158,6 +158,7 @@ filegroup(
     testonly = True,
     srcs = [
         "//packages/daemon/internal/agentsession/driver:go_files",
+        "//packages/daemon/internal/agentsession/e2e:attach_test.go",
         "//packages/daemon/internal/agentsession/executor:go_files",
         "//packages/daemon/internal/agentsession/gateway:go_files",
         "//packages/daemon/internal/agentsession/sessionlog:go_files",

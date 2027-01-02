@@ -254,6 +254,12 @@ exports_files(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
+# keep
+exports_files(
+    ["attach_test.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
 go_test(
     name = "e2e_test",
     size = E2E_SIZE,  # keep
@@ -273,6 +279,7 @@ go_test(
         "stream_writer_test.go",
         "tooluser_test.go",
         "turn_test.go",
+        "wire_test.go",
     ],
     args = [
         "-test.skip",

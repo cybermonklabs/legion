@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	attachBurst  = 500
-	attachMiddle = 250
-	attachLeave  = 150
-	attachHold   = 400
+	attachBurst   = 500
+	attachMiddle  = 250
+	attachLeave   = 150
+	attachPadding = 2048
+	attachMarker  = "reply #1."
 )
 
 func TestAttachMidTurn(t *testing.T) {
@@ -22,30 +23,55 @@ func TestAttachMidTurn(t *testing.T) {
 		t.Parallel()
 		r := newStdioRig(t, apart)
 		sid, w := r.streamSession()
+		w.padding = attachPadding
 		evs := w.replies(t, attachBurst)
-		who := []string{"the client that loaded at the start", "the client that loaded in the middle"}
-		clients := []*stdioClient{r.attachStdio(), r.attachStdio()}
-		loads := []*asked{newAsked(), newAsked()}
-		gates := map[int64]burstGate{}
-		for i, at := range []int64{1, attachMiddle} {
-			c, a := clients[i], loads[i]
-			gates[at] = func(context.Context) error {
-				c.ask(a, w.head.Load, func() (legionacp.LoadResult, error) { return c.loadFrom(sid, r.workDir, nil) })
+		starting, middle := r.attachStdio(), r.attachStdio()
+		first, mid := newAsked(), newAsked()
+		held := middle.wire.holdAfter(attachMarker)
+		burst := w.burst(r.ctx, evs, map[int64]burstGate{
+			1: func(context.Context) error {
+				first.send(func() (legionacp.LoadResult, error) { return starting.loadFrom(sid, r.workDir, nil) })
 				return nil
-			}
+			},
+			attachMiddle: func(ctx context.Context) error {
+				mid.send(func() (legionacp.LoadResult, error) { return middle.loadFrom(sid, r.workDir, nil) })
+				select {
+				case <-held:
+					return nil
+				case <-mid.done:
+					return fmt.Errorf("the middle session/load answered (error %v) before its replay was held", mid.err)
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+			attachMiddle + 1: func(context.Context) error {
+				middle.wire.free()
+				return nil
+			},
+		})
+		done := testwait.Receive(t, "the writer's burst", burst)
+		if done.err != nil {
+			t.Fatal(done.err)
 		}
-		burst := testwait.Receive(t, "the writer's burst", w.burst(r.ctx, evs, gates))
-		if burst.err != nil {
-			t.Fatal(burst.err)
-		}
-		last := burst.seqs[len(burst.seqs)-1]
-		for i, c := range clients {
-			got := loads[i].wait(t, who[i]+"'s session/load")
-			requireReplayBeforeAnswer(t, who[i], got, burst.seqs)
-			requireSeqs(t, who[i], eventSeqs(c.until(t, who[i], last)), burst.seqs)
-			if got.head == got.load.HeadSeq {
-				t.Logf("%s: no commit landed during its replay of %d events, so this run could not show a gap there", who[i], got.load.HeadSeq)
+		last := done.seqs[len(done.seqs)-1]
+		for _, tc := range []struct {
+			who  string
+			c    *stdioClient
+			a    *asked
+			head int64
+		}{
+			{"the client that loaded at the start", starting, first, 0},
+			{"the client that loaded in the middle", middle, mid, attachMiddle},
+		} {
+			load := tc.a.wait(t, tc.who+"'s session/load")
+			if tc.head != 0 && load.HeadSeq != tc.head {
+				t.Fatalf("%s: session/load answered head %d, want %d, the head the writer held through its snapshot", tc.who, load.HeadSeq, tc.head)
 			}
+			tc.c.reach(t, tc.who, last)
+			shown := tc.c.leave(t)
+			requireNoWindow(t, tc.who, shown)
+			requireSeqs(t, tc.who, eventSeqs(shown), done.seqs)
+			requireReplayBeforeAnswer(t, tc.who, shown, load, done.seqs)
 		}
 	})
 	t.Run("resume", func(t *testing.T) {
@@ -58,36 +84,34 @@ func TestAttachMidTurn(t *testing.T) {
 		away := make(chan struct{})
 		burst := w.burst(r.ctx, evs, map[int64]burstGate{
 			1: func(context.Context) error {
-				early.ask(loaded, w.head.Load, func() (legionacp.LoadResult, error) { return early.loadFrom(sid, r.workDir, nil) })
+				loaded.send(func() (legionacp.LoadResult, error) { return early.loadFrom(sid, r.workDir, nil) })
 				return nil
 			},
 			attachLeave: func(ctx context.Context) error {
 				if err := waitFor(away)(ctx); err != nil {
 					return err
 				}
-				resumed.ask(back, w.head.Load, func() (legionacp.LoadResult, error) { return resumed.resume(sid, r.workDir) })
-				return nil
+				back.send(func() (legionacp.LoadResult, error) { return resumed.resume(sid, r.workDir) })
+				return waitFor(back.done)(ctx)
 			},
-			attachHold: waitFor(back.done),
 		})
-		loaded.wait(t, "the early client's session/load")
-		requireSeqs(t, "the early client", eventSeqs(early.until(t, "the early client", attachLeave)), seqRange(1, attachLeave))
-		early.leave(t)
+		load := loaded.wait(t, "the early client's session/load")
+		early.reach(t, "the early client", attachLeave)
+		shown := early.leave(t)
+		requireNoWindow(t, "the early client", shown)
+		requireSeqs(t, "the early client", eventSeqs(shown), seqRange(1, attachLeave))
+		requireReplayBeforeAnswer(t, "the early client", shown, load, seqRange(1, attachLeave))
 		close(away)
-		got := back.wait(t, "session/resume after a disconnect at seq 150")
+		back.wait(t, fmt.Sprintf("session/resume while the writer holds the head at seq %d", attachLeave))
 		done := testwait.Receive(t, "the writer's burst", burst)
 		if done.err != nil {
 			t.Fatal(done.err)
 		}
 		last := done.seqs[len(done.seqs)-1]
-		seqs := eventSeqs(resumed.until(t, "the resumed client", last))
-		if seqs[0] <= attachLeave {
-			t.Fatalf("the resumed client got seq %d, at or before seq %d where the early client left: session/resume replayed", seqs[0], attachLeave)
-		}
-		if seqs[0] > got.head+1 {
-			t.Fatalf("the resumed client's first seq is %d, past the head %d when session/resume answered", seqs[0], got.head)
-		}
-		requireSeqs(t, "the resumed client", seqs, seqRange(seqs[0], last))
+		resumed.reach(t, "the resumed client", last)
+		shown = resumed.leave(t)
+		requireNoWindow(t, "the resumed client", shown)
+		requireSeqs(t, "the resumed client", eventSeqs(shown), seqRange(attachLeave+1, last))
 	})
 }
 
@@ -97,6 +121,7 @@ const (
 	reconnectCheckpoint = 25
 	reconnectHead       = 40
 	reconnectLive       = 10
+	reconnectWindow     = 1
 )
 
 func TestReconnectReplaysFromLast(t *testing.T) {
@@ -120,14 +145,18 @@ func reconnect(t *testing.T, m mode, cover bool) {
 	replies = append(replies, w.commit(t, ctx, w.replies(t, int(reconnectSeen-w.head.Load()))...)...)
 	seen := w.head.Load()
 
+	who := "the first connection"
 	first := r.attachStdio()
-	if _, err := first.loadFrom(sid, r.workDir, nil); err != nil {
+	load, err := first.loadFrom(sid, r.workDir, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	shown := first.until(t, "the first connection", seen)
-	requireWindowFirst(t, "the first connection", shown, opening)
-	requireSeqs(t, "the first connection", eventSeqs(shown), seqsAfter(replies, reconnectCovers))
-	first.leave(t)
+	first.reach(t, who, seen)
+	shown := first.leave(t)
+	want := seqsAfter(replies, reconnectCovers)
+	requireWindowFirst(t, who, shown, opening, reconnectWindow)
+	requireSeqs(t, who, eventSeqs(shown), want)
+	requireReplayBeforeAnswer(t, who, shown, load, want)
 
 	replies = append(replies, w.commit(t, ctx, w.replies(t, 10)...)...)
 	from, covering := seen, int64(0)
@@ -137,28 +166,24 @@ func reconnect(t *testing.T, m mode, cover bool) {
 	replies = append(replies, w.commit(t, ctx, w.replies(t, int(reconnectHead-w.head.Load()))...)...)
 	head := w.head.Load()
 
-	who := fmt.Sprintf("the client that reconnected after seq %d", seen)
+	who = fmt.Sprintf("the client that reconnected after seq %d", seen)
 	second := r.attachStdio()
-	load, err := second.loadFrom(sid, r.workDir, &seen)
+	load, err = second.loadFrom(sid, r.workDir, &seen)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if load.HeadSeq != head || load.FromCheckpoint != cover {
 		t.Fatalf("%s: session/load answered %+v, want head %d and fromCheckpoint %v", who, load, head, cover)
 	}
-	atAnswer := second.received()
 	replies = append(replies, w.commit(t, ctx, w.replies(t, reconnectLive)...)...)
-	want := seqsAfter(replies, from)
-	shown = second.until(t, who, want[len(want)-1])
+	want = seqsAfter(replies, from)
+	second.reach(t, who, want[len(want)-1])
+	shown = second.leave(t)
 	if cover {
-		requireWindowFirst(t, who, shown, covering)
+		requireWindowFirst(t, who, shown, covering, reconnectWindow)
 	} else {
 		requireNoWindow(t, who, shown)
 	}
-	seqs := eventSeqs(shown)
-	if seqs[0] != from+1 {
-		t.Fatalf("%s: the first event after the replay's opening shows seq %d, want %d", who, seqs[0], from+1)
-	}
-	requireSeqs(t, who, seqs, want)
-	requireReplayBeforeAnswer(t, who, answer{load: load, updates: atAnswer}, want)
+	requireSeqs(t, who, eventSeqs(shown), want)
+	requireReplayBeforeAnswer(t, who, shown, load, want)
 }

@@ -69,36 +69,61 @@ Planted faults, each applied alone with `git apply -p1` from the repository root
 
 ## Go checks
 
-`StreamContiguousInTheGateway` names the Go check `attach`, which runs [`attach_test.go`](../../../packages/daemon/internal/agentsession/e2e/attach_test.go) against the real `legion-harness` binary over standard input and output, with PostgreSQL:
+`StreamContiguousInTheGateway` names the Go check `attach`, which runs [`attach_test.go`](../../../packages/daemon/internal/agentsession/e2e/attach_test.go) against the real `legion-harness` binary over standard input and output, with PostgreSQL.
+Each client's standard output passes through a recorder ([`wire_test.go`](../../../packages/daemon/internal/agentsession/e2e/wire_test.go)) that keeps every frame in the order it arrived.
+A check closes the client's standard input, waits for the gateway to exit and for its standard output to end, and then reads the frames, so a repeat sent after the last expected seq still fails it.
+The `session/load` answer is a frame in the same order, so "replayed before the answer" is read at the answer's position.
 
-- `TestAttachMidTurn/load`: a writer that holds the session's lease commits 500 `model_reply` events; one client sends `session/load` at the start of the burst and another at its middle.
-  Each must get seqs 1 to 500 in order with no gap and no repeat, and every replayed seq up to the answer's head before the answer.
-- `TestAttachMidTurn/resume`: a client loads, disconnects after it got seq `k`, and a second client sends `session/resume` mid-burst.
-  The resumed client gets no seq at or below `k` and none at or below the head it resumed at before the answer; its seqs then run in order to 500.
+- `TestAttachMidTurn/load`: a writer that holds the session's lease commits 500 `model_reply` events of about 2 KB each; one client sends `session/load` after seq 1 and another after seq 250.
+  The writer stops at seq 250 until the second client's recorder has read the replay of seq 1 and stopped reading.
+  The replay of 250 events is larger than the pipe, so the gateway then waits in its replay, after its snapshot and before `c.stream`.
+  The writer commits seq 251 and only then lets the recorder read on.
+  The second answer must give head 250, and the check fails if that answer arrives before the recorder stopped.
+  Each client must get seqs 1 to 500 in order with no gap and no repeat, no window, and every replayed seq up to the answer's head before the answer.
+- `TestAttachMidTurn/resume`: a client loads at seq 1 and must get exactly seqs 1 to 150 while the writer waits at seq 150; it leaves.
+  A second client then sends `session/resume`, and the writer stays at seq 150 until the answer arrives.
+  The resumed client must get exactly seqs 151 to 500.
   It needs `session/resume` from plan Task E3 and fails on main until E3 merges.
 - `TestReconnectReplaysFromLast/after_last`, in both modes: a client reads to event N and disconnects, the writer commits to M with no checkpoint, and `session/load` with `afterSeq` N must answer `fromCheckpoint: false` and replay from N + 1 to M and on into live events.
 - `TestReconnectReplaysFromLast/after_checkpoint`, in both modes: while the client is away the writer also commits a checkpoint that covers past N, and the reload must answer `fromCheckpoint: true`, send the checkpoint's window first, then the events from the checkpoint's coverage + 1 to the head.
+  The window holds one item, so exactly one window update must open the replay; the first load of both subtests checks the same for the opening checkpoint.
+
+The model keeps the window as one flag; the count of window updates is a Go check only.
 
 Controls, each a one-line change in `gateway/conn.go` that the named subtest must fail:
 
 | Change | Fails |
 | --- | --- |
-| line 453: `c.stream(sid, snap.Head.HeadSeq+1)` becomes `if h, err := c.g.log.Head(ctx, sid); err == nil { c.stream(sid, h.HeadSeq+1) }` | `TestAttachMidTurn/load`, with a gap |
+| line 453: `c.stream(sid, snap.Head.HeadSeq+1)` becomes `if h, err := c.g.log.Head(ctx, sid); err == nil { c.stream(sid, h.HeadSeq+1) }` | `TestAttachMidTurn/load`: seq 251 is missing for the client that loaded at seq 250 |
 | line 476: `ev.Seq > *afterSeq` becomes `ev.Seq > snap.Head.HeadSeq` | `TestReconnectReplaysFromLast/after_last`, N + 1 missing |
 | line 473: `if afterSeq != nil && *afterSeq >= covers {` becomes `if afterSeq != nil {` | `TestReconnectReplaysFromLast/after_checkpoint`: no window, `fromCheckpoint: false`, and the seqs from N + 1 to the checkpoint's coverage are missing |
 
 ## Run it
 
-From the repository root, with `go` and `git` on `PATH`:
+The model's Bazel target runs the `agentsession-stream/quint` leg at the `ci` depth (typecheck and simulation) with the pinned Quint tools and no network:
+
+```sh
+bazel test //tests/models:formal_model_agentsession_stream
+```
+
+The Go checks run in their own Bazel target, with PostgreSQL and a writable `/dev/shm`:
+
+```sh
+bazel test //packages/daemon/internal/agentsession/e2e:e2e_stream_test
+```
+
+`//packages/daemon/internal/agentsession/e2e:e2e_test` skips these tests, so `--test_filter` on it runs nothing.
+
+Outside Bazel, from the repository root, with `go` and `git` on `PATH`:
 
 ```sh
 go -C tools run ./models/cmd/models validate
 go -C tools run ./models/cmd/models run agentsession-stream --depth ci
 ```
 
-`run` needs the pinned Quint tools in `QUINT`, `QUINT_HOME`, `QUINT_ROW` and `QUINT_EVALUATOR_ROW` (see [Tools](../README.md#tools)); Bazel supplies them in `//tests/models:formal_model_agentsession_stream`.
+`run` needs absolute paths in `QUINT`, `QUINT_HOME` (which holds `rust-evaluator-v<version>/quint_evaluator`), `QUINT_ROW` and `QUINT_EVALUATOR_ROW`, as the `quint` tool of `//bazel/tools` gives them (see [Tools](../README.md#tools)).
 The `go-tests` leg needs `LEGION_TEST_PG_DSN`.
-The `deep` depth adds TLC and needs `MODELS_JAVA=1`, `JAVA_HOME` and `APALACHE_ROW` as well:
+The `deep` depth adds TLC and needs `MODELS_JAVA=1`, `JAVA_HOME`, `APALACHE_ROW` and `apalache-dist-<version>/apalache/lib/apalache.jar` under `QUINT_HOME`, as the `model_tools` tool set gives them:
 
 ```sh
 MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession-stream --depth deep
@@ -109,8 +134,6 @@ The Go checks alone, from `packages/daemon` with `LEGION_TEST_PG_DSN` set:
 ```sh
 go test -count=1 -run '^(TestAttachMidTurn|TestReconnectReplaysFromLast)$' ./internal/agentsession/e2e
 ```
-
-Bazel runs them as `//packages/daemon/internal/agentsession/e2e:e2e_stream_test`.
 
 ## What the model leaves out
 

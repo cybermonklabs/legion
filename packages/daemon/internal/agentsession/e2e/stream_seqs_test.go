@@ -1,18 +1,17 @@
 package e2e
 
 import (
-	"fmt"
+	"slices"
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
-
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type shownUpdate struct {
 	seq    int64
 	window bool
+	answer bool
 }
 
 func shownOf(updates []acp.SessionNotification) []shownUpdate {
@@ -32,7 +31,7 @@ func shownOf(updates []acp.SessionNotification) []shownUpdate {
 func eventSeqs(shown []shownUpdate) []int64 {
 	var out []int64
 	for _, s := range shown {
-		if !s.window {
+		if !s.window && !s.answer {
 			out = append(out, s.seq)
 		}
 	}
@@ -65,14 +64,6 @@ func seqsAfter(seqs []int64, covered int64) []int64 {
 	return out
 }
 
-func (c *client) until(t *testing.T, who string, last int64) []shownUpdate {
-	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("%s to get seq %d", who, last), func() ([]shownUpdate, bool) {
-		shown := shownOf(c.received())
-		return shown, highestSeq(shown) >= last
-	})
-}
-
 func requireSeqs(t *testing.T, who string, got, want []int64) {
 	t.Helper()
 	for i := range min(len(got), len(want)) {
@@ -88,39 +79,49 @@ func requireSeqs(t *testing.T, who string, got, want []int64) {
 	}
 }
 
-func requireReplayBeforeAnswer(t *testing.T, who string, a answer, want []int64) {
+func requireReplayBeforeAnswer(t *testing.T, who string, shown []shownUpdate, load legionacp.LoadResult, want []int64) {
 	t.Helper()
+	at := slices.IndexFunc(shown, func(s shownUpdate) bool { return s.answer })
+	if at < 0 {
+		t.Fatalf("%s: no session/load answer on the wire", who)
+	}
 	var through int64
 	for _, seq := range want {
-		if seq <= a.load.HeadSeq {
+		if seq <= load.HeadSeq {
 			through = seq
 		}
 	}
-	if had := highestSeq(shownOf(a.updates)); had < through {
-		t.Fatalf("%s: session/load answered head %d when the client had seq %d, want every replayed seq through %d first", who, a.load.HeadSeq, had, through)
+	if had := highestSeq(shown[:at]); had < through {
+		t.Fatalf("%s: the session/load answer of head %d came after seq %d, want every replayed seq through %d before it", who, load.HeadSeq, had, through)
+	}
+	for _, s := range shown[at+1:] {
+		if !s.answer && (s.window || s.seq <= through) {
+			t.Fatalf("%s: seq %d (window %v) of the replay came after the session/load answer", who, s.seq, s.window)
+		}
 	}
 }
 
-func requireWindowFirst(t *testing.T, who string, shown []shownUpdate, checkpoint int64) {
+func requireWindowFirst(t *testing.T, who string, shown []shownUpdate, checkpoint int64, items int) {
 	t.Helper()
+	updates := slices.DeleteFunc(slices.Clone(shown), func(s shownUpdate) bool { return s.answer })
 	opened := 0
-	for opened < len(shown) && shown[opened].window {
-		if shown[opened].seq != checkpoint {
-			t.Fatalf("%s: window update %d carries seq %d, want the checkpoint's seq %d", who, opened, shown[opened].seq, checkpoint)
+	for opened < len(updates) && updates[opened].window {
+		if updates[opened].seq != checkpoint {
+			t.Fatalf("%s: window update %d carries seq %d, want the checkpoint's seq %d", who, opened, updates[opened].seq, checkpoint)
 		}
 		opened++
 	}
-	if opened == 0 {
-		t.Fatalf("%s: the replay does not open with the window of the checkpoint at seq %d", who, checkpoint)
+	if opened != items {
+		t.Fatalf("%s: the replay opens with %d window updates of the checkpoint at seq %d, want %d", who, opened, checkpoint, items)
 	}
-	requireNoWindow(t, who, shown[opened:])
+	requireNoWindow(t, who, updates[opened:])
 }
 
 func requireNoWindow(t *testing.T, who string, shown []shownUpdate) {
 	t.Helper()
-	for i, s := range shown {
+	for _, s := range shown {
 		if s.window {
-			t.Fatalf("%s: update %d shows a checkpoint's window (seq %d) among the events", who, i, s.seq)
+			t.Fatalf("%s: a checkpoint's window (seq %d) shows among the events", who, s.seq)
 		}
 	}
 }
