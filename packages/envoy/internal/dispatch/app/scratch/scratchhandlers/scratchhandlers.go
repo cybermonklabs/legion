@@ -29,6 +29,7 @@ func Forms(hooks routing.Hooks) []Form {
 		{routing.BindHandler(scratchops.CreateVarnish, createVarnish, hooks), createVarnish},
 		{routing.Bind(scratchops.ReadPalette, readPalette, hooks), readPaletteRow},
 		{routing.Bind(scratchops.WatchCoats, watchCoats, hooks), watchCoatsRow},
+		{routing.BindDecoded(scratchops.ReadMix, readMix, hooks), readMixRow},
 		{routing.Bind(scratchops.ApplyCoat, applyCoat, hooks), applyCoatRow},
 		{routing.Bind(scratchops.ListPaints, listPaints, hooks), listPaintsRow},
 		{routing.Bind(scratchops.AddSwatch, addSwatch, hooks), addSwatchRow},

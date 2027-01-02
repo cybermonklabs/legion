@@ -51,6 +51,10 @@ func DeclarePlain[I, O any](set *Set, op Operation[I, O]) Operation[I, O] {
 	if body, ok := reflect.TypeFor[O]().FieldByName("Body"); ok {
 		op.Answers.Response = reflect.Zero(body.Type).Interface()
 	}
+	if answersEvents[O]() {
+		op.Answers.Opaque = cmp.Or(op.Answers.Opaque, eventsAnswerText)
+		op.Answers.OpaqueContentTypes = []string{EventStreamType}
+	}
 	return Declare(set, op)
 }
 
@@ -59,7 +63,7 @@ func BindPlain[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, er
 	facts := op.Facts()
 	return Binding{facts: facts, hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, registered huma.Operation) {
 		registered.RejectUnknownQueryParameters = true
-		huma.Register(api, registered, func(ctx context.Context, input *I) (*O, error) {
+		registerTyped(api, registered, func(ctx context.Context, input *I) (*O, error) {
 			request, _ := RequestOf(ctx)
 			output, err := h(ctx, input)
 			return output, noted(request, err)
@@ -94,7 +98,7 @@ type optionalParam interface {
 func BindDecoded[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error), hooks Hooks) Binding {
 	facts := op.Facts()
 	return Binding{facts: facts, hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, registered huma.Operation) {
-		huma.Register(api, registered, func(ctx context.Context, _ *struct{}) (*O, error) {
+		registerTyped(api, registered, func(ctx context.Context, _ *struct{}) (*O, error) {
 			request, ok := RequestOf(ctx)
 			if !ok {
 				return nil, fmt.Errorf("%s %s: the request reached its handler with no request value", facts.Ref.Method, facts.Ref.Path)

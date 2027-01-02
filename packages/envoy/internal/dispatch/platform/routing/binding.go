@@ -255,7 +255,7 @@ func (binding Binding) WithInputReader(read func(*http.Request) (any, error)) Bi
 func Bind[Q, B, O any](op Operation[In[Q, B], O], h func(context.Context, *In[Q, B]) (*O, error), hooks Hooks) Binding {
 	facts := op.Facts()
 	return Binding{facts: facts, hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, registered huma.Operation) {
-		huma.Register(api, registered, func(ctx context.Context, _ *In[Q, B]) (*O, error) {
+		registerTyped(api, registered, func(ctx context.Context, _ *In[Q, B]) (*O, error) {
 			request, ok := RequestOf(ctx)
 			if !ok {
 				return nil, fmt.Errorf("%s %s: the request reached its handler with no request value", facts.Ref.Method, facts.Ref.Path)
@@ -324,6 +324,9 @@ func Compose(api huma.API, layer Layer, bindings []Binding) error {
 				facts.Ref.Method, facts.Ref.Path, facts.Module)
 		case !binding.typed && !facts.Generated:
 			return fmt.Errorf("%s %s of module %s is bound with BindHandler and was not made with Generated: bind it with Bind",
+				facts.Ref.Method, facts.Ref.Path, facts.Module)
+		case facts.Events && facts.Ref.Method != http.MethodGet:
+			return fmt.Errorf("%s %s of module %s can answer an event stream, which a GET alone can: the answer of a write is held until it is whole",
 				facts.Ref.Method, facts.Ref.Path, facts.Module)
 		}
 		switch {
@@ -455,7 +458,7 @@ type Stream = huma.StreamResponse
 
 // Answer is one decoded answer of an operation: its status and headers, and its output, whose
 // body is the JSON answer decoded into the output type's Body, or a raw answer's bytes; for a
-// stream, its frames. WriteRecipients is the write_recipients member that the server adds to a
+// stream, and for the events of a JSONOrEvents, its frames. WriteRecipients is the write_recipients member that the server adds to a
 // write's answer, as its JSON, which no output type states; it is nil where the answer holds none.
 type Answer[O any] struct {
 	Status          int
@@ -506,14 +509,14 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 		}
 		return nil
 	}
+	media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
 	switch {
 	case !bodyField.IsValid(), status == http.StatusNoContent, status == http.StatusNotModified:
-	case bodyField.Kind() == reflect.Func:
+	case bodyField.Kind() == reflect.Func, answersEvents[O]() && media == EventStreamType:
 		answer.Frames = splitFrames(body)
 	case bodyField.Type() == reflect.TypeFor[[]byte]():
 		bodyField.SetBytes(body)
 	case bodyField.Kind() == reflect.Interface:
-		media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
 		if media != "application/json" || op.Answers.Response == nil {
 			bodyField.Set(reflect.ValueOf(body))
 			break

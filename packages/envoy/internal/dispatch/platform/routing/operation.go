@@ -51,7 +51,7 @@ func (op Operation[I, O]) Ref() OperationRef {
 // OperationFacts is an operation without its Go types as type parameters, for the code that reads
 // every operation of a set alike.
 //
-// Defaults are its module's defaults, which Policy already holds where the operation states none of
+// Events is whether its output is a JSONOrEvents. Defaults are its module's defaults, which Policy already holds where the operation states none of
 // its own; they are zero for an operation no set stores. Register registers the operation, as
 // registered states it, on an API that serves nothing, for the document: its handler answers
 // nothing.
@@ -65,7 +65,7 @@ type OperationFacts struct {
 	Body     RequestBody
 	Answers  AnswerSet
 
-	Generated bool
+	Generated, Events bool
 
 	Register func(api huma.API, registered huma.Operation)
 }
@@ -73,7 +73,7 @@ type OperationFacts struct {
 func (op Operation[I, O]) Facts() OperationFacts {
 	return OperationFacts{
 		Ref: op.Ref(), Module: op.module, Huma: op.Huma, Policy: op.Policy, Defaults: op.defaults, Query: op.Query, Body: op.Body,
-		Answers: op.Answers, Generated: op.generated,
+		Answers: op.Answers, Generated: op.generated, Events: answersEvents[O](),
 		Register: func(api huma.API, registered huma.Operation) {
 			huma.Register(api, registered, func(context.Context, *struct{}) (*O, error) { return nil, nil })
 		},
