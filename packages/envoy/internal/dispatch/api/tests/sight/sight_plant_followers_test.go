@@ -101,7 +101,7 @@ func (p sightPlanter) plantRouted() (routed sightRouted) {
 	p.hiddenSession(sightVisibleIssueFollower, contracts.DispatchIssueSubject(apitest.SightSeen, routed.visible.Key, ">"))
 	p.hiddenSession(sightVisibleDocumentFollower)
 	p.f.Plant(sightActorTitle, "the session title a hidden agent carries on the posts that the writers act on", routed.visible.Key)
-	p.f.Plant(sightDirectAnswer, "the hidden agent's answer to a direct message by somebody who does not see HIDDEN", "messages, session "+p.f.HiddenSession)
+	p.f.Plant(sightDirectAnswer, "the hidden agent's answer to a direct message by somebody who does not see HIDDEN", "comments, session "+p.f.HiddenSession)
 	p.f.Plant(sightObserved, "what a hidden child's result of the visible issue's check observed", routed.below.Key)
 	routed.past = p.plantOwnPast(routed.above)
 	return routed

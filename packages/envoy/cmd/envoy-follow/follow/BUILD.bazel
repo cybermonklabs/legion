@@ -1,0 +1,43 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "follow",
+    srcs = [
+        "body.go",
+        "follow.go",
+        "handover.go",
+        "host.go",
+        "topics.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy-follow/follow",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/buildversion",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/nativeclient",
+        "//packages/envoy/natsurl",
+        "//packages/envoy/program",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "follow_test",
+    size = "small",
+    srcs = [
+        "body_test.go",
+        "handover_test.go",
+        "host_test.go",
+        "topics_test.go",
+    ],
+    embed = [":follow"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/nativeclient",
+    ],
+)
