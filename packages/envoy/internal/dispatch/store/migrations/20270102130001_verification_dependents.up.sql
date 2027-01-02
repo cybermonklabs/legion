@@ -128,9 +128,6 @@ create function verification_issue_dependents(p_issue text) returns setof text l
       n.made_at desc, n.id collate "C" desc
     limit 1
   ) newest
-  where newest.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', p_issue)))
-     or newest.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
-          'qualified_needs', jsonb_build_array(jsonb_build_object('issue', p_issue)))))
   union
   select landed.issue_key
   from pull_request_heads p
