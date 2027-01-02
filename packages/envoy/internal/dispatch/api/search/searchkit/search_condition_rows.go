@@ -48,12 +48,20 @@ func (r *searchConditionRows) scanEach(asked SearchKinds) {
 }
 
 func searchReadsConditionRows(parts SearchQueryParts, path searchBM25Path, missing store.SearchIndexSet) bool {
-	return parts.Words && parts.Conditions && path != searchBM25Wide && !missing.Has(searchBM25CountIndex)
+	return parts.Words && (path == searchBM25FromProjects || parts.Conditions && path != searchBM25Wide) && !missing.Has(searchBM25CountIndex)
 }
 
-func searchConditionOf(projects searchProjectScope, p searchBM25Params) string {
+func (p SearchParameters) readsConditionRows(parts SearchQueryParts, path searchBM25Path) bool {
+	return (p.lists == SearchOneKeywordList || path == searchBM25FromProjects) && searchReadsConditionRows(parts, path, p.missingIndexes)
+}
+
+func searchConditionOf(projects searchProjectScope, p searchBM25Params, parts SearchQueryParts) string {
+	label := searchBM25CountLabel(projects, SearchOneKeywordList)
+	if !parts.Conditions {
+		return label + ` and ` + searchParam(p.must) + ` = '' and s.search @@ ` + searchBM25AnyWord("$1")
+	}
 	must := searchParam(p.must) + `::tsquery`
-	return searchBM25CountLabel(projects, SearchOneKeywordList) + ` and s.search @@ ` + must + `
+	return label + ` and s.search @@ ` + must + `
    and (` + searchConditionRanksEveryWord(must) + ` or s.search @@ ` + searchBM25AnyWord("$1") + `) is true`
 }
 
@@ -61,32 +69,36 @@ func searchConditionRanksEveryWord(must string) string {
 	return `plainto_tsquery('english', $1) @> querytree(` + must + `)::tsquery`
 }
 
-func searchConditionMetSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds) string {
-	p := searchBM25Params{must: 3, author: 4, since: 5, seen: 6}
-	if window == searchUntil {
-		p.until, p.seen = 6, 7
-	}
-	met := `select s.ctid::text
+func searchConditionMetRows(projects searchProjectScope, p searchBM25Params, kinds SearchKinds, parts SearchQueryParts) string {
+	met := `
   from search_items s
- where ` + searchConditionOf(projects, p) + searchBM25KindFilter(kinds) + `
+ where ` + searchConditionOf(projects, p, parts) + searchBM25KindFilter(kinds) + `
    and ` + searchBM25AuthorFilter(p) + `
    and (` + searchParam(p.since) + `::timestamptz is null or s.kind = 'issue' or s.written_at >= ` + searchParam(p.since) + `)`
 	if p.until > 0 {
 		met += `
    and (` + searchParam(p.until) + `::timestamptz is null or s.kind = 'issue' or s.written_at < ` + searchParam(p.until) + `)`
 	}
-	return met + "\n limit " + searchParam(p.seen)
+	return met
+}
+
+func searchConditionMetSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, parts SearchQueryParts) string {
+	p := searchBM25Params{must: 3, author: 4, since: 5, seen: 6}
+	if window == searchUntil {
+		p.until, p.seen = 6, 7
+	}
+	return `select s.ctid::text` + searchConditionMetRows(projects, p, kinds, parts) + "\n limit " + searchParam(p.seen)
 }
 
 func (p SearchParameters) conditionMet(engine searchEngine, asked SearchKinds, most int) (statement string, arguments []any) {
-	arguments = []any{engine.ranked, p.projectArgument(), engine.conditions, p.Author, p.Since}
+	arguments = []any{engine.ranked, p.readProjectArgument(), engine.conditions, p.Author, p.Since}
 	if p.Until != nil {
 		arguments = append(arguments, p.Until)
 	}
-	return searchConditionMetSQL(p.projectScope(), p.conditionWindow(), asked), append(arguments, most)
+	return searchConditionMetSQL(p.readScope(), p.conditionWindow(), asked, engine.parts()), append(arguments, most)
 }
 
-func searchConditionReadableSQL(projects searchProjectScope, p searchBM25Params, kinds SearchKinds) string {
+func searchConditionReadableSQL(projects searchProjectScope, p searchBM25Params, kinds SearchKinds, parts SearchQueryParts) string {
 	met, most := "s.ctid = any($"+strconv.Itoa(p.viewer+1)+"::text[]::tid[])", "$"+strconv.Itoa(p.viewer+2)+"::bigint"
 	filters, projected := searchBM25FiltersOn(projects, kinds, p, ""), "0"
 	if kinds&(1<<SearchCommentKind) == 0 {
@@ -104,7 +116,7 @@ select kind, item, 0 from readable
 union all
 select '', '', %[4]s + case when %[3]s is null or (select count(*) from readable) > %[5]d then 0
   else (select count(*) from (select 1 from search_items s where %[6]s%[2]s
-   limit %[7]d) matched) end`, met, filters, most, projected, searchTotalCap, searchConditionOf(projects, p), searchTotalCap+1)
+   limit %[7]d) matched) end`, met, filters, most, projected, searchTotalCap, searchConditionOf(projects, p, parts), searchTotalCap+1)
 }
 
 func (p SearchParameters) conditionRows(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path, authored *int64, deadline time.Time) (searchConditionRows, error) {
@@ -156,7 +168,7 @@ func (p SearchParameters) readableOf(ctx context.Context, tx pgx.Tx, engine sear
 		most = new(int64(searchTotalCap + 1))
 	}
 	batch := &pgx.Batch{}
-	batch.Queue(searchConditionReadableSQL(p.projectScope(), searchBM25ReadParams(p.conditionWindow()), asked), append(searchBM25CountArguments(p, engine), met, most)...).Query(func(rows pgx.Rows) error {
+	batch.Queue(searchConditionReadableSQL(p.readScope(), searchBM25ReadParams(p.conditionWindow()), asked, engine.parts()), append(searchBM25CountArguments(p, engine), met, most)...).Query(func(rows pgx.Rows) error {
 		var kind, item string
 		var apart int64
 		_, err := pgx.ForEachRow(rows, []any{&kind, &item, &apart}, func() error {

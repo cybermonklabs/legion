@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A search by words of a restricted member that names no project no longer reads the matching items of
+  every project. It reads those of the projects that the member sees, where these hold fewer than
+  100,000 items together, with `DISPATCH_SEARCH_KEYWORD_LIST` at `kinds` and at `one`. On a copy of a
+  database with about 1.3 million items such a search took 22 to 24 s at the median for a member who
+  sees one small project. It finds the same items in the same order, with the same total.
+time: 2027-01-02T13:30:00Z
+custom:
+  Issue: INFRA-7302

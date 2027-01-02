@@ -332,6 +332,7 @@ type keywordListSearch struct {
 	path       string
 	matches    int
 	conditions bool
+	looked     int
 }
 
 func (wanted keywordListSearch) parameters(t testing.TB, lists searchkit.SearchKeywordLists) searchkit.SearchParameters {
@@ -399,7 +400,11 @@ func TestTheKeywordListIsTheBestOfEveryMatchingRowByItsExactScore(t *testing.T) 
 		{name: "every project, wide", fields: all, projects: every, path: pathOneWide, matches: searchkit.SearchKeywordListRows},
 		{name: "one project, wide", fields: homeWide, projects: home, path: pathOneWide, matches: searchkit.SearchKeywordListRows},
 		{name: "every project of a restricted reader, narrow", fields: restricted, projects: home, path: pathOneNarrow, matches: searchkit.SearchKeywordListRows},
+		{name: "every project of a restricted reader, where the lookup leaves the kinds to the scans", fields: restricted, projects: home, path: pathOneNarrow, matches: searchkit.SearchKeywordListRows, looked: 130},
+		{name: "every project of a restricted reader, where the lookup ends at its limit", fields: restricted, projects: home, path: pathOneNarrow, matches: searchkit.SearchKeywordListRows, looked: 4},
 		{name: "one project, narrow", fields: homeNarrow, projects: home, path: pathOneNarrow, matches: searchkit.SearchKeywordListRows},
+		{name: "one project, where the lookup leaves the kinds to the scans", fields: homeNarrow, projects: home, path: pathOneNarrow, matches: searchkit.SearchKeywordListRows, looked: 130},
+		{name: "one project, where the lookup ends at its limit", fields: homeNarrow, projects: home, path: pathOneNarrow, matches: searchkit.SearchKeywordListRows, looked: 4},
 		{name: "two projects, narrow", fields: bothNarrow, projects: every, path: pathOneNarrow, matches: searchkit.SearchKeywordListRows},
 		{name: "comments, wide", fields: all, kinds: []string{"comment"}, projects: every, path: pathOneWide, matches: contracts.SearchKindDepth},
 		{name: "issues and documents, wide", fields: all, kinds: []string{"issue", "document"}, projects: every, path: pathOneWide, matches: 2 * contracts.SearchKindDepth},
@@ -412,6 +417,7 @@ func TestTheKeywordListIsTheBestOfEveryMatchingRowByItsExactScore(t *testing.T) 
 	} {
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 			parameters := search.parameters(t, oneList)
+			*searchkit.SearchParametersLookedRowsForTest(&parameters) = search.looked
 			engine, err := searchkit.ReadSearchEngine(ctx, tx, *searchkit.SearchParametersTextForTest(&parameters))
 			if err != nil {
 				t.Fatal(err)
@@ -453,8 +459,8 @@ func TestTheKeywordListIsTheBestOfEveryMatchingRowByItsExactScore(t *testing.T) 
 			if listFault(slices.Concat(list[1:], unlisted[:min(1, len(unlisted))]), matching, search.kinds, narrow) == "" {
 				t.Errorf("control: %s: the comparison passes a list without its best row", search.name)
 			}
-			if counted := *searchkit.SearchBM25ReadMatchedForTest(&read) != nil; !search.conditions && counted != (search.path == pathOneWide && len(search.kinds) == 0) {
-				t.Errorf("%s: the read's own scan counted the rows: %t, want it of the wide read of every kind alone among the searches without a condition", search.name, counted)
+			if counted := *searchkit.SearchBM25ReadMatchedForTest(&read) != nil; !search.conditions && counted != (len(search.kinds) == 0 && (search.path == pathOneWide || search.fields.Viewer.Restricted && search.fields.Project == "")) {
+				t.Errorf("%s: the read counted the rows: %t, want it of the wide read of every kind and of a restricted reader's few rows alone among the searches without a condition", search.name, counted)
 			}
 			for _, lists := range []searchkit.SearchKeywordLists{oneList, kindLists} {
 				*searchkit.SearchParametersListsForTest(&parameters) = lists

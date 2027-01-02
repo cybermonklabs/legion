@@ -149,6 +149,9 @@ func (p SearchParameters) bm25Count() string {
 	case until:
 		count, window = statements.bm25CountUntil, searchUntil
 	}
+	if p.readScope() == searchReadersProjects && count != "" {
+		count = searchBM25CountSQL(searchReadersProjects, p.Kinds.candidateKinds(), searchBM25ReadParams(window))
+	}
 	if p.countsAuthorFirst() {
 		return searchBM25AuthorCount(count, searchBM25ReadParams(window))
 	}

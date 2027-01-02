@@ -9,20 +9,24 @@ type searchProjectScope int
 const (
 	searchOneProject searchProjectScope = iota
 	searchSeveralProjects
+	searchReadersProjects
 )
 
 func (scope searchProjectScope) of(column string) string {
-	if scope == searchSeveralProjects {
+	switch scope {
+	case searchSeveralProjects:
 		return column + " = any($2::text[])"
+	case searchReadersProjects:
+		return "(" + column + " = any($2::text[]) or " + column + " is null)"
 	}
 	return "($2 = '' or " + column + " = $2)"
 }
 
 func (scope searchProjectScope) parameter() string {
-	if scope == searchSeveralProjects {
-		return "$2::text[]"
+	if scope == searchOneProject {
+		return "$2::text"
 	}
-	return "$2::text"
+	return "$2::text[]"
 }
 
 func (scope searchProjectScope) ofReadable(column string) string {

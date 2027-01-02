@@ -191,14 +191,21 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		bodyFilters, conditionFilters := filters, unkinded
+		scanned, bodyFilters, conditionFilters := anyWord, filters, unkinded
 		if kind == "comment" {
 			bodyFilters += rawComment
 			conditionFilters += rawComment
 		}
-		if body, ok := searchBM25BodyScan(kind, anyWord, bodyFilters, path, missing, depths.rescore); ok {
+		if path == searchBM25FromProjects {
+			scanned, bodyFilters = searchConditionRowsTests(kind, anyWord+bodyFilters), ""
+		}
+		if body, ok := searchBM25BodyScan(kind, scanned, bodyFilters, path, missing, depths.rescore); ok {
 			scored = append(scored, kind)
-			if searchBM25ReadsKindIndex(path, missing) && !missing.Has(searchBM25CountIndex) {
+			switch {
+			case path == searchBM25FromProjects:
+				ctes = append(ctes, searchConditionRowsMatches(kind, depths.listed))
+				body = searchBM25FoundOrScan(kind, body, depths.listed)
+			case searchBM25ReadsKindIndex(path, missing) && !missing.Has(searchBM25CountIndex):
 				var condition string
 				condition, body = searchBM25ConditionFirst(kind, anyWord, conditionFilters, searchParam(p.must), body, depths)
 				conditions = append(conditions, condition)
@@ -262,13 +269,21 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 	if len(conditions) > 0 {
 		ctes = append(append(ctes, searchBM25ConditionCandidates(searchParam(p.must), depths.candidates)), conditions...)
 	}
+	names = titles && len(scans) > 0
+	if path == searchBM25FromProjects {
+		after := p.viewer
+		if names {
+			after += 2
+		}
+		ctes = append([]string{searchConditionRowsCTE(after)}, ctes...)
+	}
 	with := ""
 	if len(ctes) > 0 {
 		with = "with " + strings.Join(ctes, ",\n     ") + "\n"
 	}
 	return with + `select list, kind, id, written_at
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
- ` + searchBM25ReadOrder, titles && len(scans) > 0
+ ` + searchBM25ReadOrder, names
 }
 
 const searchBM25ReadOrder = "order by list, first, second, written_at desc, kind, id"

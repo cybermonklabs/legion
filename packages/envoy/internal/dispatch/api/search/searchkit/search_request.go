@@ -95,6 +95,20 @@ func (p SearchParameters) projectArgument() any {
 	return p.Project
 }
 
+func (p SearchParameters) readScope() searchProjectScope {
+	if p.everyProjectOfARestrictedMember() && !p.builtin {
+		return searchReadersProjects
+	}
+	return p.projectScope()
+}
+
+func (p SearchParameters) readProjectArgument() any {
+	if p.readScope() == searchReadersProjects {
+		return p.Viewer.Sees
+	}
+	return p.projectArgument()
+}
+
 func (p SearchParameters) readableProjects() []string {
 	named := p.Projects
 	if p.projectScope() == searchOneProject {

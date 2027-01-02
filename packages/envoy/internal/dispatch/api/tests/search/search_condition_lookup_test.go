@@ -141,19 +141,22 @@ func TestTheLookupOfAConditionMayTakeWorkers(t *testing.T) {
 }
 
 // TestAConditionOpensTheWordListOfARowNoOftenerThanItsWordsNeed reads rows whose word lists lie apart
-// from the table. The lookup's first statement reads no more pages than the condition alone: none of
-// the word lists where the index by words answers it, and each one once for the order of a phrase's
-// words.
+// from the table, in a project where few rows hold the words. The lookup's first statement reads no more
+// pages than the condition alone: none of the word lists where the index by words answers it, and each
+// one once for the order of a phrase's words.
 //
 // Negative control: with its second test on each row the statement reads each word list once more.
 func TestAConditionOpensTheWordListOfARowNoOftenerThanItsWordsNeed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const rows = 60
-	apitest.SeedExec(t, database, "rows with long word lists", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-		select 'comment', 'long' || n, now(), 'comment', 'long' || n, 'aurora tidewater', to_tsvector('english', 'aurora tidewater ' || w.text)
+	apitest.SeedExec(t, database, "rows with long word lists", `insert into search_items (project_key, kind, id, written_at, node_kind, node_id, text, search)
+		select 'HOME', 'comment', 'long' || n, now(), 'comment', 'long' || n, 'aurora tidewater', to_tsvector('english', 'aurora tidewater ' || w.text)
 		  from generate_series(1, 60) n cross join lateral (select string_agg(md5(n || ' ' || m), ' ') as text from generate_series(1, 600) m) w`)
+	apitest.SeedExec(t, database, "more rows of the project without the words", `insert into search_items (project_key, kind, id, written_at, node_kind, node_id, text, search)
+		select 'HOME', 'comment', 'quiet' || n, now(), 'comment', 'quiet' || n, 'low tide', to_tsvector('english', 'low tide') from generate_series(1, 1200) n`)
 	apitest.SeedExec(t, database, "every row in the index by words itself", `select gin_clean_pending_list('search_items_search')`)
+	apitest.SeedExec(t, database, "the statistics of the rows", `analyze search_items`)
 	for text, opens := range map[string]bool{
 		`"aurora" "tidewater"`:           false,
 		`aurora tidewater -sentinel`:     false,

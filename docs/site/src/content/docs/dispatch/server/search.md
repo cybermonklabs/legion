@@ -140,6 +140,17 @@ A search that names all five kinds is read as one that names none.
 The number of rows holds only projects that the reader may read, so that rows of other projects do not choose the way of reading.
 It is the sum of `search_word_projects.items` over those projects, which the triggers of `search_items` keep in each write's own transaction.
 While one of the projects waits for a recount (`listed`), the search counts the rows themselves, those without a word too, so the way can differ from the one after the recount.
+
+A restricted member's search that names no project starts from the rows of the projects that they see, where those projects hold fewer than `SearchKeywordListWideRows` rows (`fewRowsPath`).
+It does so with `kinds` and with `one`.
+The lookup finds in `search_items_search` the rows of these projects that meet the search and those of no project that do, up to 20,000 (`searchConditionListed` times `searchConditionMetShare`).
+It tests the reader's access on these rows alone, and its total is the number of those that pass.
+A kind with at most 1,000 such rows, or 250 for documents, is ranked from them.
+For a kind with more, the scan of its index keeps only these rows.
+Past 20,000 rows each kind's index is scanned, and a row of a project that the reader does not see is dropped before the test of access.
+A search without a word to rank by, such as `-ferry`, is read by such scans too, and so is one of a restricted member whose projects hold more rows.
+An item that moves into one of these projects is found once its row of `search_items` names that project, as in a search that names a project.
+
 A scan reads more rows than the list keeps, because the index scores a row by rounded numbers.
 Every row whose score lies near the last place is scored exactly before the cut, within a margin that covers how far the index's score may lie from the exact one (`SearchKeywordListUnseen`).
 Every exact score comes from one formula over the counts of the words and the class of the length (`searchKeywordListScoreOf`), from the stored counts where a text has them and from the text's own where it has none, so equal texts have equal scores on both sides of the 4,096 bytes from which counts are stored.
@@ -243,7 +254,7 @@ Per-kind indexes avoid walking other kinds' postings; an index over every kind i
 On production the wide index lost at a share of 4.4% and won at shares of 9.2% to 22.4%.
 A search with a condition took 4.8 s at the median over the wide index there, against 1.9 s over the kinds' own, so the first ranked text read of a search with a condition never takes the wide one.
 Nor does one with a status, author or time filter: those were not measured apart, but hold back rows that the scan hands back.
-Neither does a restricted member's search of every project, whose label names every project while the owner tests keep few rows, nor a search of projects of which the caller can read none, which would walk its words' postings to the end.
+Neither does a restricted member's search that names no project, since few rows of the index can be of the projects that they see, nor a search of projects of which the caller can read none, which would walk its words' postings to the end.
 A search by an author runs its capped count before the read, because an ordered scan tests the author only on the rows it hands back, so it walks the whole list of a common word for an author with few of its rows.
 Where one kind is asked and the count is at most 100 (`contracts.SearchKindDepth`), or several are and the count did not end at its cap, the read looks at the author's rows first (`searchBM25AuthorFirst`), which the count has then visited already; otherwise it scans as before and does not build the author's bitmaps again.
 That choice is one for the whole search: where an author's search over several kinds reaches the count's cap, every kind is scanned as before, also a kind in which the author has few matches.

@@ -17,13 +17,14 @@ const (
 	searchBM25Narrow
 	searchBM25Author
 	searchBM25Paths
+	searchBM25FromProjects
 )
 
 func (p searchBM25Path) String() string {
 	switch p {
 	case searchBM25Wide:
 		return "wide"
-	case searchBM25Narrow:
+	case searchBM25Narrow, searchBM25FromProjects:
 		return "narrow"
 	case searchBM25Author:
 		return "author"
@@ -48,13 +49,14 @@ const searchBM25ConditionCutoff = contracts.SearchKindDepth
 const searchBM25ConditionCandidateLimit = 100000
 
 type searchBM25Depths struct {
-	rescore, cutoff, candidates int
+	rescore, cutoff, candidates, listed int
 }
 
 var searchBM25ProductionDepths = searchBM25Depths{
 	rescore:    SearchBM25RescoreDepth,
 	cutoff:     searchBM25ConditionCutoff,
 	candidates: searchBM25ConditionCandidateLimit,
+	listed:     searchConditionListed,
 }
 
 func searchBM25BodyScan(kind, anyWord, filters string, path searchBM25Path, missing store.SearchIndexSet, rescore int) (string, bool) {
@@ -83,6 +85,17 @@ func searchBM25BodyScan(kind, anyWord, filters string, path searchBM25Path, miss
 
 func searchBM25ReadsKindIndex(path searchBM25Path, missing store.SearchIndexSet) bool {
 	return path != searchBM25Wide || missing.Has(searchBM25Index)
+}
+
+func searchBM25FoundOrScan(kind, ordered string, listed int) string {
+	return fmt.Sprintf(`(select c.kind, c.id, c.written_at, c.item, c.name, true as body, null::float8 as score
+   from condition_%[1]s c
+  order by case when (select count(*) from condition_%[1]s) > %[2]d then %[3]s end, c.written_at desc, c.id
+  limit %[2]d)
+union all
+(select ordered.kind, ordered.id, ordered.written_at, ordered.item, ordered.name, ordered.body, ordered.score
+   from %[4]s ordered
+  where not %[5]s)`, kind, contracts.SearchKindDepth, searchBM25TextScore(searchBM25KindIndex(kind)), ordered, searchConditionRowsListed(store.QuoteLiteral(kind), listed))
 }
 
 func searchBM25ConditionFirst(kind, anyWord, filters, must, ordered string, depths searchBM25Depths) (condition, scan string) {

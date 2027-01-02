@@ -30,7 +30,7 @@ func searchBM25CountArguments(parameters SearchParameters, engine searchEngine) 
 }
 
 func searchBM25FilterArguments(parameters SearchParameters, engine searchEngine) []any {
-	arguments := []any{engine.ranked, parameters.projectArgument(), engine.conditions, parameters.Status, parameters.Author, parameters.Since}
+	arguments := []any{engine.ranked, parameters.readProjectArgument(), engine.conditions, parameters.Status, parameters.Author, parameters.Since}
 	if parameters.Until != nil {
 		arguments = append(arguments, parameters.Until)
 	}
@@ -117,7 +117,11 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, eng
 		read, err = readKeywordList(ctx, tx, parameters, read, ranked, statement, names, deadline)
 		return read, true, err
 	}
-	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, names)...)
+	arguments, matched, err := keywordListArguments(ctx, tx, parameters, engine, ranked, names, matched, deadline)
+	if err != nil {
+		return searchBM25Read{path: read.path}, true, err
+	}
+	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
 		return searchBM25Read{path: read.path}, true, err
 	}
@@ -143,12 +147,19 @@ func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 }
 
 func (p SearchParameters) bm25Read(path searchBM25Path, parts SearchQueryParts) (read string, names bool) {
-	if p.lists == SearchOneKeywordList && (parts != SearchWordsAlone || p.listDepths != nil || p.liveMean) {
+	scope := p.readScope()
+	unkept := scope == searchReadersProjects || path == searchBM25FromProjects
+	if p.lists == SearchOneKeywordList && (parts != SearchWordsAlone || p.listDepths != nil || p.liveMean || unkept) {
 		return p.keywordListRead(path, p.keywordListDepths(), parts)
+	}
+	if unkept {
+		depths := searchBM25ProductionDepths
+		depths.listed = cmp.Or(p.lookedRows, depths.listed)
+		return searchBM25ReadSQL(scope, p.conditionWindow(), p.Kinds.candidateKinds(), p.missingIndexes, path, depths)
 	}
 	statements := p.statements()
 	read = statements.bm25Read[path]
-	switch several, until := p.projectScope() == searchSeveralProjects, p.Until != nil; {
+	switch several, until := scope == searchSeveralProjects, p.Until != nil; {
 	case several && until:
 		read = statements.bm25ReadSeveralUntil[path]
 	case several:
@@ -163,9 +174,11 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 	switch {
 	case parameters.readsAuthorItems(matched):
 		return searchBM25Author, nil
-	case parameters.missingIndexes.Has(searchBM25Index) || parameters.filtered() || engine.conditions != "":
+	case parameters.missingIndexes.Has(searchBM25Index):
 		return searchBM25Narrow, nil
 	case parameters.everyProjectOfARestrictedMember():
+		return parameters.fewRowsPath(ctx, tx, engine, parameters.Viewer.Sees, deadline)
+	case parameters.filtered() || engine.conditions != "":
 		return searchBM25Narrow, nil
 	case !parameters.namesProjects():
 		return searchBM25Wide, nil
@@ -186,6 +199,17 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 		return searchBM25Wide, nil
 	}
 	return searchBM25Narrow, nil
+}
+
+func (p SearchParameters) fewRowsPath(ctx context.Context, tx pgx.Tx, engine searchEngine, projects []string, deadline time.Time) (searchBM25Path, error) {
+	if !engine.parts().Words || p.missingIndexes.Has(searchBM25CountIndex) {
+		return searchBM25Narrow, nil
+	}
+	path, err := p.keywordListPath(ctx, tx, projects, deadline)
+	if err != nil || path == searchBM25Wide {
+		return searchBM25Narrow, err
+	}
+	return searchBM25FromProjects, nil
 }
 
 func (p SearchParameters) scanThenSetBound(ctx context.Context, tx pgx.Tx, row pgx.Row, deadline time.Time, what string, into ...any) error {

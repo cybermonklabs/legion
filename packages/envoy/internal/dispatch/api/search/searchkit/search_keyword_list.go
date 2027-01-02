@@ -596,7 +596,7 @@ func (p SearchParameters) keywordListFirstBatch() string {
 
 func keywordListArguments(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, path searchBM25Path, names bool, authored *int64, until time.Time) (arguments []any, matched *int64, err error) {
 	arguments = searchBM25ReadArguments(parameters, engine, names)
-	if !searchReadsConditionRows(engine.parts(), path, parameters.missingIndexes) {
+	if !parameters.readsConditionRows(engine.parts(), path) {
 		return arguments, authored, nil
 	}
 	found, err := parameters.conditionRows(ctx, tx, engine, path, authored, until)
@@ -672,7 +672,7 @@ func (p SearchParameters) keywordListRead(path searchBM25Path, depths SearchKeyw
 		window = searchUntil
 	}
 	depths.Looked = cmp.Or(p.lookedRows, depths.Looked)
-	return searchKeywordListReadSQL(p.projectScope(), window, p.Kinds.candidateKinds(), p.missingIndexes, path, depths, parts, p.liveMean)
+	return searchKeywordListReadSQL(p.readScope(), window, p.Kinds.candidateKinds(), p.missingIndexes, path, depths, parts, p.liveMean)
 }
 
 func searchPageCut(lists SearchKeywordLists) string {
