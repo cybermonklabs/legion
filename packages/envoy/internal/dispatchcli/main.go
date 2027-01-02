@@ -51,6 +51,9 @@ func newProgram(getenv func(string) string, stdio Stdio, decls []tools.Declarati
 		Root: root, Version: buildversion.String(), Build: buildversion.Current(), Settings: settings,
 		Environment: environmentHelp, OutputHelp: outputHelp,
 	}
+	if len(decls) > 0 {
+		program.Tools = decls
+	}
 	frame := &runtimeFrame{
 		getenv: func(name string) string {
 			value, _ := settings.Lookup(name)
