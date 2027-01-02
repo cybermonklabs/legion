@@ -105,6 +105,8 @@ func (l *Log) compare(ctx context.Context, known []Known) (Compared, error) {
 	return Compared{Verdict: NoLoss, Store: log}, nil
 }
 
+// olderFirst puts a known time before none. Of two that name one message, the one with a write id comes first, since the
+// note of a sign takes it along, and by it alone the note of a list entry can be judged.
 func olderFirst(a, b Known) int {
 	if timed := cmp.Compare(min(b.StoredAt, 1), min(a.StoredAt, 1)); timed != 0 {
 		return timed

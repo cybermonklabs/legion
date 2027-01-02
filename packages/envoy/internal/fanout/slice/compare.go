@@ -211,7 +211,7 @@ func (s *Start) named() []readMessage {
 		addAbove(readMessage{Known: look.Known{LogID: row.Row.LogID, Seq: row.Row.LogSeq, StoredAt: row.Row.LogTime}, gapAt: row.Row.GapAt})
 		for _, list := range []*native.FanoutListEntry{row.Row.List, row.Row.PreviousList} {
 			if list != nil {
-				addAbove(readMessage{Known: look.Known{LogID: list.LogID, Seq: list.LogSeq, StoredAt: list.StoredAt, Write: list.WriteID}})
+				addAbove(readMessage{Known: knownList(*list)})
 			}
 		}
 	}
@@ -226,7 +226,7 @@ func (s *Start) named() []readMessage {
 	}
 	for _, list := range s.Lists {
 		if list.Entry.StoredAt > 0 {
-			addAbove(readMessage{Known: look.Known{LogID: id, Seq: list.Entry.Seq, StoredAt: list.Entry.StoredAt, Write: list.Entry.WriteID}})
+			addAbove(readMessage{Known: look.Known{LogID: id, Seq: list.ownSeq(), StoredAt: list.Entry.StoredAt, Write: list.Entry.WriteID}})
 		}
 	}
 	return slices.Collect(maps.Values(of))
