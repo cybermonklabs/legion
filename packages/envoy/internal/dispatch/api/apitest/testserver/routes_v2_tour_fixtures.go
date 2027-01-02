@@ -222,6 +222,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 	}
 	agentStream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	agentStream.SetTakeBack(apitest.InterruptTestSession, nil, nil)
+	agentStream.SetAnswer(apitest.InterruptTestSession, nil)
 	principals := &apitest.OnePrincipalIdentity{LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal}
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()

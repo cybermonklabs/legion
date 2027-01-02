@@ -6,7 +6,7 @@ import (
 
 var (
 	AgentHistoryNoAnswer = both("AGENT_HISTORY_NO_ANSWER", http.StatusConflict, "The agent's session did not answer with a valid page of its conversation history.")
-	AgentNoAnswer        = both("AGENT_NO_ANSWER", http.StatusConflict, "The agent's session was absent, did not answer, or gave an invalid answer to the request to stop its turn or to take back a message.")
+	AgentNoAnswer        = both("AGENT_NO_ANSWER", http.StatusConflict, "The agent's session was absent, did not answer, or gave an invalid answer to the request to stop its turn, to take back a message, or to change its model or thinking level.")
 )
 
 var (

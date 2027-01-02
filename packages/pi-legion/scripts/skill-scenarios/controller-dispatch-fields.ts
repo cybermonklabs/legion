@@ -722,6 +722,13 @@ const SCOPED_BODY = [
     fields: exclusions(["held_messages.reason", "state or routing tags (record_unsaved)"]),
   },
   {
+    match: routes([["PATCH", "/api/v2/agents/{session_id}/settings"]]),
+    fields: exclusions([
+      "model thinking",
+      "state or routing tags (one of the values that the agent lists)",
+    ]),
+  },
+  {
     match: routes([["POST", "/api/v2/agents/{session_id}/rewinds"]]),
     fields: exclusions([
       "cursor",

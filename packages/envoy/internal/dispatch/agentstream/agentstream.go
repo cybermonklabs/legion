@@ -32,6 +32,9 @@ type Source interface {
 	History(ctx context.Context, sessionID, before string) (Frame, error)
 	Interrupt(send, reply context.Context, sessionID, turnID, writer string) (Frame, error)
 	TakeBack(ctx context.Context, sessionID, cursor string, seq int64, writer string) ([]string, error)
+	// Set changes the model or the thinking level of the session, in the writer's name. A change that the
+	// session refuses answers a *Refused.
+	Set(ctx context.Context, sessionID, setting, value, writer string) error
 	Watch(sessionID string) error
 	Disconnected(sessionID string) <-chan struct{}
 }
@@ -43,7 +46,13 @@ var ErrConnecting = errors.New("agent stream: still connecting to the session")
 
 var ErrNoAnswer = errors.New("agent stream: no answer before the deadline")
 
-// Refused is a session's answer that it does not do what Source.TakeBack asked.
+// The settings that Source.Set changes.
+const (
+	Model    = "model"
+	Thinking = "thinking"
+)
+
+// Refused is a session's answer that it does not do what Source.Set or Source.TakeBack asked.
 type Refused struct{ Reason string }
 
 func (r *Refused) Error() string { return "the session refused the change: " + r.Reason }
@@ -223,6 +232,9 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID, _ strin
 func (n *NATS) TakeBack(context.Context, string, string, int64, string) ([]string, error) {
 	return nil, ErrNoResponder
 }
+
+// Set answers ErrNoResponder: a session with a plugin takes such a change as a message.
+func (n *NATS) Set(context.Context, string, string, string, string) error { return ErrNoResponder }
 
 func (n *NATS) requestControl(send, receive context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
 	answers, stop, err := n.sendOrder(send, sessionID, bus.SessionReplySubject(nats.NewInbox(), sessionID), body, requireConnected)

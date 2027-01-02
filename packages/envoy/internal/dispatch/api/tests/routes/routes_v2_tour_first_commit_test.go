@@ -87,6 +87,7 @@ const (
 	refusesRestore = "Dispatch refuses every restore."
 	stopsAnAgent   = "It writes only for messages that a stopped turn hands back, in attempts of its own, which a conflict armed on the route's attempt does not reach."
 	takesBack      = "It writes only for messages that the agent took back, in attempts of its own, which a conflict armed on the route's attempt does not reach."
+	asksAnAgent    = "It asks the agent for the change and stores nothing."
 	storesNoRank   = "It answers an order that it computes and stores nothing."
 	storesNoCheck  = "It answers what it read of the pull request and stores nothing."
 )
@@ -95,6 +96,7 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"DELETE /api/v2/credential-grants/{id}":                  brokerWrites,
 	"DELETE /api/v2/machine-logins/{id}":                     brokerWrites,
 	"DELETE /api/v2/me/signins/{id}":                         brokerWrites,
+	"PATCH /api/v2/agents/{session_id}/settings":             asksAnAgent,
 	"POST /api/v2/agents/{session_id}/interrupts":            stopsAnAgent,
 	"POST /api/v2/agents/{session_id}/rewinds":               takesBack,
 	"POST /api/v2/artifacts/{id}/restores":                   refusesRestore,
