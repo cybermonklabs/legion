@@ -7,9 +7,13 @@
 - Text that an edit makes visible counts as its own, also where an earlier edit brought it in. One example is a letter typed into a link that held no text until then: the address of the link now stands in the text. A deletion inserts nothing that could be refused, so one that makes too much visible is answered as not saved, and the page keeps it.
 - An edit is measured by the text that it leaves. Dispatch first asks what the edit can add at most. Only where that could pass the limit does it render the document to know. Typing in a document of 1 MB takes as long as before.
 - Messages that land together cost what they delete from, and not the whole document each.
+- A refusal or a landing looks up the waiting messages that it names, and no longer passes over every message that waits.
 - The rows of a waiting edit that also deletes count towards the limit on the parts that their senders keep.
 - A waiting edit is refused for its size only once the edits that it was judged beside are stored.
 - When a message needs too much work, an edit that waits goes with it only where the message repeats all that the edit inserts and deletes.
+- When a document is open in more than one tab, an edit that Dispatch refused is sent again only when the person applies it. It stands once under Kept edits, and the edits that were not refused are saved without it.
+- The sentence that says that an edit was not saved stays while the browser still holds an unsent edit of the document, also when another tab applies the edit and is refused.
+- In a browser that cannot store edits, a read-only document says "kept only in this tab" about unsent edits, and no longer "saved in this browser".
 - The Verification and Plan tabs now say "Edits typed now will not survive a reload." in a browser that cannot store edits, as the document's own page does.
 
 **Proven by:** @PROVEN@
@@ -18,7 +22,7 @@
 
 Checks: `dispatch results --issue INFRA-7364`, at `@HEAD@`.
 
-Chain: stacked on #17019 (`legion/INFRA-7364.edit-size`, from `602f7f0def715e8e5140b99c50eba667ab2983fb`). It merges after #17019 has served alone.
+Chain: stacked on #17019 (`legion/INFRA-7364.edit-size`, from `82ea9f215b51fd7b74f0406cbbf1f6f8b2b98cf4`), with the repair of waiting edits at `66afc1593ca782b42c26a128ca225a6c3cf557f5` merged in. It merges after #17019 has served alone.
 
 ## Production behavior delta
 

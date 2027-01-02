@@ -1,0 +1,8 @@
+refactor(dispatch): one path handles a refusal, whether or not the browser can read its store (INFRA-7364)
+
+A read-only document's notice no longer says that edits are saved in a
+browser that cannot store them. The page of kept edits asks for a
+document's name only when it lists an edit of it.
+
+Omp-Session: 01a2c09a-68b8-71e6-b718-24508eef5626
+Legion-Role: implementer

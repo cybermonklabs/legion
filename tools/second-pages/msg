@@ -1,0 +1,13 @@
+fix(dispatch): a page never sends what another tab has set apart, and keeps a refused edit once (INFRA-7364)
+
+A recovery row could carry an edit that another tab had set apart, so the
+edit was sent again with no Apply, kept two or three times, or took the
+deletion of an independent replacement with it. Each refusal and each
+admission now reads what is set apart and takes it out of the recovery row.
+
+The refusal of a recovery row is told like that of any other edit, and the
+notice of a refused edit stays while another tab applies it and goes once
+the browser holds no unsent edit of the document.
+
+Omp-Session: 01a2c09a-68b8-71e6-b718-24508eef5626
+Legion-Role: implementer

@@ -1,0 +1,50 @@
+set -uo pipefail
+root=$(git rev-parse --show-toplevel); cd "$root" || exit 1
+[[ $(git rev-parse HEAD) == @HEAD@ ]] || exit 1
+L=$(mktemp -d "${TMPDIR:-/tmp}/pages.XXXXXX") || exit 1; status=0
+/work/bin/rt-npm-cache bun install --frozen-lockfile >$L/install.log 2>&1 || { tail -20 $L/install.log; exit 1; }
+(cd packages/dispatch && bun run build:contracts) >$L/contracts.log 2>&1 || { tail -20 $L/contracts.log; exit 1; }
+E=packages/proof-editor D=packages/dispatch F=web/src/features
+show() { echo "$1 exit $2: $(grep -aE '^ *[0-9]+ (pass|fail)' "$L/$1.log" | tr -s ' ' | tr '\n' ';')"; grep -aE '^\(fail\)' "$L/$1.log" | sort -u | cut -c1-230; }
+editor() { local n=$1; shift; (cd $E && bun test "$@") >"$L/$n.log" 2>&1; rc=$?; show $n $rc; }
+web() { local n=$1; shift; (cd $D && bun run test:web "$@") >"$L/$n.log" 2>&1; rc=$?; show $n $rc; }
+why() { status=1; grep -aE -B3 -A22 'error:' "$L/$1.log" | head -${2:-160}; }
+mapfile -t ours < <(git diff --name-only --diff-filter=d @BASE@ HEAD -- '*.ts' '*.tsx')
+bunx biome check --write "${ours[@]}" >$L/format.log 2>&1
+git diff --stat | tail -8; git diff | head -220; git diff --quiet || { echo 'FORMAT differs'; status=1; }
+bunx biome check --diagnostic-level=warn --max-diagnostics=none $E/src/*.ts $E/tests/*.ts >$L/biome.log 2>&1; rc=$?; echo "biome exit $rc"; ((rc == 0)) || { status=1; head -70 $L/biome.log; }
+git checkout -q -- .
+for p in $E $D; do (cd $p && bun run typecheck) >$L/types.log 2>&1; rc=$?; echo "types $p exit $rc"; ((rc == 0)) || { status=1; grep -a 'error' $L/types.log | head -30; }; done
+editor editor tests/pending-sync.test.ts tests/refusal-trace.test.ts tests/pending-edits.test.ts tests/apply-memory-rows.test.ts; ((rc == 0)) || why editor 260
+web web $F/doc $F/kept-edits; ((rc == 0)) || why web
+(cd packages/dispatch && bun run lint:gate) >$L/gate.log 2>&1; rc=$?; echo "lint:gate exit $rc"; ((rc == 0)) || { status=1; head -60 $L/gate.log; }
+control() {
+	local name=$1 file=$2 from=$3 to=$4; shift 4
+	python3 -I - "$root/$file" "$from" "$to" <<'PY' || { status=1; return; }
+import sys
+p,a,b=sys.argv[1:]; t=open(p).read(); assert t.count(a)==1,(a,t.count(a)); open(p,'w').write(t.replace(a,b))
+PY
+	"$@"; ((rc != 0)) || { status=1; echo "CONTROL $name stays green"; }
+	git checkout -q -- "$file"
+}
+S=$E/src/pending-sync.ts T=tests/pending-sync.test.ts
+control carried $S 'addDeletions(tainted.has(unit) ? removed : carried, ds.clients);' 'if (tainted.has(unit)) addDeletions(removed, ds.clients);' editor c-carried $T
+control covered $S 'if (holdsMoreRefused(held)) {' 'if (held !== undefined) {' editor c-covered $T
+control admission $S ': withoutSetApart(doc, row, setApart, restored);' ': row.update;' editor c-admission $T
+control collected $S 'return recoveryParks.length > 0 || stillDeletes ? undefined : recovery;' 'return recoveryParks.length > 0 ? undefined : recovery;' editor c-collected $T
+control gc $S 'new Y.Doc({ gc: false })
+  );
+  copy.destroy();' 'new Y.Doc()
+  );
+  copy.destroy();' editor c-gc $T
+control applied $S 'tainted.has(row) && !appliedAgain.has(row)' 'tainted.has(row)' editor c-applied $T
+control read $S 'Promise.all([edits.restoreRows(), edits.setApart()])' 'Promise.all([edits.restoreRows(), edits.setApart().catch(() => [])])' editor c-read $T
+control told $S '            droppedElsewhere.length +
+            recoveryParks.length,' '            droppedElsewhere.length,' editor c-told $T
+control open $D/$F/doc/ProofDocument.tsx 'if (state.count === 0 && state.kept === 0) {' 'if (state.kept === 0) {' web c-open $F/doc/ProofDocument.admission.test.tsx
+control name $D/$F/kept-edits/KeptEdits.tsx 'enabled: groups.length > 0 && recorded' 'enabled: shows && recorded' web c-name $F/kept-edits/KeptEdits.test.tsx
+control list $D/$F/kept-edits/KeptEdits.tsx 'if (state.kept === 0) {' 'if (state.kept < 0) {' web c-list $F/kept-edits/KeptEdits.test.tsx
+git checkout -q @BASE@ -- $E/src $D/$F/doc/ProofDocument.tsx $D/$F/doc/connection.ts $D/$F/kept-edits/KeptEdits.tsx
+editor before $T; ((rc != 0)) || status=1
+web before-web $F/doc/ProofDocument.admission.test.tsx $F/doc/connection.test.ts $F/kept-edits/KeptEdits.test.tsx; ((rc != 0)) || status=1
+echo "MERGED CHECK STATUS $status"
