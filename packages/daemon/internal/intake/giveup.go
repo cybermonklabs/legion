@@ -636,9 +636,6 @@ type failedEventOwner struct {
 }
 
 func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, decoded decodedMessage) (owner failedEventOwner, unowned bool, err error) {
-	if gitHubEvent(message) {
-		return failedEventOwner{}, true, nil
-	}
 	subject := intakeSubject(message.Project, message.Subject)
 	if strings.HasPrefix(subject, subjectforms.IssueTopicPrefix) {
 		key, _, named := subjectforms.IssueEventKey(subject)
