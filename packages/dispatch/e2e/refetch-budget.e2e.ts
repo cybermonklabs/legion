@@ -14,6 +14,7 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createProject,
   dashboardOrigin,
@@ -27,6 +28,9 @@ import { apiPath, issueKeyOf } from "./api-path";
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
+import { putPlan } from "./issue-page-m";
+import { withIssuePage } from "./issue-page-option";
+import { planFixture } from "./plan-fixture";
 import { COMPONENT_MODEL, COMPONENT_REFERENCE, COMPONENT_REPO } from "./reference-surfaces";
 import { type Browser, expect, type Page, type Request, type TestInfo, test } from "./test";
 import { isLiveSocket, loadsDocument } from "./traffic";
@@ -204,12 +208,55 @@ async function createIssues(
   return issues;
 }
 
+// SLOW(>=2s): the real issue page reads ten milestone rows with no plan document.
+test("milestone forecast: the outline timeline shows ten milestones without a plan document", async ({
+  browser,
+}) => {
+  await createProject({ key: "MNP", name: "Milestones without a plan" });
+  const owner = await createIssue({ project: "MNP", title: "Deliver ten pieces" });
+  const members = await createIssues(10, (index) => ({
+    project: "MNP",
+    title: `Milestone member ${index + 1}`,
+  }));
+  const milestones = Object.fromEntries(
+    members.map(({ key }, index) => [
+      `piece-${index + 1}`,
+      { name: `Piece ${index + 1}`, issues: [key] },
+    ])
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const seeded = await alice.request.patch(`${baseUrl}/api/v2/issues/${owner.key}`, {
+      headers: { Origin: dashboardOrigin },
+      data: { milestones },
+    });
+    expect(seeded.status(), await seeded.text()).toBe(200);
+    const page = await alice.newPage();
+    await page.goto(presetPath(owner.key, "plan"));
+    const timeline = page.locator("[data-timeline]");
+    await expect(timeline.locator("[data-timeline-milestone]")).toHaveCount(10);
+    for (const id of Object.keys(milestones)) {
+      await expect(timeline.locator(`[data-timeline-milestone="${id}"]`)).toBeVisible();
+    }
+    const emptyPlan = page.getByText("This issue has no plan tasks yet.", { exact: true });
+    await expect(emptyPlan).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): twelve live member reads and a write through the event feed.
 test("milestone forecast: twelve member timelines load four at a time and only the changed timeline rereads", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "MFC", name: "Milestone forecast budget" });
   const owner = await createIssue({ project: "MFC", title: "Deliver twelve pieces" });
+  const plan = planFixture("plan-tasks-two-sized-apart", owner.key);
+  const { artifact: planDocument } = await createIssueArtifact(owner.key, {
+    name: "plan.md",
+    content: plan.markdown,
+  });
   const members = await createIssues(12, (index) => ({
     project: "MFC",
     title: `Forecast member ${index + 1}`,
@@ -218,6 +265,7 @@ test("milestone forecast: twelve member timelines load four at a time and only t
   const alice = await asUser(browser, "alice");
   const release = Promise.withResolvers<void>();
   try {
+    await withIssuePage(alice, "alice");
     const seeded = await alice.request.patch(`${baseUrl}/api/v2/issues/${owner.key}`, {
       headers: { Origin: dashboardOrigin },
       data: {
@@ -232,6 +280,11 @@ test("milestone forecast: twelve member timelines load four at a time and only t
       },
     });
     expect(seeded.status(), await seeded.text()).toBe(200);
+    await putPlan(
+      owner.key,
+      plan.tasks.map(({ id, needs }) => ({ id, needs: [...needs], steps: ["implementer"] })),
+      planDocument.id
+    );
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
     const keys = new Set([...members, closed].map(({ key }) => key));
@@ -261,6 +314,7 @@ test("milestone forecast: twelve member timelines load four at a time and only t
       await route.continue();
     });
     await page.goto(presetPath(owner.key, "plan"));
+    await expect(page.locator('[data-timeline-milestone="deliver"]')).toBeVisible();
     await expect.poll(() => [...inFlight].length).toBe(4);
     release.resolve();
     await expect(
