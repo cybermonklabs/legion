@@ -11,7 +11,6 @@ Clients should branch on `code`, not the message in `error`, except for `DOCUMEN
 A missing route answers `404 NO_ROUTE` under `/api/v2` and `/api/internal`, and `410 API_V1_ENDED` under `/api/v1`.
 A route that `/api/v2` had and has no longer answers `410 API_ROUTE_ENDED`: its `hint` is the route that took its place, or `GET /api/v2` where none did.
 For a request of the web app, `hint` holds the whole text that `error` holds for every other caller, and `error` tells the person to reload the page.
-The `/api/v1` addresses that [`routes.AwaitedAPIV1Routes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/routes/api_v1_ended.go) names, which a released client calls before any build serves them, keep `404 NOT_FOUND` with that prefix.
 A `404` can also stand for an item that the caller cannot see, and a short ID never lists a candidate from a project the caller cannot see.
 
 For the API's refusal codes and their comments, read [`apicode`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api/apicode) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.

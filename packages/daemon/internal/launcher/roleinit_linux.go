@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -389,6 +391,9 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 			configHomes = apart
 		}
 	}
+	if err := coverDockerRuntime(cfg.FixedRoot); err != nil {
+		return err
+	}
 	return eachReplacedOf(replaced, func(replaced roleReplacement, path string) error {
 		place := func(mount func() error) error {
 			if !replaced.carried {
@@ -438,6 +443,34 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 		}
 		return nil
 	})
+}
+
+// coverDockerRuntime binds the directory of the actor's dockerd socket read-only, so that the role
+// cannot put a socket of its own at its path, and covers dockerd's runtime directory, which holds
+// rootlesskit's state. An image without them has neither.
+func coverDockerRuntime(fixedRoot string) error {
+	for _, dir := range []struct {
+		name  string
+		cover func(string) error
+	}{
+		{dockerDirName, func(path string) error { return bindReadOnly(path, path) }},
+		{dockerRunDirName, mountEmptyReadOnlyDir},
+	} {
+		path := filepath.Join(fixedRoot, dir.name)
+		info, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return fmt.Errorf("the actor's Docker directory %s: %w", path, err)
+		case !info.IsDir():
+			return fmt.Errorf("the actor's Docker directory %s is no directory", path)
+		}
+		if err := dir.cover(path); err != nil {
+			return fmt.Errorf("cover the actor's Docker directory %s: %w", path, err)
+		}
+	}
+	return nil
 }
 
 const homeLayerDir = "home-layer"
@@ -1161,6 +1194,281 @@ func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error 
 		}
 	}
 	return nil
+}
+
+func containDockerd(cover RoleCover, reviews, runDir string) error {
+	if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0); err != nil {
+		return fmt.Errorf("end with the process that started it: %w", err)
+	}
+	if err := starterLives(dockerdStarterFD); err != nil {
+		return err
+	}
+	if err := lockDockerRuntime(runDir); err != nil {
+		return err
+	}
+	sockets := filepath.Join(cover.FixedRoot, dockerDirName)
+	if err := listenDockerSocket(sockets); err != nil {
+		return err
+	}
+	if err := containCovered(cover, procOwn, false); err != nil {
+		return fmt.Errorf("cover what every role's cover hides: %w", err)
+	}
+	if reviews != "" {
+		if err := coverReviews(reviews); err != nil {
+			return fmt.Errorf("cover what every role's cover hides: %w", err)
+		}
+	}
+	if err := bindReadOnly(sockets, sockets); err != nil {
+		return fmt.Errorf("bind the directory of dockerd's socket %s read-only: %w", sockets, err)
+	}
+	// A mount point, locked with the rest, that neither dockerd nor a container can rename or remove:
+	// the lock file's name stays on the inode that dockerd's processes hold.
+	lock := filepath.Join(runDir, dockerdLockName)
+	if err := bindReadOnly(lock, lock); err != nil {
+		return fmt.Errorf("bind dockerd's lock file %s onto itself: %w", lock, err)
+	}
+	if err := coverRootlesskitState(filepath.Join(runDir, dockerStateDirName)); err != nil {
+		return err
+	}
+	if err := enterLockedMounts(); err != nil {
+		return err
+	}
+	// listen(2) records the process that calls it as the socket's peer, which SO_PEERPIDFD hands to
+	// whoever connects: this process, which execs dockerd, over the locked mounts.
+	if err := unix.Listen(dockerdListenFD, unix.SOMAXCONN); err != nil {
+		return fmt.Errorf("listen on dockerd's socket: %w", err)
+	}
+	return nil
+}
+
+// dockerdListenFD is the first descriptor that socket activation (LISTEN_FDS) passes, and
+// dockerdLockFD the lowest the runtime directory's lock moves to, so that it leaves that one free.
+const (
+	dockerdListenFD = 3
+	dockerdLockFD   = 10
+)
+
+// listenDockerSocket makes dockerd's socket in dir, before the init binds dir read-only, on the
+// descriptor dockerd's --host fd:// serves.
+func listenDockerSocket(dir string) error {
+	path := filepath.Join(dir, dockerSocketName)
+	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		return fmt.Errorf("make dockerd's socket: %w", err)
+	}
+	if fd != dockerdListenFD {
+		_ = unix.Close(fd)
+		return fmt.Errorf("make dockerd's socket: it took descriptor %d, not %d, which socket activation passes", fd, dockerdListenFD)
+	}
+	if err := unix.Bind(fd, &unix.SockaddrUnix{Name: path}); err != nil {
+		_ = unix.Close(fd)
+		return fmt.Errorf("make dockerd's socket %s: %w", path, err)
+	}
+	if err := unix.Chmod(path, 0o600); err != nil {
+		_ = unix.Close(fd)
+		return fmt.Errorf("make dockerd's socket %s its user's alone: %w", path, err)
+	}
+	if err := unix.Listen(fd, unix.SOMAXCONN); err != nil {
+		_ = unix.Close(fd)
+		return fmt.Errorf("listen on dockerd's socket %s: %w", path, err)
+	}
+	return nil
+}
+
+// rootlesskitKept is what dockerd takes from rootlesskit's state directory: the API socket, which
+// rootlesskit's parent serves outside rootlesskit's user namespace, and the network namespace that
+// --detach-netns binds there. The rest, rootlesskit's child's port socket among it, is covered.
+var rootlesskitKept = []string{"api.sock", "netns"}
+
+func coverRootlesskitState(state string) error {
+	trees := map[string]int{}
+	defer func() {
+		for _, fd := range trees {
+			_ = unix.Close(fd)
+		}
+	}()
+	for _, name := range rootlesskitKept {
+		fd, err := unix.OpenTree(unix.AT_FDCWD, filepath.Join(state, name), unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_SYMLINK_NOFOLLOW)
+		switch {
+		case errors.Is(err, unix.ENOENT):
+			continue
+		case err != nil:
+			return fmt.Errorf("keep rootlesskit's %s for dockerd: %w", name, err)
+		}
+		trees[name] = fd
+	}
+	if err := unix.Mount("tmpfs", state, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=16k,mode=0700"); err != nil {
+		return fmt.Errorf("cover rootlesskit's state directory %s: %w", state, err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(trees)) {
+		target := filepath.Join(state, name)
+		fd, err := unix.Open(target, unix.O_CREAT|unix.O_EXCL|unix.O_RDONLY|unix.O_CLOEXEC, 0o600)
+		if err != nil {
+			return fmt.Errorf("make the place of rootlesskit's %s under its cover: %w", name, err)
+		}
+		_ = unix.Close(fd)
+		if err := unix.MoveMount(trees[name], "", unix.AT_FDCWD, target, unix.MOVE_MOUNT_F_EMPTY_PATH); err != nil {
+			return fmt.Errorf("give dockerd rootlesskit's %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+const dockerdStarterFD = 3
+
+// starterLives checks, after PR_SET_PDEATHSIG, that the process that started this one still holds
+// the write end of the pipe on fd: a parent that died before the call sent no signal.
+func starterLives(fd int) error {
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFIFO {
+		return fmt.Errorf("end with the process that started it: no pipe from it on descriptor %d", fd)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := unix.SetNonblock(fd, true); err != nil {
+		return fmt.Errorf("end with the process that started it: %w", err)
+	}
+	for {
+		n, err := unix.Read(fd, make([]byte, 1))
+		switch {
+		case errors.Is(err, unix.EINTR):
+			continue
+		case errors.Is(err, unix.EAGAIN):
+			return nil
+		case err != nil:
+			return fmt.Errorf("end with the process that started it: %w", err)
+		case n == 0:
+			return errors.New("the process that started it has ended")
+		}
+	}
+}
+
+// lockDockerRuntime takes the lock of runDir's lock file and leaves its descriptor open across the
+// exec, so that dockerd and every process it starts hold it: the next dockerd starts only once all
+// have ended. A directory's descriptor would lead a container that reads dockerd's /proc into the
+// tree this process opened it in, which loses its covers once dockerd's exec leaves it.
+func lockDockerRuntime(runDir string) error {
+	path := filepath.Join(runDir, dockerdLockName)
+	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return fmt.Errorf("lock dockerd's runtime directory: %w", err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("lock dockerd's runtime directory: %s is no regular file", path)
+	}
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return fmt.Errorf("a process of the last dockerd still holds %s", path)
+		}
+		return fmt.Errorf("lock dockerd's runtime directory %s: %w", path, err)
+	}
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD, dockerdLockFD); err != nil {
+		return fmt.Errorf("lock dockerd's runtime directory %s: %w", path, err)
+	}
+	return nil
+}
+
+// dockerRuntimeHeld is the launcher's test, before it clears anything, that no process of the last
+// dockerd still holds runDir's lock: its socket and state would be live ones. Only a lock file that
+// no dockerd has made yet lets it go on unlocked.
+func dockerRuntimeHeld(runDir string) error {
+	path := filepath.Join(runDir, dockerdLockName)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	switch {
+	case errors.Is(err, unix.ENOENT):
+		return nil
+	case err != nil:
+		return fmt.Errorf("test the lock of dockerd's runtime directory %s: %w", path, err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("test the lock of dockerd's runtime directory: %s is no regular file", path)
+	}
+	switch err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); {
+	case errors.Is(err, unix.EWOULDBLOCK):
+		return fmt.Errorf("a process of the last dockerd still holds %s", path)
+	case err != nil:
+		return fmt.Errorf("test the lock of dockerd's runtime directory %s: %w", path, err)
+	}
+	return nil
+}
+
+func enterLockedMounts() error {
+	cat, err := exec.LookPath("cat")
+	if err != nil {
+		return fmt.Errorf("lock the covers: no cat on PATH (%s) to hold a copy of the mounts", os.Getenv("PATH"))
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		return fmt.Errorf("lock the covers: %w", err)
+	}
+	defer func() { _ = write.Close() }()
+	holder := exec.Command(cat)
+	holder.Stdin = read
+	pidfd := -1
+	holder.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS, PidFD: &pidfd}
+	err = holder.Start()
+	_ = read.Close()
+	if err != nil {
+		return fmt.Errorf("lock the covers: copy the mounts into a user namespace of their own: %w", err)
+	}
+	defer func() {
+		_ = unix.Close(pidfd)
+		_ = holder.Process.Kill()
+		_ = holder.Wait()
+	}()
+	runtime.LockOSThread()
+	if err := unix.Unshare(unix.CLONE_FS); err != nil {
+		return fmt.Errorf("lock the covers: give this thread a root and directory of its own: %w", err)
+	}
+	if err := unix.Setns(pidfd, unix.CLONE_NEWNS); err != nil {
+		return fmt.Errorf("lock the covers: enter the copy of the mounts: %w", err)
+	}
+	return nil
+}
+
+func startDockerdInit(marker string) (int, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return 1, fmt.Errorf("%s: find this binary: %w", DockerdSubcommand, err)
+	}
+	alive, held, err := os.Pipe()
+	if err != nil {
+		return 1, fmt.Errorf("%s: make the pipe that tells dockerd this process lives: %w", DockerdSubcommand, err)
+	}
+	defer func() { _ = held.Close() }()
+	runtime.LockOSThread()
+	init := exec.Command(self, os.Args[1:]...)
+	init.Env = append(os.Environ(), marker+"=1")
+	init.Stdin, init.Stdout, init.Stderr = os.Stdin, os.Stdout, os.Stderr
+	init.ExtraFiles = []*os.File{alive}
+	init.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWNS}
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT)
+	defer signal.Stop(signals)
+	err = init.Start()
+	_ = alive.Close()
+	if err != nil {
+		return 1, fmt.Errorf("%s: start dockerd in a PID namespace of its own: %w", DockerdSubcommand, err)
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- init.Wait() }()
+	for {
+		select {
+		case sig := <-signals:
+			_ = init.Process.Signal(sig)
+		case err := <-waited:
+			if init.ProcessState == nil {
+				return 1, fmt.Errorf("%s: wait for dockerd: %w", DockerdSubcommand, err)
+			}
+			if status, ok := init.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				return 128 + int(status.Signal()), nil
+			}
+			return init.ProcessState.ExitCode(), nil
+		}
+	}
 }
 
 func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home string, release func(), err error) {

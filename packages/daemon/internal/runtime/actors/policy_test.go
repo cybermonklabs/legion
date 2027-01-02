@@ -50,6 +50,33 @@ func TestTheEgressPolicyPassesThroughTheStreamAndInjectsEachRoutesActorToken(t *
 	}
 }
 
+// Each registry that egress.registries names is a TLS passthrough rule on its own port, after the
+// fixed hosts, so a Docker project's dockerd pulls through the gateway unread. The control is the
+// same configuration with no registry, whose policy names neither host.
+func TestTheEgressPolicyPassesThroughEachImageRegistry(t *testing.T) {
+	t.Parallel()
+	passes := func(cfg *config.Actors, host string, port int32) bool {
+		t.Helper()
+		rules, err := egressRules(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(rules, func(rule substrate.Rule) bool {
+			return rule.Kind == substrate.RuleTLSPassthrough && slices.Equal(rule.Hostnames, []string{host}) && slices.Equal(rule.Ports, []int32{port})
+		})
+	}
+	plain := testActorsConfig()
+	if passes(plain, "us-west1-docker.pkg.dev", 443) || passes(plain, "registry.legion.example", 5000) {
+		t.Fatalf("control: the policy of a configuration with no registry passes a registry through")
+	}
+	cfg := testActorsConfig()
+	cfg.Egress.Registries = []config.ActorEndpoint{{Host: "us-west1-docker.pkg.dev", Port: 443}, {Host: "registry.legion.example", Port: 5000}}
+	if !passes(cfg, "us-west1-docker.pkg.dev", 443) || !passes(cfg, "registry.legion.example", 5000) {
+		rules, _ := egressRules(cfg)
+		t.Errorf("egress rules %+v, want a TLS passthrough rule for us-west1-docker.pkg.dev:443 and registry.legion.example:5000", rules)
+	}
+}
+
 func TestTheEgressPolicyRefusesATokenRouteThatIsNoHTTPSOrigin(t *testing.T) {
 	t.Parallel()
 	for _, origin := range []string{"http://launcher-token.legion.example", "launcher-token.legion.example", "https://:443", "https://h:99999"} {

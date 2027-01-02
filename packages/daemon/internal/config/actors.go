@@ -163,11 +163,13 @@ type ActorEgress struct {
 	GoogleAPIs     []ActorEndpoint
 	BuildEndpoints []ActorEndpoint
 	GradeEndpoints []ActorEndpoint
+	Registries     []ActorEndpoint
 }
 
-// Passthrough is every endpoint the egress gateway passes through without reading it.
+// Passthrough is every endpoint the egress gateway passes through without reading it: the fixed
+// hosts, then each image registry that the dockerd of a Docker project's actor pulls from.
 func (e ActorEgress) Passthrough() []ActorEndpoint {
-	return []ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}
+	return append([]ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}, e.Registries...)
 }
 
 // Inspected is every endpoint of the egress block that the gateway inspects: the Google APIs and the
@@ -540,7 +542,7 @@ func readActorEgress(value *yaml.Node) (ActorEgress, error) {
 	for _, list := range []struct {
 		name   string
 		target *[]ActorEndpoint
-	}{{"google_apis", &egress.GoogleAPIs}, {"build_endpoints", &egress.BuildEndpoints}, {"grade_endpoints", &egress.GradeEndpoints}} {
+	}{{"google_apis", &egress.GoogleAPIs}, {"build_endpoints", &egress.BuildEndpoints}, {"grade_endpoints", &egress.GradeEndpoints}, {"registries", &egress.Registries}} {
 		node := fields[list.name]
 		if node == nil {
 			continue

@@ -72,7 +72,7 @@ func supersedesAnswerSQL(mark string) string {
 var secondSupersessionSQL = `
 	select other.from_id
 	from graph_tuples held
-	join graph_tuples other on other.to_kind = held.to_kind and other.to_id = held.to_id and other.kind = held.kind
+	join graph_tuples other on other.to_kind = any(` + graphstore.PostKindsSQL(graphstore.PostKindSQL("held.to_kind")) + `) and other.to_id = held.to_id and other.kind = held.kind
 		and other.from_kind = held.from_kind and other.from_id <> held.from_id and other.to_kind <> '` + graphstore.KindValue + `'
 	join graph_nodes n on n.kind = other.from_kind and n.id = other.from_id and n.state <> '` + graphstore.StateGone + `'
 	cross join lateral (select ` + supersedesAnswerSQL("held.from_id") + ` as answer) head

@@ -337,10 +337,15 @@ func TestModuleMergeTools(t *testing.T) {
 func TestModuleMergeMovesFolders(t *testing.T) {
 	t.Parallel()
 	f := newModuleMergeFixture(t)
-	f.m.Moves = map[string]string{"a/nested/lib": "internal/lib"}
+	// The import path of a/special/early lies under the nested module's, so the merge writes its new path before the folder is there.
+	f.m.Moves = map[string]string{"a/nested/lib": "internal/lib", "a/special/early": "a/nested/early"}
 	f.m.NonGoTargets = append(f.m.NonGoTargets, "labels.bzl")
 	f.m.Writes = append(f.m.Writes, "internal/lib", "labels.bzl")
-	testrepo.Commit(t, f.dir, map[string]string{"labels.bzl": "LIB = \"//a/nested/lib\"\n"}, nil, "a label of the folder")
+	testrepo.Commit(t, f.dir, map[string]string{
+		"labels.bzl":               "LIB = \"//a/nested/lib\"\n",
+		"a/special/early/early.go": "package early\n\nconst Value = 1\n",
+		"a/uses_early.go":          "package a\n\nimport \"example.com/fold/special/early\"\n\nvar Early = early.Value\n",
+	}, nil, "a label of the folder, and a folder of the outer module under the nested module's path")
 	base := testrepo.Git(t, f.dir, "rev-parse", "HEAD")
 	f.move(t)
 	if _, err := os.Stat(filepath.Join(f.dir, "a/nested/lib")); !os.IsNotExist(err) {
@@ -351,6 +356,8 @@ func TestModuleMergeMovesFolders(t *testing.T) {
 		testrepo.Contains(t, p, testrepo.Read(t, f.dir, p), `"example.com/root/internal/lib"`)
 	}
 	testrepo.Contains(t, "label", testrepo.Read(t, f.dir, "labels.bzl"), `"//internal/lib"`)
+	testrepo.Contains(t, "folder under the nested module's path", testrepo.Read(t, f.dir, "a/nested/early/early.go"), "package early")
+	testrepo.Contains(t, "its importer", testrepo.Read(t, f.dir, "a/uses_early.go"), `"example.com/root/a/nested/early"`)
 
 	testrepo.Git(t, f.dir, "checkout", "-q", "-b", "branch", base)
 	testrepo.Commit(t, f.dir, map[string]string{

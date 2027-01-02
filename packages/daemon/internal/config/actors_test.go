@@ -264,6 +264,47 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 	}
 }
 
+// egress.registries names the image registries a Docker project's dockerd pulls from: each is
+// passed through after the fixed hosts, and a file that names none passes through no registry. A
+// registry is checked like every other host: one the gateway also inspects, or one that is no
+// host[:port], is refused. The control is the same file with the registry on no inspected host,
+// which loads.
+func TestTheActorsEgressPassesThroughEachRegistryItNames(t *testing.T) {
+	t.Parallel()
+	plain, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if egress := plain.Runtime.Actors.Egress; len(egress.Registries) != 0 || len(egress.Passthrough()) != 8 {
+		t.Errorf("a file that names no registry reads registries %v and passes through %v, want no registry and the 8 fixed hosts", egress.Registries, egress.Passthrough())
+	}
+	named := "      build_endpoints: [build.cluster.internal]\n      registries: [us-west1-docker.pkg.dev, registry.internal:5000]\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "      build_endpoints: [build.cluster.internal]\n", named)), noEnv)
+	if err != nil {
+		t.Fatalf("a file that names two registries: LoadForValidation: %v", err)
+	}
+	egress := cfg.Runtime.Actors.Egress
+	want := []ActorEndpoint{{"us-west1-docker.pkg.dev", 443}, {"registry.internal", 5000}}
+	if !reflect.DeepEqual(egress.Registries, want) {
+		t.Errorf("Registries = %v, want %v", egress.Registries, want)
+	}
+	if passed := egress.Passthrough(); len(passed) != 10 || !reflect.DeepEqual(passed[8:], want) {
+		t.Errorf("Passthrough = %v, want the 8 fixed hosts and then the two registries", passed)
+	}
+	for _, tc := range []struct{ name, registries, want string }{
+		{"a registry the gateway also inspects", "[storage.googleapis.com]", "runtime.actors.egress names storage.googleapis.com, which the egress gateway also passes through"},
+		{"a registry a token route names", "[launcher-token.internal]", "runtime.actors.token_routes.launcher names launcher-token.internal, which the egress gateway also passes through"},
+		{"a registry with a scheme", "[https://us-west1-docker.pkg.dev]", "egress.registries[0] is \"https://us-west1-docker.pkg.dev\""},
+		{"a registry with a path", "[us-west1-docker.pkg.dev/theorem/legion]", "egress.registries[0]"},
+		{"a registry that is no list", "us-west1-docker.pkg.dev", "runtime.actors.egress.registries"},
+	} {
+		body := actorsFile(t, "      build_endpoints: [build.cluster.internal]\n", "      build_endpoints: [build.cluster.internal]\n      registries: "+tc.registries+"\n")
+		if _, err := LoadForValidation(writeConfigFile(t, body), noEnv); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: LoadForValidation = %v, want an error naming %q", tc.name, err, tc.want)
+		}
+	}
+}
+
 func TestTheActorsBlockNamesTheSameRefusedHostOnEveryLoad(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

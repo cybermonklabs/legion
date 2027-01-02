@@ -161,7 +161,7 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 	if out.String() != "tar bytes" || !deleted {
 		t.Fatalf("CopyClaim wrote %q, deleted the pod %t; want the archive and the pod deleted", out.String(), deleted)
 	}
-	if want := []string{"rescue-x1", rescueContainer, "tar", "-C", "/work", "--exclude=./" + ActorStateDir, "-cf", "-", "."}; !slices.Equal(command, want) {
+	if want := []string{"rescue-x1", rescueContainer, "tar", "-C", "/work", "--exclude=./" + ActorStateDir, "--exclude=./.docker", "-cf", "-", "."}; !slices.Equal(command, want) {
 		t.Errorf("the copy ran %q, want %q", command, want)
 	}
 	spec := created.Spec

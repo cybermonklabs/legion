@@ -70,7 +70,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 
 func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, run func(context.Context, launcher.Config) error) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:    "launcher --connect <tcp://host:port|unix:///path|wss://host:port" + transport.Path + "> (--sandbox <name> [--pod-uid <uid>] | --actor --actor-token-url <https://host[:port]> [--actor-metadata <dir>] [--actor-token-ca-file <path>]) [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> [--role <role>…] | --token-file <path> --role <role> (--private-dir <dir> | --reap-orphans [--private-dir <dir>])); --actor takes --roles-dir and no --role, --workspace or --pool",
+		Use:    "launcher --connect <tcp://host:port|unix:///path|wss://host:port" + transport.Path + "> (--sandbox <name> [--pod-uid <uid>] | --actor --actor-token-url <https://host[:port]> [--actor-metadata <dir>] [--actor-token-ca-file <path>] [--docker]) [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> [--role <role>…] | --token-file <path> --role <role> (--private-dir <dir> | --reap-orphans [--private-dir <dir>])); --actor takes --roles-dir and no --role, --workspace or --pool",
 		Short:  "PID 1 of an issue pod's roles container or the controller's pod: starts and stops each role's worker-shim on the daemon's command",
 		Hidden: true,
 	}
@@ -102,6 +102,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 	actorMetadata := flags.String(launcher.ActorMetadataFlag, launcher.DefaultActorMetadataDir, "with --"+launcher.ActorFlag+": the directory of the actor's SystemInfo files actor-name and actor-uid")
 	actorTokenURL := flags.String(launcher.ActorTokenURLFlag, "", "with --"+launcher.ActorFlag+": the https origin of the token route, whose "+launcher.ActorTokenPath+" answers the actor token for the launcher audience")
 	actorTokenCAFile := flags.String(launcher.ActorTokenCAFileFlag, "", "with --"+launcher.ActorFlag+": the PEM bundle the token route's TLS is trusted by (the system's roots when unset)")
+	docker := flags.Bool(launcher.DockerFlag, false, launcher.DockerFlagUsage)
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		cfg := launcher.Config{
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
@@ -135,9 +136,10 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 			}
 			cfg.Sandbox, cfg.PodUID = "", ""
 			cfg.Actor, cfg.ActorMetadata, cfg.ActorTokenURL, cfg.ActorTokenCAFile = true, *actorMetadata, *actorTokenURL, *actorTokenCAFile
+			cfg.Docker = *docker
 			cfg.Terms = terms
 		} else {
-			for _, name := range []string{launcher.ActorMetadataFlag, launcher.ActorTokenURLFlag, launcher.ActorTokenCAFileFlag} {
+			for _, name := range []string{launcher.ActorMetadataFlag, launcher.ActorTokenURLFlag, launcher.ActorTokenCAFileFlag, launcher.DockerFlag} {
 				if flags.Changed(name) {
 					fmt.Fprintf(stderr, "launcher: --%s is an actor's: it needs --%s\n", name, launcher.ActorFlag)
 					return 2
@@ -191,7 +193,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr), newDockerdCommand(stderr))
 	return cmd
 }
 
@@ -408,6 +410,37 @@ func newWatchmanCommand(stdout, stderr io.Writer) *cobra.Command {
 			return launcher.WatchmanSetupFailedExit
 		}
 		return 0
+	})
+	return cmd
+}
+
+const dockerdUsage = "usage: legion launcher dockerd --roles-dir <dir> --home-layers <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--reviews-dir <dir>] -- <dockerd argv…> (dockerd's start in rootlesskit's child, which dockerd-rootless.sh runs for an actor's launcher run with --docker: run by hand, it refuses unless _DOCKERD_ROOTLESS_CHILD=1)"
+
+func newDockerdCommand(stderr io.Writer) *cobra.Command {
+	own := redact.Writer(stderr)
+	cmd := &cobra.Command{
+		Use:    strings.TrimPrefix(dockerdUsage, "usage: legion launcher "),
+		Short:  "dockerd's start in rootlesskit's child, over the cover of every role (the launcher runs it through dockerd-rootless.sh, never a person)",
+		Hidden: true,
+	}
+	cover := launcher.RoleCoverFlags(cmd.Flags())
+	reviews := cmd.Flags().String(launcher.DockerdReviewsFlag, "", "the volume's reviews directory to cover, an absolute path")
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		fmt.Fprintf(own, "legion launcher dockerd: %v\n%s\n", err, dockerdUsage)
+		return clicmd.ExitCode(1)
+	})
+	cmd.RunE = clicmd.Runs(func(_ context.Context, args []string) int {
+		argv, err := afterDash(cmd, args)
+		if err != nil {
+			fmt.Fprintf(own, "legion launcher dockerd: %v\n%s\n", err, dockerdUsage)
+			return 1
+		}
+		code, err := launcher.Dockerd(cover(), *reviews, argv)
+		if err != nil {
+			fmt.Fprintln(own, err)
+			return 1
+		}
+		return code
 	})
 	return cmd
 }

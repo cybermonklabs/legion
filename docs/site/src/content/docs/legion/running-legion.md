@@ -738,6 +738,16 @@ The public image contains no Chrome browser.
 The first real `chromium` launch downloads the pinned archive from Google, verifies its SHA-256,
 removes Widevine and installs it atomically in the pod's reusable cache; later calls reuse it.
 `chromium --version` and the image's browser capability probe download nothing.
+The image also carries rootless Docker (`dockerd-rootless.sh`, the `docker` CLI, fuse-overlayfs, slirp4netns, and setuid
+`newuidmap` and `newgidmap`). An Agent Substrate actor's launcher run with `--docker` starts one dockerd for every role of
+the issue, at `DOCKER_HOST=unix:///var/run/legion/docker/docker.sock`, with its data root on the issue volume at
+`/legion/.docker`. dockerd does not see what every role's namespace hides: a container can bind-mount the workspace, but
+not a role's home, its own `/tmp` or `/var/tmp`, the issue volume's review clones, or any role's credentials.
+Roles and containers see `/var/run/legion/docker` read-only, so none can replace the socket, and no role sees into
+dockerd's runtime directory, `/var/run/legion/dockerd`. A rescue of the issue volume leaves out `/legion/.docker`: it
+does not copy Docker images, volumes or container files.
+The roles of one issue share dockerd, and a role that runs a privileged container sees what every role sends to dockerd.
+A registry login given to dockerd is visible to every role of that issue; give dockerd only logins the whole issue may use.
 `legion.yaml` accepts the image only by digest (`ghcr.io/cybermonklabs/legion-worker@sha256:…`).
 The body of each `legion-v<version>` GitHub release gives the digest of its worker image.
 The run that publishes a test image gives the digest in its summary, and a production run's summary links to the attestation it makes.

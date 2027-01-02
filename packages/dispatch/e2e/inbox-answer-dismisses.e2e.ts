@@ -270,7 +270,7 @@ for (const width of [SPLIT_WIDTH, 390] as const) {
         (response) =>
           response.request().method() === "POST" &&
           new URL(response.url()).pathname ===
-            `/api/v1/agents/${THREAD_SESSION.session_id}/messages`
+            `/api/v2/agents/${THREAD_SESSION.session_id}/comments`
       );
       const afterSend = inboxReadAfter(page, sent);
       await pane.getByRole("textbox", { name: "Reply" }).fill("Tell me when it is warm.");
@@ -637,6 +637,7 @@ test("a reply keeps its row and its reading view on a phone while its response i
       const pane = inboxPane(page);
       await pane.getByRole("textbox", { name: "Reply" }).fill("Then I take it from six.");
       const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
+      await expect(send).not.toHaveAttribute("aria-disabled", "true");
       await send.focus();
       const live = inboxReadAfter(page, post.committed);
       await page.keyboard.press("Enter");

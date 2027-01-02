@@ -58,6 +58,12 @@ ARG TAR_DEBIAN_SHA256=bf4a58f9465c635b2534ce5a1c28ac81c3e0fa41c214778abe8f83a779
 ARG UBUNTU_SNAPSHOT=20261213T000000Z
 ARG MUSL_VERSION=1.2.6
 ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
+# Rootless Docker, as agent-infra's session image has it (sessions/image/Dockerfile): Docker CE from
+# Docker's trixie repository, and newuidmap and newgidmap built from shadow's release.
+ARG DOCKER_CE_VERSION=5:29.10.2-1~debian.13~trixie
+ARG DOCKER_APT_GPG_SHA256=1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570
+ARG SHADOW_VERSION=4.21.1
+ARG SHADOW_SHA256=152995040083fff50aab77be76e674efe1dab32958e03deb37f8cbd06efb0e5a
 
 FROM docker.io/oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun
 
@@ -737,6 +743,60 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       /var/run/legion/state /var/run/legion/agent-secrets /var/run/legion/session-store \
     && install -d -m 0700 -o 1000 -g 1000 /var/run/legion/watchman
 
+# Rootless Docker for an issue actor's launcher run with --docker (launcher/docker.go): the Docker CE
+# packages of agent-infra's session image, the legion user's 65536 subordinate IDs, the directory
+# of dockerd's socket, which every role reaches, and dockerd's runtime directory, which no role sees
+# into. The setuid newuidmap and newgidmap come from the shadow-idmap stage into runtime.
+ARG DOCKER_CE_VERSION
+ARG DOCKER_APT_GPG_SHA256
+# hadolint ignore=DL3008
+RUN set -eu; \
+    key=/etc/apt/keyrings/docker.asc; \
+    curl --retry 3 --retry-all-errors --max-time 60 -fsSL -o "$key" https://download.docker.com/linux/debian/gpg; \
+    echo "$DOCKER_APT_GPG_SHA256  $key" | sha256sum --check --strict; \
+    echo "deb [signed-by=$key] https://download.docker.com/linux/debian trixie stable" > /etc/apt/sources.list.d/docker.list; \
+    apt-get -o Acquire::Retries=3 update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+      "docker-ce=$DOCKER_CE_VERSION" "docker-ce-cli=$DOCKER_CE_VERSION" \
+      "docker-ce-rootless-extras=$DOCKER_CE_VERSION" fuse-overlayfs slirp4netns iproute2; \
+    rm -rf /var/lib/apt/lists/*; \
+    printf 'legion:100000:65536\n' > /etc/subuid; \
+    printf 'legion:100000:65536\n' > /etc/subgid; \
+    install -d -m 0700 -o 1000 -g 1000 /var/run/legion/docker /var/run/legion/dockerd; \
+    install -d -m 0755 /usr/share/legion/docker
+
+# newuidmap and newgidmap from shadow's release, hardened, as agent-infra's session image builds them:
+# Debian's uidmap offers the fd: map write, which the check refuses (its control runs first).
+FROM runtime-base AS shadow-idmap
+# hadolint ignore=DL3008
+RUN apt-get -o Acquire::Retries=3 update \
+    && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+       dpkg-dev gcc libc6-dev make pkg-config libbsd-dev libcap-dev uidmap \
+    && rm -rf /var/lib/apt/lists/*
+RUN --network=none --mount=type=bind,source=packages/daemon/docker/check-rootless-docker.sh,target=/tmp/check-rootless-docker.sh \
+    sh /tmp/check-rootless-docker.sh --idmap-control
+ARG SHADOW_VERSION
+ARG SHADOW_SHA256
+RUN --mount=type=bind,source=packages/daemon/docker/check-rootless-docker.sh,target=/tmp/check-rootless-docker.sh \
+    set -eu; \
+    t="$(mktemp -d)"; \
+    archive="$t/shadow.tar.xz"; \
+    curl --retry 3 --retry-all-errors --max-time 60 -fsSL -o "$archive" \
+      "https://github.com/shadow-maint/shadow/releases/download/${SHADOW_VERSION}/shadow-${SHADOW_VERSION}.tar.xz"; \
+    echo "$SHADOW_SHA256  $archive" | sha256sum --check --strict; \
+    tar -xf "$archive" -C "$t" --strip-components=1 --no-same-owner; \
+    cd "$t"; \
+    export DEB_BUILD_MAINT_OPTIONS=hardening=+all; \
+    ./configure --disable-shared --without-selinux --without-audit --without-libpam --disable-logind \
+      CFLAGS="$(dpkg-buildflags --get CFLAGS)" CPPFLAGS="$(dpkg-buildflags --get CPPFLAGS)" \
+      LDFLAGS="$(dpkg-buildflags --get LDFLAGS)"; \
+    make -j "$(nproc)" -C lib libshadow.la; \
+    make -j "$(nproc)" -C src newuidmap newgidmap; \
+    sh /tmp/check-rootless-docker.sh --hardened src/newuidmap src/newgidmap; \
+    install -D -m 0755 -t /out src/newuidmap src/newgidmap; \
+    install -D -m 0644 COPYING /out/shadow-COPYING; \
+    cd /; rm -rf "$t"
+
 # Use the source package of the Git installed in runtime-base so both builds get Debian's updates.
 FROM runtime-base AS virtual-git
 WORKDIR /build/virtual-git
@@ -877,6 +937,8 @@ COPY --from=toolchain /opt/codex-acp/node_modules/@agentclientprotocol/codex-acp
 COPY --from=toolchain /opt/codex-acp/node_modules/@agentclientprotocol/sdk/LICENSE /in/codex-acp-sdk-LICENSE
 COPY --from=virtual-git /out/opt/legion/virtual-git/source.txt /in/virtual-git-source
 COPY --from=plugin-deps --chmod=0644 /out/biome-LICENSE-MIT /in/biome-LICENSE-MIT
+ARG SHADOW_VERSION
+COPY --from=shadow-idmap /out/shadow-COPYING /in/shadow-COPYING
 RUN set -eu; mkdir -p /out; . /in/tags.env; \
     azure_cli_version=$(sed -n 's/^azure-cli==//p' /in/azure-cli/requirements.in); \
     : "${azure_cli_version:?azure-cli pin not read from /in/azure-cli/requirements.in}"; \
@@ -907,6 +969,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Go modules compiled into /opt/legion/bin/envoy and /opt/legion/bin/envoy-agent" /in/go-notices-envoy \
       "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
       "Biome 2.5.15, /opt/legion/bin/biome: LICENSE-MIT from @biomejs/biome npm package (Biome is offered under Apache-2.0 or MIT)" /in/biome-LICENSE-MIT \
+      "shadow ${SHADOW_VERSION}, /usr/bin/newuidmap and /usr/bin/newgidmap, in place of the binaries of the Debian package uidmap, which the image does not install: built from https://github.com/shadow-maint/shadow/releases/download/${SHADOW_VERSION}/shadow-${SHADOW_VERSION}.tar.xz (the shadow-idmap stage checks it against ARG SHADOW_SHA256), and the COPYING of that source" /in/shadow-COPYING \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-dispatch plugin, /opt/legion/pi-dispatch (also its dist/THIRD_PARTY_NOTICES)" /in/pi-dispatch-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
@@ -1100,6 +1163,8 @@ COPY --from=toolchain /opt/chromium-launcher /opt/chromium-launcher
 COPY --from=gopls /out/gopls /usr/local/bin/gopls
 RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/bin/tar
 COPY --from=tar-checked --chown=0:0 --chmod=0755 /out/tar /usr/bin/tar
+COPY --from=shadow-idmap --chown=0:0 --chmod=04755 /out/newuidmap /out/newgidmap /usr/bin/
+COPY --chown=0:0 --chmod=0644 packages/daemon/docker/docker-daemon.json /usr/share/legion/docker/daemon.json
 USER 1000:1000
 RUN --mount=type=bind,from=tar-checked,source=/out,target=/tmp/tar/out \
     --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \
@@ -1174,6 +1239,8 @@ ENV OMP_PROFILE=legion \
     PATH=/opt/legion/bin:/opt/omp/bin:/opt/codegraph/bin:/usr/local/bin:/usr/bin:/bin
 USER 1000:1000
 WORKDIR /home/legion
+RUN --network=none --mount=type=bind,source=packages/daemon/docker/check-rootless-docker.sh,target=/tmp/check-rootless-docker.sh \
+    PATH="$PATH:/usr/sbin:/sbin" sh /tmp/check-rootless-docker.sh
 RUN set -eu; \
     bun --version; omp --version; omp --help | grep -q -e '--session-id'; jj --version; watchman --version; gh --version; git --version; codegraph --version; \
     test "$("$PUBLIC_LEAK_CHECK_GITLEAKS" version)" = "$GITLEAKS_VERSION"; \
@@ -1369,6 +1436,10 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$testpg_log" = "0:0 444 0"; \
     watchman_dir="$(stat -c '%u:%g %a' /var/run/legion/watchman)"; echo "/var/run/legion/watchman: $watchman_dir"; \
     test "$watchman_dir" = "1000:1000 700"; test -z "$(ls -A /var/run/legion/watchman)"; \
+    for dir in /var/run/legion/docker /var/run/legion/dockerd; do \
+      docker_dir="$(stat -c '%u:%g %a' "$dir")"; echo "$dir: $docker_dir"; \
+      test "$docker_dir" = "1000:1000 700"; test -z "$(ls -A "$dir")"; \
+    done; \
     for file in /usr/lib/postgresql/18/lib/pg_textsearch.so \
       /usr/share/postgresql/18/extension/pg_textsearch.control /usr/share/postgresql/18/extension/pg_textsearch--*.sql; do \
       owner="$(stat -c '%u:%g %a' "$file")"; echo "$file: $owner"; test "$owner" = "0:0 644"; \

@@ -368,6 +368,84 @@ func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
 	}
 }
 
+// --docker reaches the launcher only on an actor's command line, and a pod's command line that names
+// it is refused: only an issue actor runs the worker image's rootless dockerd. The control is the
+// same actor command line without --docker, which hands on no Docker.
+func TestTheLaunchersDockerFlagIsAnActorsAlone(t *testing.T) {
+	t.Parallel()
+	actor := []string{"--connect", "wss://stream.legion.example:443/stream", "--actor", "--actor-token-url", "https://launcher-token.legion.example", "--roles-dir", "/var/run/legion/roles"}
+	pod := []string{"--connect", "tcp://127.0.0.1:1", "--sandbox", "legion-legion-legion-208", "--roles-dir", "/var/run/legion/roles", "--role", "tester"}
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		code   int
+		docker bool
+	}{
+		{"an actor told --docker", append(slices.Clone(actor), "--docker"), 0, true},
+		{"an actor not told --docker", actor, 0, false},
+		{"a pod told --docker", append(slices.Clone(pod), "--docker"), 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var read *launcher.Config
+			var stdout, stderr bytes.Buffer
+			cmd := newLauncherCommandRunning(&stdout, &stderr, nil, func(_ context.Context, cfg launcher.Config) error {
+				read = &cfg
+				return nil
+			})
+			if code := clicmd.Execute(context.Background(), cmd, tc.args); code != tc.code {
+				t.Fatalf("legion launcher %q: exit %d, %q; want exit %d", tc.args, code, stderr.String(), tc.code)
+			}
+			if tc.code != 0 {
+				if read != nil || !strings.Contains(stderr.String(), "launcher: --docker is an actor's: it needs --actor") {
+					t.Errorf("legion launcher %q ran (%t) and said %q, want the refusal naming --docker and no run", tc.args, read != nil, stderr.String())
+				}
+				return
+			}
+			if read == nil || read.Docker != tc.docker {
+				t.Errorf("legion launcher %q hands the launcher %+v, want Docker %t", tc.args, read, tc.docker)
+			}
+		})
+	}
+}
+
+// The launcher's command line for dockerd-rootless.sh, which rootlesskit's child hands on to this
+// binary, is one that legion launcher dockerd reads: every flag of the cover and dockerd's own
+// arguments after --. Read by hand, it is refused, since it runs only in rootlesskit's child; a
+// cover or reviews directory with a relative path is refused first.
+func TestTheLaunchersCommandLineForItsDockerdIsOneDockerdReads(t *testing.T) {
+	t.Parallel()
+	cover := launcher.RoleCover{
+		RolesDir: "/var/run/legion/roles", Home: "/home/legion", HomeMounts: "/var/run/legion/home",
+		FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp", HomeLayers: "/legion/.role-homes/actor-1",
+	}
+	relative := cover
+	relative.RolesDir = "roles"
+	for _, tc := range []struct {
+		name, reviews, says string
+		cover               launcher.RoleCover
+	}{
+		{"the launcher's own command line", "/legion/reviews", "dockerd: runs only in rootlesskit's child", cover},
+		{"no reviews directory", "", "dockerd: runs only in rootlesskit's child", cover},
+		{"a relative roles directory", "/legion/reviews", `dockerd: roles directory "roles" is not absolute`, relative},
+		{"a relative reviews directory", "reviews", `dockerd: the reviews directory "reviews" is no absolute path`, cover},
+	} {
+		argv := launcher.DockerdArgv(tc.cover, tc.reviews)
+		dockerd := []string{"--", "--config-file", launcher.DockerConfigFile, "--data-root", launcher.DockerDataRoot, "--host", "fd://"}
+		if len(argv) < 2+len(dockerd) || argv[0] != "launcher" || argv[1] != launcher.DockerdSubcommand || !slices.Equal(argv[len(argv)-len(dockerd):], dockerd) {
+			t.Fatalf("the launcher runs dockerd-rootless.sh with %q, want this binary's launcher %s, the cover and then %q", argv, launcher.DockerdSubcommand, dockerd)
+		}
+		if named := slices.Contains(argv, "--"+launcher.DockerdReviewsFlag); named != (tc.reviews != "") {
+			t.Errorf("%s: the command line %q names --%s %t, want %t", tc.name, argv, launcher.DockerdReviewsFlag, named, tc.reviews != "")
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), append([]string{"legion"}, argv...), &stdout, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), tc.says) || stdout.Len() != 0 {
+			t.Errorf("%s (%q): exit %d, stdout %q, stderr %q; want exit 1, %q and nothing on stdout", tc.name, argv, code, stdout.String(), stderr.String(), tc.says)
+		}
+	}
+}
+
 func TestTheLauncherAdoptsOrphansOnlyWhenItsCommandLineSaysSo(t *testing.T) {
 	t.Parallel()
 	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")
