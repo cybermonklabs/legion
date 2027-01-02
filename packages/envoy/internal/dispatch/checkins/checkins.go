@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -126,15 +125,19 @@ func LoadForUpdate(ctx context.Context, tx pgx.Tx, id string) (Row, error) {
 	return r, nil
 }
 
+// Reach renders the condition that what the person of login writes about a thing of project reaches session. Each argument is
+// an SQL expression.
+type Reach func(login, session, project string) string
+
 // Reassign moves the check-in of issueKey to the session next where it names the session previous
 // and is not removed, at a takeover of the issue's claim. It keeps the anchor, so the next due time
 // stays, and it starts the assignment of next, so no reminder before the takeover counts toward a
 // silence. It answers one claim_takeover change where it moved the check-in. Where what the
-// check-in's owner writes on the issue does not reach next (access.PersonReachesSessionSQL), it
+// check-in's owner writes on the issue does not reach next, it
 // removes the check-in instead and answers one removed change.
-func Reassign(ctx context.Context, tx pgx.Tx, issueKey, previous, next string, now time.Time) ([]model.CheckInChangedPayload, error) {
+func Reassign(ctx context.Context, tx pgx.Tx, reaches Reach, issueKey, previous, next string, now time.Time) ([]model.CheckInChangedPayload, error) {
 	changes, err := changedRows(ctx, tx, `with named as (
-				select ci.id as check_in, `+access.PersonReachesSessionSQL("ci.owner_login", "$3", "i.project_key")+` as moves `+RowFrom+`
+				select ci.id as check_in, `+reaches("ci.owner_login", "$3", "i.project_key")+` as moves `+RowFrom+`
 				where ci.issue_key = $1 and ci.session_id = $2 and ci.state <> 'removed')
 			update public.check_ins ci set updated_at = $4,
 				session_id = case when named.moves then $3 else ci.session_id end,
