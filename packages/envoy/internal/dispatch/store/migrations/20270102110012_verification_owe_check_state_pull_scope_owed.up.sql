@@ -10,12 +10,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_check_state_pull_scope_owed_insert after insert on check_state_pull_scope_owed
-  for each row execute function verification_owe_on_check_state_marks();
-create trigger verification_owe_check_state_pull_scope_owed_update after update on check_state_pull_scope_owed
-  for each row when ((old.issue_key)
-    is distinct from (new.issue_key))
-  execute function verification_owe_on_check_state_marks();
-create trigger verification_owe_check_state_pull_scope_owed_delete after delete on check_state_pull_scope_owed
-  for each row execute function verification_owe_on_check_state_marks();
