@@ -122,7 +122,9 @@ export function createFileBackend(root) {
   return {
     kind: "file",
     root,
-    async stat(bucket, name, { generation } = {}) {
+    // A read or stat is synchronous, so a signal can end it only before it starts.
+    async stat(bucket, name, { generation, signal } = {}) {
+      signal?.throwIfAborted();
       const want = generation ?? live(bucket, name);
       if (!want || !fs.existsSync(versionPath(bucket, name, want))) return null;
       try {
@@ -132,7 +134,8 @@ export function createFileBackend(root) {
         throw error;
       }
     },
-    async read(bucket, name, { generation } = {}) {
+    async read(bucket, name, { generation, signal } = {}) {
+      signal?.throwIfAborted();
       const want = generation ?? live(bucket, name);
       if (!want) return null;
       try {

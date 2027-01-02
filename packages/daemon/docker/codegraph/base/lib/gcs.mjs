@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import { setTimeout as sleep } from "node:timers/promises";
 import { crc32c, crc32cBase64 } from "./crc32c.mjs";
 import { digestBytes, digestFile } from "./digest.mjs";
 import { PreconditionFailed } from "./errors.mjs";
@@ -120,12 +121,17 @@ function transient(error) {
   return !error.status || error.status === 429 || error.status >= 500;
 }
 
-// One HTTP request. body: undefined, a Buffer or { file }; sink: undefined (collect) or a path to stream into.
-function request(url, { method = "GET", headers = {}, body, sink }) {
+// One HTTP request. body: undefined, a Buffer or { file }; sink: undefined (collect) or a path to stream into; signal:
+// an AbortSignal whose abort ends the request (and a signal aborted already sends none).
+function request(url, { method = "GET", headers = {}, body, sink, signal }) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
     const u = new URL(url);
     const lib = u.protocol === "http:" ? http : https;
-    const req = lib.request(u, { method, headers }, (res) => {
+    const req = lib.request(u, { method, headers, signal }, (res) => {
       if (sink && res.statusCode === 200) {
         const hash = crypto.createHash("sha256");
         let crc = 0;
@@ -169,8 +175,9 @@ function request(url, { method = "GET", headers = {}, body, sink }) {
   });
 }
 
-async function backoff(attempt) {
-  await new Promise((resolve) => setTimeout(resolve, Math.min(8000, 250 * 2 ** attempt)));
+// The wait before retry attempt + 1; an abort of signal ends it at once.
+async function backoff(attempt, signal) {
+  await sleep(Math.min(8000, 250 * 2 ** attempt), undefined, { signal });
 }
 
 // A generation GCS names (a decimal string or a number): a positive safe integer, or null.
@@ -197,9 +204,11 @@ export function createGcsBackend({ endpoint, token, env = process.env } = {}) {
     return `${base}/storage/v1/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(name)}${q ? `?${q}` : ""}`;
   };
 
+  // One request, retried after a transient failure; options.signal's abort ends it, and no retry or wait follows.
   async function call(url, options, what) {
     for (let attempt = 0; ; attempt++) {
       try {
+        options.signal?.throwIfAborted();
         const res = await request(url, {
           ...options,
           headers: { ...(options.headers || {}), Authorization: `Bearer ${await getToken()}` },
@@ -208,8 +217,9 @@ export function createGcsBackend({ endpoint, token, env = process.env } = {}) {
           throw new HttpError(res.status, options.method || "GET", what);
         return res;
       } catch (error) {
-        if (!transient(error) || attempt + 1 >= TRIES || options.once) throw error;
-        await backoff(attempt);
+        if (options.signal?.aborted || !transient(error) || attempt + 1 >= TRIES || options.once)
+          throw error;
+        await backoff(attempt, options.signal);
       }
     }
   }
@@ -220,10 +230,10 @@ export function createGcsBackend({ endpoint, token, env = process.env } = {}) {
     return { generation, size: Number(json.size), crc32c: json.crc32c };
   };
 
-  async function media(bucket, name, generation) {
+  async function media(bucket, name, generation, signal) {
     const res = await call(
       objectUrl(bucket, name, { alt: "media", generation }),
-      {},
+      { signal },
       `read gs://${bucket}/${name}`
     );
     if (res.status === 404) return null;
@@ -233,13 +243,13 @@ export function createGcsBackend({ endpoint, token, env = process.env } = {}) {
 
   return {
     kind: "gcs",
-    async stat(bucket, name, { generation } = {}) {
+    async stat(bucket, name, { generation, signal } = {}) {
       generation ??= undefined;
       if (generation !== undefined && generationOf(generation) === null)
         throw new Error(`stat of gs://${bucket}/${name} names generation ${generation}`);
       const res = await call(
         objectUrl(bucket, name, { generation }),
-        {},
+        { signal },
         `stat gs://${bucket}/${name}`
       );
       if (res.status === 404) return null;
@@ -249,19 +259,19 @@ export function createGcsBackend({ endpoint, token, env = process.env } = {}) {
     // The object's bytes with the generation they are: at generation when it names one; else the live object, whose
     // generation is x-goog-generation, or, when the media response lacks that header, the generation a metadata
     // read names, with the bytes read again at exactly that generation.
-    async read(bucket, name, { generation } = {}) {
+    async read(bucket, name, { generation, signal } = {}) {
       generation ??= undefined;
       if (generation !== undefined && generationOf(generation) === null)
         throw new Error(`read of gs://${bucket}/${name} names generation ${generation}`);
       for (let attempt = 0; ; attempt++) {
-        const res = await media(bucket, name, generation);
+        const res = await media(bucket, name, generation, signal);
         if (!res) return null;
         if (generation !== undefined) return { data: res.body, generation: Number(generation) };
         const named = generationOf(res.headers["x-goog-generation"]);
         if (named !== null) return { data: res.body, generation: named };
-        const live = await this.stat(bucket, name);
+        const live = await this.stat(bucket, name, { signal });
         if (!live) return null;
-        const pinned = await media(bucket, name, live.generation);
+        const pinned = await media(bucket, name, live.generation, signal);
         if (pinned) return { data: pinned.body, generation: live.generation };
         // That generation went between the two reads: read the new live one.
         if (attempt + 1 >= TRIES)

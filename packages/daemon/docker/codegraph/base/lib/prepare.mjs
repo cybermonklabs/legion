@@ -10,6 +10,7 @@ import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 import { alignStats, differences } from "./check.mjs";
 import { bucketOrder, loadConfig } from "./config.mjs";
+import { withDeadline } from "./deadline.mjs";
 import { copyDigest, digestFile } from "./digest.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
 import { ensureGcLoop } from "./gc.mjs";
@@ -108,20 +109,17 @@ const LIST_LOCK_WAIT_S = 10;
 const validList = (list) =>
   Boolean(list) && Number.isSafeInteger(list.revision) && Array.isArray(list.sources);
 
-// v1/sources.json of bucket within timeoutMs: the list, or null when it is missing, unreadable, late or malformed.
+// v1/sources.json of bucket within timeoutMs: the list, or null when it is missing, unreadable, late or malformed. A
+// late read is aborted, with its storage request.
 async function readList(backend, bucket, timeoutMs) {
-  let timer;
-  const late = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(null), timeoutMs);
-    // Not unref'd: a read that never answers must still end in null, not in an empty event loop.
-  });
   try {
-    const got = await Promise.race([readJson(backend, bucket, SOURCES_NAME), late]);
+    const got = await withDeadline(
+      (signal) => readJson(backend, bucket, SOURCES_NAME, { signal }),
+      timeoutMs
+    );
     return validList(got?.value) ? got.value : null;
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 

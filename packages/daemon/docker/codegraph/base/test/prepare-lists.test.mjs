@@ -6,8 +6,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { createFileBackend } from "../lib/file-backend.mjs";
+import { createGcsBackend } from "../lib/gcs.mjs";
 import { readSources, refreshSources } from "../lib/prepare.mjs";
 import { env, LISTED, tmpdir } from "./helpers.mjs";
+import { stalledStorage } from "./stalled-storage.mjs";
 
 const NEWER = { repositoryId: 42, repo: "github.com/theorem-labs/newer", defaultBranch: "main" };
 const revision = (n, extra = []) => ({ revision: n, sources: [...LISTED.sources, ...extra] });
@@ -110,6 +112,39 @@ test("a bucket read that does not answer within the time limit gives the held li
   });
   assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
   assert.equal(got.revision, 4);
+});
+
+test("a bucket list read past the time limit gives null and closes its storage request", async () => {
+  const storage = await stalledStorage();
+  try {
+    const root = tmpdir();
+    hold(root, revision(4));
+    const backend = createGcsBackend({ endpoint: storage.endpoint, token: async () => "t" });
+    const started = Date.now();
+    const got = await readSources({
+      backend,
+      order: ORDER,
+      config: { sources: LISTED },
+      root,
+      timeoutMs: 200,
+    });
+    const took = Date.now() - started;
+    assert.equal(got.revision, 4, "the held list, since neither bucket answered");
+    assert.ok(took < 10_000, `took ${took} ms`);
+    assert.deepEqual(
+      storage.requests.map((r) => r.split("/o/")[0]),
+      ["GET /storage/v1/b/west", "GET /storage/v1/b/central"],
+      "one list read of each bucket"
+    );
+    for (const [i, bucket] of ["west", "central"].entries())
+      assert.notEqual(
+        await storage.closed(i, 10_000),
+        "open",
+        `the list read of ${bucket} left its storage request open 10 s past its time limit`
+      );
+  } finally {
+    await storage.close();
+  }
 });
 
 test("a store the pod cannot write still gives the bucket's list", async () => {
