@@ -140,6 +140,18 @@ func TestAWaitThatHasItsLongerBoundCountsItFromItsOwnStart(t *testing.T) {
 	})
 }
 
+func TestARequestSentForAnotherHasTheBoundThatTheOtherHas(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, timing := request(t)
+		timing.NoteConnection()
+		inner := requestOn(ctx)
+		wait := connwait.Begin(inner, accesslog.TimingOf(inner), bounds)
+		defer wait.End(false)
+		refusedAfter(t, wait, bounds.Later, true)
+	})
+}
+
 func TestTheWaitsBeforeARequestsFirstConnectionShareOneBound(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

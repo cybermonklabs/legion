@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -303,5 +304,49 @@ func TestALoginThatAnotherRequestStillWaitsForIsRenewedOnce(t *testing.T) {
 	}
 	if renewals := len(process.issuer.TokenRequests()) - asked; renewals != 1 {
 		t.Errorf("the issuer was asked for %d renewals, want 1", renewals)
+	}
+}
+
+type heldSignIn struct {
+	identity.SignInRule
+	recorded, confirming func()
+}
+
+func (r heldSignIn) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error {
+	err := r.SignInRule.WriteSignIn(ctx, people, email, subject, refreshToken, name)
+	r.recorded()
+	return err
+}
+
+func (r heldSignIn) ConfirmCookie(ctx context.Context, people auth.PeopleStore, email, subject string) error {
+	r.confirming()
+	return r.SignInRule.ConfirmCookie(ctx, people, email, subject)
+}
+
+func TestASignInThatGetsNoConnectionOnItsWayGetsThePage(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		hold func(rule *heldSignIn, stop func())
+	}{
+		{"for its session", func(rule *heldSignIn, stop func()) { rule.recorded = stop }},
+		{"for its cookie", func(rule *heldSignIn, stop func()) { rule.confirming = stop }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reached, proceed := make(chan struct{}), make(chan struct{})
+			rule := heldSignIn{identity.DomainRule{Domain: "example.com"}, func() {}, func() {}}
+			row.hold(&rule, func() { close(reached); <-proceed })
+			process := newRevocationProcessUnder(t, boundedStore(t, connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}), rule)
+			callback := process.callback(t, "google-subject-a")
+			answers := answering(func() *httptest.ResponseRecorder { return process.serve(callback) })
+			testwait.Receive(t, "the sign-in to stop on its way", reached)
+			storetest.HoldConnections(t, process.served.Pool, 0)
+			close(proceed)
+			answer := testwait.Receive(t, "the sign-in's answer while the pool is held", answers).response
+			if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") == "" || !strings.Contains(answer.Body.String(), "Sign-in not finished") {
+				t.Errorf("the sign-in that got no connection: status=%d Retry-After=%q body=%s, want the page of a sign-in that was not finished", answer.Code, answer.Header().Get("Retry-After"), answer.Body.String())
+			}
+		})
 	}
 }

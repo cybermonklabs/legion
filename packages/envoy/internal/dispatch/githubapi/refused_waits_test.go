@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -151,4 +152,44 @@ func TestATokenLookupRefusedItsConnectionIsNoGitHubFailure(t *testing.T) {
 	if fake.lookedUp() != 0 || len(fake.seen()) != 0 {
 		t.Errorf("GitHub was asked for the installation %d times and for %q, want neither", fake.lookedUp(), fake.seen())
 	}
+}
+
+func TestEachCallerOfOneProxyReadHasItsOwnWait(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cache, key := newResponseCache(), responseKey{path: "/shared"}
+		bounds, free := connwait.Bounds{First: time.Second, Later: time.Second}, make(chan struct{})
+		fetch := func(ctx context.Context, _ string) (proxyResponse, error) {
+			shared := connwait.SharedOf(ctx)
+			if shared == nil {
+				wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), bounds)
+				defer wait.End(false)
+				<-wait.Done()
+				return proxyResponse{}, wait.Err()
+			}
+			shared.Begin(bounds)
+			<-free
+			shared.End(true)
+			return proxyResponse{status: http.StatusOK}, nil
+		}
+		read := func() <-chan error {
+			ended := make(chan error, 1)
+			go accesslog.HandlerFunc(Prefix, func(_ http.ResponseWriter, r *http.Request) {
+				_, err := cache.read(r.Context(), key, nil, fetch)
+				ended <- err
+			}, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, Prefix+"shared", nil))
+			synctest.Wait()
+			return ended
+		}
+		first := read()
+		time.Sleep(bounds.First / 2)
+		second := read()
+		if _, refused := connwait.Refused(<-first); !refused {
+			t.Error("the caller that waited past its bound was not refused")
+		}
+		close(free)
+		if err := <-second; err != nil {
+			t.Errorf("the caller whose own wait had not passed its bound got %v, want the answer", err)
+		}
+	})
 }

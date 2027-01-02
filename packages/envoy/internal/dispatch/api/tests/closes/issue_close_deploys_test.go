@@ -336,25 +336,32 @@ func TestAnExactCloseWhoseReadsTookLongStillWaitsForAConnection(t *testing.T) {
 	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 }
 
-func TestAnExactCloseThatFindsNoFreeConnectionIsToldToTryAgain(t *testing.T) {
-	t.Parallel()
+type starvedClose struct {
+	closeDeployRig
+	handler http.Handler
+	timers  *clocktest.Fake
+	waits   chan func()
+}
+
+func newStarvedClose(t *testing.T, attempts int32) starvedClose {
+	t.Helper()
 	const askedByAnAttempt = 2
 	rig := newCloseDeployRig(t, "", true, true)
-	timers := clocktest.New(time.Now())
-	rig.Served.Deps.Clock = timers
+	starved := starvedClose{closeDeployRig: rig, timers: clocktest.New(time.Now()), waits: make(chan func(), 1)}
+	rig.Served.Deps.Clock = starved.timers
 	var only atomic.Pointer[pgxpool.Conn]
-	waits := make(chan func(), 1)
 	config := rig.Database.Pool.Config()
 	config.ConnConfig.Tracer = acquireHook{func(string) {}, func() {
 		if held := only.Swap(nil); held != nil {
-			waits <- held.Release
+			starved.waits <- held.Release
 		}
 	}}
 	served, handler, _ := testserver.OneConnectionServerOn(t, rig.Served.Deps, config)
+	starved.handler = handler
 	var asked atomic.Int32
 	rig.Github.Mu.Lock()
 	rig.Github.BeforeExactBranch = func() {
-		if asked.Add(1)%askedByAnAttempt != 0 {
+		if now := asked.Add(1); now%askedByAnAttempt != 0 || now > attempts*askedByAnAttempt {
 			return
 		}
 		held, err := (*api.ServerDepsForTest(served)).Store.Pool.Acquire(t.Context())
@@ -365,12 +372,21 @@ func TestAnExactCloseThatFindsNoFreeConnectionIsToldToTryAgain(t *testing.T) {
 		only.Store(held)
 	}
 	rig.Github.Mu.Unlock()
-	registry := metrics.New()
-	answered := rig.startClose(t, accesslog.WithObserver(t.Context(), accesslog.NewObserver(registry, []string{http.MethodPost})), handler)
-	release := testwait.Receive(t, "the close's first transaction to wait for a connection", waits)
-	timers.Advance(core.CloseSampleAge)
+	return starved
+}
+
+func (c starvedClose) outwaitSample(t *testing.T) (release func()) {
+	t.Helper()
+	release = testwait.Receive(t, "a transaction of the close to wait for a connection", c.waits)
+	t.Cleanup(release)
+	c.timers.Advance(core.CloseSampleAge)
+	return release
+}
+
+func (c starvedClose) tryAgain(t *testing.T, release func()) {
+	t.Helper()
 	testwait.Eventually(t, "the close to pause before its next try", func() bool {
-		_, paused := timers.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+		_, paused := c.timers.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			next := now.Add(core.CloseConnectionRetryDelay)
 			if !slices.ContainsFunc(armed, next.Equal) {
 				return next, false
@@ -380,14 +396,32 @@ func TestAnExactCloseThatFindsNoFreeConnectionIsToldToTryAgain(t *testing.T) {
 		})
 		return paused
 	})
-	release = testwait.Receive(t, "the close's next transaction to wait for a connection", waits)
-	defer release()
-	timers.Advance(core.CloseSampleAge)
+}
+
+func TestAnExactCloseThatFindsNoFreeConnectionIsToldToTryAgain(t *testing.T) {
+	t.Parallel()
+	rig := newStarvedClose(t, 2)
+	registry := metrics.New()
+	answered := rig.startClose(t, accesslog.WithObserver(t.Context(), accesslog.NewObserver(registry, []string{http.MethodPost})), rig.handler)
+	rig.tryAgain(t, rig.outwaitSample(t))
+	rig.outwaitSample(t)
 	response := testwait.Receive(t, "the close while the server's connection is held", answered)
 	apitest.RequireTryAgain(t, "the close that found no free connection", response.Result(), apicode.DatabaseBusy)
 	counted := accesslog.OverloadRefusalsMetric + `{method="POST",route="/api/v2/issues/{key}/close",code="5xx",error="DATABASE_BUSY",wait="later"} 1` + "\n"
 	if refusals := string(registry.Text(accesslog.OverloadRefusalsMetric)); !strings.Contains(refusals, counted) {
 		t.Errorf("the refusals read\n%s\nwant the line %s", refusals, counted)
+	}
+}
+
+func TestAnExactCloseThatNoCallerWaitsForTriesUntilItHasAConnection(t *testing.T) {
+	t.Parallel()
+	rig := newStarvedClose(t, 2)
+	answered := rig.startClose(t, accesslog.AsBackground(t.Context()), rig.handler)
+	for range 2 {
+		rig.tryAgain(t, rig.outwaitSample(t))
+	}
+	if response := testwait.Receive(t, "the close once the server's connection is free", answered); response.Code != http.StatusOK {
+		t.Errorf("the close that no caller waits for: status %d %s, want it closed", response.Code, response.Body)
 	}
 }
 
