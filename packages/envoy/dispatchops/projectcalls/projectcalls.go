@@ -16,7 +16,11 @@ import (
 )
 
 // Operations is the module's set.
-var Operations = routing.NewSet("projectcalls", routing.Policy{Versions: routing.OnlyV2})
+var Operations = routing.NewSet("projectcalls", routing.Policy{Versions: routing.OnlyInternal})
+
+func calledBy(programs ...routing.Program) routing.InternalAddress {
+	return routing.InternalAddress{Programs: programs}
+}
 
 var noHistory = routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}
 
@@ -39,7 +43,7 @@ var Work = routing.Declare(Operations, routing.Operation[ProjectInput, WorkAnswe
 			"ranks.unread names the issues whose own rank cannot be read either.",
 	},
 	Policy: routing.Policy{
-		Resource: "work", Kind: routing.KindSingleton,
+		Resource: "work", Kind: routing.KindSingleton, Internal: calledBy(routing.LegionDaemon, routing.RankReaders),
 		Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:  routing.SightPath, FullMembersOnly: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerReadsProjectRankOrder},
@@ -56,7 +60,7 @@ var HeldTasks = routing.Declare(Operations, routing.Operation[ProjectInput, Held
 			"A task whose release is still closing counts as held. The answer covers the source projects that the daemon's credential can read.",
 	},
 	Policy: routing.Policy{
-		Resource: "held-tasks", Kind: routing.KindSingleton,
+		Resource: "held-tasks", Kind: routing.KindSingleton, Internal: calledBy(routing.LegionDaemon),
 		Caller: routing.Caller{Kind: routing.CallerReportDaemon},
 		Sight:  routing.SightPath, FullMembersOnly: true,
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
@@ -73,7 +77,7 @@ var AdmissionBlock = routing.Declare(Operations, routing.Operation[ProjectInput,
 			"with the daemon's rank where the daemon sent one. A project with no block is 404 ADMISSION_BLOCK_NOT_FOUND.",
 	},
 	Policy: routing.Policy{
-		Resource: "admission-block", Kind: routing.KindSingleton,
+		Resource: "admission-block", Kind: routing.KindSingleton, Internal: calledBy(routing.RankReaders),
 		Caller:   routing.Caller{Kind: routing.CallerUnscoped},
 		Sight:    routing.SightOpenOnly,
 		Read:     noHistory,

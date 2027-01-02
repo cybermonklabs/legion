@@ -10,10 +10,12 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func init() { addTourSteps("projects", projectsTourSteps) }
@@ -133,6 +135,19 @@ func projectsTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Status: http.StatusOK,
 			Setup: onProject(nil, nil), Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/work", Internal: true, Status: http.StatusOK,
+			Setup: onProject(nil, nil), Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/work", Internal: true, Name: "an order that cannot be read", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				project := tour.Project(t)
+				tour.blockEachOther(t, tour.IssueIn(t, project).Key, tour.IssueIn(t, project).Key)
+				return TourRequest{Path: map[string]string{"key": project}, As: alice}
+			},
+			Missing: projectMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear by a person", Status: http.StatusOK,
@@ -420,4 +435,25 @@ func (tour *RouteTour) repository(t *testing.T) (project, repo string) {
 		t.Fatalf("store the mapping of %s to %s: %v", repo, project, err)
 	}
 	return project, repo
+}
+
+func (tour *RouteTour) blockEachOther(t *testing.T, first, second string) {
+	t.Helper()
+	err := pgx.BeginFunc(t.Context(), tour.Database.Pool, func(tx pgx.Tx) error {
+		for _, lock := range []advisorystore.Take{
+			advisorystore.LockDeploymentIssueDependencies(advisorystore.Shared),
+			advisorystore.LockDependencyTree(first, advisorystore.Exclusive),
+			advisorystore.LockDependencyTree(second, advisorystore.Exclusive),
+		} {
+			if _, err := lock.Exec(t.Context(), tx); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(t.Context(),
+			`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2), ($2, 'blocked_by', $1)`, first, second)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("make %s and %s block each other: %v", first, second, err)
+	}
 }
