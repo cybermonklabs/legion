@@ -452,7 +452,7 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 			LaunchReady: attempt.Report == nil && !waitingAttempts[slot.Attempt] && (slot.LaunchReady || unselectedPlan),
 		}},
 	}
-	if facts.Runnable && attempt.Report == nil && len(attempt.Launches) == 0 {
+	if facts.Runnable && !facts.Stopped && attempt.Report == nil && len(attempt.Launches) == 0 {
 		if kept, err := w.receiveOutsideTask(ctx, client, source, slot, attempt, local.Admitted, facts.Stopped); err != nil || !kept {
 			return err
 		}
