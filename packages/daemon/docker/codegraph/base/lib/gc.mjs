@@ -248,10 +248,18 @@ async function runLoop(env) {
     } catch (error) {
       state.lastError = errorReason(error);
     }
-    const { lines: _lines, ...report } = await reportPass({ root, env });
-    state.lastReport = report;
     state.passes++;
     state.lastRunAt = new Date().toISOString();
+    try {
+      writeState(root, state);
+    } catch {}
+    // The census report after the pass is recorded: its walk may take minutes in a large pod. With the report off (the
+    // control pod, and the test rows) it computes nothing.
+    if (env.CODEGRAPH_BASES_CENSUS_LOG === "off") state.lastReport = { route: "off" };
+    else {
+      const { lines: _lines, ...report } = await reportPass({ root, env });
+      state.lastReport = report;
+    }
     try {
       writeState(root, state);
     } catch {}
