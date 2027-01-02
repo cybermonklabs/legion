@@ -44,6 +44,7 @@ This is new to read since `ef28347cfafe`:
 - **A decision that a person kept** says "Agreed" where no name follows, in Spec and in Details, where it ended with "Agreed by". Where a name follows, it is "Agreed by alice" as before.
 - **Why a delivery failed:** the pages and `dispatch read` say "no live agent …" and "no agent confirmed in time that it read it". The stored causes keep their text, because the servers compare it. `deliveryCauseText` of `packages/contracts` makes the exchange in one place, and `--json` shows the stored text. An issue's thread and a row of Conversation drew the stored cause as it was. They say the same words now, and `ThreadRecord.test.tsx` holds it.
 - **Who acted for a person:** an answer that an agent gave for a person says "alice, acting through agent …" in the Inbox, in Search, in the activity list and in the command. It said "session". The identifier is the same and still fits `--session`. `session-answers.ts` compares a saved list with a new one, so it reads the older line of a list that an older release saved as the new one. `session-answers-takes.test.ts` holds it: it fails without the repair.
+- **Two notes in the server's guides,** which move here from #21927: when a statement that takes an array of keys needs its plan measured (`packages/envoy/AGENTS.md`), and why a replaced JSON field stands after the model it replaces (`packages/envoy/cmd/dispatch/AGENTS.md`). I read `walkProperties` of the schema library at v0.3.78: each field overwrites an earlier one of the same name.
 
 @@RUNS@@
 
