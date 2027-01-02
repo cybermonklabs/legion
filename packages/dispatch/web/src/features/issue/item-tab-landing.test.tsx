@@ -103,6 +103,15 @@ test("while the page cannot tell if it draws the tree, the item waits also where
   ).toEqual(thread("h-1"));
 });
 
+test("while the page cannot tell if it has Threads, an item, a thread and a handoff wait, and the Conversation does not", () => {
+  const page = { threads: undefined, tree: undefined };
+  const landed = (route: IssueRoute) => landAt(route, { held: false, page }).result.current;
+  expect(landed(ask(IDS.q1))).toEqual({ kind: "waits" });
+  expect(landed({ key: KEY, kind: "threads", record: IDS.q1 })).toEqual({ kind: "waits" });
+  expect(landed({ handoffId: "h-1", key: KEY, kind: "handoff" })).toEqual({ kind: "waits" });
+  expect(landed({ key: KEY, kind: "conversation" })).toBeUndefined();
+});
+
 test("the tree is read beside the item, the page waits for both, and then opens the row", async () => {
   const read = Promise.withResolvers<unknown>();
   const get = spyOn(api, "get").mockReturnValue(read.promise as never);

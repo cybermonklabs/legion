@@ -30,9 +30,8 @@ export function treeThreadMarks(tree: AssembledTree): ReadonlyMap<string, Thread
   for (const id of tree.order) {
     const row = tree.rows.get(id);
     if (row === undefined || row.at === null || isRemoved(row.state)) continue;
-    const answer = row.kind === "answer";
-    const thread = answer ? row.node.id : threadOf(id);
-    if (thread === undefined || (!answer && thread === row.node.id)) continue;
+    const thread = row.kind === "answer" ? row.node.id : threadOf(id);
+    if (thread === undefined) continue;
     const held = newest.get(thread);
     if (held === undefined || compareTimestamps(row.at, held.at) > 0) {
       newest.set(thread, { at: row.at, row: id });

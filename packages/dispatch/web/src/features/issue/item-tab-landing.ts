@@ -33,6 +33,8 @@ export function useItemTabLanding(
     refetchOnWindowFocus: false,
     select: (read) => treeRowHolding(read, item?.kind, id),
   });
+  const inThreads = item !== undefined || route.kind === "threads" || route.kind === "handoff";
+  if (inThreads && page.threads === undefined) return { kind: "waits" };
   if (thread === undefined) return undefined;
   if (item === undefined || page.tree === false) return { kind: "opens", to: thread };
   if (tree.data !== undefined) {

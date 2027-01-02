@@ -100,6 +100,32 @@ async function expectLanded(page: Page, key: string, id: string): Promise<void> 
 
 const readThrough = async (key: string) => (await getMyState())[key]?.last_read_seq ?? 0;
 
+async function expectReadAtItsRow(
+  page: Page,
+  key: string,
+  { post, row }: { readonly post: string; readonly row: string }
+): Promise<void> {
+  const unread = async () =>
+    ((await listMyReplies({ issue: key, state: "unread" })).rows ?? []).map(
+      (each) => each.thread_id
+    );
+  await expect.poll(unread, { message: "the seed leaves the thread unread" }).toEqual([post]);
+  const [head] = await getIssueEvents(key, { limit: 1, order: "desc" });
+  if (head === undefined) throw new Error("the seed wrote no event");
+
+  await page.clock.install();
+  const traffic = watchApiRequests(page);
+  const writes = watchWrites(page, "PUT", `/api/v1/me/threads/${post}/read`);
+  await page.goto(`/issues/${key}/comments/${row}`);
+  await expectLanded(page, key, `comment/${row}`);
+  await spendTwoDwells(page, traffic);
+  await expect.poll(unread, { message: "the row on screen marks its thread read" }).toEqual([]);
+  expect(writes, "the thread's mark is written once").toHaveLength(1);
+  await expect
+    .poll(() => readThrough(key), { message: "the end of the tree marks the issue read" })
+    .toBe(head.seq);
+}
+
 for (const device of DEVICES) {
   test.describe(device.name, () => {
     test.use(device.use);
@@ -218,27 +244,17 @@ for (const device of DEVICES) {
       const post = await comment(key, `dispatch://${key}`, "Every reader sees one order.", false);
       const under = `dispatch://${key}/comment/${post}`;
       const reply = await comment(key, under, "A late reader too?", false, "bob");
-      const unread = async () =>
-        ((await listMyReplies({ issue: key, state: "unread" })).rows ?? []).map(
-          (row) => row.thread_id
-        );
-      await expect.poll(unread, { message: "the seed leaves the reply unread" }).toEqual([post]);
-      const [head] = await getIssueEvents(key, { limit: 1, order: "desc" });
-      if (head === undefined) throw new Error("the seed wrote no event");
+      await expectReadAtItsRow(page, key, { post, row: reply });
+    });
 
-      await page.clock.install();
-      const traffic = watchApiRequests(page);
-      const writes = watchWrites(page, "PUT", `/api/v1/me/threads/${post}/read`);
-      await page.goto(`/issues/${key}/comments/${reply}`);
-      await expectLanded(page, key, `comment/${reply}`);
-      await spendTwoDwells(page, traffic);
-      await expect
-        .poll(unread, { message: "the reply on screen marks its thread read" })
-        .toEqual([]);
-      expect(writes, "the thread's mark is written once").toHaveLength(1);
-      await expect
-        .poll(() => readThrough(key), { message: "the end of the tree marks the issue read" })
-        .toBe(head.seq);
+    // SLOW(>=2s): one post, a page load, and two read marks read from the server.
+    test("tree-landing-named: a post that names the reader and has no reply, read at the row its link opened, marks its thread read, and the issue", async ({
+      page,
+    }) => {
+      const key = await newIssue("Read a post that names you");
+      const named = "[@alice](dispatch://person/alice), does a late reader see one order?";
+      const post = await comment(key, `dispatch://${key}`, named, false, "bob");
+      await expectReadAtItsRow(page, key, { post, row: post });
     });
 
     // SLOW(>=2s): a question and thirty posts seeded, two page loads, each read mark read from the server.

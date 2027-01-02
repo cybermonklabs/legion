@@ -30,7 +30,7 @@ import { deliveryMode } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { AskReplyComposer, takesReply } from "../inbox/AskThread";
-import { useThreadsSwitch } from "../issue/conversation-switch";
+import { threadPath, useDrawsThreads } from "../issue/conversation-switch";
 import type { ItemRoute } from "../issue/useItemLanding";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { authorText, pageChrome } from "../issue-page/page-structure";
@@ -133,11 +133,10 @@ function ThreadLink({
 }): ReactNode {
   const [page] = useIssuePageChoice();
   const { pathname, search } = useLocation();
-  const threads = useThreadsSwitch(pathname, search);
-  const thread = buildIssuePath({ key: issueKey, kind: "threads", record: id });
+  const threads = useDrawsThreads(pathname, search);
   const to =
-    page === "outline" || threads !== undefined
-      ? `${thread}${threads ?? ""}`
+    page === "outline" || threads
+      ? threadPath(issueKey, id, search)
       : buildIssuePath({ id, key: issueKey, kind });
   return (
     <Link className={`text-xs font-medium underline ${pageMutedText}`} to={to} {...pageChrome}>

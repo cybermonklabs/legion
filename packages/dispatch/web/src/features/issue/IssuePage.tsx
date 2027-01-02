@@ -343,10 +343,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     search,
     state: navigation,
   });
-  const waitsOnThreads =
-    itemTab?.kind === "waits" ||
-    (conversationPage.threads === undefined &&
-      (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route)));
   const { pathname } = usePageAddress();
   const conversationTree =
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
@@ -550,7 +546,12 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
     );
   }
-  if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
+  if (
+    issue.isPending ||
+    state.isPending ||
+    landing?.kind === "pending" ||
+    itemTab?.kind === "waits"
+  ) {
     return <LoadingLine>Loading issue…</LoadingLine>;
   }
   if (issue.data === undefined) {

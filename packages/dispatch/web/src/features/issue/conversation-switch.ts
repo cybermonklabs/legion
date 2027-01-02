@@ -18,7 +18,7 @@ import {
   worksInTree,
 } from "../conversation-tree/tree-here";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
-import { conversationIsTree, THREADS_TAB, threadsTabOn } from "../refs/page-routes";
+import { buildIssuePath, conversationIsTree, THREADS_TAB, threadsTabOn } from "../refs/page-routes";
 
 export function keptConversationSwitch(search: string): string {
   return conversationIsTree(search) ? "?conversation=tree" : "";
@@ -31,8 +31,12 @@ export function keptThreadsSwitch(search: string): string {
   return query === "" ? "" : `?${query}`;
 }
 
-export function useThreadsSwitch(pathname: string, search: string): string | undefined {
-  return useThreadsHere(pathname, search).threads ? keptThreadsSwitch(search) : undefined;
+export function threadPath(key: string, record: string, search: string): string {
+  return `${buildIssuePath({ key, kind: "threads", record })}${keptThreadsSwitch(search)}`;
+}
+
+export function useDrawsThreads(pathname: string, search: string): boolean {
+  return useThreadsHere(pathname, search).threads;
 }
 
 export interface ConversationPage {
