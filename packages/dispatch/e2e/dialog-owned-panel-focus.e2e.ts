@@ -128,7 +128,7 @@ test("on a narrow window the filter of the keyboard shortcuts has room for words
   page,
 }) => {
   await page.goto("/");
-  await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
+  await expect(page.getByText("Nothing is waiting on you", { exact: true })).toBeVisible();
   await page.keyboard.press("?");
   const filter = page
     .getByRole("dialog", { name: "Keyboard shortcuts" })
@@ -147,7 +147,7 @@ test("a search for one long word without a hit breaks it and does not widen Sear
 }) => {
   await page.setViewportSize({ height: 800, width: 390 });
   await page.goto("/");
-  await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
+  await expect(page.getByText("Nothing is waiting on you", { exact: true })).toBeVisible();
   await page.keyboard.press("/");
   const dialog = page.getByRole("dialog", { name: "Search" });
   await dialog
