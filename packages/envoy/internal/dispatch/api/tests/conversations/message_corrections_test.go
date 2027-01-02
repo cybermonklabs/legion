@@ -233,15 +233,15 @@ func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 		t.Fatalf("reply naming a block of the message: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 
-	var madeAt, createdAt, editedAt time.Time
+	var changedAt, createdAt, editedAt time.Time
 	if err := database.Pool.QueryRow(context.Background(), `
-		select b.made_at, c.created_at, c.edited_at
-		from comment_blocks b join comments c on c.id = b.comment_id
-		where b.comment_id = $1 and b.position is not null
-	`, message.ID).Scan(&madeAt, &createdAt, &editedAt); err != nil {
+		select e.at, c.created_at, c.edited_at
+		from text_editions e join comments c on c.id = e.comment_id
+		where e.comment_id = $1 and e.words_in = 'item' and e.part_changed = array[e.number]
+	`, message.ID).Scan(&changedAt, &createdAt, &editedAt); err != nil {
 		t.Fatalf("read the re-indexed block: %v", err)
 	}
-	if !madeAt.Equal(editedAt) {
-		t.Fatalf("the block was made at %s, want the time of the edit %s (created_at is %s)", madeAt, editedAt, createdAt)
+	if !changedAt.Equal(editedAt) {
+		t.Fatalf("the block changed at %s, want the time of the edit %s (created_at is %s)", changedAt, editedAt, createdAt)
 	}
 }

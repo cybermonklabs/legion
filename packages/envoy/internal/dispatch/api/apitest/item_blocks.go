@@ -76,6 +76,7 @@ func ForgetCommentParts(t *testing.T, database *store.Store, id string) {
 		`update comment_block_state set revision = 0, next_block = 1, body_sha256 = null where comment_id = $1`,
 		`with no_copy as (select set_config('dispatch.copy_mirrors', 'on', true) as set)
 			delete from text_editions e using no_copy where no_copy.set = 'on' and e.comment_id = $1`,
+		`delete from table_copy_open where copy = 'text_editions' and kind = 'comment' and id = $1`,
 		`delete from refs_forms_owed where kind = 'comment' and id = $1`,
 	} {
 		SeedExec(t, database, "forget the parts of comment "+id, statement, id)
