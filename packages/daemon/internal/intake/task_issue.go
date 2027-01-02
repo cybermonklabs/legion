@@ -142,7 +142,7 @@ func (p taskLifecyclePayload) changesPriority() bool {
 type taskIssueEventReader func(context.Context, string, int64) (json.RawMessage, bool, error)
 
 func (hint IssueHint) namesEvent(event dispatchEvent) bool {
-	return hint.Issue == event.IssueKey && hint.Event == event.ID && hint.Revision == event.Seq && hint.Kind == event.Type
+	return hint.Issue == event.IssueKey && hint.Event == event.ID
 }
 
 func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint IssueHint) (dispatchEvent, bool, error) {
@@ -155,7 +155,7 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 		return dispatchEvent{}, false, fmt.Errorf("decode Dispatch event %d: %w", hint.Event, err)
 	}
 	if !hint.namesEvent(event) {
-		return dispatchEvent{}, false, fmt.Errorf("Dispatch event %d does not match the notification for %s at revision %d", hint.Event, hint.Issue, hint.Revision)
+		return dispatchEvent{}, false, nil
 	}
 	return event, true, nil
 }
@@ -1548,6 +1548,32 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 	if event.Type == "" || event.Seq <= 0 {
 		return IssueHint{}, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
 	}
+	return issueEventHint(key, event)
+}
+
+// StoredIssueHint is the hint that the event raw, which Dispatch stores for issue under id, makes in
+// place of a notification's claim: the stored type, sequence and payload decide. It reports false
+// where raw is an event of another issue or id.
+func StoredIssueHint(issue string, id int64, raw json.RawMessage) (IssueHint, bool, error) {
+	var event dispatchEvent
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return IssueHint{}, false, fmt.Errorf("decode Dispatch event %d of %s: %w", id, issue, err)
+	}
+	if event.IssueKey != issue || event.ID != id {
+		return IssueHint{}, false, nil
+	}
+	if event.Type == report.TaskDependencyChangedEvent {
+		return IssueHint{Issue: issue, Event: id, Kind: event.Type, Reload: true}, true, nil
+	}
+	if event.Type == "" || event.Seq <= 0 {
+		return IssueHint{}, true, fmt.Errorf("Dispatch event %d of %s names no issue revision", id, issue)
+	}
+	hint, err := issueEventHint(issue, event)
+	return hint, true, err
+}
+
+func issueEventHint(key string, event dispatchEvent) (IssueHint, error) {
+	hint := IssueHint{Issue: key, Revision: event.Seq, Event: event.ID, Kind: event.Type}
 	switch event.Type {
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		hint.Reload = true
