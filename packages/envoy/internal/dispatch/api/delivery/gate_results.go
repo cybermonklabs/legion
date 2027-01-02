@@ -430,13 +430,12 @@ func (g *GateReader) ownAcceptanceAt(ctx context.Context, issueKey, head, repo, 
 	if !accepted {
 		return false, nil
 	}
-	var pairs []conflicts.ForwardMergePair
 	for _, commit := range commits {
-		if pair := (conflicts.ForwardMergePair{From: commit, To: head}); commit != head && !slices.Contains(pairs, pair) {
-			pairs = append(pairs, pair)
+		if commit != head {
+			return false, nil
 		}
 	}
-	return g.acceptanceCarries(ctx, issueKey, repo, base, pairs)
+	return true, nil
 }
 
 func (g *GateReader) acceptanceCarries(ctx context.Context, issueKey, repo, base string, pairs []conflicts.ForwardMergePair) (bool, error) {
