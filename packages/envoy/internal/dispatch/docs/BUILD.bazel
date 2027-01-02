@@ -60,6 +60,7 @@ go_library(
         "compaction_queue_testhooks.go",
         "compaction_sweep.go",
         "compaction_testhooks.go",
+        "context_marks.go",
         "copied_asks.go",
         "decided_ask_anchors.go",
         "decided_ask_wording.go",
