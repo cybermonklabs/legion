@@ -5,4 +5,4 @@ body: |-
   `SignHarnessEnrollmentProof` signs a proof for `POST <broker>/v1/harness-enrollments/<claim>/<nonce>` only when the target is exactly that URL for the configured HTTPS broker, the claim and the nonce of its own connection's exporter. It signs nothing for another broker, path, claim or nonce, for a nonce relayed from another connection, or without a key, an enrollment ID or a 32-byte exporter.
 time: 2027-01-02T06:15:21Z
 custom:
-  Issue: harness-enrollment-signer
+  Issue: INFRA-9156
