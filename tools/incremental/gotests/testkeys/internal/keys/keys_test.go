@@ -15,7 +15,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/internal/store"
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/internal/summary"
@@ -113,7 +112,7 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("GOCACHE", cache); err != nil {
 		panic(err)
 	}
-	code := testwait.Run(m)
+	code := m.Run()
 	// The run is over, so a cache this cannot remove fails nothing: under Bazel the cache is in
 	// the test's own TEST_TMPDIR, which the run removes whatever happens here.
 	_ = os.RemoveAll(cache)

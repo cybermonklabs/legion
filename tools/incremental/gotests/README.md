@@ -41,7 +41,7 @@ Once it passes alone, `gotests` runs it with them in one process as well, and on
 - `-maker`, where the tests of a package copy something that one test makes first, such as a prepared database. Add `-made` with a command that lists what is there now.
   Without it, all tests that copy it run again whenever the maker does.
 - `-set <package>=<name>=<value>`, for a variable that only the tests of one package get, such as where a program is that only they start. A value for `PATH` comes before the others.
-  After another value, all tests of that package run.
+  After another value, all tests of that package run. `-arg <package>=<argument>` does the same for an argument of its test program, as `go test -args` gives it.
 - `-where`, for variables and files that only say where something is, so that another port or another machine runs nothing again.
   In a container `/etc/hosts` holds its name and address, and every test that opens a network connection reads it: `-where /etc/hosts -where /etc/resolv.conf` lets results serve in the next container.
   The price: a test that looks up a name by these files is not run again when they change.
@@ -65,7 +65,7 @@ It runs again when one of these is another one than in its last run:
 
 - The first time, and once after each change of `gotests` itself.
 - After a change of code that runs before the first test: an `init` function, the first value of a package's variable, or the order in which packages start.
-- After a change of the Go version, of the version of any module in the program, of the build's tags or settings, of `-timeout`, of `-parallel` or of what `-set` gives the package.
+- After a change of the Go version, of the version of any module in the program, of the build's tags or settings, of `-timeout`, of `-parallel` or of what `-set` and `-arg` give the package.
 - After a change of `GODEBUG`, `GOGC`, `GOMAXPROCS`, `GOMEMLIMIT` or `GOTRACEBACK`, because Go reads them in each program.
 
 An edit that leaves the built test program the same file runs nothing, such as one in a function that the linker leaves out.
@@ -89,7 +89,7 @@ A kept result can be wrong after one of these changes, and `go test` keeps it to
 
 - A file that only another program reads, which a test started. A process that started a program is kept only while the built test program is the same file and everything that the process itself noted is the same.
   The file of the started program counts too, so a new `git` runs the tests again that start it. What that program reads is not known.
-  In Legion this holds for 35 of 774 processes of `internal/dispatch/api`, 5 of 7 of `internal/dispatch/mergewindow/conflicts` and 1 of 132 of `internal/bus`.
+  In three packages where we counted, this holds for 35 of 774 processes, 5 of 7 and 1 of 132.
   Where a test starts its own test program again, the files and variables that this one asks for count too. Where the test gives it other variables and leaves out those that it has itself, nobody hears it, and the process runs each time.
 - What another program left in the shared directory for temporary files. Each process gets an empty one of its own in `TMPDIR`.
 - A variable that a test sees only by going through all of them with `os.Environ`, or that only another program reads, which a test started.

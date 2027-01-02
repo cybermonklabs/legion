@@ -35,7 +35,6 @@ go_test(
     shards = 13,  # keep
     tools = ["go_sdk"],  # keep
     deps = [
-        "//packages/envoy/testwait",
         "//tools/incremental/gotests/testkeys/internal/golist",
         "//tools/incremental/gotests/testkeys/internal/store",
         "//tools/incremental/gotests/testkeys/internal/summary",
