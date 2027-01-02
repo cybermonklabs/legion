@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"os"
+	"net/url"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -30,12 +30,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -56,8 +54,9 @@ const (
 
 func TestDispatchPermissionsOnRealServers(t *testing.T) {
 	dispatch := buildEnvoyCommand(t, "dispatch")
+	migrated := migratedDispatchDatabase(t, dispatch)
 	t.Run("envoy-dispatch needs no refused permission", func(t *testing.T) {
-		live := startLiveDispatch(t, dispatch, core.DispatchPermissions(dispatchMachineID))
+		live := startLiveDispatch(t, dispatch, migrated, core.DispatchPermissions(dispatchMachineID))
 		t.Parallel()
 
 		requireConsumerPushBound(t, live.js, bus.DispatchDeliveryDurable)
@@ -103,7 +102,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 			return subject == deliveryCreate || subject == deliveryFallbackCreateGrant
 		})
 		require.Len(t, grant.Publish.Allow, before-2, "the grant must hold both delivery create permissions")
-		live := startLiveDispatch(t, dispatch, grant)
+		live := startLiveDispatch(t, dispatch, migrated, grant)
 		t.Parallel()
 
 		requireBoundBesideRefusals(t, live, bus.DispatchLegionStateDurable, deliveryFallbackCreate)
@@ -134,14 +133,14 @@ type liveDispatch struct {
 	dispatchErrs <-chan error
 }
 
-func startLiveDispatch(t *testing.T, binary string, grant core.Permissions) liveDispatch {
+func startLiveDispatch(t *testing.T, binary, migrated string, grant core.Permissions) liveDispatch {
 	t.Helper()
 	began := time.Now()
 	seeds, server, uri := startDispatchServer(t, grant)
 	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{
 		Environment: testnats.SeedOnly(seeds.listener),
 	})
-	databaseURL := dispatchDatabase(t)
+	databaseURL := copyDatabase(t, migrated)
 	github := newDispatchGitHub(t)
 	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.server.URL)
 	requireHealthy(t, process, port, dispatchHealthy)
@@ -196,23 +195,28 @@ func testClientPermissions() core.Permissions {
 	return client
 }
 
-func dispatchDatabase(t *testing.T) string {
+func migratedDispatchDatabase(t *testing.T, binary string) string {
 	t.Helper()
-	var database *store.Store
-	var databaseURL string
-	if os.Getenv(storetest.DatabaseURLEnv) != "" {
-		database = storetest.Open(t)
-		databaseURL = database.Pool.Config().ConnString()
-	} else {
-		databaseURL = testpg.URL(t)
-		var err error
-		database, err = store.Open(t.Context(), databaseURL)
-		require.NoError(t, err)
-		storetest.WithTestDeadline(t, database)
-		defer database.Pool.Close()
-		require.NoError(t, database.Migrate(t.Context()))
-	}
+	databaseURL := testpg.URL(t)
+	ctx := testwait.Context(t)
+	home := t.TempDir()
+	migrate := exec.CommandContext(ctx, binary, "migrate")
+	migrate.Dir = home
+	migrate.Env = []string{"DATABASE_URL=" + databaseURL, "DISPATCH_WEB_DIST=" + home, "HOME=" + home}
+	began := time.Now()
+	output, err := migrate.CombinedOutput()
+	require.NoError(t, err, "envoy-dispatch migrate printed:\n%s", output)
+	t.Logf("envoy-dispatch migrate ended in %s", time.Since(began).Round(time.Millisecond))
 	return databaseURL
+}
+
+func copyDatabase(t *testing.T, databaseURL string) string {
+	t.Helper()
+	server, err := url.Parse(databaseURL)
+	require.NoError(t, err)
+	template := strings.TrimPrefix(server.Path, "/")
+	server.Path = "/postgres"
+	return testdb.DatabaseOn(t, server.String(), template, "testpg")
 }
 
 func startDispatch(t *testing.T, binary, databaseURL, natsURL, seed, githubURL string) (*cmdtest.Process, int) {
@@ -375,9 +379,13 @@ func requireCommentQuietPublished(t *testing.T, process *cmdtest.Process, conn *
 	var payload map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal([]byte(envelope.Payload), &payload))
 	require.Contains(t, payload, "actor", "the comment frame names no actor: %s", envelope.Payload)
-	var wrote model.Actor
+	var wrote struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	}
 	require.NoError(t, json.Unmarshal(payload["actor"], &wrote))
-	require.Equal(t, model.Actor{Kind: "session", ID: dispatchSessionID}, wrote)
+	require.Equal(t, "session", wrote.Kind)
+	require.Equal(t, dispatchSessionID, wrote.ID)
 	require.Contains(t, payload, "quiet", "the comment frame carries no quiet field: %s", envelope.Payload)
 	var quiet bool
 	require.NoError(t, json.Unmarshal(payload["quiet"], &quiet))
