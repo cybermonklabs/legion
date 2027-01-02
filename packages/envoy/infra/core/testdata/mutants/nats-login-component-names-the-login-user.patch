@@ -1,0 +1,14 @@
+# nats-login-component-names-the-login-user: ENVOY_LOGIN_HUB_KEYS holds the name of the login user in place of its public key, so no copy ever passes its look at the keys.
+# package: ./infra/core/
+# must fail: TestEachLoginSetupGivesItsSettings
+--- a/packages/envoy/infra/core/envoy_login.go
++++ b/packages/envoy/infra/core/envoy_login.go
+@@ -200,7 +200,7 @@
+ 		{Name: "ENVOY_LOGIN_MODE", Value: "answer"},
+ 		{Name: "ENVOY_LOGIN_LISTEN_ADDR", Value: "0.0.0.0:" + strconv.Itoa(w.RoutesPort)},
+ 		{Name: "ENVOY_LOGIN_METRICS_LISTEN_ADDR", Value: "0.0.0.0:" + strconv.Itoa(w.HealthPort)},
+-		{Name: "ENVOY_LOGIN_HUB_KEYS", Value: "user=" + c.LoginUser.NKey + ",issuer=" + c.AuthCallout.Issuer + ",xkey=" + c.AuthCallout.XKey},
++		{Name: "ENVOY_LOGIN_HUB_KEYS", Value: "user=" + c.LoginUser.Name + ",issuer=" + c.AuthCallout.Issuer + ",xkey=" + c.AuthCallout.XKey},
+ 		{Name: "BROKER_NATS_URLS", Value: strings.Join(natsURLs, ",")},
+ 	}
+ 	env = append(env, c.HubTokens.settings()...)
