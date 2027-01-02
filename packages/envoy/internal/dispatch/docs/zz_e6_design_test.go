@@ -145,6 +145,8 @@ func TestZZE6Design(t *testing.T) {
 			withWords := heldHeap(service)
 			share(tree.tree.Node())
 			shared := heldHeap(service)
+			runtime.KeepAlive(tree)
+			runtime.KeepAlive(words)
 			out("tree without its words, live heap", "%.2f MB, %.3f of the room read; the words are %.2f MB", mb(both-with-(withWords-shared)), float64(both-with-(withWords-shared))/float64(read-closed), mb(int64(held)))
 			for n := range 2 {
 				allocated, took := zzAlloc(func() {
