@@ -31,10 +31,11 @@ _ALONE = [
 
 # What each shard of a package's go_test reserves: the package's BUILD.bazel gives its go_test these
 # tags. A shard runs 8 tests at once (apitest.ApiTestParallelism) under the race detector, beside its
-# own PostgreSQL server. Run one at a time on 32 CPUs, the shards of asks, issues, routes and workflow
-# used 3.6 to 5.8 CPUs each (build service run 20270102T054231Z-853d5a5fc120-4814). With one CPU
-# each, Bazel gave a machine more work than its CPUs could run, and the time-bound tests beside the
-# shards passed their limits.
+# own PostgreSQL server. Run four at a time on 32 CPUs, the 55 shards of the other packages that
+# passed used 2.6 to 7.1 CPUs each, 4.2 at the median (build service run
+# 20270102T062002Z-43a2c3f97256-c149). With one CPU each, Bazel gave a machine more work than its
+# CPUs could run, and the time-bound tests beside the shards passed their limits. The one shard of
+# dependencies used 0.6 CPUs and keeps Bazel's default of one.
 SHARD_TAGS = [
     "cpu:4",
     "resources:memory:9600",
