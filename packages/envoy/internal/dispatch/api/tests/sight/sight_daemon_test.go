@@ -38,23 +38,25 @@ const (
 var sightDaemonExempt = map[string]string{}
 
 var sightNeverCompared = map[string]string{
-	"GET /api/v1/agents/{session_id}/answers":          sightDirectAlone,
-	"GET /api/v2/agents/{session_id}/answers":          sightDirectAlone,
-	"GET /api/v1/agents/{session_id}/artifacts":        sightPersonsScope,
-	"GET /api/v2/agents/{session_id}/artifacts":        "it needs the person scope where the call names no slug, and the walk sends none",
-	"GET /api/v1/agents/{session_id}/messages":         sightPersonsScope,
-	"GET /api/v2/agents/{session_id}/messages":         sightPersonsScope,
-	"GET /api/v1/agents/{session_id}/stream/history":   sightPersonsScope,
-	"GET /api/v2/agents/{session_id}/stream/history":   sightPersonsScope,
-	"GET /api/v2/broadcasts":                           sightDirectAlone,
-	"GET /api/v2/broadcasts/{id}":                      sightDirectAlone,
-	"GET /api/v1/inbox":                                sightPersonsScope,
-	"GET /api/v2/legion/admission-blocks":              sightWholeDeployments,
+	"GET /api/v1/agents/{session_id}/answers":        sightDirectAlone,
+	"GET /api/v2/agents/{session_id}/answers":        sightDirectAlone,
+	"GET /api/v1/agents/{session_id}/artifacts":      sightPersonsScope,
+	"GET /api/v2/agents/{session_id}/artifacts":      "it needs the person scope where the call names no slug, and the walk sends none",
+	"GET /api/v1/agents/{session_id}/messages":       sightPersonsScope,
+	"GET /api/v2/agents/{session_id}/messages":       sightPersonsScope,
+	"GET /api/v2/agents/{session_id}/comments":       sightPersonsScope,
+	"GET /api/v1/agents/{session_id}/stream/history": sightPersonsScope,
+	"GET /api/v2/agents/{session_id}/stream/history": sightPersonsScope,
+	"GET /api/v2/broadcasts":                         sightDirectAlone,
+	"GET /api/v2/broadcasts/{id}":                    sightDirectAlone,
+	"GET /api/v1/inbox":                              sightPersonsScope,
+	"GET /api/v2/legion/admission-blocks":            sightWholeDeployments,
+	"GET /api/v2/nodes":                              sightPersonsScope,
+	"GET /api/v1/people/{login}/nodes":               sightPersonsScope,
+	"GET /api/v2/projects/{key}/access":              sightPersonsScope,
+	"GET /api/v1/settings/project-default-assignees": sightPersonsScope,
+
 	"GET /api/internal/projects/{key}/admission-block": sightWholeDeployments,
-	"GET /api/v2/nodes":                                sightPersonsScope,
-	"GET /api/v1/people/{login}/nodes":                 sightPersonsScope,
-	"GET /api/v2/projects/{key}/access":                sightPersonsScope,
-	"GET /api/v1/settings/project-default-assignees":   sightPersonsScope,
 }
 
 var sightScopedByTheHandler = map[string]string{
@@ -204,7 +206,7 @@ func sightRefusedByItsRule(route core.ApiRouteForTest, call apitest.SightCall, r
 
 func sightDirectRows(t *testing.T, f *routedrives.SightFixture) map[string]bool {
 	t.Helper()
-	rows, err := f.Rig.Database.Pool.Query(t.Context(), `select id::text from messages where issue_key is null union all select id::text from broadcasts`)
+	rows, err := f.Rig.Database.Pool.Query(t.Context(), `select id::text from comments where direct_session_id is not null union all select id::text from broadcasts`)
 	if err != nil {
 		t.Fatalf("read the direct texts and the broadcasts: %v", err)
 	}
@@ -227,7 +229,7 @@ func (j *sightJudge) pastDirect(body string) string {
 	}
 	names := func(value any) bool {
 		row, _ := value.(map[string]any)
-		id, _ := cmp.Or(row["message_id"], row["id"]).(string)
+		id, _ := cmp.Or(row["message_id"], row["comment_id"], row["id"]).(string)
 		return j.direct[id]
 	}
 	var past func(value any) any

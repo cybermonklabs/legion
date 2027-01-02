@@ -9,7 +9,9 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // RecordOutage joins an obligation to the project's Legion outage, or ends the outage.
@@ -29,7 +31,8 @@ var RecordOutage = routing.Declare(Operations, routing.Operation[OutageInput, Ou
 		SharedKeysOf: "POST /api/v2/projects/{key}/legion-outages",
 		Caller:       routing.Caller{Kind: routing.CallerProjectDaemon},
 		Sight:        routing.SightPath, FullMembersOnly: true,
-		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, ProjectScopedCallers: true,
+		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
+		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathProject, ProjectScopedCallers: true,
 		NoCommand: "The Legion daemon writes this operation from its durable outbox.",
 		Refusals: []apicode.Refusal{
 			undeclaredKey, valueInvalid, projectMissing, projectNotCovered,
