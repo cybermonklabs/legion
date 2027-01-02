@@ -19,6 +19,8 @@ var machineEntryImports = []string{"github.com/sjawhar/envoy/cipherclient", "git
 var machineEntryCallers = []string{
 	"packages/envoy/cipherclient: MachineIdentity calls MachineIdentity",
 	"packages/envoy/cipherclient: MachineKey calls MachineKey",
+	"packages/envoy/listenerclient: tradedCredential calls MachineIdentity",
+	"packages/envoy/listenerclient: tradedCredential calls MachineKey",
 }
 
 func TestOnlyTheListedCallersTakeADeviceLoginThroughMachineIdentityOrMachineKey(t *testing.T) {
