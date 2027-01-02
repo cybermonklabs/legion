@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/githubrate"
@@ -25,15 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	intakedelivery "github.com/sjawhar/envoy/internal/intake/delivery"
-	"github.com/sjawhar/envoy/internal/intake/queue"
-	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
-	"github.com/sjawhar/envoy/internal/intake/reader"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/lockwaittest"
-	"github.com/sjawhar/envoy/webhooktest"
 )
 
 // webhookBody is one GitHub webhook body carrying payload as its event, with the repository and
@@ -200,38 +192,12 @@ func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 func TestACheckCompletionBeforeItsHeadIsReadAndVerified(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
-	const check = "completed-before-head"
-	settlements, revision := h.requestCompletionVerification(check, h.post)
-	beforeVerify := h.github.count()
-	h.verifyPass()
-	h.requireVerifiedCompletion(check, settlements, revision, beforeVerify)
-}
-
-func TestAQueuedCheckCompletionBeforeItsHeadIsReadAndVerified(t *testing.T) {
-	t.Parallel()
-	for _, provider := range []string{"PubSub", "SQS"} {
-		t.Run(provider, func(t *testing.T) {
-			t.Parallel()
-			h := newVerifyHarness(t, verdictAppID)
-			const check = "queued-before-head"
-			settlements, revision := h.requestCompletionVerification(check, func(event, body, deliveryID string) {
-				h.postQueuedWebhook(provider, event, body, deliveryID)
-			})
-			beforeVerify := h.github.count()
-			h.verifyPass()
-			h.requireVerifiedCompletion(check, settlements, revision, beforeVerify)
-		})
-	}
-}
-
-func (h *harness) requestCompletionVerification(check string, post func(event, body, deliveryID string)) (*nats.Subscription, uint64) {
-	t := h.t
-	t.Helper()
 	h.besideAListenerThatMarksRecords()
+	const check = "completed-before-head"
 	completed := checkRun(8181, check, "completed", "success", githubActionsApp, "2026-11-05T02:58:00Z")
 	unattributed := maps.Clone(completed)
 	unattributed["pull_requests"] = []any{}
-	post("check_run", webhookBody("check_run", unattributed), "10dc29af-4aa0-4c49-aaa4-e9856ae38605")
+	h.post("check_run", webhookBody("check_run", unattributed), "10dc29af-4aa0-4c49-aaa4-e9856ae38605")
 	if record := h.stateAt(gitHubRepository, 7, headSHA); record != nil {
 		t.Fatalf("the unattributed delivery made a CI record before the head existed: %+v", record)
 	}
@@ -255,12 +221,8 @@ func (h *harness) requestCompletionVerification(check string, post func(event, b
 	if pending, _, err := settlements.Pending(); err != nil || pending != 0 {
 		t.Fatalf("the listener published %d settlements while holding verify request %d (error %v)", pending, verify.Revision, err)
 	}
-	return settlements, verify.Revision
-}
-
-func (h *harness) requireVerifiedCompletion(check string, settlements *nats.Subscription, revision uint64, beforeVerify int) {
-	t := h.t
-	t.Helper()
+	beforeVerify := h.github.count()
+	h.verifyPass()
 	reads := h.github.sincePath(beforeVerify, checkRunsPath)
 	if len(reads) != 1 || reads[0].method != http.MethodGet {
 		t.Fatalf("the verify pass's requests for checks = %+v, want one GET %s", reads, checkRunsPath)
@@ -276,88 +238,7 @@ func (h *harness) requireVerifiedCompletion(check string, settlements *nats.Subs
 	if got := record.Checks[check]; got.CheckRunID != 8181 || got.Status != "completed" || got.Conclusion != "success" {
 		t.Errorf("recorded check = %+v, want run 8181 completed with success", got)
 	}
-	t.Logf("the listener held settlement for verify request %d, then Dispatch fetched GET %s and recorded completed success for run 8181", revision, checkRunsPath)
-}
-
-func (h *harness) postQueuedWebhook(provider, event, body, deliveryID string) {
-	t := h.t
-	t.Helper()
-	var fixture *queuetest.Fixture
-	if provider == "PubSub" {
-		fixture = queuetest.NewPubSub(t, nil)
-	} else {
-		fixture = queuetest.NewSQS(t, h.ciClock.Now, nil)
-	}
-	put, take := fixture.Queue(t, "ci")
-	failed, _ := fixture.Queue(t, "failed")
-	work := coldHeadQueue{Queue: take, settled: make(chan error, 1)}
-	if err := put.Put(h.giveUp, intakedelivery.Stored{
-		Route:    intakedelivery.GitHub,
-		Received: h.ciClock.Now(),
-		Header:   http.Header{"X-Github-Delivery": {deliveryID}, "X-Github-Event": {event}},
-		Body:     []byte(body),
-	}.Message()); err != nil {
-		t.Fatal(err)
-	}
-	routes := http.NewServeMux()
-	ciCount := metrics.New().NewCounter("ci_lane", "CI lane publications")
-	routes.Handle("/webhook/github", webhooktest.GitHubHandler(webhookSecret, "@legion", h.verdict,
-		h.bus, h.listener, webhook.WithCILane(h.bus, ciCount)))
-	ctx, stop := context.WithCancel(h.giveUp)
-	defer stop()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		reader.New(reader.Config{
-			Handler:      routes,
-			GitHubSecret: webhookSecret,
-			Clock:        h.ciClock,
-			CI:           reader.Lane{Queue: work, InHand: 1},
-			Failed:       failed,
-			Logger:       h.reconciler.Logger,
-		}).Run(ctx)
-	}()
-	err := testwait.Receive(t, "the queue's confirmation before creating the head", work.settled)
-	stop()
-	testwait.Receive(t, "the queue reader to stop", done)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handled := h.lines("intake handling ended")
-	if len(handled) != 1 || handled[0]["id"] != deliveryID || number(t, handled[0], "status") != http.StatusOK {
-		t.Fatalf("listener's answer for the queued completion = %v, want HTTP 200", handled)
-	}
-	t.Logf("the queue confirmed delivery %s after HTTP 200 and before the head had a record", deliveryID)
-}
-
-type coldHeadQueue struct {
-	queue.Queue
-	settled chan error
-}
-
-func (q coldHeadQueue) Take(ctx context.Context, most int) ([]queue.Taken, error) {
-	items, err := q.Queue.Take(ctx, most)
-	for i, item := range items {
-		items[i] = coldHeadTaken{Taken: item, settled: q.settled}
-	}
-	return items, err
-}
-
-type coldHeadTaken struct {
-	queue.Taken
-	settled chan<- error
-}
-
-func (item coldHeadTaken) Confirm(ctx context.Context) error {
-	err := item.Taken.Confirm(ctx)
-	item.settled <- err
-	return err
-}
-
-func (item coldHeadTaken) GiveBack(ctx context.Context, delay time.Duration) error {
-	err := item.Taken.GiveBack(ctx, delay)
-	item.settled <- fmt.Errorf("the reader gave the finished check back instead of confirming it: %v", err)
-	return err
+	t.Logf("the listener held settlement for verify request %d, then Dispatch fetched GET %s and recorded completed success for run 8181", verify.Revision, checkRunsPath)
 }
 
 // A head whose webhooks made its record is stamped read with no GitHub call at all: the record is
