@@ -154,7 +154,7 @@ test("the stack explorer draws under the enforced frame policy", async ({ page }
   const project = "CORE";
   const architecture = `/projects/${project}/architecture`;
   await createProject({ key: project, name: "Core" });
-  const source = await seedExplorerPolicyFiles(page, project);
+  const source = await seedExplorerPolicyFiles(page.request, project);
   const sourcePath = `/api/v2/artifacts/${source.id}/versions/1`;
   let sourceReads = 0;
   page.on("request", (request) => {

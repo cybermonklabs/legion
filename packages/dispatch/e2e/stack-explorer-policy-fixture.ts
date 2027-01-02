@@ -1,7 +1,8 @@
 import { gzipSync } from "node:zlib";
 import type { ArtifactUploadResponse } from "@legion/contracts";
+import type { APIRequestContext } from "@playwright/test";
 import { dashboardOrigin } from "./api";
-import { expect, type Page } from "./test";
+import { expect } from "./test";
 
 export const countedNoun = "<b>drawn row</b>";
 export const heldNoun = "<em>unchecked</em>";
@@ -108,8 +109,13 @@ const snapshot = {
   },
 };
 
-async function uploadGzip(page: Page, project: string, name: string, contents: unknown) {
-  const answer = await page.request.post(`/api/v1/projects/${project}/artifacts`, {
+async function uploadGzip(
+  request: APIRequestContext,
+  project: string,
+  name: string,
+  contents: unknown
+) {
+  const answer = await request.post(`/api/v1/projects/${project}/artifacts`, {
     headers: { Origin: dashboardOrigin },
     multipart: {
       name,
@@ -124,9 +130,9 @@ async function uploadGzip(page: Page, project: string, name: string, contents: u
   return ((await answer.json()) as ArtifactUploadResponse).artifact;
 }
 
-export async function seedExplorerPolicyFiles(page: Page, project: string) {
-  await uploadGzip(page, project, "stack-explorer.example.engine.json.gz", snapshot);
-  return uploadGzip(page, project, "stack-explorer.example.engine.source.json.gz", {
+export async function seedExplorerPolicyFiles(request: APIRequestContext, project: string) {
+  await uploadGzip(request, project, "stack-explorer.example.engine.json.gz", snapshot);
+  return uploadGzip(request, project, "stack-explorer.example.engine.source.json.gz", {
     [citedFile]: `export const index = 1;\n${citedText}\n`,
   });
 }
