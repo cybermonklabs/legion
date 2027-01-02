@@ -32,7 +32,9 @@ type pullCommitsRoll struct {
 	minute    int
 }
 
-func TestTwoBuildsKeepTheEarlierCommitsOfAPullRequest(t *testing.T) { //nolint:paralleltest // it starts this tree's process while the earlier build's runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
+func TestTwoBuildsKeepTheEarlierCommitsOfAPullRequest(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
 		github := &rulesetWakeGitHub{pulls: &windowOffGitHub{t: t}, required: []string{"build"}}
 		b := unmigratedPair(t, earlier)
