@@ -1119,7 +1119,7 @@ func TestTheInboxAtACutBuildsNoAskThatWasClosedThen(t *testing.T) {
 }
 
 // TestTheInboxAtACutTakesAnUnchangedAskFromItsRow: the Inbox of one person at a cut looks at 250 more asks that wait on
-// another, each reworded twice before the cut, and reads the newest event of each and no other. It tells from that event's
+// another, each anchored anew twice before the cut, and reads the newest event of each and no other. It tells from that event's
 // time that the ask's row is what it was. A list that builds each ask from its events reads all three.
 func TestTheInboxAtACutTakesAnUnchangedAskFromItsRow(t *testing.T) {
 	t.Parallel()
@@ -1131,7 +1131,7 @@ func TestTheInboxAtACutTakesAnUnchangedAskFromItsRow(t *testing.T) {
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	ask := func(count int, of string) {
 		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), rewordedTwice, issue, count, cut.Time().Add(-3*time.Hour), of); err != nil {
+		if _, err := database.Pool.Exec(t.Context(), anchoredTwiceMore, issue, count, cut.Time().Add(-3*time.Hour), of); err != nil {
 			t.Fatalf("write %d asks of %s: %v", count, of, err)
 		}
 	}
@@ -1153,7 +1153,7 @@ func TestTheInboxAtACutTakesAnUnchangedAskFromItsRow(t *testing.T) {
 	})
 }
 
-const rewordedTwice = `
+const anchoredTwiceMore = `
 	with ask as (
 		select gen_random_uuid() as id, g, $3::timestamptz + g * interval '1 millisecond' as at, '{"kind":"session","id":"asks-here"}'::jsonb as author
 		from generate_series(1, $2::int) g
@@ -1164,7 +1164,7 @@ const rewordedTwice = `
 		select $1, coalesce((select max(seq) from events where issue_key = $1), 0) + row_number() over (order by g, e.n), e.type, author,
 			jsonb_build_object('id', id, 'issue_key', $1, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at,
 				'state', 'open', 'asked_of', $4::text), false, at
-		from ask cross join (values (1, 'ask.opened'), (2, 'ask.edited'), (3, 'ask.edited')) e(n, type)
+		from ask cross join (values (1, 'ask.opened'), (2, 'ask.anchor_refreshed'), (3, 'ask.anchor_refreshed')) e(n, type)
 		returning id, created_at
 	)
 	insert into event_delivery_state (id, published_at) select id, created_at from written`
