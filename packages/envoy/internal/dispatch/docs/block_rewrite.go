@@ -69,6 +69,8 @@ type placedEdit struct {
 
 const besideReason = "the edits would also change the blocks beside them"
 
+const rewriteWork = 16 << 20
+
 // RewriteBlocks reads the live document and returns the text that makes edits of its top-level
 // blocks in the document itself. It takes the edits in document order, whatever order they are
 // named in. Adjacent edited blocks make one run, and each run changes its own blocks alone. It
@@ -79,6 +81,11 @@ func (s *Service) RewriteBlocks(ctx context.Context, artifactID string, edits []
 	read, err := s.readBlockPlaces(ctx, artifactID, edits)
 	if err != nil {
 		return BlockRewrite{}, err
+	}
+	if most := rewriteWork / max(len(read.markdown), 1); len(read.places) > most {
+		return BlockRewrite{}, &ErrInvalidOp{Field: "edits", Reason: fmt.Sprintf("the edits make %d runs of blocks apart from each other, and each run renders the whole "+
+			"document again: a document of %d bytes takes at most %d runs in one edit, so edit it in several parts or edit adjacent blocks together",
+			len(read.places), len(read.markdown), most)}
 	}
 	rewrite := BlockRewrite{Token: read.token, Kept: len(read.tree.Children) - len(edits),
 		Runs: make([]RewrittenRun, len(read.places))}
@@ -94,6 +101,9 @@ func (s *Service) RewriteBlocks(ctx context.Context, artifactID string, edits []
 	}
 	current := read.markdown
 	for index := len(read.places) - 1; index >= 0; index-- {
+		if err := ctx.Err(); err != nil {
+			return BlockRewrite{}, err
+		}
 		place := read.places[index]
 		from, to := read.spans[read.tree.Children[place.first].ID()][0], read.spans[read.tree.Children[place.last].ID()][1]
 		head, tail, run := current[:from], current[to:], joinedBlocks(place.written...)
@@ -110,7 +120,7 @@ func (s *Service) RewriteBlocks(ctx context.Context, artifactID string, edits []
 		if !strings.HasPrefix(expected, head) || !strings.HasSuffix(expected, tail) || len(expected) < len(head)+len(tail) {
 			return BlockRewrite{}, &ErrInvalidOp{Field: "edits", Reason: besideReason}
 		}
-		written := RewrittenRun{Before: read.markdown[from:to], After: expected[len(head) : len(expected)-len(tail)]}
+		written := RewrittenRun{Before: read.markdown[from:to], After: strings.Clone(expected[len(head) : len(expected)-len(tail)])}
 		if place.first > 0 {
 			written.Previous = read.blockMarkdown(place.first - 1)
 		}
