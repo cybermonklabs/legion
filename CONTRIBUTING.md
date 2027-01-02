@@ -258,6 +258,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A manual run whose source lacks that release names the newest published release that the source contains in `rollback_target`; the check then compares with that one alone.
   Such a check does not cover the latest release, so do not deploy the worker image of such a run as a daemon.
   Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
+  A drop or rename of a temporary table or view that the migration made, or of a column of one, passes, since the previous build cannot read it and it ends with the migration's session.
   It reports the migration and affected object, earlier query, or unsupported statement.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
@@ -274,16 +275,23 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It also refuses each statement that creates an index or a sequence in such a schema: PostgreSQL puts the index of a `PRIMARY KEY`, `UNIQUE` or `EXCLUDE` constraint, and the sequence of a serial or identity column, in the table's schema, and an identity column's `SEQUENCE NAME` can name another schema, in a `CREATE TABLE` or an `ALTER TABLE`.
   A table, view, composite type, index or sequence in a temporary schema named by its own name, `pg_temp_N`, passes, since PostgreSQL creates a relation there only for the session whose schema it is.
   An enum there refuses, since a superuser can put one in another session's temporary schema, which that session searches first for a type named without a schema.
-  It also refuses a statement that names no schema and creates a name that the previous release's migrations leave in `public`, also with `IF NOT EXISTS`: a table, view or type, an index on a table named without a schema, the index of a named `PRIMARY KEY`, `UNIQUE` or `EXCLUDE` constraint, or a sequence that `SEQUENCE NAME` names without a schema, unless its table is temporary.
-  PostgreSQL creates such a relation or type in the first schema of the search path that exists and that the role may use, and in `public` the statement fails, or with `IF NOT EXISTS` does nothing, so it takes effect only in a schema before `public`, such as one made outside the migrations, where it hides the previous build's.
-  It reads those names from the statements of the previous release's migrations, fails on a statement it cannot parse, and cannot read a name inside a `DO` block or a function body.
-  An index goes with its table, but the check does not follow a `DROP ... CASCADE`, so the name of a view that a cascade drops still refuses.
-  So does an enum that takes the name of an index or a sequence, although PostgreSQL creates it in `public`, since neither has a row type.
-  A temporary table of a previous migration is in `pg_temp` until that migration ends, and a statement that names no schema finds it first, so a `DROP`, a rename or an index of its name leaves `public` as it is.
-  An index whose name `public` already has, also the name of a type, adds nothing, since the check cannot tell a type's name from a relation's.
-  A record's audit of one of these statements checks that no schema where the statement can create comes before `public` on a daemon's search path, or that the previous build uses no name of what the statement creates without a schema.
   The check also refuses each `CREATE SCHEMA` and `ALTER SCHEMA ... RENAME TO`, and each `ALTER SCHEMA ... OWNER TO` or `GRANT` on a schema other than `public`, with no finding a record can list.
   After one, the schema can come before `public`, and each later statement that names no schema, also in a later migration, creates its relation or type there, which no audit of one migration can check.
+
+- Name `public` in each statement that creates a name that the previous release's migrations leave in `public`: write `public.<name>` for a relation or type, and `public.<table>` for the table of an index, a constraint or a `SEQUENCE NAME` of that name.
+  The check refuses a statement that names no schema and creates such a name, also with `IF NOT EXISTS`: a table, view or type, an index on a table named without a schema, the index of a named `PRIMARY KEY`, `UNIQUE` or `EXCLUDE` constraint, or a sequence that `SEQUENCE NAME` names without a schema, unless its table is temporary.
+  PostgreSQL creates such a relation or type in the first schema of the search path that exists and that the role may use, and in `public` the statement fails, or with `IF NOT EXISTS` does nothing, so it takes effect only in a schema before `public`, such as one made outside the migrations, where it hides the previous build's.
+  It reads those names from the statements of the previous release's migrations, fails on a statement it cannot parse, and cannot read a name inside a `DO` block or a function body.
+  It reads only the name that a statement gives to what it creates: not the index of a `PRIMARY KEY`, `UNIQUE` or `EXCLUDE` constraint, also a named one, nor the sequence of a serial or identity column, also one that `SEQUENCE NAME` names, nor an index that `CREATE INDEX` creates with no name, so a statement that takes one of those names passes.
+  It follows the new migrations up to the statement the same way: a name that one of them drops, renames or moves out of `public` leaves those names, so an index that a migration drops and creates again passes, while a name that one of them creates joins none.
+  An index goes with its table, but the check does not follow a `DROP ... CASCADE`, so the name of a view that a cascade drops still refuses.
+  Nor does it follow an index that PostgreSQL drops with a column or a constraint, so a statement that creates that index's name again refuses; its audit checks that the statement's table is in `public`.
+  Names collide as PostgreSQL's do: a relation's with a relation's and a type's with a type's, where each relation but an index or a sequence has a row type of its name, so an enum and an index or a sequence can share a name.
+  A temporary table of a previous migration is in `pg_temp` until that migration ends or runs `DISCARD TEMP` or `DISCARD ALL`, and a statement that names no schema finds it first, so a `DROP`, a rename or an index of its name leaves `public` as it is; a temporary type hides only a type.
+  In the new migration, a relation that a statement made temporary, also with `CREATE TABLE AS`, counts as temporary under its name, or the name a rename gives it, until a `DROP` of that name, `DISCARD TEMP` or `DISCARD ALL` ends it.
+  So the check refuses a transaction statement, such as `SAVEPOINT`, `ROLLBACK` or `COMMIT`, with no finding a record can list: the migration runner applies each migration in one transaction, and the check does not follow what such a statement commits or rolls back, as when a `ROLLBACK` ends a temporary table before a `DROP` of its name, which then drops the table in `public`.
+  An index whose name a relation in `public` already has adds nothing.
+  A record's audit of one of these statements checks that no schema where the statement can create comes before `public` on a daemon's search path, or that the previous build uses no name of what the statement creates without a schema.
 
 - A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the refusals it lists for the one migration it names, each once,
   printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read.

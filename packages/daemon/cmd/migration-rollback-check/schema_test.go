@@ -27,8 +27,6 @@ func comesFirst(change string) string {
 	return change + ", after which it can come before public on the search path \"$user\", public, where each later statement that names no schema, also in a later migration, creates its relation or type, which no audit of this migration can check"
 }
 
-// takesName is why check refuses a CREATE TABLE, VIEW or TYPE that names no schema and creates name,
-// which the previous release has in public.
 func takesName(name string) string {
 	return "creates " + name + " with no schema, a name that the previous release has in public, where the statement fails or does nothing, so it takes effect only in a schema before public on the search path \"$user\", public, where it hides the previous release's " + name
 }
@@ -232,11 +230,13 @@ func TestARecordAcceptsOnlyTheStatementsItLists(t *testing.T) {
 // before public makes each query of claims with no schema fail. So each such statement refuses with
 // its finding, which a record can accept after an audit, and keeps its other refusals. So does an
 // ALTER TABLE of a table there that adds a PRIMARY KEY or UNIQUE constraint, whose index PostgreSQL
-// puts there too, and a table of public whose identity column names its sequence in another schema.
+// puts there too, also one USING INDEX that names the constraint, which renames the index, and a table
+// of public whose identity column names its sequence in another schema. A constraint USING INDEX with
+// no name creates no index, and refuses there only as a constraint.
 // The same statements on a table of public, on a table named with no schema, or on a temporary table
 // pass, as do a column that has no sequence and a sequence that SEQUENCE NAME puts in public; an added
 // PRIMARY KEY or UNIQUE constraint there refuses only as a constraint that can reject an earlier write,
-// with no finding, and not for its schema.
+// with no finding, and not for its schema. No control prints a finding.
 func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 	const hash = "create index claims on legion.probe using hash (token);"
 	const unnamed = "create index on legion.probe using hash (token);"
@@ -250,6 +250,7 @@ func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 	const namedSequence = "create table public.probe (id bigint generated always as identity (sequence name legion.probe_ids));"
 	const addUnique = "alter table legion.probe add constraint probe_token unique (token);"
 	const primary = "alter table legion.probe add primary key (token);"
+	const namedUsingIndex = "alter table legion.probe add constraint probe_key primary key using index probe_token_idx;"
 	for _, tc := range []struct {
 		name, sql string
 		refused   []refusal
@@ -274,6 +275,8 @@ func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 			[]refusal{{"CREATE", namedSequence, shadows("sequence legion.probe_ids")}}, ""},
 		{"a UNIQUE constraint added to a table of a role schema", addUnique, []refusal{{"ALTER TABLE", addUnique, shadows("index probe_token on legion.probe")}}, ""},
 		{"a PRIMARY KEY with no name added to a table of a role schema", primary, []refusal{{"ALTER TABLE", primary, shadows("an index on legion.probe")}}, ""},
+		{"a PRIMARY KEY added with a name USING INDEX to a table of a role schema", namedUsingIndex,
+			[]refusal{{"ALTER TABLE", namedUsingIndex, shadows("index probe_key on legion.probe")}}, ""},
 		{"control: a hash index on a table that names public", "create index claims_hash on public.probe using hash (token);", nil, ""},
 		{"control: a hash index on a table named with no schema", "create index probe_hash on probe using hash (token);", nil, ""},
 		{"control: a hash index on a temporary table", "create temp table probe_rows (token text);\ncreate index probe_rows_hash on pg_temp.probe_rows using hash (token);", nil, ""},
@@ -288,6 +291,10 @@ func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 			"alter table probe add constraint probe_token unique (token);", nil, "adds a UNIQUE constraint to public.probe"},
 		{"control: a PRIMARY KEY added to a table of pg_temp_3 refuses only as a constraint",
 			"alter table pg_temp_3.probe add primary key (token);", nil, "adds a PRIMARY KEY constraint to pg_temp_3.probe"},
+		{"control: a PRIMARY KEY with no name added USING INDEX to a table of a role schema refuses only as a constraint",
+			"alter table legion.probe add primary key using index probe_token_idx;", nil, "adds a PRIMARY KEY constraint to legion.probe"},
+		{"control: a UNIQUE constraint with no name added USING INDEX to a table of a role schema refuses only as a constraint",
+			"alter table legion.probe add unique using index probe_token_idx;", nil, "adds a UNIQUE constraint to legion.probe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
@@ -302,6 +309,9 @@ func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 				}
 				if tc.also != "" && err == nil {
 					t.Errorf("check passed, want the statement's own refusal %q", tc.also)
+				}
+				if (err != nil && strings.Contains(err.Error(), "record finding:")) || strings.Contains(out.String(), "record finding:") {
+					t.Errorf("check = %v with output %q, want no finding", err, out.String())
 				}
 				return
 			}
@@ -384,7 +394,20 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 // constraint or an index named claims. A temporary table of the previous release is in pg_temp, which
 // a name with no schema finds first: a DROP or a rename of that name keeps the table of the name in
 // public, and neither the temporary table nor its index adds a name. An index created only if it did
-// not exist, whose name a table had, leaves that table in place when its own table is dropped.
+// not exist, whose name a table had, leaves that table in place when its own table is dropped. Names
+// collide as in PostgreSQL, which keeps relations apart from types and gives each relation but an
+// index or a sequence a row type: an index of the name of an enum passes, and so does an enum of the
+// name of an index or a sequence, while a table and an enum, or an index and a sequence, refuse for
+// each other's name. An index that has the name of an enum adds its name too. A temporary enum hides
+// no table: a DROP or a rename of the table's name past it drops or renames the table in public.
+// DISCARD TEMP and DISCARD ALL end each temporary table, so a later DROP of its name drops the table
+// in public; DISCARD PLANS ends none. In the migration, a temporary table stops counting once a DROP
+// of its name, or DISCARD TEMP or DISCARD ALL, ends it: an index claims on a table of its name then
+// refuses, also after a rename of the temporary table, and so does one on a table of the name of a
+// temporary enum. A temporary table created as a query counts too, and DISCARD PLANS keeps one: an
+// index claims on either passes. A name that the migration drops or renames away leaves public, so an
+// index re-created under its name passes, and so do an identity column's sequence and an enum of a name
+// the migration dropped. A DROP in another schema, or of a temporary namesake, leaves the name.
 func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const previous = "create table claims (token text primary key);\n" +
 		"create type claim_state as enum ('open');\n" +
@@ -472,7 +495,28 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		"create table held (id integer);\n" +
 		"create table holder (token text);\n" +
 		"create index if not exists held on holder (token);\n" +
-		"drop table holder;\n"
+		"drop table holder;\n" +
+		"create table foo_rel (id integer);\n" +
+		"create type pg_temp.foo_rel as enum ('a');\n" +
+		"alter table foo_rel rename to bar_rel;\n" +
+		"create table gone_rel (id integer);\n" +
+		"create type pg_temp.gone_rel as enum ('a');\n" +
+		"drop table gone_rel;\n" +
+		"create type kind_state as enum ('a');\n" +
+		"create table kind_host (id integer);\n" +
+		"create index kind_state on kind_host (id);\n" +
+		"create table cleared (id integer);\n" +
+		"create temp table cleared (id integer);\n" +
+		"discard temp;\n" +
+		"drop table cleared;\n" +
+		"create table cleared_all (id integer);\n" +
+		"create temp table cleared_all (id integer);\n" +
+		"discard all;\n" +
+		"drop table cleared_all;\n" +
+		"create table planned (id integer);\n" +
+		"create temp table planned (id integer);\n" +
+		"discard plans;\n" +
+		"drop table planned;\n"
 	const view = "create view claims as select token from public.claims where false;"
 	const table = "create table if not exists claims (token text);"
 	const plain = "create table claims (token text);"
@@ -485,6 +529,15 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const addUnique = "alter table probe add constraint claims unique (token);"
 	const addIdentity = "alter table probe add column id bigint generated always as identity (sequence name claims);"
 	const indexOfIndex = "create index claims_by_token on probe using hash (token);"
+	const indexOfSequence = "create index claim_numbers on probe using hash (token);"
+	const indexOfBoth = "create index kind_state on probe using hash (token);"
+	const tempProbe = "create temp table probe (token text);"
+	const tempProbeAsQuery = "create temp table probe as select 'a'::text as token;"
+	const dropIndex = "drop index claims_by_token;"
+	const dropSideIndex = "drop index if exists side.claims_by_token;"
+	const renameIndex = "alter index claims_by_token rename to claims_by_token_old;"
+	const dropSequence = "drop sequence claim_numbers;"
+	const dropType = "drop type claim_state;"
 	type unqualified struct {
 		name, sql string
 		// listed holds the kind and the text of the statement whose finding a record lists.
@@ -557,6 +610,9 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		{"control: a table of the name of a temporary table", "create table scratch_host (id integer);", nil, nil},
 		{"control: a table of the name of an index of a temporary table", "create table scratch_by_id (id integer);", nil, nil},
 		refuses("a table that takes the name of a table that an index created only if it did not exist left in place", "CREATE", "held", "create table held (id integer);"),
+		{"control: a table of the name of a table dropped after DISCARD TEMP ended its temporary namesake", "create table cleared (id integer);", nil, nil},
+		{"control: a table of the name of a table dropped after DISCARD ALL ended its temporary namesake", "create table cleared_all (id integer);", nil, nil},
+		refuses("a table that takes the name of a table whose temporary namesake DISCARD PLANS keeps", "CREATE", "planned", "create table planned (id integer);"),
 		{"a hash index that takes the name claims", probe + "\n" + hashIndex, nil, []refusal{{"INDEX", hashIndex, takesName("claims")}}},
 		{"a hash index created only if it does not exist that takes the name claims", probe + "\n" + hashIndexIfNotExists, nil, []refusal{{"INDEX", hashIndexIfNotExists, takesName("claims")}}},
 		refuses("a PRIMARY KEY of a column that takes the name claims", "CREATE", "claims", "create table probe (token text constraint claims primary key);"),
@@ -575,6 +631,39 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		{"control: a hash index claims on a table that names public", "create table public.probe (token text);\ncreate index claims on public.probe using hash (token);", nil, nil},
 		{"control: a temporary table with a PRIMARY KEY named claims", "create temp table probe (token text constraint claims primary key);", nil, nil},
 		{"control: a hash index claims on a temporary table", "create temp table probe (token text);\ncreate index claims on probe using hash (token);", nil, nil},
+		{"control: a hash index of the name of an enum", probe + "\ncreate index claim_state on probe using hash (token);", nil, nil},
+		{"control: an enum of the name of an index", "create type claims_by_token as enum ('a');", nil, nil},
+		{"control: an enum of the name of a sequence", "create type claim_numbers as enum ('a');", nil, nil},
+		refuses("a table that takes the name of an enum", "CREATE", "claim_state", "create table claim_state (id integer);"),
+		refuses("an enum that takes the name of a table", "CREATE ENUM", "claims", "create type claims as enum ('a');"),
+		{"a hash index that takes the name of a sequence", probe + "\n" + indexOfSequence, nil, []refusal{{"INDEX", indexOfSequence, takesName("claim_numbers")}}},
+		{"a hash index that takes the name of an index that has the name of an enum", probe + "\n" + indexOfBoth, nil, []refusal{{"INDEX", indexOfBoth, takesName("kind_state")}}},
+		refuses("a table that takes the name a table was renamed to past a temporary enum of its old name", "CREATE", "bar_rel", "create table bar_rel (id integer);"),
+		{"control: a table of the name a table was renamed from past a temporary enum of that name", "create table foo_rel (id integer);", nil, nil},
+		{"control: a table of the name of a table dropped past a temporary enum of its name", "create table gone_rel (id integer);", nil, nil},
+		{"a hash index that takes the name claims on a table of the name of a temporary table that a DROP ended",
+			tempProbe + "\ndrop table probe;\n" + probe + "\n" + hashIndexIfNotExists, nil, []refusal{{"INDEX", hashIndexIfNotExists, takesName("claims")}}},
+		{"a hash index that takes the name claims on a table of the name of a temporary table that was renamed",
+			tempProbe + "\nalter table probe rename to scratch;\n" + probe + "\n" + hashIndexIfNotExists, nil, []refusal{{"INDEX", hashIndexIfNotExists, takesName("claims")}}},
+		{"a hash index that takes the name claims on a table of the name of a temporary table that DISCARD TEMP ended",
+			tempProbe + "\ndiscard temp;\n" + probe + "\n" + hashIndexIfNotExists, [][2]string{{"DISCARD", "discard temp;"}}, []refusal{{"INDEX", hashIndexIfNotExists, takesName("claims")}}},
+		{"a hash index that takes the name claims on a table of the name of a temporary table that DISCARD ALL ended",
+			tempProbe + "\ndiscard all;\n" + probe + "\n" + hashIndexIfNotExists, [][2]string{{"DISCARD", "discard all;"}}, []refusal{{"INDEX", hashIndexIfNotExists, takesName("claims")}}},
+		{"control: a hash index claims on a temporary table after DISCARD PLANS",
+			tempProbe + "\ndiscard plans;\n" + hashIndex, [][2]string{{"DISCARD", "discard plans;"}}, nil},
+		{"control: a hash index claims on a temporary table created as a query",
+			tempProbeAsQuery + "\n" + hashIndex, [][2]string{{"CREATE TABLE AS", tempProbeAsQuery}}, nil},
+		{"control: a hash index of the name of an index that the migration dropped", probe + "\n" + dropIndex + "\n" + indexOfIndex, [][2]string{{"DROP", dropIndex}}, nil},
+		{"control: a hash index of the name of an index that the migration renamed", probe + "\n" + renameIndex + "\n" + indexOfIndex, [][2]string{{"RENAME", renameIndex}}, nil},
+		{"control: an identity column whose sequence has the name of a sequence that the migration dropped",
+			dropSequence + "\ncreate table probe (id bigint generated always as identity (sequence name claim_numbers));", [][2]string{{"DROP", dropSequence}}, nil},
+		{"control: an enum of the name of an enum that the migration dropped", dropType + "\n" + enum, [][2]string{{"DROP", dropType}}, nil},
+		{"a hash index that takes the name of an index that the migration dropped only in another schema", probe + "\n" + dropSideIndex + "\n" + indexOfIndex,
+			[][2]string{{"DROP", dropSideIndex}}, []refusal{{"INDEX", indexOfIndex, takesName("claims_by_token")}}},
+		{"a table that takes the name claims after a DROP of its temporary namesake", "create temp table claims (token text);\ndrop table claims;\n" + table, nil,
+			[]refusal{{"CREATE", table, takesName("claims")}}},
+		{"a hash index that takes the name claims on a table of the name of a temporary enum",
+			"create type pg_temp.probe as enum ('a');\n" + probe + "\n" + hashIndex, nil, []refusal{{"INDEX", hashIndex, takesName("claims")}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := maps.Clone(claimsReader)
@@ -596,6 +685,45 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 				if want := refusedAs(listed[0], listed[1]) + "\naccepted by record: the probe's audit\n"; !strings.Contains(out.String(), want) {
 					t.Errorf("output = %q, want the record to accept %q", out.String(), want)
 				}
+			}
+			if len(tc.refused) == 0 {
+				if err != nil {
+					t.Errorf("check = %v with output %q, want no refusal", err, out.String())
+				}
+				return
+			}
+			assertRefusals(t, out.String(), err, tc.refused)
+		})
+	}
+}
+
+// TestAnEarlierNewMigrationCanFreeANameOfThePreviousRelease runs check on two new migrations. The first
+// drops the index claims_by_token of the previous release, with a record of its DROP. The second creates
+// an index of that name on a new table named with no schema, which PostgreSQL then creates in public,
+// so it passes. In the control, the first drops the index only in another schema, and the second's
+// index refuses for the name.
+func TestAnEarlierNewMigrationCanFreeANameOfThePreviousRelease(t *testing.T) {
+	const previous = "create table claims (token text primary key);\ncreate index claims_by_token on claims (token);\n"
+	const create = "create index claims_by_token on probe using hash (token);"
+	earlier := daemon + "/internal/store/migrations/20980101000000_earlier.up.sql"
+	for _, tc := range []struct {
+		name, drop string
+		refused    []refusal
+	}{
+		{"an index of the name of an index that an earlier new migration dropped", "drop index claims_by_token;", nil},
+		{"control: an index of the name of an index that an earlier new migration dropped only in another schema", "drop index if exists side.claims_by_token;",
+			[]refusal{{"INDEX", create, takesName("claims_by_token")}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := maps.Clone(claimsReader)
+			before[daemon+"/internal/store/migrations/20260101000000_previous.up.sql"] = previous
+			gitRepository(t, before, map[string]string{earlier: tc.drop + "\n", recordedProbe: "create table probe (token text);\n" + create + "\n"})
+			useRecords(t, acceptedMigration{version: 20980101000000, path: earlier, fileSHA256: fileSum(tc.drop + "\n"), previous: []string{commitAt(t, "HEAD~1")},
+				findings: []string{"DROP sha256:" + fileSum(tc.drop)}, reason: "the drop's audit"})
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if want := refusedAs("DROP", tc.drop) + "\naccepted by record: the drop's audit\n"; !strings.Contains(out.String(), want) {
+				t.Errorf("output = %q, want the record to accept %q", out.String(), want)
 			}
 			if len(tc.refused) == 0 {
 				if err != nil {
@@ -689,12 +817,13 @@ func TestATemporaryRelationEndsWithThePreviousMigrationThatMadeIt(t *testing.T) 
 // previous release has claims in public. Once a DROP TABLE, with no schema or in pg_temp, DISCARD TEMP
 // or DISCARD ALL ends the temporary table, or a rename gives it another name, scratch names a table of
 // another schema on the search path, such as one before public, where the index then hides the
-// previous release's claims. So the index refuses with its finding. A DROP TABLE and a rename of a
-// table refuse in any migration, with no finding, so there the migration refuses anyway; after a
-// DISCARD that a record accepts, the index is its only refusal. In the controls the index is on a
-// temporary table: one of the name that the rename gave, one that the migration makes again, one that
-// a DROP of public.scratch or DISCARD PLANS leaves in place, and one that SET SCHEMA cannot move, as
-// PostgreSQL moves no table out of pg_temp. The index refuses in none of them.
+// previous release's claims. So the index refuses with its finding, and it is the migration's only
+// refusal: the DROP or the rename of the migration's own temporary table changes only pg_temp, and a
+// DISCARD refuses with a finding that a record lists. In the controls the index is on a temporary
+// table: one of the name that the rename gave, one that the migration makes again, one that a DROP of
+// public.scratch or DISCARD PLANS leaves in place, and one that SET SCHEMA cannot move, as PostgreSQL
+// moves no table out of pg_temp. The index refuses in none of them, and the DROP of public.scratch
+// refuses as a DROP of public's table.
 func TestAnIndexOnTheNameOfAnEndedTemporaryTableRefuses(t *testing.T) {
 	const (
 		previous = "create table claims (token text primary key);\n"
@@ -706,26 +835,25 @@ func TestAnIndexOnTheNameOfAnEndedTemporaryTableRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name, before, index string
 		// listed holds the kind and the text of the statement whose finding a record lists.
-		listed [][2]string
-		// changes holds the refusals, with no finding, of a DROP TABLE or a rename of a table.
+		listed  [][2]string
 		changes []string
 		// refuses says that the index refuses with its finding.
 		refuses bool
 	}{
 		{"a hash index claims on the name of a temporary table that the migration dropped",
-			temp + "drop table scratch;\n", index, nil, []string{"drops public.scratch"}, true},
+			temp + "drop table scratch;\n", index, nil, nil, true},
 		{"a hash index claims on the name of a temporary table that the migration dropped as pg_temp.scratch",
-			temp + "drop table pg_temp.scratch;\n", index, nil, []string{"drops pg_temp.scratch"}, true},
+			temp + "drop table pg_temp.scratch;\n", index, nil, nil, true},
 		{"a hash index claims on the name of a temporary table that the migration renamed",
-			temp + "alter table scratch rename to scratch_old;\n", index, nil, []string{`renames public.scratch to "scratch_old"`}, true},
+			temp + "alter table scratch rename to scratch_old;\n", index, nil, nil, true},
 		{"a hash index claims on the name of a temporary table that DISCARD TEMP ended",
 			temp + "discard temp;\n", index, [][2]string{{"DISCARD", "discard temp;"}}, nil, true},
 		{"a hash index claims on the name of a temporary table that DISCARD ALL ended",
 			temp + "discard all;\n", index, [][2]string{{"DISCARD", "discard all;"}}, nil, true},
 		{"control: a hash index claims on a temporary table by the name that a rename gave it",
-			temp + "alter table scratch rename to scratch_new;\n", renamed, nil, []string{`renames public.scratch to "scratch_new"`}, false},
+			temp + "alter table scratch rename to scratch_new;\n", renamed, nil, nil, false},
 		{"control: a hash index claims on a temporary table that the migration made again after a DROP",
-			temp + "drop table scratch;\n" + temp, index, nil, []string{"drops public.scratch"}, false},
+			temp + "drop table scratch;\n" + temp, index, nil, nil, false},
 		{"control: a hash index claims on a temporary table after a DROP of public.scratch",
 			temp + "drop table public.scratch;\n", index, nil, []string{"drops public.scratch"}, false},
 		{"control: a hash index claims on a temporary table after DISCARD PLANS",
@@ -763,6 +891,9 @@ func TestAnIndexOnTheNameOfAnEndedTemporaryTableRefuses(t *testing.T) {
 				if !strings.Contains(got, change) {
 					t.Errorf("check = %v with output %q, want the refusal %q", err, out.String(), change)
 				}
+			}
+			if len(tc.changes) == 0 && (strings.Contains(got, "drops ") || strings.Contains(got, "renames ")) {
+				t.Errorf("check = %v with output %q, want no refusal of a DROP or a rename", err, out.String())
 			}
 			switch {
 			case tc.refuses:
@@ -856,6 +987,182 @@ func TestACheckAfterARefusedStatementTakesTheFindingOfAStatementThatCreatesElsew
 			out.Reset()
 			if err := check(&out, "HEAD~1", "HEAD", runStandalone); err != nil {
 				t.Errorf("check under a record of both findings = %v with output %q, want no refusal", err, out.String())
+			}
+		})
+	}
+}
+
+// TestAPartialIndexAfterADropIfExistsOfItsNameRefusesOnlyForItsPredicate runs check on the shape of the
+// store migration 20261229185645_outbox_pause_due_merge_uncertain: a DROP INDEX IF EXISTS, with no
+// schema, of an index of the previous release, and then a partial index of that name on the previous
+// release's table, with a record of the DROP. The DROP finds the index in public and drops it, and the
+// CREATE INDEX then makes the new one in public, so the index refuses for its WHERE predicate alone,
+// not for its name. In the control the DROP names another schema, public keeps the index, and the
+// index refuses for its name too.
+func TestAPartialIndexAfterADropIfExistsOfItsNameRefusesOnlyForItsPredicate(t *testing.T) {
+	const (
+		previous = "create table claims (token text primary key);\ncreate index claims_by_token on claims (token);\n"
+		create   = "create index claims_by_token on claims (token) where token <> '';"
+	)
+	predicate := "index claims_by_token on public.claims has a WHERE predicate"
+	for _, tc := range []struct {
+		name, drop string
+		shadow     bool
+	}{
+		{"a partial index after DROP INDEX IF EXISTS of its name", "drop index if exists claims_by_token;", false},
+		{"control: a partial index after DROP INDEX IF EXISTS of its name in another schema", "drop index if exists side.claims_by_token;", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql := tc.drop + "\n" + create + "\n"
+			before := maps.Clone(claimsReader)
+			before[daemon+"/internal/store/migrations/20260101000000_previous.up.sql"] = previous
+			gitRepository(t, before, map[string]string{recordedProbe: sql})
+			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(sql), previous: []string{commitAt(t, "HEAD~1")},
+				findings: []string{"DROP sha256:" + fileSum(tc.drop)}, reason: "the drop's audit"})
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if want := refusedAs("DROP", tc.drop) + "\naccepted by record: the drop's audit\n"; !strings.Contains(out.String(), want) {
+				t.Errorf("output = %q, want the record to accept %q", out.String(), want)
+			}
+			reason := predicate
+			if tc.shadow {
+				reason = takesName("claims_by_token") + "; " + predicate
+			}
+			assertRefusals(t, out.String(), err, []refusal{{"INDEX", create, reason}})
+			if shadowed := err != nil && strings.Contains(err.Error(), takesName("claims_by_token")); shadowed != tc.shadow {
+				t.Errorf("check = %v with output %q, want the reason %q: %v", err, out.String(), takesName("claims_by_token"), tc.shadow)
+			}
+		})
+	}
+}
+
+// TestADropOrRenameOfTheMigrationsOwnTemporaryRelationPasses runs check on a migration that makes a
+// temporary table or view claims, where the previous release reads claims.token, and then drops or
+// renames it, or drops or renames a column of it. Named with no schema or in pg_temp, the statement
+// finds the migration's own temporary relation, which the previous release cannot read and which ends
+// with the session, so it passes. In the controls the DROP finds public's claims and refuses, with no
+// finding: a DROP of public.claims, one with no temporary claims, a second DROP after the first ended
+// the temporary table, one after DISCARD TEMP, one after a rename of the temporary table, and one past
+// a temporary enum claims, which is no relation; and a DROP of the column of public.claims, and one
+// with no temporary claims.
+func TestADropOrRenameOfTheMigrationsOwnTemporaryRelationPasses(t *testing.T) {
+	const (
+		temp    = "create temp table claims (token text);\n"
+		dropped = "drops public.claims"
+	)
+	for _, tc := range []struct {
+		name, sql string
+		listed    [][2]string
+		refused   string
+	}{
+		{"a DROP of the migration's temporary table", temp + "drop table claims;", nil, ""},
+		{"a DROP of the migration's temporary table as pg_temp.claims", temp + "drop table pg_temp.claims;", nil, ""},
+		{"a rename of the migration's temporary table", temp + "alter table claims rename to claims_old;", nil, ""},
+		{"a rename of a column of the migration's temporary table", temp + "alter table claims rename column token to token_old;", nil, ""},
+		{"a DROP of a column of the migration's temporary table", temp + "alter table claims drop column token;", nil, ""},
+		{"a DROP CASCADE of a column of the migration's temporary table", temp + "alter table claims drop column token cascade;", nil, ""},
+		{"a DROP of the migration's temporary view", "create temp view claims as select 'a'::text as token;\ndrop view claims;", nil, ""},
+		{"control: a DROP of public.claims past the migration's temporary table", temp + "drop table public.claims;", nil, dropped},
+		{"control: a DROP of claims with no temporary table", "drop table claims;", nil, dropped},
+		{"control: a second DROP of claims after the first ended the temporary table", temp + "drop table claims;\ndrop table claims;", nil, dropped},
+		{"control: a DROP of claims after DISCARD TEMP ended the temporary table", temp + "discard temp;\ndrop table claims;", [][2]string{{"DISCARD", "discard temp;"}}, dropped},
+		{"control: a DROP of claims after a rename of the temporary table", temp + "alter table claims rename to claims_old;\ndrop table claims;", nil, dropped},
+		{"control: a DROP of claims past a temporary enum claims", "create type pg_temp.claims as enum ('a');\ndrop table claims;", nil, dropped},
+		{"control: a DROP of the column of public.claims past the migration's temporary table", temp + "alter table public.claims drop column token;", nil, "drops public.claims.token"},
+		{"control: a DROP of the column of claims with no temporary table", "alter table claims drop column token;", nil, "drops public.claims.token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql := tc.sql + "\n"
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
+			var records []acceptedMigration
+			if tc.listed != nil {
+				var findings []string
+				for _, listed := range tc.listed {
+					findings = append(findings, listed[0]+" sha256:"+fileSum(listed[1]))
+				}
+				records = append(records, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(sql), previous: []string{commitAt(t, "HEAD~1")},
+					findings: findings, reason: "the probe's audit"})
+			}
+			useRecords(t, records...)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			switch {
+			case tc.refused == "" && err != nil:
+				t.Errorf("check = %v with output %q, want no refusal", err, out.String())
+			case tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)):
+				t.Errorf("check = %v with output %q, want the refusal %q", err, out.String(), tc.refused)
+			}
+		})
+	}
+}
+
+// TestADropOfTheMigrationsTemporaryTableBesideAPublicTableRefusesForThePublicTableAlone runs check on
+// a migration that makes a temporary table scratch and then drops claims and scratch in one DROP
+// TABLE, in each order. The DROP finds public's claims, which the previous release reads, and the
+// migration's own scratch, so it refuses once, as a DROP of public.claims, and names no other table.
+func TestADropOfTheMigrationsTemporaryTableBesideAPublicTableRefusesForThePublicTableAlone(t *testing.T) {
+	const temp = "create temp table scratch (token text);\n"
+	for _, drop := range []string{"drop table claims, scratch;", "drop table scratch, claims;"} {
+		t.Run(drop, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: temp + drop + "\n"})
+			useRecords(t)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if err == nil {
+				t.Fatalf("check passed with output %q, want the refusal %q", out.String(), "drops public.claims")
+			}
+			if got := err.Error(); !strings.Contains(got, "drops public.claims") || strings.Count(got, "drops ") != 1 {
+				t.Errorf("check = %v with output %q, want one refusal of a DROP, %q", err, out.String(), "drops public.claims")
+			}
+		})
+	}
+}
+
+// TestATransactionStatementRefusesWithNoFindingARecordCanList runs check on a migration with a
+// transaction statement, under a record that lists the finding of each one. The migration runner
+// applies each migration in one transaction, and a ROLLBACK TO SAVEPOINT, a ROLLBACK, or a COMMIT of an
+// ON COMMIT DROP table ends the migration's temporary table claims before the DROP, which then drops
+// public's claims, which the previous release reads. The check does not follow what a transaction
+// statement commits or rolls back, so each one, also a SAVEPOINT that nothing rolls back to, refuses
+// with no finding a record can list. In the control the migration has no transaction statement and
+// passes with no record.
+func TestATransactionStatementRefusesWithNoFindingARecordCanList(t *testing.T) {
+	const (
+		temp         = "create temp table claims (token text);\n"
+		unrecordable = "controls the transaction in which the migration runner applies the migration, whose commit or rollback the check does not follow, so no record can accept it: "
+	)
+	for _, tc := range []struct {
+		name, sql string
+		listed    []string
+	}{
+		{"a ROLLBACK TO SAVEPOINT", "savepoint s;\n" + temp + "rollback to savepoint s;\ndrop table claims;", []string{"savepoint s;", "rollback to savepoint s;"}},
+		{"a ROLLBACK", temp + "rollback;\ndrop table claims;", []string{"rollback;"}},
+		{"a COMMIT of an ON COMMIT DROP table", "create temp table claims (token text) on commit drop;\ncommit;\ndrop table claims;", []string{"commit;"}},
+		{"a SAVEPOINT that nothing rolls back to", "savepoint s;\n" + temp + "drop table claims;", []string{"savepoint s;"}},
+		{"control: no transaction statement", temp + "drop table claims;", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql := tc.sql + "\n"
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
+			var records []acceptedMigration
+			if tc.listed != nil {
+				var findings []string
+				for _, listed := range tc.listed {
+					findings = append(findings, "TRANSACTION sha256:"+fileSum(listed))
+				}
+				records = append(records, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(sql), previous: []string{commitAt(t, "HEAD~1")},
+					findings: findings, reason: "the probe's audit"})
+			}
+			useRecords(t, records...)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if tc.listed == nil && err != nil {
+				t.Errorf("check = %v with output %q, want no refusal", err, out.String())
+			}
+			for _, listed := range tc.listed {
+				if err == nil || !strings.Contains(err.Error(), unrecordable+listed) {
+					t.Errorf("check = %v with output %q, want the refusal %q", err, out.String(), unrecordable+listed)
+				}
 			}
 		})
 	}

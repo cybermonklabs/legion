@@ -1,0 +1,398 @@
+//go:build cgo
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	pgquery "github.com/pganalyze/pg_query_go/v6"
+)
+
+type nameKind uint8
+
+const (
+	rowRelation nameKind = 1 << iota
+	plainRelation
+	plainType
+)
+
+const (
+	relationKinds = rowRelation | plainRelation
+	typeKinds     = rowRelation | plainType
+)
+
+func (k nameKind) collides() nameKind {
+	var with nameKind
+	if k&relationKinds != 0 {
+		with |= relationKinds
+	}
+	if k&typeKinds != 0 {
+		with |= typeKinds
+	}
+	return with
+}
+
+func relationKind(object pgquery.ObjectType) nameKind {
+	if object == pgquery.ObjectType_OBJECT_INDEX || object == pgquery.ObjectType_OBJECT_SEQUENCE {
+		return plainRelation
+	}
+	return rowRelation
+}
+
+type releaseNames struct {
+	previous, public map[string]nameKind
+	indexes          map[[2]string]string
+}
+
+func (names releaseNames) taken(name string) nameKind {
+	return names.previous[name] & names.public[name]
+}
+
+func (names releaseNames) follow() releaseNames {
+	followed := releaseNames{names.previous, maps.Clone(names.public), maps.Clone(names.indexes)}
+	if followed.public == nil {
+		followed.public = make(map[string]nameKind)
+	}
+	if followed.indexes == nil {
+		followed.indexes = make(map[[2]string]string)
+	}
+	return followed
+}
+
+func shadowOf(node *pgquery.Node, names releaseNames, temporary map[string]nameKind) error {
+	var elsewhere, reasons []string
+	for _, created := range createdRelations(node, temporary) {
+		switch schema := created.schema; {
+		case schema == "":
+			if created.name != "" && !created.temporary && names.taken(created.name)&created.kind.collides() != 0 {
+				reasons = append(reasons, fmt.Sprintf("creates %s with no schema, a name that the previous release has in public, where the statement fails or does nothing, so it takes effect only in a schema before public on the search path \"$user\", public, where it hides the previous release's %s", created.name, created.name))
+			}
+		case schema == "public", schema == "pg_temp", temporarySchema(schema) && created.kind != plainType:
+		case temporarySchema(schema):
+			reasons = append(reasons, fmt.Sprintf("creates %s in %s, a temporary schema that can be another session's, which that session searches first for a type named with no schema", created.object, schema))
+		default:
+			elsewhere = append(elsewhere, created.object)
+		}
+	}
+	if len(elsewhere) > 0 {
+		reasons = append([]string{fmt.Sprintf("creates %s in a schema other than public, which can come before public on the search path \"$user\", public and take a name that the previous release writes without a schema", strings.Join(elsewhere, ", "))}, reasons...)
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(reasons, "; "))
+}
+
+type createdRelation struct {
+	schema, name, object string
+	kind                 nameKind
+	temporary            bool
+}
+
+func createdRelations(node *pgquery.Node, temporary map[string]nameKind) []createdRelation {
+	var created []createdRelation
+	qualified := func(schema, name string) string {
+		if schema == "" {
+			return name
+		}
+		return schema + "." + name
+	}
+	table := func(rel *pgquery.RangeVar, temp bool) createdRelation {
+		schema := rel.GetSchemaname()
+		return createdRelation{schema, rel.GetRelname(), qualified(schema, rel.GetRelname()), rowRelation, temp || rel.GetRelpersistence() == "t"}
+	}
+	owned := func(table createdRelation, constraint *pgquery.Constraint, colname string, unnamed bool) {
+		switch constraint.GetContype() {
+		case pgquery.ConstrType_CONSTR_PRIMARY, pgquery.ConstrType_CONSTR_UNIQUE, pgquery.ConstrType_CONSTR_EXCLUSION:
+			switch name := constraint.GetConname(); {
+			case name != "":
+				created = append(created, createdRelation{table.schema, name, fmt.Sprintf("index %s on %s", name, table.object), plainRelation, table.temporary})
+			case unnamed && constraint.GetIndexname() == "":
+				created = append(created, createdRelation{table.schema, "", "an index on " + table.object, plainRelation, table.temporary})
+			}
+		case pgquery.ConstrType_CONSTR_IDENTITY:
+			var names []*pgquery.Node
+			for _, option := range constraint.GetOptions() {
+				if def := option.GetDefElem(); def.GetDefname() == "sequence_name" {
+					names = def.GetArg().GetList().GetItems()
+				}
+			}
+			switch {
+			case len(names) > 1:
+				schema, name := names[len(names)-2].GetString_().GetSval(), names[len(names)-1].GetString_().GetSval()
+				created = append(created, createdRelation{schema, name, "sequence " + qualified(schema, name), plainRelation, false})
+			case len(names) == 1:
+				name := names[0].GetString_().GetSval()
+				created = append(created, createdRelation{table.schema, name, "sequence " + qualified(table.schema, name), plainRelation, table.temporary})
+			case unnamed:
+				created = append(created, createdRelation{table.schema, "", "the sequence of " + table.object + "." + colname, plainRelation, table.temporary})
+			}
+		}
+	}
+	columnDef := func(table createdRelation, def *pgquery.ColumnDef, unnamed bool) {
+		names := def.GetTypeName().GetNames()
+		if unnamed && len(names) == 1 && serialTypes[names[0].GetString_().GetSval()] {
+			created = append(created, createdRelation{table.schema, "", "the sequence of " + table.object + "." + def.GetColname(), plainRelation, table.temporary})
+		}
+		for _, constraint := range def.GetConstraints() {
+			owned(table, constraint.GetConstraint(), def.GetColname(), unnamed)
+		}
+	}
+	switch typed := node.GetNode().(type) {
+	case *pgquery.Node_CreateStmt:
+		create := table(typed.CreateStmt.GetRelation(), false)
+		created = append(created, create)
+		for _, element := range typed.CreateStmt.GetTableElts() {
+			if def := element.GetColumnDef(); def != nil {
+				columnDef(create, def, false)
+			} else if constraint := element.GetConstraint(); constraint != nil {
+				owned(create, constraint, "", false)
+			}
+		}
+	case *pgquery.Node_ViewStmt:
+		created = append(created, table(typed.ViewStmt.GetView(), false))
+	case *pgquery.Node_CompositeTypeStmt:
+		created = append(created, table(typed.CompositeTypeStmt.GetTypevar(), false))
+	case *pgquery.Node_CreateEnumStmt:
+		names := typed.CreateEnumStmt.GetTypeName()
+		var schema string
+		if len(names) > 1 {
+			schema = names[len(names)-2].GetString_().GetSval()
+		}
+		if len(names) > 0 {
+			name := names[len(names)-1].GetString_().GetSval()
+			created = append(created, createdRelation{schema, name, qualified(schema, name), plainType, false})
+		}
+	case *pgquery.Node_IndexStmt:
+		rel := typed.IndexStmt.GetRelation()
+		index := table(rel, rel.GetSchemaname() == "" && temporary[rel.GetRelname()]&relationKinds != 0)
+		index.name, index.object, index.kind = typed.IndexStmt.GetIdxname(), "an index on "+index.object, plainRelation
+		if index.name != "" {
+			index.object = fmt.Sprintf("index %s on %s", index.name, qualified(rel.GetSchemaname(), rel.GetRelname()))
+		}
+		created = append(created, index)
+	case *pgquery.Node_AlterTableStmt:
+		alter := typed.AlterTableStmt
+		if alter.GetObjtype() == pgquery.ObjectType_OBJECT_TYPE {
+			break
+		}
+		rel := alter.GetRelation()
+		altered := table(rel, rel.GetSchemaname() == "" && temporary[rel.GetRelname()]&relationKinds != 0)
+		for _, command := range alter.GetCmds() {
+			cmd := command.GetAlterTableCmd()
+			switch cmd.GetSubtype() {
+			case pgquery.AlterTableType_AT_AddColumn:
+				if def := cmd.GetDef().GetColumnDef(); def != nil {
+					columnDef(altered, def, true)
+				}
+			case pgquery.AlterTableType_AT_AddIdentity:
+				owned(altered, cmd.GetDef().GetConstraint(), cmd.GetName(), true)
+			case pgquery.AlterTableType_AT_AddConstraint:
+				owned(altered, cmd.GetDef().GetConstraint(), "", true)
+			}
+		}
+	}
+	return created
+}
+
+func previousNames(files map[string]string) (releaseNames, error) {
+	names := make(map[string]nameKind)
+	indexes := make(map[[2]string]string)
+	for _, filename := range migrationOrder(slices.Collect(maps.Keys(files))) {
+		parsed, err := pgquery.Parse(files[filename])
+		if err != nil {
+			return releaseNames{}, fmt.Errorf("cannot parse previous migration %s: %w", filename, err)
+		}
+		temporary := make(map[string]nameKind)
+		for _, statement := range parsed.GetStmts() {
+			publicNames(statement.GetStmt(), names, indexes, temporary)
+		}
+		endTemporary(indexes)
+	}
+	return releaseNames{names, maps.Clone(names), indexes}, nil
+}
+
+func endTemporary(indexes map[[2]string]string) {
+	maps.DeleteFunc(indexes, func(index [2]string, _ string) bool { return index[0] == "pg_temp" })
+}
+
+func publicNames(stmt *pgquery.Node, names map[string]nameKind, indexes map[[2]string]string, temporary map[string]nameKind) {
+	made := func(schema string, temp bool) string {
+		switch {
+		case temp || temporarySchema(schema):
+			return "pg_temp"
+		case schema == "":
+			return "public"
+		}
+		return schema
+	}
+	found := func(schema, name string, kinds nameKind) string {
+		if schema == "" && temporary[name]&kinds != 0 {
+			return "pg_temp"
+		}
+		return made(schema, false)
+	}
+	split := func(list []*pgquery.Node) (schema, name string) {
+		if len(list) > 1 {
+			schema = list[len(list)-2].GetString_().GetSval()
+		}
+		if len(list) > 0 {
+			name = list[len(list)-1].GetString_().GetSval()
+		}
+		return schema, name
+	}
+	in := func(schema string) map[string]nameKind {
+		switch schema {
+		case "public":
+			return names
+		case "pg_temp":
+			return temporary
+		}
+		return nil
+	}
+	add := func(schema, name string, kind nameKind) {
+		if of := in(schema); of != nil && name != "" {
+			of[name] |= kind
+		}
+	}
+	remove := func(schema, name string, kinds nameKind) {
+		if of := in(schema); of != nil {
+			if of[name] &^= kinds; of[name] == 0 {
+				delete(of, name)
+			}
+		}
+	}
+	kindOf := func(schema, name string, kinds, fallback nameKind) nameKind {
+		if kind := in(schema)[name] & kinds; kind != 0 {
+			return kind
+		}
+		return fallback
+	}
+	on := func(schema, table string) [][2]string {
+		var of [][2]string
+		for index, owner := range indexes {
+			if index[0] == schema && owner == table {
+				of = append(of, index)
+			}
+		}
+		return of
+	}
+	relocate := func(schema, name, toSchema, toName string, object pgquery.ObjectType) {
+		kind := kindOf(schema, name, relationKinds, relationKind(object))
+		remove(schema, name, kind)
+		add(toSchema, toName, kind)
+		if table, ok := indexes[[2]string{schema, name}]; ok {
+			delete(indexes, [2]string{schema, name})
+			indexes[[2]string{toSchema, toName}] = table
+		}
+		for _, index := range on(schema, name) {
+			delete(indexes, index)
+			remove(schema, index[1], plainRelation)
+			indexes[[2]string{toSchema, index[1]}] = toName
+			add(toSchema, index[1], plainRelation)
+		}
+	}
+	drop := func(schema, name string) {
+		remove(schema, name, relationKinds)
+		delete(indexes, [2]string{schema, name})
+		for _, index := range on(schema, name) {
+			delete(indexes, index)
+			remove(schema, index[1], plainRelation)
+		}
+	}
+	relation := func(rel *pgquery.RangeVar, kind nameKind) {
+		add(made(rel.GetSchemaname(), rel.GetRelpersistence() == "t"), rel.GetRelname(), kind)
+	}
+	typeNamed := func(list []*pgquery.Node) {
+		schema, name := split(list)
+		add(made(schema, false), name, plainType)
+	}
+	relations := map[pgquery.ObjectType]bool{pgquery.ObjectType_OBJECT_TABLE: true, pgquery.ObjectType_OBJECT_VIEW: true, pgquery.ObjectType_OBJECT_MATVIEW: true,
+		pgquery.ObjectType_OBJECT_FOREIGN_TABLE: true, pgquery.ObjectType_OBJECT_INDEX: true, pgquery.ObjectType_OBJECT_SEQUENCE: true}
+	types := map[pgquery.ObjectType]bool{pgquery.ObjectType_OBJECT_TYPE: true, pgquery.ObjectType_OBJECT_DOMAIN: true}
+	switch typed := stmt.GetNode().(type) {
+	case *pgquery.Node_CreateStmt:
+		relation(typed.CreateStmt.GetRelation(), rowRelation)
+	case *pgquery.Node_CreateForeignTableStmt:
+		relation(typed.CreateForeignTableStmt.GetBaseStmt().GetRelation(), rowRelation)
+	case *pgquery.Node_CreateTableAsStmt:
+		relation(typed.CreateTableAsStmt.GetInto().GetRel(), rowRelation)
+	case *pgquery.Node_ViewStmt:
+		relation(typed.ViewStmt.GetView(), rowRelation)
+	case *pgquery.Node_CreateSeqStmt:
+		relation(typed.CreateSeqStmt.GetSequence(), plainRelation)
+	case *pgquery.Node_IndexStmt:
+		table, index := typed.IndexStmt.GetRelation(), typed.IndexStmt.GetIdxname()
+		schema := found(table.GetSchemaname(), table.GetRelname(), relationKinds)
+		_, indexed := indexes[[2]string{schema, index}]
+		if index != "" && !indexed && in(schema)[index]&relationKinds == 0 {
+			indexes[[2]string{schema, index}] = table.GetRelname()
+			add(schema, index, plainRelation)
+		}
+	case *pgquery.Node_CompositeTypeStmt:
+		relation(typed.CompositeTypeStmt.GetTypevar(), rowRelation)
+	case *pgquery.Node_CreateEnumStmt:
+		typeNamed(typed.CreateEnumStmt.GetTypeName())
+	case *pgquery.Node_CreateDomainStmt:
+		typeNamed(typed.CreateDomainStmt.GetDomainname())
+	case *pgquery.Node_CreateRangeStmt:
+		typeNamed(typed.CreateRangeStmt.GetTypeName())
+	case *pgquery.Node_DefineStmt:
+		if typed.DefineStmt.GetKind() == pgquery.ObjectType_OBJECT_TYPE {
+			typeNamed(typed.DefineStmt.GetDefnames())
+		}
+	case *pgquery.Node_RenameStmt:
+		rename := typed.RenameStmt
+		switch {
+		case relations[rename.GetRenameType()]:
+			schema := found(rename.GetRelation().GetSchemaname(), rename.GetRelation().GetRelname(), relationKinds)
+			relocate(schema, rename.GetRelation().GetRelname(), schema, rename.GetNewname(), rename.GetRenameType())
+		case types[rename.GetRenameType()]:
+			schema, name := split(rename.GetObject().GetList().GetItems())
+			schema = found(schema, name, typeKinds)
+			kind := kindOf(schema, name, typeKinds, rowRelation)
+			remove(schema, name, kind)
+			add(schema, rename.GetNewname(), kind)
+		}
+	case *pgquery.Node_AlterObjectSchemaStmt:
+		move := typed.AlterObjectSchemaStmt
+		to := made(move.GetNewschema(), false)
+		switch {
+		case relations[move.GetObjectType()]:
+			name := move.GetRelation().GetRelname()
+			if from := found(move.GetRelation().GetSchemaname(), name, relationKinds); from != "pg_temp" && to != "pg_temp" {
+				relocate(from, name, to, name, move.GetObjectType())
+			}
+		case types[move.GetObjectType()]:
+			schema, name := split(move.GetObject().GetList().GetItems())
+			if from := found(schema, name, typeKinds); from != "pg_temp" && to != "pg_temp" {
+				kind := kindOf(from, name, typeKinds, rowRelation)
+				remove(from, name, kind)
+				add(to, name, kind)
+			}
+		}
+	case *pgquery.Node_DropStmt:
+		dropped := typed.DropStmt
+		switch {
+		case relations[dropped.GetRemoveType()]:
+			for _, object := range dropped.GetObjects() {
+				schema, name := split(object.GetList().GetItems())
+				drop(found(schema, name, relationKinds), name)
+			}
+		case types[dropped.GetRemoveType()]:
+			for _, object := range dropped.GetObjects() {
+				schema, name := split(object.GetTypeName().GetNames())
+				remove(found(schema, name, typeKinds), name, typeKinds)
+			}
+		}
+	case *pgquery.Node_DiscardStmt:
+		if target := typed.DiscardStmt.GetTarget(); target == pgquery.DiscardMode_DISCARD_TEMP || target == pgquery.DiscardMode_DISCARD_ALL {
+			clear(temporary)
+			endTemporary(indexes)
+		}
+	}
+}
