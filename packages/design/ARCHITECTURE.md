@@ -118,7 +118,8 @@ This package has no `AGENTS.md`.
   `setActive(null)` marks no row, and `setActive(undefined)` marks the first.
 
 - A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today.
-  In a row that is full on a phone, `phone` lets a button draw less below 768 px: an icon in place of its words, or its first words alone. A screen reader hears the whole name at every width.
+  In a row that is full on a phone, `phone` lets a button draw less below 768 px: an icon in place of its words, or its first words alone.
+  A screen reader hears the whole name at every width.
 
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.
