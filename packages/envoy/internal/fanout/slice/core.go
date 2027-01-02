@@ -137,10 +137,7 @@ func (c *core) run(parent context.Context, start Start) error {
 	c.ctx, c.stop = context.WithCancelCause(parent)
 	defer c.workers.Wait()
 	defer c.stop(nil)
-	var err error
-	if c.entries, err = newEntries(c.d.Mailboxes, c.cfg.Slice); err != nil {
-		return err
-	}
+	c.entries = newEntries(c.d.Mailboxes, c.cfg.Slice)
 	c.entries.step = c.step
 	c.entries.goOnFrom(start.entries, func(seq uint64) {
 		c.r.count.missing.Add(1)

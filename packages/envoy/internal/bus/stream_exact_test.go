@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -46,6 +47,45 @@ func TestAnExactReadPreservesStoredBytesAndTime(t *testing.T) {
 	require.Equal(t, body, got.Value.Data)
 	require.Equal(t, stored, got.Value.StoredAt)
 	require.Equal(t, uint64(7), got.Value.Seq)
+}
+
+func TestAReadOfOneMessageAsksTheLeader(t *testing.T) {
+	t.Parallel()
+	stored := time.Date(2026, 12, 29, 1, 2, 3, 456, time.UTC)
+	message := func(header string) string {
+		answer, err := json.Marshal(map[string]any{"message": map[string]any{"subject": "s.a", "seq": 7, "hdrs": []byte(header), "data": []byte("body"), "time": stored}})
+		require.NoError(t, err)
+		return string(answer)
+	}
+	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
+	whole := &jetstream.RawStreamMsg{Subject: "s.a", Sequence: 7, Header: nats.Header{"Name": {"value"}}, Data: []byte("body"), Time: stored}
+	for _, row := range []struct {
+		name, request string
+		read          func(context.Context, bus.JetStreamAPI) (*jetstream.RawStreamMsg, error)
+	}{
+		{"by its number", `$JS.API.STREAM.MSG.GET.S {"seq":7}`, func(ctx context.Context, api bus.JetStreamAPI) (*jetstream.RawStreamMsg, error) {
+			return bus.MessageAt(ctx, api, "S", 7)
+		}},
+		{"the newest under a filter", `$JS.API.STREAM.MSG.GET.S {"last_by_subj":"s.\u003e"}`, func(ctx context.Context, api bus.JetStreamAPI) (*jetstream.RawStreamMsg, error) {
+			return bus.NewestMessage(ctx, api, "S", "s.>")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			answers := &streamAnswers{t: t, replies: []string{message("NATS/1.0\r\nName: value\r\n\r\n"), missing, message("no header block")}}
+			api := bus.JetStreamAPI{Requests: answers}
+			got, err := row.read(t.Context(), api)
+			require.NoError(t, err)
+			require.Equal(t, whole, got)
+			_, err = row.read(t.Context(), api)
+			require.ErrorIs(t, err, nats.ErrMsgNotFound)
+			got, err = row.read(t.Context(), api)
+			require.Error(t, err)
+			require.NotErrorIs(t, err, nats.ErrMsgNotFound)
+			require.Nil(t, got)
+			require.Equal(t, []string{row.request, row.request, row.request}, answers.requests)
+		})
+	}
 }
 
 // Any client can set the header of a deleted key on a message of a stream that holds no keys.

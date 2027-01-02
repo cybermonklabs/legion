@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
@@ -366,7 +367,7 @@ type storedEntry struct {
 	damaged bool
 }
 
-func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywrite.Result, found walk) (storedEntry, error) {
+func (c *core) withSource(ctx context.Context, raw *jetstream.RawStreamMsg, r copywrite.Result, found walk) (storedEntry, error) {
 	entry := storedEntry{Result: c.sourceUnderPresent(r), named: namedBy(r, raw.Data, c.logID), found: found}
 	floor, err := c.entries.floor(ctx, raw, found.entries)
 	if err != nil || floor == nil || floor.Answer.Seq == r.Answer.Seq {

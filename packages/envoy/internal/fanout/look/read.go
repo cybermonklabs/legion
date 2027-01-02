@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/route"
@@ -15,8 +16,8 @@ import (
 // Newest reads the newest message under filter at the leader, and gives nats.ErrMsgNotFound only where the
 // leader lists no subject there.
 func (s *StreamLeader) Newest(ctx context.Context, filter string) (route.Message, error) {
-	return s.one(ctx, "the newest message on "+filter, func(ctx context.Context, reads nats.JetStreamContext) (*nats.RawStreamMsg, error) {
-		return reads.GetLastMsg(s.stream, filter, nats.Context(ctx))
+	return s.one(ctx, "the newest message on "+filter, func(ctx context.Context) (*jetstream.RawStreamMsg, error) {
+		return bus.NewestMessage(ctx, s.api(), s.stream, filter)
 	}, func(m route.Message) bool { return bus.SubjectContains(filter, m.Subject) }, func(ctx context.Context) (bool, error) {
 		subjects, err := bus.ListSubjects(ctx, s.api(), s.stream, filter)
 		return len(subjects) > 0, err
@@ -45,13 +46,9 @@ func (s *StreamLeader) api() bus.JetStreamAPI {
 	return bus.JetStreamAPI{Requests: s.js.Conn(), Prefix: s.js.Options().APIPrefix}
 }
 
-func (s *StreamLeader) one(ctx context.Context, what string, get func(context.Context, nats.JetStreamContext) (*nats.RawStreamMsg, error), fits func(route.Message) bool, holds func(context.Context) (bool, error)) (route.Message, error) {
-	reads, err := bus.JetStreamOn(s.js.Conn(), nats.APIPrefix(s.js.Options().APIPrefix))
-	if err != nil {
-		return route.Message{}, err
-	}
+func (s *StreamLeader) one(ctx context.Context, what string, get func(context.Context) (*jetstream.RawStreamMsg, error), fits func(route.Message) bool, holds func(context.Context) (bool, error)) (route.Message, error) {
 	return asked(ctx, s, what, func(ctx context.Context) (route.Message, error) {
-		raw, err := get(ctx, reads)
+		raw, err := get(ctx)
 		if err != nil {
 			return route.Message{}, err
 		}

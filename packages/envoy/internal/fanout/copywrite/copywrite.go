@@ -171,7 +171,6 @@ type Writer struct {
 	pending  int
 	closed   bool
 	drained  chan struct{}
-	readErr  error
 }
 
 // New creates a writer; zero QuietOpen and RequestTimeout use one and the client's own limit.
@@ -186,10 +185,9 @@ func New(js jetstream.JetStream, cfg Config) *Writer {
 		cfg.Stream = "ENVOY_MAILBOXES"
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	mail, err := NewMailboxes(js, cfg.Stream, cfg.RequestTimeout)
 	drained := make(chan struct{})
 	close(drained)
-	return &Writer{js: js, mail: mail, readErr: err, cfg: cfg, ctx: ctx, cancel: cancel, sessions: make(map[string]*session), drained: drained}
+	return &Writer{js: js, mail: NewMailboxes(js, cfg.Stream, cfg.RequestTimeout), cfg: cfg, ctx: ctx, cancel: cancel, sessions: make(map[string]*session), drained: drained}
 }
 
 // Known sets what the caller knows of a session with nothing under way, and ends its hold. It reports
@@ -219,7 +217,7 @@ func (w *Writer) Recover(name string, before uint64, at int64, condition uint64)
 // mailbox ends there, as it does at an entry that is gone, and no longer with RecoveryRequired.
 func (w *Writer) Missing(seq uint64) { w.missing.Store(seq, true) }
 
-func (w *Writer) at(seq uint64) (*nats.RawStreamMsg, error) {
+func (w *Writer) at(seq uint64) (*jetstream.RawStreamMsg, error) {
 	if _, isMissing := w.missing.Load(seq); isMissing {
 		return nil, nats.ErrMsgNotFound
 	}
@@ -476,7 +474,7 @@ func (e entries) pruned(req request) entries {
 	return slices.DeleteFunc(e, func(r Result) bool { return settled(&r) && r.number() < newest })
 }
 
-func storedResult(raw *nats.RawStreamMsg) (Result, error) {
+func storedResult(raw *jetstream.RawStreamMsg) (Result, error) {
 	header, err := native.ParseCopyHeader(raw.Header)
 	if err != nil {
 		return Result{}, err
@@ -494,7 +492,7 @@ func storedResult(raw *nats.RawStreamMsg) (Result, error) {
 // nats.ErrMsgNotFound for an entry that does not stand; the mailbox ends there. An entry that cannot be read, or
 // that names none of its own mailbox below it, is an error: what lies under it is not known. The entry is nil
 // where nothing gives a number.
-func Floor(newest *nats.RawStreamMsg, get func(seq uint64) (*nats.RawStreamMsg, error)) (floor *Result, err error) {
+func Floor(newest *jetstream.RawStreamMsg, get func(seq uint64) (*jetstream.RawStreamMsg, error)) (floor *Result, err error) {
 	entry, err := storedResult(newest)
 	if err != nil {
 		return nil, err
@@ -537,10 +535,6 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 	subject, err := native.SessionMailboxSubject(req.copy.Session, req.copy.Context)
 	if err != nil {
 		r.Cause, r.Err = InvalidCopy, err
-		return r, pos
-	}
-	if w.readErr != nil {
-		r.Cause, r.Err = NoAnswer, w.readErr
 		return r, pos
 	}
 	if req.copy.Kind == native.SessionLiveGap {
@@ -753,7 +747,7 @@ func (w *Writer) settle(session string, pos *position, failed error) (entries, e
 	if numbered && at == 0 {
 		return nil, bus.ExpectedEmptyRefusal(w.cfg.Stream, mailbox(session)+"*", failed)
 	}
-	var newest *nats.RawStreamMsg
+	var newest *jetstream.RawStreamMsg
 	var err error
 	if numbered {
 		newest, err = w.readOut(at)
@@ -791,7 +785,7 @@ func (w *Writer) settle(session string, pos *position, failed error) (entries, e
 
 // readOut reads an entry that the mailboxes' leader lists. It can be one that the leader cannot give out: it counts
 // as missing once that leader has said so in twenty tries, and the session's copies go on past it.
-func (w *Writer) readOut(seq uint64) (*nats.RawStreamMsg, error) {
+func (w *Writer) readOut(seq uint64) (*jetstream.RawStreamMsg, error) {
 	for try := 1; ; try++ {
 		entry, err := w.mail.At(w.ctx, seq)
 		if try == missingTries || !errors.Is(err, bus.ErrUnreadableSubject) {
@@ -824,7 +818,7 @@ func (w *Writer) standing(req request, pos *position, toTheEnd bool) (entries, e
 	return read, err
 }
 
-func (w *Writer) parsed(raw *nats.RawStreamMsg) (Result, error) {
+func (w *Writer) parsed(raw *jetstream.RawStreamMsg) (Result, error) {
 	entry, err := storedResult(raw)
 	if err != nil {
 		w.Missing(raw.Sequence)
@@ -833,7 +827,7 @@ func (w *Writer) parsed(raw *nats.RawStreamMsg) (Result, error) {
 	return entry, err
 }
 
-func (w *Writer) down(session string, from *nats.RawStreamMsg, on func(*Result) (bool, error)) (entries, error) {
+func (w *Writer) down(session string, from *jetstream.RawStreamMsg, on func(*Result) (bool, error)) (entries, error) {
 	var read entries
 	for raw := from; ; {
 		if !inMailbox(raw, session) {

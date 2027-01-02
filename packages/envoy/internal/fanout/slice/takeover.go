@@ -105,10 +105,7 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	if err != nil {
 		return Start{}, err
 	}
-	start := Start{Owner: owner, Taken: time.Now()}
-	if start.entries, err = newEntries(d.Mailboxes, cfg.Slice); err != nil {
-		return Start{}, err
-	}
+	start := Start{Owner: owner, Taken: time.Now(), entries: newEntries(d.Mailboxes, cfg.Slice)}
 	if start.bucket, err = bucketID(ctx, d); err != nil {
 		return Start{}, err
 	}

@@ -501,13 +501,13 @@ func TestWhatEntriesOweStandsOnceForTheNextOwner(t *testing.T) {
 }
 
 type countedReads struct {
-	nats.JetStreamContext
+	entryReads
 	byNumber atomic.Int32
 }
 
-func (r *countedReads) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+func (r *countedReads) messageAt(ctx context.Context, stream string, seq uint64) (*jetstream.RawStreamMsg, error) {
 	r.byNumber.Add(1)
-	return r.JetStreamContext.GetMsg(stream, seq, opts...)
+	return r.entryReads.messageAt(ctx, stream, seq)
 }
 
 func TestAnOwnersOwnWordStartsNoReadToTheEnd(t *testing.T) {
@@ -537,7 +537,7 @@ func TestAnOwnersOwnWordStartsNoReadToTheEnd(t *testing.T) {
 				return ack, err
 			}}, Config{MailboxID: "mailbox"})
 			defer closeWriter(t, w)
-			reads := &countedReads{JetStreamContext: w.mail.reads}
+			reads := &countedReads{entryReads: w.mail.reads}
 			w.mail.reads = reads
 			w.Known(session, stood[len(mail)], 0)
 			for id, project := range []string{"ACME", "BETA", "CARGO"} {

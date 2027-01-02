@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -746,7 +746,8 @@
+@@ -745,7 +745,8 @@
  		return nil, &lowerNumber{seq: at, before: pos.seq}
  	}
  	if numbered && at == 0 {
@@ -9,5 +9,5 @@ diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/en
 +		_ = bus.ExpectedEmptyRefusal(w.cfg.Stream, mailbox(session)+"*", failed)
 +		return nil, nil
  	}
- 	var newest *nats.RawStreamMsg
+ 	var newest *jetstream.RawStreamMsg
  	var err error
