@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -119,6 +120,16 @@ func swatchOf(in *scratchops.AddSwatchInput) (scratchops.Swatch, error) {
 		return scratchops.Swatch{}, apicode.Refuse(apicode.InvalidBody, "a swatch has content or a file")
 	}
 	return swatch, nil
+}
+
+func addDecal(_ context.Context, in *scratchops.AddDecalInput) (*scratchops.DecalOutput, error) {
+	swatch, err := swatchOf(&scratchops.AddSwatchInput{
+		Chain: in.Chain, Body: scratchops.NewSwatch{Name: in.Body.Name, Content: in.Body.Content}, File: in.File,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &scratchops.DecalOutput{Body: scratchops.Decal{Swatch: swatch, Gloss: in.Body.Finish.Gloss, Members: slices.Sorted(maps.Keys(in.Members()))}}, nil
 }
 
 func readDrying(_ context.Context, in *scratchops.ReadDryingInput) (*scratchops.DryingOutput, error) {

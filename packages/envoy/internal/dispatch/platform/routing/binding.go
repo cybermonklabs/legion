@@ -386,7 +386,8 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 // innermost is the last step of an operation's chain. It holds answer, Huma's own work on operation, and
 // takes nothing of it from the request, so it answers on any mux that serves the operation's pattern.
 // Where Huma reads the request, it gives Huma the bytes that the chain read of the body, so that the
-// body is read once.
+// body is read once. Of an upload those are JSON whether it was sent as JSON or as a form, and the chain has
+// its file, so Huma is told of a JSON body alone.
 func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Operation, answer func(huma.Context)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var raw []byte
@@ -412,6 +413,9 @@ func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Ope
 			return
 		}
 		asked.Body = io.NopCloser(bytes.NewReader(raw))
+		if binding.shape.file != nil {
+			asked.Header.Set("Content-Type", "application/json")
+		}
 		answer(readContext{requestContext: humago.NewContext(operation, asked, w), query: r.URL.Query()})
 		if value != nil && value.refused && value.DropAnswer != nil {
 			value.DropAnswer()

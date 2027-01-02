@@ -138,6 +138,37 @@ var AddSwatch = routing.Declare(Operations, routing.Operation[AddSwatchInput, Sw
 	Policy: projectWrite,
 })
 
+// NewDecal is the body of AddDecal. Its type alone describes it, for a form's fields as for JSON.
+type NewDecal struct {
+	Name    string  `json:"name" required:"true" minLength:"1" maxLength:"20"`
+	Content *string `json:"content"`
+	Finish  Finish  `json:"finish"`
+}
+
+type Decal struct {
+	Swatch
+	Gloss   bool     `json:"gloss"`
+	Members []string `json:"members" nullable:"false"`
+}
+
+type AddDecalInput struct {
+	routing.Chain
+	Project string `path:"key"`
+	Body    NewDecal
+	File    routing.UploadFile
+}
+
+type DecalOutput struct{ Body Decal }
+
+// AddDecal is a typed upload at an address that nothing served before, so Huma reads its fields.
+var AddDecal = routing.Declare(Operations, routing.Operation[AddDecalInput, DecalOutput]{
+	Huma: huma.Operation{
+		Method: http.MethodPost, Path: "/projects/{key}/scratch-decals", Description: "Add a decal, as text or as a file.",
+		DefaultStatus: http.StatusCreated,
+	},
+	Policy: newProjectWrite,
+})
+
 // DryingWindow is what the module's own reader reads of the read's query.
 type DryingWindow struct {
 	Hours float64
