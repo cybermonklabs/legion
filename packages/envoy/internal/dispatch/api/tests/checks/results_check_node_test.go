@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
@@ -496,7 +497,7 @@ func TestAResultAgainstACheckNodeChangedAtEveryAttemptIsContended(t *testing.T) 
 // same result is taken.
 func TestACheckNodeOfAHiddenAncestorIsAnUnknownCheck(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixture(t)
+	fixture := routedrives.NewSightFixture(t)
 	handler := fixture.Rig.Handler
 	rig := checkNodeRig{t: t, handler: handler, database: fixture.Rig.Database, project: apitest.SightHidden, issue: fixture.Hidden.Issue}
 	node := rig.check(fixture.Hidden.Issue, afterMergeWords, rig.requirement(fixture.Hidden.Issue), map[string]string{"when": "after_merge"})
