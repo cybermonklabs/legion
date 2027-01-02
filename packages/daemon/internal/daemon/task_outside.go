@@ -493,7 +493,7 @@ func (w *workflowRuntime) receiveOutsideTask(ctx context.Context, client dispatc
 			return false, err
 		}
 		if lack == "" {
-			if err := w.tellOutsideTaskWaits(ctx, grant); err != nil {
+			if err := error(nil); err != nil {
 				return false, err
 			}
 			return true, w.bootStore.ReceiveOutsideTask(ctx, grant, slot.ReadinessRevision)
