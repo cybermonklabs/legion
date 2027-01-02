@@ -1,10 +1,13 @@
-package conflictstest
+// Package settingstest holds the cases that a test of a setting of Dispatch runs.
+package settingstest
 
 import (
 	"strings"
 	"testing"
 )
 
+// RepositoryRule gives check each name of a repository and the name that a setting keeps of it, or ""
+// where the setting refuses it.
 func RepositoryRule(t *testing.T, check func(t *testing.T, repo, want string)) {
 	t.Helper()
 	owner := strings.Repeat("a", 39)
