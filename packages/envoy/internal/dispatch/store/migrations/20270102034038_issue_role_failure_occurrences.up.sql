@@ -4,9 +4,10 @@ set local lock_timeout = '500ms';
 create table public.issue_role_failure_occurrences (
     event_id bigint primary key references public.events(id) on delete cascade,
     issue_key text not null,
-    occurrence_id uuid not null,
-    unique (issue_key, occurrence_id)
+    occurrence_id uuid not null
 );
+create index issue_role_failure_occurrences_by_issue_and_occurrence
+    on public.issue_role_failure_occurrences (issue_key, occurrence_id);
 
 alter table only public.issue_role_failure_occurrences enable row level security;
 create policy dispatch_row_security on public.issue_role_failure_occurrences to dispatch_app using (false) with check (false);

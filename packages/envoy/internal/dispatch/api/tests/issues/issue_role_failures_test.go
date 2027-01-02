@@ -232,6 +232,60 @@ func TestARepeatedAgentFailureAnswersTheEventItRecorded(t *testing.T) {
 	}
 }
 
+func TestAWorkflowLaunchCanHaveBothFailureKindsWithoutClaimingLegacyReceipts(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.RoleHolderIssue(t, handler)
+	const occurrence = "f12112ea-d5d9-46fc-a0a4-37d1368f9ace"
+	for _, kind := range []string{"start_failed", "process_lost"} {
+		failure := map[string]any{
+			"kind": kind, "role": "implementer", "task": "wire-reader", "cause": "provider_error",
+			"launch": 2, "at": "2026-12-01T10:00:00Z",
+		}
+		keyed := recordedRoleFailure(t, sendRoleFailure(t, handler, issue, nil, failure), http.StatusCreated, kind)
+		if _, err := database.Pool.Exec(t.Context(), `insert into issue_role_failure_occurrences (event_id, issue_key, occurrence_id)
+			values ($1, $2, $3)`, keyed.EventID, issue, occurrence); err != nil {
+			t.Fatalf("one workflow launch must hold both failure kinds: attaching %s: %v", kind, err)
+		}
+		failure["session"] = "legacy-worker"
+		legacy := recordedRoleFailure(t, sendRoleFailure(t, handler, issue, nil, failure), http.StatusCreated, "the keyless "+kind)
+		if legacy.EventID == keyed.EventID || legacy.Failure.Session != "legacy-worker" {
+			t.Fatalf("the keyless %s did not get its own receipt: %+v", kind, legacy)
+		}
+		replay := recordedRoleFailure(t, sendRoleFailure(t, handler, issue, nil, failure), http.StatusOK, "replay the keyless "+kind)
+		if replay.EventID != legacy.EventID || !sameRoleFailure(replay.Failure, legacy.Failure) {
+			t.Fatalf("replaying %s got %+v, want %+v", kind, replay, legacy)
+		}
+	}
+}
+
+func TestTheCompatibilityReceiverRefusesWorkflowBindings(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.RoleHolderIssue(t, handler)
+	for _, sample := range []struct {
+		task, member string
+		binding      any
+	}{
+		{"wire-reader", "task_binding", "f12112ea-d5d9-46fc-a0a4-37d1368f9ace"},
+		{issue + "/plan-md#work@1", "task_binding", "f12112ea-d5d9-46fc-a0a4-37d1368f9ace"},
+		{"wire-reader", "TASK_BINDING", nil},
+	} {
+		failure := map[string]any{
+			"kind": "process_lost", "role": "implementer", "task": sample.task, "cause": "died",
+			"launch": 2, "at": "2026-12-01T10:00:00Z", sample.member: sample.binding,
+		}
+		response := sendRoleFailure(t, handler, issue, nil, failure)
+		if response.Code != http.StatusBadRequest || apitest.RefusalCode(response.Body.Bytes()) != "INVALID_BODY" ||
+			!strings.Contains(response.Body.String(), "this Dispatch receiver does not accept task_binding.") {
+			t.Errorf("a workflow binding for %q gave status %d, want 400 INVALID_BODY: %s", sample.task, response.Code, response.Body)
+		}
+	}
+	if failures := roleFailedEvents(t, handler, issue); len(failures) != 0 {
+		t.Fatalf("rejected workflow bindings recorded %d events: %+v", len(failures), failures)
+	}
+}
+
 // Only the issue's daemon records an agent failure. A role's session, another project's daemon and
 // a person are each refused 403 STEP_WRITER, and the issue holds no event of it.
 func TestOnlyTheIssuesDaemonRecordsAnAgentFailure(t *testing.T) {
