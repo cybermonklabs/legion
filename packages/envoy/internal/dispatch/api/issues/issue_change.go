@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -180,7 +182,7 @@ func (s *Server) patchIssueClose(w http.ResponseWriter, r *http.Request, body Pa
 	ctx, key := r.Context(), r.PathValue("key")
 	input := core.IssueCloseInput{ExpectedRevision: body.ExpectedRevision, Reason: body.CancelReason, ReasonMember: closeReasonMember}
 	if body.RequestID != nil {
-		input.RequestID = *body.RequestID
+		input.RequestID = uuid.NewString()
 	}
 	admission, ok := s.AdmitIssueCloser(w, r, key, input)
 	if !ok {
