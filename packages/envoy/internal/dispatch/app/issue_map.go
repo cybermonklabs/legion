@@ -9,6 +9,8 @@ import (
 
 func issueMap(core.Deps) Built { return onServer(issues.IssueMapOperations) }
 
+func runCalls(core.Deps) Built { return onServer(issues.RunOperations) }
+
 // onServer is a module whose handlers run on the server that the module was built for, which is there
 // only once package api has registered it.
 func onServer(operations func(server func() *core.Server) []routing.Binding) Built {

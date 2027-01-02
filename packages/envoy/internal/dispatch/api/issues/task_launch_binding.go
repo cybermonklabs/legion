@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
-	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+func (s *Server) bindTaskLaunch(write *runReportWrite, input submittedLaunch, number int64, binding string) (any, error) {
+	ctx := legionkit.TaskDependencyContext(write.ctx, write.writer.CallerProject)
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 	if err != nil {
 		return nil, err
@@ -78,7 +78,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	if err != nil {
 		return nil, err
 	}
-	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, turn, opening, write.defaultHead,
+	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input.Binding, turn, opening, write.defaultHead,
 		func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
 			return readLockedTaskPullHeadForPull(ctx, write.tx, pull)
 		})
@@ -126,10 +126,10 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 			placement.RepositoryID, placement.PullID = identity.RepositoryID, identity.PullID
 		}
 	}
-	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
+	agent := workflowstore.TaskLaunchAgent(input.Binding, a.Definition)
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
 		Placement: placement, ReadinessRevision: slot.ReadinessRevision, DefaultHead: write.launchDefaultHead(placement), WorkerKey: input.WorkerKey,
-		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
+		DurableReports: input.durableReports}
 	if workflow.LaunchNeedsAssignedChecker(a, task, launch) {
 		// Check the exact binding, but commit only the notice when the launch is refused.
 		probe, err := write.tx.Begin(ctx)

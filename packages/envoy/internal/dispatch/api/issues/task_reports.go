@@ -82,7 +82,7 @@ type taskReportWrite struct {
 }
 
 func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {
-	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	ctx := legionkit.TaskDependencyContext(write.ctx, write.writer.CallerProject)
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 	if err != nil {
 		return nil, err
@@ -197,7 +197,7 @@ func requireTaskReportTeam(ctx context.Context, tx pgx.Tx, workflow *workflowsto
 // delivered defect and changes no standing or failure round; an inconclusive tester report only
 // tells the architect.
 func (s *Server) historicalTaskReport(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, task *taskReportWrite, afterReceipt string, author model.Actor) (report.Receipt, error) {
-	ctx := write.request.Context()
+	ctx := write.ctx
 	if existing := task.attempt.Report; existing != nil && existing.Launch == input.Launch {
 		return report.Receipt{}, ErrReportHeld
 	}
@@ -222,7 +222,7 @@ func (s *Server) historicalTaskReport(write *runReportWrite, launch workflowstor
 }
 
 func (s *Server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *workflowstore.TaskAttempt, receipt report.Receipt, head string, author model.Actor) error {
-	ctx := write.request.Context()
+	ctx := write.ctx
 	architect, err := core.CurrentTaskArchitect(ctx, write.tx, write.Issue)
 	if err != nil || architect == "" {
 		return err
