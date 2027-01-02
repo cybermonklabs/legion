@@ -1164,9 +1164,12 @@ func wantLinkReadDueInAMinute(t *testing.T, ctx context.Context, pool *store.Poo
 	}
 }
 
-func loggedFor(logs *logtest.Buffer, message string, number int) int {
+func loggedFor(logs *logtest.Buffer, level slog.Level, message string, number int) int {
 	n := 0
 	for line := range strings.Lines(logs.Lines(message)) {
+		if !strings.Contains(line, fmt.Sprintf(`"level":%q`, level.String())) {
+			continue
+		}
 		if strings.Contains(line, fmt.Sprintf(`"number":%d,`, number)) || strings.Contains(line, fmt.Sprintf(`"number":%d}`, number)) {
 			n++
 		}
@@ -1178,12 +1181,12 @@ func loggedFor(logs *logtest.Buffer, message string, number int) int {
 // link to the fork's pull request owes (readLinkedHeads) where the row under that key is the
 // parent's pull request #76, keyed under the fork, acme/widgets, by a read-through where the App is
 // installed on the parent. The window asks GitHub for the fork's own #76, which the fork does not
-// have and the window does not list: GitHub answers 404. That answer is what the window expects of
-// such a row, so it logs one info line, not the warning it logs for a pull request with nothing to
-// attribute. The read stays owed, so the window holds the pull request unread, and comes due again
+// have and of which the window holds no facts: GitHub answers 404. That answer is what the window
+// expects of such a row, so it logs one info line, not the warning it logs for a pull request with
+// nothing to attribute. The read stays owed, so the window holds the pull request unread, and comes due again
 // in a minute, as before. The controls log the warning, as before: the fork's own row of #77, which
 // GitHub also answers 404 for, and the parent's pull request #78 under the fork's key where the window
-// lists #78, whose 404 can hide lost access to the fork's own #78.
+// holds facts of #78, whose 404 can hide lost access to the fork's own #78.
 func TestTheWindowLogsTheExpected404OfAParentsPullRequestAtInfo(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1229,7 +1232,7 @@ func TestTheWindowLogsTheExpected404OfAParentsPullRequestAtInfo(t *testing.T) {
 			if tc.expected {
 				wantInfo, wantWarning = 1, 0
 			}
-			if got, gotWarning := loggedFor(&logs, info, tc.number), loggedFor(&logs, warning, tc.number); got != wantInfo || gotWarning != wantWarning {
+			if got, gotWarning := loggedFor(&logs, slog.LevelInfo, info, tc.number), loggedFor(&logs, slog.LevelWarn, warning, tc.number); got != wantInfo || gotWarning != wantWarning {
 				t.Fatalf("after GitHub answered 404 for %s#%d, the window logged %d info lines and %d warnings for it, want %d and %d; logs:\n%s",
 					forkRepo, tc.number, got, gotWarning, wantInfo, wantWarning, logs.String())
 			}

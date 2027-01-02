@@ -1355,8 +1355,7 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 					where f.repo = $1 and f.number = $2 and f.head_sha = $3 and f.updated_at < $4
 						and not exists (
 							select from pull_request_heads h where lower(h.repo) = lower(f.repo)
-								and h.number = f.number and h.state = 'open' and h.head_sha = f.head_sha
-								and pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via) is null)
+								and h.number = f.number and h.state = 'open' and h.head_sha = f.head_sha)
 				), marked as (
 					update pull_request_window_facts f set `+unreadSetOf("f.", "$5", "'{}'", "$6")+`
 					from apart where f.repo = apart.repo and f.number = apart.number
@@ -1408,7 +1407,6 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 }
 
 const windowHeadDisagrees = `h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5
-			or pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via) is not null
 			or ($6 and merge_bot_claimed_issue(h, $7::timestamptz) is null)`
 
 const windowClaimRetryOwed = `
@@ -1451,8 +1449,7 @@ const windowClaimRetryOwed = `
 // It owes no read of a row that the parent pull requests move checks
 // (pull_request_heads_moves_to): a pull request of another repository, the fork's parent, stored
 // under the fork's key. The window's read of it asks GitHub for the fork's own pull request of that
-// number, which is another pull request or none; the window's list repairs such a row where the
-// fork lists its own pull request of that number (windowHeadDisagrees).
+// number, which is another pull request or none, so such a read never answers the debt.
 // $3 and $4 wake the window's refresh and the check's evaluator. Both wakes carry nothing: the
 // refresh selects the reads owed from pull_request_link_reads, not from the wake.
 var hiddenCreditReadsOwed = `
@@ -1603,7 +1600,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 			r.logger.Warn("dispatch: merge window reconcile: read a pull request an issue link changed",
 				"repo", read.headRepo, "number", read.number, "error", err)
 		case missing && read.parentsRow:
-			r.logger.Info("dispatch: merge window reconcile: GitHub answered not found for a pull request whose row holds the parent's pull request and that the window does not list; the read stays owed",
+			r.logger.Info("dispatch: merge window reconcile: GitHub answered not found for a pull request whose row holds the parent's pull request, where the window holds no facts of that number; the read stays owed",
 				"repo", read.headRepo, "number", read.number)
 		case !attributed:
 			r.logger.Warn("dispatch: merge window reconcile: GitHub answered a pull request an issue link changed with nothing to attribute",
