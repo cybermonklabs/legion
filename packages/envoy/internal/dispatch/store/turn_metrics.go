@@ -25,6 +25,7 @@ type turnMetrics struct {
 	most            map[string]time.Duration
 	holdsEnded      *metrics.FixedCounter
 	holdsEndedAgain *metrics.FixedCounter
+	lastEndedAgain  *metrics.FixedGauge
 	holdsPassed     *metrics.FixedCounter
 	longWaits       *metrics.FixedCounter
 }
@@ -57,6 +58,10 @@ func (p *Pool) RegisterTurnMetrics(registry *metrics.Registry) {
 			"Steps of the server that were stopped because they kept their locks for as long as they may, by step.", steps),
 		holdsEndedAgain: registry.NewFixedCounter("envoy_dispatch_background_holds_ended_again_total",
 			"The third such end in a row for one item of the step's work, or for a step that works on a batch, and each one after it, by step.", steps),
+		// A collector can drop the first sample of a counter and count from there, so an end before
+		// the first scrape of a process shows only in a gauge.
+		lastEndedAgain: registry.NewFixedGauge("envoy_dispatch_background_last_hold_ended_again_timestamp_seconds",
+			"When this process last counted an end in envoy_dispatch_background_holds_ended_again_total, by step; 0 for never.", steps),
 		holdsPassed: registry.NewFixedCounter("envoy_dispatch_background_holds_passed_total",
 			"Steps that kept their locks for longer than 5 s, by step.", steps),
 		longWaits: registry.NewFixedCounter("envoy_dispatch_background_long_waits_total",
@@ -90,13 +95,14 @@ func (m *turnMetrics) placesInUse(places int) {
 	}
 }
 
-func (m *turnMetrics) holdEnded(step string, inARow int) {
+func (m *turnMetrics) holdEnded(step string, inARow int, at time.Time) {
 	if m == nil {
 		return
 	}
 	m.holdsEnded.Inc(step)
 	if inARow >= 3 {
 		m.holdsEndedAgain.Inc(step)
+		m.lastEndedAgain.Set(float64(at.UnixMilli())/1000, step)
 	}
 }
 

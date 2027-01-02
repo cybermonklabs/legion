@@ -358,29 +358,6 @@ func copyMovedPostsBatch(ctx context.Context, pool *Pool, patience time.Duration
 	return result, attempts, err
 }
 
-// InMovedPostsBatch runs batch in a transaction that it commits, under the bound of a batch of the
-// copy of the moved posts: a wait for a lock past half a second, a deadlock, or ErrLockBound from
-// batch gives back every lock the transaction holds and runs batch again in a new one, for a minute
-// at most (movedPostsPatience). batch takes its locks within MovedPostsLockBound. of names what the
-// batch is a part of, for the log and the error.
-func InMovedPostsBatch(ctx context.Context, pool *Pool, of string, batch func(tx pgx.Tx) error) error {
-	_, err := retryMovedPostsBatch(ctx, of, movedPostsPatience, func() error {
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, movedPostsBatchLockTimeout); err != nil {
-			return fmt.Errorf("bound the lock waits of a batch of %s: %w", of, err)
-		}
-		if err := batch(tx); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
-	})
-	return err
-}
-
 func retryMovedPostsBatch(ctx context.Context, of string, patience time.Duration, try func() error) (attempts int, err error) {
 	began, pause := time.Now(), movedPostsCopyLockRetry
 	for attempt := 1; ; attempt++ {

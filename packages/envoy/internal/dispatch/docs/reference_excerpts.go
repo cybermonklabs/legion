@@ -554,6 +554,10 @@ func planReplacement(ctx context.Context, tx pgx.Tx, fromKind, fromID string, fo
 
 const ExcerptsOwedChannel = "dispatch_excerpts_owed"
 
+// referenceExcerptWrites is how many references of a document one step writes the excerpts of, so that it
+// ends well within the time that it may keep its locks.
+const referenceExcerptWrites = 10_000
+
 const (
 	referenceExcerptBatch        = 20
 	referenceExcerptRetryCeiling = 6 * time.Hour
@@ -579,7 +583,7 @@ func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases 
 
 func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule excerptSchedule) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	marked := false
+	restarted, marked := false, false
 	duty.RunWokenFenced(ctx, duty.WokenLoop{
 		Lease:  ReferenceExcerptLease,
 		Leases: leases,
@@ -590,11 +594,18 @@ func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases 
 		Clock:  s.clock,
 		Hooks:  s.serviceSeams.excerptHooks(),
 		Pass: func(ctx context.Context) time.Time {
+			ctx = store.WithBackgroundPass(ctx)
+			if !restarted {
+				err := refs.RestartExcerptBackoffsAt(ctx, fencedExecer{s.store.Pool}, schedule.retryBase, s.excerptMoment())
+				if restarted = err == nil; !restarted && ctx.Err() == nil {
+					s.log().Error("dispatch: restart the waits of the deferred reference excerpts", "error", err)
+				}
+			}
 			if !marked {
 				marked = s.markStaleExcerpts(ctx)
 			}
 			next := s.reconcileExcerptPass(ctx, schedule)
-			if retry := s.clock.Now().Add(schedule.retryBase); !marked && (next.IsZero() || retry.Before(next)) {
+			if retry := s.clock.Now().Add(schedule.retryBase); !(restarted && marked) && (next.IsZero() || retry.Before(next)) {
 				return retry
 			}
 			return next
@@ -796,59 +807,69 @@ const (
 )
 
 func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, loaded DocumentStamp, schema pmdoc.Schema) (excerptRecordOutcome, error) {
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return excerptRecorded, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	owner, _, err := lockArtifactOwner(ctx, tx, document.FromID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return excerptSkipped, nil
-		}
-		return excerptRecorded, err
-	}
-	s.serviceSeams.runAfterExcerptLock(document.FromID)
-	if owner.Retired {
-		return excerptSkipped, nil
-	}
-	latest, err := versions.NewestNumber(ctx, tx, document.FromID)
-	if err != nil {
-		return excerptRecorded, err
-	}
-	if latest > document.Version {
-		return excerptSkipped, nil
-	}
-	stored, stamp, declared, digest, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
-	if err != nil {
-		return excerptRecorded, err
-	}
-	if stored == nil {
-		return excerptReadMismatch, nil
-	}
-	reading := &versionReading{Stored: versions.Stored{Number: document.Version, Text: *stored, RendererVersion: stamp, SchemaVersion: declared}, digest: digest}
-	if cut != nil && !reading.holdsUnder(schema, *cut) {
-		var cursor int64
-		if err := tx.QueryRow(ctx, `
-			select doc_update_version from artifact_versions where artifact_id = $1 and number = $2
-		`, document.FromID, document.Version).Scan(&cursor); err != nil {
-			return excerptRecorded, fmt.Errorf("read the stored update that version %d of %s holds: %w", document.Version, document.FromID, err)
-		}
-		if !olderRendering(reading, cursor, loaded) {
-			return excerptReadMismatch, nil
-		}
-		if changed, err := contentChangedSinceVersion(ctx, tx, document.FromID, cursor); err != nil || changed {
-			return excerptReadMismatch, err
+	for {
+		outcome, more, err := s.recordExcerptBatch(ctx, document, excerpts, cut, loaded, schema)
+		if err != nil || !more {
+			return outcome, err
 		}
 	}
-	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {
-		return excerptRecorded, err
+}
+
+func (s *Service) recordExcerptBatch(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, loaded DocumentStamp, schema pmdoc.Schema) (outcome excerptRecordOutcome, more bool, err error) {
+	outcome = excerptSkipped
+	err = s.underDocumentLock(ctx, "reference-excerpts", document.FromID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner, _ bool) (documentWork, error) {
+		s.serviceSeams.runAfterExcerptLock(document.FromID)
+		if owner.Retired {
+			return documentLeft, nil
+		}
+		latest, err := versions.NewestNumber(ctx, tx, document.FromID)
+		if err != nil || latest > document.Version {
+			return documentLeft, err
+		}
+		stored, stamp, declared, digest, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
+		if err != nil {
+			return documentLeft, err
+		}
+		if stored == nil {
+			outcome = excerptReadMismatch
+			return documentLeft, nil
+		}
+		reading := &versionReading{Stored: versions.Stored{Number: document.Version, Text: *stored, RendererVersion: stamp, SchemaVersion: declared}, digest: digest}
+		if cut != nil && !reading.holdsUnder(schema, *cut) {
+			if older, err := isUnchangedOlderRendering(ctx, tx, document, reading, loaded); err != nil || !older {
+				outcome = excerptReadMismatch
+				return documentLeft, err
+			}
+		}
+		_, left, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts, s.excerptBatchSize)
+		if err != nil {
+			return documentLeft, err
+		}
+		if s.overtaken(document.FromID, schema) {
+			outcome = excerptOvertaken
+			return documentLeft, nil
+		}
+		outcome, more = excerptRecorded, left
+		if left {
+			return documentPart, nil
+		}
+		return documentDone, nil
+	})
+	return outcome, more, err
+}
+
+// isUnchangedOlderRendering says that an older build wrote the text of the version in other words, and that no
+// edit changed the document since.
+func isUnchangedOlderRendering(ctx context.Context, tx pgx.Tx, document refs.ExcerptDrift, reading *versionReading, loaded DocumentStamp) (bool, error) {
+	var cursor int64
+	if err := tx.QueryRow(ctx, `
+		select doc_update_version from artifact_versions where artifact_id = $1 and number = $2
+	`, document.FromID, document.Version).Scan(&cursor); err != nil {
+		return false, fmt.Errorf("read the stored update that version %d of %s holds: %w", document.Version, document.FromID, err)
 	}
-	if s.overtaken(document.FromID, schema) {
-		return excerptOvertaken, nil
+	if !olderRendering(reading, cursor, loaded) {
+		return false, nil
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return excerptRecorded, err
-	}
-	return excerptRecorded, nil
+	changed, err := contentChangedSinceVersion(ctx, tx, document.FromID, cursor)
+	return !changed, err
 }

@@ -1245,8 +1245,8 @@ func membershipReasons(t *testing.T, database *store.Store) map[string]string {
 	return reasons
 }
 
-// TestTheWindowMembershipRepairEndsBesideADocumentTheIndexLeavesOwed: ordinary indexing refuses a live
-// text that is not the latest version, and no settlement brings a removed document's text into one.
+// TestTheWindowMembershipRepairEndsBesideADocumentTheIndexLeavesOwed: ordinary indexing refuses a version that
+// neither the live text nor the version's own text gives, and no settlement writes another one.
 func TestTheWindowMembershipRepairEndsBesideADocumentTheIndexLeavesOwed(t *testing.T) {
 	t.Parallel()
 	const edited = "Ship it.\n\nAn edit that no version has.\n"
@@ -1266,12 +1266,17 @@ func TestTheWindowMembershipRepairEndsBesideADocumentTheIndexLeavesOwed(t *testi
 			settle(t, database, document)
 			return document
 		}},
-		{name: "a text that is no version", reason: refusedLiveText, make: func(t *testing.T, database *store.Store, service *Service) string {
+		{name: "a text that is no version, beside a version that does not parse", reason: refusedLiveText, make: func(t *testing.T, database *store.Store, service *Service) string {
+			document := createOwedDocument(t, database, service, "CORE-1", "", "other", edited, ":::callout{#b7 kind=\"note\" title=\"T\"}\n## Inside\n")
+			settle(t, database, document)
+			return document
+		}},
+		{name: "a text that is no version", index: true, make: func(t *testing.T, database *store.Store, service *Service) string {
 			document := createOwedDocument(t, database, service, "CORE-1", "", "other", edited, "Ship it.\n")
 			settle(t, database, document)
 			return document
 		}},
-		{name: "a removed document with an unsettled edit", reason: refusedLiveText, make: func(t *testing.T, database *store.Store, service *Service) string {
+		{name: "a removed document with an unsettled edit", index: true, make: func(t *testing.T, database *store.Store, service *Service) string {
 			document := createOwedDocument(t, database, service, "CORE-1", "", "other", edited, "Ship it.\n")
 			removed(t, database, document)
 			return document

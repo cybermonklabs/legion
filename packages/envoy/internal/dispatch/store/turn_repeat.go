@@ -22,7 +22,7 @@ type keptPlace struct {
 // KeepPlaceForRepeat marks ctx as that of a step that runs again, in a new transaction, for as long
 // as again answers true. A write of the step (Pool.BeginInTurn) that ends uncommitted while again is
 // true keeps its place in line until the next write of the step has its turn, so no writer of this
-// process that came later goes between the two. One that needs none of the step's documents
+// process that came later goes between the two. A write that needs none of the step's documents
 // (ClaimDocument) can, while the repeat loads its document (Pool.BeginInTurnLoading) or an earlier
 // write reads one that the step needs. One that came earlier and gave way can go between them,
 // because the repeat can wait for it. The caller calls release once the step runs no more.

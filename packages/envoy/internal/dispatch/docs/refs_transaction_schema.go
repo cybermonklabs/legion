@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // errIndexSchemaOvertaken answers an index that a block schema install overtook before its commit: it
@@ -36,9 +37,25 @@ func (s *Service) beginIndexTransaction(ctx context.Context) (pgx.Tx, error) {
 	return FenceTransactionSchema(ctx, tx), nil
 }
 
+// indexSteps runs the steps of an index, each of which commits only under the block schema of its index
+// (underIndexSchema).
+type indexSteps struct{ pool *store.Pool }
+
+func (steps indexSteps) InBackground(ctx context.Context, step store.BackgroundStep) error {
+	work := step.Work
+	step.Work = func(ctx context.Context, tx pgx.Tx) error {
+		tx = FenceTransactionSchema(ctx, tx)
+		if err := work(ctx, tx); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	return steps.pool.InBackground(ctx, step)
+}
+
 func (s *Service) reindexOwed(ctx context.Context, source refs.Owed) (bool, error) {
 	indexed, err := underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
-		return refs.ReindexOwed(ctx, s.beginIndexTransaction, source, s.origins)
+		return refs.ReindexOwed(ctx, indexSteps{s.store.Pool}, source, s.origins)
 	})
 	if errors.Is(err, errIndexSchemaOvertaken) {
 		return false, nil
@@ -48,7 +65,7 @@ func (s *Service) reindexOwed(ctx context.Context, source refs.Owed) (bool, erro
 
 func (s *Service) indexOwedItemBlocks(ctx context.Context, item refs.OwedItemBlock) (bool, error) {
 	indexed, err := underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
-		return refs.IndexOwedItemBlocks(ctx, s.beginIndexTransaction, item, s.origins)
+		return refs.IndexOwedItemBlocks(ctx, indexSteps{s.store.Pool}, item, s.origins)
 	})
 	if errors.Is(err, errIndexSchemaOvertaken) {
 		return false, nil
@@ -64,6 +81,6 @@ func (s *Service) seedOneSourceBatch(ctx context.Context, limit int) (refs.OneSo
 
 func (s *Service) reindexScopeSource(ctx context.Context, kind, id string, change refs.ScopeChange) (bool, error) {
 	return underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
-		return refs.ReindexScopeSource(ctx, s.store.Pool, s.beginIndexTransaction, kind, id, s.origins, change)
+		return refs.ReindexScopeSource(ctx, s.store.Pool, indexSteps{s.store.Pool}, kind, id, s.origins, change)
 	})
 }

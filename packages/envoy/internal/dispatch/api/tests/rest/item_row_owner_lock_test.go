@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -796,7 +797,9 @@ func readyDirectPostTake(t *testing.T) apitest.LockedItemWrite {
 
 func directPostDrain(t *testing.T, rig *testserver.DirectPostRig, post, writes string, drain func(ctx context.Context, pool *store.Pool) (bool, error)) apitest.LockedItemWrite {
 	t.Helper()
-	callStore, pid := testserver.OneConnectionStore(t, (*api.ServerDepsForTest(rig.Served)))
+	config, trace := api.ServerDepsForTest(rig.Served).Store.Pool.Config(), &apitest.StatementTrace{}
+	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, trace)
+	callStore, pid := apitest.OneConnectionStoreOn(t, config)
 	var wrote bool
 	var drainErr error
 	return apitest.LockedItemWrite{
@@ -813,6 +816,7 @@ func directPostDrain(t *testing.T, rig *testserver.DirectPostRig, post, writes s
 				t.Fatalf("the drain of the direct post once its row was released wrote %v, error %v; want it written", wrote, drainErr)
 			}
 		},
+		Tried: func(t *testing.T) { apitest.AwaitDirectPostAttempt(t, trace) },
 	}
 }
 
@@ -830,7 +834,7 @@ func readyDirectPostFormsDrain(t *testing.T) apitest.LockedItemWrite {
 	owed := refs.Owed{Queue: refs.RefsFormsOwed, Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}
 	return directPostDrain(t, rig, post, "the post's index, whose forms row it settles",
 		func(ctx context.Context, pool *store.Pool) (bool, error) {
-			return refs.ReindexOwed(ctx, pool.Begin, owed, api.ServerDepsForTest(rig.Served).Origins)
+			return refs.ReindexOwed(ctx, pool, owed, api.ServerDepsForTest(rig.Served).Origins)
 		})
 }
 
@@ -843,7 +847,7 @@ func readyDirectPostItemBlocksDrain(t *testing.T) apitest.LockedItemWrite {
 	}
 	return directPostDrain(t, rig, post, "the post's blocks and block state",
 		func(ctx context.Context, pool *store.Pool) (bool, error) {
-			return refs.IndexOwedItemBlocks(ctx, pool.Begin, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, api.ServerDepsForTest(rig.Served).Origins)
+			return refs.IndexOwedItemBlocks(ctx, pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, api.ServerDepsForTest(rig.Served).Origins)
 		})
 }
 

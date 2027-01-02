@@ -109,7 +109,7 @@ func TestTheWindowPassWaitsForTheRoomOfAnUnchangedDocument(t *testing.T) {
 type beforeTheOwnerLock struct{ act func() }
 
 func (b beforeTheOwnerLock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, store.OwnerLockStatement) {
+	if strings.Contains(data.SQL, store.OwnerLockStatement) || strings.Contains(data.SQL, store.OwnerLockTryStatement) {
 		b.act()
 	}
 	return ctx
@@ -172,17 +172,19 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 		change   string
 		opened   bool
 		indexed  bool
+		// Excerpts are read from the live document, so they are recorded only where its text is the version's.
+		excerpts bool
 	}{
-		{name: "a field that an older build wrote in another way", stored: older, renderer: 10, indexed: true},
-		{name: "a text of this build that reads back in another way", stored: older, renderer: pmdoc.RendererVersion},
-		{name: "a later update that changed no content", stored: older, renderer: 10, change: laterUpdateAlone, indexed: true},
-		{name: "a later update that changed the content", stored: older, renderer: 10, change: laterChangeOfContent},
-		{name: "a document cut back to before its version", stored: older, renderer: 10,
+		{name: "a field that an older build wrote in another way", stored: older, renderer: 10, indexed: true, excerpts: true},
+		{name: "a text of this build that reads back in another way", stored: older, renderer: pmdoc.RendererVersion, indexed: true},
+		{name: "a later update that changed no content", stored: older, renderer: 10, change: laterUpdateAlone, indexed: true, excerpts: true},
+		{name: "a later update that changed the content", stored: older, renderer: 10, change: laterChangeOfContent, indexed: true},
+		{name: "a document cut back to before its version", stored: older, renderer: 10, indexed: true,
 			change: `update artifact_versions set doc_update_version = doc_update_version + 1 where artifact_id = $1`},
-		{name: "a document that an open room answers", stored: older, renderer: 10, opened: true,
+		{name: "a document that an open room answers", stored: older, renderer: 10, opened: true, indexed: true,
 			change: `with unchanged as (update doc_updates set content_changed = false where artifact_id = $1)
 				update artifact_versions set doc_update_version = 0 where artifact_id = $1`},
-		{name: "a text of a newer build that reads back in another way", stored: older, renderer: pmdoc.RendererVersion + 1},
+		{name: "a text of a newer build that reads back in another way", stored: older, renderer: pmdoc.RendererVersion + 1, indexed: true},
 		{name: "a text that this build cannot read, with no schema declared", stored: older + "\n:::future_block{#later}\nBody.\n:::\n", renderer: 10},
 		{name: "a version of a newer build whose schema this build does not read", stored: older, renderer: 10,
 			change: fmt.Sprintf(`insert into artifact_version_forms (version_id, schema_version)
@@ -235,7 +237,7 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 				t.Fatalf("read the document: %v", err)
 			}
 			want := excerptReadMismatch
-			if c.indexed {
+			if c.excerpts {
 				want = excerptRecorded
 			}
 			if recorded, err := service.recordReconciledExcerpts(ctx, refs.ExcerptDrift{FromID: document, Version: version}, nil,

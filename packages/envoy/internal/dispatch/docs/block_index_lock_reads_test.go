@@ -16,12 +16,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type ownerLockTracer struct {
 	mu   sync.Mutex
 	open map[*pgx.Conn]ownerLockHold
 	done []ownerLockHold
+	// beforeStatement runs before each statement is noted and sent.
+	beforeStatement func(statement string)
 }
 
 type ownerLockHold struct {
@@ -44,7 +47,7 @@ func (u *ownerLockTracer) sent(conn *pgx.Conn, statements ...string) {
 		case locked:
 			hold.statements = append(hold.statements, statement)
 			u.open[conn] = hold
-		case strings.Contains(statement, store.OwnerLockStatement):
+		case strings.Contains(statement, "public.owner_lock("):
 			if u.open == nil {
 				u.open = map[*pgx.Conn]ownerLockHold{}
 			}
@@ -54,6 +57,9 @@ func (u *ownerLockTracer) sent(conn *pgx.Conn, statements ...string) {
 }
 
 func (u *ownerLockTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if u.beforeStatement != nil {
+		u.beforeStatement(data.SQL)
+	}
 	u.sent(conn, data.SQL)
 	return ctx
 }
@@ -62,6 +68,9 @@ func (*ownerLockTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuery
 
 func (u *ownerLockTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, queued := range data.Batch.QueuedQueries {
+		if u.beforeStatement != nil {
+			u.beforeStatement(queued.SQL)
+		}
 		u.sent(conn, queued.SQL)
 	}
 	return ctx
@@ -138,5 +147,34 @@ func TestAPassReadsAndRendersBeforeItTakesTheLock(t *testing.T) {
 		if event.MatchString(strings.ReplaceAll(statement, ownEvents, "")) && !appends.MatchString(statement) {
 			t.Errorf("under the lock, the pass reads an event:\n%s", statement)
 		}
+	}
+}
+
+// nodeReads notes the blocks whose pages a statement reads by their node, until an owner's lock is asked for.
+type nodeReads struct {
+	ownerLockTracer
+	beforeLock []string
+}
+
+func (r *nodeReads) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "b.node_id = added.node") && !r.asked() {
+		for _, arg := range data.Args {
+			blocks, _ := arg.([]string)
+			r.beforeLock = append(r.beforeLock, blocks...)
+		}
+	}
+	return r.ownerLockTracer.TraceQueryStart(ctx, conn, data)
+}
+
+func TestAPassReadsThePagesOfTheListedBlocksBeforeItTakesTheLock(t *testing.T) {
+	t.Parallel()
+	database, writer := batchService(t)
+	d := newBatchedDocument(t, database, writer, "read-ahead", "A paragraph.\n\n"+requirements(3))
+	reads := &nodeReads{}
+	d.watch(blockIndexProcess(t, storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = reads }), ""))
+	d.requirePass(testwait.Context(t), t, "the first index")
+	slices.Sort(reads.beforeLock)
+	if want := []string{"r0", "r1", "r2"}; !slices.Equal(reads.beforeLock, want) {
+		t.Errorf("before the lock, the pass read the pages of the blocks %v, want those of the %d requirements: %v", reads.beforeLock, len(want), want)
 	}
 }

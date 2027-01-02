@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -104,6 +105,27 @@ func formsOwedFixture(t *testing.T) pgx.Tx {
 	return tx
 }
 
+// inTx runs a step of the server inside the transaction of a test.
+type inTx struct{ pgx.Tx }
+
+func (tx inTx) InBackground(ctx context.Context, step store.BackgroundStep) error {
+	nested, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer nested.Rollback(ctx)
+	if err := step.Opening(ctx, nested, 0); err != nil {
+		return err
+	}
+	if err := step.Work(ctx, nested); err != nil {
+		return err
+	}
+	if err := nested.Commit(ctx); !errors.Is(err, pgx.ErrTxClosed) {
+		return err
+	}
+	return nil
+}
+
 func execAll(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -120,7 +142,7 @@ func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
 	if err != nil || len(listed) != 1 || listed[0].Kind != kind || listed[0].ID != id || listed[0].Queue != queue {
 		t.Fatalf("list what %s owes = %#v (%v), want the %s alone, of that queue", queue.Table(), listed, err, kind)
 	}
-	if indexed, err := ReindexOwed(ctx, tx.Begin, listed[0], testOrigins); err != nil || !indexed {
+	if indexed, err := ReindexOwed(ctx, inTx{tx}, listed[0], testOrigins); err != nil || !indexed {
 		t.Fatalf("re-index the %s = %v (%v), want it indexed", kind, indexed, err)
 	}
 }
@@ -377,7 +399,7 @@ func TestAnOlderBuildsAnswerLeavesTheAskOwed(t *testing.T) {
 	if err != nil || len(listed) != 1 || listed[0].ID != ask.ID {
 		t.Fatalf("list what the forms queue owes = %#v (%v), want the ask", listed, err)
 	}
-	if indexed, err := ReindexOwed(ctx, tx.Begin, listed[0], testOrigins); err != nil || !indexed {
+	if indexed, err := ReindexOwed(ctx, inTx{tx}, listed[0], testOrigins); err != nil || !indexed {
 		t.Fatalf("drain the ask = %v (%v), want it indexed", indexed, err)
 	}
 	if got := askPartTargets(t, tx, ask.ID); !slices.Equal(got, []Target{cite, cite}) {
@@ -537,7 +559,7 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 			t.Fatalf("leave the ask as an older build's re-index does: %v", err)
 		}
 	}
-	if indexed, err := IndexOwedItemBlocks(ctx, tx.Begin, OwedItemBlock{Kind: ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
+	if indexed, err := IndexOwedItemBlocks(ctx, inTx{tx}, OwedItemBlock{Kind: ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
 		t.Fatalf("block-index the owed ask = %v (%v), want it indexed", indexed, err)
 	}
 	if edges := edgesFrom(t, tx, "ask", ask.ID); !slices.Equal(edges, []string{"issue CORE-2"}) {
@@ -576,7 +598,7 @@ func TestTheFormsQueueDrainReindexesWithThisBuildsGrammar(t *testing.T) {
 		t.Fatalf("owed = %#v, want the comment alone, of the forms queue", listed)
 	}
 
-	if indexed, err := ReindexOwed(ctx, database.Pool.Begin, listed[0], testOrigins); err != nil || !indexed {
+	if indexed, err := ReindexOwed(ctx, database.Pool, listed[0], testOrigins); err != nil || !indexed {
 		t.Fatalf("re-index the comment = %v (%v), want it indexed", indexed, err)
 	}
 
@@ -600,7 +622,7 @@ func TestTheFormsQueueDrainReindexesWithThisBuildsGrammar(t *testing.T) {
 	`, moved); err != nil {
 		t.Fatalf("move the comment's enqueued_at: %v", err)
 	}
-	if indexed, err := ReindexOwed(ctx, database.Pool.Begin, listed[0], testOrigins); err != nil || indexed {
+	if indexed, err := ReindexOwed(ctx, database.Pool, listed[0], testOrigins); err != nil || indexed {
 		t.Fatalf("re-index a comment a write moved = %v (%v), want it left owed", indexed, err)
 	}
 	if owed := formsOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + moved}) {
@@ -674,7 +696,7 @@ func TestTheFormsQueueDrainOfAGoneSourceLeavesNothingOwed(t *testing.T) {
 		t.Fatalf("list what the forms queue owes = %#v (%v), want the gone comment", listed, err)
 	}
 
-	if indexed, err := ReindexOwed(ctx, database.Pool.Begin, listed[0], testOrigins); err != nil || !indexed {
+	if indexed, err := ReindexOwed(ctx, database.Pool, listed[0], testOrigins); err != nil || !indexed {
 		t.Fatalf("drain the gone comment = %v (%v), want it drained", indexed, err)
 	}
 
@@ -753,7 +775,7 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 		t.Fatalf("the bootstrap decisions queue holds %v after rebuild-refs, want the comment alone, as the live one does", owed)
 	}
 
-	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, OwedItemBlock{Kind: ItemComment, ID: comment}, testOrigins); err != nil || !indexed {
+	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool, OwedItemBlock{Kind: ItemComment, ID: comment}, testOrigins); err != nil || !indexed {
 		t.Fatalf("block-index the comment = %v (%v), want it indexed", indexed, err)
 	}
 	if edges := blockEdgesOf(t, database.Pool, "comment_block_refs", "comment_id", comment); len(edges) != 1 {

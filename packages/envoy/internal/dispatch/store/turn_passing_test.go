@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,6 +56,153 @@ func TestAWriteOfAFreeIssueGoesWhileTwoStepsWaitBeforeIt(t *testing.T) {
 	requireStep(t, "the second step", second)
 	release()
 	requireStep(t, "the first step", first)
+	process.requireNobodyLeft()
+}
+
+func TestTheWritesThatWaitWhenAStepEndsGoBeforeTheStepsBehindIt(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "step-ends", defaultTurnLimits)
+	var mu sync.Mutex
+	var went []string
+	goes := func(what string) {
+		mu.Lock()
+		defer mu.Unlock()
+		went = append(went, what)
+	}
+	works, let := make(chan struct{}), make(chan struct{})
+	endFirst := sync.OnceFunc(func() { close(let) })
+	t.Cleanup(endFirst)
+	start := func(what string, giveWay time.Duration, work func()) <-chan error {
+		return process.startStep(turnBackground(t), BackgroundStep{
+			Name: "role-copies", GiveWay: giveWay, Opening: lockAtMost(issues),
+			Work: func(context.Context, pgx.Tx) error { goes(what); work(); return nil },
+		})
+	}
+	steps := []<-chan error{start("step 1", 0, func() { close(works); <-let })}
+	testwait.Receive(t, "step 1 to work", works)
+	for _, what := range []string{"step 2", "step 3"} {
+		steps = append(steps, start(what, -1, func() {}))
+		process.awaitCounts(what, turnCounts{inMemory: len(steps) - 1, working: 1})
+	}
+	var writes sync.WaitGroup
+	for index, what := range []string{"write 1", "write 2"} {
+		write := process.start(turnRequestContext(t), what, lockEach(issues[0]))
+		process.awaitCounts(what, turnCounts{inMemory: len(steps) + index, working: 1})
+		writes.Go(func() {
+			got := <-write
+			if got.err != nil {
+				t.Errorf("%s: %v", what, got.err)
+				return
+			}
+			goes(what)
+			if err := got.tx.Commit(context.Background()); err != nil {
+				t.Errorf("commit %s: %v", what, err)
+			}
+		})
+	}
+	endFirst()
+	for index, step := range steps {
+		requireStep(t, fmt.Sprintf("step %d", index+1), step)
+	}
+	writes.Wait()
+	if want := []string{"step 1", "write 1", "write 2", "step 2", "step 3"}; !slices.Equal(went, want) {
+		t.Errorf("the turns went in the order %q, want %q", went, want)
+	}
+	process.requireNobodyLeft()
+}
+
+func TestNoWriteOfAnotherProcessWaitsForTwoLaterBatches(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		subject func(batch int) string
+		hold    time.Duration
+	}{
+		{"of one item", func(int) string { return "one document" }, 0},
+		{"of an item each that keeps its locks for long", func(batch int) string { return fmt.Sprintf("document %d", batch) }, defaultTurnLimits.Hold / 5},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database, issues := openTestStore(t), turnIssues(1)
+			worker := newTurnProcess(t, database, "batches-worker", defaultTurnLimits)
+			api := newTurnProcess(t, database, "batches-api", defaultTurnLimits)
+			pass := WithBackgroundPass(turnBackground(t))
+			backgroundPassOf(pass).gaveWay.Store(int64(defaultTurnLimits.GiveWay))
+			var batches atomic.Int32
+			var writes sync.WaitGroup
+			write := func(what string) {
+				tx, err := api.pool.BeginInTurn(turnRequestContext(t), lockEach(issues[0]))
+				if err != nil {
+					t.Errorf("%s: %v", what, err)
+					return
+				}
+				if later := batches.Load() - 1; later > 1 {
+					t.Errorf("%s waited for %d batches that it did not find at the lock, want 1 at most", what, later)
+				}
+				time.Sleep(50 * time.Millisecond)
+				if err := tx.Commit(context.Background()); err != nil {
+					t.Errorf("commit %s: %v", what, err)
+				}
+			}
+			for batch := range 4 {
+				if err := worker.pool.InBackground(pass, BackgroundStep{
+					Name: "block-index", Subject: test.subject(batch), Opening: lockAtMost(issues),
+					Work: func(context.Context, pgx.Tx) error {
+						if batches.Add(1) == 1 {
+							for index := range 3 {
+								writes.Go(func() { write(fmt.Sprintf("write %d", index+1)) })
+							}
+							api.awaitCounts("the three writes", turnCounts{inLine: 1, inMemory: 2})
+						}
+						time.Sleep(test.hold)
+						return nil
+					},
+				}); err != nil {
+					t.Fatalf("batch %d: %v", batch+1, err)
+				}
+			}
+			writes.Wait()
+			worker.requireNobodyLeft()
+			api.requireNobodyLeft()
+		})
+	}
+}
+
+func TestAStepGoesOnceItFoundTheLockOfAnotherProcessFreeTwoTimesInARow(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "step-looks-again", defaultTurnLimits)
+	for _, test := range []struct {
+		name string
+		held bool
+		want int32
+	}{
+		{"a lock that another process held", true, 2},
+		{"a lock that was free from the start", false, 1},
+	} {
+		release, found := func() {}, make(chan struct{})
+		if test.held {
+			release = holdOutside(t, database, issues...)
+		}
+		var free atomic.Int32
+		finds := sync.OnceFunc(func() { close(found) })
+		lock := lockAtMost(issues)
+		step := process.startStep(turnBackground(t), BackgroundStep{Name: "role-copies", Work: noWork, Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
+			defer finds()
+			err := lock(ctx, tx, most)
+			if err == nil {
+				free.Add(1)
+			}
+			return err
+		}})
+		testwait.Receive(t, "the step to try "+test.name, found)
+		release()
+		requireStep(t, "the step", step)
+		if got := free.Load(); got != test.want {
+			t.Errorf("the step went after it found %s free %d times, want %d", test.name, got, test.want)
+		}
+	}
 	process.requireNobodyLeft()
 }
 

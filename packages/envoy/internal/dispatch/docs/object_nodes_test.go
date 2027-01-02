@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -122,7 +125,9 @@ func TestTwoObjectPassesAtOnceStateANodeAsOnePassDoes(t *testing.T) {
 				release := holdNodeWrites(t, database)
 				ended := make(chan error, passes)
 				for range passes {
-					process := blockIndexProcess(t, database, "")
+					process := blockIndexProcess(t, storetest.Reopened(t, database, func(*pgxpool.Config) {}), "")
+					// The second pass must stand in the lock's queue before the first one's hold ends.
+					quickRounds(process)
 					go func() {
 						_, err := process.ReconcileObjectNodes(ctx)
 						ended <- err

@@ -135,7 +135,7 @@ func TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `delete from artifacts where ref_key = 'RACE-1/notes-md'`); err != nil {
 		t.Fatalf("remove the document: %v", err)
 	}
-	written, err := writeObjectBatch(ctx, database, kind, nodes)
+	written, _, err := writeObjectBatch(ctx, database, kind, nodes)
 	if err != nil {
 		t.Fatalf("write the batch: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead(t *testing.T) {
 		t.Fatalf("remove bob's document: %v", err)
 	}
 	insertDocument("carol", second)
-	written, err := writeObjectBatch(ctx, database, kind, nodes)
+	written, _, err := writeObjectBatch(ctx, database, kind, nodes)
 	if err != nil {
 		t.Fatalf("write the batch: %v", err)
 	}

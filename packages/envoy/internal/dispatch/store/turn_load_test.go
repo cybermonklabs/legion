@@ -104,6 +104,59 @@ func TestAWriterPassesAnEditOnlyWhileADocumentLoads(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+func TestEachWriteThatWaitsWhenAStepEndsGoesBeforeTheNextStepOfItsPass(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-load-steps", defaultTurnLimits)
+	load := newParkedLoad(issues[0])
+	works, let := make(chan struct{}), make(chan struct{})
+	endFirst := sync.OnceFunc(func() { close(let) })
+	t.Cleanup(func() { endFirst(); load.finish() })
+	var ended atomic.Int32
+	pass := make(chan error, 1)
+	go func() {
+		ctx := WithBackgroundPass(turnBackground(t))
+		for _, work := range []func(){
+			func() { close(works); <-let },
+			func() {
+				if got := ended.Load(); got != 3 {
+					t.Errorf("the next step went after %d of the 3 writes that go before it", got)
+				}
+			},
+		} {
+			if err := process.pool.InBackground(ctx, BackgroundStep{
+				Name: "role-copies", GiveWay: -1, Opening: lockAtMost(issues),
+				Work: func(context.Context, pgx.Tx) error { work(); return nil },
+			}); err != nil {
+				pass <- err
+				return
+			}
+		}
+		pass <- nil
+	}()
+	end := func(write pgx.Tx) {
+		t.Helper()
+		ended.Add(1)
+		requireTurnCommit(t, write)
+	}
+
+	testwait.Receive(t, "the first step to work", works)
+	edit := process.startLoading(turnRequestContext(t), "the edit", load.TurnLoad, lockEach(issues[0]))
+	process.awaitCounts("the edit", turnCounts{inMemory: 1, working: 1})
+	comment := process.start(turnRequestContext(t), "the comment", lockEach(issues[0]))
+	process.awaitCounts("the comment", turnCounts{inMemory: 2, working: 1})
+	endFirst()
+	testwait.Receive(t, "the edit to load", load.reached)
+	commented := process.granted(comment, "the comment while the edit loads")
+	process.awaitCounts("the next step", turnCounts{inMemory: 1, loading: 1, working: 1})
+	end(commented)
+	end(process.begin(turnRequestContext(t), "a comment that came after the step, while the edit loads", issues[0]))
+	load.finish()
+	end(process.granted(edit, "the edit"))
+	requireStep(t, "the pass", pass)
+	process.requireNobodyLeft()
+}
+
 func TestAnEditCountsAmongTheRequestsThatWaitFromItsArrival(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

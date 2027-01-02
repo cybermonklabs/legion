@@ -42,6 +42,9 @@ type windowSource struct {
 	// stand is what documentStand gave at the read, and empty for a document with no version.
 	stand string
 	text  windowText
+	// windows are those that a step has begun to write, and again says that the next step is to go on with them.
+	windows *refs.DocumentWindows
+	again   bool
 }
 
 type windowText struct {
@@ -152,51 +155,80 @@ func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
 	return markdown, blocks, nil
 }
 
-// lockWindowSource answers a document's source with the text of its windows made, under the lock of the
-// document's owner. The match of a large text with its index takes too long to hold that lock, so all of it is
-// read and made before, and replaced says that the document no longer stands as it was read.
-func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings string, liveIDs bool) (source windowSource, err error) {
+// underWindowSource runs work on the source of a document's windows, with their text made, in a step that holds
+// the lock of the document's owner. work answers whether the step keeps what it wrote, and runs again, in a step of
+// its own, after each batch of the windows that is not the last (writeSourceWindows). The match of a large text with
+// its index takes too long to hold that lock, so all of it is read and made before, and replaced says that the
+// document no longer stands as it was read.
+func (s *Service) underWindowSource(ctx context.Context, artifactID, settings string, liveIDs bool, work func(ctx context.Context, source *windowSource) (keep bool, err error)) error {
 	schema := pmdoc.ServedSchema()
 	retired, err := documentRetired(ctx, s.store.Pool, artifactID)
 	gone := errors.Is(err, pgx.ErrNoRows)
 	if err != nil && !gone {
-		return windowSource{}, err
+		return err
 	}
 	if gone || retired {
-		source, err := s.lockWindowOwner(ctx, artifactID, settings)
-		source.schema = schema
-		if err != nil || source.windowless {
-			return source, err
-		}
-		if err := source.tx.Rollback(ctx); err != nil {
-			return windowSource{}, err
+		source := windowSource{schema: schema}
+		if err := s.windowStep(ctx, &source, artifactID, settings, func(ctx context.Context) (bool, error) {
+			if !source.windowless {
+				return false, nil
+			}
+			return work(ctx, &source)
+		}); err != nil || source.windowless {
+			return err
 		}
 	}
-	source, err = s.readWindowSource(ctx, artifactID, liveIDs)
-	if err != nil {
-		return windowSource{}, err
-	}
-	source.schema = schema
-	err = s.lockReadSource(ctx, &source, artifactID, settings)
-	return source, err
-}
-
-// lockReadSource locks the owner of a document that was read before, and says whether the document still stands
-// as it was read.
-func (s *Service) lockReadSource(ctx context.Context, source *windowSource, artifactID, settings string) (err error) {
-	locked, err := s.lockWindowOwner(ctx, artifactID, settings)
+	source, err := s.readWindowSource(ctx, artifactID, liveIDs)
 	if err != nil {
 		return err
 	}
-	source.tx, source.owner, source.windowless = locked.tx, locked.owner, locked.windowless
-	if source.windowless {
-		return nil
-	}
-	defer func() {
-		if err != nil {
-			_ = source.tx.Rollback(ctx)
+	source.schema = schema
+	for source.again = true; source.again; {
+		source.again = false
+		if err := s.windowStep(ctx, &source, artifactID, settings, func(ctx context.Context) (bool, error) {
+			if !source.windowless {
+				if err := s.checkWindowSource(ctx, &source, artifactID); err != nil {
+					return false, err
+				}
+			}
+			return work(ctx, &source)
+		}); err != nil {
+			return err
 		}
-	}()
+	}
+	return nil
+}
+
+func (s *Service) windowStep(ctx context.Context, source *windowSource, artifactID, settings string, work func(ctx context.Context) (keep bool, err error)) error {
+	return s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "search-windows", Subject: artifactID,
+		Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, Settings: settings,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			source.tx, source.windowless = tx, false
+			source.owner, _, err = lockArtifactOwner(ctx, tx, artifactID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				source.windowless = true
+				return nil
+			}
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if !source.windowless && source.owner.Retired {
+				if source.windowless, err = refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID); err != nil {
+					return err
+				}
+			}
+			if keep, err := work(ctx); err != nil || keep {
+				return err
+			}
+			return tx.Rollback(ctx)
+		},
+		Completes: func() bool { return !source.again },
+	})
+}
+
+// checkWindowSource says whether the document that was read before still stands as it was read.
+func (s *Service) checkWindowSource(ctx context.Context, source *windowSource, artifactID string) (err error) {
 	var stand string
 	if err := source.tx.QueryRow(ctx, latestDocumentStand, artifactID).Scan(&stand); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
@@ -212,36 +244,23 @@ func (s *Service) lockReadSource(ctx context.Context, source *windowSource, arti
 	return err
 }
 
-// writeSourceWindows writes the windows of source's document and leaves the last of them to source.tx, for the
-// caller to commit. It commits those before, and lets go of the document's owner after each batch. It answers false
-// where the document changed in between: what it committed stays, and the document stays owed its windows.
-func (s *Service) writeSourceWindows(ctx context.Context, source *windowSource, artifactID, settings string) (stands bool, err error) {
-	windows := refs.NewDocumentWindows(artifactID, source.text.markdown, source.text.blocks)
-	for {
-		last, err := windows.Write(ctx, source.tx)
-		if err != nil {
-			return false, err
-		}
-		if last {
-			return true, nil
-		}
-		// Read before the commit, since another pass can write the row as soon as the owner is free.
-		if err := source.tx.QueryRow(ctx, latestDocumentStand, artifactID).Scan(&source.stand); err != nil {
-			return false, fmt.Errorf("read the stand of %s after a batch of its windows: %w", artifactID, err)
-		}
-		if s.overtaken(artifactID, source.schema) {
-			return false, nil
-		}
-		if err := source.tx.Commit(ctx); err != nil {
-			return false, err
-		}
-		if err := s.lockReadSource(ctx, source, artifactID, settings); err != nil {
-			return false, err
-		}
-		if source.windowless || source.replaced {
-			return false, nil
-		}
+// writeSourceWindows writes the next batch of the windows of source's document to source.tx, and answers whether it
+// was the last. A batch before the last is kept, and the next one comes in another step, so that the document's
+// owner is free in between. Where the document changed by then, what stands is kept too, and the document stays owed
+// its windows.
+func (s *Service) writeSourceWindows(ctx context.Context, source *windowSource, artifactID string) (last bool, err error) {
+	if source.windows == nil {
+		source.windows = refs.NewDocumentWindows(artifactID, source.text.markdown, source.text.blocks)
 	}
+	if last, err = source.windows.Write(ctx, source.tx); err != nil || last {
+		return last, err
+	}
+	// Read before the commit, since another pass can write the row as soon as the owner is free.
+	if err := source.tx.QueryRow(ctx, latestDocumentStand, artifactID).Scan(&source.stand); err != nil {
+		return false, fmt.Errorf("read the stand of %s after a batch of its windows: %w", artifactID, err)
+	}
+	source.again = !s.overtaken(artifactID, source.schema)
+	return false, nil
 }
 
 func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveIDs bool) (source windowSource, err error) {
@@ -281,27 +300,6 @@ func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveI
 	}
 	source.text.markdown, source.text.blocks, source.text.err = source.windowText()
 	return source, nil
-}
-
-func (s *Service) lockWindowOwner(ctx context.Context, artifactID, settings string) (source windowSource, err error) {
-	source.tx, err = s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, settings)
-	if err != nil {
-		return windowSource{}, err
-	}
-	defer func() {
-		if err != nil {
-			_ = source.tx.Rollback(ctx)
-		}
-	}()
-	source.owner, _, err = lockArtifactOwner(ctx, source.tx, artifactID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		source.windowless = true
-		return source, nil
-	}
-	if err == nil && source.owner.Retired {
-		source.windowless, err = refs.SettleUnindexedDocumentWindows(ctx, source.tx, artifactID)
-	}
-	return source, err
 }
 
 const (

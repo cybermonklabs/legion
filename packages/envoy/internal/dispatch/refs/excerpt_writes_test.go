@@ -386,7 +386,7 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 	})
 	leaves("RecordExcerpts at the latest version", func() {
 		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-			if _, err := RecordExcerpts(ctx, tx, current, 2, second.excerpts); err != nil {
+			if _, err := recordAllExcerpts(ctx, tx, current, 2, second.excerpts); err != nil {
 				t.Fatalf("record version 2: %v", err)
 			}
 		})
@@ -733,7 +733,7 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 				case reconciliation:
 					updates = refsUpdatesOf(t, tx, func() {
 						var err error
-						if moved, err = RecordExcerpts(ctx, tx, document, c.version, excerpts); err != nil {
+						if moved, err = recordAllExcerpts(ctx, tx, document, c.version, excerpts); err != nil {
 							t.Fatalf("record version %d: %v", c.version, err)
 						}
 					})
@@ -972,7 +972,7 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 
 	record := func(version int) func(tx pgx.Tx) {
 		return func(tx pgx.Tx) {
-			if _, err := RecordExcerpts(ctx, tx, checked, version, second.excerpts); err != nil {
+			if _, err := recordAllExcerpts(ctx, tx, checked, version, second.excerpts); err != nil {
 				t.Fatalf("record version %d: %v", version, err)
 			}
 		}

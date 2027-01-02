@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -136,9 +137,23 @@ func HoldGateThread(t *testing.T, database *store.Store) GateHold {
 
 func AwaitInboxRowAttempt(t *testing.T, trace *StatementTrace, statement string) uint32 {
 	t.Helper()
-	return testwait.Until(t, "the mark to give up its held row without waiting in Postgres", func() (uint32, bool) {
+	return awaitRowAttempt(t, trace, "the mark", func(sql string) bool { return sql == statement+" nowait" })
+}
+
+// AwaitDirectPostAttempt waits until trace's calls gave up the row of a direct post that another transaction
+// holds (refs.LockCommentOwners), as a step of the server does.
+func AwaitDirectPostAttempt(t *testing.T, trace *StatementTrace) uint32 {
+	t.Helper()
+	return awaitRowAttempt(t, trace, "the step", func(sql string) bool {
+		return strings.Contains(sql, "from comments") && strings.HasSuffix(sql, " nowait")
+	})
+}
+
+func awaitRowAttempt(t *testing.T, trace *StatementTrace, who string, tries func(sql string) bool) uint32 {
+	t.Helper()
+	return testwait.Until(t, who+" to give up its held row without waiting in Postgres", func() (uint32, bool) {
 		for _, event := range trace.Recorded() {
-			if !event.Ended || event.Sql != statement+" nowait" {
+			if !event.Ended || !tries(event.Sql) {
 				continue
 			}
 			var unavailable *pgconn.PgError
