@@ -256,14 +256,16 @@ export function subagentState(counts: readonly CountBucket[], now: number): Char
   if (newest === undefined) return { text: "no agent data", tone: "muted" };
   const peak = Math.max(0, ...counts.map((bucket) => bucket.count));
   const unit = bucketWords(newest.ms);
-  const end = Math.min(now, newest.start + newest.ms);
   if (newest.start <= now && now < newest.start + newest.ms) {
     return {
       text: `${newest.count} at work this ${unit} · peak ${peak} per ${unit}`,
       tone: "muted",
     };
   }
-  return { text: `peak ${peak} per ${unit} · last ${whenWords(end, now)}`, tone: "muted" };
+  return {
+    text: `peak ${peak} per ${unit} · last ${whenWords(newest.start, now)}`,
+    tone: "muted",
+  };
 }
 
 export function subagentsLastAt(counts: readonly CountBucket[], now: number): number | null {
