@@ -88,6 +88,7 @@ export interface KeptWrite {
   readonly subject?: string;
   readonly about?: string;
   readonly done?: readonly string[];
+  readonly signInEnds?: true;
   readonly detail: unknown;
 }
 
@@ -153,6 +154,7 @@ const keptEntryShape = shape.record({
   pressedAt: shape.number,
   request: shape.nullable(keptRequestShape),
   sent: shape.boolean,
+  signInEnds: shape.optional(shape.oneOf(true)),
   state: keptStateShape,
   subject: shape.optional(shape.string),
   target: shape.nullable(shape.string),

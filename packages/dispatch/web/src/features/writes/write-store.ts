@@ -708,6 +708,7 @@ export class Writes {
           isMessageRouteRequest(request))
           ? null
           : request,
+      signInEnds: kept.signInEnds === true,
       takenUpFrom: checks ? { detail, key: kept.key } : undefined,
       write: {
         ...this.#newRow(
