@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Under tmux, the launcher of an Oh My Pi, Claude Code or Codex role in `acp_roles` runs Envoy's own program (`envoy-agent`) beside the agent, as in a pod, where the pane has its agent's own login at the secrets broker (`AGENT_SECRETS_URL`, `AGENT_SECRETS_MACHINE_IDENTITY=pane` with a registrar), the panes' environment sets `ENVOY_URL`, `ENVOY_NATS_URL` and `NATS_AUTH: broker` and no `ENVOY_NATIVE_NATS_URL`, and `envoy-agent` stands beside `legion`.
+  The program then delivers the agent's messages, also those sent while the daemon is down, and serves its live view in Dispatch; the agent's Envoy plugin gets `ENVOY_INBOUND=off`.
+  A role on Codex has no other way to its messages, so the daemon refuses its start where one of these is missing, and says which it needs.
+  A Claude Code role also needs the commands `envoy` and `dispatch` beside `legion`: it then gets no plugin of Envoy's (`claude-envoy`), no plugin directory and no `legion` tool server, and sends with those commands, whose directory the launcher adds at the end of the agent's `PATH`. Otherwise it keeps its plugin, which takes its messages.
+  The launcher lets join the agent only the processes that it started beside it, by the process that the kernel names for each connection and the start of that process. It logs refused connections at most once a minute. A process of the pane's user can still trace or replace `envoy-agent`.
+time: 2027-01-02T08:51:16Z
+custom:
+  Issue: INFRA-8609

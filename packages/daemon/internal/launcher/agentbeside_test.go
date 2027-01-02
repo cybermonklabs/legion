@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -350,5 +353,173 @@ func TestNothingJoinsAnAgentThatCouldOpenTheSocketItself(t *testing.T) {
 	}
 	if text := said.String(); !strings.Contains(text, "no other program can join this agent") {
 		t.Errorf("the launcher's log does not say that nothing can join:\n%s", text)
+	}
+}
+
+const joinClientsEnv = "LEGION_LAUNCHER_TEST_JOIN_CLIENTS"
+
+func init() { mainHelpers[joinClientsEnv] = joinClients }
+
+func joinClients() {
+	said := "unreached"
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		conn, err := net.Dial("unix", os.Getenv(legionacp.SocketVariable))
+		if err != nil {
+			continue
+		}
+		said = "refused"
+		if line, _ := bufio.NewReader(conn).ReadString('\n'); line == "admitted\n" {
+			said = "admitted"
+		}
+		_ = conn.Close()
+		break
+	}
+	file := os.Getenv(joinClientsEnv)
+	text := strings.Join([]string{said, os.Getenv(besideSocketName), os.Getenv(agentSecretsKeyDirVariable)}, " ")
+	if os.WriteFile(file+".part", []byte(text), 0o600) == nil {
+		_ = os.Rename(file+".part", file)
+	}
+	time.Sleep(time.Hour)
+}
+
+func TestInAPaneOnlyTheProgramBesideTheAgentJoinsIt(t *testing.T) {
+	t.Parallel()
+	m, command, env, dir, active := agentOrder(t)
+	m.cfg.PaneDispatch = noPaneLogin
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := filepath.Join(t.TempDir(), "joined")
+	command.Agent.Beside = [][]string{{self}}
+	env = append(env, joinClientsEnv+"="+joined, agentSecretsKeyDirVariable+"=/the/key/of/the/pane")
+	agent := make(chan agentrun.Settings, 1)
+	m.cfg.runAgent = func(ctx context.Context, settings agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon, _ agentrun.Dispatch) error {
+		agent <- settings
+		if settings.Clients == "" || settings.Admit == nil {
+			return fmt.Errorf("the clients join at %q, and the launcher checks them: %t", settings.Clients, settings.Admit != nil)
+		}
+		listener, err := net.Listen("unix", settings.Clients)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = listener.Close() }()
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				if settings.Admit(conn) == nil {
+					_, _ = io.WriteString(conn, "admitted\n")
+				}
+				_ = conn.Close()
+			}
+		}()
+		process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "exec sleep 600"}})
+		if err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return process.End(context.Background())
+	}
+	ctx, end := context.WithCancel(t.Context())
+	defer end()
+	startErr := m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})})
+	settings := <-agent
+	if startErr != nil {
+		t.Fatal(startErr)
+	}
+	private, err := filepath.EvalSymlinks(m.private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(private, agentClientsFile); settings.Clients != want {
+		t.Errorf("the clients of the agent in a pane join at %s, want %s in the launcher's own directory", settings.Clients, want)
+	}
+	socket := filepath.Join(m.private, besideSocketFile)
+	if !slices.Contains(settings.Environment, besideSocketName+"="+socket) {
+		t.Errorf("the agent does not find Envoy's program at %s", socket)
+	}
+	if !untilFile(t, joined) {
+		t.Fatal("the program beside the agent did not say whether it joined")
+	}
+	if said, err := os.ReadFile(joined); err != nil || string(said) != "admitted "+socket+" /the/key/of/the/pane" {
+		t.Errorf("the program beside the agent says %q (%v), want that it joined, with the socket and the key of the pane", said, err)
+	}
+	conn, err := net.Dial("unix", settings.Clients)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := bufio.NewReader(conn).ReadString('\n'); line != "" || !errors.Is(err, io.EOF) {
+		t.Errorf("a process that the launcher did not start beside the agent reads %q (%v), want the close of a refusal", line, err)
+	}
+	end()
+	<-active.runEnded
+}
+
+func TestAProcessThatGotTheNumberOfAProgramBesideTheAgentDoesNotJoin(t *testing.T) {
+	t.Parallel()
+	listener, err := net.Listen("unix", filepath.Join(shortTempDir(t), "c.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	self := os.Getpid()
+	began, err := registry.ProcessStart(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, recorded string
+		joins          bool
+	}{
+		{name: "the program that the launcher started", recorded: began, joins: true},
+		{name: "a later process that the kernel gave the number of the program", recorded: began + "0"},
+		{name: "a program whose start the launcher could not read", recorded: ""},
+	} {
+		b := &besidePrograms{joins: &joiners{processes: map[int]string{self: tc.recorded}}}
+		client, err := net.Dial("unix", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused := b.admit(conn)
+		_, _ = conn.Close(), client.Close()
+		if (refused == nil) != tc.joins {
+			t.Errorf("%s: the launcher answers %v, want that it joins: %t", tc.name, refused, tc.joins)
+		}
+	}
+}
+
+func TestInAPaneTheAgentFindsTheCommandsBesideEnvoysProgram(t *testing.T) {
+	t.Parallel()
+	m := &manager{cfg: Config{PaneDispatch: noPaneLogin, EnvoyProgram: "/opt/tools/envoy-agent"}, private: "/private"}
+	beside := shimwire.LauncherStart{Agent: &shimwire.LauncherAgentOrder{Beside: [][]string{{"/opt/tools/envoy-agent"}}}}
+	for _, tc := range []struct {
+		name    string
+		path    []string
+		command shimwire.LauncherStart
+		want    string
+	}{
+		{name: "a PATH without the directory", path: []string{"PATH=/usr/bin:/bin"}, command: beside, want: "/usr/bin:/bin:/opt/tools"},
+		{name: "a PATH that has it already", path: []string{"PATH=/opt/tools/:/usr/bin"}, command: beside, want: "/opt/tools/:/usr/bin"},
+		{name: "no PATH", command: beside, want: "/opt/tools"},
+		{name: "no program beside the agent", path: []string{"PATH=/usr/bin"}, command: shimwire.LauncherStart{Agent: &shimwire.LauncherAgentOrder{}}, want: "/usr/bin"},
+	} {
+		env := m.paneBesideEnvironment(append([]string{"HOME=/home/a"}, tc.path...), tc.command)
+		if got := shimwire.EnvValue(env, "PATH"); got != tc.want {
+			t.Errorf("%s: the agent's PATH is %q, want %q", tc.name, got, tc.want)
+		}
+		if n := len(slices.DeleteFunc(slices.Clone(env), func(entry string) bool { return !strings.HasPrefix(entry, "PATH=") })); n > 1 {
+			t.Errorf("%s: the agent's environment has %d lines of PATH: %q", tc.name, n, env)
+		}
 	}
 }

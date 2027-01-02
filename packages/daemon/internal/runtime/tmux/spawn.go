@@ -440,12 +440,12 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 }
 
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	var start shimwire.LauncherStart
-	loc, err := r.launchPane(ctx, spec, &start)
-	if err != nil || start.Agent == nil {
+	var order paneOrder
+	loc, err := r.launchPane(ctx, spec, &order)
+	if err != nil || order.start.Agent == nil {
 		return loc, err
 	}
-	if err := r.startInPane(ctx, loc, start); err != nil {
+	if err := r.startInPane(ctx, loc, order); err != nil {
 		return runtime.Locator{}, errors.Join(fmt.Errorf("spawn %s: %w", spec.Claim, err), r.stop(context.WithoutCancel(ctx), loc))
 	}
 	return loc, nil
@@ -453,7 +453,8 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 
 // launchPane opens the pane of a launch. For a pane that runs a launcher it also gives the order
 // that starts the agent, which waits for the launcher's connection and so holds no launch turn.
-func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start *shimwire.LauncherStart) (runtime.Locator, error) {
+func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, order *paneOrder) (runtime.Locator, error) {
+	start := &order.start
 	backend := runtime.Of(spec.Backend)
 	if backend == runtime.BackendCodex {
 		spec.Env, spec.Secrets = maps.Clone(spec.Env), maps.Clone(spec.Secrets)
@@ -492,7 +493,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		}
 	}
 	resumedByID := spec.ResumeSession
-	if backend == runtime.BackendCodex {
+	if backend == runtime.BackendCodex && spec.AgentProgram == "" {
 		root, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir}, nil, "")
 		if err != nil {
 			return runtime.Locator{}, err
@@ -500,7 +501,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		if _, err := runtime.CodexHome(root, spec); err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
-	} else if spec.ResumeSessionFile != "" || spec.AgentProgram == "" && spec.ResumeSession != "" {
+	} else if backend != runtime.BackendCodex && (spec.ResumeSessionFile != "" || spec.AgentProgram == "" && spec.ResumeSession != "") {
 		if backend == runtime.BackendClaude {
 			spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
 		}
@@ -523,6 +524,14 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		}
 		identity = &made
 	}
+	_, runsAgent := launcher.(agentRunner)
+	signsIn := r.paneBroker != nil && r.dispatchURL != "" && spec.AgentProgram != "" && runsAgent
+	var registrar string
+	if signsIn {
+		if registrar, err = r.paneRegistrar(ctx, spec.Claim); err != nil {
+			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
+		}
+	}
 	credential, mintErr := r.mintGitHubCredential(ctx, spec)
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
@@ -533,11 +542,13 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		return runtime.Locator{}, runtime.NoProcessStarted(mintErr)
 	}
 	var broker []string
-	if backend == runtime.BackendCodex {
+	if backend == runtime.BackendCodex && spec.AgentProgram == "" {
 		broker, err = r.codexPaneBrokerPairs(spec.Claim, spec.Generation)
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
+	} else if backend == runtime.BackendCodex && !signsIn && r.dispatchToken != "" {
+		broker = append(broker, "DISPATCH_TOKEN_FILE="+r.dispatchToken)
 	}
 	files := secretFiles(r.stateDir, spec)
 	if err := runtime.WriteSecretFiles(r.stateDir, files, r.pane.Modes()); err != nil {
@@ -566,6 +577,14 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		if identity.fresh {
 			host.Session = identity.registration.Session
 		}
+	}
+	if signsIn {
+		r.endPaneSession(spec.Claim, "")
+		keyDir, err := r.writeLaunchKey(spec.Claim, spec.Generation)
+		if err != nil {
+			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
+		}
+		broker = r.paneBroker.pairs(registrar, keyDir)
 	}
 	path := r.paneLaunchPath()
 	var inner string
@@ -628,6 +647,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		DispatchBroker:  broker,
 		OMPSettingsFile: settingsFile,
 	}, files)
+	order.envoyAgent = r.envoyAgent(spec, pairs)
 	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command), own)
 	if err != nil {
 		r.releaseUnopened(spec.Claim, identity)

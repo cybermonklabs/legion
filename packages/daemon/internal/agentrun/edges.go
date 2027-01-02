@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -64,7 +65,8 @@ type Agent struct {
 // Socket is the path of the agent's socket, of at most 107 bytes, in a directory that exists. Clients is
 // that of the socket on which more ACP clients join (package acphub), with the same limits. A process
 // that can open it can act for any person, so the caller puts it where the agent cannot see it. When it is
-// empty, no client can join.
+// empty, no client can join. Admit, when it is set, is asked about each connection to Clients before it
+// joins: a connection it gives an error for is closed, and the error logged.
 // Journal is the directory of the agent's journal, and Saved the one of its saved requests. Both
 // live as long as the conversation, and the parent of each exists and can be read.
 type Settings struct {
@@ -82,6 +84,7 @@ type Settings struct {
 	LoginMade      time.Time
 	Socket         string
 	Clients        string
+	Admit          func(net.Conn) error
 	Journal        string
 	Saved          string
 	Log            *slog.Logger

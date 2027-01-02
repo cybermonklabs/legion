@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Under `runtime: tmux` and `dispatch_token_broker: true`, a launcher pane (a role in `acp_roles`, on Oh My Pi, Claude Code or Codex) signs in at the secrets broker with a login of its agent's own conversation instead of the shared token of `dispatch_token_file`. Before the pane opens, the daemon makes a key of that launch, `<state_dir>/secrets/<claim>-agent_secrets/launch-<generation>/key.pem`, and tells the pane `AGENT_SECRETS_MACHINE_IDENTITY=pane`, the registrar (learned once after each start of the daemon from a registration it releases at once) and that key directory, and no `DISPATCH_TOKEN_FILE`. When the launcher reports the agent's conversation, the daemon registers it with the launch key's thumbprint and the launch's generation, records it in `registration.json`, writes it again while the pane runs and after a restart, and releases it with the pane. The agent's `dispatch` and the launcher's sending of saved reports and waits trade for a token of that conversation, so Dispatch takes them as the run's own session, where it refused the shared token (`ACTOR_KIND`). A launcher pane of a daemon without `dispatch_token_broker` keeps `DISPATCH_TOKEN_FILE`.
+time: 2027-01-02T08:10:33Z
+custom:
+  Issue: INFRA-8609

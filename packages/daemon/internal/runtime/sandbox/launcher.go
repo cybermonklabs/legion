@@ -470,12 +470,7 @@ func orderCodex(l launch, order *shimwire.LauncherAgentOrder) {
 }
 
 func takesEnvoyProgram(l launch, env []string) bool {
-	able := map[string]bool{
-		shimwire.AgentProgramOhMyPi:     l.envoyProgram,
-		shimwire.AgentProgramClaudeCode: l.envoyCommand,
-		shimwire.AgentProgramCodex:      l.envoyProgram,
-	}
-	if !able[l.spec.AgentProgram] || shimwire.EnvValue(env, "ENVOY_NATIVE_NATS_URL") != "" {
+	if !launcher.TakesEnvoyProgram(l.spec.AgentProgram, l.envoyProgram, l.envoyCommand) || shimwire.EnvValue(env, "ENVOY_NATIVE_NATS_URL") != "" {
 		return false
 	}
 	for _, name := range []string{"ENVOY_URL", "ENVOY_NATS_URL", "AGENT_SECRETS_URL", machineIdentityVariable} {
@@ -487,11 +482,7 @@ func takesEnvoyProgram(l launch, env []string) bool {
 }
 
 func runEnvoyProgram(command *shimwire.LauncherStart, l launch, stateHome string) {
-	program := []string{launcher.EnvoyProgram, "-role", string(l.spec.Claim), "-title", strings.TrimSpace(l.spec.Issue + " " + string(l.spec.Role))}
-	if l.spec.Role == claim.RoleController {
-		program = append(program, "-every-event")
-	}
-	command.Agent.Beside = append(command.Agent.Beside, program)
+	command.Agent.Beside = append(command.Agent.Beside, launcher.EnvoyAgentCommand(launcher.EnvoyProgram, l.spec.Claim, l.spec.Issue, l.spec.Role))
 	command.Env = append(command.Env, "ENVOY_INBOUND=off", "ENVOY_AGENT_SOCKET="+launcher.BesideSocket(stateHome))
 }
 

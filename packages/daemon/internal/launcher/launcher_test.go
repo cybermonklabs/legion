@@ -892,16 +892,20 @@ func TestTheLauncherSaysInItsHelloWhatOfEnvoyItsImageCanRun(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		files            map[string]os.FileMode
-		exposed          bool
+		exposed, pane    bool
+		unnamed          bool
 		program, command bool
 	}{
-		"the program and the two commands":                        {files: all, program: true, command: true},
-		"no program":                                              {files: without("envoy-agent")},
-		"a program that nobody can run":                           {files: with("envoy-agent", 0o644)},
-		"no roles directory, so the agent could pass as a person": {files: all, exposed: true},
-		"no command envoy, as in the image of an earlier release": {files: without("envoy"), program: true},
-		"a command envoy that nobody can run":                     {files: with("envoy", 0o644), program: true},
-		"no command dispatch":                                     {files: without("dispatch"), program: true},
+		"the program and the two commands":                                         {files: all, program: true, command: true},
+		"no program":                                                               {files: without("envoy-agent")},
+		"a program that nobody can run":                                            {files: with("envoy-agent", 0o644)},
+		"no roles directory, so the agent could pass as a person":                  {files: all, exposed: true},
+		"no command envoy, as in the image of an earlier release":                  {files: without("envoy"), program: true},
+		"a command envoy that nobody can run":                                      {files: with("envoy", 0o644), program: true},
+		"no command dispatch":                                                      {files: without("dispatch"), program: true},
+		"a tmux pane with the program and the commands beside legion":              {files: all, pane: true, program: true, command: true},
+		"a tmux pane with the program beside legion and no command":                {files: without("envoy"), pane: true, program: true},
+		"a tmux pane with nothing beside legion, which does not look in the image": {files: all, pane: true, unnamed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -914,8 +918,14 @@ func TestTheLauncherSaysInItsHelloWhatOfEnvoyItsImageCanRun(t *testing.T) {
 			m := agentManager(t)
 			m.role, m.acknowledged = "implementer", make(chan struct{})
 			m.cfg.EnvoyProgram, m.cfg.RolesDir = filepath.Join(bin, "envoy-agent"), t.TempDir()
-			if tc.exposed {
+			if tc.exposed || tc.pane {
 				m.cfg.RolesDir = ""
+			}
+			if tc.pane {
+				m.cfg.PaneDispatch = noPaneLogin
+			}
+			if tc.unnamed {
+				m.cfg.EnvoyProgram = ""
 			}
 			daemon, launcher := net.Pipe()
 			served := make(chan struct{})

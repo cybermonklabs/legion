@@ -639,10 +639,13 @@ func agentEnvironment(env []string) []string {
 }
 
 func (m *manager) clientsSocket() string {
-	if m.cfg.RolesDir == "" {
-		return ""
+	switch {
+	case m.cfg.RolesDir != "":
+		return onRealRoot(m.cfg.RolesDir, filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, agentClientsFile))
+	case m.inPane():
+		return onRealRoot(m.private, filepath.Join(m.private, agentClientsFile))
 	}
-	return onRealRoot(m.cfg.RolesDir, filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, agentClientsFile))
+	return ""
 }
 
 func (m *manager) roleDir(generation uint64, dir string) string {
@@ -913,6 +916,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		env = append(slices.Clip(env), fmt.Sprintf("%s=%s/%s/%d", shimwire.AgentRunEnv, launcherLife, m.role, command.Generation))
 	}
 	var err error
+	env = m.paneBesideEnvironment(env, command)
 	own := env
 	m.takeReports(active)
 	if env, err = active.login.Open(life, env); err != nil {
@@ -946,6 +950,9 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		go m.followSaves(active, program)
 	}
 	beside := m.startBeside(life, command, own, settings)
+	if m.inPane() {
+		settings.Admit = beside.admit
+	}
 	m.mu.Lock()
 	active.beside = beside
 	m.mu.Unlock()

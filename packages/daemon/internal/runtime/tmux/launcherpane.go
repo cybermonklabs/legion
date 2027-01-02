@@ -98,12 +98,16 @@ func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, run paneRun)
 }
 
 // startInPane orders the agent of an opened pane, once the pane's launcher has connected.
-func (r *Runtime) startInPane(ctx context.Context, loc runtime.Locator, command shimwire.LauncherStart) error {
+func (r *Runtime) startInPane(ctx context.Context, loc runtime.Locator, order paneOrder) error {
 	ctx, cancel := context.WithTimeout(ctx, launcherStartBound)
 	defer cancel()
 	session, err := r.awaitLauncher(ctx, loc)
 	if err != nil {
 		return fmt.Errorf("the launcher of pane %s did not connect: %w", loc.Tmux.Pane, err)
+	}
+	command, err := order.command(session.EnvoyProgram, session.EnvoyCommand)
+	if err != nil {
+		return err
 	}
 	if err := r.paneLaunchers.CheckAgentRun(loc.Claim, session, command); err != nil {
 		return err

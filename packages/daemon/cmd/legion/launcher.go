@@ -12,10 +12,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
@@ -174,6 +176,11 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 			cfg.Token, cfg.PrivateDir, cfg.ReapOrphans = strings.TrimSpace(string(token)), *privateDir, *reapOrphans
 			if *reapOrphans {
 				cfg.PaneDispatch = paneDispatch
+				if program, err := clikit.Sibling(launcher.EnvoyProgramFile); err == nil {
+					cfg.EnvoyProgram = program
+				} else {
+					fmt.Fprintln(stderr, "launcher: Envoy's program does not run beside the agent, so the agent's plugin takes its messages:", err)
+				}
 			}
 			if *reapOrphans && *privateDir == "" {
 				own, err := os.MkdirTemp("", "legion-launcher-")
@@ -195,8 +202,14 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 	return cmd
 }
 
-// paneDispatch is Dispatch with the one login that the environment of a tmux pane has for Claude Code.
-func paneDispatch() (*dispatch.HTTPClient, error) {
+func paneDispatch(session string) (*dispatch.HTTPClient, error) {
+	if strings.TrimSpace(os.Getenv(cipherclient.IdentityVar)) == cipherclient.IdentityPane {
+		client, err := cipherclient.NewMachineClient(os.Getenv, session)
+		if err != nil {
+			return nil, err
+		}
+		return dispatch.New(os.Getenv("DISPATCH_URL"), api.DaemonAPIVersion(), cipherclient.NewTokenTransport(client, nil)), nil
+	}
 	token, err := config.ReadSecretPointer("DISPATCH_TOKEN_FILE", os.Getenv("DISPATCH_TOKEN_FILE"))
 	if err != nil {
 		return nil, err

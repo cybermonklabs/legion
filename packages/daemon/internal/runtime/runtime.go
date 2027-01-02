@@ -71,7 +71,8 @@ type SessionAdopter interface {
 	PrepareSessionAdoption(context.Context, SessionAdoption) (func(context.Context) error, error)
 }
 
-// SessionAdoption names the recorded launch and the session it asks the claim to adopt.
+// SessionAdoption names the recorded launch and the session it asks the claim to adopt. Launcher says that the
+// launcher of the run opened the session and registers it, so no file names it.
 type SessionAdoption struct {
 	Locator             Locator
 	Backend             Backend
@@ -79,6 +80,7 @@ type SessionAdoption struct {
 	Session             string
 	SessionFile         string
 	PreviousSessionFile string
+	Launcher            bool
 }
 
 type RepositoryCacheSweeper interface {
