@@ -342,9 +342,8 @@ func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 			want := fmt.Sprintf("read roles of the selected plan %s at version 1: outside Proof schema: element this build does not know: "+
 				"the version declares schema version %d, and this build reads schema version %d and below",
 				plans[first.plan], pmdoc.SchemaVersion()+first.plan+1, pmdoc.SchemaVersion())
-			var stored *core.StoredPlanError
-			if !errors.Is(err, pmdoc.ErrUnknownElement) || !errors.As(err, &stored) || stored.Cause.Error() != want {
-				t.Fatalf("the first selected-plan failure was %v with the cause %+v, want the cause %s", err, stored, want)
+			if !errors.Is(err, pmdoc.ErrUnknownElement) || err.Error() != want {
+				t.Fatalf("the first selected-plan failure was %v, want %s", err, want)
 			}
 			if want := []string{plans[first.plan] + "@1"}; !slices.Equal(q.reads, want) {
 				t.Errorf("selected-plan reads before refusal were %v, want only the first block's newest result: %v", q.reads, want)

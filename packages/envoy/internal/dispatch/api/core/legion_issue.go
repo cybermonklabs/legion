@@ -124,7 +124,13 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 			return LegionIssueResponse{}, err
 		}
 		if managed {
-			answer.StartWait, answer.StartHoldReason = childStartWait(&answer, current.Admission)
+			blockers := current.Admission.BlockersOf(key)
+			if answer.State != nil {
+				blockers = answer.State.BlockedBy
+			} else if blockers, err = legionBlockersSeen(ctx, tx, blockers); err != nil {
+				return LegionIssueResponse{}, err
+			}
+			answer.StartWait, answer.StartHoldReason = childStartWait(&answer, current.Admission, len(blockers) != 0)
 		}
 	}
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerCountsIssueRuns, func(owner store.Queryer) (err error) {
@@ -139,19 +145,17 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 	return answer, nil
 }
 
-func childStartWait(answer *LegionIssueResponse, admission *legion.Admission) (wait, holdReason string) {
+func childStartWait(answer *LegionIssueResponse, admission *legion.Admission, blocked bool) (wait, holdReason string) {
 	switch {
 	case !answer.Configured:
 		return "daemon_not_configured", ""
 	case answer.Read != nil && !answer.Read.OK:
 		return "daemon_unreachable", ""
 	}
-	var blocked, queued bool
+	var queued bool
 	if answer.State != nil {
-		blocked = len(answer.State.BlockedBy) != 0
 		queued = answer.State.WaitingLine != nil
 	} else {
-		blocked = len(admission.BlockersOf(answer.Issue)) != 0
 		_, _, queued = admission.Place(answer.Issue)
 	}
 	switch {
@@ -220,6 +224,17 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, wa
 		}
 	}
 	return nil
+}
+
+func legionBlockersSeen(ctx context.Context, q store.Queryer, blockers []string) (seen []string, err error) {
+	if len(blockers) == 0 || !ViewerHidesRows(ctx) {
+		return blockers, nil
+	}
+	err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(owner store.Queryer) (err error) {
+		seen, err = SeenIssueKeys(ctx, owner, blockers)
+		return err
+	})
+	return seen, err
 }
 
 func legionIssueWaitOf(key string, stored json.RawMessage) *legionIssueWaitingOn {
