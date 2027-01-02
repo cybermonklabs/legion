@@ -1136,8 +1136,7 @@ func keyedPathID(target string) string {
 
 func keyedRewriteLogOf(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, id, actor string) *keyedRewriteLog {
 	t.Helper()
-	logged := strings.Replace(route.Pattern, "/api/v1/", "/api/v2/", 1)
-	if !slices.Contains([]string{"POST /api/v2/asks/{id}/rewrites", "POST /api/v2/asks/{id}/instructed-rewrites", "PUT /api/v2/asks/{id}/rewrite"}, route.Method+" "+logged) {
+	if route.Method+" "+route.Pattern != "PUT /api/v2/asks/{id}/rewrite" {
 		return nil
 	}
 	var project string
@@ -1147,7 +1146,7 @@ func keyedRewriteLogOf(t *testing.T, tour *testserver.RouteTour, route core.ApiR
 		where q.id = $1::uuid`, id).Scan(&project); err != nil {
 		t.Fatalf("read the rewrite request log's project: %v", err)
 	}
-	return &keyedRewriteLog{route: logged, method: route.Method, actor: actor, project: project}
+	return &keyedRewriteLog{route: route.Pattern, method: route.Method, actor: actor, project: project}
 }
 
 func (log *keyedRewriteLog) permits(row string) bool {

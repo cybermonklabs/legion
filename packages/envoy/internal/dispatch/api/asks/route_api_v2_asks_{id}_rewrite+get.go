@@ -10,6 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
+type askRewriteStreamQuery struct {
+	At *string `query:"at"`
+}
+
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/asks/{id}/rewrite", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,

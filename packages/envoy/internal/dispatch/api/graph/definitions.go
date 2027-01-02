@@ -401,7 +401,7 @@ func (s *Server) listDefinitions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, core.PageQuery{Limit: core.V2Query[definitionsQuery](r).Limit})
+	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, core.V2Query[definitionsQuery](r).Limit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

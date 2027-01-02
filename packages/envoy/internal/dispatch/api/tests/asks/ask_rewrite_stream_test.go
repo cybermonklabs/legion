@@ -106,39 +106,34 @@ func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 }
 
 // A stream judges its reader before each draft: one who loses the ask's project while the run goes on
-// gets no later word of it, at the final address and at the one it replaces.
+// gets no later word of it.
 func TestARewriteStreamSendsNoDraftToAReaderWhoLostTheProject(t *testing.T) {
 	t.Parallel()
-	for _, address := range []string{"/rewrite", "/rewrites/stream"} {
-		t.Run(address, func(t *testing.T) {
-			t.Parallel()
-			rig := testserver.NewRewriteRig(t, []string{"steer"})
-			id := rig.Ask(apitest.RewriteQuestion)
-			rig.PressStopped(id)
-			writeDraft := func(words string) {
-				t.Helper()
-				apitest.SeedExec(t, rig.Database, "the run's draft", `update ask_rewrites set draft = $2, heartbeat_at = now() where ask_id = $1::uuid`, id, words)
-			}
-			writeDraft("first visible draft")
-			stream := &apitest.DefinitionStreamRecorder{ResponseRecorder: httptest.NewRecorder(), OnFirstFrame: func() {
-				apitest.SeedExec(t, rig.Database, "the reader's loss of the project", `
-					update projects set owner = 'carol', visibility = 'private' where key = (select project_key from issues where key = $1)`, rig.Issue)
-				writeDraft("draft after the loss")
-			}}
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-			defer cancel()
-			target := "/api/v2/asks/" + id + address
-			rig.Handler.ServeHTTP(stream, apitest.Accepting(apitest.EventStream, apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice")).WithContext(ctx))
-			if ctx.Err() != nil {
-				t.Error("the stream went on after its reader lost the project")
-			}
-			if body := stream.Body.String(); !strings.Contains(body, "first visible draft") || strings.Contains(body, "draft after the loss") {
-				t.Errorf("the stream sent %q, want the draft from before the loss alone", body)
-			}
-			if after := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, "alice"); after.Code != http.StatusNotFound {
-				t.Errorf("after the loss %s answers %d %s, want 404", target, after.Code, after.Body)
-			}
-		})
+	rig := testserver.NewRewriteRig(t, []string{"steer"})
+	id := rig.Ask(apitest.RewriteQuestion)
+	rig.PressStopped(id)
+	writeDraft := func(words string) {
+		t.Helper()
+		apitest.SeedExec(t, rig.Database, "the run's draft", `update ask_rewrites set draft = $2, heartbeat_at = now() where ask_id = $1::uuid`, id, words)
+	}
+	writeDraft("first visible draft")
+	stream := &apitest.DefinitionStreamRecorder{ResponseRecorder: httptest.NewRecorder(), OnFirstFrame: func() {
+		apitest.SeedExec(t, rig.Database, "the reader's loss of the project", `
+			update projects set owner = 'carol', visibility = 'private' where key = (select project_key from issues where key = $1)`, rig.Issue)
+		writeDraft("draft after the loss")
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	target := rewriteOfAsk(id)
+	rig.Handler.ServeHTTP(stream, apitest.Accepting(apitest.EventStream, apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice")).WithContext(ctx))
+	if ctx.Err() != nil {
+		t.Error("the stream went on after its reader lost the project")
+	}
+	if body := stream.Body.String(); !strings.Contains(body, "first visible draft") || strings.Contains(body, "draft after the loss") {
+		t.Errorf("the stream sent %q, want the draft from before the loss alone", body)
+	}
+	if after := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, "alice"); after.Code != http.StatusNotFound {
+		t.Errorf("after the loss %s answers %d %s, want 404", target, after.Code, after.Body)
 	}
 }
 
@@ -179,40 +174,36 @@ func TestARewriteStreamReadsOnlyTheRequestedRun(t *testing.T) {
 	served := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, served.Close)
 	client := &http.Client{Timeout: 5 * time.Second}
-	for _, address := range []string{"/api/v2/asks/" + id + "/rewrites/stream", rewriteOfAsk(id)} {
-		for _, trial := range []struct{ query, frame string }{
-			{"?at=" + url.QueryEscape(second.Format(time.RFC3339Nano)), `draft {"body":"The second run"}`},
-			{"?at=" + url.QueryEscape(first.Format(time.RFC3339Nano)), "end {}"},
-			{"?at=invalid", "end {}"},
-			{"?at=", "end {}"},
-			{"", `draft {"body":"The second run"}`},
-		} {
-			request, err := http.NewRequest(http.MethodGet, served.URL+address+trial.query, nil)
-			if err != nil {
-				t.Fatal(err)
+	for _, trial := range []struct{ query, frame string }{
+		{"?at=" + url.QueryEscape(second.Format(time.RFC3339Nano)), `draft {"body":"The second run"}`},
+		{"?at=" + url.QueryEscape(first.Format(time.RFC3339Nano)), "end {}"},
+		{"?at=invalid", "end {}"},
+		{"?at=", "end {}"},
+		{"", `draft {"body":"The second run"}`},
+	} {
+		request, err := http.NewRequest(http.MethodGet, served.URL+rewriteOfAsk(id)+trial.query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("X-Dispatch-User", "alice")
+		apitest.Accepting(apitest.EventStream, request)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReader(response.Body)
+		var frame strings.Builder
+		for range 2 {
+			line, readErr := reader.ReadString('\n')
+			frame.WriteString(line)
+			if readErr != nil {
+				break
 			}
-			request.Header.Set("X-Dispatch-User", "alice")
-			if address == rewriteOfAsk(id) {
-				apitest.Accepting(apitest.EventStream, request)
-			}
-			response, err := client.Do(request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			reader := bufio.NewReader(response.Body)
-			var frame strings.Builder
-			for range 2 {
-				line, readErr := reader.ReadString('\n')
-				frame.WriteString(line)
-				if readErr != nil {
-					break
-				}
-			}
-			response.Body.Close()
-			received := apitest.StreamFrames(frame.String())
-			if response.StatusCode != http.StatusOK || len(received) != 1 || received[0] != trial.frame {
-				t.Errorf("%s%s: status %d, frames %q, want 200 and %q", address, trial.query, response.StatusCode, received, trial.frame)
-			}
+		}
+		response.Body.Close()
+		received := apitest.StreamFrames(frame.String())
+		if response.StatusCode != http.StatusOK || len(received) != 1 || received[0] != trial.frame {
+			t.Errorf("%q: status %d, frames %q, want 200 and %q", trial.query, response.StatusCode, received, trial.frame)
 		}
 	}
 }
@@ -263,14 +254,14 @@ func TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk(t *testing.T
 		t.Fatalf("make the ask's project private: %v", err)
 	}
 	const missing = "00000000-0000-4000-8000-000000000001"
-	absent := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+missing+"/rewrites/stream", nil, "bob")
-	hidden := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+id+"/rewrites/stream", nil, "bob")
+	absent := apitest.StreamRequest(t, rig.Handler, rewriteOfAsk(missing), "bob")
+	hidden := apitest.StreamRequest(t, rig.Handler, rewriteOfAsk(id), "bob")
 	if want := strings.ReplaceAll(absent.Body.String(), missing, id); absent.Code != http.StatusNotFound ||
 		hidden.Code != absent.Code || hidden.Body.String() != want {
 		t.Errorf("the running stream of an ask bob cannot read: %d %s, want what a missing ask answers: %d %s",
 			hidden.Code, hidden.Body.String(), absent.Code, want)
 	}
-	owner := apitest.StreamUntilDrafted(t, rig.Handler, "/api/v2/asks/"+id+"/rewrites/stream", "alice", release)
+	owner := apitest.StreamUntilDrafted(t, rig.Handler, rewriteOfAsk(id), "alice", release)
 	if frames := apitest.StreamFrames(owner.Body.String()); owner.Code != http.StatusOK || len(frames) < 2 || !strings.HasPrefix(frames[0], "draft ") {
 		t.Fatalf("the owner's running stream answered %d with frames %q, want a draft first", owner.Code, frames)
 	}

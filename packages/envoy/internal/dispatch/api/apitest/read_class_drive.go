@@ -70,8 +70,6 @@ var IssueMessageRootsStatement = StatementOf(`\bfrom\s+comments\s+where\s+issue_
 
 var MessageThreadStatement = StatementOf(`\bwith\s+recursive\s+head\s+as\b.*?\breplies\s+as\b.*?\bfrom\s+comments\s+c\s+where\s+c\.reply_to\s*=\s*\$1\b`)
 
-var AskRewriteDraftRead = StatementOf(`\bfrom\s+ask_rewrites\s+r,\s*lateral\b`)
-
 const (
 	TaskLaunchReadRow        = "GET /api/v2/issues/{key}/runs/{run}/launches/{number}"
 	AgentTaskReadRow         = "GET /api/internal/agents/{session_id}/task"

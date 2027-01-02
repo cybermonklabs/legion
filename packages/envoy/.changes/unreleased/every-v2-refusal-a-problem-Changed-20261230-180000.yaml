@@ -18,9 +18,8 @@ body: |-
   A multipart upload that its client cuts short answers `REQUEST_BODY_UNREADABLE` on `/api/v2`, and
   a malformed one answers `INVALID_BODY` in fixed words. A request body whose read fails, such as by
   a broken connection, answers `REQUEST_BODY_UNREADABLE`, where it answered `INVALID_JSON`, on
-  `PUT /api/v2/settings/delivery`, `PUT /api/v2/projects/{key}/legion/daemon`, that route's `DELETE`
-  by a token that proves no session, and `POST /api/v2/asks/{id}/rewrites` without an
-  `Idempotency-Key`. The server logs why. A body that ends in the middle of its JSON keeps
+  `PUT /api/v2/settings/delivery`, `PUT /api/v2/projects/{key}/legion/daemon`, and that route's
+  `DELETE` by a token that proves no session. The server logs why. A body that ends in the middle of its JSON keeps
   `INVALID_JSON`. A live-socket refusal written with a code
   that no frame carries is sent as `INTERNAL`, and the server logs the line that wrote it.
 

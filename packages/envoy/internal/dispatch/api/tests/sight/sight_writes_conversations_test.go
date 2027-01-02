@@ -133,11 +133,9 @@ func (w *sightWalk) answers(writer sightCaller) {
 			ask("the end of that follow", remove, v+"/asks/{id}/followers/{session_id}", at+"/followers/"+own, nil)
 			if !first {
 				ask("a word of the question looked up", post, v+"/definitions", v+"/definitions", map[string]any{"ask_id": asked, "words": []string{"way"}})
-				ask("the question reworded by the model", post, v+"/asks/{id}/rewrites", at+"/rewrites", nil)
+				ask("the question reworded by the model", put, v+"/asks/{id}/rewrite", at+"/rewrite", nil)
 				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
-				ask("the question's rewrite put", put, v+"/asks/{id}/rewrite", at+"/rewrite", nil)
-				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
-				ask("the question reworded as told", post, v+"/asks/{id}/instructed-rewrites", at+"/instructed-rewrites", map[string]any{"instructions": "Make it shorter."})
+				ask("the question reworded as told", put, v+"/asks/{id}/rewrite", at+"/rewrite", map[string]any{"instructions": "Make it shorter."})
 				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			}
 			later := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)

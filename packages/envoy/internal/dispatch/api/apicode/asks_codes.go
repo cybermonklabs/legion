@@ -68,10 +68,6 @@ var (
 )
 
 var (
-	RewriteInstructionsTooLong = v2Only("REWRITE_INSTRUCTIONS_TOO_LONG", http.StatusBadRequest, "The instructions of a Rewrite hold more characters than their limit, so no rewrite starts.")
-)
-
-var (
 	AskClosed = renamed("ASK_CLOSED", http.StatusConflict, "ASK_ANSWERED", "Somebody answered the ask before this answer, which names no answer it replaces.")
 )
 

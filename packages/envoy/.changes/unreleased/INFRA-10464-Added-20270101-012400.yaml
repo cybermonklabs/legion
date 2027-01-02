@@ -19,7 +19,7 @@ body: |-
 
   They take the place of `GET /api/v2/definitions/{id}/stream`, `GET /api/v2/me/definitions`,
   `POST /api/v2/asks/{id}/rewrites`, `POST /api/v2/asks/{id}/instructed-rewrites` and
-  `GET /api/v2/asks/{id}/rewrites/stream`, which still answer as before.
+  `GET /api/v2/asks/{id}/rewrites/stream`.
 time: 2027-01-01T01:24:00Z
 custom:
   Issue: INFRA-10464
