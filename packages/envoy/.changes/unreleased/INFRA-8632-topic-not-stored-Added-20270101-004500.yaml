@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  In the read service's answers to `list`, `leaves_out` has a new word, `not_stored`: the log stores no
-  message under any name that the topic matches, so it is most likely misspelt. The topic is followed all
-  the same, and no other word stands beside it. `SESSION_TOPIC_GAPS` in `packages/contracts` and
-  `SessionTopicGapNotStored` in `listenerwire/native` name it. No session gets its mail from the service yet.
-time: 2027-01-01T00:45:00Z
-custom:
-  Issue: INFRA-8632

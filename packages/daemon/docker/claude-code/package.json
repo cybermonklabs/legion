@@ -1,8 +1,0 @@
-{
-  "name": "legion-worker-claude-code",
-  "private": true,
-  "description": "Claude Code, the harness a Legion phase worker on the `claude` backend runs (packages/daemon/internal/claudelaunch). Pinned exactly, the way the language servers beside it are: the worker image installs it from this lockfile with `npm ci --ignore-scripts`, whose integrity hashes are the verification, and the version moves only by regenerating that lockfile. Before this version moves, scripts/e2e/agent-view.sh --program claude --case message-ids must pass with the new one: the launcher finds each message of a conversation by the ID that the changed adapter gives Claude Code.",
-  "dependencies": {
-    "@anthropic-ai/claude-code": "2.1.355"
-  }
-}

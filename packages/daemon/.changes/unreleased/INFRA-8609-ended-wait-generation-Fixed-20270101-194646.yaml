@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-    An architect that waits for a person hears that its wait ended, also when the issue's next
-    generation starts, or the issue leaves the workflow and comes back, before the daemon could tell
-    it. Before, the daemon kept the answer as told, and the architect never heard of it.
-time: 2027-01-01T19:46:46Z
-custom:
-    Issue: INFRA-8609

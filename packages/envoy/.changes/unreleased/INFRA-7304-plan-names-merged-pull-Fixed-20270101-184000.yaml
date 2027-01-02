@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A plan that names a merged pull request is stored again. Since a change earlier today, Dispatch
-  could refuse such a plan with the code RUN_REPORT_CONFLICT each time it was sent.
-time: 2027-01-01T18:40:00Z
-custom:
-  Issue: INFRA-7304

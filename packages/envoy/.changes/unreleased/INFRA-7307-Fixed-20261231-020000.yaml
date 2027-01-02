@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The first write that a Legion daemon makes with a session's token also records whose session it is
-  where it waits for a raise of the project's fence that then fails. Before, the write went on without
-  that record. Where the fence stays held for longer than the write can wait, Dispatch now refuses the
-  write, and a repeat is safe.
-time: 2026-12-31T02:00:00Z
-custom:
-  Issue: INFRA-7307

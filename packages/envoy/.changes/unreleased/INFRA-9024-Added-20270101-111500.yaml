@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  `Session.HandOver` of package `nativeclient` ends a session whose program goes on in a new one, as at a `/clear`. It
-  takes seven seconds at most, and returns the ids of the messages that the host has handled and no answered receipt
-  covers. The host gives them to the new session in `SessionMail.HandledBefore`, whose first list waits for them, and
-  none of these messages is shown again.
-time: 2027-01-01T11:15:00Z
-custom:
-  Issue: INFRA-9024

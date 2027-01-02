@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  On a phone, every button of the bar over selected words is on the screen again while the review panel is open, **Comment** among them. Since the bar also offers **Quote reply**, its first buttons stood above the top of the screen there. Over a tall panel the bar now covers part of the panel's upper edge, and none of its buttons.
-time: 2027-01-01T10:10:00Z
-custom:
-  Issue: INFRA-9221

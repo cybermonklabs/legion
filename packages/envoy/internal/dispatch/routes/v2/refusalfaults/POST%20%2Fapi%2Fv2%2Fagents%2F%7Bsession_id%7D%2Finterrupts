@@ -1,2 +1,0 @@
-INTERRUPT_INPUT interrupt turn id missing, empty or over its length limit
-SESSION_ID_INPUT interrupt session id is not a uuid

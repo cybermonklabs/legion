@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  On an issue, Spec, Verification, Decisions and Plan are tabs of the one row again; the row of
-  small buttons under Conversation is gone. On a phone one tap on a blank last line, or on words you
-  may edit, opens the line to write in. A line shows its text alone: the writer's name, the time and
-  the thick rule at its left are gone from it, and the menu of its bullet says who wrote it and when.
-time: 2027-01-01T06:21:59Z
-custom:
-    Issue: INFRA-1253

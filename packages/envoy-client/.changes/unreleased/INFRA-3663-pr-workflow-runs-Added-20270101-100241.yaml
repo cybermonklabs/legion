@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  The topic guide names `github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>` for one workflow run
-  of a pull request, and says that only a topic that names `pr_workflow` receives it.
-time: 2027-01-01T10:02:41Z
-custom:
-  Issue: INFRA-3663

@@ -1,5 +1,0 @@
-kind: Fixed
-body: A first Legion workflow import refuses conflicting evidence about a historical report and leaves the daemon's staged import available for recovery. Dispatch still returns the saved receipt for an identical request that already committed.
-time: 2027-01-01T09:52:24Z
-custom:
-  Issue: INFRA-3570

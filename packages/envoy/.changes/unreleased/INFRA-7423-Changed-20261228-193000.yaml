@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Comments, asks, messages and reviews on a busy issue no longer take Dispatch's database connections while they wait, so one busy issue does not slow down work on others. They take their turns in the order in which they came, and none is refused for how long it waits. A decision on a suggestion in a plan that a team on another issue holds, or its deletion, waits for that issue in the same way. New series: `envoy_dispatch_overload_refusals_total` counts the answers refused for load, and `envoy_dispatch_owner_turn_*` shows the waits, how long turns are held, and the longest wait.
-time: 2026-12-28T19:30:00Z
-custom:
-  Issue: INFRA-7423

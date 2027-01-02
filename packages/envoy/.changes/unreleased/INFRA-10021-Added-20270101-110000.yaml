@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  A limited member opens the live socket (`/ws/live`) and the document socket (`/ws/doc/{room}`). Their live page gets the events, the agent views and the Legion views of the projects that they see, and it follows a change of their access without a new socket.
-  The document socket opens for them where `GET /api/v1/artifacts/{id}` answers them, and it answers any other document as one that does not exist. While a document is open, the check every six seconds and each stored edit go by the same rule. A full member gets the same answers as before.
-time: 2027-01-01T11:00:00Z
-custom:
-  Issue: INFRA-10021

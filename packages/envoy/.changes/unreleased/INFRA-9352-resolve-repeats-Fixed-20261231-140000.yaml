@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  With `ENVOY_DISPATCH_ENDPOINTS=on`, the listener's endpoint that resolves a send now looks for the message under its key before it acts, as `POST /v1/messages/send` does. A repeat of a message that is stored for the session is no longer handed to the agent's Legion daemon as well. Where the session is stopped, the repeat still wakes the agent. A repeat of a message that was handed off is answered `handed_off`, and is not handed off again. Where the lookup fails, or the stored message cannot be read, the endpoint answers `unavailable` and does nothing.
-time: 2026-12-31T14:00:00Z
-custom:
-  Issue: INFRA-9352

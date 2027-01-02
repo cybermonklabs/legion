@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A subscription to a pull request whose owner or repository holds a control character or white space no
-  longer counts for the merge state of another repository. The topic of the merge state writes such a
-  character as `_`, so the subscription joined the repository that has `_` in its place.
-time: 2027-01-01T10:05:00Z
-custom:
-  Issue: INFRA-8632

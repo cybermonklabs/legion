@@ -1,9 +1,0 @@
-load("//bazel/go:defs.bzl", "go_library")
-
-go_library(
-    name = "seededcases",
-    testonly = True,
-    srcs = ["seededcases.go"],
-    importpath = "github.com/sjawhar/envoy/internal/fanout/seededcases",
-    visibility = ["//packages/envoy:__subpackages__"],
-)

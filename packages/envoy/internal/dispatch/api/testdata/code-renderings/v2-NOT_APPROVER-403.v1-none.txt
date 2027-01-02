@@ -1,2 +1,0 @@
-v2 problem v2 NOT_APPROVER 403, v1 none	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#not_approver","title":"Forbidden","status":403,"detail":"m","code":"NOT_APPROVER","error":"m"}
-v2 v2 NOT_APPROVER 403, v1 none	403	application/json	{}	{"code":"NOT_APPROVER","error":"m"}

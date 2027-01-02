@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  A task returns once with its findings after the confirmed checks of that attempt settle.
-  If a continuous integration failure has already started a fix, later findings go to that fix.
-  The daemon recovers the same answer if it retries a return after restarting.
-time: 2027-01-01T09:22:32Z
-custom:
-  Issue: INFRA-3570

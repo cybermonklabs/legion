@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A line of the conversation that is not saved when its issue is closed stays in sight. A post is
-  saved on the closed issue; a question waits under a note and is sent once when the issue is reopened.
-time: 2027-01-01T07:00:24Z
-custom:
-    Issue: INFRA-1253

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  While a project is private, an event that Dispatch sends to agents names an agent that works in a private project by its id alone, without the title, folder, machine or terminal of its session. This holds for every reader. The project that the event belongs to and the one that the agent's token names do not count: by those, each reader is judged as before, so the agents of a private project keep each other's titles there. A mention, a direct message and a broadcast go out by the same rule. While no project is private, every event goes out as before.
-time: 2026-12-31T12:00:00Z
-custom:
-  Issue: INFRA-10021

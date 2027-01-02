@@ -1,5 +1,0 @@
-kind: Fixed
-body: With the merge bot on and `merge-window` required from Dispatch's own App, readiness no longer counts a pull request's own `merge-window` run. A held pull request whose check says "Held by" stays ready, so while a peer's fact is missing it keeps its `merge-window:held` label for 15 minutes, as its check.
-time: 2027-01-01T11:28:39Z
-custom:
-    Issue: INFRA-7964

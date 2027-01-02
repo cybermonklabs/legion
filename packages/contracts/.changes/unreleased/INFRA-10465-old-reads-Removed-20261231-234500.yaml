@@ -1,7 +1,0 @@
-kind: Removed
-body: |-
-  The `/api/v1` document (`schemas/dispatch-openapi/`) no longer describes `GET /api/v1/projects/{key}/related`, which
-  answers `410 API_V1_ENDED`.
-time: 2026-12-31T23:45:00Z
-custom:
-  Issue: INFRA-10465

@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The API document of `GET /api/v2/snippets` says that `from` is required, and the documents of `GET /api/v2/repositories/{owner}/{repo}/snippet` and `GET /api/v1/repositories/{owner}/{repo}/snippet` say that `blob` and `from` are. The server refused a request without one of them before this change too, with `400 INVALID_QUERY`. The document of `/api/v2/snippets` also says which of its answers send no `Cache-Control`: those that name no caller, such as the 401 without a sign-in. Each limit that `GET /api/v2/schema`, `GET /api/v2/limit-set` and `GET /api/v1/limits` answer says beside its name what it bounds.
-time: 2027-01-01T12:00:00.000000000Z
-custom:
-  Issue: INFRA-10462

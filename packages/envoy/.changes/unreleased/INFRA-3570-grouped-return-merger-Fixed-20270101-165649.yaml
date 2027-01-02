@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When a merger reports a failed check or a conflict, Legion waits for the merger's launch to end before returning the work. The replacement keeps the failure round, the applicable checks, and the reports from that round.
-time: 2027-01-01T16:56:49Z
-custom:
-  Issue: INFRA-3570

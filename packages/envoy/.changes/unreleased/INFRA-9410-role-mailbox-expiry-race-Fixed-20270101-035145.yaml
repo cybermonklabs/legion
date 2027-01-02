@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The role service no longer tells a sender that a role message expired when the holder's receipt of it landed while the expiry pass was ending it. A receipt, a refusal and the expiry pass each write their end into the message's outcome before they act, and the first end written there stands. The end names the copy that it was decided for: a late receipt of a copy that is gone decides nothing for a newer copy of the same message, and a copy that a repeat stored after the end goes without a second notice. An end that a stopped process left unfinished is finished by the next try, a repeat of the send, the first pass of a process, or a pass in the copy's last hour. A read hands out no message whose end stands or that the pass may end by another clock, and a replica whose clock is more than 10 seconds from the store's hands out nothing. Each ended message is counted once, by the call that deletes it. A repeat of a send whose message was confirmed hears its first answer, or that it was stored where that answer was lost. The outcome of a send has two new fields, and a release before this one cannot read an outcome that this one wrote: run no earlier release beside this one, and go back to one only 72 hours after this one wrote its last outcome.
-time: 2027-01-01T03:51:45Z
-custom:
-  Issue: INFRA-9410

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  While a project is private, a direct message that one of its agents wrote is hidden from everybody who may not see that agent, also where the agent works for a person and writes to an agent of another project. Until now Dispatch went by the person and the addressed agent alone, so whoever could read that conversation read such a message: in the conversation, on an open page, by its id, in the addressed agent's answers (`GET /agents/{session_id}/answers`) and in the repeated answer to a broadcast.
-
-  The agent that the message was sent to still reads and answers it, and nobody else who may not read it can answer it. An agent that writes to a hidden one finds its own words and no answer. The answers to a conversation that a hidden agent began are hidden with it, and an answer that quotes a hidden message no longer shows the quoted text. While no project is private, one thing changes: a limited member's open page no longer gets a direct message that somebody else wrote to the member's agent, as the stored conversation has not shown it before either.
-time: 2026-12-31T07:00:00Z
-custom:
-  Issue: direct-message-writer

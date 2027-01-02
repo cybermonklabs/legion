@@ -1,5 +1,0 @@
-kind: Added
-body: |-
-  `POST /api/v1/issues/{key}/results/dry-run` takes a result's body, refuses it as the record does
-  before it writes, and answers `{line}`, the pull-request body line the record would write,
-  recording nothing.

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Two writes stored events that the server did not announce to its own subscribers or count in `envoy_dispatch_events_committed_total`. `PUT /api/v2/issues/{key}/workflow/import` with a `person_wait` left out `workflow.wait.declared`. `PUT /api/v2/issues/{key}/plans/{id}` with a task that binds a pull request left out `issue.pull_request_attribution_changed`, and, for a pull request that is no longer open, `pull_request.finalized` with its notices. Each of these events is now announced and counted once, after the write is stored, and `write_recipients` in the answer names each one that the caller may see.
-
-  No server counted a `controller.feed` event, because the database stores it as another write commits. The server that made the write now counts each of its feeds once in the same metric, in the background, after the write is stored.
-time: 2026-12-30T00:05:00Z
-custom:
-  Issue: INFRA-7297

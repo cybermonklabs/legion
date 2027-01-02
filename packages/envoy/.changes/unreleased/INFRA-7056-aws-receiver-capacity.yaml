@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The AWS webhook intake component starts four Fargate receiver tasks, each with 0.5 vCPU and 1 GiB of memory.
-  The receiver treats an Amazon SQS HTTP 403 with code `AccessDenied` as a refused write and retries while its request budget allows.
-time: 2027-01-01T09:03:35Z
-custom:
-  Issue: INFRA-7056

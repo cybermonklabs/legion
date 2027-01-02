@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  Where a person has written in the conversation tree of an issue with no parent, the
-  architect writes the spec as a conversation there, and the planner, implementer and tester
-  work from its accepted requirements and checks.
-time: 2026-12-29T00:59:02Z
-custom:
-  Issue: INFRA-1253

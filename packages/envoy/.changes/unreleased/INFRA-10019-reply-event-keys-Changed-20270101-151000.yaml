@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch's database gives the event of a reply the keys of the message that it answers, because the event holds the first words of that message. Row security is off, so every answer stays as it was.
-
-  The key fill does the same for the events that are stored already, in the new step `messages_reply_previews`. An operator has nothing to do.
-time: 2027-01-01T15:10:00Z
-custom:
-  Issue: INFRA-10019

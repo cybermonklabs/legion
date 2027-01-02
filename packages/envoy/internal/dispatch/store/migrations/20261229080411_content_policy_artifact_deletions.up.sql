@@ -1,6 +1,0 @@
--- Stored-key policies restrict artifact_deletions without locking another existing table.
-set local lock_timeout = '3s';
-alter table only "public"."artifact_deletions" enable row level security;
-create policy dispatch_row_security on "public"."artifact_deletions" to dispatch_app using ((("subject_project" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "subject_project" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("subject_project" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[]))))) with check ((("subject_project" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "subject_project" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("subject_project" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))));
-create policy dispatch_other_roles on "public"."artifact_deletions" using (not (select public.dispatch_request_role()));
-create policy dispatch_open_role on "public"."artifact_deletions" to dispatch_open using (true) with check (true);

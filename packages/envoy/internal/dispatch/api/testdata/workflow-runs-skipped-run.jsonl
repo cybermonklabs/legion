@@ -1,5 +1,0 @@
-{"check_suite_id":131604330013,"conclusion":"success","event":"workflow_dispatch","id":48681467491,"path":".github/workflows/ci-by-hand.yml","run_attempt":1,"run_started_at":"2026-12-11T00:25:44Z"}
-{"check_suite_id":131600603650,"conclusion":"success","event":"workflow_dispatch","id":48680061355,"path":".github/workflows/images.yml","run_attempt":1,"run_started_at":"2026-12-11T00:16:16Z"}
-{"check_suite_id":131600068850,"conclusion":"success","event":"pull_request","id":48679855062,"path":".github/workflows/ci.yml","run_attempt":1,"run_started_at":"2026-12-11T00:14:57Z"}
-{"check_suite_id":131600066923,"conclusion":"skipped","event":"pull_request","id":48679854252,"path":".github/workflows/draft-marker.yml","run_attempt":1,"run_started_at":"2026-12-11T00:14:57Z"}
-{"check_suite_id":131600067150,"conclusion":"success","event":"pull_request","id":48679854354,"path":".github/workflows/formal-models.yml","run_attempt":1,"run_started_at":"2026-12-11T00:14:57Z"}

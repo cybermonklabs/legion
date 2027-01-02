@@ -1,3 +1,0 @@
-go test fuzz v1
-[]byte("\u0096\xd3")
-uint16(135)

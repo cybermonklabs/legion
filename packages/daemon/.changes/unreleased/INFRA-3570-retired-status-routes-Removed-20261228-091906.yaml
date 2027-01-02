@@ -1,7 +1,0 @@
-kind: Removed
-body: |-
-  The daemon no longer writes an issue's status for a caller. `POST /legion/v1/issues/status` (set_status), `POST /legion/v1/waves/release` (release_children) and `POST /legion/v1/children/rerun` (rerun_child) answer 410 `ROUTE_REMOVED` with what to do instead: write the status in Dispatch with `dispatch issue-update`, under the caller's own authority.
-  Contract 20261228084415 `retired-status-routes` records the removal.
-time: 2026-12-28T09:19:06Z
-custom:
-  Issue: INFRA-3570

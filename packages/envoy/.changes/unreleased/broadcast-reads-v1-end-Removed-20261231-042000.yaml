@@ -1,6 +1,0 @@
-kind: Removed
-body: |-
-  `GET /api/v1/broadcasts` and `GET /api/v1/broadcasts/{id}` are gone and answer `410 API_V1_ENDED`. Read `GET /api/v2/broadcasts` and `GET /api/v2/broadcasts/{id}` instead. The new list is a page, `{items, total, limit, offset}`, where the old one was an array of the 50 newest broadcasts: `limit` is 1 to 200 (default 50), and `offset` reaches the older ones. A refusal of the new reads is `application/problem+json`.
-time: 2026-12-31T04:20:00Z
-custom:
-  Issue: INFRA-10465

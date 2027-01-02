@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-    When a turn fails or is stopped before the model read the launcher's note in front of its prompt (the
-    workspace was made anew, or a stop ended a background job), the next prompt has the note again, however
-    soon it comes. Before, a prompt that came within about four seconds could go without it, and the agent
-    heard it only with a later one.
-time: 2027-01-01T13:03:45Z
-custom:
-    Issue: INFRA-8609

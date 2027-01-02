@@ -1,5 +1,0 @@
-{"Time":"2026-12-31T03:15:45.676211863Z","Action":"start","Package":"example.com/acme/gotest/cached"}
-{"Time":"2026-12-31T03:15:45.676796013Z","Action":"output","Package":"example.com/acme/gotest/cached","Output":"testing: warning: no tests to run\n"}
-{"Time":"2026-12-31T03:15:45.676857493Z","Action":"output","Package":"example.com/acme/gotest/cached","Output":"PASS\n","OutputType":"frame"}
-{"Time":"2026-12-31T03:15:45.676866873Z","Action":"output","Package":"example.com/acme/gotest/cached","Output":"ok  \texample.com/acme/gotest/cached\t(cached) [no tests to run]\n"}
-{"Time":"2026-12-31T03:15:45.676876023Z","Action":"pass","Package":"example.com/acme/gotest/cached","Elapsed":0.001}

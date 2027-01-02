@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch's sweep of a pull request's merge readiness records the tip of its base branch on
-  PostgreSQL 17 too. The statement needed PostgreSQL 18, so on Aurora 17 each sweep that had read
-  a base branch's tip failed there.
-time: 2026-12-31T05:30:00Z
-custom:
-    Issue: INFRA-10401

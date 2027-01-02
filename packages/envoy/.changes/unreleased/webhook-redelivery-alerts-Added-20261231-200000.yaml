@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  Dispatch's webhook redelivery sweep writes two new lines at ERROR.
-  `webhook redelivery cannot bring every delivery back in time` comes at the end of a pass that leaves so many failed deliveries unsent that some reach the end of GitHub's 72 hours before their turn. It names the open deliveries, the time that they need, the least number that will be lost and the time of the first loss.
-  `webhook redelivery has not finished a pass` comes at the start of each pass from 2 hours after the last finished one, until a pass finishes. The sweep keeps that time in its bucket under the key `finished`, so a restart does not start the 2 hours again. No redelivery hook can have the name `finished` any more.
-time: 2026-12-31T20:00:00Z
-custom:
-  Issue: webhook-redelivery-alerts

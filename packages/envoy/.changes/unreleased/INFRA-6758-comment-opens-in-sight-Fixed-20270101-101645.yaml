@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  In the Inbox, a comment on words far down a long section of a document opens with the comment in sight, under as much of the words it is on as fits. Before, the page stopped at the words, and the comment itself could stand below the window.
-time: 2027-01-01T10:16:45Z
-custom:
-  Issue: INFRA-6758

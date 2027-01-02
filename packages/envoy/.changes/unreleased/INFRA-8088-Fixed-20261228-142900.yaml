@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The test of the hold journal's rules runs each of its 24 rule sets as a test of its own, in four
-  parts. It took up to 49.8 s of its 60 s on a busy machine.
-time: 2026-12-28T14:29:00Z
-custom:
-  Issue: INFRA-8088

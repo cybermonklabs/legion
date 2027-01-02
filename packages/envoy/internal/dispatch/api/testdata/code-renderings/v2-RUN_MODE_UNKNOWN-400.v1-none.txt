@@ -1,2 +1,0 @@
-v2 problem v2 RUN_MODE_UNKNOWN 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_mode_unknown","title":"Bad Request","status":400,"detail":"m","code":"RUN_MODE_UNKNOWN","error":"m"}
-v2 v2 RUN_MODE_UNKNOWN 400, v1 none	400	application/json	{}	{"code":"RUN_MODE_UNKNOWN","error":"m"}

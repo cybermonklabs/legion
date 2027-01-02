@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The probe's session on the native path dials only the servers of its list. Before, where a server
-  refused the sign-in and named other servers, the session tried those too, also one on another machine
-  without `ENVOY_ALLOW_REMOTE_NATS=1`, and the refusal could be lost behind the last one's error.
-time: 2027-01-01T03:30:00Z
-custom:
-  Issue: INFRA-9477

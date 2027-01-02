@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  While a project is private, a full member who may not see it finds each agent that never used the project, and reads its conversation, while the agent runs and after it has ended. An agent that wrote there, or whose credential named the project, is hidden from that member. While a project is private, a full member's personal token no longer lists the member's own pods that Dispatch has no record of yet.
-time: 2026-12-31T04:00:00Z
-custom:
-  Issue: INFRA-10021

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The `merge-window` check no longer fails as `Not judged` for a fact that Dispatch reads a moment later. While each fact that a verdict lacks has been missing for less than 15 minutes, Dispatch leaves the posted check run as it is, or posts none; only facts of another pull request had that time before. The time counts for each fact, not for each head, so a busy repository no longer uses it up, and it goes on when a worker restarts or another replica takes over. A hold is posted at once as `Held by`, also while another fact of the verdict is missing, where Dispatch can tell that no missing fact of the pull request, its stack or its head would lift it; it could read `Not judged` before. Where a ruleset requires the check, nothing waits. Migration `20261228210354_merge_window_passes_missing_facts` adds the nullable column `merge_window_passes.missing_facts`; a rollback is the image alone.
-time: 2026-12-28T19:57:30Z
-custom:
-  Issue: INFRA-10216

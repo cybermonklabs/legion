@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  New issues, and imports of GitHub issues, no longer take Dispatch's database connections
-  while they wait for a busy project, parent or board. They take their turns in the order in
-  which they came.
-time: 2027-01-01T06:30:00Z
-custom:
-  Issue: INFRA-7423

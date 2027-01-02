@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-    `recordCheckInReminder(session, issueKey, id)` records on the issue and names the session as the
-    record's actor, so a bearer token can record a reminder. `dispatchSettings` and `sessionDispatchSettings` take
-    `brokerFirst`: where a broker route is configured, the session's own broker token is used,
-    also when a token is written; a checkout's own server and token stay as they are.
-time: 2026-12-31T04:32:40Z
-custom:
-    Issue: INFRA-10248

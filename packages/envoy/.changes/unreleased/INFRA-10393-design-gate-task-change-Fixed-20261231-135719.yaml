@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A design-gate write that changes the documents an issue's task approval rests on now appends a workflow.task.changed event of the issue for each task slot whose readiness it moved: each task that produces work, and the generated merger and retro checks of those that merge separately. This covers the daemon's PUT /api/v1/issues/{key}/design-gates and a PATCH /issues/{key} of design_gates, whose answer's last_seq names the last of those events. Before, the write moved that readiness and appended no event. A take or launch confirm sent at the old readiness was refused, and the daemon, which reads an issue again only on an event of it, did not start the task until an unrelated event came.
-  A design-gate write that moves no readiness still appends no event.
-time: 2026-12-31T13:57:19Z
-custom:
-    Issue: INFRA-10393

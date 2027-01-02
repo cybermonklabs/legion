@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch stores fewer and shorter rows in `graph_tuples`. A new row leaves out its writer where the event that caused it has the same actor and both belong to one project. The first write of a block in a document leaves out the rows that state the block live and in its document, where the row that names its parent already says so. The graph answers, the counts of what links to a document and `census --store` stay the same, and stored rows stay as they are. Dispatch's rollback floor rises to legion-envoy-v91.0.0 (9e0815693078), the first release that reads this shorter form: an earlier release fails on a row without a writer. Deploy that release or a later one to every serving Dispatch process before you deploy this version, and do not roll back past it. The two-build tests run beside the new floor, and `build-dispatch-build.sh` builds no earlier release.
-time: 2027-01-01T00:30:00Z
-custom:
-  Issue: INFRA-7288

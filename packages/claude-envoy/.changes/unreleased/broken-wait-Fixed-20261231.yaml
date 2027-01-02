@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  An Escape breaks a wait of the plugin that runs at that moment. Where the plugin's server did not
-  answer just then, the plugin waited no longer for the line of a prompt that it had sent. That line
-  then stood in the conversation without its message, so the message could come a second time. The
-  plugin now goes on waiting for the rest of the time.
-time: 2026-12-31T16:30:00Z
-custom:
-  Issue: INFRA-8612

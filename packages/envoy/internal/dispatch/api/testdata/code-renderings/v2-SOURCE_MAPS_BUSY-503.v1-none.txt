@@ -1,2 +1,0 @@
-v2 problem v2 SOURCE_MAPS_BUSY 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#source_maps_busy","title":"Service Unavailable","status":503,"detail":"m","code":"SOURCE_MAPS_BUSY","error":"m"}
-v2 v2 SOURCE_MAPS_BUSY 503, v1 none	503	application/json	{}	{"code":"SOURCE_MAPS_BUSY","error":"m"}

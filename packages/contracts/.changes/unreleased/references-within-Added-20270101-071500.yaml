@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  The `/api/v2` document describes the query `within` of `GET /api/v2/references`, and the member
-  `at` of its items.
-time: 2027-01-01T07:15:00Z
-custom:
-    Issue: references-within

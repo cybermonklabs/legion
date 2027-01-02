@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The role scenario rig can distinguish a classified base merge from an unread one and a
-  recorded closed base pull request from an open one. A scorer regression exercises the
-  retro's recorded defect and completion.
-time: 2027-01-01T10:50:21Z
-custom:
-  Issue: forward-scenarios

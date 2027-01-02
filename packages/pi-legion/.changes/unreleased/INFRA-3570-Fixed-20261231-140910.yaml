@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The controller's `replace_pod` description no longer says that Legion asks roles to answer
-  `ready_for_update`, that the round has a bound, or that an `update-stalled` notice comes. It
-  says that the round asks no role and replaces the pod once nothing holds it, with no time limit.
-time: 2026-12-31T14:09:10Z
-custom:
-  Issue: INFRA-3570

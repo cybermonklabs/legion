@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The daemon no longer tells a worker of a CI failure on a pull request while a merger of that pull request still holds the failure after a release closed the merger's task.
-  It holds the notice back while Dispatch names work that the merger holds, in the attempt's new `held_work`, and that work is on the pull request: by the pull request that the work's report names, else its latest launch's placement, else its plan binding.
-  Work that names no pull request holds back no notice, so a merger with no pull request no longer holds back the notices of every pull request.
-  From a Dispatch that sends no `held_work`, the daemon holds the notice back as before.
-time: 2026-12-31T20:40:04Z
-custom:
-    Issue: INFRA-4843

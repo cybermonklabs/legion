@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  While a project is private, a person's page (`GET /api/v1/people/{login}/nodes`, `GET /api/v2/nodes?person=`) lists what reached an agent of that person only to who sees that agent.
-  A person whom only such an agent ties to the store reads as a login that nobody holds.
-time: 2027-01-01T04:30:00Z
-custom:
-  Issue: INFRA-10021

@@ -1,6 +1,0 @@
-kind: Fixed
-body: >-
-  Legion no longer reads a managing parent's reasoned cancellation of a settled child as a fold. Its close receipt read takes a cancelled close as a fold only when Dispatch's `close_request_id` is null.
-time: 2026-12-27T22:13:27Z
-custom:
-  Issue: INFRA-3570

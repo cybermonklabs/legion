@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  A user message in the agent stream can carry `author` (a person, a session or the system, with its ID) and `state` (`waiting`, `dropped`, or `refused` with a reason) while the agent has not read it.
-time: 2026-12-30T08:24:48Z
-custom:
-  Issue: INFRA-8609

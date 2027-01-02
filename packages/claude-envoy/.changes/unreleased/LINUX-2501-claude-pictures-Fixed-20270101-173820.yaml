@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  In the live view of a Claude Code session, a picture shows where a person's prompt, an Envoy
-  message, a tool's result or a subagent's row holds it, live, after a reload, in earlier turns and
-  on the subagent's page. A picture larger than the view shows keeps its type and size. Before, the
-  row showed only "[image]".
-time: 2027-01-01T17:38:20Z
-custom:
-  Issue: LINUX-2501

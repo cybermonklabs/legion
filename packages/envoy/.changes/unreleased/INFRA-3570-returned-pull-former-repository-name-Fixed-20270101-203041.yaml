@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch refuses an exact launch under the former name of an assigned pull request after a newer observation identifies a different repository at that name. A launch without a revision still follows the original pull to the renamed repository.
-time: 2027-01-01T20:30:41Z
-custom:
-  Issue: INFRA-3570

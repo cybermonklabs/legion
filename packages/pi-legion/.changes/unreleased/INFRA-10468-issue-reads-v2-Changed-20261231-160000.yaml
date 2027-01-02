@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The `legion` tool's `register_plan` looks the document up with Dispatch's `/api/v2`. For an issue
-  that does not exist it says `ISSUE_NOT_FOUND`.
-time: 2026-12-31T16:00:00Z
-custom:
-  Issue: INFRA-10468

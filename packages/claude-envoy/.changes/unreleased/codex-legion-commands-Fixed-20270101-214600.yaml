@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Codex's `dispatch` tool refuses `issue close`, `plan register` and `task take`, which an agent that Legion started runs in its shell. Before, the tool read `issue close` as `issue` and ran it.
-time: 2027-01-01T21:46:00Z
-custom:
-  Issue: INFRA-8535

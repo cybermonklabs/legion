@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  A request at an `/api/v1` address that Dispatch no longer serves still answers `410 API_V1_ENDED`, and its text now names the call that takes its place. That is the same path under `/api/v2` where Dispatch serves it, with the ids as you sent them, or the route that replaced it there. Where nothing took its place, the text names the list `GET /api/v2` alone, as before.
-time: 2027-01-01T20:20:00.000000000Z
-custom:
-  Issue: INFRA-10462

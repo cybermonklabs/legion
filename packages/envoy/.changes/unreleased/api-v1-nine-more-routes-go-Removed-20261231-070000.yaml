@@ -1,6 +1,0 @@
-kind: Removed
-body: |-
-  Nine more `/api/v1` routes that no program called are gone, and each answers `410 API_V1_ENDED`. Eight keep their path under `/api/v2`: `PUT /projects/{key}/access`, `PUT` and `DELETE /projects/{key}/access/persons/{email}`, `PUT /projects/{key}/privacy-state/acks/{store}`, `DELETE /issues/{key}/subscribers/{session_id}`, `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}`, `POST /issues/{key}/status-writes` and `DELETE /priorities/{id}`. In place of `PUT /api/v1/issues/{key}/role-holders`, call `PUT /api/v2/issues/{key}/role-holder-set`.
-time: 2026-12-31T07:00:00Z
-custom:
-  Issue: INFRA-10462

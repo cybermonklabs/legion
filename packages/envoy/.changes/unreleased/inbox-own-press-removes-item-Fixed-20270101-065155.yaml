@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'In the Inbox, when the person''s own press takes its item away (a Discard of a pending change, or a sent answer, approval or decline whose item leaves), a quick press on an item that was already in view elsewhere is still held back but no longer says "this appeared just as you pressed". An item that moved or was drawn into the place of that press still says so.'
-time: 2027-01-01T06:51:55Z
-custom:
-  Issue: INFRA-6758

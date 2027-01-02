@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A task worker moved into its issue's workflow tree at daemon startup can launch again after its
-  process dies, even if its old tree was reopened or was held by an operator.
-time: 2027-01-01T17:53:49Z
-custom:
-  Issue: INFRA-3570

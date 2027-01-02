@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch message --in-reply-to` files the answer on the delivery attempt that reached this session.
-  Before, it always named the first attempt. So an answer to a message that was sent again, or that moved
-  to a role's next session, could be refused or leave the newer attempt unanswered.
-time: 2027-01-01T11:21:54Z
-custom:
-  Issue: LINUX-2471

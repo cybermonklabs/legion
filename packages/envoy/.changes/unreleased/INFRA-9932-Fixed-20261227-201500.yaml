@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The telemetry volume test bounds the rows that each of its eight issue-tree and first-start reads
-  takes from the store, and no longer the milliseconds. A slow machine alone no longer fails them.
-  Each issue's timeline, still read in under one second, is also held to 1,024 rows and 256 KiB.
-time: 2026-12-27T20:15:00Z
-custom:
-  Issue: INFRA-9932

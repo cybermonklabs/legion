@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A reader of a check result's event who may see the check, and not the issue that recorded the
-  result, now gets the check and the ids of results alone: `result_id`, `supersedes`, `check_issue`,
-  `check_artifact_id`, `check_block_id`, `check_version` and `when`. The rule names the members
-  that stay. Before, it named the ones to leave out.
-time: 2026-12-31T23:57:00Z
-custom:
-  Issue: INFRA-7344

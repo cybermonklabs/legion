@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch's server closes the PostgreSQL connection of a live reader who leaves while its listener
-  still logs in, and no longer keeps it as an idle spare.
-time: 2026-12-28T15:17:00Z
-custom:
-  Issue: INFRA-8090

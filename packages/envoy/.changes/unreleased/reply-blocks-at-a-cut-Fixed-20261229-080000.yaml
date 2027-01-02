@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A thread of comments at a past time (`as_of`) looks up each comment that a reply answers by its id.
-  The read no longer goes through every comment of the deployment, which took seconds on a large table and could end at the statement limit.
-time: 2026-12-29T08:00:00.000000000Z
-custom:
-    Issue: reply-blocks-at-a-cut

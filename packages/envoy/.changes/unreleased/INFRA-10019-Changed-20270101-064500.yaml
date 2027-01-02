@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Before the first limited person, `envoy-dispatch row-security status` no longer names a wait of 24 hours or a missing record of who used each agent, and no operator writes a row in `session_history_complete`. In their place stands one point that a person checks: every pod of Dispatch that ran when row security went on has ended, in each of its deployments. An agent counts its one person among its readers from the first use on, unless it was used before Dispatch kept a row for it.
-time: 2027-01-01T06:45:00Z
-custom:
-  Issue: INFRA-10019

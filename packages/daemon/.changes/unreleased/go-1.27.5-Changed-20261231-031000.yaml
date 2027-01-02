@@ -1,5 +1,0 @@
-kind: Changed
-body: The daemon, the `legion` command and the worker image build on Go 1.27.5.
-time: 2026-12-31T03:10:00Z
-custom:
-    Issue: INFRA-7364

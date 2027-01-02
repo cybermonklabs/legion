@@ -1,2 +1,0 @@
-ParentApprovalInput/properties/spec_version/format its type is a defined int, to which Huma gives int64 and the route table no format
-ParentApprovalInput/properties/verification_version/format its type is a defined int, to which Huma gives int64 and the route table no format

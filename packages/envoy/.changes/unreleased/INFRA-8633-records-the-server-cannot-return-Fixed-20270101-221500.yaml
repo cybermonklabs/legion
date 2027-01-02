@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  In fan-out, a session record that the server lists and cannot return holds up only its own session's mail.
-  A session that takes over many others at once no longer holds up its slice, since each handover is read by itself.
-  Where a list behind a handover cannot be read, the session that handed over hears of it if nobody else can be told.
-time: 2027-01-01T22:15:00Z
-custom:
-  Issue: INFRA-8633

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The worker finds the questions of a document through the indexes of `asks`. Before, it read the
-  whole table each time that it indexed again what names a changed question of a document
-  (`refs.ScopeSources`).
-time: 2027-01-02T00:20:00Z
-custom:
-    Issue: INFRA-7170

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The global and project issue lists with `include=steps` now include visible native task attempts.
-  Each issue returns the first 200 records in the same order as its dedicated steps route and the
-  same exact total in `step_count`.
-time: 2026-12-29T07:47:48Z
-custom:
-    Issue: INFRA-9398

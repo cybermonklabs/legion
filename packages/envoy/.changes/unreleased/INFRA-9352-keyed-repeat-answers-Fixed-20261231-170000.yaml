@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  `POST /v1/messages/send` now answers a keyed repeat with code `maybe_stored` when the message is stored already and the listener could not probe the session. It answered `bus_unanswered`, so a sender could take a stored message for one that was never stored. A registration whose known-session record loses each of its writes to other writers now answers `store_conflict` in place of `bus_unanswered`.
-time: 2026-12-31T17:00:00Z
-custom:
-  Issue: INFRA-9352

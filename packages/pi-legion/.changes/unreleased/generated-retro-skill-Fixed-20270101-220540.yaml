@@ -1,5 +1,0 @@
-kind: Fixed
-body: A generated retrospective can read `skill://legion-retro` and its references in Oh My Pi. Ordinary review workers keep their existing skills.
-time: 2027-01-01T22:05:40Z
-custom:
-  Issue: generated-retro-skill

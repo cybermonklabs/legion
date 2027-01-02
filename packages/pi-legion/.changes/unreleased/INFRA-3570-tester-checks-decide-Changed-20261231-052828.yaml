@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The `legion` tool tells a tester that the recorded checks decide its task and that Dispatch reads them at the reported commit, or else at the pull request's head when the report arrives. The tool's answer to a task report keeps Dispatch's `notice`.
-time: 2026-12-31T05:28:28Z
-custom:
-  Issue: INFRA-3570

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The Envoy tools tell an agent the whole rule on the characters of a topic. A publish is refused where a
-  part between two dots is empty or holds `*`, `>`, white space or a control character, in each topic and
-  not only in one of a role. In names from GitHub `_` stands for each of these characters, not only for a
-  dot.
-time: 2027-01-01T10:10:00Z
-custom:
-  Issue: INFRA-8632

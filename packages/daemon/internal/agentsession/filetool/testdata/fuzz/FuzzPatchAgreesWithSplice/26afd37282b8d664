@@ -1,3 +1,0 @@
-go test fuzz v1
-[]byte("\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\xff0")
-uint16(125)

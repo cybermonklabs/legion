@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The line that the removed `dispatch state` prints now also says that only a person can move a
-  lens, finding, risk or constraint to `gone`, and that its author can mark it `overtaken` instead.
-time: 2027-01-01T09:10:00Z
-custom:
-  Issue: INFRA-10520

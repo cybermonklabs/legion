@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  After an upgrade, a review the release before entered before it counted starts attests the implementation its issue's
-  open pull request stood at when the review entered, so the review goes on with that input instead of waiting for one.
-time: 2026-12-30T22:09:41Z
-custom:
-  Issue: INFRA-9179

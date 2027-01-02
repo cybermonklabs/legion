@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  Claude Code and Codex: the live agent view in Dispatch now shows how many of a person's messages
-  a session holds because its own message records do not answer, once one has waited 10 seconds,
-  and shows nothing again once the records answer. No message waits for that report.
-time: 2027-01-01T05:28:30Z
-custom:
-  Issue: LINUX-2471

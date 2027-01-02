@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The turn admission of `internal/agentrun` counts Claude Code's background jobs: `jobsRunning` is true while Claude Code's last `background_tasks_changed` names a task that is not ambient, such as a command or a subagent in the background, and from Claude Code's word of the end of such a task (`task_notification` without a reason) until its next idle, when it has taken that end up. Before, it was false while such a job ran, so a daemon could suspend the actor with a frozen job and nothing to wake it; and the list alone would say for a moment that nothing was to do between the end of a job and Claude Code's turn for it. The count starts at zero each time the launcher opens Claude Code, which sends no such list when it starts. When the adapter starts Claude Code again by itself (a rewind, a new sign-in or a change of provider), the count stays as it was until Claude Code's next list, so it can hold the actor awake, never let it be suspended with a job in hand. A list without an array of tasks changes nothing.
-time: 2027-01-01T12:12:53Z
-custom:
-    Issue: INFRA-9380

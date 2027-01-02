@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  `TaskAttempt` and `WorkflowAttemptRead` have an optional `held_work` on a merger's attempt: the attempt id of the work that the merger holds from a separate CI fix now, or empty when it holds none.
-time: 2027-01-01T00:32:56Z
-custom:
-  Issue: INFRA-4843

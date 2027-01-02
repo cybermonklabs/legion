@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch keeps repository proof with the exact GitHub pull request that supplied it.
-  Ordinary reconciliation can recover missing proof for an already-bound merge without changing its known base.
-time: 2026-12-31T03:50:38Z
-custom:
-  Issue: INFRA-3570

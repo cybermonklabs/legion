@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The web app confirms a slow upload over HTTP/2. At 64 KiB a second and below, the page gave up 15 seconds after the browser had handed over the whole file, while the last part was still on its way, and sent the file again. Now it waits twice the time that the last part needs at the file's own speed, or at 64 KiB a second for a file under 2 MiB: at least 15 seconds, at most 4 minutes, and at least twice as long at each new try. When Dispatch answers a question of the page in that time, it has at least 15 seconds from that answer.
-time: 2027-01-01T19:30:00.000000000Z
-custom:
-  Issue: INFRA-10462

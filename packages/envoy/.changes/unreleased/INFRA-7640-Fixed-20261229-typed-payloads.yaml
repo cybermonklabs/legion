@@ -1,3 +1,0 @@
-kind: Fixed
-body: Preserve undecodable event payloads for owner-topic publication instead of backing off the event. Keep targeted messages quiet, withhold controller-feed source copies, and omit unreadable summary detail. Record existing payload shapes and share the deploy.recorded payload type between its writer and decoder without changing stored members.
-time: 2026-12-29T10:00:00Z

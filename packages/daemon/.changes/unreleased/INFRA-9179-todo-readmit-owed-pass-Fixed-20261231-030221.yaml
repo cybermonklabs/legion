@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A retained listing that fails in the owed pass now rolls back alone, and the other listings and the pass apply. Before, one failing listing failed the whole owed pass, and every owed pass after it while it kept failing.
-  A listing that fails in 6 owed passes in a row is dropped with an error. Five minutes after the first drop the daemon asks the issue reconcile to read each dropped issue again, and later drops join that wait; the read queues the listing again if the issue still differs. A listing read that fails to read an issue's event log now also owes admission another read of the issue.
-  An owed pass that keeps failing now waits a doubling rest between tries, up to five minutes, where before it tried again after each rest. Its failures end, with one line, when it applies or when another pass pays the count it failed on.
-time: 2026-12-31T03:02:21Z
-custom:
-    Issue: INFRA-9179

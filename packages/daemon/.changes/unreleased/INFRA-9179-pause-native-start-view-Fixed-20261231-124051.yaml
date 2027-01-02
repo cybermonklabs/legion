@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The project pause view lists held native task starts alongside held outbox rows.
-  Resuming the project counts and logs those starts with the other work the pause released.
-time: 2026-12-31T12:40:51Z
-custom:
-  Issue: INFRA-9179

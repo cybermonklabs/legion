@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  In a project's done issues, Labels shows two labels on one line and the number of the others, which a press opens.
-  In that list, an issue no longer says that its agent is not running.
-time: 2027-01-02T00:01:37Z
-custom:
-  Issue: INFRA-10522

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  `GET /api/v1/issues` at a past time (`as_of`, or a token that carries one) builds from events
-  only the issues that changed after that time and the issues it lists. It filters and orders the
-  others by their rows. Before, it built every issue of the project, or of the deployment. No
-  answer changes.
-time: 2026-12-28T22:30:00Z
-custom:
-  Issue: INFRA-7377

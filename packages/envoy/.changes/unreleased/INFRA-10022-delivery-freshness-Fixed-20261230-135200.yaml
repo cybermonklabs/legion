@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A database login that listens on Dispatch's channel `delivery_freshness` no longer gets the text of the last delivery reconcile's error, which quotes GitHub and can name a repository.
-  The notification now says only whether there is an error (migration `20261230134816`).
-time: 2026-12-30T13:52:00Z
-custom:
-  Issue: INFRA-10022

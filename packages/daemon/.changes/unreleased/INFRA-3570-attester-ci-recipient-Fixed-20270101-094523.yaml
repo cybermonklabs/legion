@@ -1,5 +1,0 @@
-kind: Fixed
-body: A failed CI check goes to the task that produced the work when an attester with an implementation role reports the same revision.
-time: 2027-01-01T09:45:23Z
-custom:
-  Issue: INFRA-3570

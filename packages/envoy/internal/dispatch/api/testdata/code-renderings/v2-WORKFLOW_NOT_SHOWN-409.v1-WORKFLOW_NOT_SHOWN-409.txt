@@ -1,3 +1,0 @@
-v1 v2 WORKFLOW_NOT_SHOWN 409, v1 WORKFLOW_NOT_SHOWN 409	409	application/json	{}	{"code":"WORKFLOW_NOT_SHOWN","error":"m"}
-v2 problem v2 WORKFLOW_NOT_SHOWN 409, v1 WORKFLOW_NOT_SHOWN 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#workflow_not_shown","title":"Conflict","status":409,"detail":"m","code":"WORKFLOW_NOT_SHOWN","error":"m"}
-v2 v2 WORKFLOW_NOT_SHOWN 409, v1 WORKFLOW_NOT_SHOWN 409	409	application/json	{}	{"code":"WORKFLOW_NOT_SHOWN","error":"m"}

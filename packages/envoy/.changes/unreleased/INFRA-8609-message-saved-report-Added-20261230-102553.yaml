@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  A session can report with `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` and `{"state":"saved"}` that its conversation has a person's message, however long the message waited. The report counts as the acceptance that a session makes before it takes a message, which has a limit of one minute, and a repeat changes nothing.
-time: 2026-12-30T10:25:53Z
-custom:
-  Issue: INFRA-8609

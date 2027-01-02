@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-    The issue state shows which version of its plan Legion is running, when each task last started or ended, the claim word of the worker assigned to its current step, and whether that worker is in a turn. An issue imported into Dispatch's task workflow shows none of these, because its plan and tasks are in Dispatch. The goal view marks each imported issue that Dispatch selects no plan for, and where it cannot read the tree's plans and tasks from Dispatch, its refusal names the cause beside the unchanged error.
-time: 2026-12-22T07:54:28Z
-custom:
-    Issue: INFRA-9410

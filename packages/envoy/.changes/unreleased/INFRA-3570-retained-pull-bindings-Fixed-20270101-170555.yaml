@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch accepts the next plan for a reopened issue when it retains delivered work and the reviewer or tester that checked its pull request. A converted merger can keep custody of its producer's pull while the plan assigns the next task. Plan selection still refuses a new competing owner of the same pull request.
-time: 2027-01-01T17:05:55Z
-custom:
-  Issue: INFRA-3570

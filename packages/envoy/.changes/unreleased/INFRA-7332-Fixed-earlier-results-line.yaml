@@ -1,7 +1,0 @@
-kind: Fixed
-time: 2026-12-31T17:20:00Z
-custom:
-  Issue: INFRA-7332
-body: |-
-  In the Verification view of Dispatch's issue page, the line that counts a check's earlier results stands only
-  where a press on it shows one more.

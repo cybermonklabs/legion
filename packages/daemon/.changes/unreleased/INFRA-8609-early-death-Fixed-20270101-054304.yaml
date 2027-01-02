@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A task's worker whose process ends before the worker is ready was started again at once, about four times a
-  second, without a limit and without a word to anybody. Such an end is now a failed start like each other one:
-  the next start waits, longer each time, and after `launch_failure_limit` of them in a row the worker ends and
-  its architect is told.
-time: 2027-01-01T05:43:04Z
-custom:
-  Issue: INFRA-8609

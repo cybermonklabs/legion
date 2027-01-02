@@ -1,8 +1,0 @@
-{
-  "type": "decision.kept",
-  "payload": {
-    "artifact_id": "44444444-4444-4444-8444-444444444444",
-    "block_id": "rollout-decision",
-    "changed_version": 3
-  }
-}

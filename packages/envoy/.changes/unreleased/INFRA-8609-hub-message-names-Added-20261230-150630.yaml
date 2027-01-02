@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  The package `legionacp` has the names for messages to an agent of Legion's launcher: the state of a message, the reasons of a refusal, the reasons why a message cannot go in yet, and where a conversation comes from.
-time: 2026-12-30T15:06:30Z
-custom:
-    Issue: INFRA-8609

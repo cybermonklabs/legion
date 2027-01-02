@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  In the Inbox of Dispatch, a reply that is being written to a comment in a document keeps its box, its
-  text and the cursor when the document's connection closes. Where the box of a reply or an answer
-  does go, as when somebody deletes the paragraph, the keys pressed after that no longer move to
-  another row or answer another question. They act on nothing until a click.
-time: 2026-12-31T12:15:00Z
-custom:
-  Issue: INFRA-7437

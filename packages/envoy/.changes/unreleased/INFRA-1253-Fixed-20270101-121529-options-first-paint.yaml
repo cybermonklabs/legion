@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The conversation tree is drawn with the questions' options in it, so no row moves when they arrive.
-  When the questions' read is slow, the tree waits at most one second for it.
-time: 2027-01-01T12:15:29Z
-custom:
-    Issue: INFRA-1253

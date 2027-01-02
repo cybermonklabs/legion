@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Every `merge-bot-check` command answers for the selectors a reader gives beside `--from-file`: a flag naming another run, day, interval, head, staging prefix, member set or object source is UNKNOWN (exit 3) naming both values, an empty or zero value that can never be valid is refused (exit 2) naming the flag, and a flag the replay cannot honour at all is refused with its reason. Several commands took such a flag and judged the record anyway, and `staging --sha` overrode the recorded expected SHA. `build-run` and `group-targets` record the bucket and prefix they read objects from, `own-jobs` records the absolute bounds of its audit window, a split staging run identifies its Bazel legs by the configured work step in the recorded job steps and reports UNKNOWN for a leg or an artifact it cannot account for, and `github-stack` names the ref whose classic branch protection GitHub reports as absent instead of passing in silence.
-time: 2026-12-29T20:39:19Z
-custom:
-  Issue: INFRA-7964

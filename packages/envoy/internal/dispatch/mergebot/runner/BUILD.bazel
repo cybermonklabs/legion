@@ -1,8 +1,0 @@
-load("//bazel/go:defs.bzl", "go_library")
-
-go_library(
-    name = "runner",
-    srcs = ["bazel_bep.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/runner",
-    visibility = ["//packages/envoy:__subpackages__"],
-)

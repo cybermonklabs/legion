@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A document page in a background tab keeps its connection. Before, it closed the connection and opened a new one about once a minute, and the server could close the document in between. A tab that comes to the front now checks its connection at once.
-time: 2027-01-01T11:00:00Z
-custom:
-  Issue: INFRA-7364

@@ -1,3 +1,0 @@
-kind: Fixed
-body: "**Dispatch:** The lists of an issue's and a document's questions read each question and its Rewrite at one moment. When a Rewrite finished during such a read, a decision could show its rewritten question beside the old options for about a second, and then move the Answer box."
-time: 2027-01-01T06:00:00Z

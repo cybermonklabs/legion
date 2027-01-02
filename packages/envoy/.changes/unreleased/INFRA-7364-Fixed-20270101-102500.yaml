@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The issue tree and an open page no longer lack something without a word while a document's block index is behind.
-
-  - The issue tree at a requirement names a waiting document that holds another requirement of the same check. Before, the check could be missing there and nothing said so.
-  - An open page asks again while its answer says `index_owed`, first after 2 seconds and then at growing intervals of at most 60. Before, a reader who may not see every project kept the old answer until something else changed.
-time: 2027-01-01T10:25:00Z
-custom:
-  Issue: INFRA-7364

@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The listener's publish route refuses with 400 every publish under `notifications.team.program.`, on a daemon's agent input (`notifications.legion.<project>.input.v1.`) and under `notifications.envoy.refused_message_end.`, whatever source it names. Their writers publish straight to NATS. Subscribing to a program's topics stays open. The publish and send routes also refuse the source `program`.
-time: 2026-12-29T06:30:00Z
-custom:
-    Issue: INFRA-7057

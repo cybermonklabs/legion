@@ -1,3 +1,0 @@
-v1 v2 INVALID_CHECK_BRANCHES 400, v1 INVALID_CHECK_BRANCHES 400	400	application/json	{}	{"code":"INVALID_CHECK_BRANCHES","error":"m"}
-v2 problem v2 INVALID_CHECK_BRANCHES 400, v1 INVALID_CHECK_BRANCHES 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_check_branches","title":"Bad Request","status":400,"detail":"m","code":"INVALID_CHECK_BRANCHES","error":"m"}
-v2 v2 INVALID_CHECK_BRANCHES 400, v1 INVALID_CHECK_BRANCHES 400	400	application/json	{}	{"code":"INVALID_CHECK_BRANCHES","error":"m"}

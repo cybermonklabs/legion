@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  A search of the present reads its page first and counts its matches after it. Where the count runs out of the search's time, the search answers its page with `total_capped: true` and with the number of hits that its pages can reach as the `total`; before, it answered `503` and threw the hits away. A count that ends in time is as before: exact up to 1,000. The step `statement_count` of a search's stored record now stands after `statement_page`, and it is `timed_out` in such a search. The web app does not repeat such a search by itself, as after a `503 SEARCH_TIMEOUT`.
-time: 2027-01-01T05:20:46Z
-custom:
-    Issue: INFRA-4896

@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  `card-questions.sh load` takes the documents it loads out of the one-source re-index queues and
-  ends that seed's document cursor, so a restarted server no longer deletes the loaded blocks.
-time: 2026-12-31T16:36:00Z
-custom:
-  Issue: INFRA-7366

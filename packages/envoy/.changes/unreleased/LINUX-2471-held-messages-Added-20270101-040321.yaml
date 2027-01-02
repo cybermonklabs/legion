@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  A session can now tell Dispatch how many messages it holds because its own message records do not answer, and why: `PATCH /api/v2/agents/{session_id}` with a body such as `{"held_messages": {"count": 3, "reason": "record_unsaved"}}`, where the one reason is `record_unsaved` and a count of 0 clears it. The route takes one change in each body. Only the session itself sends this one; where a project of the session requires proven sessions, a credential that does not prove the session is refused `403 ACTOR_SESSION_MISMATCH`. A session that Dispatch has no record of yet is refused `503 SESSION_UNRECORDED`, so send it again.
-  `GET /api/v1/agents`, `GET /api/v2/agents` and both `/agents/states` reads show `held_messages: {count, reason}` on a session that holds messages, and leave it out otherwise, so the answer for a session that holds nothing is as before.
-time: 2027-01-01T04:03:21Z
-custom:
-  Issue: LINUX-2471

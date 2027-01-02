@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A project page that is open stays when Dispatch cannot read the list of projects again.
-  It gave way to "Could not load this project.", and its list went with it.
-time: 2027-01-01T16:47:46Z
-custom:
-  Issue: INFRA-10522

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Reads of GitHub that hang no longer hold back the corrections of `pull_request.finalized` events after a repository's default branch changed. The pass that reads the default branches now writes these corrections after its reads, within 30 seconds of their own. Until now the reads and the corrections shared 45 seconds, so four repositories whose reads hung could stop the corrections of every other repository.
-time: 2026-12-31T05:15:00Z
-custom:
-  Issue: INFRA-7288

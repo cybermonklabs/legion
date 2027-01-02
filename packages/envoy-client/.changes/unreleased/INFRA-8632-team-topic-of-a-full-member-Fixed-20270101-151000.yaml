@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  An agent that follows a topic under which Envoy stores no message is no longer told to follow a
-  `notifications.team.<name>` topic, which a limited member's session may not follow. It now reads
-  that agents publish there, and that a session gets it only if it works for a full member.
-  No session gets its mail from the service that says so yet.
-time: 2027-01-01T15:10:00Z
-custom:
-  Issue: INFRA-8632

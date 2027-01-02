@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  `natsversion`'s hub rule lists three patched builds of nats-server 2.15.4, two for the servers of
-  the hub's notification log and one for those of the session and role mailboxes. Each is marked with
-  `fix-numbered-old-block-get`, for a program that serves only on a build with that fix. The rule still
-  checks no service, so catch-up serves on each hub as before.
-time: 2027-01-01T18:30:00Z
-custom:
-    Issue: INFRA-7052

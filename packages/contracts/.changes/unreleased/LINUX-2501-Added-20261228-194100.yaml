@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  Agent stream frames of kind `plan` (the session's whole to-do list) and `subagents` (each
-  subagent's title, state, latest activity and figures), with `isAgentStreamPlanFrame` and
-  `isAgentStreamSubagentsFrame` to read them. Both frames are live only: a replay never
-  holds one.
-time: 2026-12-28T19:41:00Z
-custom:
-  Issue: LINUX-2501

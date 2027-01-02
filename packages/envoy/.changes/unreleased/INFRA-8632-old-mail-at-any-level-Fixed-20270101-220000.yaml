@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The topology step needs no login level 8 to make the consumer `catchup-old-mail`, as two earlier
-  entries said. It needs each auth service of the hub at a release that has the right for it. Level 8
-  only makes sure that no auth service of an earlier release can answer. So roll out the auth services
-  before the topology step, and leave the level as it is.
-time: 2027-01-01T22:00:00Z
-custom:
-  Issue: INFRA-8632

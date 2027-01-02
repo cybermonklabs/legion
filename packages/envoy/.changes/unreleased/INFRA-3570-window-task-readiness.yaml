@@ -1,2 +1,0 @@
-kind: Fixed
-body: Dispatch sends native workflows a reload after it settles a committed merge-window readiness change for their pull request.

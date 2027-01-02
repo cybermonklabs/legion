@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Mail to a replaced session no longer gets lost after the session records came back from a backup.
-  The records then lack the name of each session that was replaced since the backup.
-  The read service gives these names back once it has compared the lists, and fan-out finds them in the log until then.
-time: 2027-01-01T19:20:00Z
-custom:
-  Issue: INFRA-8633

@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  A session whose list of NATS servers names a `tls://` address asks each server of the list for TLS,
-  in the Claude Code channel server and in the Codex plugin. A server that offers none is refused
-  (`server does not support 'tls'`) before a credential goes out. Before, the session connected to
-  it and sent its broker token in clear. A list with no `tls://` address connects as before.
-time: 2026-12-28T23:00:00Z
-custom:
-  Issue: INFRA-9351

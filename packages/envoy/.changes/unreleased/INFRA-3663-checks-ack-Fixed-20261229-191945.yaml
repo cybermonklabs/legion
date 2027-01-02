@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  When JetStream does not acknowledge a verified checks settlement, the listener retries with the
-  same message ID. A replacement listener can use the saved verification, and a changed check run
-  still causes a fresh GitHub verification.
-time: 2026-12-29T19:19:45Z
-custom:
-  Issue: INFRA-3663

@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  `verdict-time` judges the day's held-label decisions from the pull requests' own GitHub events whether or not Dispatch served the label-write journal that day. Where the labels route answers 404 and `--labels-from` names a journal start after the day, only the journal's write rows go unjudged: a decision that changed the verdict while GitHub recorded no matching change of `merge-window:held` still fails, and a day whose label coverage the command cannot establish reports UNKNOWN instead of passing.
-time: 2026-12-29T15:43:36Z
-custom:
-  Issue: INFRA-7964

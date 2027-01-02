@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The request line of an edit in an approved command shows how long the edit waited for the lock of the document's issue, also when the edit's own time limit ended that wait.
-  The line of any edit also shows a wait for that lock after which the edit found a further lock busy.
-  The line of an edit shows the time to load an open document that closed before the edit read it, also when that load failed.
-  It shows no load where the edit ended before the load began.
-time: 2026-12-31T13:30:00Z
-custom:
-  Issue: INFRA-7364

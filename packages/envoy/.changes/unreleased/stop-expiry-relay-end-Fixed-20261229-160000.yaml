@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A stop's saved floor settles no message before the first message that the consumer's position
-  proves, or before the consumer's start where the position proves nothing. A consumer that was
-  made again, starting after mail the session had not read, no longer takes that mail off the
-  session's record, so the returning session is told of it when it is lost.
-time: 2026-12-29T16:00:00Z
-custom:
-  Issue: INFRA-9352

@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The `legion-stalled-work` skill counts a reviewer's `fail` as a return, where it said a request
-  for changes, and the `legion-plan-review` skill names the common role text's "Standing
-  decisions", which was "Review approvals".
-time: 2027-01-01T08:46:33Z
-custom:
-  Issue: INFRA-4192

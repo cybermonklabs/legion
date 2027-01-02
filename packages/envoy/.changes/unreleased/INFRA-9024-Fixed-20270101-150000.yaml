@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Four orders around `Session.HandOver` of package `nativeclient`. A message that was handled from a replaced session's
-  mailbox, and lies in the session's own too, doesn't come again after a `/clear`. The old session ends no list of
-  another program of the same session. A second `HandOver` shortens the time of the first one. And the log says it where
-  the ids of the session before never came, also where the handover has a deadline.
-time: 2027-01-01T15:00:00Z
-custom:
-  Issue: INFRA-9024

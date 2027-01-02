@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  When a rerank fails, the search's warning now logs the kind of failure, such as `http`, `decode`, `timed_out` or `bad_order`, and the HTTP status where the service answered one. It no longer logs the error text, which can hold words that the service sent.
-  The reranker's identity in the search pipeline version now holds the path of `DISPATCH_AZURE_RERANK_ENDPOINT`, so two endpoints that differ only in path give two versions.
-  `DISPATCH_AZURE_RERANK_ENDPOINT` with plain HTTP now needs a `.svc.cluster.local` host name. Dispatch refuses an IP address, also an IPv6 address whose zone ends in `.svc.cluster.local`. HTTPS does not change.
-time: 2026-12-31T18:23:55Z
-custom:
-  Issue: INFRA-5540

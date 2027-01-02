@@ -1,6 +1,0 @@
-{
-  "envoy": {
-    "url": "localhost:9020",
-    "natsUrls": ["nats://one.internal.example:4222"]
-  }
-}

@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  Open documents are charged against their limit by the memory that the document library counts
-  for them, in place of an estimate of its pieces. Three times the busiest day of November is
-  charged 199 MB in place of 259 MB, so a server holds more documents within the same limit.
-time: 2027-01-01T17:10:00Z
-custom:
-  Issue: INFRA-7364

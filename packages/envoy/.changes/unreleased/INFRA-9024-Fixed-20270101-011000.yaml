@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A role that a program of package `nativeclient` has let go no longer comes back to it unnoticed through an older
-  lease: the library looks at each such role every 5 minutes and gives it up. While no heartbeat of the session
-  stands, it reads a role's mail without waiting for a push. And a role's mailbox that was set back is read from the
-  start also where the new gap has an earlier time than the last one.
-time: 2027-01-01T01:10:00Z
-custom:
-  Issue: INFRA-9024

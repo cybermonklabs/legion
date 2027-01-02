@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  On Dispatch's agent conversation page, the report of a shell command that a signal ended, when
-  Bun reports the signal by number (`The command was killed by 36.`), now takes the place of the
-  person's command message, as every other shell report does. Before, the page showed the command
-  and its report as two rows.
-time: 2026-12-28T11:53:28Z
-custom:
-    Issue: INFRA-9398

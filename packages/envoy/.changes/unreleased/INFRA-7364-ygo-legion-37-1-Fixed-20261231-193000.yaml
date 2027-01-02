@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  An open document in Dispatch now holds each block in the same place as its stored state.
-time: 2026-12-31T19:30:00Z
-custom:
-  Issue: INFRA-7364

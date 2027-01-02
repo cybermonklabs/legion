@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  With `worker_wakes_per_minute` set, a task of another issue that a team holds now starts at its turn.
-  Before, the daemon read only the team's own issue again at that turn, so the task stayed queued until
-  the daemon read that other issue for another reason.
-time: 2026-12-30T12:15:00Z
-custom:
-  Issue: INFRA-10020

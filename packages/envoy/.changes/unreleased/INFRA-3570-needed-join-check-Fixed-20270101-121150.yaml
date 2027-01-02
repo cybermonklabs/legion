@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A tester confirmed at a joined revision now uses the required branch checks of the pull request reported by the join it needs. A pull in another repository cannot displace the attested work's own check evidence.
-time: 2027-01-01T12:11:50Z
-custom:
-  Issue: INFRA-3570

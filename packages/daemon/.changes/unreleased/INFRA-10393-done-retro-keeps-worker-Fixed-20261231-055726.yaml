@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A done issue's task reconcile keeps the task of the agent of an open retro after the close, and the process its launch runs, until the retro ends, because the retro still uses that session; a stop, a cancel of the task, a release under way and a person's removal of the legion label from the done issue still release it. Only the launch of a task's current attempt counts, a claim that failed or ran out of tries keeps nothing, and nothing starts the task again for the retro.
-  The reconcile logs at info level which tasks of a done issue it released and which it kept, each with why.
-  When the retro ends and its agent's session ends, the daemon wakes that issue's task reconcile itself, so the task is released then and not at the next unrelated read of the issue.
-time: 2026-12-31T05:57:26Z
-custom:
-    Issue: INFRA-10393

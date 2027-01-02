@@ -1,8 +1,0 @@
-{
-  "name": "legion-worker-claude-code-acp",
-  "private": true,
-  "description": "The Agent Client Protocol adapter for Claude Code, which a launcher of the new way speaks to over the agent's standard input and output (packages/daemon/internal/agentrun). It is pinned and installed like the language servers beside it, but in a directory of its own, because the worker image carries this install while a pod installs Claude Code itself from ../claude-code at each start. Installed with `npm ci --ignore-scripts --omit=dev --omit=optional`: the optional packages are the adapter's own copy of Claude Code, 312 MB the image does not need, because every run names the pod's Claude Code in CLAUDE_CODE_EXECUTABLE. Before this version moves, scripts/e2e/agent-view.sh --program claude --case message-ids must pass with the new one: the launcher finds each message of a conversation by the ID that the changed adapter gives Claude Code.",
-  "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "0.120.1"
-  }
-}

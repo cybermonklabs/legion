@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  `dispatch_issue_update` takes `ended`, a reasoned close request to `POST /api/v2/issues/{key}/close` for work that was abandoned or superseded, with its validation: status done, a reason with a visible character (not a blank filler) and `expected_sequence` alone, with no `folded_into` and no status option.
-  Its description names who may send it and the tree its walk stays in, when not to use it, that Dispatch records a cancelled close with the request ID and the reason, never a pass, that Dispatch counts a cancelled blocker as met, so waiting work can start after the close and its link must move first, and that a lost reply calls for a read of the issue before a new close.
-time: 2026-12-31T01:23:18Z
-custom:
-    Issue: SAMI-1

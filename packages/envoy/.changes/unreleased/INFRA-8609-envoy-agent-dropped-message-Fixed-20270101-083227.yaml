@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When the launcher says late that a stop dropped a message, `envoy-agent` offers the message again at once, and the launcher's answer says whether the stop still holds it. Before, a program that had started again, or had lost the launcher, kept such a message until the next turn. When the program saw the stop itself, the message goes in with the next turn, as before.
-time: 2027-01-01T08:32:27Z
-custom:
-  Issue: INFRA-8609

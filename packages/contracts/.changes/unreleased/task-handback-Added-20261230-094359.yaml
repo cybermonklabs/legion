@@ -1,8 +1,0 @@
-kind: Added
-body: >-
-  The Dispatch v2 OpenAPI contract documents the optional `hand_back` member of `TaskOpenInput`
-  on `POST /api/v2/issues/{key}/tasks/{task}/release/open`, its `TaskHandback` schema, and HTTP
-  409 `TASK_HANDBACK_MISMATCH` for a hand back whose held attempt, launches or binding differ.
-time: 2026-12-30T09:43:59Z
-custom:
-  Issue: INFRA-9410

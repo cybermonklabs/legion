@@ -1,8 +1,0 @@
-kind: Fixed
-custom:
-  Issue: INFRA-7332
-body: |-
-  A role claim that cannot refresh its session's entry in 32 attempts, because other processes of the
-  session keep changing it, is now answered 503 with `Retry-After: 1`, and the client claims again.
-  Before, it could take over the time of another claim that had refreshed the entry meanwhile. The
-  two then counted as one claim, and either could record its projects over the other's.

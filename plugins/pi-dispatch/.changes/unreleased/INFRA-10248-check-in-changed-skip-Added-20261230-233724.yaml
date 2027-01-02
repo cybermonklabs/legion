@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-    A `check_in.changed` event shows no card and starts no agent turn in any session, a Legion
-    controller's included. Dispatch sends it only as a direct copy to the agent session that a
-    check-in names and to the session that it named before, and on no topic of the issue.
-time: 2026-12-30T23:37:24Z
-custom:
-    Issue: INFRA-10248

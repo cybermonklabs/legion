@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  When a stopped task opens again, the end of each of its launches that the daemon writes to Dispatch
-  first now carries the launch's recorded model. Before, Dispatch could read a stopped launch with no
-  model until the outbox delivered it.
-time: 2026-12-31T10:32:29Z
-custom:
-    Issue: INFRA-3570

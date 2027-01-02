@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  When an Oh My Pi subagent starts its own subagents, Dispatch's live agent view now lists them in the
-  session's subagents as they run, with their activity, their transcript links and their ends, and
-  counts them as running, so the session no longer looks idle while they work.
-time: 2027-01-01T18:31:35Z
-custom:
-    Issue: LINUX-2501

@@ -1,3 +1,0 @@
-go test fuzz v1
-[]byte("72100000000Z01001000112001")
-bool(false)

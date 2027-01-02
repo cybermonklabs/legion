@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  One write of `POST /api/v2/issues/{key}/node-operations` now changes the words and the sources of
-  the same node when every op names the revision the caller read. Each op's `revision` is compared
-  with the node as it stood before the write, not with the revision the op before it left, so a
-  caller no longer has to choose between its words and its fields or send two writes.
-time: 2026-12-29T16:55:24Z
-custom:
-  Issue: INFRA-1253

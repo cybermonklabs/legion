@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The time limit of a background step counts from its first lock. Before, the limit began only when the step had all its locks. So when a step hung while it took them, comments and other changes of the same issue waited until the hang ended. Now such a step is stopped at its limit and stores nothing, and a later run of it does the work.
-time: 2027-01-01T21:30:00Z
-custom:
-  Issue: INFRA-7423

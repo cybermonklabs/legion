@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  On Envoy's native path, a `/new` while the session's saved records do not answer no longer ends
-  Oh My Pi. The new conversation gets its messages, and the unread ones of the conversation before it.
-time: 2027-01-01T22:35:00Z
-custom:
-  Issue: INFRA-8612

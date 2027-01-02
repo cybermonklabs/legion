@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The server gives the Go runtime a memory limit of 75% of its container's, so that the heap is
-  collected earlier when it grows toward the container's limit. `GOMEMLIMIT` wins over it. The
-  limit on open documents and the budget for reads of stored documents stay as they were.
-time: 2027-01-01T11:30:00Z
-custom:
-  Issue: INFRA-7364

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Close reasons remain queued while an issue finishes its last step and appear once when outbox runs overlap or lose their lease.
-  A close request that a step, a second `close_root` or a move of the issue replaces cannot close the issue any more; its reason still appears once if that request had closed the issue before.
-  The reason of a queued status change is posted as a separate comment when a newer status, a close or a person's move overtakes that change, also when an older daemon queued it.
-  Production-check instructions report pending without a result when the deployed program or the observed daemon does not yet run the merge.
-time: 2026-12-29T23:26:33Z
-custom:
-  Issue: INFRA-9374

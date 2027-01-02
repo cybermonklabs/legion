@@ -1,9 +1,0 @@
-search.RelatedRequest exclude_issue issue
-search.RelatedRequest exclude_issues[] issue
-search.RelatedRequest keywords_only none
-search.RelatedRequest text none
-search.RelatedRequest title none
-search.searchOpenedHitInput id issue
-search.searchOpenedHitInput kind none
-search.searchOpenedHitInput rank none
-path search-records/{id} none

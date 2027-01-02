@@ -1,5 +1,0 @@
-kind: Changed
-body: '`//packages/envoy-client:bun_test_dispatch_io` and `:bun_test_dispatch_config_cli` start the `dispatch` command from the bundle Bazel builds once (`:dispatch_cli_bundle`), as `:bun_test_dispatch_config_shapes` already did. One delivery-rank case still starts `bin/dispatch.ts` from source, as a checkout runs it; apart from that case, no child process transpiles the client''s sources again. `:bun_test_dispatch_config_cli` no longer takes the generated API files. Every case and assertion is unchanged.'
-time: 2026-12-27T23:55:38Z
-custom:
-    Issue: INFRA-9347

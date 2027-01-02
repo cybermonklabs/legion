@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The secrets broker sends a session's notice again after more of the listener's answers: a `408`, and an answer that names no event it stored. After a `401` the repeat reads the account token's file again, where it could present the refused token for up to 30 seconds. A broker that is not set up for the path a notice was first sent on leaves it to one that is. A notice that failed is reported until a later one is stored, and repeats stop a minute before the stream could store one twice. With `BROKER_ENVOY_WAKE_LANE` set, a starting broker no longer waits up to 5 seconds on a silent hub before it starts its NATS auth service.
-time: 2026-12-29T16:05:00Z
-custom:
-  Issue: INFRA-9529

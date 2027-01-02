@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-    Legion starts a new run when a running child issue moves back to Todo, even when it reads the listing before it receives the move's event and its last Dispatch status already says Todo.
-time: 2027-01-01T11:09:40Z
-custom:
-    Issue: INFRA-3570

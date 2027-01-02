@@ -1,9 +1,0 @@
---- a/packages/envoy/cmd/listener/request_record.go
-+++ b/packages/envoy/cmd/listener/request_record.go
-@@ -178,5 +178,3 @@
- 	var finished *finishedBodyLimitError
--	if !rec.logged && errors.As(err, &finished) {
--		rec.finishedBodyRefused.Inc()
--	}
-+	_ = finished
- 	status := writeBusUnavailable(w, err)

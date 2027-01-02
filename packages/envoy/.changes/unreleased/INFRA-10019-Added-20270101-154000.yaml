@@ -1,5 +1,0 @@
-kind: Added
-body: A limited member can write to an agent that works in a project of theirs, see that the message arrived, and read its answer.
-time: 2027-01-01T15:40:00.000000Z
-custom:
-  Issue: INFRA-10019

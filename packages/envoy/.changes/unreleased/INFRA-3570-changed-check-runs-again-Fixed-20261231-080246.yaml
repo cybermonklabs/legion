@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A changed check runs again. When a person approves a version of the Verification that changes a check, and the check then has no result at the commit that a tester passed, the tester's task is ready again, so the daemon starts a new attempt to run the changed check. Before, the task waited and no one ran the check. The same is true for a reviewer that passed when all checks passed, where no tester attests the reviewed work: its pass no longer stands, and its task is ready again.
-time: 2026-12-31T08:02:46Z
-custom:
-  Issue: INFRA-3570

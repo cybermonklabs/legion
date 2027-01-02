@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The `/api/v2` OpenAPI document lists the values of each request and answer member that holds an issue's status, an ask's state, or the urgency of an ask or a message.
-  Before, most of those members were plain strings there.
-  Dispatch accepts, refuses and answers the same values as before, and the `/api/v1` document does not change.
-time: 2026-12-30T12:00:00Z
-custom:
-  Issue: INFRA-7640

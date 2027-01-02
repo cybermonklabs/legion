@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-    The `plan-moves` entry adds `plan`, `tasks[].lastMovedAt`, `tasks[].workerState` and `tasks[].workerInTurn` to daemon state and issue records. `workerState` is the claim word of the task's worker (`queued`, `starting`, `running` or `failed to start`), and `workerInTurn` says whether that worker is in a turn. It also adds `noPlanSelected` to the goal view's issues, true for an issue imported into Dispatch's task workflow that Dispatch selects no plan for, and `reason` to the goal state's 502 refusal beside its unchanged `error`, which names why the daemon could not read the tree's plans and tasks from Dispatch. A caller below `plan-moves` gets neither key.
-time: 2026-12-22T07:54:28Z
-custom:
-    Issue: INFRA-9410

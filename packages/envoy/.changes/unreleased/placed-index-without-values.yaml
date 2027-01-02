@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  dispatch: the index `graph_tuples_placed_in` leaves plain values out, so it can refuse no write for the length of a value. A database that already ran `20270101071500_graph_tuples_placed_in` keeps the earlier index. To change it there, run `drop index concurrently graph_tuples_placed_in;` outside a transaction, and then the `create index` statement of that migration.
-time: 2027-01-01T09:50:00.000000Z
-custom:
-    Issue: placed-index-without-values

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A read of the first message since a time no longer takes a message from before that time. A server can
-  give one request the answer of another, and the read compared only the subject. It now passes by such a
-  message and reads on behind it. The session reaper counts with this read, a publish looks with it for a
-  copy that is already stored, and a role's takeover finds its first message with it.
-time: 2027-01-01T14:20:00Z
-custom:
-  Issue: INFRA-8632

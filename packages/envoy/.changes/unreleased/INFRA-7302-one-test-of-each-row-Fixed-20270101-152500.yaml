@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, a search with quotes, OR or an excluded word no longer tests each row that meets its condition for one of its words again.
-  The condition ensures that already, and the second test opened the stored word list of each row once more. The answers stay the same.
-time: 2027-01-01T15:25:00Z
-custom:
-  Issue: INFRA-7302

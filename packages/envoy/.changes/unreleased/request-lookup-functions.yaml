@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  Dispatch's database holds functions through which a request finds the rows it may read by an index: the text searches,
-  the candidates of the keyword search, the events and blocks of an item, and look-ups by a key. PostgreSQL uses no index
-  for such a condition once a row policy stands on the table. No handler calls them yet, so every answer stays as it was.
-time: 2026-12-29T09:30:00Z
-custom:
-  Issue: request-lookup-functions

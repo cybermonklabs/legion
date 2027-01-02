@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  In Dispatch, a comment or an ask on several dragged table cells now marks each selected cell that holds text, and its quote holds the text of all of them in the order of the document. Before, it marked and quoted only a part of the selection.
-  It keeps all of its cells while one of them is edited, emptied or copied, and after a settlement or an upload of the whole document.
-  The page offers no suggestion on several cells.
-  A reader who may only comment, as on a closed issue, can comment on the cells of one row. For other cells the page says so and marks nothing.
-time: 2026-12-31T08:30:00Z
-custom:
-    Issue: INFRA-7439

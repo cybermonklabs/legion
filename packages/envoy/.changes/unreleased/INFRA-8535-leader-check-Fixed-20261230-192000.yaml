@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Where a server that does not lead a stream answers first, the role service and the reads of presences ask again for up to a second before they report an outage.
-time: 2026-12-30T19:20:00Z
-custom:
-  Issue: INFRA-8535
