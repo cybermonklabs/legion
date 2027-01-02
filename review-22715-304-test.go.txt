@@ -1,0 +1,88 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+)
+
+type reviewerRecorder struct {
+	base http.RoundTripper
+	seen []string
+}
+
+type reviewerCounted struct {
+	io.ReadCloser
+	n int
+}
+
+func (c *reviewerCounted) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+	c.n += n
+	return n, err
+}
+
+func (r *reviewerRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	answer, err := r.base.RoundTrip(req)
+	if err != nil || req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/openapi") {
+		return answer, err
+	}
+	payload, readErr := io.ReadAll(answer.Body)
+	_ = answer.Body.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	answer.Body = io.NopCloser(strings.NewReader(string(payload)))
+	r.seen = append(r.seen, fmt.Sprintf("%d gunzipped=%t bytes=%d asked=%.12s answered=%.12s",
+		answer.StatusCode, answer.Uncompressed, len(payload), req.Header.Get("If-None-Match"), answer.Header.Get("ETag")))
+	return answer, nil
+}
+
+func TestReviewerReadsA304FromARealDispatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d := startScratchDispatchOn(t, scratchDispatchOptions{})
+	issue := createScratchDispatchIssue(t, d.base)
+	for name, credential := range map[string]func(http.RoundTripper) http.RoundTripper{
+		"bearer": func(base http.RoundTripper) http.RoundTripper { return dispatch.BearerTransport(d.token, base) },
+		"signed": func(base http.RoundTripper) http.RoundTripper { return signedScratchDaemonTransport(t, "LEGION", base) },
+	} {
+		recorder := &reviewerRecorder{base: http.DefaultTransport}
+		client := dispatch.New(d.base, api.DaemonAPIVersion(), credential(recorder))
+		launch := func(step, want string) {
+			t.Helper()
+			before := len(recorder.seen)
+			err := client.BindReportLaunch(ctx, issue, "da744dc4-98bb-43b1-88a5-ae2606370011", 1, report.Binding{})
+			if len(recorder.seen) != before+1 {
+				t.Fatalf("%s, %s: %d reads of the description, want one; the launch said %v", name, step, len(recorder.seen)-before, err)
+			}
+			got := recorder.seen[before]
+			t.Logf("OBSERVED %s, %s: %s; the launch said %v", name, step, got, err)
+			if !strings.HasPrefix(got, want) || err != nil && strings.Contains(err.Error(), "durable run reports") {
+				t.Errorf("%s, %s: %s and %v, want %s and a launch that passes the check", name, step, got, err, want)
+			}
+		}
+		launch("the first launch", "200 gunzipped=true")
+		launch("the second launch", "304")
+		plain := d.env
+		d.stop()
+		d.start()
+		launch("a restarted Dispatch of the same build", "304")
+		d.stop()
+		d.env = append(append([]string{}, plain...), "DISPATCH_INVOCATIONS=on")
+		d.start()
+		launch("a Dispatch with another description", "200 gunzipped=true")
+		launch("the same again", "304")
+		d.stop()
+		d.env = plain
+		d.start()
+		launch("the first description once more", "200 gunzipped=true")
+	}
+}

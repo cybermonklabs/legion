@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/workflow/wait.go b/packages/daemon/internal/workflow/wait.go
+index 58fe6cc9aa2..a83da6baa78 100644
+--- a/packages/daemon/internal/workflow/wait.go
++++ b/packages/daemon/internal/workflow/wait.go
+@@ -174,7 +174,7 @@ func (e *Engine) endDueWaitBeforeStart(ctx context.Context, tx pgx.Tx, issue *re
+ 	if stopped, err := store.ClaimStopHolds(ctx, tx, run.Claim); err != nil || !stopped {
+ 		return false, err
+ 	}
+-	if keeps, err := store.ClaimStopKeepsWait(ctx, tx, run.Claim); err != nil || keeps {
++	if _, err := store.ClaimStopKeepsWait(ctx, tx, run.Claim); err != nil {
+ 		return false, err
+ 	}
+ 	if pause, found, err := store.OpenOrLastPauseTx(ctx, tx, e.cfg.Project); err != nil || found && !pause.Ended() {
