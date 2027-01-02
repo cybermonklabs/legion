@@ -153,6 +153,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The reads of the list of private projects take none of these places, and have a bound of their own in `internal/privatelist`.
   A write keeps the JSON fields that this build doesn't know, nested ones too, so two builds side by side erase nothing of each other's.
   `internal/catchup/listentry` holds the form of a list's entry in the log and imports no NATS client.
+  The topology step gives an `envoy_stream_id` to each of the four streams of role mail.
   A store that names no `envoy_stream_id` is refused.
   The topology step gives one to `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout`, `envoy_private_projects` and `envoy_transfers`.
 
@@ -943,7 +944,8 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph, the store and the reads at a past time, which copy none of its rules.
   A read that names no issue, document or ask leaves out what its reader may not see, by one rule (`access.OwnedRowClause`); the caller of one that names them has judged them before.
-  The list of what a person said to asks (`asks.Reads.SaidBy`) uses the narrower `access.ProjectClause`: a row of no project is of an ask on a file of an agent's conversation, which has no address that the list could give, and the wider rule names the ask, which `person_answers_page` does not hold, so each count would read the table in place of the index alone.
+  The list of what a person said to asks (`asks.Reads.SaidBy` and `asks.Reads.SaidAndMarked`) holds an item to two rules, so that it is never wider than either: `access.ProjectClause` on the project of the item's `person_answers` row, and `access.ItemClause` on its ask, which reads the table of asks for each row that is counted.
+  The marks that a person put on answers (`asks.Reads.Agreements`, and those that `asks.Reads.SaidAndMarked` reads with its page) are held to two rules of the mark's ask in the same way: its sight (`rows.Sight`) and `access.ItemClause`.
   The functions that end in `Unchecked` and the select `Judged` hold no such rule.
   `Locked`, `OfBlocks` and `OpenRequest` read for a write: they take the lock of the ask's owner, judge nobody, and need no such name.
   An ask of this package (`asks.Ask`) has no JSON names and refuses to be encoded or decoded, since it would lose fields there without an error.
@@ -2526,13 +2528,13 @@ The six share one module, which pins their dependency versions, and one image; t
   `issue_folds`, each issue's key and title folded as the Board's `q=` matches them, and `issues_never_appended`, the issues at `last_seq` 0, are written by `ENABLE ALWAYS` row triggers on `issues` alone, in the writing transaction, and each is filled by its migration in one transaction with its triggers; the append, which writes `last_seq` from one value above 0 to another, runs neither trigger's function.
   `issue_list_times`, each issue's `updated_at` and `closed_at`, is written by two row triggers on `issues` in the writing transaction, and its migration fills it in one transaction with them; they are not `ENABLE ALWAYS`, so a write that fires no trigger must write its rows here too.
 
-- `person_answers` holds one narrow row for each answer and each reply of a person, and `GET /api/v1/me/answers` and `GET /api/v2/me/answers` count and page a person's list from it alone; they read `events`, `comments` and `asks` for the items of the page only.
+- `person_answers` holds one narrow row for each answer and each reply of a person, and `GET /api/v1/me/answers` and `GET /api/v2/me/answers` count and page a person's list from it; they read `events`, `comments` and `asks` for the items of the page only, except that, for each row that they count, they also read the row's event or comment and that item's ask, to test its reader's access (`access.ItemClause`), which `GET /api/v1/me/answers` skips for a reader who sees every row (`access.SeesEveryRow`).
   With a `root` filter, or the `label=` filter of v2, the read collects all the person's rows in that tree, or on an issue that carries every picked label, first and takes the count and the page from those.
   PostgreSQL cannot estimate how many of the rows a tree or a label holds: a page cut straight from the list is planned as if half of them match, and compares each row it passes with every issue of the tree.
   Only two functions make its rows, `person_answers_keep_events` and `person_answers_keep_replies`, which the triggers on `events` and `comments` call in the writing transaction.
   The read may trust it because a server of the release before fires the triggers too, and an answer that two events carry is held by its lowest event id in whatever order the two are met.
   Triggers on `asks` and `artifacts` move an item's owners with the ask or its document, and a deleted ask takes its rows by the foreign key.
-  A row holds what the list is ordered and filtered by, and never what can change with no write of the item, the ask or its document: the reader's access to the item's project (`access.ProjectClause`) is tested when the list is read, in the count and in the page, the labels of the item's issue are read from `issues` then too, and the root that an item names is walked for the page.
+  A row holds what the list is ordered and filtered by, and never what can change with no write of the item, the ask or its document: the reader's access to the item's project (`access.ProjectClause`) and to its ask (`access.ItemClause`) is tested when the list is read, in the count and in the page, the labels of the item's issue are read from `issues` then too, and the root that an item names is walked for the page.
 
 - `person_nodes` holds one narrow row for each node that a person wrote or received (`GET /api/v1/people/{login}/nodes`, `GET /api/v2/nodes?person=`), and `person_node_hours` counts its comments by project and UTC hour.
   They are the source of nothing: each value is computed from `graph_tuples`, `comments`, `issues` and `artifacts`, and can be made again.
@@ -3950,6 +3952,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The topology step (`envoy-infra topology apply`) gives a store that carries an identity (`topology.Store.CarriesStreamID`: `ENVOY_MAILBOXES`, `envoy_private_projects`, `envoy_session_records`, `envoy_transfers` and `envoy_fanout`) its `envoy_stream_id`: with the store when it makes one, and once and in place where the store has none.
   It keeps an identity that stands, and each metadata key that starts with `envoy_recovery.`, which an operator's recovery writes beside a new identity.
+  The four streams of role mail get theirs in the same way.
   Where two steps make the store at the same time, the identity of the first stands.
   Where two give one to a store that has none, the later write stands.
   The next step keeps it in both cases.
@@ -3962,6 +3965,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Once this step has run on a stack, no older one may run there: an older step removes each metadata key that its row does not declare, with no exception for the identity and the recovery's keys.
   Where that happened, the next run of this step gives a fresh identity, and until then a reader that needs one refuses the store.
   No command writes an `envoy_recovery.` key yet.
+
+- The topology step makes the two buckets with the records of the role groups, and writes the first record of each group, only where a person says that the hub gets them for the first time (`first:envoy_role_groups` in `ENVOY_COPIED_BUCKET_REPAIR`) and no other store of the role service stands.
+  After a group has moved to the role service, a new record that names the listener gives its roles a second holder, so a loss of both must never pass for a first time.
+  A run over one set of servers therefore makes the other stores only once the records are written: a store that stands without the two shows that they are lost, and the word can stay set.
+  A run that makes the two looks for all of the others for that, also those that its `--set` leaves out.
+  On a hub with two sets the run for today's servers sees only the two, so there the word is taken out after the first run.
+  Until the records are written, `KV_envoy_role_groups` carries `topology.RoleGroupKeysMetadataKey`, since a listener takes a store without it and without a record for a lost one and serves no role.
 
 - A private-project listing reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
   It takes a key from another copy of the stream where the leader cannot read it, or where only a server that knows no leader answers the read.

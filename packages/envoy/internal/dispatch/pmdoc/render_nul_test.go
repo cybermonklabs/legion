@@ -5,6 +5,36 @@ import (
 	"testing"
 )
 
+func TestEachStringAttributeIsSearchedForNul(t *testing.T) {
+	t.Parallel()
+	searched := 0
+	check := func(typ, name string, core any, held bool) {
+		if found := coreAttrsHoldNul(core); found != held {
+			t.Errorf("coreAttrsHoldNul(%s with a NUL in %s) = %t, want %t", typ, name, found, held)
+		}
+		if held {
+			searched++
+		}
+	}
+	for typ, codec := range nodeAttrCodecs {
+		for name := range codec.byName {
+			core, _ := codec.decode(map[string]any{name: "a\x00b"}, false, true, true)
+			_, held := codec.mapStrings(core, nulAsReplacement)
+			check(typ, name, core, held)
+		}
+	}
+	for typ, codec := range markAttrCodecs {
+		for name := range codec.byName {
+			core, _ := codec.decode(map[string]any{name: "a\x00b"}, false, true, false)
+			_, held := codec.mapStrings(core, nulAsReplacement)
+			check(typ, name, core, held)
+		}
+	}
+	if searched < 30 {
+		t.Fatalf("%d attributes hold a NUL, want at least 30", searched)
+	}
+}
+
 func TestRenderWritesNoNul(t *testing.T) {
 	t.Parallel()
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }

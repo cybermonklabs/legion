@@ -1574,7 +1574,7 @@ func MissingStoreRepair(stream string) Repair {
 		return RepairBucketsCreate
 	}
 	for _, store := range topology.Declared() {
-		if store.Name() == stream {
+		if store.Name() == stream && !isRoleServiceStore(stream) {
 			return RepairTopologyJob
 		}
 	}
