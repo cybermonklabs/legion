@@ -15,7 +15,7 @@ import {
 import * as http from "node:http";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Transform } from "node:stream";
 import { parseArgs } from "node:util";
 
@@ -1082,22 +1082,77 @@ const place = /^place-[1-9]\d*$/;
 function namedBy(
   slots: string[],
   work: Workflow,
-  claims: Claim[],
-  issue: string
+  sessions: Map<string, string>
 ): Map<string, string> {
   const launches = work.attempts.flatMap((attempt) => attempt.launches);
   const keys = [...new Set(launches.flatMap(({ agent_key }) => agent_key || []))];
   const nameOf = (slot: string) => {
-    const session = claims.find((each) => slotOf(each, issue) === slot)?.session;
+    const session = sessions.get(slot);
     return keys.find((key) => session && sessionOf(work, key) === session) ?? slot;
   };
   return new Map(slots.map((slot) => [slot, place.test(slot) ? nameOf(slot) : slot]));
 }
+function placedBy(claims: Claim[], issue: string): Map<string, string> {
+  return new Map(
+    claims.flatMap((each) => {
+      const slot = slotOf(each, issue);
+      return slot && each.session ? [[slot, each.session] as const] : [];
+    })
+  );
+}
+
+// A place keeps the files of the agent before, so a task counts only when the program that runs now started it.
+async function taskSessions(
+  root: string,
+  proc: string,
+  places: { slot: string; pids: number[] }[]
+) {
+  const { readFile } = await import("node:fs/promises");
+  const read = (path: string) => readFile(path, "utf8").catch(() => "");
+  const boot = Number((await read(`${proc}/stat`)).match(/^btime (\d+)$/m)?.[1]);
+  const began = async (pid: number) => {
+    const ticks = (await read(`${proc}/${pid}/stat`)).replace(/^.*\) /s, "").split(" ")[19];
+    return boot + Number(ticks) / 100;
+  };
+  const sessions: [string, string][] = [];
+  for (const { slot, pids } of places) {
+    const task = JSON.parse((await read(`${root}/${slot}/agent/saved/task.json`)) || "{}");
+    const first = Math.min(...(await Promise.all(pids.map(began))));
+    if (task.session && Date.parse(task.at) / 1000 >= first) sessions.push([slot, task.session]);
+  }
+  return sessions;
+}
+
+// A case can stop the daemon, and then only the pod can say which agent has a place.
+async function sessionsBy(
+  daemon: () => Promise<Map<string, string>>,
+  pod: () => Promise<[string, string][]>
+): Promise<Map<string, string>> {
+  try {
+    return await daemon();
+  } catch (error) {
+    const started = new Map(await pod());
+    if (started.size === 0) throw error;
+    return started;
+  }
+}
+
 async function runningIn(issue: string, work: Workflow, processes: Process[]) {
   const running = programsIn(processes);
   const slots = running.map(({ agent }) => agent);
-  const claims = slots.some((slot) => place.test(slot)) ? await claimsOf("--issue", issue) : [];
-  const names = namedBy(slots, work, claims, issue);
+  const places = running
+    .filter(({ agent }) => place.test(agent))
+    .map(({ agent, pids }) => ({ slot: agent, pids }));
+  const given = [stateDir, "/proc", places].map((each) => JSON.stringify(each)).join(", ");
+  const script = `(${taskSessions})(${given}).then((each) => console.log(JSON.stringify(each)))`;
+  const sessions =
+    places.length === 0
+      ? new Map<string, string>()
+      : await sessionsBy(
+          async () => placedBy(await claimsOf("--issue", issue), issue),
+          async () => JSON.parse(await inPod(await needPod(issue), "bun", "-e", script))
+        );
+  const names = namedBy(slots, work, sessions);
   return running.map((each) => ({
     ...each,
     slot: each.agent,
@@ -1939,14 +1994,24 @@ function targetsIn(processes: Process[], { who, role, agents }: Target): number[
     .filter(({ agent, pids }) => agents.includes(agent) && pids.some(runsAgent))
     .flatMap(({ pids }) => pids);
 }
-async function targetOf(issue: string, who: string, role: string): Promise<Target> {
+// The directory of an agent in a place of the pod has the name of the place.
+function slotsOf(running: { slot: string; agent: string }[], keys: string[]): string[] {
+  const own = running.filter(({ agent }) => keys.includes(agent));
+  return [...new Set([...keys, ...own.map(({ slot }) => slot)])];
+}
+async function targetOf(issue: string, who: string, role: string, pod?: Pod): Promise<Target> {
   if (!["agent", "envoy-agent", "launcher", "daemon"].includes(who))
     throw new Error(`nobody is called ${who}`);
-  return { who, role, agents: agentsIn(await workOf(issue), role) };
+  const work = await workOf(issue);
+  const running = pod
+    ? await runningIn(issue, work, processesIn(await inPod(pod, "bun", "-e", listing)))
+    : [];
+  return { who, role, agents: slotsOf(running, agentsIn(work, role)) };
 }
 const signalOf = (who: string) => (who === "launcher" ? "SIGABRT" : "SIGKILL");
 async function kill(issue: string, who: string, role: string): Promise<unknown> {
-  const [pod, target] = await Promise.all([needPod(issue), targetOf(issue, who, role)]);
+  const pod = await needPod(issue);
+  const target = await targetOf(issue, who, role, who === "agent" ? pod : undefined);
   const pids = targetsIn(processesIn(await inPod(pod, "bun", "-e", listing)), target);
   if (pids.length === 0) throw new Error(`no ${who} runs`);
   await inPod(pod, "sh", "-c", `kill -${signalOf(who).slice(3)} ${pids.join(" ")}`);
@@ -2051,9 +2116,9 @@ async function takesCommands(issue: string): Promise<Pod> {
 // The end of the launcher ends this call too, so its exit says nothing once the line is there.
 async function killAfter(issue: string, step: string, who: string, role: string) {
   if (!writes.includes(step)) throw new Error(`nothing is written as ${step}`);
-  const target = await targetOf(issue, who, role);
-  const dirs = target.agents.map((agent) => `${stateDir}/${agent}/agent`);
   const pod = await takesCommands(issue);
+  const target = await targetOf(issue, who, role, pod);
+  const dirs = target.agents.map((agent) => `${stateDir}/${agent}/agent`);
   const command = ["bun", "-e", watchIn({ target, dirs, step, seconds: 1800, later: 120 })];
   const line = await firstLine(
     "exec",
@@ -3313,7 +3378,7 @@ async function selfTest() {
   );
 
   const namesIn = (work: Workflow, slots: string[], ...claims: Claim[]) => [
-    ...namedBy(slots, work, claims, "X-1").values(),
+    ...namedBy(slots, work, placedBy(claims, "X-1")).values(),
   ];
   const agentOne = { agent_key: "one", session: "s1" };
   const inPlace1 = claimOf("place-1", "implementer", "s1");
@@ -3340,6 +3405,55 @@ async function selfTest() {
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, `${session}.jsonl`), "");
   }
+  const proc = join(volume, "proc");
+  const stat = (ticks: number) => `7 (a b) c) S ${"0 ".repeat(18)}${ticks} 0`;
+  for (const [path, text] of [
+    ["proc/stat", "cpu 1\nbtime 1000\n"],
+    ["proc/7/stat", stat(5000)],
+    ["proc/8/stat", stat(9000)],
+    ["place-1/agent/saved/task.json", '{"session":"s1","at":"1970-01-01T00:17:40Z"}'],
+    ["place-2/agent/saved/task.json", '{"session":"s2","at":"1970-01-01T00:17:40Z"}'],
+  ]) {
+    mkdirSync(dirname(join(volume, path)), { recursive: true });
+    writeFileSync(join(volume, path), text);
+  }
+  const started = await taskSessions(volume, proc, [
+    { slot: "place-1", pids: [8, 7] },
+    { slot: "place-2", pids: [8] },
+    { slot: "place-3", pids: [7] },
+    { slot: "place-1", pids: [9] },
+  ]);
+  same("the sessions of the tasks that the running programs started", started, [["place-1", "s1"]]);
+  same(
+    "the directories of the agents to end",
+    slotsOf(
+      [
+        { slot: "place-1", agent: "one" },
+        { slot: "place-2", agent: "two" },
+        { slot: "one", agent: "one" },
+      ],
+      ["one", "three"]
+    ),
+    ["one", "three", "place-1"]
+  );
+  const down = () => Promise.reject(new Error("no daemon"));
+  const namedWith = async (...given: Parameters<typeof sessionsBy>) =>
+    sessionsBy(...given).then(
+      (sessions) => [...namedBy(["place-1"], launched(agentOne), sessions).values()],
+      (error: Error) => [error.message]
+    );
+  same(
+    "the names of the agents in places while the daemon is down",
+    [
+      await namedWith(down, async () => started),
+      await namedWith(down, async () => []),
+      await namedWith(
+        async () => new Map(),
+        async () => started
+      ),
+    ],
+    [["one"], ["no daemon"], ["place-1"]]
+  );
   const talks = await run(["sh", "-c", `cd '${volume}' && ${talksOf(["one"], ["s1", "s2"])}`]);
   same(
     "the files with the conversation of an agent",
