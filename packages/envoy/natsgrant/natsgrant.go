@@ -169,8 +169,15 @@ func Listener(machineID string, storeWords []string) Permissions {
 
 const migrationNames = bus.StreamConsumerNamesSubject
 
+// ListenerHost is Listener's grant for a listener that runs as a host's listener. It hears every
+// notification, and it takes no question about a mailbox's floor and publishes no answer to one: a
+// host listener does not serve that question (cmd/listener, serveHistoricalMailFloor).
 func ListenerHost(machineID string, storeWords []string) Permissions {
 	grant := Listener(machineID, storeWords)
+	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return entry == bus.HistoricalMailFloorReplyPrefix+"*" })
+	grant.Subscribe = slices.DeleteFunc(grant.Subscribe, func(entry string) bool {
+		return entry == bus.HistoricalMailFloorSubject+" "+bus.HistoricalMailFloorQueue
+	})
 	grant.Subscribe = append(grant.Subscribe, bus.NotificationTopicPrefix+">")
 	return built(grant)
 }
@@ -728,10 +735,10 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // marked-expiry notice with the reads of its durable, and the cutover operator's requests to each
 // worker (bus.ControllerProjectionOperatorPrefix) with their answers (bus.ControllerProjectionReplyPrefix).
 // Dispatch publishes no such request: the ControllerCutoverOperator grant alone does. Dispatch writes no
-// marked-expiry notice either: the listener beside Dispatch writes it, and where Dispatch's NATS seed is
-// mounted in that listener's pod too (infra/gcp, newDispatchNATSCredential), the listener signs in as
-// Dispatch, under this grant. It reads no other service's consumer: a listener reads a mailbox's floor
-// for Dispatch. cmd/dispatch-grant
+// marked-expiry notice either: the listener beside Dispatch writes it. That listener signs in with its
+// service token as an entry of its own, and on production that entry is of kind dispatch, so it holds
+// this grant there; elsewhere it is of kind dispatch-listener (DispatchListener). It reads no other
+// service's consumer: a listener reads a mailbox's floor for Dispatch. cmd/dispatch-grant
 // renders it apart (dispatch-grant-staged.json) and leaves it out of dispatch-grant.json, so a
 // deployment's pin rule counts it on the broker's side alone. A later release moves each entry into
 // Dispatch. It holds allows alone: the auth service joins no deny of it, and built would add denies to
@@ -792,7 +799,10 @@ func staged(publish, subscribe []string) Permissions {
 // ends one through it.
 //
 // It writes the marked-expiry notice (topology.MarkedExpirySubject) too: it runs the kept role sweep of
-// every listener that is not an edge one, and that sweep writes the notice of a kept copy's end.
+// every listener that is not an edge one, and that sweep writes the notice of a kept copy's end. That
+// sweep and the role claims it serves call the controller delivery service
+// (bus.ControllerDeliveryServicePrefix) where the controller gate is on, so it makes those calls and
+// hears their answers (bus.ControllerDeliveryReplyPrefix), as Listener does.
 //
 // Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
 // in Dispatch cannot take a role from an agent at work.
@@ -809,6 +819,8 @@ func DispatchListener(machineID string, storeWords []string) Permissions {
 	grant.Publish = append(grant.Publish, topology.MarkedExpirySubject)
 	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
+	grant.Publish = append(grant.Publish, bus.ControllerDeliveryServicePrefix+"*")
+	grant.Subscribe = append(grant.Subscribe, bus.ControllerDeliveryReplyPrefix+"*")
 	served := dispatchEndpointsServed(machineID)
 	grant.Publish = append(grant.Publish, served.Publish...)
 	grant.Subscribe = append(grant.Subscribe, served.Subscribe...)
@@ -965,11 +977,9 @@ func Measure() Permissions {
 
 const JSReadInbox = "_INBOX_legion_jsread"
 
-// JSRead is the JetStream reader's grant: the names and infos of every stream and consumer, and of
-// stored messages only JSReadMessageReads. It deletes, purges and changes nothing.
 func JSRead() Permissions {
 	return built(Permissions{
-		Publish: append([]string{
+		Publish: []string{
 			jsAPI + "INFO",
 			jsAPI + "STREAM.NAMES",
 			jsAPI + "STREAM.LIST",
@@ -977,17 +987,9 @@ func JSRead() Permissions {
 			jsAPI + "CONSUMER.NAMES.*",
 			jsAPI + "CONSUMER.LIST.*",
 			jsAPI + "CONSUMER.INFO.*.*",
-		}, JSReadMessageReads()...),
+		},
 		Subscribe: []string{JSReadInbox + ".>"},
 	})
-}
-
-// JSReadMessageReads are the JetStream reader's reads of stored messages, each of one named stream:
-// a stored controller feed receipt by sequence or by its subject (STREAM.MSG.GET of
-// topology.ControllerFeedReceiptsStream), with which an operator shows that an edge resent nothing
-// after its receipt.
-func JSReadMessageReads() []string {
-	return []string{jsAPI + "STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream}
 }
 
 const ProofFrontierInbox = "_INBOX_proof_frontier"
@@ -1276,8 +1278,13 @@ const TopologyInbox = ReplyRoot + "._topology"
 // It updates the notification stream, whose session listener makes it, for deny_delete and deny_purge and for the lanes
 // that ENVOY_TOPOLOGY_ADD_LANES names.
 // It deletes topology.LeftoverStream, and no other stream.
+// It reads a stored controller feed receipt by sequence or by its subject (STREAM.MSG.GET of
+// topology.ControllerFeedReceiptsStream): with it an operator shows that an edge resent nothing after
+// its receipt. It is the one operator login that reads a receipt's body, which names a session, a
+// stream and a sequence of any project, since STREAM.MSG.GET cannot be scoped to a project. The
+// JetStream reader (JSRead), which a Legion pod signs in with, reads no stored message.
 func Topology() Permissions {
-	publish := []string{jsAPI + "INFO"}
+	publish := []string{jsAPI + "INFO", jsAPI + "STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream}
 	for _, store := range topology.Declared() {
 		stream := store.Name()
 		publish = append(publish,

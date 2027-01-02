@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +27,7 @@ const (
 	exitUsage       = 2
 	exitRefused     = 3
 	exitNotAdmitted = 4
+	exitErrorReply  = 5
 )
 
 const connectTimeout = 20 * time.Second
@@ -154,7 +156,9 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 }
 
 // ask sends one request and prints its reply. A publish or subscribe the hub refuses ends it as a
-// refusal; no reply within wait ends it as a failure.
+// refusal; no reply within wait ends it as a failure. A reply that is a JetStream API error, such as
+// 404 for a message that is not stored, ends it with exitErrorReply, so a runbook that reads the exit
+// code does not take the error for the message.
 func ask(c clock.Clock, nc *nats.Conn, subject string, data []byte, wait time.Duration, refusals <-chan error, stdout, stderr io.Writer) int {
 	inbox := nc.NewInbox()
 	sub, err := nc.SubscribeSync(inbox)
@@ -180,11 +184,31 @@ func ask(c clock.Clock, nc *nats.Conn, subject string, data []byte, wait time.Du
 		return exitRefused
 	case reply := <-replies:
 		say(stdout, "reply to %s: %s\n", subject, reply.Data)
+		if failure := jetStreamError(reply.Data); failure != "" {
+			say(stderr, "natsprobe: %s answered with an error: %s\n", subject, failure)
+			return exitErrorReply
+		}
 		return exitServed
 	case <-c.After(wait):
 		say(stdout, "no reply to %s within %s\n", subject, wait)
 		return exitFailed
 	}
+}
+
+// jetStreamError is the error of a JetStream API reply, as "<code> (<err_code>): <description>", or ""
+// when the reply holds none.
+func jetStreamError(reply []byte) string {
+	var answer struct {
+		Error *struct {
+			Code        int    `json:"code"`
+			ErrCode     int    `json:"err_code"`
+			Description string `json:"description"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(reply, &answer) != nil || answer.Error == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d (%d): %s", answer.Error.Code, answer.Error.ErrCode, answer.Error.Description)
 }
 
 func say(w io.Writer, format string, args ...any) {

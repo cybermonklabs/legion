@@ -140,9 +140,6 @@ func declareNative() (Layout, error) {
 	n.right(MoveToolAccount, natsgrant.SessionMove().Publish)
 	for _, account := range nativeStoreAccounts {
 		for _, read := range natsgrant.JSRead().Publish {
-			if slices.Contains(natsgrant.JSReadMessageReads(), read) && n.account(calledStream(read)) != account {
-				continue
-			}
 			n.service(account, ReaderAccount(account), read, readResponse)
 		}
 	}

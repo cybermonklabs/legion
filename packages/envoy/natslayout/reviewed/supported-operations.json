@@ -2131,13 +2131,6 @@
     "crosses": true
   },
   {
-    "kind": "jsread",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
     "kind": "stepdown",
     "operation": "request",
     "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS",
@@ -2588,6 +2581,12 @@
     "subject": "$JS.API.STREAM.UPDATE.OBJ_envoy_intake_bodies",
     "crosses": true,
     "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
+    "crosses": true
   },
   {
     "kind": "consumer-age",

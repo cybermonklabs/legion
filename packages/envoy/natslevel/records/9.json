@@ -218,7 +218,7 @@
       "exempt": ["Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"]
     },
     {
-      "subject": "notifications.envoy.kept.delivery-permit.*",
+      "subject": "notifications.envoy.kept.delivery-permit.>",
       "exempt": [
         "Dispatch",
         "DispatchListener",
@@ -229,7 +229,7 @@
       ]
     },
     {
-      "subject": "notifications.envoy.kept.delivery-duplicate.*",
+      "subject": "notifications.envoy.kept.delivery-duplicate.>",
       "exempt": [
         "Dispatch",
         "DispatchListener",
@@ -311,10 +311,11 @@
       "subject": "envoy.dispatch.controller-projection.*",
       "exempt": ["ControllerCutoverOperator"]
     },
+    { "subject": "envoy.dispatch.controller-projection-reply.*", "exempt": ["Dispatch"] },
     { "subject": "envoy.dispatch.historical-mail-floor.v1", "exempt": ["Dispatch"] },
     {
       "subject": "envoy.dispatch.historical-mail-floor-reply.*",
-      "exempt": ["Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"]
+      "exempt": ["Listener", "WebhookListener"]
     },
     {
       "subject": "notifications.legion.wake",
