@@ -132,7 +132,7 @@ func MessageDeliveryOf(delivery model.CommentDelivery) model.MessageDelivery {
 		MessageID: delivery.CommentID, Attempt: delivery.Attempt, Delivery: delivery.Delivery, SessionID: Deref(delivery.SessionID),
 		EnvelopeID: delivery.EnvelopeID, Duplicate: delivery.Duplicate, State: delivery.State, Error: delivery.Error,
 		ReplyID: delivery.ReplyID, CreatedAt: delivery.CreatedAt, RequestedBy: delivery.RequestedBy,
-		AcceptedAt: delivery.AcceptedAt, AcceptedAs: delivery.AcceptedAs, WithdrawnAt: delivery.WithdrawnAt,
+		AcceptedAt: delivery.AcceptedAt, AcceptedAs: delivery.AcceptedAs, WithdrawnAt: delivery.WithdrawnAt, DeferredBy: delivery.DeferredBy,
 		FirstTriedAt: delivery.FirstTriedAt, StoppedAt: delivery.StoppedAt,
 	}
 }
