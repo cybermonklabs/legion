@@ -424,8 +424,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
         && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund); \
     done; \
     test -s /opt/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js; \
-    sh /tmp/change-acp-adapter.sh /opt/claude-code-acp; \
     test -s /opt/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js; \
+    for adapter in claude-code-acp codex-acp; do sh /tmp/change-acp-adapter.sh "/opt/$adapter"; done; \
     for tool in typescript-language-server tsc tsserver pyright pyright-langserver; do \
       ln -s "/opt/language-servers/node_modules/.bin/$tool" "/out/bin/$tool"; \
     done; \
@@ -965,7 +965,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "claude-agent-acp ${acp_version}, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp, in which Legion changed dist/v1/acp-agent.js: the LICENSE its npm package ships" /in/claude-agent-acp-LICENSE \
       "Agent Client Protocol SDK, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/sdk, which that adapter speaks: the LICENSE its npm package ships" /in/acp-sdk-LICENSE \
       "Claude Agent SDK, /opt/legion/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk, which that adapter runs Claude Code through: the LICENSE.md its npm package ships" /in/claude-agent-sdk-LICENSE.md \
-      "codex-acp ${codex_acp_version}, /opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp: the LICENSE its npm package ships" /in/codex-acp-LICENSE \
+      "codex-acp ${codex_acp_version}, /opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp, in which Legion changed dist/index.js: the LICENSE its npm package ships" /in/codex-acp-LICENSE \
       "Agent Client Protocol SDK, /opt/legion/codex-acp/node_modules/@agentclientprotocol/sdk, which that adapter speaks: the LICENSE its npm package ships" /in/codex-acp-sdk-LICENSE; \
     for line in "https://github.com/cybermonklabs/legion at commit ${LEGION_REVISION}." "are in https://github.com/cybermonklabs/legion at commit ${LEGION_REVISION}."; do \
       grep -Fqx "$line" /out/THIRD_PARTY_NOTICES || { echo "notices: no line of /out/THIRD_PARTY_NOTICES reads: $line" >&2; exit 1; }; \

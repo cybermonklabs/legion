@@ -44,7 +44,7 @@ The script finds out what the system can do, and keeps no list of it:
 - It looks in `legion config reference` for the setting of a program's configuration file, and in the daemon's database for the table of the ends of turns.
   It reads that database with `psql` in the daemon's own pod, as the daemon's account and read-only.
 
-- It reads the `type` of the project's own role with `gh` from `.legion/roles/NAME.md` in the repository.
+- It reads the `type` of the project's own role from `.legion/roles/NAME.md` in the repository on GitHub.
   The daemon gives such a role the program of Legion's role of that type: the planner's for `planning`, the implementer's for `implementation`, the tester's for `testing` and the reviewer's for `review`.
   For another type, `whole-issue` ends as `UNKNOWN`.
 
@@ -70,6 +70,26 @@ The judge reads the code and the words of the error to see that it was so.
 `whole-issue` stops after its first look when the daemon refuses a role, when the image lacks a command, or when the project does not run each role on the program.
 The project must then be configured before the case can show more.
 
+## On a copy of the system
+
+With `STAGING_RUN_TARGET=scratch`, the script works on a copy of the whole system that [`agent-system.ts`](agent-system.md) runs on the same machine.
+It reads the namespace and the Deployment of the daemon from the file that `AGENT_SYSTEM` names.
+Each address must be one of this machine or of the copy: a Dispatch with an `https` address is refused.
+
+[`model-route.ts`](../lib/model-route.ts) is the program for `AGENT_ROLES_MODEL`.
+It stands between the agents and the model, answers the requests of one agent with a status on order, and lists the requests that it saw.
+Start it before the copy, and give its address to the copy as the model and to the script as `MODEL_ROUTE_URL`:
+
+```bash
+bun scripts/e2e/lib/model-route.ts serve 18999 "$MODEL_GATEWAY_URL" &
+export MODEL_ROUTE_URL=http://127.0.0.1:18999 AGENT_ROLES_MODEL=$PWD/scripts/e2e/lib/model-route.ts
+bun scripts/e2e/agent-system.ts --binaries DIR --program omp --model "$MODEL_ROUTE_URL" -- \
+  scripts/e2e/agent-roles.sh --program omp --case model-errors
+```
+
+It knows an agent by the session in its request: `metadata.user_id` of Oh My Pi and Claude Code, the header or the cache key of Codex.
+`scripts/e2e/lib/model-route.ts --self-test` checks it without a model.
+
 ## What it changes on staging
 
 Before it changes anything, the script compares the configuration of the daemon with the `STAGING_RUN_*` settings.
@@ -78,9 +98,12 @@ The script goes on only if the daemon works for that Dispatch and for that proje
 Else it ends as `UNKNOWN`, so a wrong `AGENT_ROLES_DAEMON` pauses or stops no other daemon.
 
 `whole-issue` pauses the project for a moment, and resumes it at the end if the controller did not.
-When the case breaks off after the order to pause, it first waits up to 15 minutes for the controller to end that turn, because the pause can come later than the break.
-End the script with `Ctrl-C`, which no further case follows. `kill` on its process ID lets the running case go on to its own end.
-`Ctrl-C` and the limit of `timeout` reach the running case too. Then the end takes at most about 3 minutes: each wait is at most 1 minute, each call 30 seconds, and the last reading of the issue is left out.
+When the case breaks off after the order to pause, it resumes the project at once if it is paused.
+Then it waits up to 15 minutes for the controller to end that turn, because the pause can come later than the break, and looks again.
+End the script with `Ctrl-C`, which no further case follows.
+`kill` on its process ID lets the running case go on to its own end.
+`Ctrl-C` and the limit of `timeout` reach the running case too.
+Then the end takes at most about 3 minutes: each wait is at most 1 minute, each call 30 seconds, and the last reading of the issue is left out.
 Give `timeout` a `--kill-after` of 240 seconds or more, or the project can stay paused.
 `model-errors` scales the daemon's Deployment to zero for the time of one try, and deletes the pod of its own issue.
 It puts both the daemon and the model route back, also when it breaks off.
