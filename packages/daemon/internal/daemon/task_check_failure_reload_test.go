@@ -1647,37 +1647,36 @@ func TestACIFailureEventCheckTellsASecondStoredNoticeFromAReplay(t *testing.T) {
 	registerCheckFailureSession(t, sessions.listener, former, string(role))
 	next := sessions.startController("ci-control-next-"+r.project, true)
 	message := workflow.CheckFailureMessage(issue, liveRepo, reloadFailurePull, reloadFailureCheck, reloadFailureHead)
-	publish := func(key, holder string) string {
+	publish := func(key, holder string, duplicate bool) string {
 		t.Helper()
 		status, body := sessions.listener.call("/v1/messages/publish", map[string]any{
 			"topic": notify.RoleTopicPrefix + string(role), "message": message, "dedupe_key": key, "keep": false, "handoff": false})
 		var answer struct {
-			EventID string `json:"event_id"`
-			Holder  string `json:"holder"`
+			EventID   string `json:"event_id"`
+			Holder    string `json:"holder"`
+			Duplicate bool   `json:"duplicate"`
 		}
-		if status != http.StatusOK || json.Unmarshal([]byte(body), &answer) != nil || answer.Holder != holder || answer.EventID == "" {
-			t.Fatalf("publish under %s = %d %s, want an event stored for %s", key, status, body, holder)
+		if status != http.StatusOK || json.Unmarshal([]byte(body), &answer) != nil || answer.Holder != holder || answer.EventID == "" || answer.Duplicate != duplicate {
+			t.Fatalf("publish under %s = %d %s, want an answer for %s with duplicate=%t", key, status, body, holder, duplicate)
 		}
 		return answer.EventID
 	}
-	first := publish("task-ci:control-first-"+r.project, former.session)
+	first := publish("task-ci:control-first-"+r.project, former.session, false)
 	releaseCIFailureClaim(t, sessions, former)
 	former.end()
 	registerCheckFailureSession(t, sessions.listener, next, string(role))
-	second := publish("task-ci:control-second-"+r.project, next.session)
+	second := publish("task-ci:control-second-"+r.project, next.session, false)
 	if first == second {
 		t.Fatalf("two keys stored one event %s", first)
 	}
 	if mismatch := ciFailureEventsMismatch(t, r, sessions, next, first, second); mismatch != "" {
 		t.Fatalf("the successor did not get the kept copy and the second send each once: %s", mismatch)
 	}
-	if replay := publish("task-ci:control-second-"+r.project, next.session); replay != second {
-		t.Fatalf("a replay under the second key stored the event %s, want %s again", replay, second)
-	}
+	publish("task-ci:control-second-"+r.project, next.session, true)
 	if mismatch := ciFailureEventsMismatch(t, r, sessions, next, first, second); mismatch != "" {
 		t.Fatalf("a replay under the second key reached the worker again: %s", mismatch)
 	}
-	planted := publish("task-ci:control-planted-"+r.project, next.session)
+	planted := publish("task-ci:control-planted-"+r.project, next.session, false)
 	mismatch := ciFailureEventsMismatch(t, r, sessions, next, first, second)
 	if mismatch == "" || !strings.Contains(mismatch, planted) {
 		t.Fatalf("a third stored notice %s passed the event check: %q", planted, mismatch)
