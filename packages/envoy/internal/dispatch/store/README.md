@@ -387,10 +387,10 @@ So keep the read from the sources for them, with its tests and its time limits.
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
 Leave the rows of `check_ins`, `embedding_issue_sources`, `project_role_holder_marks` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: a migration writes the rows of `check_ins` and `project_role_holder_marks`, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
 In the first case the migration also ends the table's row there: it sets `started_at` and `done_at`, and inserts the row where there is none.
-A server of the release before still lists the table, and its fill passes over a step only where the row has both: with `done_at` alone it begins the step and stops with SQLSTATE 42P01.
+A server of the release before still lists the table, and its fill passes over a step at once only where the row has both: with `done_at` alone the first try misses the table, and a server that ends before the next try leaves the fill stopped.
 Add the table to the rows left out above and to the query of step 1 in [the key fill's runbook](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md), since its `started_at` is no beginning either.
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
-From the merge until the migrations have run, start no fill and let no paused one go on: a fill that is at the table when it goes stops with SQLSTATE 42P01.
+From the merge until the migrations have run, start no fill and let no paused one go on: a fill that is at the table when it goes can empty the row's `done_at` again, and then stops with SQLSTATE 42P01.
 
 A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedLinks` in `internal/dispatch/refs` does.
 After five executions on one connection PostgreSQL can keep one plan for lists of every length, which expects ten entries and, where most documents have few rows, one stored row.
