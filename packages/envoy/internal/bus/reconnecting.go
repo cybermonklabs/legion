@@ -507,9 +507,10 @@ var readFloor atomic.Int64
 
 func init() { readFloor.Store(int64(ConnLockWait)) }
 
-func subscribedWithin(ctx context.Context, subscribe func() (*nats.Subscription, error)) (*nats.Subscription, bool, error) {
+func subscribedWithin[S interface{ Unsubscribe() error }](ctx context.Context, subscribe func() (S, error)) (S, bool, error) {
 	var (
-		sub     *nats.Subscription
+		none    S
+		sub     S
 		err     error
 		settled atomic.Bool
 	)
@@ -521,7 +522,7 @@ func subscribedWithin(ctx context.Context, subscribe func() (*nats.Subscription,
 		return struct{}{}
 	})
 	if settled.CompareAndSwap(false, true) {
-		return nil, false, nil
+		return none, false, nil
 	}
 	return sub, true, err
 }

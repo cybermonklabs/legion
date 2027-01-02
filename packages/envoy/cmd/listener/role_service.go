@@ -113,7 +113,7 @@ func (s *roleService) ask(ctx context.Context, verb string, caller *roleCaller, 
 	if conn == nil || !conn.IsConnected() {
 		return nil, fmt.Errorf("%w: %w", errRoleServiceAbsent, nats.ErrDisconnected)
 	}
-	answers, err := conn.SubscribeSync(call.Reply)
+	answers, err := bus.SubscribeAnswers(conn, call.Reply)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errRoleServiceAbsent, err)
 	}

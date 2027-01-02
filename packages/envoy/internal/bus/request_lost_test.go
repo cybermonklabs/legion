@@ -766,7 +766,7 @@ func TestAReadIsAskedAgainOnlyWhereItsTryEndedTheWait(t *testing.T) {
 			conn := testnats.Connect(t, testnats.URL(t))
 			t.Cleanup(conn.Close)
 			inbox := conn.NewInbox()
-			replies, err := conn.SubscribeSync(inbox)
+			replies, err := SubscribeAnswers(conn, inbox)
 			if err != nil {
 				t.Fatalf("subscribe the inbox: %v", err)
 			}
