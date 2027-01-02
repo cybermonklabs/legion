@@ -1431,9 +1431,9 @@ restarts_daemon() {
   restart_reading "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
 }
 
-# show prints the last messages that the daemon sent, with the answer of Envoy to each, since run.json has only those that
-# Envoy took. Then it prints run.json, which the judge reads, or the last readings of a run that ended before it. Where a
-# Job runs the script, its log is all that stays of DIR.
+# show prints the last messages that the daemon sent, with the answer of Envoy to each, since run.json does not have them
+# all. Then it prints run.json, which the judge reads, or the last readings of a run that ended before it. Where a Job
+# runs the script, its log is all that stays of DIR.
 show() {
   [ ! -s "$dir/published.json" ] || jq -c '.[-10:][] | {at, to, status, text: (.text // "" | .[:120])}' "$dir/published.json"
   if [ -s "$dir/run.json" ]; then

@@ -10,9 +10,10 @@ So no agent of the issue can save its conversation outside its pod, and every ot
 
 The owner must get exactly one notice, with the name of each agent and the error of the store, and nobody else may get one.
 The script compares whole names, because the name of one agent can begin the name of another.
-A notice is each message that says that a conversation is not saved outside its pod, whatever its kind.
+A notice is each message that says that a conversation is not saved outside its pod, whatever its kind, except a request of an architect to the controller (`architect-escalation`).
 The architect shares the pod, so its own conversation can fail too, and a notice about that one passes.
 In `save-fails` it must come within 2 minutes after the first refusal.
+When Envoy does not answer the first sending and takes a later one, the time of the first counts, because Envoy can have taken that one too.
 
 The script reads every five seconds how many connections the door refused.
 At its start the fault also cuts the connections that are open, and one of these may have carried no save.

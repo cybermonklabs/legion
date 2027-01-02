@@ -25,14 +25,14 @@ save_reading() {
     def agents: [add[] | select(.role == "implementer" and .pod != null) | {agent, pod, generation}] | sort_by(.agent);
     def refused($fault): [$issues[] as $one | [$samples[] | select(.fault == $fault and (.issue | ascii_downcase) == $one)] | sort_by(.at) as $at |
       [range(1; $at | length) | select($at[.].requests > $at[. - 1].requests) | $at[. - 1].at] | {first: first, last: last}];
-    [[$published[][] | select(text | test("outside (its pod|their pods)") and (test("conversation of the architect of ") | not)) |
+    [[$published[][] | select((.payload.kind? // null) != "architect-escalation" and (text | test("outside (its pod|their pods)") and (test("conversation of the architect of ") | not))) |
         . + {who: who, text: text, took: (.status != null and .status >= 200 and .status < 300)}] |
       group_by([.to, (.key // "" | select(. != "")) // .at])[]] as $notices |
     {messages: ($published | add | length), long: $long, before: ($before | agents), after: ($after | agents),
       working: [$work[] | [.attempts[] | select(.definition.role == "implementer" and (.launches | length) > 0 and .report == null)] | length],
       brief: refused("brief"), refused: refused("long"),
       unanswered: ([$notices[] | select(any(.[]; .took) | not) | .[] | select(.status == null) | "\(.who): \(.text)"] | first),
-      told: [$notices[] | [.[] | select(.took)] | select(. != []) | first | {at, who, text}] | sort_by(.at)}'
+      told: [$notices[] | select(any(.[]; .took)) | [.[] | select(.took or .status == null)] | first | {at, who, text}] | sort_by(.at)}'
 }
 
 # shellcheck disable=SC2016
@@ -99,14 +99,14 @@ self_test_save() {
   echo '[{"agent":"l-x-2-implementer","role":"implementer","pod":"Q","generation":1},{"agent":"l-x-2-tester","role":"tester","pod":"Q","generation":1},{"agent":"l-x-2-implementer-2","role":"implementer","pod":null,"generation":1}]' |
     tee "$work/second/before.json" >"$work/second/claims.json"
   jq -cn '{at: 1310, to: "notifications.role.legion-l-controller", key: "k", status: 200, text: "conversations-unsaved on X-1", payload: {kind: "conversations-unsaved", reason: "six outside their pods"}} |
-    [., (.at = 1311), (.key = "l" | .status = 503), (.key = "m" | .payload.reason = "The conversation of the architect of X-1 is not saved outside its pod"),
+    [(.status = null), (.at = 1311), (.key = "l" | .status = 503), (.key = "e" | .payload.kind = "architect-escalation"), (.key = "m" | .payload.reason = "The conversation of the architect of X-1 is not saved outside its pod"),
       (.key = "n" | .payload.reason = "another fault")]' >"$work/published.json"
   echo '{"attempts":[{"definition":{"role":"implementer"},"launches":[{}],"report":null},{"definition":{"role":"reviewer"},"launches":[{}],"report":null}]}' >"$work/work.json"
   echo '{"attempts":[{"definition":{"role":"implementer"},"launches":[{}],"report":{}},{"definition":{"role":"implementer"},"launches":[],"report":null}]}' >"$work/second/work.json"
   jq -c '. + [{at: (1312, 1313), to: "notifications.role.legion-l-x-2-architect", key: "", status: 200, text: "one outside its pod", payload: "a text"}]' \
     "$work/published.json" >"$work/second/published.json"
   save_reading >"$work/run.json"
-  jq -e '.messages == 12 and .working == [1, 0] and .long == 1200 and .brief == [{first: null, last: null}, {first: null, last: null}] and
+  jq -e '.messages == 14 and .working == [1, 0] and .long == 1200 and .brief == [{first: null, last: null}, {first: null, last: null}] and
     .refused == [{first: 1205, last: 1205}, {first: null, last: null}] and [.before[].agent] == ["l-x-1-implementer", "l-x-2-implementer"] and
     .unanswered == null and .told == [{at: 1310, who: "controller", text: "six outside their pods"}, ({at: (1312, 1313), who: "architect", text: "one outside its pod"})]' "$work/run.json" >/dev/null || cat "$work/run.json"
   jq -c '. + [.[0] | (.key = "w" | .at = 1314), (.at = 1315) | .status = null]' "$work/published.json" >"$work/waits.json"
