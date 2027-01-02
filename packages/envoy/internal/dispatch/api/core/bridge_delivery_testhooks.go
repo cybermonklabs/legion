@@ -18,8 +18,6 @@ import (
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-func DeliveryHubCatchUpNowFuncForTest(v *DeliveryHub) func() { return v.catchUpNow }
-
 var DeliveryHubEventPageForTest = (*DeliveryHub).eventPage
 
 func DeliveryHubLifetimeForTest(v *DeliveryHub) context.Context { return v.Lifetime }
@@ -34,17 +32,6 @@ func DeliveryLiveEncodedRevsForTest(v *deliveryLiveEncoded) DeliveryLiveRevs { r
 
 var DeliveryLiveEncodedSnapshotForTest = deliveryLiveEncoded.snapshot
 
-type DeliveryLiveSpecForTest = deliveryLiveSpec
-
-type DeliveryViewFieldsForTest struct {
-	Issues map[string]struct{}
-	Spec   deliveryLiveSpec
-}
-
-func DeliveryViewIssuesForTest(v *deliveryView) map[string]struct{} { return v.issues }
-
-var DeliveryViewTouchedByForTest = (*deliveryView).touchedBy
-
 var DeployRecorderRowsAllowsForTest = DeployRecorderRows.allows
 
 var DiffDeliveryBodyForTest = diffDeliveryBody
@@ -54,8 +41,6 @@ type HubEventLogForTest = hubEventLog
 func HubEventLogPositionForTest(v *hubEventLog) *int64 { return &v.position }
 
 func HubEventLogTakenForTest(v *hubEventLog) *events.Taken { return &v.taken }
-
-func HubGenerationEpochForTest(v *hubGeneration) int64 { return v.epoch }
 
 func HubGenerationReadyForTest(v *hubGeneration) chan struct{} { return v.ready }
 
@@ -67,7 +52,7 @@ type HubInboxFieldsForTest struct {
 	Filled chan struct{}
 }
 
-var HubInboxRetryForTest = (*hubInbox).retry
+var HubInboxRetryEventsForTest = (*hubInbox).retryEvents
 
 var HubInboxTakeForTest = (*hubInbox).take
 
@@ -88,10 +73,6 @@ type LegionBoardPopulationFieldsForTest struct {
 type LegionBoardWaitingForTest = legionBoardWaiting
 
 var LiveHeartbeatForTest = liveHeartbeat
-
-func NewDeliveryViewForTest(f DeliveryViewFieldsForTest) *deliveryView {
-	return &deliveryView{issues: f.Issues, spec: f.Spec}
-}
 
 func NewHubInboxForTest(f HubInboxFieldsForTest) *hubInbox { return &hubInbox{filled: f.Filled} }
 

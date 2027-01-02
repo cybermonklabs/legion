@@ -172,7 +172,7 @@ func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 			id := recorded[0].id
 			if tc.backedOff {
 				if _, err := database.Pool.Exec(ctx,
-					`update events set attempt_count = 1, next_attempt_at = now() - interval '1 second' where id = $1`, id); err != nil {
+					`update event_delivery_state set attempt_count = 1, next_attempt_at = now() - interval '1 second' where id = $1`, id); err != nil {
 					t.Fatalf("back off record event %d: %v", id, err)
 				}
 			}

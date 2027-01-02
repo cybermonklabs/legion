@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/meaningwork"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -59,7 +61,8 @@ func TestSeedWritesTheAskedAnswersAndIdentity(t *testing.T) {
 	if !paused {
 		t.Error("the build of the per-project vector graphs is not paused, so a server would start it during a timed run")
 	}
-	settled, err := database.MeaningVectorWorkSettled(t.Context())
+	settled, err := meaningwork.Settled(t.Context(), database.Pool,
+		store.MeaningPartitionOwedSQL, store.MeaningPartitionMustGoSQL, store.MeaningPartitionAwaitsGraphSQL)
 	if err != nil {
 		t.Fatal(err)
 	}

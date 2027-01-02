@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -575,6 +574,12 @@ func linkAddress(raw string) string {
 	return raw
 }
 
+// trimReference drops what trails a reference in prose: sentence punctuation, the `*`, `_` and `~`
+// that close emphasis and strikethrough around it (GFM's autolinks drop the same characters,
+// keeping them inside a link), and a closing parenthesis that opens nowhere in the reference. It
+// counts the parentheses once and walks back from the end, so a run of closers costs one pass.
+// Each byte it reads goes to afterTrimRead where it is read: by each count (countIn), and by
+// the walk back, which gives every byte it stepped over once it ends.
 func trimReference(raw string) string {
 	opened, closed := countIn(raw, "("), countIn(raw, ")")
 	end, walked := len(raw), 0
@@ -592,16 +597,17 @@ walk:
 			break walk
 		}
 	}
-	trimmedBytes.Add(uint64(walked))
+	afterTrimRead(walked)
 	return raw[:end]
 }
 
+// countIn is strings.Count(s, substr), giving every byte of s it reads to afterTrimRead, so a trim
+// that counted again for each byte it dropped would give the span again each time.
 func countIn(s, substr string) int {
-	trimmedBytes.Add(uint64(len(s)))
-	return strings.Count(s, substr)
+	count := strings.Count(s, substr)
+	afterTrimRead(len(s))
+	return count
 }
-
-var trimmedBytes atomic.Uint64
 
 // ReferenceAt is the reference that starts at offset of body, cut as Extract cuts one: the span of
 // the reference grammar there (referencePattern), cut where a link's address ends and less what
@@ -747,7 +753,7 @@ func parseDispatch(value string) (Ref, bool) {
 	if ref, ok, addressed := parseStoreAddress(key, tail); addressed {
 		return ref, ok
 	}
-	if !projectKeyPattern.MatchString(key) || !found {
+	if !IsProjectKey(key) || !found {
 		return Ref{}, false
 	}
 	if id, ok := strings.CutPrefix(tail, "component/"); ok {
@@ -1102,7 +1108,7 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 		return agentArtifactPage(parts[1], parts[3], query)
 	}
 	if len(parts) != 4 || parts[0] != "projects" || parts[2] != "documents" ||
-		!projectKeyPattern.MatchString(parts[1]) {
+		!IsProjectKey(parts[1]) {
 		return Ref{}, false
 	}
 	slug, err := url.PathUnescape(parts[3])

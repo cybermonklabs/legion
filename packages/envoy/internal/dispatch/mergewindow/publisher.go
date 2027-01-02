@@ -53,7 +53,7 @@ func (j publicationJournal) query(ctx context.Context, q store.Queryer, query st
 	return q.Query(ctx, query, args...)
 }
 
-func (j publicationJournal) storeVerdict(ctx context.Context, tx pgx.Tx, repo, head string, row verdictRow, windowSQL string) error {
+func (j publicationJournal) storeVerdict(ctx context.Context, tx pgx.Tx, repo, head string, row verdictRow) error {
 	if j.named() {
 		_, err := tx.Exec(ctx, `insert into check_run_verdicts
 			(repo,head_sha,check_name,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed,decision_revision,app_id)
@@ -64,7 +64,10 @@ func (j publicationJournal) storeVerdict(ctx context.Context, tx pgx.Tx, repo, h
 			repo, head, j.checkName, row.id, row.conclusion, row.title, row.summary, row.postedAt, row.confirmed, row.revision, row.appID)
 		return err
 	}
-	_, err := tx.Exec(ctx, windowSQL,
+	_, err := tx.Exec(ctx, `insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
+		values ($1,$2,$3,$4,$5,$6,$7,$8)
+		on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
+			title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`,
 		repo, head, row.id, row.conclusion, row.title, row.summary, row.postedAt, row.confirmed)
 	return err
 }

@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/sessiontiming"
 )
 
-// What an event still owes, as the record writes it to events.owed_keys, for each kind of
+// What an event still owes, as the record writes it to the event's owed_keys, for each kind of
 // destination its list can hold: the owner's topic family as model.OwedTopicFamily; a session's
 // own subject as itself; a role route as its role topic, whichever holder it resolved to, so a
 // holder that changes before the next record is still asked about; a copy that waits on a mention
@@ -221,7 +221,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			var owed []string
 			var published bool
 			if err := rig.database.Pool.QueryRow(ctx, `
-				select coalesce(owed_keys, array['<null>']), published_at is not null from events where id = $1
+				select coalesce(owed_keys, array['<null>']), published_at is not null from event_delivery where id = $1
 			`, earlier.ID).Scan(&owed, &published); err != nil {
 				t.Fatalf("read the earlier event: %v", err)
 			}
@@ -243,7 +243,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 				}},
 			})
 			if _, err := rig.database.Pool.Exec(ctx,
-				`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID); err != nil {
+				`update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID); err != nil {
 				t.Fatalf("hold the earlier event not due: %v", err)
 			}
 			holding(t, rig.deps()).scan(ctx, unfenced{})
@@ -302,7 +302,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 func eventRecord(t *testing.T, database *store.Store, id int64) (owed []string, next *time.Time, attempts int, version string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(owed_keys, array['<null>']), next_attempt_at, attempt_count, xmin::text from events where id = $1
+		select coalesce(owed_keys, array['<null>']), next_attempt_at, attempt_count, xmin::text from event_delivery_state where id = $1
 	`, id).Scan(&owed, &next, &attempts, &version); err != nil {
 		t.Fatalf("read event %d: %v", id, err)
 	}
@@ -336,7 +336,7 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 	t.Logf("backed off: owed_keys %v, next_attempt_at %v, %d attempts", owed, next, attempts)
 	// The back-off lasts about a second, which the scans below can outlive.
 	if err := database.Pool.QueryRow(ctx, `
-		update events set owed_keys = array['notifications.agent.ses_gone'], next_attempt_at = now() + interval '1 hour'
+		update event_delivery_state set owed_keys = array['notifications.agent.ses_gone'], next_attempt_at = now() + interval '1 hour'
 		where id = $1 returning next_attempt_at
 	`, earlier.ID).Scan(&next); err != nil {
 		t.Fatalf("make the earlier event's owed_keys stale and its back-off far: %v", err)
@@ -366,7 +366,7 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 }
 
 // An earlier event of T-1 that the outbox cannot read owes nothing, as the spec says, and so holds
-// no later copy of a mention: a row whose published_destinations holds a null, which the batch
+// no later copy of a mention: one whose state's published_destinations holds a null, which the batch
 // reads and cannot publish, and a row that fails the batch's scan - a created_at of infinity,
 // which no time.Time holds, as an operator's write or a restore can leave one. Each is backed off
 // with the read's failure, and the record writes it owing nothing ('{}') as of T-1's last_seq as
@@ -379,11 +379,13 @@ func TestAnEventTheOutboxCannotReadOwesNothing(t *testing.T) {
 	}{
 		{
 			name:       "its published_destinations holds a null: read, and not publishable",
-			unreadable: `published_destinations = array[null]::text[]`, failure: "published_destinations holds a null",
+			unreadable: `update event_delivery_state set published_destinations = array[null]::text[] where id = $1`,
+			failure:    "published_destinations holds a null",
 		},
 		{
 			name:       "its created_at is infinity: the row does not scan",
-			unreadable: `created_at = 'infinity'`, failure: "cannot scan Infinity",
+			unreadable: `update events set created_at = 'infinity' where id = $1`,
+			failure:    "cannot scan Infinity",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -392,7 +394,7 @@ func TestAnEventTheOutboxCannotReadOwesNothing(t *testing.T) {
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			earlier, comment, _ := earlierEventAndComment(t, database, broker)
-			if _, err := database.Pool.Exec(ctx, `update events set `+tc.unreadable+` where id = $1`, earlier.ID); err != nil {
+			if _, err := database.Pool.Exec(ctx, tc.unreadable, earlier.ID); err != nil {
 				t.Fatalf("make the earlier event unreadable: %v", err)
 			}
 			s1 := contracts.LegacyAgentSubject("s1")
@@ -407,7 +409,7 @@ func TestAnEventTheOutboxCannotReadOwesNothing(t *testing.T) {
 			var published bool
 			if err := database.Pool.QueryRow(ctx, `
 				select coalesce(e.owed_keys, array['<null>']), e.owed_seq, i.last_seq, e.publish_error, e.published_at is not null
-				from events e join issues i on i.key = e.issue_key where e.id = $1
+				from event_delivery e join issues i on i.key = e.issue_key where e.id = $1
 			`, earlier.ID).Scan(&owed, &owedSeq, &lastSeq, &failure, &published); err != nil {
 				t.Fatalf("read the earlier event's record: %v", err)
 			}

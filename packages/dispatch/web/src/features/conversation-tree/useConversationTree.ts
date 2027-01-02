@@ -21,13 +21,19 @@ export interface ConversationTreeRead {
   readonly loading: boolean;
   readonly readAt: number;
   readonly error: Error | null;
-  readonly refreshFailed: boolean;
+  readonly refreshError: Error | undefined;
   readonly retrying: boolean;
   retry(): void;
 }
 
-function invalidQuery(error: unknown): boolean {
+export class StalePlaceError extends ApiError {}
+
+function invalidQuery(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY";
+}
+
+export function treeReadError(error: Error | undefined): Error | undefined {
+  return error instanceof StalePlaceError ? undefined : error;
 }
 
 export function treeRetry(failureCount: number, error: Error): boolean {
@@ -53,7 +59,8 @@ export async function readWholeTree(
       } while (cursor !== null);
       return { pageParams, pages };
     } catch (error) {
-      if (cursor === null || !invalidQuery(error) || restarts >= CURSOR_RESTARTS) throw error;
+      if (cursor === null || !invalidQuery(error)) throw error;
+      if (restarts >= CURSOR_RESTARTS) throw new StalePlaceError(error.status, error.body);
     }
   }
 }
@@ -86,7 +93,7 @@ export function useConversationTree(issueKey: string, visible: boolean): Convers
   });
   const { data, refetch } = read;
   const nodes = nodesOf(data);
-  const failedAgain = useFailedRead(conversationTreeKey(issueKey)) !== undefined;
+  const failedAgain = useFailedRead(conversationTreeKey(issueKey));
   const retry = useCallback(() => void refetch(), [refetch]);
   return {
     error: read.error,
@@ -94,7 +101,7 @@ export function useConversationTree(issueKey: string, visible: boolean): Convers
     loading: read.isPending,
     nodes,
     readAt: read.dataUpdatedAt,
-    refreshFailed: data !== undefined && failedAgain,
+    refreshError: data === undefined ? undefined : failedAgain?.error,
     retry,
     retrying: read.isFetching,
   };

@@ -260,7 +260,7 @@ func MessageReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, c
 	const visibility = `(select arg from quoted_visibility)`
 	rows, err := q.Query(ctx, `with quoted_visibility as materialized (select `+access.ResolveArgumentSQL("$3")+` as arg)
 		select named.*, quoted_visibility.arg from quoted_visibility left join (`+blocks+`
-		  and (not `+access.ViewerFlag(visibility, "private")+` or `+access.MessageClause("post", visibility)+`)) named on true`, replyIDs, VisibilityArg(who), credential)
+		  and (`+access.EveryRowSeen(visibility)+` or `+access.MessageClause("post", visibility)+`)) named on true`, replyIDs, VisibilityArg(who), credential)
 	if err != nil {
 		return nil, fmt.Errorf("read the blocks message replies name: %w", err)
 	}

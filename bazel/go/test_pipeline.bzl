@@ -11,6 +11,8 @@ _GO_WRAPPER = "//bazel/go:wrapper.sh"
 _CASE_CHECKER = "//bazel/casecap:check"
 _CASE_ENV = ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET", "LEGION_CASE_CAP_CHECK"]
 
+PART_OF = "part-of:"
+
 def go_case_cap(name, env, data, case_caps, mixed = False):
     """Declare the checker and target-local cap for a public Go action."""
     prefix = "LEGION_GO_RIG_CASE_" if mixed else "LEGION_CASE_"
@@ -23,11 +25,48 @@ def go_case_cap(name, env, data, case_caps, mixed = False):
         data = merge_data(data, [_CASE_CHECKER] + ([case_caps] if case_caps else [])),
     )
 
+def part_names(name, parts):
+    """The names of the public tests of a Go test in `parts` parts.
+
+    `name` itself is none of two or more: it is the suite of them all, so that a pass of `name` is a
+    pass of the whole test.
+    """
+    return [name] if parts == 1 else ["%s_shard_%d" % (name, number) for number in range(1, parts + 1)]
+
+def first_part(test):
+    """The rule of the Go test `test`, or of its first part where `test` has shards; None before it is written."""
+    return native.existing_rule(part_names(test, 2)[0]) or native.existing_rule(test)
+
+def part_of(test):
+    """The tags of a target that is made from the Go test `test`, or that runs tests which `test` skips.
+
+    Where `test` has shards, they put the target in the suite `test`. Where `test` is itself made from
+    a test with shards, they put the target in that test's suite too.
+    """
+    rule = first_part(test)
+    if not rule:
+        fail("no Go test %s is written before the target that is a part of it in //%s" % (test, native.package_name()))
+    return [tag for tag in rule["tags"] if tag.startswith(PART_OF)]
+
+def parts_suite(name, parts):
+    """Declare `name`, the suite of a group of `parts` tests (part_names), none of them a Go test's shard."""
+    if parts > 1:
+        native.test_suite(
+            name = name,
+            tags = ["manual"],
+            tests = [":" + part for part in part_names(name, parts)],
+        )
+
 def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None):
     """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment."""
     tags = list(tags) if "go-case-cap" in tags else list(tags) + ["go-case-cap"]
-    names = [name] + ["%s_shard_%d" % (name, n) for n in range(2, (shards or 1) + 1)]
-    for index, public_name in enumerate(names):
+    if shards:
+        # Bazel fills a suite without `tests` by its tags once it has read the whole BUILD file, so a part
+        # written later is in it. The suite's `manual` keeps it out of wildcard patterns, and Bazel
+        # leaves a `manual` part out of the suite.
+        native.test_suite(name = name, tags = ["manual", PART_OF + name])
+        tags.append(PART_OF + name)
+    for index, public_name in enumerate(part_names(name, shards or 1)):
         runner_args = []
         runner_data = []
         if tagged:

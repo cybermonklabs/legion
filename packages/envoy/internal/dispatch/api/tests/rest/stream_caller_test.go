@@ -288,8 +288,8 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		}
 	})
 
-	for _, row := range []struct{ name, version, address string }{
-		{"", "v2", "/rewrite"}, {" v1", "v1", "/rewrites/stream"}, {" v2", "v2", "/rewrites/stream"},
+	for _, row := range []struct{ name, address string }{
+		{"", "/rewrite"}, {", at its replaced address", "/rewrites/stream"},
 	} {
 		t.Run("a rewrite's, whose read of its draft outlasts it"+row.name, func(t *testing.T) {
 			t.Parallel()
@@ -299,7 +299,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 			if err := api.ServerDepsForTest(s.served).Store.Pool.QueryRow(t.Context(), `update ask_rewrites set draft = 'The ferry left.' where ask_id = $1::uuid returning started_at`, id).Scan(&started); err != nil {
 				t.Fatalf("store the draft: %v", err)
 			}
-			s.path = "/api/" + row.version + "/asks/" + id + row.address + "?at=" + url.QueryEscape(started.Format(time.RFC3339Nano))
+			s.path += "?at=" + url.QueryEscape(started.Format(time.RFC3339Nano))
 			signIn := endable(s)
 			held.Armed.Store(true)
 			sink, served := open(t, s, signIn, func() {})

@@ -71,6 +71,14 @@ func TestTheServerRefusesAnInternalAddressThatBreaksItsRow(t *testing.T) {
 		{"a row at /api/internal itself that names no program", "GET /settings/delivery", "GET /api/internal names no program", func(row *core.RouteRow) {
 			row.Versions, row.Pattern = core.OnlyInternal, ""
 		}},
+		{"a row with cases at an address that names no program", workflow, "GET /api/internal/made-up-workflows/{key} names no program", func(row *core.RouteRow) {
+			entry := *row
+			entry.Versions, entry.Internal = core.OnlyV2, core.InternalAddress{}
+			*row = core.RouteRow{
+				Method: entry.Method, Pattern: "/made-up-workflows/{key}", Versions: core.OnlyV2, Internal: core.InternalAddress{Pattern: "/made-up-workflows/{key}"},
+				Query: entry.Query, Shape: entry.Shape, Refusals: entry.Refusals, Cases: core.Cases{"workflow": {Entry: entry}},
+			}
+		}},
 	} {
 		t.Run(broken.why, func(t *testing.T) {
 			t.Parallel()

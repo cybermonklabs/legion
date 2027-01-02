@@ -84,7 +84,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"which stays the whole time less bm25_read, words_read, second_connection and embed_wait. Add neither the parts nor the maxima to statement. " +
 			"A count within a page query is not timed separately. A keyword-only or built-in search has the same page step, " +
 			"and the same count step where it sent a count, but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
-			"and before keyword_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
+			"and before keyword_fallback; these can overlap that wait, so do not sum them into total_us. " +
 			"A meaning search with a vector queue also holds statement_helpers, stored once its helper connections are given back: its " +
 			"helpers {asked, opened} are how many helper connections it asked the pool for and how many opened a transaction, and its us " +
 			"is the sum of the time those that opened were held, which can pass the search's own time. It is there when the search fails " +

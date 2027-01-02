@@ -71,7 +71,7 @@ func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testin
 	}
 
 	holding.Store(false)
-	if _, err := rig.database.Pool.Exec(ctx, `update events set next_attempt_at = now() where id = any($1) and published_at is null`,
+	if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = now() where id = any($1) and published_at is null`,
 		[]int64{earlier.ID, created}); err != nil {
 		t.Fatalf("make the earlier event and the comment due: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestPostIntentCopyRefusesAnInvalidStoredClaimant(t *testing.T) {
 	}
 	var reason *string
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select refused_destinations ->> $2 from events where id = $1
+		select refused_destinations ->> $2 from event_delivery where id = $1
 	`, eventID, dottedSubject).Scan(&reason); err != nil {
 		t.Fatal(err)
 	}

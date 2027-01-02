@@ -25,7 +25,7 @@ export function DisclosureButton({
       {...props}
       {...palette}
       aria-expanded={open}
-      className={`group inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 text-left ${dense ? `${CONTROL_TARGET} min-h-7` : "min-h-11 text-sm text-disclosure"}`}
+      className={`group inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 text-left ${dense ? `${CONTROL_TARGET} isolate min-h-7 any-pointer-coarse:before:-z-1` : "min-h-11 text-sm text-disclosure"}`}
       data-design-dense={dense ? "" : undefined}
       data-design-focus=""
       onKeyDown={pressOnce(onKeyDown)}

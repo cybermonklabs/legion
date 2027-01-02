@@ -28,10 +28,8 @@ type WokenLoop struct {
 		Now() time.Time
 		NewTimer(time.Duration) clock.Timer
 	}
-	Hooks   WokenHooks
-	Waiting func(at time.Time, ok bool)
-	Pass    func(context.Context) (next time.Time)
-	Idle    func()
+	Hooks WokenHooks
+	Pass  func(context.Context) (next time.Time)
 }
 
 // RunWoken runs loop until ctx is cancelled: one pass at once, then a pass on each wake and at each
@@ -164,20 +162,6 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 				timer.Stop()
 				armed = time.Time{}
 			}
-			if l.Idle != nil {
-				l.Idle()
-			}
-		}
-		if l.Waiting != nil {
-			if !ok {
-				select {
-				case <-l.Wake:
-					owed = true
-					continue
-				default:
-				}
-			}
-			l.Waiting(at, ok)
 		}
 		l.Hooks.reportWait(wake, at, ok)
 		select {

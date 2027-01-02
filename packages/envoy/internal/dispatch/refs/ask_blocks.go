@@ -442,16 +442,16 @@ func asksCitingTheDocument(param, seen string) string {
 	ask := `'` + string(ItemAsk) + `', r.ask_id::text, max(r.created_at), max(r.source_seq), `
 	visibleAsk := gatedKind(string(ItemAsk), `r.ask_id::text`, seen)
 	return `select r.kind, ` + ask + `null::text, null::text
-		from ` + itemBlockLinks(ItemAsk) + `
-		where ` + itemBlockCurrent + ` and ` + visibleAsk + ` and r.to_kind = 'artifact' and r.to_id = ` + param + `
+		from ask_block_refs r
+		where ` + visibleAsk + ` and r.to_kind = 'artifact' and r.to_id = ` + param + `
 		group by r.kind, r.ask_id
 		union all
 		select r.kind, ` + ask + `r.to_id, null::text
 		from ` + documentBlockIDs(param) + ` k (node_id)
 		cross join lateral (
 			select r.kind, r.ask_id, r.created_at, r.source_seq, r.to_id
-			from ` + itemBlockLinks(ItemAsk) + `
-			where ` + itemBlockCurrent + ` and ` + visibleAsk + ` and r.to_kind = 'block' and r.to_id = k.node_id
+			from ask_block_refs r
+			where ` + visibleAsk + ` and r.to_kind = 'block' and r.to_id = k.node_id
 		) r
 		where ` + gatedKind("block", "k.node_id", seen) + `
 		group by r.kind, r.ask_id, r.to_id`

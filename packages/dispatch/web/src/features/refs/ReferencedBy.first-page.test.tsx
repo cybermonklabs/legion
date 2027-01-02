@@ -1,9 +1,8 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
+import type { GraphEdge } from "@legion/contracts";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
-import type { GraphEdge } from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   COUNT_KEY,

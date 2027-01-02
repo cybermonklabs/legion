@@ -22,8 +22,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
 			"ask read carries it: rewriting while the rewrite runs. A Rewrite with the person's own instructions is POST " +
 			"/asks/{id}/instructed-rewrites. One rewrite of an ask runs at a time: a request while one runs starts none " +
-			"(started false) and gets that run's result. The rewrite reads Dispatch's record and is applied as soon as the " +
-			"model answers. Where the session that asked it is live and its host advertises btw, Dispatch also sends it one " +
+			"(started false) and gets that run's result. The rewrite reads Dispatch's record and is applied, or fails, once " +
+			"its side question, where one goes, is stored or known not to go, or once the run's bound has passed. Where the " +
+			"session that asked it is live and its host advertises btw, Dispatch also sends it one " +
 			"side question, as a message on its own conversation, unless a run before still waits for the answer to one, " +
 			"which this run then waits for; an answer within 60 s refines the applied rewrite, while nothing has edited " +
 			"the question since, and a later answer or a refused refine changes nothing. A rewrite that " +
@@ -52,8 +53,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, plainRewriteBodyRefusal,
-			{Condition: apicode.JSONBodyTooLarge, Code: apicode.RequestTooLarge},
-			rewriteAskIDRefusal, {Condition: apicode.RewrittenAskMissing, Code: apicode.NotFound},
+			{Condition: apicode.BodyTooLarge, Code: apicode.RequestTooLarge},
+			rewriteAskIDRefusal, {Condition: apicode.AskMissing, Code: apicode.NotFound},
 		},
 	}
 })

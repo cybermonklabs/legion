@@ -33,8 +33,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.AskInvalidRefusal, core.NotAuthorRefusal, core.EnvoyUnreachableRefusal,
 			{Condition: apicode.SessionMoveRegistrationNonPerson, Code: apicode.SessionMoveNonPerson},
 			{Condition: apicode.JSONBodyNotJSON, Code: apicode.JSONContentType},
-			{Condition: apicode.JSONBodyInvalid, Code: apicode.InvalidJSON},
-			{Condition: apicode.JSONBodyTooLarge, Code: apicode.RequestTooLarge},
+			core.JSONBodyInvalidRefusal,
+			{Condition: apicode.BodyTooLarge, Code: apicode.RequestTooLarge},
 		},
 		RefusalForm: routing.RefusalProblem,
 	}

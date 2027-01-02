@@ -78,7 +78,7 @@ func readableMessage(viewer string, atCut bool) string {
 		project = "coalesce(i.project_key, current_issue.project_key)"
 	}
 	return `((m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)
-	  and (m.issue_key is not null or not ` + access.ViewerFlag(viewer, "private") + ` or ` + access.DirectMessageClause("m.id::text", viewer) + `))`
+	  and (m.issue_key is not null or ` + access.EveryRowSeen(viewer) + ` or ` + access.DirectMessageClause("m.id::text", viewer) + `))`
 }
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its

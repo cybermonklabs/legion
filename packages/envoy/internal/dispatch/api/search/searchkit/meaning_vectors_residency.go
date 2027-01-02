@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -241,7 +242,7 @@ func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store
 			return reads
 		}
 	}
-	var sessions sync.WaitGroup
+	var sessions duty.Work
 	for i := range reads {
 		sessions.Go(func() { reads[i] = pass.session(bounded, database, i) })
 	}

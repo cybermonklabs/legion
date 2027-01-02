@@ -60,11 +60,11 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	if failed {
 		q.causes = append(q.causes, SearchCauseReachFailed)
 	}
-	filtered := q.filteredSearch()
+	filtered := q.parameters.filtered()
 	passes := map[*meaningVectorArmKind]*meaningFilteredPassState{}
 	exact := map[*meaningVectorArmKind][]meaningSlice{}
 	for _, slice := range read {
-		if slice.reach.State == store.MeaningReachMoving && q.cutItems == nil {
+		if slice.reach.State == store.MeaningReachMoving {
 			q.causes = append(q.causes, SearchCauseGraphMissing)
 		}
 		if filtered && meaningFilteredArm(slice.arm) && slice.reach.State != store.MeaningReachExact {
@@ -205,9 +205,6 @@ const meaningWalkSearchRestored = "400"
 func (q *meaningQueue) statement(item *meaningItem) meaningItemStatement {
 	if item.kind == meaningPassItem || item.kind == meaningCodeItem || item.kind == meaningKeptItem {
 		return meaningFilteredSQL(item.arm, item.kind, q.window, q.form, meaningFiltersOf(q.parameters))
-	}
-	if q.cutItems != nil {
-		return q.cutItems[item.arm][item.kind]
 	}
 	return meaningItemSQL(item.arm, item.kind, q.window, q.form)
 }

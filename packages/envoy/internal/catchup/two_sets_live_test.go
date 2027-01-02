@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvpublish"
@@ -166,6 +167,59 @@ func TestAPageIsNotSentOnceOneOfItsThreeConnectionsWasReplaced(t *testing.T) {
 			require.Equal(t, seqsOf(own), p.got[session])
 		})
 	}
+}
+
+func TestOldMailComesFromTheServersOfTheMail(t *testing.T) {
+	const session = "ses_reads"
+	h := startTwoSets(t)
+	h.declaresTheReader()
+	signed, places := h.signsIn(h.login(everyone), 3, session)
+	s, own := signed[0], seqsOf(places[0])
+	h.loses(session, own[1])
+	other := h.run(runsAs{noOldMail: true})
+	reads := h.run(runsAs{duties: true})
+	h.comes("the replica to hold the right to read", reads, func() bool { return reads.holds(t, "backlog") })
+	require.NoError(t, reads.service.LeaveQueues())
+	p := s.program(other)
+	p.reads()
+	require.Equal(t, []uint64{own[0], own[2]}, p.got[session])
+	require.Len(t, p.told, 1)
+	for _, gap := range p.told {
+		require.Equal(t, own[1], gap.LastLost)
+	}
+	require.NotZero(t, other.metric(t, `envoy_catchup_calls_total{call="mail",outcome="handed_on"}`))
+}
+
+func TestAPageThatIsHandedOnGoesByTheReadersListAndTheSessionsNames(t *testing.T) {
+	const before, session = "ses_before", "ses_reads"
+	h := startTwoSets(t)
+	h.declaresTheReader()
+	l, first := h.login(everyone), h.run(runsAs{old: h.box})
+	for _, id := range []string{before, session} {
+		l.of(id).with(ofAFullMember).signIn(ownTopic)
+		h.fanoutReads(id)
+	}
+	inherited, own := seqsOf(h.fills(before, 2)), seqsOf(h.fills(session, 1))
+	event, last := h.keeps(before, issueEvent("LATER", `{"title":"`+secret+`"}`)).Seq, h.holds(before).Seq
+	require.NoError(t, first.stop(t))
+	h.handsOver(before, session)
+	h.standsOnlyOn(2, last, event)
+
+	still := clocktest.New(testwait.Now())
+	asked := h.run(runsAs{noOldMail: true, prepare: func(s *catchup.Service) { s.ListPrivateBy(still) }})
+	reads := h.run(runsAs{duties: true})
+	h.comes("the replica to hold the right to read", reads, func() bool { return reads.holds(t, "backlog") })
+	require.NoError(t, reads.service.LeaveQueues())
+	asked.knowsList(t, visible.ListWhole)
+	h.private("LATER")
+	reads.knowsList(t, visible.ListWhole, "LATER")
+
+	p := h.login(everyone).of(session).with(ofAFullMember).program(asked)
+	p.hides(event)
+	p.requireNoSecret(p.reads())
+	require.Equal(t, map[string][]uint64{before: append(inherited, last), session: own}, p.got)
+	require.NotZero(t, asked.metric(t, `envoy_catchup_calls_total{call="mail",outcome="handed_on"}`))
+	require.Equal(t, visible.PrivateList{State: visible.ListWhole}, asked.service.PrivateList(testnats.Context(t)), "the replica that was asked goes by the list from before")
 }
 
 func (h *hub) stops(t *testing.T) (startsAgain func() *natsgo.Conn) {

@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -24,19 +25,19 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: core.LegionOutageRecord{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
-				{Status: http.StatusConflict, Body: core.ErrorBody{}},
-				{Status: http.StatusServiceUnavailable, Body: core.ErrorBody{}},
+				{Status: http.StatusConflict, Body: apirefusal.ErrorBody{}},
+				{Status: http.StatusServiceUnavailable, Body: apirefusal.ErrorBody{}},
 			},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI, ProjectScopedCallers: true,
 		Replay:    core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayOutage),
 		NoCommand: "The Legion daemon writes this operation from its durable outbox.",
-		Refusals: core.SelectedPlanRefusals([]apicode.Refusal{
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, issues.GraphMovedRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.OutageNotYet, Code: apicode.OutageNotReady},
-			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
-			{Condition: apicode.OutageEffectReused, Code: apicode.KeyReused},
+			core.ProjectNotCoveredRefusal,
+			{Condition: apicode.RequestKeyReused, Code: apicode.KeyReused},
 			{Condition: apicode.OutageCallerProvesNoSession, Code: apicode.ActorKind},
 			issues.ParentStatusConflictRefusal,
 			{Condition: apicode.OutageIssueWithoutGrant, Code: apicode.IssueCreateScopeRequired},
@@ -45,12 +46,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.LegionOutageEndedAgain, Code: apicode.IssueClosed},
 			{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
-			core.DocumentPastSizeBoundRefusal, core.DocumentNewerContentRefusal, core.DocumentServiceDownRefusal,
+			core.DocumentPastSizeBoundRefusal,
 			{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
 			{Condition: apicode.IssueCloseBasisMoves, Code: apicode.IssueCloseBasisChanged},
-		}...),
-		RefusalForm: core.RefusalProblem,
+		}...)...),
 	}
 })

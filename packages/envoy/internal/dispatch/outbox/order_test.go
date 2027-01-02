@@ -1553,7 +1553,9 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	seed, err := store.WithLiterals(`
+	// Postgres takes several statements in one round trip only over the simple protocol, so the
+	// backlog's size goes into the text rather than into a bound parameter.
+	seed := strings.ReplaceAll(`
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select 'O-' || n, 'TT', 100 + n, 'Waiting', '{"kind":"user","id":"alice"}', 'W'
 		from generate_series(1, 50) as n;
@@ -1565,10 +1567,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		select 'T-1', 100000 + n, 'subscription.remove_requested', '{"kind":"user","id":"alice"}',
 		       '{"session_id":"gone","pending":true}', true
 		from generate_series(1, $1) as n;
-	`, backlog)
-	if err != nil {
-		t.Fatal(err)
-	}
+	`, "$1", strconv.Itoa(backlog))
 	seeding := testwait.Context(t)
 	if err := storetest.WithoutStatementTimeout(seeding, database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(seeding, seed)

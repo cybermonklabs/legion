@@ -22,6 +22,10 @@ var bob = model.Actor{Kind: "user", ID: "bob", Proven: true}
 
 func commitOf(digit string) string { return strings.Repeat(digit, 40) }
 
+func AttestationID(issue string, generation int64, task, attester string, place int, taskBlockID, attesterBlockID string, pull *StepPullRequest) string {
+	return attestationID(issue, generation, task, attester, place, taskBlockID, attesterBlockID, attestationPull(pull))
+}
+
 func testerOfA(step string) AttestationWrite {
 	return AttestationWrite{
 		Issue: "LEG-1", Project: "LEG", Generation: 1, Task: "a", Attester: "c", Place: 1, Step: step,

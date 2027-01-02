@@ -91,10 +91,10 @@ func TestAPassReadsOnBehindAFullBatchThatWaits(t *testing.T) {
 	held := mention(relayIssue, "s-held-0")
 	behind := mention("T-2", free)
 	laterExec(t, rig.database, "the earlier event held unpublished", `
-		update events set next_attempt_at = now() + interval '1 hour' where id = $1
+		update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1
 	`, eventOfPost(t, rig.database, "comment.created", earlier))
 	laterExec(t, rig.database, "the two mentions' events, published", `
-		update events set published_at = now() where id = any($1)
+		update event_delivery_state set published_at = now() where id = any($1)
 	`, []int64{*held.EventID, *behind.EventID})
 	laterExec(t, rig.database, "a full batch of mentions beside the held one", `
 		insert into delivery_intents (event_id, event_owner, event_seq, post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at)
@@ -167,10 +167,10 @@ func TestAPassThatReadsOnKeepsASessionsOrder(t *testing.T) {
 			waiting := mentionOn(relayIssue, "s-waiting-0, a word.", "session:s-waiting-0")
 			second := mentionOn(words, "s-both, the second word.", target)
 			laterExec(t, rig.database, "the earlier event held unpublished", `
-				update events set next_attempt_at = now() + interval '1 hour' where id = $1
+				update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1
 			`, earlier)
 			laterExec(t, rig.database, "the three mentions' events, published", `
-				update events set published_at = now() where id = any($1)
+				update event_delivery_state set published_at = now() where id = any($1)
 			`, []int64{*first.EventID, *waiting.EventID, *second.EventID})
 			copies := batchSize - 2
 			if row.backOff {
@@ -190,7 +190,7 @@ func TestAPassThatReadsOnKeepsASessionsOrder(t *testing.T) {
 				passed = true
 				laterExec(t, rig.database, "the end of the back-off and the earlier event's publish", `
 					with due as (update delivery_intents set next_attempt_at = null where id = $2)
-					update events set published_at = now(), next_attempt_at = null where id = $1
+					update event_delivery_state set published_at = now(), next_attempt_at = null where id = $1
 				`, earlier, first.ID)
 			})
 			deps := rig.deps(t)

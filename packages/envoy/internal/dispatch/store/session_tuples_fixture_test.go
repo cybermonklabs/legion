@@ -1,8 +1,8 @@
+//go:build testhooks
+
 package store
 
-import (
-	"testing"
-)
+import "testing"
 
 func openSessionTuplesStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
@@ -39,13 +39,4 @@ func sessionTupleUse(t *testing.T, database *Store, session, project string) {
 	if err != nil || !settled {
 		t.Fatalf("record session %s: settled=%t error=%v", session, settled, err)
 	}
-}
-
-func sessionTupleMarked(t *testing.T, database *Store, session string) bool {
-	t.Helper()
-	var marked bool
-	if err := database.Pool.QueryRow(t.Context(), "select "+SessionTuplesMarkedSQL("$1"), session).Scan(&marked); err != nil {
-		t.Fatal(err)
-	}
-	return marked
 }

@@ -463,7 +463,7 @@ func (w *orderWorld) exec(t *testing.T, statement string, args ...any) {
 func (w *orderWorld) pass(t *testing.T) {
 	t.Helper()
 	w.exec(t, `with intents as (update delivery_intents set next_attempt_at = now() where state = 'pending' and next_attempt_at is not null)
-		update events set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
+		update event_delivery_state set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	_, _, owes := w.open(t)
@@ -543,7 +543,7 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 	}
 	w.mu.Unlock()
 
-	w.exec(t, `update events set published_at = now() where published_at is null`)
+	w.exec(t, `update event_delivery_state set published_at = now() where published_at is null`)
 	w.exec(t, `update delivery_intents set state = 'failed', settled_at = now() where state = 'pending'`)
 	w.exec(t, `delete from comment_thread_follows`)
 	// A comment also goes to each session that has written in its thread, so orders that shared one would each
@@ -575,7 +575,7 @@ func (w *orderWorld) open(t *testing.T) (post, last, event bool) {
 	if err := w.database.Pool.QueryRow(t.Context(), `
 		select exists (select 1 from delivery_intents where post_id = $1 and state = 'pending'),
 		       (select state = 'pending' from delivery_intents where post_id = $1 order by attempt desc limit 1),
-		       exists (select 1 from events where id = $2 and published_at is null)`, w.post, w.event).Scan(&post, &last, &event); err != nil {
+		       exists (select 1 from event_delivery where id = $2 and published_at is null)`, w.post, w.event).Scan(&post, &last, &event); err != nil {
 		t.Fatalf("%s: read what is still owed: %v", w.order, err)
 	}
 	return post, last, event

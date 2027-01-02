@@ -75,7 +75,7 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 			ID: message, IssueKey: new(relayIssue), Author: alice, Body: messageBody, Target: &target,
 		}},
 	})
-	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = any($1)`,
+	if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = any($1)`,
 		[]int64{commentEvent.ID, messageEvent.ID}); err != nil {
 		t.Fatalf("publish the two events as the old build's outbox did: %v", err)
 	}
@@ -191,7 +191,7 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 			ID: message, IssueKey: new(relayIssue), Author: alice, Body: messageBody, Target: &target,
 		}},
 	})
-	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = any($1)`,
+	if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = any($1)`,
 		[]int64{commentEvent.ID, messageEvent.ID}); err != nil {
 		t.Fatalf("publish the two events as the old build's outbox did: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 				table, postColumn = "message_deliveries", "message_id"
 			}
 			intent := requireCommittedIntents(t, rig.database, post, 1)[0]
-			if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+			if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
 				t.Fatalf("publish the event: %v", err)
 			}
 			if _, err := rig.database.Pool.Exec(ctx, `

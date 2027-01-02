@@ -289,6 +289,20 @@ func (m *mover) stores(t *testing.T, topics ...string) {
 	m.Put(t, bus.InterestBucket, store.Interest{SessionID: m.ID, MachineID: "moves-a", UpdatedAt: 1, Topics: topics})
 }
 
+func (m *mover) followsToo(t *testing.T, topic string) {
+	t.Helper()
+	stands := m.consumer(t)
+	if stands == nil {
+		t.Fatalf("%s has no consumer that can follow %s", m.ID, topic)
+	}
+	config := stands.Config
+	config.FilterSubjects = bus.SessionConsumerFilters(bus.SessionOwnSubjects(m.ID), append(contracts.GithubSessionTopics(topic), m.Follows))
+	if _, err := m.JS.UpdateConsumer(bus.Stream, &config); err != nil {
+		t.Fatal(err)
+	}
+	m.stores(t, m.Follows, topic)
+}
+
 type registered struct {
 	status int
 	body   string

@@ -362,8 +362,7 @@ const ReadRetention = 7 * 24 * time.Hour
 
 // PruneReads deletes every read older than ReadRetention that no reader's board shows as the newest,
 // and answers how many it deleted: the table is append-only, a row per batch of state events and
-// per whole read, and the intake runs this after a batch at most once an hour (Intake.pruneHourly),
-// as delivery.PruneChanges keeps delivery_changes from the loop that writes it.
+// per whole read, and the intake runs this after a batch at most once an hour (Intake.pruneHourly).
 //
 // Each reader keeps the newest read that they see whatever its age, because that row is the
 // freshness the board's header shows: a daemon nobody has read for a week reads as a stale read,

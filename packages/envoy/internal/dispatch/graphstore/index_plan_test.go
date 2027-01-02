@@ -68,9 +68,11 @@ const longValueBytes = 3 * 1024
 
 var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 
-// TestEveryCurrentStoreReadRunsThroughTheTupleIndexes holds the four read indexes of the first
+// TestEveryCurrentStoreReadRunsThroughTheTupleIndexes holds the read indexes of the first
 // migration to carrying the reads that storeReads sends, against a log of about 10,800 tuples on
-// which each read held to them keeps the plan it has on a log of a million (planSeedFloor). It
+// which each read held to them keeps the plan it has on a log of a million (planSeedFloor). No read
+// there asks for values alone, so none can use graph_tuples_values, whose predicate is to_kind =
+// 'value': the test holds that index to its declaration alone. It
 // explains each read as the package itself sends it (recordedQueryer), so a statement that is
 // edited is explained as edited rather than against a copy of it kept here; it checks
 // each read's answer against a reference that walks the whole log in Go, so an index that
@@ -1029,7 +1031,7 @@ var requiredGraphIndexes = []requiredGraphIndex{
 // of the runs past the hour (api/going/going.go, goingOverdueRuns and goingRunsPastTheHour), which holds
 // the interaction nodes of the source going_requests not gone, about an hour of runs, graph_nodes_hidden the read of
 // the nodes of a kind that refs.VisibleKind can refuse, which each set of hidden nodes of a search
-// at a past time reads (20261207023303, api's searchAsOfHiddenNode), and graph_nodes_unlike_absent
+// at a past time reads (20261207023303, api's searchAsOfVisibleItem), and graph_nodes_unlike_absent
 // the read of the rows of a list of nodes that answer otherwise than a node the store holds no row
 // of, which refs' loaders of issues, documents, asks, comments and messages read for their list
 // (20261227194016, refs' visibleStoredRows).

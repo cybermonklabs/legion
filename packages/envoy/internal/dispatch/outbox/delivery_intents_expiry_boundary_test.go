@@ -72,7 +72,7 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 				}
 				if path == "intent pass" {
 					if _, err := rig.database.Pool.Exec(t.Context(), `
-						update events set published_at = now()
+						update event_delivery_state set published_at = now()
 						where id = any($1::bigint[])
 					`, []int64{eventOfPost(t, rig.database, "comment.created", expiredPost), eventOfPost(t, rig.database, "comment.created", freshPost)}); err != nil {
 						t.Fatalf("publish the events for the intent pass: %v", err)
@@ -228,7 +228,7 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 		t.Fatalf("the prior try left intent %+v, want pending with its first-try time", held)
 	}
 	if _, err := rig.database.Pool.Exec(t.Context(), `
-		update events set published_at = now() where id = any($1::bigint[])
+		update event_delivery_state set published_at = now() where id = any($1::bigint[])
 	`, []int64{eventOfPost(t, rig.database, "message.created", expiredPost), eventOfPost(t, rig.database, "message.created", freshPost)}); err != nil {
 		t.Fatalf("publish the messages' events: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestAMessageForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 					t.Fatalf("age message %s's intent: %v", post, err)
 				}
 				if published {
-					if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now() where id = $1`,
+					if _, err := rig.database.Pool.Exec(t.Context(), `update event_delivery_state set published_at = now() where id = $1`,
 						eventOfPost(t, rig.database, "message.created", post)); err != nil {
 						t.Fatalf("publish message %s's event: %v", post, err)
 					}

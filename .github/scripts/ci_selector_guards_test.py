@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import unittest.mock
 from unittest import mock
 
 
@@ -36,63 +35,6 @@ for label, name, sizes in (('//:gazelle_test', 'gazelle', 'attr(size, "^small$"'
     found = Path(__file__).with_name(name)
     if label in pool.split() and sizes in sys.argv[-1] and found.is_file() and found.read_text().strip():
         print(found.read_text().strip())
-'''
-
-RULE_BAZEL = '#!' + sys.executable + r'''
-import json
-import re
-import sys
-from pathlib import Path
-
-rules = json.loads(Path(__file__).with_name('rules.json').read_text())
-tokens = re.findall(r'"[^"]*"|[^\s(),"]+|[(),]', sys.argv[-1])
-sets = {}
-
-
-def expression():
-    found = term()
-    while tokens and tokens[0] in ('union', 'except'):
-        found = found | term() if tokens.pop(0) == 'union' else found - term()
-    return found
-
-
-def term():
-    word = tokens.pop(0)
-    if word in sets:
-        return sets[word]
-    following = tokens.pop(0)
-    if word == 'let':
-        tokens.pop(0)
-        sets['$' + following] = expression()
-        tokens.pop(0)
-        return expression()
-    if word == 'set':
-        patterns = tokens[:tokens.index(')')]
-        del tokens[:len(patterns) + 1]
-        return {label for label in rules if label.partition(':')[0] + ':*' in patterns}
-    words = []
-    while tokens[1] == ',':
-        words.append(tokens.pop(0).strip('"'))
-        tokens.pop(0)
-    found = expression()
-    tokens.pop(0)
-    if word == 'attr':
-        return {label for label in found if re.search(words[1], shown(rules[label].get(words[0], [])))}
-    if word == 'kind':
-        return {label for label in found if re.search(words[0], rules[label]['kind'] + ' rule')}
-    if word == 'same_pkg_direct_rdeps':
-        return {label for label, rule in rules.items() for held in found
-                if label.partition(':')[0] == held.partition(':')[0]
-                and any(held in value for value in rule.values() if isinstance(value, list))}
-    sys.exit(f'This Bazel does not know {word}')
-
-
-def shown(value):
-    return f'[{", ".join(value)}]' if isinstance(value, list) else value
-
-
-for label in expression():
-    print(json.dumps({'type': 'RULE', 'rule': {'name': label}}))
 '''
 
 GRAPH_BAZEL = '#!' + sys.executable + r'''
@@ -578,6 +520,21 @@ class RequiredTest(RequiredFixture):
             with self.subTest(changed=changed):
                 self.assertEqual(expected, selector['related_targets']({changed}, definitions, set(), False))
                 self.assertEqual(bool(expected), selector['changes_envoy_module']({changed}))
+        order = {'packages/envoy/checks/subject-order'}
+        self.assertEqual(set(), selector['related_targets'](order, definitions, set(), False))
+        self.assertTrue(selector['changes_envoy_module'](order))
+
+    def test_a_change_of_a_release_list_selects_the_import_checks_alone(self):
+        order = 'packages/envoy/checks/subject-order'
+        for package in ('packages/envoy/checks/dead-code', order, 'docs/site'):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write('.github/go-release-targets.json')
+        head = self.commit()
+        check = f'//{order}:subject_order_test'
+        rows = f'source file //:BUILD.bazel\nsource file //{order}:BUILD.bazel\nsh_test rule {check}\n'
+        self.comparison(rows)
+        self.assertEqual([check], self.select(head, rows).stdout.splitlines())
 
     def test_a_change_of_dispatchs_document_or_of_the_daemon_selects_the_document_test(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
@@ -591,6 +548,22 @@ class RequiredTest(RequiredFixture):
         for package in ('packages/contracts-old', 'packages/daemonx', 'packages/envoy/dispatchbody', 'packages', ''):
             with self.subTest(package=package):
                 self.assertEqual(set(), related({package}, {client: '100644'}, set(), False))
+
+    def test_each_side_of_envoy_clients_compiled_files_selects_the_type_checks_of_the_other(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        readers = ('packages/claude-envoy', 'packages/pi-envoy', 'packages/pi-legion', 'packages/pi-shared')
+        client, scripts = 'packages/envoy-client', 'scripts/e2e/lib'
+        definitions = dict.fromkeys((*readers, client, scripts), '100644')
+        schemas = {f'//{plugin}:bun_test_schemas_at_import' for plugin in ('packages/pi-envoy', 'packages/pi-legion')}
+        checks = {f'//{package}:typecheck' for package in readers} | schemas
+        for package, expected in (
+            (client, checks), (client + '/test/fixtures', checks), (scripts, {f'//{client}:typecheck'}),
+            ('packages/envoy-client-old', set()), ('scripts/e2e', set()), ('scripts/e2e/lib/fixtures', set()),
+            ('packages/claude-envoy', set()), ('packages/pi-envoy', set()), ('packages/pi-legion', set()),
+            ('packages/pi-shared', schemas),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({package}, definitions, set(), False))
 
     def test_a_change_of_an_api_handler_selects_the_two_tests_that_render_the_documents_from_it(self):
         handlers = 'packages/envoy/internal/dispatch/api/checks'
@@ -738,9 +711,7 @@ class SelectionGuardTest(RequiredFixture):
         self.base = self.commit()
         self.write(f'{package}/admit.go')
         self.write('docs/testing.md')
-        labels = [f'//{package}:admit_test', *(
-            f'//{package}:admit_test_shard_{number}' for number in range(2, 9)
-        )]
+        labels = [f'//{package}:admit_test_shard_{number}' for number in range(1, 9)]
         rows = '\n'.join([f'source file //{package}:BUILD.bazel', *(
             f'go_test rule {label}' for label in reversed(labels)
         )])
@@ -757,23 +728,23 @@ class SelectionGuardTest(RequiredFixture):
 go_test rule //pkg:userns_test_shard_2
 go_test rule //pkg:docker_test
 go_test rule //pkg:native_test
-go_test rule //pkg:userns_test
+go_test rule //pkg:userns_test_shard_1
 '''
         tags = {
             '//pkg:docker_test': ['requires-docker'],
-            '//pkg:userns_test': ['requires-userns'],
+            '//pkg:userns_test_shard_1': ['requires-userns'],
             '//pkg:userns_test_shard_2': ['requires-userns'],
         }
         result = self.select(head, rows, tags=tags, mode=('medium',))
         self.assertEqual(result.stdout.splitlines(), ['//pkg:native_test'])
         self.assertIn('Not run in train pod: //pkg:docker_test (requires-docker)', result.stderr)
-        self.assertIn('Not run in train pod: //pkg:userns_test (requires-userns)', result.stderr)
+        self.assertIn('Not run in train pod: //pkg:userns_test_shard_1 (requires-userns)', result.stderr)
         self.assertIn('Not run in train pod: //pkg:userns_test_shard_2 (requires-userns)', result.stderr)
         self.assertIn('Medium: 1 targets', result.stderr)
 
         larger = self.select(head, rows, tags=tags, mode=('larger',))
         self.assertEqual(larger.stdout.splitlines(), [
-            '//pkg:docker_test', '//pkg:native_test', '//pkg:userns_test', '//pkg:userns_test_shard_2',
+            '//pkg:docker_test', '//pkg:native_test', '//pkg:userns_test_shard_1', '//pkg:userns_test_shard_2',
         ])
         self.assertNotIn('Not run in train pod', larger.stderr)
 
