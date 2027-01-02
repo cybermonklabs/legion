@@ -16,10 +16,13 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "display_cases_test.go",
         "gocopy_test.go",
         "server_fixtures_test.go",
     ],
     data = [
+        "testdata/display/places.json",
+        "testdata/display/trees.json",
         "testdata/server-text.json",
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_errors_any_md",  # keep
@@ -33,6 +36,10 @@ go_test(
 # keep
 filegroup(
     name = "reads_proof_editor",
-    srcs = ["testdata/server-text.json"],
+    srcs = [
+        "testdata/display/places.json",
+        "testdata/display/trees.json",
+        "testdata/server-text.json",
+    ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )
