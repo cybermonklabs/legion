@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The daemon records a settled test or review verdict against the pull request assigned to that task.
+  If the reply is lost, the daemon retries the same write after restart.
+time: 2026-12-31T05:47:34Z
+custom:
+    Issue: INFRA-3570

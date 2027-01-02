@@ -360,6 +360,11 @@ func (f *composedOutside) observeOwnerAcceptance(label string, pull composedPull
 }
 
 func (f *composedOutside) reportOwnerAcceptanceAndObserveClose(pull composedPull, frame composedOwnerAcceptance) {
+	f.reportOwnerAcceptance(pull, frame)
+	f.observeAutomaticVerifiedClose(pull.issue)
+}
+
+func (f *composedOutside) reportOwnerAcceptance(pull composedPull, frame composedOwnerAcceptance) {
 	t := f.t
 	t.Helper()
 	launch := frame.TaskLaunch
@@ -390,18 +395,23 @@ func (f *composedOutside) reportOwnerAcceptanceAndObserveClose(pull composedPull
 	}
 	frame.stream.send(shimwire.AgentEnd{})
 	frame.stream.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: "completed"})
+}
+
+func (f *composedOutside) observeAutomaticVerifiedClose(issue string) {
+	t := f.t
+	t.Helper()
 
 	var closed composedCloseState
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon to request verified close after acceptance", func() bool {
-		closed = f.readClose("automatic-verified-close", pull.issue)
+		closed = f.readClose("automatic-verified-close", issue)
 		return closed.State == "closed"
 	})
 	actor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(f.home.cfg.Project)}
 	if closed.Disposition == nil || *closed.Disposition != "verified" || closed.Request == nil ||
-		closed.Request.Outcome != "closed" || closed.Request.Issue != pull.issue || closed.Request.Actor != actor {
+		closed.Request.Outcome != "closed" || closed.Request.Issue != issue || closed.Request.Actor != actor {
 		t.Fatalf("the daemon did not record verified close for the accepted change: %+v", closed)
 	}
-	f.verifiedCloseEvent(pull.issue, closed.Request.RequestID, actor)
+	f.verifiedCloseEvent(issue, closed.Request.RequestID, actor)
 }
 
 func composedReviewGitHub(t *testing.T, w http.ResponseWriter, req *http.Request, name string, repo *githubtest.GitRepo, observations *sync.Map) {
@@ -480,11 +490,15 @@ type composedReviewCheck struct {
 	id                      int
 }
 
-func (f *composedOutside) reviewPassChecks(listener *statesListener, pull composedPull, checks []composedReviewCheck) {
+func (f *composedOutside) reviewPassChecks(listener *statesListener, pull composedPull, checks []composedReviewCheck, relatedPulls ...int) {
 	f.t.Helper()
 	now := time.Now().UTC()
 	repo := map[string]any{"id": 81, "full_name": composedSourceRepo, "name": "source",
 		"default_branch": "main", "owner": map[string]string{"login": "example-org"}}
+	pulls := []map[string]any{{"number": pull.number}}
+	for _, number := range relatedPulls {
+		pulls = append(pulls, map[string]any{"number": number})
+	}
 	runs := make([]map[string]any, 0, len(checks))
 	var deliveries []string
 	for _, check := range checks {
@@ -493,7 +507,7 @@ func (f *composedOutside) reviewPassChecks(listener *statesListener, pull compos
 			"id": check.id, "name": check.name, "head_sha": pull.head, "status": check.state,
 			"conclusion": check.conclusion, "started_at": now.Format(time.RFC3339Nano),
 			"html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", composedSourceRepo, check.id+1000, check.id),
-			"app":      app, "pull_requests": []map[string]any{{"number": pull.number}},
+			"app":      app, "pull_requests": pulls,
 			"check_suite": map[string]any{"id": check.id + 100, "head_branch": pull.branch, "head_sha": pull.head, "created_at": now.Format(time.RFC3339Nano)},
 			"output":      map[string]any{"title": nil, "summary": nil},
 		}

@@ -148,19 +148,21 @@ type PlanAttester struct {
 func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
 
 type AttestationRecord struct {
-	Generation      uint64 `json:"generation"`
-	Task            string `json:"task"`
-	Attester        string `json:"attester"`
-	TaskBlockID     string `json:"task_block_id,omitempty"`
-	AttesterBlockID string `json:"attester_block_id,omitempty"`
-	Place           int    `json:"place"`
-	Step            string `json:"step"`
-	Entry           int64  `json:"entry"`
-	Attempt         int    `json:"attempt"`
-	SourceHead      string `json:"source_head"`
-	ReadHead        string `json:"read_head"`
-	Verdict         string `json:"verdict"`
-	Report          string `json:"report,omitempty"`
+	Generation      uint64           `json:"generation"`
+	Task            string           `json:"task"`
+	Attester        string           `json:"attester"`
+	TaskBlockID     string           `json:"task_block_id,omitempty"`
+	AttesterBlockID string           `json:"attester_block_id,omitempty"`
+	Place           int              `json:"place"`
+	Step            string           `json:"step"`
+	Entry           int64            `json:"entry"`
+	Attempt         int              `json:"attempt"`
+	SourceHead      string           `json:"source_head"`
+	ReadHead        string           `json:"read_head"`
+	Verdict         string           `json:"verdict"`
+	Report          string           `json:"report,omitempty"`
+	PullRequest     *StepPullRequest `json:"pull_request,omitempty"`
+	RequestKey      string           `json:"request_key,omitempty"`
 }
 
 func (AttestationRecord) OutboxKind() OutboxKind { return OutboxKindAttestationRecord }

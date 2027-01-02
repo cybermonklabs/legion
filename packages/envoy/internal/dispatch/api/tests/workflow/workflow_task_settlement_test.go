@@ -3,6 +3,7 @@
 package workflow_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -130,6 +131,66 @@ func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
 	requireMerger("finishing the fix does not pass the failed check", false)
 	publish(apitest.SettlementPull, "yes", "", "success")
 	requireMerger("the current exact check passed", true)
+}
+
+func TestASettledTaskReportWaitsForItsDaemonsAttestation(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t)
+	f.SelectSettlementAttestationPlan(t,
+		map[string]any{"id": "build", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"build"}})
+	const head = apitest.TaskWorkflowHead
+	take := func(name string) string {
+		t.Helper()
+		slot := apitest.TaskSlotIn(t, f.Workflow(t), name)
+		return apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take "+name,
+			takeTaskApprovalFixture(t, f.TaskWorkflowRig, name, slot.Key, f.Team), http.StatusOK)).Attempt
+	}
+	work := take("build")
+	producer := f.Worker(t, "session-attested-build")
+	f.ReportFor(t, work, f.ConfirmAt(t, work, producer, head), producer,
+		report.Facts{Summary: "Built the change", Commit: head, Body: "{}"})
+	check := take("test")
+	tester := f.Worker(t, "session-attestation-tester")
+	binding := f.ConfirmAt(t, check, tester, head)
+	f.PublishAt(t, head, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{
+		Check: "proof", State: "yes", Version: 1,
+	}))
+	receipt := f.ReportFor(t, check, binding, tester,
+		report.Facts{Summary: "Tested the change", Commit: head, Verdict: "pass", Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	if rows := apitest.ListedAttestations(t, f.Handler, f.Issue.Key); len(rows) != 0 {
+		t.Errorf("read %d attestations before the daemon wrote one: %+v", len(rows), rows)
+	}
+
+	view := f.Workflow(t)
+	checked := apitest.TaskAttemptIn(t, view, check)
+	author := apitest.TaskAttemptIn(t, view, work)
+	path := fmt.Sprintf("/pull-request-attestations/1/build/test/1/%s/%d", apitest.SettlementRepo, apitest.SettlementPull)
+	write := func(entry int64, verdict string) {
+		t.Helper()
+		apitest.WantStatus(t, "the issue daemon writes "+verdict, f.Call(t, http.MethodPut, path, f.Daemon,
+			map[string]any{
+				"step": check, "entry": entry, "attempt": 1, "verdict": verdict,
+				"task_block_id": author.Definition.BlockID, "attester_block_id": checked.Definition.BlockID,
+				"source_head": head, "read_head": head, "report": receipt.HandoffID,
+			}), http.StatusOK)
+	}
+	require := func(entry int64, verdict string) {
+		t.Helper()
+		rows := apitest.ListedAttestations(t, f.Handler, f.Issue.Key)
+		if len(rows) != 1 || rows[0].Entry != entry || rows[0].Verdict != verdict || rows[0].Step != check ||
+			rows[0].PullRequest == nil || *rows[0].PullRequest != apitest.SettlementPull ||
+			rows[0].Writer.ID != "legion-daemon:"+core.LegionProjectOfForTest(f.Issue.Key) {
+			t.Errorf("the named attestation should be the daemon's %s at entry %d, got %+v", verdict, entry, rows)
+		}
+	}
+	write(checked.CheckSerial, "pass")
+	require(checked.CheckSerial, "pass")
+	write(checked.CheckSerial-1, "fail")
+	require(checked.CheckSerial, "pass")
+	write(checked.CheckSerial, "fail")
+	require(checked.CheckSerial, "fail")
 }
 
 func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
