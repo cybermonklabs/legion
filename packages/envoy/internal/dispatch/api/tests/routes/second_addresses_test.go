@@ -27,6 +27,8 @@ func secondAddressParts() []func(*testing.T) {
 		TestASecondAddressAnswersEachCallerAsThePublicOnePart4,
 		TestASecondAddressAnswersEachCallerAsThePublicOnePart5,
 		TestASecondAddressAnswersEachCallerAsThePublicOnePart6,
+		TestASecondAddressAnswersEachCallerAsThePublicOnePart7,
+		TestASecondAddressAnswersEachCallerAsThePublicOnePart8,
 	}
 }
 
@@ -176,6 +178,16 @@ func TestASecondAddressAnswersEachCallerAsThePublicOnePart5(t *testing.T) {
 }
 
 func TestASecondAddressAnswersEachCallerAsThePublicOnePart6(t *testing.T) {
+	t.Parallel()
+	compareSecondAddresses(t)
+}
+
+func TestASecondAddressAnswersEachCallerAsThePublicOnePart7(t *testing.T) {
+	t.Parallel()
+	compareSecondAddresses(t)
+}
+
+func TestASecondAddressAnswersEachCallerAsThePublicOnePart8(t *testing.T) {
 	t.Parallel()
 	compareSecondAddresses(t)
 }

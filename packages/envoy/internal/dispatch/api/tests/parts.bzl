@@ -224,7 +224,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for part in range(1, 7)
+    for part in range(1, 9)
 } | {
     group + "_test": _part(
         [group],
