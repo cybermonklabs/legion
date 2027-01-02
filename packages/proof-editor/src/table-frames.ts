@@ -326,6 +326,15 @@ class TableFrames {
     return revealed;
   }
 
+  revealSelected(view: EditorView, frames: Iterable<TableFrameView> = this.mounted): void {
+    if (!view.editable || !view.hasFocus()) return;
+    for (const frame of frames) {
+      if (this.protection.frozen.has(frame)) continue;
+      const hidden = frame.hiddenRows();
+      if (hidden !== undefined && selectionCovers(view, hidden.from, hidden.to)) frame.revealRows();
+    }
+  }
+
   leaveHiddenRows(frame: TableFrameView): void {
     queueMicrotask(() => {
       const view = this.protection.view;
@@ -557,10 +566,7 @@ class TableFrameView implements NodeView, EditorTableFrame {
     this.projected.hidden = !active;
     this.dom.toggleAttribute("data-markdown-table-active", active);
     if (wasActive !== active) this.view.dom.dispatchEvent(new Event("proof-table-view-change"));
-    if (!wasActive || active || !this.view.editable || !this.view.hasFocus()) return;
-    const hidden = this.hiddenRows();
-    if (hidden !== undefined && selectionCovers(this.view, hidden.from, hidden.to))
-      this.revealRows();
+    if (wasActive && !active) this.frames.revealSelected(this.view, [this]);
   }
 
   update(node: ProseMirrorNode): boolean {
@@ -633,6 +639,10 @@ export function tableFramesPlugin(options: TableFrameOptions, label: string | un
           return view.state.selection;
         },
         handleDOMEvents: {
+          focus(view) {
+            frames.revealSelected(view);
+            return false;
+          },
           mousedown(_view, event) {
             frames.startSelection(event);
             return false;
