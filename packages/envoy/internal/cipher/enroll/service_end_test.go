@@ -486,6 +486,54 @@ func TestAnEndedPodHandsNothingOn(t *testing.T) {
 	})
 }
 
+func TestAnOldPasswordDoesNotComeBackWithTheGrants(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		before, meanwhile bool
+		passwords         int
+	}{
+		"after an end":                           {before: true},
+		"after an end that comes while it waits": {meanwhile: true},
+		"without an end":                         {passwords: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, ctx := newEndRig(t), testwait.Context(t)
+			old := r.session(t, r.machine(t), "box")
+			grant := r.grantWithAPassword(t, old)
+			storeEnd := func() {
+				ending := beginOn(t, r.svc.Store.Pool)
+				_, err := serviceends.StoreEnd(ctx, ending, accountEnd())
+				require.NoError(t, err)
+				require.NoError(t, ending.Commit(ctx))
+			}
+			if row.before {
+				storeEnd()
+			}
+			login := r.issue(t, machineLoginOf(newLoginKey(t), time.Now().Add(time.Hour+5*time.Minute)))
+			holder := beginOn(t, r.svc.Store.Pool)
+			if row.meanwhile {
+				_, err := holder.Exec(ctx, `select 1 from enrollments where id = $1 for update`, old.ID)
+				require.NoError(t, err)
+			}
+			created := make(chan error, 1)
+			go func() {
+				_, err := r.svc.Create(ctx, login, Enrollment{Kind: "session", RuntimeID: "box-again", Thumbprint: "tp-again", SessionID: old.SessionID})
+				created <- err
+			}()
+			if row.meanwhile {
+				awaitBehind(t, r.svc.Store.Pool, holder, 1, "the enrollment", created)
+				storeEnd()
+			}
+			require.NoError(t, holder.Commit(ctx))
+			require.NoError(t, testwait.Receive(t, "the session to be enrolled", created))
+			require.Equal(t, 1, r.count(t, `select count(*) from grants where id = $1 and revoked_at is null and enrollment_id <> $2`, grant, old.ID),
+				"the session did not get its grant back")
+			require.Equal(t, row.passwords, r.count(t, `select count(*) from airlock_placeholders where grant_id = $1`, grant), "the passwords of the grant")
+		})
+	}
+}
+
 func TestWhatAnEndEnds(t *testing.T) {
 	t.Parallel()
 	t.Run("a pod", func(t *testing.T) {

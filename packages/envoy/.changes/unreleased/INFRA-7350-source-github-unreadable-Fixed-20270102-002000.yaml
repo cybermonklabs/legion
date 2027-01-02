@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}` and
+  `PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}` answer `502 GITHUB_UNREADABLE` when GitHub
+  gives the check that the source can be read no usable answer: a rate limit, a 5xx or a 408, no
+  answer, or one that is cut short or too large. A rate limit that says how long adds a `Retry-After`.
+  They answered `500 INTERNAL`. Nothing is saved, as
+  before, and the same two writes at `/api/v1` keep their answers.
+time: 2027-01-02T00:20:00Z
+custom:
+    Issue: INFRA-7350
