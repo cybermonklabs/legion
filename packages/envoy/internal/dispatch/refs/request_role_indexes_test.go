@@ -32,9 +32,14 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 	}
 	document := nodes[slices.IndexFunc(nodes, func(one node) bool { return one.kind == "artifact" })].out
 	if _, err := fixture.database.Pool.Exec(t.Context(), `
+		with excerpted as (
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			select id, 'excerpted', ref_key || '#excerpted', 'paragraph', 's', 'An excerpt.', 1, now() from artifacts where id = $1::uuid
+			returning artifact_id, block_id
+		)
 		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
-		values ('artifact', $1, '', 'mentions', 'issue', $2, now(), 1) on conflict do nothing`, document, fixture.issue); err != nil {
-		t.Fatalf("mention the issue in a whole document: %v", err)
+		select 'artifact', artifact_id, block_id, 'mentions', 'issue', $2, now(), 1 from excerpted`, document, fixture.issue); err != nil {
+		t.Fatalf("mention the issue in a block of a document: %v", err)
 	}
 	request := storetest.Request(t, fixture.database)
 	judged, sent := storetest.WithOwnRequestStatements(t.Context())
@@ -72,7 +77,7 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 		},
 		"the excerpts of the documents that mention an issue": func(ctx context.Context, q *store.Pool) (any, error) {
 			excerpts, err := StoredExcerptsOf(ctx, q, who, "issue", fixture.issue, []string{document})
-			if _, found := excerpts[document]; err == nil && !found {
+			if err == nil && excerpts[document].Text != "An excerpt." {
 				err = fmt.Errorf("document %s has no excerpt: %v", document, excerpts)
 			}
 			return excerpts, err

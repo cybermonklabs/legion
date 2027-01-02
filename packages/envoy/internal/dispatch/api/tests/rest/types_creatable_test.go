@@ -104,7 +104,7 @@ func TestTheNewTypesAreWrittenWithTheirNodesInOneWrite(t *testing.T) {
 	}
 }
 
-func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing.T) {
+func TestAShapedTieAnEarlierBuildHungOnTheAskBlockIsReadFromTheAsk(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	ctx := context.Background()
@@ -147,37 +147,12 @@ func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing
 		t.Fatalf("the seed leaves the shaped %s (%v) on the ask's node %s, want none", apitest.TuplesText(history), err, askID)
 	}
 
+	ref, fromAsk := "dispatch://"+issue.Key+"/spec#b-r1", graphstore.KindAsk+":"+askID
+	apitest.RequireShapedReadFrom(t, handler, "before this build's edit", ref, fromAsk)
 	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/spec/edits", map[string]any{
 		"ops":   []map[string]any{{"op": "replace", "find": "The spec opens with prose.", "with": "The spec opens with words."}},
 		"actor": apitest.SessionActor(), "summary": "reword the opening",
 	})
 	apitest.RequireAgentWrite(t, "the agent's edit of the prose", edited, http.StatusOK)
-	version := apitest.DecodeBody[struct {
-		Version *model.Version `json:"version"`
-	}](t, edited).Version
-	if version == nil {
-		t.Fatalf("the agent's edit wrote no version: %s", edited.Body.String())
-	}
-	event := apitest.VersionEvent(t, database, spec.Id, version.Number)
-
-	for _, tuple := range apitest.CurrentTies(t, database, askBlock, graphstore.TupleShaped) {
-		t.Fatalf("the shaped tuple from the ask's block node %s to %s still stands after this build's edit", askBlock, tuple.ToID)
-	}
-	history, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, askBlock, graphstore.TupleShaped)
-	if err != nil {
-		t.Fatalf("read the shaped history of the ask's block node %s: %v", askBlock, err)
-	}
-	if len(history) == 0 || history[len(history)-1].Asserted || history[len(history)-1].ToID != requirement || history[len(history)-1].SourceEvent != event {
-		t.Errorf("the ask's block node %s holds the shaped history %s, want it ending in a retraction of the tie to %s carrying the event %d that wrote version %d",
-			askBlock, apitest.TuplesText(history), requirement, event, version.Number)
-	}
-
-	if kind, address := shapedRowNode(t, database, spec.Id, requirement); kind != graphstore.KindAsk || address != askID {
-		t.Errorf("after this build's edit the block_refs row of a1's shaped names the node (%s, %s), want the ask's node (%s, %s)", kind, address, graphstore.KindAsk, askID)
-	}
-	fromAsk := graphstore.KindAsk + ":" + askID
-	if tie := apitest.RequireShapedFrom(t, database, "the requirement after this build's edit", requirement, fromAsk)[fromAsk]; tie.SourceEvent != event {
-		t.Errorf("the shaped tuple from the ask's node %s to %s carries source_event %d, want %d, the event that wrote version %d",
-			askID, requirement, tie.SourceEvent, event, version.Number)
-	}
+	apitest.RequireShapedReadFrom(t, handler, "after this build's edit", ref, fromAsk)
 }

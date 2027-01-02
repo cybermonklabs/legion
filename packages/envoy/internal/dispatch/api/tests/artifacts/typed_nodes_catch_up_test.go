@@ -226,21 +226,8 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *tes
 	if held := apitest.CurrentTies(t, database, reading, graphstore.TupleAuthoredBy); len(held) != 1 || held[0].ToKind != graphstore.KindSession || held[0].ToID != apitest.DecidingSession {
 		t.Errorf("after this build's drain g2 states the authored_by %s, want one, to the session %s", apitest.TuplesText(held), apitest.DecidingSession)
 	}
-	apitest.RequireShapedFrom(t, database, "r2 after this build's drain", spec.Address("r2"),
+	apitest.RequireShapedReadFrom(t, seeded.handler, "after this build's drain", "dispatch://"+seeded.issueKey+"/spec#b-r2",
 		refs.BlockNodeKind+":"+decision, graphstore.KindAsk+":"+storeAsk)
-	if held := apitest.CurrentTies(t, database, spec.Address("a2"), graphstore.TupleShaped); len(held) != 0 {
-		t.Errorf("after this build's drain a2's block node states the shaped %s, want none: the tie is the ask's", apitest.TuplesText(held))
-	}
-	var nodeKind, nodeAddress string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(node_kind, ''), coalesce(node_address, '') from block_refs
-		where artifact_id = $1::uuid and block_id = 'a2' and kind = $2 and to_kind = $3 and to_id = $4
-	`, spec.Id, graphstore.TupleShaped, refs.BlockNodeKind, spec.Address("r2")).Scan(&nodeKind, &nodeAddress); err != nil {
-		t.Fatalf("read the block_refs row of a2's shaped: %v", err)
-	}
-	if nodeKind != graphstore.KindAsk || nodeAddress != storeAsk {
-		t.Errorf("after this build's drain the block_refs row of a2's shaped names the node (%s, %s), want the ask's node (%s, %s)", nodeKind, nodeAddress, graphstore.KindAsk, storeAsk)
-	}
 	apitest.RequireDecidedByNode(t, database, "d1 after this build's drain", spec.Address("d1"), graphstore.KindSession, apitest.DecidingSession)
 	if held := apitest.CurrentTies(t, database, spec.Address("d1"), graphstore.TupleFromAsk); len(held) != 1 || held[0].ToID != transportAsk {
 		t.Errorf("after this build's drain d1 states the from_ask %s, want one, to the ask %s", apitest.TuplesText(held), transportAsk)

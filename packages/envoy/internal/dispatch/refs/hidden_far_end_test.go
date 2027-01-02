@@ -10,10 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestALinkToANodeOfAHiddenProjectIsNotCounted counts the links of a comment as the role of requests. The comment stands
-// in a project that every member reads, and it names a lens and a finding of a private one. A full member who is not on the
-// list of the private project gets neither the links nor a count of them, and one who is on it gets both.
-func TestALinkToANodeOfAHiddenProjectIsNotCounted(t *testing.T) {
+// TestALinkToANodeOfAHiddenProjectIsNotListed lists the links of a comment as the role of requests. The comment stands in
+// a project that every member reads, and it names a lens and a finding of a private one. A full member who is not on the
+// list of the private project gets neither link, and one who is on it gets both.
+func TestALinkToANodeOfAHiddenProjectIsNotListed(t *testing.T) {
 	t.Parallel()
 	const lens = "77777777-7777-4777-8777-7777777777a1"
 	finding := graphstore.FindingID(lens, "b1")
@@ -41,16 +41,12 @@ func TestALinkToANodeOfAHiddenProjectIsNotCounted(t *testing.T) {
 		want   int
 	}{{referencedByAlice, 3}, {referencedByBob, 1}} {
 		ctx := store.WithViewer(t.Context(), store.Viewer{Person: row.reader.viewer.Person, Sees: row.reader.viewer.Sees, Open: row.reader.viewer.Open})
-		var counted int
-		if err := request.Pool.QueryRow(ctx, `select count(*) from text_links where from_kind = 'comment' and from_id = $1::uuid`, comment).Scan(&counted); err != nil {
-			t.Fatalf("count the links of the comment as %s: %v", row.reader.name, err)
-		}
 		edges, err := Edges(ctx, request.Pool, row.reader.actor(), Query{Origins: referencedByOrigins, Direction: "out", Kind: "comment", ID: comment, Kinds: []string{"mentions"}})
 		if err != nil {
 			t.Fatalf("read the links of the comment as %s: %v", row.reader.name, err)
 		}
-		if counted != row.want || len(edges) != row.want {
-			t.Errorf("%s: the comment has %d links and lists %d, want %d of each: %+v", row.reader.name, counted, len(edges), row.want, edges)
+		if len(edges) != row.want {
+			t.Errorf("%s: the comment lists %d links, want %d: %+v", row.reader.name, len(edges), row.want, edges)
 		}
 	}
 }
