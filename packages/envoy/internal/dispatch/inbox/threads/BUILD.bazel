@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "threads",
+    srcs = [
+        "parties.go",
+        "threads.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/inbox/threads",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/accessrule",
+        "//packages/envoy/internal/dispatch/text",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "threads_test",
+    size = "small",
+    srcs = ["direct_login_test.go"],
+    embed = [":threads"],
+    deps = ["//packages/envoy/internal/dispatch/model"],
+)

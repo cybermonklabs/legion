@@ -25,16 +25,17 @@ const (
 
 func clusteredArgs() *gcp.ClusteredNatsHubArgs {
 	return &gcp.ClusteredNatsHubArgs{
-		Kubeconfig:       pulumi.String(kubeconfig),
-		Namespace:        "envoy",
-		Name:             "envoy-nats",
-		ServiceName:      "envoy-nats",
-		NatsImage:        natsImage,
-		ReloaderImage:    reloaderImage,
-		ExporterImage:    exporterImage,
-		ClientNamespaces: []string{"envoy", "dispatch"},
-		Users:            exampleArgs().Users,
-		SessionUser:      &gcp.SessionUserArgs{Name: "example-sessions", NKey: keySessions},
+		Kubeconfig:         pulumi.String(kubeconfig),
+		Namespace:          "envoy",
+		Name:               "envoy-nats",
+		ServiceName:        "example-nats",
+		NatsImage:          natsImage,
+		ReloaderImage:      reloaderImage,
+		ExporterImage:      exporterImage,
+		ClientNamespaces:   []string{"envoy", "dispatch"},
+		Users:              exampleArgs().Users,
+		ProtectedConsumers: exampleArgs().ProtectedConsumers,
+		SessionUser:        &gcp.SessionUserArgs{Name: "example-sessions", NKey: keySessions},
 		Tailnet: &gcp.ClusteredHubTailnetArgs{
 			ServiceName:    "envoy-hub",
 			TailnetDnsName: "example-tailnet.ts.net",
@@ -88,11 +89,14 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 		var outputs map[string]any
 		m, err := runClustered(t, "example-clustered-hub", args, func(h *gcp.ClusteredNatsHub) {
 			outputs = map[string]any{
-				"serviceUrl":      awaitAny(t, h.ServiceUrl),
-				"podSelector":     awaitAny(t, h.PodSelector),
-				"statefulSetName": awaitAny(t, h.StatefulSetName),
-				"tailnetNatsUrl":  awaitAny(t, h.TailnetNatsUrl),
-				"tailnetEnvoyUrl": awaitAny(t, h.TailnetEnvoyUrl),
+				"serviceUrl":        awaitAny(t, h.ServiceUrl),
+				"podSelector":       awaitAny(t, h.PodSelector),
+				"statefulSetName":   awaitAny(t, h.StatefulSetName),
+				"tailnetNatsUrl":    awaitAny(t, h.TailnetNatsUrl),
+				"tailnetEnvoyUrl":   awaitAny(t, h.TailnetEnvoyUrl),
+				"accounts":          awaitAny(t, h.Accounts),
+				"fileConfigMapName": awaitAny(t, h.FileConfigMapName),
+				"chartValuesHash":   awaitAny(t, h.ChartValuesHash),
 			}
 		})
 		require.NoError(t, err)
@@ -102,13 +106,16 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 		}
 		require.ElementsMatch(t, types, m.Types())
 		want := map[string]any{
-			"serviceUrl": "nats://envoy-nats.envoy.svc.cluster.local:4222",
+			"serviceUrl": "nats://example-nats.envoy.svc.cluster.local:4222",
 			"podSelector": map[string]string{
 				"app.kubernetes.io/name": "nats", "app.kubernetes.io/instance": "envoy-nats", "app.kubernetes.io/component": "nats",
 			},
-			"statefulSetName": "envoy-nats",
-			"tailnetNatsUrl":  (*string)(nil),
-			"tailnetEnvoyUrl": (*string)(nil),
+			"statefulSetName":   "envoy-nats",
+			"tailnetNatsUrl":    (*string)(nil),
+			"tailnetEnvoyUrl":   (*string)(nil),
+			"accounts":          "none",
+			"fileConfigMapName": "envoy-nats-config",
+			"chartValuesHash":   (*string)(nil),
 		}
 		if tailnet {
 			want["tailnetNatsUrl"] = pulumi.StringRef("nats://envoy-hub.example-tailnet.ts.net:4222")
@@ -144,6 +151,7 @@ func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 	t.Run("another machine id renders another listener user", func(t *testing.T) {
 		args := clusteredArgs()
 		args.Tailnet.Listener.MachineID = pulumi.StringRef("envoy-hub-b")
+		args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, "envoy-hub-b")
 		s, err := gcp.ResolveClusteredNatsHub(args)
 		require.NoError(t, err)
 		require.NotEqual(t, want, s.AuthConf)
@@ -239,6 +247,7 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 		{"an explicit store at ⌈S⌉", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(47) }, 53, 47, "5Gi"},
 		{"an explicit store above S sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(50) }, 56, 50, "5Gi"},
 		{"an explicit volume just above the default store", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(48) }, 48, 47, "5Gi"},
+		{"a preallocated volume stays at its configured size", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(90) }, 90, 47, "5Gi"},
 		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4.5Gi") }, 53, 47, "4.5Gi"},
 		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4410Mi") }, 53, 47, "4410Mi"},
 	} {
@@ -290,7 +299,7 @@ func TestClusteredNatsHubResolvesTheListenerEnvironment(t *testing.T) {
 		"PORT=9020",
 		"ENVOY_LISTEN_HOST=0.0.0.0",
 		"ENVOY_ALLOWED_HOSTS=envoy-hub.example-tailnet.ts.net,envoy.example.com",
-		"NATS_URLS=nats://envoy-nats.envoy.svc.cluster.local:4222",
+		"NATS_URLS=nats://example-nats.envoy.svc.cluster.local:4222",
 		"ENVOY_ALLOW_REMOTE_NATS=1",
 	}
 	for _, row := range []struct {

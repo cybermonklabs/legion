@@ -17,6 +17,10 @@
       ],
       "type": "string"
     },
+    "check_in": {
+      "$ref": "#/components/schemas/CheckInRowMark",
+      "description": "The thread's check-in that is not removed, judged as GET /api/v2/issues/{key}?include=check_in judges it. Absent where the thread has none."
+    },
     "deleted_at": {
       "format": "date-time",
       "type": "string"
@@ -38,6 +42,9 @@
     "issue": {
       "$ref": "#/components/schemas/OpenAskIssue"
     },
+    "issue_status": {
+      "type": "string"
+    },
     "kind": {
       "type": "string"
     },
@@ -52,6 +59,12 @@
     },
     "project": {
       "type": "string"
+    },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "read_through": {
       "format": "date-time",

@@ -1,10 +1,11 @@
+import type { Actor, GraphEdge } from "@legion/contracts";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
-
 import { dispatchOrigins } from "../../api/origins";
 import { routeItem } from "./block-reference";
 import { codeRanges, isInCode, leadingMarkLength, type TextExtent } from "./code-ranges";
+import { issueKeyPattern } from "./page-routes";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -33,11 +34,25 @@ export interface TextReferenceNeeds {
   readonly prefixes: readonly string[];
 }
 
-export interface TextSource {
-  readonly kind: "artifact" | "ask" | "comment" | "message";
+interface TextSourceIdentity {
   readonly id: string;
   readonly issue: string | undefined;
-  readonly document?: string;
+  readonly document: string | null | undefined;
+}
+
+export type TextSource = TextSourceIdentity &
+  (
+    | { readonly kind: "message"; readonly authorKind: Actor["kind"] | undefined }
+    | {
+        readonly kind: "artifact" | "ask" | "comment";
+        readonly authorKind?: Actor["kind"] | undefined;
+      }
+  );
+
+export function isSessionPost(source: TextSource | undefined): boolean {
+  return (
+    (source?.kind === "message" || source?.kind === "comment") && source.authorKind === "session"
+  );
 }
 
 export function textSourceKind(kind: string): TextSource["kind"] | undefined {
@@ -53,25 +68,71 @@ export function textSourceKind(kind: string): TextSource["kind"] | undefined {
 }
 
 export function textSourceOf(
+  kind: Exclude<TextSource["kind"], "message"> | undefined,
+  id: string | null | undefined,
+  issue: string | null | undefined,
+  document: string | null | undefined
+): TextSource | undefined;
+export function textSourceOf(
   kind: TextSource["kind"] | undefined,
+  id: string | null | undefined,
+  issue: string | null | undefined,
+  document: string | null | undefined,
+  authorKind: Actor["kind"] | undefined
+): TextSource | undefined;
+export function textSourceOf(
+  kind: TextSource["kind"] | undefined,
+  id: string | null | undefined,
+  issue: string | null | undefined,
+  document: string | null | undefined,
+  authorKind?: Actor["kind"]
+): TextSource | undefined {
+  if (kind === undefined || id === null || id === undefined || id === "") {
+    return undefined;
+  }
+  const identity = { document, id, issue: issue ?? undefined };
+  if (kind === "message") {
+    return { ...identity, kind, authorKind };
+  }
+  return { ...identity, kind, ...(authorKind === undefined ? {} : { authorKind }) };
+}
+
+export function documentSourceOf(
   id: string | null | undefined,
   issue: string | null | undefined
 ): TextSource | undefined {
-  return kind === undefined || id === null || id === undefined || id === ""
-    ? undefined
-    : { id, issue: issue ?? undefined, kind };
+  return textSourceOf("artifact", id, issue, id);
+}
+
+export function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
+  const holder = node.kind === "block" ? node.parent : node;
+  if (holder === null) return undefined;
+  const kind = textSourceKind(holder.kind);
+  return textSourceOf(
+    kind,
+    holder.id,
+    node.issue_key,
+    kind === "artifact" ? holder.id : holder.question_document,
+    (kind === "message" || kind === "comment") && node.made_by?.length === 1
+      ? node.made_by[0]?.kind
+      : undefined
+  );
 }
 
 export function askTextSource(ask: {
   readonly block_artifact?: { readonly id: string } | null;
   readonly id: string;
   readonly issue_key: string | null;
+  readonly question_document?: string | null;
 }): TextSource | undefined {
-  const source = textSourceOf("ask", ask.id, ask.issue_key);
-  const document = ask.block_artifact?.id;
-  return source === undefined || document === undefined || document === ""
-    ? source
-    : { ...source, document };
+  const block = ask.block_artifact?.id;
+  const document =
+    ask.question_document !== undefined
+      ? ask.question_document
+      : block === undefined || block === ""
+        ? undefined
+        : block;
+  return textSourceOf("ask", ask.id, ask.issue_key, document);
 }
 
 export interface TextReferenceFacts {
@@ -102,6 +163,8 @@ export function uniquePrefixMatch(ids: Iterable<string>, prefix: string): string
 }
 
 const blockIdCharacter = /[A-Za-z0-9_-]/;
+
+const keyAtStart = new RegExp(issueKeyPattern, "y");
 
 const referenceSpace = /[\t\n\f\r\p{Z}]/u;
 
@@ -174,24 +237,12 @@ function keyEnds(text: string, end: number): boolean {
 }
 
 function keyAt(text: string, start: number): number | undefined {
-  let end = start + 1;
-  while (end < text.length && /[A-Z0-9]/.test(text.charAt(end))) {
-    end += 1;
-  }
-  const letters = end - start;
-  if (
-    letters < 2 ||
-    letters > 10 ||
-    end + 1 >= text.length ||
-    text.charAt(end) !== "-" ||
-    !/[1-9]/.test(text.charAt(end + 1))
-  ) {
+  keyAtStart.lastIndex = start;
+  const key = keyAtStart.exec(text);
+  if (key === null) {
     return undefined;
   }
-  end += 2;
-  while (end < text.length && /[0-9]/.test(text.charAt(end))) {
-    end += 1;
-  }
+  const end = start + key[0].length;
   return keyEnds(text, end) ? end : undefined;
 }
 
@@ -306,13 +357,17 @@ function itemKinds(
   return kinds;
 }
 
+// Every stored message is a comment with the same id, so the read of a short message address
+// answers that comment.
 function wholeId(
   items: readonly { id: string; kind: ReferenceTargetKind }[],
   prefix: string,
   kind: ReferenceTargetKind
 ): string | undefined {
+  const named = (item: { kind: ReferenceTargetKind }) =>
+    item.kind === kind || (kind === "message" && item.kind === "comment");
   return uniquePrefixMatch(
-    items.filter((item) => item.kind === kind).map((item) => item.id),
+    items.filter(named).map((item) => item.id),
     prefix
   );
 }

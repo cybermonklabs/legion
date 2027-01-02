@@ -309,7 +309,7 @@ func TestEventsCarryTheTurnInWireOrderAndNoAck(t *testing.T) {
 		TurnStart{Claim: testClaim},
 		ToolStep{Claim: testClaim, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: conn.Sequence()},
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		Closed{Claim: testClaim},
 	}
 	var got []Event
@@ -346,12 +346,13 @@ func TestAToolStepEventRecordsACallsEndAndAnUnmodelledFrameIsDropped(t *testing.
 func TestAMessageEndNamesTheModelThatAnswered(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
+	sequence := h.conn().Sequence()
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"implement the plan"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":"<synthetic>"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":""}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"second-model"}}`)})
 	p.conn.Close()
-	want := Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration}
+	want := Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration, ConnSequence: sequence}
 	if got := h.next(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("event = %#v, want %#v: the user's and the synthetic message name no model that answered", got, want)
 	}
@@ -366,16 +367,17 @@ func TestAMessageEndNamesTheModelThatAnswered(t *testing.T) {
 func TestAMessageEndNamingAModelNoStoreTakesAnswersWithNoModel(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
+	sequence := h.conn().Sequence()
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"first","model":"first-model"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"secret\u0000model"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"secret\u0000provider","model":"second-model"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"second-model"}}`)})
 	p.conn.Close()
 	for _, want := range []Event{
-		Answered{Claim: testClaim, Provider: "first", Model: "first-model", Generation: testGeneration},
-		Answered{Claim: testClaim, Generation: testGeneration},
-		Answered{Claim: testClaim, Generation: testGeneration},
-		Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration},
+		Answered{Claim: testClaim, Provider: "first", Model: "first-model", Generation: testGeneration, ConnSequence: sequence},
+		Answered{Claim: testClaim, Generation: testGeneration, ConnSequence: sequence},
+		Answered{Claim: testClaim, Generation: testGeneration, ConnSequence: sequence},
+		Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration, ConnSequence: sequence},
 		Closed{Claim: testClaim},
 	} {
 		if got := h.next(); !reflect.DeepEqual(got, want) {
@@ -449,7 +451,7 @@ func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
 	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true})
 	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false, Error: &shimwire.PromptError{Message: "no model"}})
 	want := []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "completed", Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "aborted", Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Generation: testGeneration},
@@ -475,7 +477,7 @@ func TestATurnThatEndedInAProviderErrorStillReportsItsResult(t *testing.T) {
 		`"error":{"message":"429 Too Many Requests","provider":"anthropic","model":"claude-opus-4-5","httpStatus":429,"retryable":true},` +
 		"\"sessionSettled\":true}\n")
 	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "error", Error: "429 Too Many Requests",
 			Retryable: true, HTTPStatus: 429, Provider: "anthropic", Model: "claude-opus-4-5", Generation: testGeneration},
 	} {
@@ -505,7 +507,7 @@ func TestAPromptResultCarriesTheTurnSequenceTheBridgeNames(t *testing.T) {
 	p.send(shimwire.AgentEnd{})
 	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"completed","turnSequence":7}` + "\n")
 	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "completed", TurnSequence: 7, Generation: testGeneration},
 	} {
 		if got := h.next(); got != want {
@@ -526,7 +528,7 @@ func TestAPromptResultCarriesItsCodeToTheSupervisor(t *testing.T) {
 	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"error","sessionSettled":true,` +
 		`"error":{"message":"503 cyber_policy: synthetic refusal text","provider":"openai","model":"gpt-5.5","retryable":false,"code":"cyber_policy","httpStatus":503}}` + "\n")
 	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "error", Error: "503 cyber_policy: synthetic refusal text",
 			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy", Generation: testGeneration},
 	} {
@@ -901,7 +903,7 @@ func TestChunkSequencesInterleavedWithWholeFramesReassemble(t *testing.T) {
 		if !state.IsStreaming {
 			t.Fatal("GetState lost the chunked answer's isStreaming")
 		}
-		want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}}
+		want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim, Generation: testGeneration}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim, Generation: testGeneration}}
 		var got []Event
 		for range want {
 			got = append(got, h.next())
@@ -932,12 +934,37 @@ func TestAWholeFrameInterruptingASequenceDropsTheSequence(t *testing.T) {
 	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
 		t.Fatalf("event = %#v, want the interrupting TurnStart", event)
 	}
-	if event := h.next(); event != (TurnEnd{Claim: testClaim}) {
+	if event := h.next(); event != (TurnEnd{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want the plain agent_end's TurnEnd and nothing from the dropped sequence", event)
 	}
 	logs := h.logs.Lines()
 	if len(logs) == 0 || !strings.Contains(logs[0], "abandoned after 2 of") {
 		t.Fatalf("logs = %q, want the abandoned sequence named first", logs)
+	}
+}
+
+func TestTheHelloAckAnnouncesTurnEndAcksAndANumberedTurnEndIsAcknowledged(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.dial()
+	p.send(shimwire.Hello2{BootToken: testToken})
+	if ack := p.expect(shimwire.TypeHelloAck).(shimwire.HelloAck); !ack.TurnEndAcks {
+		t.Fatalf("hello_ack = %#v, want it to say the daemon acknowledges turn ends", ack)
+	}
+	if event, ok := h.next().(Hello); !ok {
+		t.Fatalf("first event = %#v, want Hello", event)
+	}
+	p.send(shimwire.AgentEnd{TurnEnd: 7})
+	p.send(shimwire.AgentEnd{})
+	for _, want := range []Event{TurnEnd{Claim: testClaim, Number: 7, Generation: testGeneration}, TurnEnd{Claim: testClaim, Generation: testGeneration}} {
+		if event := h.next(); event != want {
+			t.Fatalf("event = %#v, want %#v", event, want)
+		}
+	}
+	if err := h.conn().AckTurnEnd(context.Background(), 7); err != nil {
+		t.Fatalf("AckTurnEnd: %v", err)
+	}
+	if ack := p.expect(shimwire.TypeTurnEndAck).(shimwire.TurnEndAck); ack.TurnEnd != 7 {
+		t.Fatalf("turn_end_ack = %#v, want turn end 7", ack)
 	}
 }
 
@@ -1502,6 +1529,9 @@ func TestReadUnpushedAsksTheShimAndReadsItsResult(t *testing.T) {
 			if reason := runtime.RefusalReason(err); reason != tc.reason {
 				t.Fatalf("runtime.RefusalReason(%v) = %q, want the far side's words %q", err, reason, tc.reason)
 			}
+			if frame, want := refusalFrame(err), tc.answer("", "").FrameType(); frame != want {
+				t.Fatalf("the refusal names the frame %q, want %q, the one that carried it", frame, want)
+			}
 			for _, sentinel := range []error{runtime.ErrPromptRefused, runtime.ErrTokenRefused} {
 				if errors.Is(err, sentinel) {
 					t.Fatalf("a refused read is %v", sentinel)
@@ -1533,8 +1563,9 @@ func TestAgentSecretsEnrollmentRefusalIsARefusedError(t *testing.T) {
 	p.send(shimwire.AgentSecretsEnrollmentResult{ID: request.ID, OK: false, Error: "key dir is read-only"})
 	err := awaitResult(t, result)
 	var refused *RefusedError
-	if !errors.As(err, &refused) || refused.Command != shimwire.TypeAgentSecretsEnrollment || refused.Reason != "key dir is read-only" {
-		t.Fatalf("err = %v, want a RefusedError with the shim's reason", err)
+	if !errors.As(err, &refused) || refused.Command != shimwire.TypeAgentSecretsEnrollment || refused.Reason != "key dir is read-only" ||
+		refusalFrame(err) != shimwire.TypeAgentSecretsEnrollmentResult {
+		t.Fatalf("err = %v, want a RefusedError with the shim's reason, from its result frame", err)
 	}
 }
 
@@ -1590,11 +1621,22 @@ func TestATokenRequestTheShimCannotAnswerIsRefused(t *testing.T) {
 			if !errors.Is(err, runtime.ErrTokenRefused) || !errors.As(err, &refused) || refused.Command != shimwire.TypeAgentSecretsToken {
 				t.Fatalf("err = %v, want a RefusedError that is runtime.ErrTokenRefused", err)
 			}
+			if frame, want := refusalFrame(err), answer("").FrameType(); frame != want {
+				t.Fatalf("the refusal names the frame %q, want %q, the one that carried it", frame, want)
+			}
 			if errors.Is(err, runtime.ErrPromptRefused) {
 				t.Fatal("a refused token request reads as a refused prompt")
 			}
 		})
 	}
+}
+
+func refusalFrame(err error) string {
+	var refusal interface{ RefusalFrame() string }
+	if errors.As(err, &refusal) {
+		return refusal.RefusalFrame()
+	}
+	return ""
 }
 
 func readWorkspace(ctx context.Context, conn *Conn, timeout time.Duration) (<-chan error, *runtime.WorkspaceWork) {
@@ -1815,6 +1857,10 @@ func TestARefusalInsideAWorkspaceWorkResultIsAskedAgain(t *testing.T) {
 		{"a malformed answer", shimwire.WorkspaceWorkResult{OK: true, Head: "not-a-commit"}, func(err error) bool {
 			return errors.Is(err, shimwire.ErrMalformedFrame)
 		}},
+		{"a refusal that reports work", shimwire.WorkspaceWorkResult{OK: false, Error: "jj: the working copy is stale", Changed: true}, func(err error) bool {
+			var refused *RefusedError
+			return errors.Is(err, shimwire.ErrMalformedFrame) && !errors.As(err, &refused)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := startListener(t, harnessOptions{})
@@ -1942,6 +1988,9 @@ func TestTheFrameDecidesNotTheText(t *testing.T) {
 			if err == nil || errors.Is(err, runtime.ErrShimCannotReadWorkspace) != tc.cannotRead {
 				t.Fatalf("err = %v, want a failed read that is runtime.ErrShimCannotReadWorkspace: %t", err, tc.cannotRead)
 			}
+			if frame, want := refusalFrame(err), tc.answer("").FrameType(); frame != want {
+				t.Fatalf("the refusal names the frame %q, want %q, the one that carried it", frame, want)
+			}
 
 			again, _ := readWorkspace(context.Background(), conn, time.Minute)
 			if tc.cannotRead {
@@ -2037,8 +2086,8 @@ func TestAModelTotalsReadAnswersTheShimsTotals(t *testing.T) {
 	if err := awaitResult(t, result); err != nil {
 		t.Fatalf("ModelTotals: %v", err)
 	}
-	if want := (runtime.LaunchTotals{Generation: testGeneration, Totals: someTotals()}); !reflect.DeepEqual(*got, want) {
-		t.Fatalf("ModelTotals = %#v, want %#v", *got, want)
+	if got.Generation != testGeneration || !reflect.DeepEqual(got.Totals, totals) || got.ObservedAt.IsZero() || !got.StableSince.IsZero() {
+		t.Fatalf("first ModelTotals = %#v, want the launch's totals with a reply time and no earlier proof", *got)
 	}
 
 	result, _ = readModelTotals(context.Background(), conn)
@@ -2048,6 +2097,131 @@ func TestAModelTotalsReadAnswersTheShimsTotals(t *testing.T) {
 	p.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &unnumbered})
 	if err := awaitResult(t, result); !errors.Is(err, shimwire.ErrMalformedFrame) {
 		t.Fatalf("ModelTotals answered by totals of read 0 = %v, want ErrMalformedFrame", err)
+	}
+}
+
+func TestAModelTotalsBoundaryRequiresAnUninterruptedAnswerStream(t *testing.T) {
+	beforeConnect := time.Now()
+	h := startListener(t, harnessOptions{})
+	p := h.connectCounting()
+	conn := h.conn()
+	first, _ := readModelTotals(t.Context(), conn)
+	probe := p.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+	initial := someTotals()
+	p.send(shimwire.ModelTotalsResult{ID: probe.ID, OK: true, Totals: &initial})
+	if err := awaitResult(t, first); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		before     time.Time
+		interleave bool
+		want       bool
+	}{
+		{name: "another response while the totals request waits", interleave: true},
+		{name: "a connection opened after the fact", before: beforeConnect},
+		{name: "all answers preceded the fact", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := tc.before
+			if at.IsZero() {
+				at = time.Now()
+			}
+			result, got := readModelTotals(t.Context(), conn)
+			request := p.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+			if tc.interleave {
+				p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"fixture","model":"independent"}}`)})
+				if answered, ok := h.next().(Answered); !ok || answered.Model != "independent" {
+					t.Fatalf("the ordered model response was %+v, want independent", answered)
+				}
+			}
+			later := time.Now()
+			totals := someTotals()
+			p.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
+			if err := awaitResult(t, result); err != nil || got.Covers(at) != tc.want ||
+				got.Generation != testGeneration || !reflect.DeepEqual(got.Totals, totals) {
+				t.Fatalf("ModelTotals = %+v, %v, want the launch's totals with coverage at the fact time %t", got, err, tc.want)
+			}
+			if !got.Covers(later) {
+				t.Fatal("the same reply did not cover a fact after the last model answer")
+			}
+			if got.Covers(time.Now()) {
+				t.Fatal("the reply covered a fact that arrived after the sample")
+			}
+		})
+	}
+}
+
+func TestAReconnectedWorkerNegotiatesBeforeItsFirstModelTotalsRead(t *testing.T) {
+	h := startListener(t, harnessOptions{negotiateModelTotalsOnConnect: true})
+	first := h.connectCounting()
+	first.negotiate()
+	if err := h.conn().Negotiate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.next(); got != (Closed{Claim: testClaim}) {
+		t.Fatalf("first connection closed with %#v", got)
+	}
+
+	reconnected := h.connectCounting()
+	reconnected.negotiate()
+	conn := h.conn()
+	if err := conn.Negotiate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	result, got := readModelTotals(t.Context(), conn)
+	request := reconnected.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+	totals := someTotals()
+	reconnected.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
+	if err := awaitResult(t, result); err != nil || !got.Covers(at) ||
+		got.Generation != testGeneration || !reflect.DeepEqual(got.Totals, totals) {
+		t.Fatalf("first ModelTotals after reconnect = %+v, %v, want totals for the fact on generation %d", got, err, testGeneration)
+	}
+}
+
+func TestAEarlyModelTotalsOnReconnectDoesNotInventCoverage(t *testing.T) {
+	h := startListener(t, harnessOptions{negotiateModelTotalsOnConnect: true})
+	first := h.connectCounting()
+	first.negotiate()
+	if err := h.conn().Negotiate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.next(); got != (Closed{Claim: testClaim}) {
+		t.Fatalf("first connection closed with %#v", got)
+	}
+
+	reconnected := h.connectCounting()
+	negotiate := reconnected.expect(shimwire.TypeNegotiateProtocol).(shimwire.NegotiateProtocol)
+	conn := h.conn()
+	beforeReply := time.Now()
+	result, got := readModelTotals(t.Context(), conn)
+	request := reconnected.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+	totals := someTotals()
+	reconnected.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
+	if err := awaitResult(t, result); err != nil || got.Generation != testGeneration ||
+		!reflect.DeepEqual(got.Totals, totals) || got.ObservedAt.Before(beforeReply) ||
+		!got.StableSince.IsZero() || got.Covers(beforeReply) {
+		t.Fatalf("read while reconnect negotiation was held = %+v, %v, want exact launch totals without earlier coverage", got, err)
+	}
+	reconnected.send(shimwire.Response{ID: negotiate.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+	if err := conn.Negotiate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	afterNegotiation := time.Now()
+	result, got = readModelTotals(t.Context(), conn)
+	request = reconnected.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+	totals.Read++
+	reconnected.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
+	if err := awaitResult(t, result); err != nil || got.Generation != testGeneration ||
+		!reflect.DeepEqual(got.Totals, totals) || !got.Covers(afterNegotiation) || got.Covers(beforeReply) {
+		t.Fatalf("read after reconnect negotiation = %+v, %v, want exact launch totals covering only the later fact", got, err)
 	}
 }
 
@@ -2072,15 +2246,20 @@ func TestAFinalTotalsFrameIsAnEventOfItsLaunch(t *testing.T) {
 	unnumbered := someTotals()
 	unnumbered.Read = 0
 	p.send(shimwire.ModelTotalsFinal{Totals: unnumbered})
+	sentAt := time.Now()
 	p.send(shimwire.ModelTotalsFinal{Totals: someTotals()})
 	p.conn.Close()
-	for _, want := range []Event{
-		FinalTotals{Claim: testClaim, Generation: testGeneration, Totals: someTotals()},
-		Closed{Claim: testClaim},
-	} {
-		if got := h.next(); !reflect.DeepEqual(got, want) {
-			t.Fatalf("event = %#v, want %#v", got, want)
-		}
+	final := nextAs[FinalTotals](t, h)
+	if final.Claim != testClaim || final.Generation != testGeneration || !reflect.DeepEqual(final.Totals, someTotals()) {
+		t.Fatalf("final for %s launch %d = %+v, want %s launch %d with %+v", final.Claim, final.Generation,
+			final.Totals, testClaim, testGeneration, someTotals())
+	}
+	if final.ObservedAt.Before(sentAt) || !final.StableSince.IsZero() {
+		t.Fatalf("final received at %v, stable since %v, want receipt after %v and no earlier evidence on this stream",
+			final.ObservedAt, final.StableSince, sentAt)
+	}
+	if got := h.next(); got != (Closed{Claim: testClaim}) {
+		t.Fatalf("event following the final = %#v, want closed", got)
 	}
 	if rest := h.stop(); len(rest) != 0 {
 		t.Fatalf("further events = %#v, want none", rest)
@@ -2120,6 +2299,9 @@ func TestARefusalOfTheReadIsARefusedError(t *testing.T) {
 			}
 			if reason := runtime.RefusalReason(err); reason != test.reason {
 				t.Fatalf("the refusal carries %q, want %q", reason, test.reason)
+			}
+			if frame, want := refusalFrame(err), test.answer("").FrameType(); frame != want {
+				t.Fatalf("the refusal names the frame %q, want %q, the one that carried it", frame, want)
 			}
 			if errors.Is(err, runtime.ErrPromptRefused) {
 				t.Fatal("a refused read of the totals reads as a refused prompt")
@@ -2305,13 +2487,14 @@ func TestAModelTotalsReadIsNotEndedByTheRPCTimeout(t *testing.T) {
 	if err := awaitResult(t, state); !errors.Is(err, runtime.ErrNoAnswer) {
 		t.Fatalf("GetState with no answer = %v, want runtime.ErrNoAnswer", err)
 	}
+	afterTimeout := time.Now()
 	totals := someTotals()
 	p.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
 	if err := awaitReturn(t, result, "the read did not return once the shim answered"); err != nil {
 		t.Fatalf("ModelTotals answered after the RPC timeout ran out = %v, want the shim's totals", err)
 	}
-	if want := (runtime.LaunchTotals{Generation: testGeneration, Totals: totals}); !reflect.DeepEqual(*got, want) {
-		t.Fatalf("ModelTotals = %#v, want %#v", *got, want)
+	if got.Generation != testGeneration || !reflect.DeepEqual(got.Totals, totals) || !got.Covers(afterTimeout) {
+		t.Fatalf("ModelTotals = %#v, want generation %d and totals %#v covering %v after the RPC timeout", *got, testGeneration, totals, afterTimeout)
 	}
 }
 

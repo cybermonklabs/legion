@@ -53,7 +53,7 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+		Role: claim.RolePlanner, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,11 +68,15 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 		}
 	}
 	failed := machine.Claim()
-	if failed.State != supervise.StateFailed {
-		t.Fatalf("the planner is %s after its relaunches onto the current plugin ran out, want %s", failed.State, supervise.StateFailed)
+	if failed.State != supervise.StateExhausted {
+		t.Fatalf("the planner is %s after its relaunches onto the current plugin ran out, want %s", failed.State, supervise.StateExhausted)
 	}
 	if failed.Failure == "" {
 		t.Fatal("the failed planner carries no sentence, so the fact below proves nothing of the one the daemon applies")
+	}
+
+	if failed.FailedAt.IsZero() {
+		t.Fatal("the failed planner carries no failure time, so the fact below proves nothing of the one the daemon applies")
 	}
 
 	want := intake.ClaimFailed{Issue: issue, Role: claim.RolePlanner, Reason: failed.Failure,
@@ -82,8 +86,15 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 		applied = facts.applied()
 		return len(applied) > 0
 	})
-	if len(applied) != 1 || applied[0] != want {
-		t.Fatalf("the workflow was told %+v, want exactly %+v: the cause, the counters the failure left and the limits they ran out against travel with the sentence", applied, want)
+	// The fact names the claim's failure time, which the workflow weighs against the time a retro opened. The clock's
+	// monotonic reading does not travel, so the time is compared as a time, and the rest of the fact exactly.
+	if len(applied) != 1 || !applied[0].FailedAt.Equal(failed.FailedAt) {
+		t.Fatalf("the workflow was told %+v, want one fact that names the failure time %s of the claim", applied, failed.FailedAt)
+	}
+	want.FailedAt = applied[0].FailedAt
+	if applied[0] != want {
+		t.Fatalf("the workflow was told %+v, want exactly %+v failed at %s: the cause, the counters the failure left, the limits they ran "+
+			"out against and the failure time travel with the sentence", applied, want, failed.FailedAt)
 	}
 }
 
@@ -105,7 +116,7 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+		Role: claim.RolePlanner, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +130,8 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 			t.Fatal("a registration on a contract this daemon does not speak was taken, want it refused")
 		}
 	}
-	if state := machine.Claim().State; state != supervise.StateFailed {
-		t.Fatalf("the planner is %s after its launches failed to the limit, want %s: the case proves nothing", state, supervise.StateFailed)
+	if state := machine.Claim().State; state != supervise.StateExhausted {
+		t.Fatalf("the planner is %s after its launches failed to the limit, want %s: the case proves nothing", state, supervise.StateExhausted)
 	}
 	testwait.Eventually(t, "the planner's failure to reach the workflow", func() bool { return len(facts.applied()) > 0 })
 
@@ -130,8 +141,8 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 	if wake := machine.WaitingWake(); wake == nil || wake.Kind != supervise.WakeLaunchHeld {
 		t.Fatalf("the retried planner waits on %+v, want its launch held for its failed launches (%s)", wake, supervise.WakeLaunchHeld)
 	}
-	if state := machine.Claim().State; state == supervise.StateFailed {
-		t.Fatalf("the held planner is %s, want it waiting to launch: the hold fails nothing", state)
+	if state := machine.Claim().State; supervise.IsGone(state) {
+		t.Fatalf("the held planner is %s, want it waiting to launch: the hold ends nothing", state)
 	}
 	if got := facts.applied(); len(got) != 1 {
 		t.Fatalf("the workflow was told %d failures of the planner, want one: the hold at the bound tells no one more", len(got))

@@ -1,9 +1,8 @@
+import type { SearchResultsV2 } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-
 import { api } from "../../api/client";
-import type { SearchResponse } from "../../api/types";
 import type { SearchRequest } from "./search-filters";
 
 export const KEYSTROKE_DEBOUNCE_MS = 150;
@@ -11,8 +10,9 @@ export const MEANING_PAUSE_MS = 500;
 
 export interface TieredSearch {
   readonly asked: string;
-  readonly search: UseQueryResult<SearchResponse>;
+  readonly search: UseQueryResult<SearchResultsV2>;
   readonly wholeError: Error | null;
+  readonly pausedAt: number | undefined;
   readonly waiting: boolean;
 }
 
@@ -31,6 +31,7 @@ export function useTieredSearch({
 }): TieredSearch {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [restedQuery, setRestedQuery] = useState("");
+  const pausedAt = useRef(0);
   const ready = enabled && words.length >= minimumLength && words.length <= SEARCH_QUERY_MAX;
 
   useEffect(() => {
@@ -40,7 +41,10 @@ export function useTieredSearch({
       return;
     }
     const keystroke = window.setTimeout(() => setDebouncedQuery(words), KEYSTROKE_DEBOUNCE_MS);
-    const pause = window.setTimeout(() => setRestedQuery(words), MEANING_PAUSE_MS);
+    const pause = window.setTimeout(() => {
+      pausedAt.current = performance.now();
+      setRestedQuery(words);
+    }, MEANING_PAUSE_MS);
     return () => {
       window.clearTimeout(keystroke);
       window.clearTimeout(pause);
@@ -60,7 +64,7 @@ export function useTieredSearch({
     askedIn.current.words.add(words);
   }, [asksKeywords, holdWithin, words]);
   const keywordRequest: SearchRequest = { ...request, keywords_only: true };
-  const keywords = useQuery<SearchResponse>({
+  const keywords = useQuery<SearchResultsV2>({
     enabled: asksKeywords,
     placeholderData:
       holdWithin === undefined
@@ -85,6 +89,7 @@ export function useTieredSearch({
   });
   return {
     asked: debouncedQuery,
+    pausedAt: ready && restedQuery === words ? pausedAt.current : undefined,
     search: restedQuery === words && meaning.data !== undefined ? meaning : keywords,
     waiting: enabled && debouncedQuery !== words,
     wholeError: restedQuery === words ? meaning.error : null,

@@ -1,20 +1,22 @@
+import type { Artifact } from "@legion/contracts";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties, ReactNode } from "react";
-
+import type { ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact } from "../../api/types";
+import { focusLost, focusNoScroll } from "../../components/focus-place";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import type { PointMark } from "./current-point";
 import { useDocumentAdmissions } from "./document-admission";
 import { documentOfNode } from "./issue-artifacts";
 import type { TreeNode } from "./issue-tree";
 import { NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, pageChrome, pressLine } from "./page-structure";
 import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
-import { rowDepthGuides } from "./row-depth-guides";
+import { ROW_STEPS, rowDepthGuides, rowEdges } from "./row-depth-guides";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 import { nodeEditable } from "./useNodeEditing";
@@ -146,6 +148,13 @@ function drawsBody(cycle: number, level: number): boolean {
   return cycle === EVERYTHING || (cycle === 1 && level <= BODIES_TO_LEVEL);
 }
 
+function openInPlace(control: Element, open: () => void): void {
+  const above = control.closest("[data-branch-more]")?.previousElementSibling;
+  flushSync(open);
+  const opened = above?.nextElementSibling;
+  if (focusLost() && opened instanceof HTMLElement) focusNoScroll(opened);
+}
+
 function BranchMore({
   held,
   level,
@@ -159,26 +168,27 @@ function BranchMore({
   return (
     <div
       aria-level={level}
-      className={`relative flex min-w-0 pl-[calc(var(--row-depth)*23px+26px)] text-xs leading-7 max-[761px]:pl-[calc(var(--row-depth)*17px+22px)] ${pageQuietText}`}
+      className={`relative flex min-h-7 min-w-0 items-center pl-(--row-words-edge) text-xs ${ROW_STEPS} ${pageQuietText}`}
       data-branch-more=""
       role="treeitem"
-      style={{ "--row-depth": depth } as CSSProperties}
+      style={rowEdges(depth)}
       tabIndex={-1}
     >
       {rowDepthGuides(depth)}
-      <button
-        className="dispatch-inline-link font-medium underline decoration-page-hair underline-offset-[3px]"
-        onClick={onOpen}
-        tabIndex={-1}
-        type="button"
-        {...pageChrome}
-      >
-        {}
-        <span>
-          <span {...authorText}>{held}</span>{" "}
-          {held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}
-        </span>
-      </button>
+      <span className={pressLine}>
+        <PaletteScope name="page">
+          <Button
+            count={{ marks: authorText, place: "before", value: `${held}` }}
+            onClick={(event) => openInPlace(event.currentTarget, onOpen)}
+            tabIndex={-1}
+            variant="link"
+            wrap
+            {...pageChrome}
+          >
+            {held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}
+          </Button>
+        </PaletteScope>
+      </span>
     </div>
   );
 }

@@ -496,7 +496,7 @@ func Settled(pr record.PullRequest) bool {
 }
 
 func ChecksConcludedOnHead(pr record.PullRequest) bool {
-	return len(HeadRuns(pr)) > 0
+	return len(HeadRuns(pr)) > 0 || EvidenceStands(pr) && pr.HeadChecks == record.HeadChecksConcluded
 }
 
 func HeadRuns(pr record.PullRequest) []record.AttemptRun {
@@ -762,13 +762,11 @@ func onPathFrom(pushes []record.ClassifiedPush, head string) map[[2]string]bool 
 }
 
 func ApprovalStands(pr record.PullRequest, reviewed string) bool {
-	cleanFrom, _ := pr.ReviewForward()
-	return reviewed != "" && (reviewed == pr.HeadSHA || reviewed == cleanFrom) && !CodeOnItsWay(pr)
+	return reviewed != "" && reviewed == pr.HeadSHA && !CodeOnItsWay(pr)
 }
 
 func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
-	cleanFrom, pendingFrom := pr.ReviewForward()
-	return reviewed != "" && reviewed != pr.HeadSHA && reviewed != cleanFrom && reviewed != pendingFrom && !CodeOnItsWay(pr)
+	return reviewed != "" && reviewed != pr.HeadSHA && !CodeOnItsWay(pr)
 }
 
 func CodeOnItsWay(pr record.PullRequest) bool {

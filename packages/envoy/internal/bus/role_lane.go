@@ -1,12 +1,14 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 const (
@@ -14,17 +16,14 @@ const (
 	RoleLanePendingBytes = 1 << 30
 )
 
-var errRoleLaneRefused = errors.New("bus: NATS refused the role-lane subscription")
-
 func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, options ...ConnectOption) (*Client, string, error) {
 	queues := []string{RoleLaneQueue, ListenerQueue(machineID)}
 	logger := parseConnectOptions(options).logger
-	client, err := openRoleLane(urls, RoleLaneQueue, handler, options)
+	client, err := openRoleLane(urls, RoleLaneQueue, handler, options, queues)
 	if err == nil {
-		client.coreQueues = queues
 		return client, RoleLaneQueue, nil
 	}
-	if !errors.Is(err, errRoleLaneRefused) {
+	if !errors.Is(err, ErrSubscriptionRefused) {
 		return nil, "", err
 	}
 	queue := ListenerQueue(machineID)
@@ -32,41 +31,35 @@ func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, o
 		slog.String("refused_queue", RoleLaneQueue),
 		slog.String("queue", queue),
 		slog.String("error", err.Error()))
-	if client, err = openRoleLane(urls, queue, handler, options); err != nil {
+	if client, err = openRoleLane(urls, queue, handler, options, queues); err != nil {
 		return nil, "", err
 	}
-	client.coreQueues = queues
 	return client, queue, nil
 }
 
-func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options []ConnectOption) (*Client, error) {
+func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options []ConnectOption, queues []string) (*Client, error) {
 	client, err := Connect(urls, append([]ConnectOption{WithName("envoy-role-lane")}, options...)...)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
-	subject := contracts.RoleTopicPrefix + ">"
-	before := client.Conn.LastError()
-	if _, err := client.subscribeCore(recoverableSubscription{
-		transport:    coreSubscription,
-		subject:      subject,
-		queue:        queue,
-		handler:      handler,
-		pendingMsgs:  RoleLanePendingMsgs,
-		pendingBytes: RoleLanePendingBytes,
-	}); err != nil {
-		client.Close()
-		return nil, fmt.Errorf("subscribe: %w", err)
-	}
-	if err := client.flushWithinRequestWait(client.Conn, fmt.Sprintf("the role lane's subscription to %s in queue group %q", subject, queue)); err != nil {
+	if err := natsversion.ConnectedListenerRefusal(context.Background(), client.Connection()); err != nil {
 		client.Close()
 		return nil, err
 	}
-	if after := client.Conn.LastError(); !sameError(after, before) {
+	subject := contracts.RoleTopicPrefix + ">"
+	if _, err := client.SubscribeAccepted(context.Background(), client.Connection, subject, func() (*nats.Subscription, error) {
+		return client.subscribeCore(recoverableSubscription{
+			transport:    coreSubscription,
+			subject:      subject,
+			queue:        queue,
+			handler:      handler,
+			queues:       queues,
+			pendingMsgs:  RoleLanePendingMsgs,
+			pendingBytes: RoleLanePendingBytes,
+		})
+	}); err != nil {
 		client.Close()
-		if refusal, ok := readSubscriptionRefusal(after); ok && refusal.subject == subject && refusal.queue == queue {
-			return nil, fmt.Errorf("%w in queue group %q: %w", errRoleLaneRefused, queue, after)
-		}
-		return nil, after
+		return nil, fmt.Errorf("subscribe the role lane in queue group %q: %w", queue, err)
 	}
 	return client, nil
 }

@@ -12,13 +12,13 @@ import (
 )
 
 // The store census answers past the role's default statement_timeout: it lifts that default for
-// its own transaction (storeCensus), so a read that waits or runs past it still answers. The
+// its own transaction (StoreCensus), so a read that waits or runs past it still answers. The
 // role's sessions start at storetest.LockWaitRoleDefault, and a transaction of the test's own holds
 // graph_tuples, which the census reads its read sequence from before any kind, in access exclusive
 // mode until storetest.LockWaitPastTheDefault after the census's backend queued behind it. The
 // census must then return a report and no error.
 //
-//nolint:paralleltest // every statement around the wait runs under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one past.
+//nolint:paralleltest // the census starts under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could reach before the census lifts it.
 func TestTheStoreCensusRunsWithNoStatementTimeout(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -40,7 +40,7 @@ func TestTheStoreCensusRunsWithNoStatementTimeout(t *testing.T) {
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		report, err := StoreCensus(ctx, database.Pool.Config().ConnString(), false, nil)
+		report, err := StoreCensus(ctx, database.Pool.Config().ConnString())
 		answered <- answer{report, err}
 	}()
 	pid := testwait.Until(t, "the census's backend to connect, or the census to answer", func() (uint32, bool) {
@@ -50,9 +50,11 @@ func TestTheStoreCensusRunsWithNoStatementTimeout(t *testing.T) {
 		default:
 		}
 		var pid uint32
-		err := database.Pool.QueryRow(ctx, `
-			select pid from pg_stat_activity where datname = current_database() and application_name = $1
-		`, applicationName).Scan(&pid)
+		err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+				select pid from pg_stat_activity where datname = current_database() and application_name = $1
+			`, applicationName).Scan(&pid)
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, false
 		}

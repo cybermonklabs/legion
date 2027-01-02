@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/pace/record.go b/packages/envoy/internal/fanout/fanouttest/pace/record.go
+--- a/packages/envoy/internal/fanout/fanouttest/pace/record.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/record.go
+@@ -68,7 +68,7 @@
+ 	if then := rec.Result.Arrangement; loadOf(then) != loadOf(now) {
+ 		return nil, fmt.Errorf("the record %s is of %+v, and this build's %s is %+v", path, then, now.Name, now)
+ 	}
+-	now.JudgeQuiet = now.JudgeQuiet || rec.Result.Arrangement.JudgeQuiet
++	now.JudgeQuiet = rec.Result.Arrangement.JudgeQuiet
+ 	rec.Result.Arrangement = now
+ 	rec.window, err = readWindow(replay, now)
+ 	return rec, err

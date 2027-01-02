@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import type { Request } from "@legion/pi-shared/test/omp-harness";
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher";
+import type { LegionOwed } from "@legion/contracts/legion-api";
+import type { LegionPaneProgress, Request } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
-import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { wakeReportsAfter } from "../test/activity-wakes";
 import {
   COLD_PANE_GUARD_MS,
@@ -9,13 +10,17 @@ import {
   COMPLETE_ROUTE,
   calls,
   daemonRoutes,
+  expectNothingOwedAfterLastTurn,
+  expectOwedAnswers,
   legionToolDescription,
   NEVER,
   noWakeAfterNewestTurn,
   OWED_ROUTE,
   OWES_NOTHING,
+  PANE_ROW_GUARD_MS,
   STALL_WORK,
   stallCounts,
+  TASK_ROUTE,
   toolNames,
   usePhaseStallPane,
   userText,
@@ -58,11 +63,7 @@ test.skipIf(skip)(
     expect(
       pane.requests
         .map((request) => request.path)
-        .filter(
-          (path) =>
-            path.startsWith("/api/v1/issues/STALL-2/handoffs") ||
-            path.startsWith("/api/v1/handoffs/")
-        )
+        .filter((path) => /^\/api\/v[12]\/(issues\/STALL-2\/handoffs|handoffs\/)/.test(path))
     ).toEqual([]);
     expect(pane.completions()).toEqual([
       {
@@ -77,7 +78,7 @@ test.skipIf(skip)(
     expect(turns).toHaveLength(3);
     expect(toolNames(turns[0] as Request)).toContain("legion");
     const offered = legionToolDescription(turns[0] as Request);
-    expect(namesMissing(offered, ["`verdict`", "pass|fail"])).toEqual([]);
+    expect(offered).toContain("give `verdict` as `pass` or `fail`");
     expect(userText(turns[0] as Request)).not.toContain("handoff_complete");
     expect(userText(turns[1] as Request)).toContain("written as text");
     expect(userText(turns[1] as Request)).toContain(
@@ -106,6 +107,7 @@ test.skipIf(skip)(
       ],
       {
         env: { LEGION_STALL_REMINDER_MS: "500", LEGION_STALL_ARCHITECT_AFTER: "2" },
+        repliesAfterNotice: [2],
         settledWhen: {
           what: "the completion and the reply to its tool result, the fifth turn",
           done: (progress) => calls(progress, COMPLETE_ROUTE) >= 1 && progress.turns().length >= 5,
@@ -123,11 +125,7 @@ test.skipIf(skip)(
     const entries = await pane.phaseEntries();
     expect(stallCounts(entries)).toEqual([0, 1, 2, 3, 0]);
     expect(entries.at(-1)).toMatchObject({ state: "active", count: 0 });
-    expect(
-      daemonRoutes(pane)
-        .filter((route) => route !== "/legion/v1/claims/turn-outcome")
-        .at(-1)
-    ).toBe("/legion/v1/claims/owed");
+    expectNothingOwedAfterLastTurn(pane);
     expect(pane.publishes()).toHaveLength(1);
     expect(pane.completions()).toHaveLength(1);
     expect(wakesAfter(pane, 5)).toEqual([]);
@@ -155,6 +153,7 @@ test.skipIf(skip)(
       ],
       {
         env: { LEGION_STALL_REMINDER_MS: String(reminderMs), LEGION_STALL_ARCHITECT_AFTER: "2" },
+        repliesAfterNotice: [2, 3],
         settledWhen: {
           what: "the notice the listener took, the completion, the reply to its tool result, and the report that the reminder its settle armed was cleared",
           done: (progress) =>
@@ -275,7 +274,8 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
-    let asked = 0;
+    const owed = { owes: true, work: STALL_WORK };
+    const answers: LegionOwed[] = [];
     const pane = await stallPane(
       run,
       [
@@ -288,18 +288,22 @@ test.skipIf(skip)(
         settledWhen: {
           what: "the timer's owed check after the continuation reminder's turn, and the report that it cleared the wake",
           done: (progress) =>
-            asked >= 2 && progress.turns().length >= 2 && wakeClearedAfter(progress, 2),
+            answers.length >= 2 && progress.turns().length >= 2 && wakeClearedAfter(progress, 2),
         },
         answer: (url) => {
           if (url.pathname !== "/legion/v1/claims/owed") return undefined;
-          asked += 1;
-          return Response.json(asked === 1 ? { owes: true, work: STALL_WORK } : OWES_NOTHING);
+          const answer = answers.length === 0 ? owed : OWES_NOTHING;
+          answers.push(answer);
+          return Response.json(answer);
         },
       }
     );
 
     expect(pane.turns()).toHaveLength(2);
-    expect(asked).toBe(2);
+    expectOwedAnswers(pane, answers, {
+      1: { turnEnd: owed, timerReads: "none" },
+      2: { turnEnd: "reported, no read", firstTimerRead: OWES_NOTHING },
+    });
     expect(pane.publishes()).toEqual([]);
     const entries = await pane.phaseEntries();
     expect(stallCounts(entries)).toEqual([0, 1]);
@@ -317,8 +321,15 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
+    const task = "Implement task a of STALL-2's plan.";
     const carried: unknown[] = [];
     let asks = 0;
+    const turnsSinceTask = (progress: LegionPaneProgress): Request[] => {
+      const given = progress.requests.findIndex((request) => request.path === TASK_ROUTE);
+      return given < 0
+        ? []
+        : progress.turns().filter((turn) => progress.requests.indexOf(turn) > given);
+    };
     const pane = await stallPane(
       run,
       [
@@ -328,16 +339,16 @@ test.skipIf(skip)(
         [{ type: "text", text: "A turn that should never start." }],
       ],
       {
-        env: { LEGION_STALL_REMINDER_MS: "20000" },
+        env: { LEGION_STALL_REMINDER_MS: "500" },
         settledWhen: {
-          what: "the card's turn naming its delivery to the daemon as carried",
-          done: () => carried.length >= 1,
+          what: "a turn after the daemon gave the task, and the card's delivery named to the daemon as carried",
+          done: (progress) => carried.length > 0 && turnsSinceTask(progress).length > 0,
         },
         answer: (url, body) => {
-          if (url.pathname === "/legion/v1/claims/owed") {
-            return Response.json({ owes: true, work: STALL_WORK });
+          if (url.pathname === OWED_ROUTE) {
+            return Response.json(asks === 0 ? { owes: true, work: STALL_WORK } : OWES_NOTHING);
           }
-          if (url.pathname !== "/legion/v1/claims/task") return undefined;
+          if (url.pathname !== TASK_ROUTE) return undefined;
           const fields = typeof body === "object" && body !== null ? body : {};
           if ("carried" in fields) {
             carried.push(fields.carried);
@@ -345,17 +356,15 @@ test.skipIf(skip)(
           }
           if ("forget" in fields) return Response.json({ task: "" });
           asks += 1;
-          return Response.json(
-            asks === 1
-              ? { task: "Implement task a of STALL-2's plan.", deliveryId: "outbox:card" }
-              : { task: "" }
-          );
+          return Response.json(asks === 1 ? { task, deliveryId: "outbox:card" } : { task: "" });
         },
       }
     );
 
-    expect(carried).toEqual(["outbox:card"]);
-    expect(pane.turns().length).toBeGreaterThan(0);
+    expect(carried).toBeOneOf([["outbox:card"], ["outbox:card", "outbox:card"]]);
+    const turns = turnsSinceTask(pane);
+    expect(turns).toHaveLength(1);
+    expect(userText(turns[0] as Request)).toContain(task);
   },
   COLD_PANE_GUARD_MS
 );
@@ -401,4 +410,86 @@ test.skipIf(skip)(
     expect(wakeReportsAfter(pane, 2).at(-1)).not.toBeNull();
   },
   COLD_PANE_GUARD_MS
+);
+
+function owesOnce(): {
+  readonly answers: LegionOwed[];
+  readonly answer: (url: URL) => Response | undefined;
+} {
+  const answers: LegionOwed[] = [];
+  return {
+    answers,
+    answer: (url) => {
+      if (url.pathname !== OWED_ROUTE) return undefined;
+      const owed = answers.length === 0 ? { owes: true, work: STALL_WORK } : OWES_NOTHING;
+      answers.push(owed);
+      return Response.json(owed);
+    },
+  };
+}
+
+const REMINDER_MS = 500;
+
+test.skipIf(skip)(
+  "beside the launcher, a worker the daemon says owes work ends its turn with no reminder and no owed read, and its activity still reaches the daemon",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    const daemon = owesOnce();
+    const pane = await stallPane(setup(), [[{ type: "text", text: "Pushed the change." }], NEVER], {
+      env: {
+        [LAUNCHER_SOCKET_VARIABLE]: "/run/legion-launcher/agent.sock",
+        LEGION_STALL_REMINDER_MS: String(REMINDER_MS),
+      },
+      settledWhen: {
+        what: "an activity report after the prompt's turn",
+        done: (progress) => wakeReportsAfter(progress, 1).length > 0,
+        quiet: {
+          ms: 4 * REMINDER_MS,
+          why: "a reminder armed at the turn's end would start a turn in this time",
+        },
+      },
+      answer: daemon.answer,
+    });
+
+    const turns = pane.turns();
+    expect(turns).toHaveLength(1);
+    expect(toolNames(turns[0] as Request)).not.toContain("legion");
+    expect(daemon.answers).toEqual([]);
+    expect(calls(pane, TASK_ROUTE)).toBe(0);
+    expect(await pane.transcriptEntries("legion-phase-reminder")).toEqual([]);
+    expect(await pane.phaseEntries()).toEqual([]);
+    const wakes = wakeReportsAfter(pane, 1);
+    expect(wakes.length).toBeGreaterThan(0);
+    for (const wake of wakes) expect(wake).toBeNull();
+  },
+  60_000
+);
+
+test.skipIf(skip)(
+  "control: with no launcher, the same worker is reminded at the end of its turn of the work the daemon says it owes",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    const daemon = owesOnce();
+    const pane = await stallPane(
+      setup(),
+      [[{ type: "text", text: "Pushed the change." }], [{ type: "text", text: "Still pushing." }]],
+      {
+        env: { LEGION_STALL_REMINDER_MS: String(REMINDER_MS) },
+        settledWhen: {
+          what: "the reminder's turn, and the owed read at its end that answered nothing is owed",
+          done: (progress) => progress.turns().length >= 2 && daemon.answers.length >= 2,
+        },
+        answer: daemon.answer,
+      }
+    );
+
+    const turns = pane.turns();
+    expect(turns).toHaveLength(2);
+    expect(toolNames(turns[0] as Request)).toContain("legion");
+    expect(userText(turns[1] as Request)).toContain(
+      `Your turn ended with ${STALL_WORK} still owed`
+    );
+    expect(daemon.answers[0]).toEqual({ owes: true, work: STALL_WORK });
+  },
+  60_000
 );

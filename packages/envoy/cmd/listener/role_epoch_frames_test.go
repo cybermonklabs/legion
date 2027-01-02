@@ -86,7 +86,7 @@ func requireForwardedWithEpoch(t *testing.T, rig *crashRig, frames []relayedFram
 		if got := frame.msg.Header.Values(bus.RelayHeaderSubject); !slices.Equal(got, []string{subject}) {
 			t.Fatalf("%s carries %s %q, want the holder's own agent subject %s", what, bus.RelayHeaderSubject, got, subject)
 		}
-		stored, err := readStoredAt(testwait.Context(t), rig.harness.client, subject, frame.seq)
+		stored, err := storedMessageOn(testwait.Context(t), rig.harness.client, subject, frame.seq)
 		if err != nil {
 			t.Fatalf("read the message %s was relayed from: %v", what, err)
 		}
@@ -319,14 +319,14 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		frames := crashAwaitEvents(t, back, []string{withdrawn.eventID}, nil, a+", from the walk's forward past its withdrawn frame")
 		frame := requireForwardedWithEpoch(t, rig, frames, a, withdrawn.eventID, want)
 		subject := contracts.LegacyAgentSubject(a)
-		past, err := readStoredAt(testwait.Context(t), rig.harness.client, subject, frame.seq)
+		past, err := storedMessageOn(testwait.Context(t), rig.harness.client, subject, frame.seq)
 		if err != nil {
 			t.Fatalf("read the frame %s was handed: %v", a, err)
 		}
 		if frame.seq == withdrawn.seq || !strings.Contains(past.MsgID, withdrawnFrameMark) {
 			t.Fatalf("%s was handed the message at %d under message id %q, want the walk's forward past the withdrawn frame at %d", a, frame.seq, past.MsgID, withdrawn.seq)
 		}
-		first, err := readStoredAt(testwait.Context(t), rig.harness.client, subject, withdrawn.seq)
+		first, err := storedMessageOn(testwait.Context(t), rig.harness.client, subject, withdrawn.seq)
 		if err != nil {
 			t.Fatalf("read the withdrawn frame: %v", err)
 		}
@@ -394,6 +394,8 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		const a, b, c, role = "ses_epoch_frame_moved_a", "ses_epoch_frame_moved_b", "ses_epoch_frame_moved_c", "epoch-frame-moved"
 		const message = "a withdrawn forward whose role moves under its retry"
 		withdrawn := withdrawLateForwardTo(t, rig, a, c, role, message)
+		atC := epochLeaderClaim(t, rig.harness.registry, role)
+		requireForwardedWithEpoch(t, rig, []relayedFrame{withdrawn.heard}, c, withdrawn.eventID, atC)
 		comeBack(t, rig, a, role, message, withdrawn.seq, true)
 		toB := rig.relayed(b, answerDone)
 
@@ -411,7 +413,7 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 			return nil
 		}})
 		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body) }()
+		go func() { answered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body) }()
 		testwait.Receive(t, "the retry's read of the withdrawn frame's mark", reading)
 		rig.claim(rig.mux, b, role)
 		want := epochLeaderClaim(t, rig.harness.registry, role)
@@ -424,7 +426,7 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		}
 		frames := crashAwaitEvents(t, toB, []string{withdrawn.eventID}, nil, b+", from the retry's forward past the withdrawn frame")
 		requireForwardedWithEpoch(t, rig, frames, b, withdrawn.eventID, want)
-		first, err := readStoredAt(testwait.Context(t), rig.harness.client, contracts.LegacyAgentSubject(a), withdrawn.seq)
+		first, err := storedMessageOn(testwait.Context(t), rig.harness.client, contracts.LegacyAgentSubject(a), withdrawn.seq)
 		if err != nil {
 			t.Fatalf("read the withdrawn frame: %v", err)
 		}
@@ -465,7 +467,7 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		toB := rig.relayed(b, answerDone)
 		body := keyedRoleMessage(t, role, crashSender, message)
 		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+		go func() { answered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 		testwait.Receive(t, "the send's first forward, to "+a, failing)
 		rig.claim(rig.mux, b, role)
 		want := epochLeaderClaim(t, rig.harness.registry, role)
@@ -534,4 +536,70 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 				target, heard.EventID, got, answer.EventID, second.claim.HolderEpoch(), first.HolderEpoch())
 		}
 	})
+
+	for _, row := range []struct{ name, session, process string }{
+		{"another session took", "ses_epoch_frame_repeat_next", ""},
+		{"another process of its holder took", "ses_epoch_frame_repeat_first", secondProcess},
+	} {
+		t.Run("I-F14 a keyed marked send repeated once "+row.name+" the role stores nothing and leaves the first frame its epoch", func(t *testing.T) {
+			t.Parallel()
+			rig := newCrashRig(t)
+			useDispatchPrincipal(rig.deps, epochFramePrincipal)
+			const first, role, key = "ses_epoch_frame_repeat_first", "epoch-frame-repeat", "epoch-frame-repeat-key"
+			standIn := rig.relayed(first, answerDone)
+			if row.session != first {
+				rig.relayed(row.session, answerDone)
+			}
+			claim := func(session, process string) store.RoleClaim {
+				if recorder := rig.claimThrough(rig.mux, session, role, process); recorder.Code != http.StatusOK {
+					t.Fatalf("%s's process %q claims %s: status %d %s; want 200", session, process, role, recorder.Code, recorder.Body.String())
+				}
+				standing := epochLeaderClaim(t, rig.harness.registry, role)
+				requireClaimEpoch(t, standing, session)
+				return standing
+			}
+			storedOn := func(subject string) int {
+				held, err := readStored(testwait.Context(t), rig.harness.client, subject)
+				if err != nil {
+					t.Fatalf("read what the stream holds on %s: %v", subject, err)
+				}
+				return len(held)
+			}
+			before := claim(first, holdingProcess)
+			sent := sendKeyedMarkedByDispatch(t, rig.mux, epochFramePrincipal, first, role, key)
+			if sent.status != http.StatusOK || sent.Recipient != first || sent.Kept {
+				t.Fatalf("the first send marked with %s: status %d, body %s; want 200 stored for %s", role, sent.status, sent.raw, first)
+			}
+			frames := crashAwaitEvents(t, standIn, []string{sent.EventID}, nil, first+", from its own subject")
+			awaitAcked(t, rig.consumers, first, requireForwardedWithEpoch(t, rig, frames, first, sent.EventID, before).seq)
+			if after := claim(row.session, row.process); after.HolderEpoch() <= before.HolderEpoch() {
+				t.Fatalf("UNKNOWN: the role changed hands from epoch %d to %d, want a later one", before.HolderEpoch(), after.HolderEpoch())
+			}
+
+			older := sendKeyedMarkedByDispatch(t, rig.mux, epochFramePrincipal, first, role, key)
+			reading := keyedBoundaryServe(rig.mux, keyedBoundaryDispatchRequest(testwait.Context(t), first, role, key, ""))
+
+			if older.status != http.StatusOK || older.Recipient != first || !strings.Contains(older.raw, `"duplicate":true`) {
+				t.Errorf("the repeat by a client that reads no key-taken form: status %d, body %s; want 200 naming %s as a duplicate", older.status, older.raw, first)
+			}
+			if epoch, carried := frameHolderEpoch(t, "the answer to that repeat", []byte(older.raw)); carried {
+				t.Errorf("the answer to that repeat carries holder_epoch %d, want none: the frame the stream holds carries %d", epoch, before.HolderEpoch())
+			}
+			if answer := keyedBoundaryAnswer(t, reading); reading.Code != http.StatusOK || answer.Recipient != first || answer.EventID != sent.EventID || !answer.Duplicate {
+				t.Errorf("the repeat by a client that reads the key-taken form: status %d, body %s; want 200 naming %s and the first send's event %s as a duplicate", reading.Code, reading.Body.String(), first, sent.EventID)
+			}
+			requireStoredWithEpoch(t, rig, first, sent.EventID, before)
+			if held := storedOn(contracts.LegacyAgentSubject(first)); held != 1 {
+				t.Errorf("after the repeats the stream holds %d messages for %s, want the first alone", held, first)
+			}
+			if row.session != first {
+				if held := storedOn(contracts.LegacyAgentSubject(row.session)); held != 0 {
+					t.Errorf("after the repeats the stream holds %d messages for %s, which took the role, want none", held, row.session)
+				}
+			}
+			if held := storedOn(bus.KeptRoleSubject(role)); held != 0 {
+				t.Errorf("after the repeats %s's kept lane holds %d messages, want none", role, held)
+			}
+		})
+	}
 }

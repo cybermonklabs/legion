@@ -18,9 +18,7 @@ import (
 // filter; a direct indexed IN read provides a second comparison. One noise job and run in 50
 // lies in the target repository on other heads, so only the head SHA can select the target job.
 func TestIssueCIWaitReadsWithinReaderLimitsAtVolume(t *testing.T) {
-	options := telemetrytest.EnvOptions()
-	options.ClickHouseMemory = volumeClickHouseMemory
-	store := migratedStoreWith(t, options)
+	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	f := newTimelineFixture(t)
 	f.issue("TL-96", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-96", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 96, "to": "TL-96"})
@@ -73,7 +71,7 @@ func TestIssueCIWaitReadsWithinReaderLimitsAtVolume(t *testing.T) {
 
 	const query = "SELECT project, issue_key, repo, number, head_sha, job_id, status FROM events.issue_ci_jobs(project = 'TL', issue_key = 'TL-96')"
 	const want = "TL\tTL-96\ta/target\t96\tffffffffffffffffffffffffffffffffffffffff\t9000001\tcompleted"
-	if got := timelineRows(t, store, query); got != want {
+	if got := store.Query(t, telemetrytest.DispatchReader, query); got != want {
 		t.Fatalf("target job = %q, want %q", got, want)
 	}
 	pruned := timedRead(t, store, telemetrytest.DispatchReader, query)

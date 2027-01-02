@@ -108,15 +108,17 @@ func connectWhenUp(t *testing.T, server, seed string, options ...natsgo.Option) 
 	return conn
 }
 
-func (r *calloutRig) connectService(t *testing.T, server, queue string, options ...natsgo.Option) {
+func (r *calloutRig) connectService(t *testing.T, server, queue string, options ...natsgo.Option) *atomic.Int64 {
 	t.Helper()
 	conn := connectWhenUp(t, server, r.serviceSeed, options...)
-	_, err := conn.QueueSubscribe(calloutSubject, queue, r.answering(t))
+	answered := new(atomic.Int64)
+	_, err := conn.QueueSubscribe(calloutSubject, queue, r.answering(t, answered))
 	require.NoError(t, err)
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+	return answered
 }
 
-func (r *calloutRig) answering(t *testing.T) natsgo.MsgHandler {
+func (r *calloutRig) answering(t *testing.T, answered *atomic.Int64) natsgo.MsgHandler {
 	var mu sync.Mutex
 	held, ending := 0, false
 	t.Cleanup(func() {
@@ -149,7 +151,9 @@ func (r *calloutRig) answering(t *testing.T) natsgo.MsgHandler {
 		}
 		if err := r.answer(m, sealed); err != nil {
 			t.Error(err)
+			return
 		}
+		answered.Add(1)
 	}
 }
 
@@ -251,7 +255,11 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 
 		t.Run("a token client is placed in the global account and its grant holds", func(t *testing.T) {
 			before := rig.requests.Load()
-			client, errs := connect(t, uri, "", natsgo.Token(sessionToken))
+			errs := make(chan error, 16)
+			client, err := testnats.ConnectSeed(t, uri, "", natsgo.Token(sessionToken),
+				natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
+			require.NoError(t, err)
+			t.Cleanup(client.Close)
 			rig.requireRequests(t, before+1, "a client that is no static user is sent to the callout")
 			sub, err := client.SubscribeSync(deliverS1)
 			require.NoError(t, err)

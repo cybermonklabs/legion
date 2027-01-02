@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ const fileAtCommit = "89abcdef0123456789abcdef0123456789abcdef"
 type fileAtRequest struct {
 	Query     string            `json:"query"`
 	Variables map[string]string `json:"variables"`
+	raw       string
 }
 
 func fileAtServer(t *testing.T, status int, body string, sent *[]string, requests *[]fileAtRequest) *Client {
@@ -31,6 +33,7 @@ func fileAtServer(t *testing.T, status int, body string, sent *[]string, request
 		if err := json.Unmarshal(raw, &request); err != nil {
 			t.Errorf("decode the request %q: %v", raw, err)
 		}
+		request.raw = string(raw)
 		*requests = append(*requests, request)
 		w.WriteHeader(status)
 		w.Write([]byte(body))
@@ -45,6 +48,11 @@ func blobOf(commit, text string) map[string]any {
 
 func answerOf(t *testing.T, repository any, errs []any) string {
 	t.Helper()
+	if fields, found := repository.(map[string]any); found {
+		if _, named := fields["databaseId"]; !named {
+			fields["databaseId"] = 3130
+		}
+	}
 	answer := map[string]any{"data": map[string]any{"repository": repository}}
 	if errs != nil {
 		answer["errors"] = errs
@@ -203,5 +211,85 @@ func TestFileAtRefsRefusesAnAnswerPastItsBound(t *testing.T) {
 	var tooLarge *ResponseTooLargeError
 	if !errors.As(err, &tooLarge) {
 		t.Fatalf("FileAtRefs read an answer of %d bytes: %v, want a *ResponseTooLargeError", limit+1, err)
+	}
+}
+
+func TestFileAtRefsSendsEveryCandidateInItsExactBody(t *testing.T) {
+	t.Parallel()
+	read := func(candidates []RefFile) string {
+		t.Helper()
+		last := len(candidates) - 1
+		var sent []string
+		var requests []fileAtRequest
+		client := fileAtServer(t, http.StatusOK, answerOf(t, map[string]any{"c" + strconv.Itoa(last): blobOf(fileAtCommit, "x\n")}, nil), &sent, &requests)
+		found, err := client.FileAtRefs(t.Context(), InstallationCredential("ghs_installation"), "acme", "web", candidates)
+		if err != nil || found.Candidate != last || len(requests) != 1 {
+			t.Fatalf("FileAtRefs = %+v, %v over %d requests; want candidate %d in one", found, err, len(requests), last)
+		}
+		return requests[0].raw
+	}
+	const one = `{"query":"query GitHubSnippet($owner: String!, $name: String!, $e0: String!, $p0: String!) { repository(owner: $owner, name: $name) { databaseId visibility c0: object(expression: $e0) { ... on Commit { oid file(path: $p0) { object { ... on Blob { byteSize isBinary isTruncated text } } } } } } }","variables":{"e0":"feature","name":"web","owner":"acme","p0":"a\u003cb\u003e\u0026c.go"}}`
+	if got := read([]RefFile{{Ref: "feature", Path: "a<b>&c.go"}}); got != one {
+		t.Errorf("FileAtRefs of one candidate sent %s, want exactly %s", got, one)
+	}
+	const twelve = `{"e0":"r0","e1":"r1","e10":"r10","e11":"r11","e2":"r2","e3":"r3","e4":"r4","e5":"r5","e6":"r6","e7":"r7","e8":"r8","e9":"r9","name":"web","owner":"acme","p0":"f0","p1":"f1","p10":"f10","p11":"","p2":"f2","p3":"f3","p4":"f4","p5":"f5","p6":"f6","p7":"f7","p8":"f8","p9":"f9"}}`
+	body := read([]RefFile{
+		{Ref: "r0", Path: "f0"},
+		{Ref: "r1", Path: "f1"},
+		{Ref: "r2", Path: "f2"},
+		{Ref: "r3", Path: "f3"},
+		{Ref: "r4", Path: "f4"},
+		{Ref: "r5", Path: "f5"},
+		{Ref: "r6", Path: "f6"},
+		{Ref: "r7", Path: "f7"},
+		{Ref: "r8", Path: "f8"},
+		{Ref: "r9", Path: "f9"},
+		{Ref: "r10", Path: "f10"},
+		{Ref: "r11", Path: ""},
+	})
+	if _, got, _ := strings.Cut(body, `,"variables":`); got != twelve {
+		t.Errorf("FileAtRefs of twelve candidates sent the variables %s, want exactly %s", got, twelve)
+	}
+}
+
+func TestAnAnswerWithoutTheRepositorysIDConfirmsNoRepository(t *testing.T) {
+	t.Parallel()
+	as := InstallationCredential("ghs_installation")
+	for _, row := range []struct {
+		name, body string
+		read       func(*Client) (Repository, error)
+	}{
+		{"FileAtRefs", answerOf(t, map[string]any{"databaseId": nil, "visibility": "PUBLIC", "c0": blobOf(fileAtCommit, "package main\n")}, nil),
+			func(c *Client) (Repository, error) {
+				found, err := c.FileAtRefs(t.Context(), as, "acme", "web", []RefFile{{Ref: "main", Path: "main.go"}})
+				return found.Repository, err
+			}},
+		{"RepositoryAuthority", `{"data":{"repository":{"databaseId":null,"visibility":"PUBLIC"}}}`,
+			func(c *Client) (Repository, error) { return c.RepositoryAuthority(t.Context(), as, "acme", "web") }},
+		{"RepositoryAuthorityREST", `{"visibility":"public"}`,
+			func(c *Client) (Repository, error) { return c.RepositoryAuthorityREST(t.Context(), as, "acme", "web") }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, row.body) })
+			if got, err := row.read(client); !errors.Is(err, ErrNoRepositoryID) || !errors.Is(err, ErrRepositoryUnreadable) {
+				t.Errorf("%s = %+v, %v; want ErrNoRepositoryID, which is an ErrRepositoryUnreadable", row.name, got, err)
+			}
+		})
+	}
+}
+
+func TestRepositoryAuthoritySendsItsExactBody(t *testing.T) {
+	t.Parallel()
+	var sent []string
+	var requests []fileAtRequest
+	client := fileAtServer(t, http.StatusOK, `{"data":{"repository":{"databaseId":3130,"visibility":"PUBLIC"}}}`, &sent, &requests)
+	got, err := client.RepositoryAuthority(t.Context(), InstallationCredential("ghs_installation"), "acme", "widgets")
+	if err != nil || got != (Repository{ID: 3130, Visibility: "PUBLIC"}) || len(requests) != 1 {
+		t.Fatalf("RepositoryAuthority = %+v, %v over %d requests; want public repository 3130 in one", got, err, len(requests))
+	}
+	const want = `{"query":"query GitHubSnippetAuthority($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId visibility } }","variables":{"name":"widgets","owner":"acme"}}`
+	if requests[0].raw != want {
+		t.Errorf("RepositoryAuthority sent %s, want exactly %s", requests[0].raw, want)
 	}
 }

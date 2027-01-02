@@ -42,22 +42,22 @@ func TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, ok := g.r.recorded(workerToken); !ok {
-				t.Fatal("the tester is not in the watch before its Suspend")
+				t.Fatal("the tester is not in the watch before its Stop")
 			}
 			began := time.Now()
-			err := g.r.Suspend(g.ctx, loc)
+			err := g.r.Stop(g.ctx, loc)
 			took := time.Since(began)
 			if err != nil {
-				t.Fatalf("Suspend of a role whose launcher never connected = %v after %s, want nil at once", err, took)
+				t.Fatalf("Stop of a role whose launcher never connected = %v after %s, want nil at once", err, took)
 			}
 			if took >= g.opts.BootTimeout {
-				t.Fatalf("Suspend of a role whose launcher never connected took %s, want an answer before the boot timeout %s", took, g.opts.BootTimeout)
+				t.Fatalf("Stop of a role whose launcher never connected took %s, want an answer before the boot timeout %s", took, g.opts.BootTimeout)
 			}
 			if _, ok := g.r.recorded(workerToken); ok {
-				t.Fatal("Suspend returned with the tester still in the watch")
+				t.Fatal("Stop returned with the tester still in the watch")
 			}
 			if frames := g.sent(workerToken); len(frames) != 0 {
-				t.Fatalf("Suspend sent %v, want nothing: no launcher connected", frames)
+				t.Fatalf("Stop sent %v, want nothing: no launcher connected", frames)
 			}
 		})
 	}
@@ -67,8 +67,8 @@ func TestSuspendOfAPodWhoseLauncherDialsAMovedStreamIsRefusedAtOnce(t *testing.T
 	t.Parallel()
 	g, loc := movedStreamRig(t)
 	began := time.Now()
-	err := g.r.Suspend(g.ctx, loc)
-	wantMovedStreamRefusal(t, g, loc, "Suspend", err, time.Since(began))
+	err := g.r.Stop(g.ctx, loc)
+	wantMovedStreamRefusal(t, g, loc, "Stop", err, time.Since(began))
 }
 
 func TestReleaseOfAPodWhoseLauncherDialsAMovedStreamIsRefusedAtOnce(t *testing.T) {
@@ -155,14 +155,14 @@ func TestSuspendOfAConnectedLauncherStillWaitsForTheStop(t *testing.T) {
 				edit(g, loc)
 			}
 			answered := make(chan error, 1)
-			go func() { answered <- g.r.Suspend(context.WithoutCancel(g.ctx), loc) }()
+			go func() { answered <- g.r.Stop(context.WithoutCancel(g.ctx), loc) }()
 			g.eventually("the stop to reach the launcher", func() bool { return stopsSent(g, workerToken) == 1 })
 			if testwait.Holds(testwait.Bounded(t, 300*time.Millisecond, time.Second), testwait.Poll, func() bool { return len(answered) > 0 }) {
-				t.Fatalf("Suspend returned %v before the launcher answered its stop", <-answered)
+				t.Fatalf("Stop returned %v before the launcher answered its stop", <-answered)
 			}
 			release()
-			if err := testwait.Receive(t, "Suspend's answer once the launcher answered its stop", answered); err != nil {
-				t.Fatalf("Suspend after the launcher answered = %v", err)
+			if err := testwait.Receive(t, "Stop's answer once the launcher answered its stop", answered); err != nil {
+				t.Fatalf("Stop after the launcher answered = %v", err)
 			}
 			if got := stopsSent(g, workerToken); got != 1 {
 				t.Fatalf("%d stops sent, want the one", got)
@@ -179,4 +179,29 @@ func stopsSent(g *rig, token claim.Token) int {
 		}
 	}
 	return n
+}
+
+// The launcher took the stop, and its connection drops before it answers. Nothing says then that the
+// process has ended, so the daemon has to ask the launcher again once it is back.
+func TestAStopWhoseLauncherDropsBeforeItsAnswerIsNotTakenAsTheEnd(t *testing.T) {
+	t.Parallel()
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) })
+	g := newRig(t, nil, withHeldStops(held))
+	loc := g.spawn(workerSpec(t))
+	answered := make(chan error, 1)
+	go func() { answered <- g.r.Stop(context.WithoutCancel(g.ctx), loc) }()
+	g.eventually("the stop to reach the launcher", func() bool { return stopsSent(g, workerToken) == 1 })
+	dropLauncher(t, g, workerToken)
+	if err := testwait.Receive(t, "the answer of the stop", answered); err == nil {
+		t.Fatal("the stop was answered as done, and its launcher never said that the process has ended")
+	}
+
+	again := redial(t, g, workerToken, loc.Sandbox.Generation, false)
+	if err := g.r.Stop(g.ctx, loc); err != nil {
+		t.Fatalf("the stop on the new connection: %v", err)
+	}
+	if got := again.commands(); got != "stop 1" {
+		t.Fatalf("the launcher that came back was sent %q, want the stop again", got)
+	}
 }

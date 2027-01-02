@@ -37,12 +37,11 @@ var repos = []string{"acme/infra-platform", "acme/infra-api", "acme/infra-web"}
 var actor = model.Actor{Kind: "system", ID: "legionbench"}
 
 type Spec struct {
-	Now       time.Time
-	Seed      uint64
-	Scale     float64
-	TenTimes  bool
-	StateURL  string
-	FirstRead bool
+	Now      time.Time
+	Seed     uint64
+	Scale    float64
+	TenTimes bool
+	StateURL string
 }
 
 func (s Spec) scaled(count float64, floor int) int {
@@ -54,10 +53,7 @@ type Counts map[string]int64
 var countedTables = []string{
 	"projects", "issues", "events", "handoffs", "legion_observations", "legion_settings",
 	"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "session_titles", "issue_sessions",
-	"issue_facts", "issue_facts_computed", "delivery_changes_pending",
 }
-
-var consumerTables = []string{"issue_facts", "issue_filings", "issue_facts_cursor", "issue_facts_computed", "delivery_changes_pending"}
 
 func Load(ctx context.Context, database *store.Store, spec Spec, logf func(format string, args ...any)) (Counts, error) {
 	switch {
@@ -70,15 +66,6 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	}
 	spec.Now = spec.Now.UTC()
 	pool := database.Pool
-	if spec.FirstRead {
-		held, err := existingTables(ctx, pool, []string{"issue_facts", "issue_facts_computed"})
-		if err != nil {
-			return nil, err
-		}
-		if len(held) != 2 {
-			return nil, fmt.Errorf("a FirstRead load is for the server's first whole read of the Legion facts, and this database holds only %v of issue_facts and issue_facts_computed", held)
-		}
-	}
 	if err := checkEmpty(ctx, pool); err != nil {
 		return nil, err
 	}
@@ -98,7 +85,7 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	if err := settleNumbers(ctx, pool, []string{Project}); err != nil {
 		return nil, err
 	}
-	if err := resetConsumers(ctx, pool); err != nil {
+	if err := keywordFillCaughtUp(ctx, pool); err != nil {
 		return nil, err
 	}
 	if err := analyzeLoaded(ctx, pool); err != nil {
@@ -108,10 +95,6 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	counts, err := count(ctx, pool)
 	if err != nil {
 		return nil, err
-	}
-	if spec.FirstRead && (counts["issue_facts"] != 0 || counts["issue_facts_computed"] != 0) {
-		return nil, fmt.Errorf("a FirstRead load leaves issue_facts empty and no build in issue_facts_computed, and the load ends with %d and %d rows",
-			counts["issue_facts"], counts["issue_facts_computed"])
 	}
 	return counts, nil
 }
@@ -134,30 +117,18 @@ func analyzeLoaded(ctx context.Context, pool *store.Pool) error {
 }
 
 func checkEmpty(ctx context.Context, pool *store.Pool) error {
-	var projects, issues, pullRequests, runs int64
+	var projects, issues, pullRequests, runs, deploys int64
 	if err := pool.QueryRow(ctx, `
 		select (select count(*) from projects), (select count(*) from issues),
-		       (select count(*) from delivery_pull_requests), (select count(*) from delivery_runs)
-	`).Scan(&projects, &issues, &pullRequests, &runs); err != nil {
+		       (select count(*) from delivery_pull_requests), (select count(*) from delivery_runs),
+		       (select count(*) from deploys)
+	`).Scan(&projects, &issues, &pullRequests, &runs, &deploys); err != nil {
 		return fmt.Errorf("read whether the database is empty: %w", err)
 	}
-	if projects+issues+pullRequests+runs > 0 {
-		return fmt.Errorf("the database holds %d projects, %d issues, %d pull requests and %d runs: load into a database the server migrated and nothing wrote", projects, issues, pullRequests, runs)
+	if projects+issues+pullRequests+runs+deploys > 0 {
+		return fmt.Errorf("the database holds %d projects, %d issues, %d pull requests, %d runs and %d deploys: load into a database the server migrated and nothing wrote", projects, issues, pullRequests, runs, deploys)
 	}
 	return nil
-}
-
-func resetConsumers(ctx context.Context, pool *store.Pool) error {
-	held, err := existingTables(ctx, pool, consumerTables)
-	if err != nil {
-		return err
-	}
-	if len(held) > 0 {
-		if _, err := pool.Exec(ctx, `truncate `+strings.Join(held, ", ")); err != nil {
-			return fmt.Errorf("reset the Legion facts consumer (%s): %w", strings.Join(held, ", "), err)
-		}
-	}
-	return keywordFillCaughtUp(ctx, pool)
 }
 
 func keywordFillCaughtUp(ctx context.Context, pool *store.Pool) error {
@@ -190,7 +161,7 @@ func settleNumbers(ctx context.Context, pool *store.Pool, projects []string) err
 
 func existingTables(ctx context.Context, pool *store.Pool, tables []string) ([]string, error) {
 	rows, err := pool.Query(ctx, `
-		select name from unnest($1::text[]) with ordinality as given(name, position)
+		select position from unnest($1::text[]) with ordinality as given(name, position)
 		where to_regclass(name) is not null order by position`, tables)
 	if err != nil {
 		return nil, fmt.Errorf("read which tables the database holds: %w", err)
@@ -198,11 +169,11 @@ func existingTables(ctx context.Context, pool *store.Pool, tables []string) ([]s
 	defer rows.Close()
 	var held []string
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var position int
+		if err := rows.Scan(&position); err != nil {
 			return nil, fmt.Errorf("read which tables the database holds: %w", err)
 		}
-		held = append(held, name)
+		held = append(held, tables[position-1])
 	}
 	return held, rows.Err()
 }
@@ -250,7 +221,7 @@ func ServerBuild(ctx context.Context, url string) (string, error) {
 		return "", fmt.Errorf("read the server's health: %w", err)
 	}
 	if health.Commit == "" {
-		return "", errors.New("the server answers no commit: build it with -ldflags \"-X main.buildCommit=<commit>\", since an unstamped binary is a build of its own process and its record of the whole read names no commit")
+		return "", errors.New("the server answers no commit: build it with -ldflags \"-X main.buildCommit=<commit>\", so that the arm's summary names its build")
 	}
 	return health.Commit, nil
 }

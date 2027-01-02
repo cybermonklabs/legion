@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Two copies of one program that follow under the same name can tell which of them is to hand on messages. With `NewerWanted`, a session of the Go library asks the read service in each heartbeat whether a newer copy runs, `NewerCopy` answers it, and the log names the other copy as this one stands back and as it goes on. Sessions that don't ask see no change.
+time: 2027-01-02T02:15:00Z
+custom:
+  Issue: INFRA-9590

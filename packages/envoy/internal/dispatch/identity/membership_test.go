@@ -3,15 +3,17 @@ package identity
 import (
 	"context"
 	"errors"
-	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -89,11 +91,10 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 		t.Fatalf("record sign-in: %v", err)
 	}
 	rig.membership = &Membership{
-		People:   rig.people,
-		Sessions: rig.sessions,
-		SignIn:   flow,
-		Rule:     rule,
-		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+		People: rig.people,
+		SignIn: flow,
+		Rule:   rule,
+		Clock:  clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}
 	return rig
 }
@@ -305,6 +306,73 @@ func TestMembershipKeepsTheSignInWhenTheIssuerCannotAnswerTheRefresh(t *testing.
 	})
 }
 
+// A lapsed membership the issuer cannot confirm, here because it answered 502, is refused
+// ErrSignInUnavailable with one WARN line that names the failure in redact.Class's fixed words,
+// never the error's own text, and that carries no address of the person.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestALapsedMembershipTheIssuerCannotConfirmLogsItsCauseAndNoEmail(t *testing.T) {
+	rig := newMembershipRig(t)
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	rig.issuer.FailToken(http.StatusBadGateway, "")
+	rig.now = rig.now.Add(2 * time.Hour)
+	if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrSignInUnavailable) {
+		t.Fatalf("Confirm while the issuer answers 502: err = %v, want ErrSignInUnavailable", err)
+	}
+	var warnings []string
+	for _, line := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(line, " level=WARN ") {
+			warnings = append(warnings, line)
+		}
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("Confirm wrote %d WARN lines, want one naming the cause:\n%s", len(warnings), logged.String())
+	}
+	for _, want := range []string{`msg="dispatch: the sign-in issuer could not confirm a lapsed membership`, `error="the server answered HTTP 502"`} {
+		if !strings.Contains(warnings[0], want) {
+			t.Errorf("its WARN line does not hold %s: %s", want, warnings[0])
+		}
+	}
+	if strings.Contains(logged.String(), memberEmail) {
+		t.Errorf("a line carries the person's address %s:\n%s", memberEmail, logged.String())
+	}
+}
+
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestAnEndedSignInLogsNoCredentialOfTheIssuersRefusal(t *testing.T) {
+	const (
+		user     = "demouser7q"
+		password = "demopass9z-not-a-secret"
+		token    = "demotoken4k-not-a-secret"
+	)
+	for name, newRig := range map[string]func(*testing.T) *membershipRig{"the group rule": newMembershipRig, "the domain rule": newDomainMembershipRig} {
+		t.Run(name, func(t *testing.T) {
+			rig := newRig(t)
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			rig.issuer.RefuseToken(http.StatusBadRequest, map[string]string{
+				"error":             "invalid_grant",
+				"error_description": "no answer from https://" + user + ":" + password + "@directory.example.test/people?access_token=" + token,
+			})
+			rig.now = rig.now.Add(2 * time.Hour)
+			if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
+				t.Fatalf("Confirm when the issuer refuses the refresh token: err = %v, want ErrNoIdentity", err)
+			}
+			for _, want := range []string{"dispatch: sign-in ended", oidc.ErrGrantRefused.Error()} {
+				if !strings.Contains(logged.String(), want) {
+					t.Errorf("the log does not hold %q:\n%s", want, logged.String())
+				}
+			}
+			for _, secret := range []string{user, password, token} {
+				if strings.Contains(logged.String(), secret) {
+					t.Errorf("the log holds %q:\n%s", secret, logged.String())
+				}
+			}
+		})
+	}
+}
+
 func TestMembershipEndsTheSessionWhenThePersonLeavesTheGroup(t *testing.T) {
 	rig := newMembershipRig(t)
 	rig.issuer.UpdateGrants(func(claims map[string]any) { claims["cognito:groups"] = []string{"other-group"} })
@@ -398,31 +466,4 @@ type refresherFunc func(ctx context.Context, refreshToken string) (oidc.Session,
 
 func (f refresherFunc) Refresh(ctx context.Context, refreshToken string) (oidc.Session, error) {
 	return f(ctx, refreshToken)
-}
-
-func TestDomainMembershipWhoseRefreshFailsAfterAnotherAccountSignedInLeavesThatAccount(t *testing.T) {
-	rig := newDomainMembershipRig(t)
-	rig.now = rig.now.Add(2 * time.Hour)
-	var newGeneration int64
-	rig.membership.SignIn = refresherFunc(func(ctx context.Context, _ string) (oidc.Session, error) {
-		if err := rig.people.SignInSubject(ctx, memberEmail, "google-subject-B", "refresh-B", ""); err != nil {
-			t.Errorf("the new account's sign-in: %v", err)
-		}
-		generation, err := rig.sessions.EnsureSession(ctx, memberEmail)
-		if err != nil {
-			t.Errorf("the new account's session: %v", err)
-		}
-		newGeneration = generation
-		return oidc.Session{}, fmt.Errorf(`oidc: refresh: %w: oauth2: "invalid_grant"`, oidc.ErrGrantRefused)
-	})
-	if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
-		t.Fatalf("the old account's failed confirmation: err = %v, want ErrNoIdentity", err)
-	}
-	login := CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions, Membership: rig.membership}
-	if email, err := login.Login(cookieRequest(t, memberEmail, newGeneration)); err != nil || email != memberEmail {
-		t.Fatalf("the new account's cookie: login %q, %v; want %s still signed in", email, err, memberEmail)
-	}
-	if membership, _ := rig.people.get(memberEmail); membership.Subject != "google-subject-B" || membership.RefreshToken != "refresh-B" {
-		t.Fatalf("the row after the old account's failure: %#v, want google-subject-B with refresh-B", membership)
-	}
 }

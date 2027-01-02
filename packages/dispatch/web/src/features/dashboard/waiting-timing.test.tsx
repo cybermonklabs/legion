@@ -1,23 +1,4 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, useQuery } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
-import { MemoryRouter } from "react-router-dom";
-
-import { holdNotifications } from "../../__tests__/commits";
-import { displayTree } from "../../__tests__/display-trees";
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import {
-  answerArtifactReviews,
-  answerAskAnswers,
-  answerAskHandOns,
-} from "../../__tests__/send-answers";
-import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
-import { legionIssueQuery } from "../../api/legion-issue";
-import { handoffsQuery, myRepliesKey } from "../../api/queries";
 import type {
   Comment,
   DecisionEntry,
@@ -28,7 +9,27 @@ import type {
   IssueDetails,
   LegionIssueResponse,
   MyRepliesResponse,
-} from "../../api/types";
+} from "@legion/contracts";
+import { QueryClient, useQuery } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { holdNotifications } from "../../__tests__/commits";
+import { displayTree } from "../../__tests__/display-trees";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
+import {
+  answerArtifactReviews,
+  answerAskAnswers,
+  answerAskHandOns,
+} from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api } from "../../api/client";
+import { legionIssueQuery } from "../../api/legion-issue";
+import { handoffsQuery, myRepliesKey } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { ASK_HAND_ON_WORDS } from "../ask-body/ask-body-words";
 import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
 import { decisionHeading } from "../issue/decision-heading";
@@ -38,7 +39,7 @@ import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { PublishedReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
@@ -138,21 +139,19 @@ function serve(store: Store): void {
     spyOn(api, "listMyReplies").mockImplementation(async () => store.replies),
     spyOn(api, "getComment").mockImplementation(async () => {
       throw new Error("no thread read here");
-    }),
-    spyOn(api, "getMessage").mockImplementation(async () => {
-      throw new Error("no thread read here");
     })
   );
 }
 
-function HeaderCount(): ReactNode {
-  return <output data-testid="header-count">{useWaitingItems(KEY).items.length}</output>;
+function HeaderCount({ trees }: { trees: boolean }): ReactNode {
+  return <output data-testid="header-count">{useWaitingItems(KEY, { trees }).items.length}</output>;
 }
 
 const mismatches: string[] = [];
 
 function Harness({ store, page }: { store: Store; page: "new" | "today" }): ReactNode {
-  const { items } = useWaitingItems(KEY);
+  const trees = page === "new";
+  const { items } = useWaitingItems(KEY, { trees });
   const names = useDashboardNames(store.issue, {
     references: [],
     settled: false,
@@ -172,7 +171,7 @@ function Harness({ store, page }: { store: Store; page: "new" | "today" }): Reac
   }
   return (
     <PublishedReferenceNames published={names.published}>
-      <HeaderCount />
+      <HeaderCount trees={trees} />
       <WaitingList
         drawn={drawn}
         issue={store.issue}
@@ -186,14 +185,17 @@ function Harness({ store, page }: { store: Store; page: "new" | "today" }): Reac
   );
 }
 
-function draw(store: Store, page: "new" | "today" = "new") {
+function draw(
+  store: Store,
+  page: "new" | "today" = "new",
+  client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  })
+) {
   serve(store);
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   spies.push(reload);
   mismatches.length = 0;
-  const client = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
   const view = render(
     <MemoryRouter>
       <AppProviders client={client}>
@@ -312,13 +314,13 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
         .mockImplementation(async () => store.decisions)
     );
     void client.invalidateQueries({ queryKey: ["decisions", KEY] });
-    const item = screen.getByTestId(`dashboard-item-decision-${blockId}`);
+    const item = screen.getByTestId(`dashboard-item-decision-${decision.node.id}`);
     await userEvent.setup().click(within(item).getByRole("button", { name: "Keep" }));
     await act(async () => {
       read.resolve(stillWaiting);
     });
     await expectCount(before.length - 1);
-    expect(screen.queryByTestId(`dashboard-item-decision-${blockId}`)).toBeNull();
+    expect(screen.queryByTestId(`dashboard-item-decision-${decision.node.id}`)).toBeNull();
     expect(mismatches).toEqual([]);
   } finally {
     view.unmount();
@@ -387,11 +389,81 @@ test("Send hands the focus on once its write lands", async () => {
     await act(async () => read.resolve({ ...store.replies, rows: [] }));
     await expectCount(0);
     await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
   } finally {
     save.resolve();
     read.resolve(store.replies);
     view.unmount();
+    stopFixup();
+  }
+});
+
+test.each([
+  "an earlier read of the replies was paused at its landing",
+  "its own read of the replies got no answer",
+])("Send hands the focus on when %s, more than a minute later", async (reads) => {
+  const user = userEvent.setup();
+  const store = questions(0);
+  const row = fixtures().replies.rows?.find((entry) => entry.kind === "comment");
+  const comment = store.changes[0];
+  if (row === undefined || comment === undefined) throw new Error("Missing comment thread");
+  store.replies = { ...store.replies, rows: [row] };
+  const root = { ...comment, author: row.root_author ?? comment.author, id: row.thread_id };
+  const { client, view } = draw(
+    store,
+    "today",
+    new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    })
+  );
+  spies.push(
+    spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
+    spyOn(api, "createComment").mockImplementation(async (_key, input) => {
+      if (input.body === undefined) throw new Error("Missing reply body");
+      return { ...root, body: input.body, id: "my-reply", reply_to: root.id };
+    }),
+    spyOn(api, "listAgents").mockResolvedValue([])
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const item = await screen.findByTestId(`dashboard-item-thread-${row.thread_id}`);
+    await user.type(await within(item).findByRole("textbox"), "Thanks for checking.");
+    const send = within(item).getByRole("button", { name: "Send" });
+    act(() => send.focus());
+    const read = client.getQueryCache().findAll({ queryKey: myRepliesKey, type: "active" })[0];
+    if (read === undefined) throw new Error("no replies read is drawn");
+    const paused = reads.startsWith("an earlier");
+    const answered = { ...store.replies, rows: [] };
+    if (paused) {
+      await pauseRead(client, read.queryKey);
+      store.replies = answered;
+    } else {
+      spies.push(
+        spyOn(api, "listMyReplies").mockRejectedValueOnce(new ApiError(503, { error: "down" }))
+      );
+    }
+    jest.useFakeTimers();
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(90_000, 5_000);
+    expect(api.createComment).toHaveBeenCalledTimes(1);
+    expect(item).toBeInTheDocument();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(client.getQueryState(read.queryKey)?.fetchStatus).toBe(paused ? "paused" : "idle");
+    expect(client.getQueryState(read.queryKey)?.status).toBe(paused ? "success" : "error");
+
+    if (paused) resumeReads();
+    else {
+      store.replies = answered;
+      await act(async () => client.invalidateQueries({ queryKey: myRepliesKey }));
+    }
+    await tick(2_000);
+    expect(item).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
+  } finally {
+    resumeReads();
+    realClock();
+    view.unmount();
+    client.clear();
     stopFixup();
   }
 });
@@ -440,12 +512,58 @@ test("Send whose reply lands past the write deadline hands the focus on once the
     await act(async () => read.resolve({ ...store.replies, rows: [] }));
     await tick(2_000);
     expect(item).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
   } finally {
     save.resolve();
     read.resolve(store.replies);
     realClock();
     view.unmount();
+    stopFixup();
+  }
+});
+
+test("Hand this question to hands the focus on when an earlier read of the asks was paused at its landing", async () => {
+  const user = userEvent.setup();
+  const store = questions(1);
+  const ask = store.asks[0] as IssueAskRow;
+  const { client, view } = draw(
+    store,
+    "today",
+    new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    })
+  );
+  const handOn = answerAskHandOns().mockResolvedValue(undefined as never);
+  spies.push(spyOn(api, "listUsers").mockResolvedValue([{ login: "bob" }]), handOn);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const picker = await screen.findByRole("button", { name: "More actions" });
+    act(() => picker.focus());
+    await user.keyboard("{Enter}");
+    const item = await screen.findByRole("menuitem", { name: "Hand this question to…" });
+    act(() => item.focus());
+    await user.keyboard("{Enter}");
+    const people = await screen.findByRole("dialog", { name: ASK_HAND_ON_WORDS.hand_to });
+    const bob = await within(people).findByRole("option", { name: "bob" });
+    act(() => bob.focus());
+    const read = client.getQueryCache().findAll({ queryKey: ["asks"], type: "active" })[0];
+    if (read === undefined) throw new Error("no asks read is drawn");
+    await pauseRead(client, read.queryKey);
+    store.asks = [{ ...ask, waiting_on_person: "bob" }];
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(handOn).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(picker).toHaveFocus();
+
+    resumeReads();
+    await expectCount(0);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+  } finally {
+    resumeReads();
+    view.unmount();
+    client.clear();
     stopFixup();
   }
 });
@@ -468,7 +586,7 @@ test("Hand this question to hands the focus on once its write lands", async () =
     await user.click(picker);
     await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
     const people = await screen.findByRole("dialog", { name: ASK_HAND_ON_WORDS.hand_to });
-    await user.click(await within(people).findByRole("button", { name: /^bob\b/ }));
+    await user.click(await within(people).findByRole("option", { name: "bob" }));
     await waitFor(() => expect(handOn).toHaveBeenCalledTimes(1));
     const reread = spyOn(api, "listIssueAsks").mockReturnValue(read.promise);
     await afterFrameAndTasks();
@@ -835,7 +953,7 @@ test("a decision the next decisions read answers unchanged at another place keep
     words: "Chosen so a thread with two unread replies is one item.",
   });
   store.decisions = structuredClone({ ...store.decisions, entries: [...entries, gone] });
-  const testId = (entry: DecisionEntry) => `dashboard-item-decision-${decisionBlockId(entry)}`;
+  const testId = (entry: DecisionEntry) => `dashboard-item-decision-${entry.node.id}`;
   const oldWords = "Chosen so the first screen holds the newest five.";
   const newWords = "Chosen so the first screen holds the five newest items.";
   const unchangedWords = "Chosen so the count and the list agree.";

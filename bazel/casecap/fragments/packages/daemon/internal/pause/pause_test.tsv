@@ -1,7 +1,6 @@
-["TestADaemonThatCannotHoldAPauseRefusesItNamingTheSetting"]	300
 ["TestAPauseHookThatLandsInsideARefreshKeepsThePausesEffectsOwed"]	300
-["TestAPauseStopsAKeyedClaimNamesItInItsRow"]	300
-["TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey"]	300
+["TestAPauseKeepsAKeyedClaimAndItsRolesOwnClaim"]	300
+["TestAPauseKeepsALiveClaimOfAnotherProjectsIssue"]	300
 ["TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork"]	300
 ["TestAPauseWithNoReasonIsRefused"]	300
 ["TestAProjectPauseTakesTheFactLockInTheFactsClass"]	300
@@ -12,5 +11,4 @@
 ["TestASecondPauseIsRefusedWithThePauseThatStands"]	300
 ["TestLoadAndRefreshFollowAPauseAnotherDaemonMade"]	300
 ["TestTheControllersPauseAndResumeSetAndClearTheFlag"]	300
-["TestTheOperatorsActsTellTheControllerOnlyWhileOneIsRegistered"]	300
 ["TestThePauseAndTheResumeLogTheirLines"]	300

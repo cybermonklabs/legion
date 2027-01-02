@@ -21,10 +21,15 @@
     "ci_repo": {
       "type": "string"
     },
+    "ci_unread": {
+      "description": "True while the check's ci, or the CI of any of its heads, is unread. Left out otherwise.",
+      "type": "boolean"
+    },
     "compared_nothing": {
       "enum": [
         "no_pull_request_or_branch",
         "repository_unreadable",
+        "no_github_reader",
         "read_failed",
         "not_merged",
         "no_pull_request_on_branches"
@@ -57,6 +62,9 @@
     },
     "repo": {
       "type": "string"
+    },
+    "result_count": {
+      "type": "integer"
     },
     "results": {
       "items": {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package outbox
 
 import (
@@ -17,8 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -64,7 +65,7 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	const body = "A new build's mention while an old publisher holds the outbox."
 
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	reader := testnats.Connect(t, url)
 	t.Cleanup(reader.Close)
 	js, err := reader.JetStream(testnats.MaxWait(t))
@@ -102,16 +103,16 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 		}
 	})
 
-	publisher, err := bus.Connect([]string{url})
+	publisher, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the new publisher: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, publisher) })
+	t.Cleanup(func() { envoybustest.Close(t, publisher) })
 	deps := rig.deps(t)
 	deps.Publisher = publisher
 	newOutbox := New(deps)
 	newOutbox.clock = clocktest.New(time.Time{})
-	waits := standbyWaits(newOutbox)
+	waits := standbyWaits(t, newOutbox)
 	standbyListening := newOutbox.afterListening
 	atRest := restReading(t, newOutbox)
 	restListening := newOutbox.afterListening
@@ -149,8 +150,6 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	if !oldSweepOwesMention(t, database.Pool, comment, target) {
 		t.Fatal("the old sweep did not find the new attempt owed after its claim and creation aged past a minute")
 	}
-	// The base's sweep reads the owed predicate and its bound send takes a free attempt's claim.
-	// This models those two steps, then the sender stops after the HTTP send and before settle.
 	tag, err = database.Pool.Exec(ctx, `
 		update comment_deliveries d set claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = 1 and d.state = 'pending'
@@ -209,8 +208,8 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 			t.Fatal("the one-copy oracle accepted the different-key control")
 		}
 		wantIDs := []string{
-			bus.ForwardMsgID(contracts.AgentSendDedupeKey(session, oldKey), contracts.LegacyAgentSubject(session)),
-			bus.ForwardMsgID(contracts.AgentSendDedupeKey(session, wrong), contracts.LegacyAgentSubject(session)),
+			envoybustest.ForwardMsgID(contracts.AgentSendDedupeKey(session, oldKey), contracts.LegacyAgentSubject(session)),
+			envoybustest.ForwardMsgID(contracts.AgentSendDedupeKey(session, wrong), contracts.LegacyAgentSubject(session)),
 		}
 		if len(sends) != 2 || sends[0].key != oldKey || sends[0].answered != sendStored ||
 			sends[1].key != wrong || sends[1].answered != sendStored || !slices.Equal(ids, wantIDs) {
@@ -293,9 +292,6 @@ func oldHoldSend(t *testing.T, endpoint, session, body, key string) {
 	}
 }
 
-// oldHoldListener substitutes only the listener's HTTP/registry. Each send is published to the
-// real stream with the message ID used by AgentSendEnvelope and PublishAckByKeyOn; its response
-// reflects JetStream's actual duplicate acknowledgement. Neither branch decides copies itself.
 func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStreamContext) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -320,7 +316,7 @@ func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStrea
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		key := bus.ForwardMsgID(item.DedupeKey, item.Topic)
+		key := envoybustest.ForwardMsgID(item.DedupeKey, item.Topic)
 		ack, err := js.Publish(item.Topic, data, natsgo.MsgId(key), natsgo.Context(r.Context()))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -342,7 +338,7 @@ func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStrea
 }
 
 func oldHoldOneCopy(sends []standInSend, ids []string, session, oldKey string) error {
-	wantID := bus.ForwardMsgID(contracts.AgentSendDedupeKey(session, oldKey), contracts.LegacyAgentSubject(session))
+	wantID := envoybustest.ForwardMsgID(contracts.AgentSendDedupeKey(session, oldKey), contracts.LegacyAgentSubject(session))
 	if len(sends) != 2 || sends[0].session != session || sends[1].session != session ||
 		sends[0].key != oldKey || sends[1].key != oldKey ||
 		sends[0].answered != sendStored || sends[1].answered != sendDuplicate ||

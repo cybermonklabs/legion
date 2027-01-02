@@ -63,7 +63,6 @@
 ["TestGuestWritesOneUnnamedLineWithTheRisesMemoryWhenNoProcessShowsTheKill"]	300
 ["TestMemoryGuardActsOnANewRiseOnlyAfterTheReadingFellBelowTheMark"]	300
 ["TestMemoryGuardActsOnAnonPagesNotOnACounterAMappedFileRaises"]	300
-["TestMemoryGuardAfterAGiveUpAssessesAtExactlyOnePercent"]	300
 ["TestMemoryGuardAfterAGiveUpAssessesNothingWhileTheReadingMovesByLessThanOnePercent"]	300
 ["TestMemoryGuardAfterAGiveUpChoosesNoProcessItCouldNotRead"]	300
 ["TestMemoryGuardAfterAGiveUpCountsAPidUsedAgainFromZero"]	300
@@ -168,7 +167,6 @@
 ["TestMemoryGuardEndsTheGrownAgentWhereTheWaitPassedAndTheRiseGoesOn"]	300
 ["TestMemoryGuardEndsTheGrownAgentWhereTheWaitPassedWhileFlatCommandsHoldTheFloor"]	300
 ["TestMemoryGuardEndsTheHolderOfAnUnmappedMemfdAtItsSize"]	300
-["TestMemoryGuardEndsTheLargestFirstAtAnIntervalAboveTheWindow"]	300
 ["TestMemoryGuardEndsTheMostGrownFirstAndTheLargestWhereNoneGrew"]	300
 ["TestMemoryGuardEndsTheMostGrownSinceTheKillNextWhereReadingsComeWiderApartThanTheWindow"]	300
 ["TestMemoryGuardEndsTheNextInTheOrderAfterAFall"]	300

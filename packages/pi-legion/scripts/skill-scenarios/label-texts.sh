@@ -14,7 +14,6 @@ tests=(
   "workflow rig_world_test.go TestRigWorld"
   "daemon rig_launch_test.go TestRigLaunch"
   "api rig_plan_test.go TestRigPlanCheck"
-  "daemon rig_daemon_test.go TestRigDaemon"
   "daemon rig_daemon_live_test.go TestRigDaemonLive"
 )
 
@@ -28,6 +27,21 @@ require_tests() {
     fi
   done
   [ "$missing" -eq 0 ] || exit 2
+}
+
+check_built_tests() {
+  local entry pkg name binary listed
+  local -a test_env
+  test_binary_env RIG_TEXTS_REQUEST RIG_TEXTS_ANSWER
+  for entry in "${tests[@]}"; do
+    read -r pkg _ name <<<"$entry"
+    binary=$(require_binary "$pkg") || return
+    listed=$(cd "$daemon/internal/$pkg" && "${test_env[@]}" "$binary" -test.list "^$name\$") || return
+    if ! grep -Fxq -- "$name" <<<"$listed"; then
+      echo "label-texts: $binary has no $name" >&2
+      return 1
+    fi
+  done
 }
 
 require_bin() {
@@ -55,7 +69,7 @@ require_bin() {
 }
 
 tree_key() {
-  local commit changes digest
+  local commit changes digest file
   if ! commit=$(git -C "$label" rev-parse --verify -q HEAD); then
     echo "label-texts: $label is not a git checkout with a commit" >&2
     exit 1
@@ -70,13 +84,31 @@ tree_key() {
   fi
   if ! digest=$(
     cd "$label" || exit 1
-    git diff HEAD --binary || exit 1
+    git diff-index HEAD || exit 1
+    git diff-index -z --name-only --diff-filter=d HEAD |
+      while IFS= read -r -d '' file; do
+        if [ -L "$file" ]; then
+          readlink -n -- "$file" | git hash-object --stdin || exit 1
+        else
+          git hash-object -- "$file" || exit 1
+        fi
+      done || exit 1
     git ls-files -z --others --exclude-standard | xargs -0 -r sha256sum -- || exit 1
   ) || ! digest=$(printf '%s' "$digest" | sha256sum); then
     echo "label-texts: the digest of $label's changes failed, so its tree has no key" >&2
     exit 1
   fi
   echo "$commit-${digest:0:12}"
+}
+
+label_key() {
+  if [ "${RIG_TEXTS_REQUIRE_PREBUILT:-}" = 1 ] && [ -n "${RIG_TEXTS_TREE_KEY:-}" ] &&
+    [ -n "${RIG_TEXTS_PREBUILT_CHECKOUT:-}" ] &&
+    [ "$(cd "$label" && pwd -P)" = "$(cd "$RIG_TEXTS_PREBUILT_CHECKOUT" && pwd -P)" ]; then
+    echo "$RIG_TEXTS_TREE_KEY"
+    return
+  fi
+  tree_key
 }
 
 use_prebuilt() {
@@ -226,13 +258,17 @@ run_daemon() {
 compile() {
   local bin=$1
   cd "$daemon" || return 1
-  go test -c -tags e2e -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api
+  go test -c $("$label/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e,testhooks -count=1 -p 4 -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api
 }
 
 build() {
   local key
-  key=$(tree_key) || exit 1
+  key=$(label_key) || exit 1
   local only_compile=$1
+  if [ "$only_compile" = no ] && [ -z "${LEGION_TEST_PG_DSN:-}" ]; then
+    echo "label-texts: LEGION_TEST_PG_DSN is empty, so the label's default tests would skip their database subtests and still print PASS" >&2
+    exit 2
+  fi
   mkdir -p "$bin_root"
   out="$bin_root/$key"
   if [ "${RIG_TEXTS_REQUIRE_PREBUILT:-}" = 1 ]; then
@@ -265,11 +301,12 @@ build() {
     touch "$bin/built"
     mv -T -- "$bin" "$out" 2>/dev/null || rm -rf -- "$bin"
   fi
+  check_built_tests
   [ "$only_compile" = no ] || return 0
   local entry pkg name
   for entry in "${tests[@]}"; do
     read -r pkg _ name <<<"$entry"
-    [ "$name" = TestRigDaemonLive ] || [ "$name" = TestRigDaemon ] || run_test "$pkg" "$name"
+    [ "$name" = TestRigDaemonLive ] || run_test "$pkg" "$name"
   done
 }
 
@@ -309,7 +346,7 @@ case $verb in
     existing_parent "$2" answer
     request=$(realpath -- "$1")
     answer=$(realpath -m -- "$2")
-    key=$(tree_key) || exit 1
+    key=$(label_key) || exit 1
     out="$bin_root/$key"
     case $verb in
       world) run_test workflow TestRigWorld "$request" "$answer" ;;
@@ -334,7 +371,7 @@ case $verb in
     existing_parent "$2" ready
     existing_parent "$3" status
     existing_parent "$4" record
-    key=$(tree_key) || exit 1
+    key=$(label_key) || exit 1
     out="$bin_root/$key"
     run_daemon "$(realpath -- "$1")" "$(realpath -m -- "$2")" "$(realpath -m -- "$3")" "$(realpath -m -- "$4")"
     ;;

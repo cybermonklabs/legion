@@ -91,13 +91,15 @@ func newsAgent(step RunningStep, run Run, open bool) claim.Agent {
 }
 
 type NewsClaims struct {
-	project  string
-	root     Issue
-	members  map[string]Issue
-	openRuns map[string][]Run
-	runs     func(claim.Token) bool
-	owner    func(Issue) string
+	project   string
+	root      Issue
+	members   map[string]Issue
+	openRuns  map[string][]Run
+	ownerRuns OwnerRuns
+	owner     func(Issue) string
 }
+
+type OwnerRuns func(ctx context.Context, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error)
 
 func NewNewsClaims(root Issue, facts *NewsFacts) *NewsClaims {
 	claims := &NewsClaims{root: root}
@@ -242,6 +244,28 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 	return NewsHolder{}, false, nil
 }
 
+func (c *NewsClaims) HoldsStep(ctx context.Context, tx pgx.Tx, records Store, member Issue, token claim.Token, at phase.Phase,
+	task string) (bool, error) {
+	runs, err := c.readRuns(ctx, tx, records, member.Key)
+	if err != nil {
+		return false, err
+	}
+	for _, step := range member.Running {
+		if step.Held || step.Phase != at || task != "" && step.Task != task {
+			continue
+		}
+		run, open := RunOfStep(runs, member.Key, step)
+		holder, held, err := PhaseHolder(ctx, tx, c, records, member, newsAgent(step, run, open))
+		if err != nil {
+			return false, err
+		}
+		if held && holder.Token == token && holder.Phase == step.Phase && holder.Task == step.Task {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, member Issue) (string, error) {
 	if c.owner != nil {
 		return c.owner(member), nil
@@ -250,19 +274,22 @@ func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, 
 		return "", err
 	}
 	tree := TreeByKey(slices.Collect(maps.Values(c.members)))
-	runs := c.runs
-	if runs == nil {
-		var err error
-		if runs, err = ArchitectRuns(ctx, records, tx, c.project, tree); err != nil {
-			return "", err
+	read := c.ownerRuns
+	if read == nil {
+		read = func(ctx context.Context, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error) {
+			return ArchitectRuns(ctx, records, tx, project, tree)
 		}
+	}
+	runs, err := read(ctx, tx, c.project, tree)
+	if err != nil {
+		return "", err
 	}
 	c.owner = func(issue Issue) string { return OwningIssue(c.project, tree, issue, false, runs) }
 	return c.owner(member), nil
 }
 
-func (c *NewsClaims) WithLiveView(runs func(claim.Token) bool) *NewsClaims {
-	c.runs = runs
+func (c *NewsClaims) WithOwnerRuns(read OwnerRuns) *NewsClaims {
+	c.ownerRuns = read
 	return c
 }
 
@@ -361,9 +388,12 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 	return holders, nil
 }
 
-func NewsStartQueued(run RoleRun) bool {
+// NewsStartWaits says that a start of news waits for the agent that has not begun: it reads the news when it begins, so
+// a look may leave the agent to it. A start that has begun read the news already, or reads none, so a look does not
+// wait for it, as QueueDesignNews waits for no look that has begun.
+func NewsStartWaits(run RoleRun) bool {
 	return slices.ContainsFunc(run.Queued, func(queued QueuedSupervise) bool {
-		return queued.Request.Op == "start" && queued.Request.News
+		return queued.Request.Op == "start" && queued.Request.News && !queued.Running
 	})
 }
 
@@ -371,14 +401,13 @@ func HoldsUntakenTask(held *RoleClaim) bool {
 	return held != nil && supervise.HoldsTask(held.Pending) && held.Pending.ConfirmedAt.IsZero()
 }
 
-func NewsClaimTakes(given, entry int64, state supervise.ClaimState, suspensionHolds bool) bool {
-	return given == entry && !ClaimEnded(state) && !suspensionHolds
+func NewsClaimTakes(given, entry int64, state supervise.ClaimState) bool {
+	return given == entry && !ClaimEnded(state)
 }
 
 func RecordedClaimTakesNews(held *RoleClaim, role claim.Role, entry int64) bool {
 	if held == nil {
 		return false
 	}
-	holds := held.State == supervise.StateSuspended && held.SuspendedBy.Holds()
-	return NewsClaimTakes(held.GivenEntryOf(role), entry, held.State, holds)
+	return NewsClaimTakes(held.GivenEntryOf(role), entry, held.State)
 }

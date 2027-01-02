@@ -132,24 +132,6 @@ func (s *Postgres) AdvanceJoinAttempt(ctx context.Context, tx pgx.Tx, issue stri
 	return attempt, nil
 }
 
-// ParkLegacyJoin makes an implementation task eligible for startReady once its inputs pass.
-// It retains the start data and the attempt that the older release wrote before waiting.
-func (s *Postgres) ParkLegacyJoin(ctx context.Context, tx pgx.Tx, task TaskID) error {
-	description := fmt.Sprintf("return task %s of %s at generation %d to waiting for inputs", task.id, task.issue, task.generation)
-	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting', running_kind = '', position = 0,
-		step_wait = '', step_wait_since = null
-		where issue = $1 and generation = $2 and task = $3 and state = 'running' and step_wait = 'join'`,
-		task.issue, int64(task.generation), task.id)
-	if err != nil {
-		return fmt.Errorf("%s: %w", description, err)
-	}
-	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("%s: the task is not waiting for its old join", description)
-	}
-	noteRecordWrite(ctx)
-	return nil
-}
-
 func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error {
 	describe := fmt.Sprintf("write what the step of task %s of %s at generation %d waits for, %q", task, issue, generation, wait)
 	switch {
@@ -214,8 +196,10 @@ func (s *Postgres) ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string
 		return fmt.Errorf("%s: step %d returning to %d names no step of a task", describe, place, returnTo)
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set
-		join_reported = case when $4 = any(join_reported) then join_reported else array_append(join_reported, $4) end,
-		join_return_to = case when $5 > 0 and (join_return_to = 0 or $5 < join_return_to) then $5 else join_return_to end
+		progress.join_reported = case when $4 = any((progress).join_reported) then (progress).join_reported
+			else array_append((progress).join_reported, $4) end,
+		progress.join_return_to = case when $5 > 0 and ((progress).join_return_to = 0 or $5 < (progress).join_return_to)
+			then $5 else (progress).join_return_to end
 		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, place, returnTo)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
@@ -233,7 +217,7 @@ func (s *Postgres) RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue str
 		return fmt.Errorf("%s: step %d returning to %d names no step of a task", describe, place, returnTo)
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set
-		join_reported = array_remove(join_reported, $4), join_return_to = $5
+		progress.join_reported = array_remove((progress).join_reported, $4), progress.join_return_to = $5
 		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, place, returnTo)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)

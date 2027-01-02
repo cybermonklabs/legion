@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -18,20 +19,31 @@ var projectOwnerActor = model.Actor{Kind: "system", ID: "envoy-dispatch project-
 
 var projectOwnerFallbackActor = model.Actor{Kind: "system", ID: "DISPATCH_PROJECT_OWNER_FALLBACK"}
 
-func giveOwnerlessProject(ctx context.Context, tx pgx.Tx, key, owner string) error {
-	return access.GiveOwnerless(ctx, tx, events.NewBroker(), key, owner, projectOwnerFallbackActor)
+func giveOwnerlessProject(broker *events.Broker) projectowners.OwnerGiver {
+	return func(ctx context.Context, tx pgx.Tx, key, owner string) (func(), error) {
+		event, err := access.GiveOwnerless(ctx, tx, broker, key, owner, projectOwnerFallbackActor)
+		if err != nil || event.ID == 0 {
+			return nil, err
+		}
+		return func() { broker.Committed(event) }, nil
+	}
 }
 
 const projectOwnerUsage = "project-owner: give a project to another owner with `envoy-dispatch project-owner <KEY> <email>`, " +
 	"where <email> is a full member who has signed in"
 
-func giveProject(ctx context.Context, args []string, databaseURL string, stdout, stderr io.Writer) int {
+func giveProject(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 	if len(args) != 2 {
 		fmt.Fprintln(stderr, projectOwnerUsage)
 		return 2
 	}
 	key, owner := args[0], args[1]
-	database, ok := openMigrated(ctx, "project-owner", databaseURL, stderr)
+	broker, err := commandBroker(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "project-owner: %v\n", err)
+		return 1
+	}
+	database, ok := openMigrated(ctx, "project-owner", env.get("DATABASE_URL"), stderr)
 	if !ok {
 		return 1
 	}
@@ -43,7 +55,7 @@ func giveProject(ctx context.Context, args []string, databaseURL string, stdout,
 		return 1
 	}
 	defer tx.Rollback(ctx)
-	given, event, err := access.SetOwner(ctx, tx, events.NewBroker(), key, owner, projectOwnerActor)
+	given, event, err := access.SetOwner(ctx, tx, broker, key, owner, projectOwnerActor)
 	if errors.Is(err, access.ErrProjectNotFound) {
 		fmt.Fprintf(stderr, "project-owner: %v\n", err)
 		return 2

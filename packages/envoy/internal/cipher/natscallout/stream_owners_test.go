@@ -4,6 +4,7 @@ package natscallout
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -17,16 +18,14 @@ func serviceAnswers(t *testing.T) map[string]natsgrant.Permissions {
 	answers := map[string][]natsgrant.Permissions{}
 	for _, kind := range config.NATSServiceKinds() {
 		if kind != config.NATSOperator {
-			answers[string(kind)] = admittedServiceGrants(kind, nil)
+			answers[string(kind)] = admittedServiceGrants(t, kind, nil)
 			continue
 		}
 		for _, phase := range operatorPhases {
-			answers[string(kind)+"("+string(phase)+")"] = admittedServiceGrants(kind, []natsgrant.OperatorPhase{phase})
+			answers[string(kind)+"("+string(phase)+")"] = admittedServiceGrants(t, kind, []natsgrant.OperatorPhase{phase})
 		}
 	}
-	session, err := natsgrant.Session("ses_a")
-	require.NoError(t, err)
-	answers["session"] = []natsgrant.Permissions{session}
+	answers["session"] = []natsgrant.Permissions{sessionAnswer(t, newSession(t, "ses_a", time.Hour))}
 	answers["clickhouse"] = []natsgrant.Permissions{natsgrant.ClickHouse()}
 	grants := map[string]natsgrant.Permissions{}
 	for name, answer := range answers {
@@ -40,11 +39,12 @@ func TestOnlyTheStreamOwnersTheServiceAdmitsMayCreateUpdateOrRestoreAStream(t *t
 	t.Parallel()
 	held := string(config.NATSOperator) + "(" + string(natsgrant.OperatorPhaseHeld) + ")"
 	owners := map[string]bool{
-		string(config.NATSDispatch):        true,
-		string(config.NATSListener):        true,
-		string(config.NATSWebhookListener): true,
-		string(config.NATSTopology):        true,
-		held:                               true,
+		string(config.NATSDispatch):         true,
+		string(config.NATSDispatchListener): true,
+		string(config.NATSListener):         true,
+		string(config.NATSWebhookListener):  true,
+		string(config.NATSTopology):         true,
+		held:                                true,
 	}
 	answers := serviceAnswers(t)
 	for name := range owners {

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -42,15 +43,15 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 	const issue = "CENSUS-1"
 	node := func(kind, id, visibility string, attributes graphstore.Attributes) graphstore.Node {
 		return graphstore.Node{
-			Kind: kind, ID: id, Supertag: kind, Visibility: visibility, State: graphstore.StateLive,
+			Type: graphseedtest.Type(kind, kind), ID: id, Visibility: visibility, State: graphstore.StateLive,
 			Project: "CENSUS", Attributes: attributes, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}
 	}
 	tuple := func(fromKind, fromID, kind, toKind, toID string) graphstore.Tuple {
-		return graphstore.Tuple{
-			FromKind: fromKind, FromID: fromID, Kind: kind, ToKind: toKind, ToID: toID,
+		return graphseedtest.Named(kind, graphstore.Tuple{
+			FromKind: fromKind, FromID: fromID, ToKind: toKind, ToID: toID,
 			At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
-		}
+		})
 	}
 	write := func(nodes []graphstore.Node, tuples []graphstore.Tuple) error {
 		return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return graphstore.Write(ctx, tx, nodes, tuples) })
@@ -144,7 +145,7 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 			name string
 			who  model.Actor
 		}{{"the second person bob", bob}, {"its author alice", alice}} {
-			got, found, err := Node(ctx, database.Pool, reader.who, wrote.kind, wrote.id, true)
+			got, found, err := Node(ctx, database.Pool, recordedReader(t, database.Pool, reader.who), wrote.kind, wrote.id, true)
 			if err != nil {
 				t.Fatalf("read the %s node %s as %s: %v", wrote.kind, wrote.id, reader.name, err)
 			}

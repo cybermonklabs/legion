@@ -18,6 +18,7 @@ type virtualFetch struct {
 	url           string
 	defaultBranch string
 	defaults      []string
+	refspecs      []string
 	bookmark      string
 	gitCache      GitCache
 	token         func() (string, error)
@@ -45,7 +46,7 @@ func (f *virtualFetch) advertise(ctx context.Context, run Runner, gitDir string)
 }
 
 func (f *virtualFetch) transfer(ctx context.Context, run Runner, gitDir, dir string, args ...string) error {
-	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--quiet"}, args)
+	argv := slices.Concat(isolatedGit, asPromisor(f.url), []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--quiet"}, args)
 	_, err := transferWithRetries(ctx, run, f.request, gitHubTransfer{verb: "fetch", argv: argv, dir: dir}, f.held, f.deadline)
 	return err
 }
@@ -208,8 +209,7 @@ func fetchCommit(ctx context.Context, run Runner, f *virtualFetch, dir, commit s
 }
 
 func fetchIssueRefs(ctx context.Context, run Runner, f *virtualFetch, dir string) error {
-	family := issuePodRefspecs(f.defaults[0], f.bookmark)[1:]
-	return f.transfer(ctx, run, filepath.Join(dir, ".git"), dir, slices.Concat([]string{"--prune", "--filter=tree:0", f.url}, family)...)
+	return f.transfer(ctx, run, filepath.Join(dir, ".git"), dir, slices.Concat([]string{"--prune", "--filter=tree:0", f.url}, f.refspecs[1:])...)
 }
 
 func completeHistory(ctx context.Context, run Runner, f *virtualFetch, dir string) error {

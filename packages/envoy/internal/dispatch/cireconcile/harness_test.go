@@ -18,26 +18,25 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/webhooktest"
 )
 
 const (
@@ -79,8 +78,8 @@ type harness struct {
 	ctx            context.Context
 	github         *fakeGitHub
 	pool           *store.Pool
-	bus            *bus.Client
-	listener       *cistore.Store
+	bus            *envoybustest.Client
+	listener       *cirecordtest.Store
 	webhook        http.HandlerFunc
 	logs           *syncBuffer
 	reconciler     *Reconciler
@@ -89,11 +88,12 @@ type harness struct {
 	verify         bool
 	mergeWindowApp string
 	loopLogs       *syncBuffer
+	stopLoop       func()
 	defaults       int
 	bound          *clocktest.Fake
 	ciClock        *clocktest.Fake
 	summary        *summaryWitness
-	ci             bus.KeyValue
+	ci             envoybustest.KeyValue
 	giveUp         context.Context
 	natsGiveUp     context.Context
 }
@@ -110,7 +110,7 @@ func newVerifyHarness(t *testing.T, verdict string) *harness {
 	return newVerifyHarnessOn(t, verdict, testnats.URL(t))
 }
 
-func newVerifyHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOption) *harness {
+func newVerifyHarnessOn(t *testing.T, verdict, uri string, options ...envoybustest.ConnectOption) *harness {
 	t.Helper()
 	h := newHarnessOn(t, verdict, uri, options...)
 	h.verify = true
@@ -135,13 +135,13 @@ func newHarnessBeforeTheListener(t *testing.T, verdict string) *harness {
 	return newHarnessOn(t, verdict, testnats.URL(t))
 }
 
-func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOption) *harness {
+func newHarnessOn(t *testing.T, verdict, uri string, options ...envoybustest.ConnectOption) *harness {
 	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
 	urls := []string{uri}
-	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
-	client, err := bus.Connect(urls, options...)
+	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{})
+	client, err := envoybustest.Connect(urls, options...)
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
 	}
@@ -181,12 +181,12 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 	return h
 }
 
-func (h *harness) openWriter(now func() time.Time, watchOptions ...kvwatch.Option) func() (Writer, error) {
-	requests := cistore.NewVerifyWatch(logging.New("writer"), watchOptions...)
+func (h *harness) openWriter(now func() time.Time, watchOptions ...cirecordtest.WatchOption) func() (Writer, error) {
+	requests := cirecord.NewVerifyWatch(logging.New("writer"), watchOptions...)
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
-	stamps := cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(h.t, clocktest.WithNow(clock.Real(), now)))
+	stamps := cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(h.t, clocktest.WithNow(clock.Real(), now)))
 	return func() (Writer, error) {
-		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, stamps)
+		writer, err := cirecord.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, stamps)
 		if err != nil {
 			return nil, err
 		}
@@ -228,14 +228,19 @@ func (h *harness) endBound() {
 	}
 }
 
-func (h *harness) startListener(options ...cistore.Option) {
+func (h *harness) startListener(options ...cirecordtest.Option) {
+	h.t.Helper()
+	h.startListenerWithPublisher(h.bus, options...)
+}
+
+func (h *harness) startListenerWithPublisher(publisher cirecordtest.Publisher, options ...cirecordtest.Option) {
 	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
-	options = append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
-		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify),
-		cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp), cistore.WithVerdictApp(h.verdict)}, options...)
-	listener := listenertest.OpenCIStore(h.t, bustest.Fixture(h.bus.Conn), options...)
-	ci, err := bus.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
+	options = append([]cirecordtest.Option{cirecordtest.WithReplicas(1), cirecordtest.WithTTL(time.Hour),
+		cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cirecordtest.WithVerify(h.verify),
+		observedBy(h.t, h.summary), cirecordtest.WithMergeWindowApp(h.mergeWindowApp), cirecordtest.WithVerdictApp(h.verdict)}, options...)
+	listener := cirecordtest.OpenStore(h.t, envoybustest.Fixture(h.bus.Conn), options...)
+	ci, err := envoybustest.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), cievidence.BucketName)
 	if err != nil {
 		h.t.Fatalf("open the CI bucket: %v", err)
 	}
@@ -246,10 +251,14 @@ func (h *harness) startListener(options ...cistore.Option) {
 	loop, endLoop := context.WithCancel(h.ctx)
 	h.t.Cleanup(endLoop)
 	h.loopLogs = &syncBuffer{}
-	cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
+	ended := cirecordtest.StartSummaryLoop(loop, listener, publisher, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
+	h.stopLoop = func() {
+		endLoop()
+		<-ended
+	}
 	h.listener = listener
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	h.webhook = webhooktest.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener)
 }
 
 func (h *harness) driveLoop(until time.Time) bool {
@@ -297,6 +306,15 @@ type drivenRead[T any] struct {
 	Armed []time.Time
 }
 
+// One answer mints the installation's token and the others wait for it, on no clock. So a simulation
+// whose time moves only once every answer waits on its clock needs the token before it starts.
+func (h *harness) mintToken(r *Reconciler) {
+	h.t.Helper()
+	if _, _, err := r.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName); err != nil {
+		h.t.Fatalf("mint the installation token the answers share: %v", err)
+	}
+}
+
 func (h *harness) replica() *Reconciler {
 	h.t.Helper()
 	limits := ratelimit.New(h.pool)
@@ -310,6 +328,13 @@ func (h *harness) replica() *Reconciler {
 		Pace:         0,
 		now:          h.ciClock.Now,
 	}
+}
+
+func (h *harness) restart() {
+	h.t.Helper()
+	fresh := h.replica()
+	fresh.Logger, fresh.now = h.reconciler.Logger, h.reconciler.now
+	h.reconciler = fresh
 }
 
 var longAgo = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
@@ -400,6 +425,11 @@ func (h *harness) pass() {
 	h.reconciler.Pass(h.ctx)
 }
 
+func (h *harness) clearLimits() {
+	h.t.Helper()
+	ratelimittest.ClearLimits(h.t, &store.Store{Pool: h.pool})
+}
+
 func (h *harness) subscribe() *nats.Subscription {
 	h.t.Helper()
 	sub, err := h.bus.Conn.SubscribeSync(checksSubject)
@@ -410,7 +440,7 @@ func (h *harness) subscribe() *nats.Subscription {
 	return sub
 }
 
-func (h *harness) settlement(sub *nats.Subscription, why string) cistore.Summary {
+func (h *harness) settlement(sub *nats.Subscription, why string) cirecord.Summary {
 	h.t.Helper()
 	var message *nats.Msg
 	drivenUntil(h, why+": a settlement of the head", func() (string, bool) {
@@ -432,7 +462,7 @@ func (h *harness) settlement(sub *nats.Subscription, why string) cistore.Summary
 	if err := json.Unmarshal(message.Data, &envelope); err != nil {
 		h.t.Fatalf("%s: the settlement is not an envelope: %v", why, err)
 	}
-	var summary cistore.Summary
+	var summary cirecord.Summary
 	if err := json.Unmarshal([]byte(envelope.Payload), &summary); err != nil {
 		h.t.Fatalf("%s: the settlement's payload is not JSON: %v\n%s", why, err, envelope.Payload)
 	}
@@ -444,15 +474,15 @@ func (h *harness) noSettlement(sub *nats.Subscription, why string) {
 	h.noSettlementAt(sub, why, gitHubOwner, gitHubName, pullNumber)
 }
 
-func (h *harness) settledRecord() (cistore.State, uint64) {
+func (h *harness) settledRecord() (cirecord.State, uint64) {
 	h.t.Helper()
 	return h.settledRecordAt(gitHubRepository, 7, headSHA)
 }
 
-func (h *harness) settledRecordAt(repository string, number int64, sha string) (cistore.State, uint64) {
+func (h *harness) settledRecordAt(repository string, number int64, sha string) (cirecord.State, uint64) {
 	h.t.Helper()
 	owner, name, _ := strings.Cut(repository, "/")
-	key := cistore.Key(owner, name, strconv.FormatInt(number, 10), sha)
+	key := cirecord.Key(owner, name, strconv.FormatInt(number, 10), sha)
 	read := drivenUntil(h, fmt.Sprintf("the record of %s#%d settled, unclaimed, and filed idle at the revision the bucket holds by a completed pass of the summary loop", repository, number),
 		func() (settledRead, bool) {
 			state, revision := h.recordAt(repository, number, sha)
@@ -469,16 +499,16 @@ func (h *harness) settledRecordAt(repository string, number int64, sha string) (
 }
 
 type settledRead struct {
-	State    cistore.State
+	State    cirecord.State
 	Revision uint64
 	Decision string
 }
 
-func (h *harness) record() (state cistore.State, revision uint64, ok bool) {
+func (h *harness) record() (state cirecord.State, revision uint64, ok bool) {
 	h.t.Helper()
-	entry, err := h.ci.Get(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA))
+	entry, err := h.ci.Get(cirecord.Key(gitHubOwner, gitHubName, pullNumber, headSHA))
 	if err != nil {
-		return cistore.State{}, 0, false
+		return cirecord.State{}, 0, false
 	}
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
 		h.t.Fatalf("the record is not JSON: %v", err)
@@ -486,38 +516,38 @@ func (h *harness) record() (state cistore.State, revision uint64, ok bool) {
 	return state, entry.Revision(), true
 }
 
-func (h *harness) recordOf(pull fakePull, number int64) *cistore.State {
+func (h *harness) recordOf(pull fakePull, number int64) *cirecord.State {
 	h.t.Helper()
 	return h.stateAt(gitHubRepository, number, pull.sha)
 }
 
-func (h *harness) stateAt(repository string, number int64, sha string) *cistore.State {
+func (h *harness) stateAt(repository string, number int64, sha string) *cirecord.State {
 	h.t.Helper()
 	state, _ := h.recordAt(repository, number, sha)
 	return state
 }
 
-func (h *harness) recordAt(repository string, number int64, sha string) (*cistore.State, uint64) {
+func (h *harness) recordAt(repository string, number int64, sha string) (*cirecord.State, uint64) {
 	h.t.Helper()
 	owner, name, ok := strings.Cut(repository, "/")
 	if !ok {
 		h.t.Fatalf("%q is no owner/name", repository)
 	}
-	entry, err := h.ci.Get(cistore.Key(owner, name, strconv.FormatInt(number, 10), sha))
+	entry, err := h.ci.Get(cirecord.Key(owner, name, strconv.FormatInt(number, 10), sha))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return nil, 0
 	}
 	if err != nil {
 		h.t.Fatalf("read the CI record of %s#%d at %s: %v", repository, number, sha, err)
 	}
-	var state cistore.State
+	var state cirecord.State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
 		h.t.Fatalf("the record is not JSON: %v", err)
 	}
 	return &state, entry.Revision()
 }
 
-func (h *harness) putRecordAt(owner, repo string, pull fakePull, st cistore.State) {
+func (h *harness) putRecordAt(owner, repo string, pull fakePull, st cirecord.State) {
 	h.t.Helper()
 	st.Owner, st.Repo, st.Number, st.SHA = owner, repo, strconv.FormatInt(pull.number, 10), pull.sha
 	st.Schema, st.Generation = 1, 1
@@ -525,44 +555,47 @@ func (h *harness) putRecordAt(owner, repo string, pull fakePull, st cistore.Stat
 	if err != nil {
 		h.t.Fatalf("encode the record of %s/%s#%d: %v", owner, repo, pull.number, err)
 	}
-	if _, err := h.ci.Put(cistore.Key(owner, repo, st.Number, pull.sha), raw); err != nil {
+	if _, err := h.ci.Put(cirecord.Key(owner, repo, st.Number, pull.sha), raw); err != nil {
 		h.t.Fatalf("store the record of %s/%s#%d: %v", owner, repo, pull.number, err)
 	}
 }
 
-func (h *harness) completedRecord() cistore.State {
-	return cistore.State{
-		Checks: map[string]cistore.Check{
+func (h *harness) completedRecord() cirecord.State {
+	return cirecord.State{
+		RunsWhole: true,
+		Checks: map[string]cirecord.Check{
 			"ci-ok": {Name: "ci-ok", CheckRunID: 1, URL: "https://github.com/" + gitHubRepository + "/runs/1", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	}
 }
 
 const runningRunID = 3000
 
-func (h *harness) runningRecord() cistore.State {
-	return cistore.State{
-		Checks: map[string]cistore.Check{
+func (h *harness) runningRecord() cirecord.State {
+	return cirecord.State{
+		RunsWhole: true,
+		Checks: map[string]cirecord.Check{
 			"ci-ok": {Name: "ci-ok", CheckRunID: runningRunID, URL: fmt.Sprintf("https://github.com/%s/runs/%d", gitHubRepository, runningRunID), Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	}
 }
 
-func (h *harness) approvalRecord() cistore.State {
-	return cistore.State{
-		Checks: map[string]cistore.Check{},
-		Suites: map[string]cistore.Suite{
+func (h *harness) approvalRecord() cirecord.State {
+	return cirecord.State{
+		RunsWhole: true,
+		Checks:    map[string]cirecord.Check{},
+		Suites: map[string]cirecord.Suite{
 			"900": {ID: "900", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "action_required", ObservedAt: "2026-11-05T02:55:00Z", NoPullRequest: true},
 		},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	}
 }
 
-func (h *harness) marked(st cistore.State) cistore.State {
+func (h *harness) marked(st cirecord.State) cirecord.State {
 	st.Webhook, st.WebhookAt = true, h.ciClock.Now().UnixMilli()
 	return st
 }

@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -41,7 +42,7 @@ const TaskProgressOwedChannel = "dispatch_task_progress_owed"
 // the issue nothing (migration 20261222175306). It runs in the transaction that writes the
 // version, so the version, the counts and the stamp commit together or not at all; a project
 // document or a non-primary artifact owns no issue row and records nothing. The caller holds the
-// issue's owner lock already (lockArtifactOwner, requireOpenOwner), and every writer of the row
+// issue's owner lock already (lockArtifactOwner, RequireOpenOwner), and every writer of the row
 // takes that lock before the row, so this write waits on nothing.
 func RecordTaskProgress(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) error {
 	return recordTaskProgress(ctx, tx, artifactID, pmdoc.CountTasks(tree))
@@ -120,7 +121,7 @@ const (
 // such process leaves the registry - its deregistration, or the prune of a process that died -
 // which notifies processes.MembershipChannel.
 //
-// Every process runs this loop, under no lease: a batch takes each issue's owner lock without
+// Each process whose roles include worker runs this loop, under no lease: a batch takes each issue's owner lock without
 // waiting (store.TryLockOwners), so two processes never write one issue at once, and a lease
 // another build's process held would run none of it. An issue a pass could not lock or record
 // stays owed, and the pass asks for the next one taskProgressRetryFirst after it, doubling to a
@@ -148,9 +149,9 @@ func (s *Service) RunTaskProgressReconciliation(ctx context.Context, owed, membe
 	cause := TaskProgressBoot
 	var due time.Time
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Wake:    duty.MergeWakes(ctx, duty.FlagOnWake(ctx, owed, &worked), duty.FlagOnWake(ctx, membership, &changed, &worked), worker.askedPause()),
-		Clock:   s.clock,
-		Waiting: s.taskProgressTest.waitingHook(),
+		Wake:  duty.MergeWakes(ctx, duty.FlagOnWake(ctx, owed, &worked), duty.FlagOnWake(ctx, membership, &changed, &worked), worker.askedPause()),
+		Clock: s.clock,
+		Hooks: s.taskProgressTest.taskProgressSeams.loopHooks(),
 		Pass: func(ctx context.Context) time.Time {
 			if cause != TaskProgressBoot {
 				worker.holdIfPaused(ctx)
@@ -182,6 +183,19 @@ func (s *Service) RunTaskProgressReconciliation(ctx context.Context, owed, membe
 		},
 	})
 }
+
+// TaskProgressCause is what started a round of the task progress reconciliation's loop
+// (RunTaskProgressReconciliation).
+type TaskProgressCause string
+
+const (
+	// TaskProgressBoot is the round the loop runs as it starts.
+	TaskProgressBoot TaskProgressCause = "boot"
+	// TaskProgressOwed is a round a wake or a due time started: a notification that a commit owed
+	// an issue its count, a change of the registry's membership, the listener hub's signal after a
+	// LISTEN, or the retry of an issue a round could not lock or record.
+	TaskProgressOwed TaskProgressCause = "owed"
+)
 
 const taskProgressOweBatch = 1000
 
@@ -238,7 +252,7 @@ func (s *Service) oweOtherRules(ctx context.Context) bool {
 	if owed > 0 {
 		s.log().Info("dispatch: owed the issue task counts another rule stamped", "issues", owed)
 	}
-	s.taskProgressTest.owedOtherRules()
+	s.taskProgressTest.taskProgressSeams.runRulesOwed()
 	return true
 }
 
@@ -333,8 +347,18 @@ func (s *Service) reconcileTaskProgressBatch(ctx context.Context, after int64, p
 	if len(snapshot) == 0 {
 		return result, nil
 	}
-	s.taskProgressTest.count(ctx, result.keys)
-	written, remaining, err := s.publishTaskProgress(ctx, s.countTaskProgress(snapshot))
+	schema := pmdoc.ServedSchema()
+	s.taskProgressTest.taskProgressSeams.runInCount(ctx, result.keys)
+	counted := s.countTaskProgress(snapshot)
+	if schemaMovedFrom(schema) != nil {
+		result.remaining = true
+		return result, nil
+	}
+	written, remaining, err := s.publishTaskProgress(ctx, counted, schema)
+	if errors.Is(err, errSchemaMoved) {
+		result.remaining = true
+		return result, nil
+	}
 	if err != nil {
 		return result, err
 	}
@@ -428,7 +452,7 @@ const taskProgressPublish = `
 
 const taskProgressRemaining = `select exists(select 1 from task_progress_owed)`
 
-func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgressIssue) (written []string, remaining bool, err error) {
+func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgressIssue, schema pmdoc.Schema) (written []string, remaining bool, err error) {
 	err = s.runTaskProgressTransaction(ctx, "publish", len(counted), func(ctx context.Context, tx pgx.Tx) error {
 		owners := make([]store.Owner, len(counted))
 		for index, issue := range counted {
@@ -438,7 +462,7 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 		if err != nil {
 			return fmt.Errorf("lock owed issues: %w", err)
 		}
-		s.taskProgressTest.publish(ctx, tx)
+		s.taskProgressTest.taskProgressSeams.runInPublish(ctx, tx)
 		if len(taken) > 0 {
 			held := make(map[string]bool, len(taken))
 			for _, owner := range taken {
@@ -469,8 +493,8 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 		if err := tx.QueryRow(ctx, taskProgressRemaining).Scan(&remaining); err != nil {
 			return fmt.Errorf("check for owed issue task counts left: %w", err)
 		}
-		s.taskProgressTest.written(ctx, tx.Conn().PgConn().PID())
-		return nil
+		s.taskProgressTest.taskProgressSeams.runPublishWritten(ctx, tx)
+		return schemaMovedFrom(schema)
 	})
 	if err != nil {
 		return nil, false, err
@@ -497,10 +521,9 @@ var taskProgressLimits = taskProgressBounds{
 	idle:        taskProgressIdleTimeout,
 }
 
-func (b taskProgressBounds) beginQuery() string {
+func (b taskProgressBounds) settings() string {
 	millis := func(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
 	return strings.Join([]string{
-		"begin isolation level read committed",
 		"set local transaction_timeout = " + millis(b.transaction),
 		store.StatementTimeoutSetting(b.statement),
 		"set local lock_timeout = " + millis(b.lock),
@@ -508,33 +531,19 @@ func (b taskProgressBounds) beginQuery() string {
 	}, "; ")
 }
 
-type taskProgressTransaction struct {
-	phase        string
-	page         int
-	pid          uint32
-	began, ended time.Time
-	err          error
-}
-
 func (s *Service) runTaskProgressTransaction(
 	ctx context.Context, phase string, page int, fn func(context.Context, pgx.Tx) error,
 ) (err error) {
-	test := s.taskProgressTest
-	bounds := test.boundsInForce()
+	bounds := s.taskProgressTest.boundsInForce()
 	ctx, cancel := context.WithTimeout(ctx, bounds.transaction)
 	defer cancel()
-	record := taskProgressTransaction{phase: phase, page: page, began: time.Now()}
-	if test != nil && test.afterTransaction != nil {
-		defer func() {
-			record.ended, record.err = time.Now(), err
-			test.afterTransaction(record)
-		}()
-	}
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: bounds.beginQuery()})
+	record := s.taskProgressTest.taskProgressSeams.recordTransaction(phase, page)
+	defer func() { record.afterEnd(err) }()
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, bounds.settings())
 	if err != nil {
 		return fmt.Errorf("begin the task progress %s: %w", phase, err)
 	}
-	record.pid = tx.Conn().PgConn().PID()
+	record.afterBegin(tx)
 	defer func() {
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskProgressRollbackTimeout)
 		defer cancel()
@@ -550,68 +559,32 @@ func (s *Service) runTaskProgressTransaction(
 }
 
 type taskProgressTest struct {
-	firstRetry       time.Duration
-	bounds           *taskProgressBounds
-	oweBatch         int
-	inCount          func(ctx context.Context, keys []string)
-	inPublish        func(ctx context.Context, tx pgx.Tx)
-	publishWritten   func(ctx context.Context, pid uint32)
-	afterTransaction func(taskProgressTransaction)
-	waiting          func(at time.Time, ok bool)
-	rulesOwed        func()
+	taskProgressSeams
+	firstRetry time.Duration
+	bounds     *taskProgressBounds
+	oweBatch   int
 }
 
 func (t *taskProgressTest) retryBackoffInForce() duty.Backoff {
 	backoff := duty.Backoff{First: taskProgressRetryFirst, Max: taskProgressRetryCeiling}
-	if t != nil && t.firstRetry != 0 {
+	if t.firstRetry != 0 {
 		backoff.First = t.firstRetry
 	}
 	return backoff
 }
 
 func (t *taskProgressTest) boundsInForce() taskProgressBounds {
-	if t == nil || t.bounds == nil {
+	if t.bounds == nil {
 		return taskProgressLimits
 	}
 	return *t.bounds
 }
 
 func (t *taskProgressTest) oweBatchInForce() int {
-	if t == nil || t.oweBatch == 0 {
+	if t.oweBatch == 0 {
 		return taskProgressOweBatch
 	}
 	return t.oweBatch
-}
-
-func (t *taskProgressTest) waitingHook() func(time.Time, bool) {
-	if t == nil {
-		return nil
-	}
-	return t.waiting
-}
-
-func (t *taskProgressTest) count(ctx context.Context, keys []string) {
-	if t != nil && t.inCount != nil {
-		t.inCount(ctx, keys)
-	}
-}
-
-func (t *taskProgressTest) publish(ctx context.Context, tx pgx.Tx) {
-	if t != nil && t.inPublish != nil {
-		t.inPublish(ctx, tx)
-	}
-}
-
-func (t *taskProgressTest) written(ctx context.Context, pid uint32) {
-	if t != nil && t.publishWritten != nil {
-		t.publishWritten(ctx, pid)
-	}
-}
-
-func (t *taskProgressTest) owedOtherRules() {
-	if t != nil && t.rulesOwed != nil {
-		t.rulesOwed()
-	}
 }
 
 func keysOf[T any](items []T, key func(T) string) []string {

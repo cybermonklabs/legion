@@ -90,7 +90,7 @@ func TestTheRoomOperationsOnDispatchsUser(t *testing.T) {
 	t.Run("R9", rig.explicitRefusal)
 	t.Run("S1", rig.jetStreamAnswersOnARoomSubject)
 	t.Run("S1-Request", rig.jetStreamAnswerOnAReplySubject)
-	t.Run("S2", rig.pushConsumerOnARoomSubject)
+	t.Run("S2-subject-rule-rejects-push-consumer-delivery", rig.pushConsumerOnARoomSubject)
 	t.Run("S2-Request", rig.unverifiedReply)
 	t.Run("S3", rig.wrongKey)
 	t.Run("S4", rig.staleDelivery)
@@ -162,7 +162,8 @@ func dialRooms(t *testing.T, name, url, tokenFile string) *envoybus.Rooms {
 
 func dialRoomsWithKeys(t *testing.T, name, url, tokenFile string, keys [][]byte) *envoybus.Rooms {
 	t.Helper()
-	r, err := envoybus.ConnectRooms(t.Name()+"/"+name, []string{url}, roomEnvironment(tokenFile), keys)
+	r, err := envoybus.ConnectRooms(t.Name()+"/"+name, []string{url}, func(string) (string, bool) { return "", false },
+		natscred.Credential{ServiceTokenFile: tokenFile, ServiceTokenFileSet: tokenFile != ""}, keys)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, r.Close()) })
 	return r
@@ -170,7 +171,7 @@ func dialRoomsWithKeys(t *testing.T, name, url, tokenFile string, keys [][]byte)
 
 func waitRoomConnection(t *testing.T, r *envoybus.Rooms) {
 	t.Helper()
-	testwait.Eventually(t, "the rooms connection to come up", r.Connected)
+	testwait.Eventually(t, "the rooms connection to come up", func() bool { return r.Connection() == envoybus.RoomConnected })
 }
 
 func (h roomHub) dispatch(t *testing.T, name string) *envoybus.Rooms {
@@ -726,7 +727,7 @@ func downAtStart(t *testing.T) {
 	start := time.Now()
 	r := dialRooms(t, "offline", h.URL(), h.dispatchToken)
 	require.WithinDuration(t, start, time.Now(), atOnce)
-	require.False(t, r.Connected())
+	require.NotEqual(t, envoybus.RoomConnected, r.Connection())
 	require.Zero(t, r.MaxPayload())
 	require.ErrorIs(t, r.Publish(relaySubject, nil), envoybus.ErrReconnecting)
 	result := requestRoom(t, r, relaySubject, nil, normalBound, longRequest, finishReply)
@@ -756,7 +757,7 @@ func reconnectInPlace(t *testing.T) {
 	changed := r.ConnectionChanged()
 	h.StopServer(t)
 	testwait.Receive(t, "ConnectionChanged on disconnect", changed)
-	require.False(t, r.Connected())
+	require.NotEqual(t, envoybus.RoomConnected, r.Connection())
 	changed = r.ConnectionChanged()
 	h.StartServer(t)
 	testwait.Receive(t, "ConnectionChanged on reconnect", changed)
@@ -1063,7 +1064,7 @@ func closeRoomsDuringOutage(t *testing.T) {
 	h := startRoomHub(t)
 	r := h.dispatch(t, "closed-during-outage")
 	h.StopServer(t)
-	testwait.Eventually(t, "the rooms connection to go down", func() bool { return !r.Connected() })
+	testwait.Eventually(t, "the rooms connection to go down", func() bool { return r.Connection() != envoybus.RoomConnected })
 
 	assert.NoError(t, r.Close(), "first Close during the outage")
 	assert.NoError(t, r.Close(), "second Close")
@@ -1462,6 +1463,7 @@ func (h roomHub) invalidKeys(t *testing.T) {
 		lookedUp.Store(true)
 		return "", false
 	}
+	unreadable := natscred.Credential{ServiceTokenFile: filepath.Join(t.TempDir(), "absent"), ServiceTokenFileSet: true}
 	for _, row := range []struct {
 		keys [][]byte
 		want string
@@ -1470,7 +1472,7 @@ func (h roomHub) invalidKeys(t *testing.T) {
 		{[][]byte{roomKeys[0], make([]byte, 31)}, "key 1"},
 		{[][]byte{make([]byte, 33)}, "key 0"},
 	} {
-		rooms, err := envoybus.ConnectRooms(t.Name(), []string{h.URL()}, environment, row.keys)
+		rooms, err := envoybus.ConnectRooms(t.Name(), []string{h.URL()}, environment, unreadable, row.keys)
 		if rooms != nil {
 			t.Cleanup(func() { _ = rooms.Close() })
 		}

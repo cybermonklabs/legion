@@ -3,10 +3,12 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var inheritedSettings = []string{
@@ -26,12 +28,36 @@ var inheritedSettings = []string{
 	"CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
 	"GOOGLE_CLOUD_UNIVERSE_DOMAIN",
 	renewTestSecondVar,
+	"CIPHER_AIRLOCK_TLS_URL",
 	"TEST_TOTAL_SHARDS",
 	"TEST_SHARD_INDEX",
 	"TEST_SHARD_STATUS_FILE",
 }
 
+var childTests = map[string]string{
+	"TestAgentSecretsResolvedHelper":                 resolvedHostsVar,
+	"TestAirlockTLSGoClientChild":                    tlsClientURLVar,
+	"TestCreateSignalHelper":                         "AGENT_SECRETS_CREATE_HELPER",
+	"TestGcloudSignInSignalHelper":                   "AGENT_SECRETS_GCLOUD_SIGNAL_HELPER",
+	"TestGrantSessionHelper":                         "AGENT_SECRETS_GRANT_HELPER",
+	"TestPromptJobHelper":                            "AGENT_SECRETS_JOB_HELPER",
+	"TestPromptSignalHelper":                         "AGENT_SECRETS_PROMPT_HELPER",
+	"TestProxyTrustStoreVarsChild":                   "AGENT_SECRETS_STORE_VARS_CHILD_INPUT",
+	"TestRegisterAcceptsARootAboveTheLauncherHelper": "AGENT_SECRETS_ROOT_ABOVE_HELPER",
+	"TestRegisterLauncherHelper":                     "AGENT_SECRETS_LAUNCHER_HELPER",
+}
+
 func TestMain(m *testing.M) {
+	var children []string
+	for name, variable := range childTests {
+		if os.Getenv(variable) == "" {
+			children = append(children, name)
+		}
+	}
+	if len(children) > 0 {
+		slices.Sort(children)
+		testwait.SkipChildTests(children...)
+	}
 	for _, name := range inheritedSettings {
 		if err := os.Unsetenv(name); err != nil {
 			fmt.Fprintf(os.Stderr, "unset %s: %v\n", name, err)

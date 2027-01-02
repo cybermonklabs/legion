@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type CodeTests interface {
@@ -54,7 +56,7 @@ func Citations(t Tree, in CitationInput) CitationFaults {
 }
 
 func (in CitationInput) cite(c Check) (rule, detail string) {
-	if c.Test == nil || !hasWord(c.Test.Runner) || !hasWord(c.Test.Selector) {
+	if c.Test == nil || !text.HasWordRune(c.Test.Runner) || !text.HasWordRune(c.Test.Selector) {
 		return citeNoTest, "the check names no test"
 	}
 	test := *c.Test

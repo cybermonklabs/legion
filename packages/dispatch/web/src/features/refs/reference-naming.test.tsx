@@ -1,4 +1,11 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  AskRead,
+  IssueCollaborators,
+  IssueReferenceSummary,
+  MyReplyRow,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -6,13 +13,6 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
-import type {
-  Agent,
-  AskRead,
-  IssueCollaborators,
-  IssueReferenceSummary,
-  MyReplyRow,
-} from "../../api/types";
 import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
 import { MarkdownBody } from "./MarkdownBody";
@@ -61,7 +61,7 @@ const CORE_1_NAME = "CORE-1, In progress, Fix the thing";
 function expectMarkAndKey(element: Element | null): void {
   const mark = element?.querySelector("svg[data-status-glyph]");
   expect(mark).toHaveAttribute("aria-label", "In progress");
-  expect(mark).toHaveAttribute("data-status-glyph", "◐");
+  expect(mark).toHaveAttribute("data-status-glyph", "in_progress");
   expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
   expect(element?.textContent?.trim()).toBe("CORE-1");
 }
@@ -571,7 +571,12 @@ function listening(agents: readonly Agent[]): void {
 const ASK_ID = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b";
 const ASK = `dispatch://CORE-1/ask/${ASK_ID}`;
 
-const COMMENT: TextSource = { id: "comment-1", issue: "CORE-1", kind: "comment" };
+const COMMENT: TextSource = {
+  document: undefined,
+  id: "comment-1",
+  issue: "CORE-1",
+  kind: "comment",
+};
 
 const shipIt = {
   answers: [],
@@ -743,14 +748,20 @@ test("a role neither the registry nor the record's issue's collaborators record 
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
-          source={{ id: "comment-2", issue: "CORE-2", kind: "comment" }}
+          source={{ document: null, id: "comment-2", issue: "CORE-2", kind: "comment" }}
         />
       </div>
       <div data-testid="no-issue">
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
-          source={{ id: "message-2", issue: undefined, kind: "message" }}
+          source={{
+            authorKind: undefined,
+            document: null,
+            id: "message-2",
+            issue: undefined,
+            kind: "message",
+          }}
         />
       </div>
     </>,

@@ -10,7 +10,7 @@ import type {
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
-} from "../../api/types";
+} from "@legion/contracts";
 import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
 import { wordsOf } from "../refs/tree-fragment";
@@ -104,7 +104,7 @@ const issue: IssueDetails = {
   progress: { children: null, tasks: null },
   project: "CORE",
   rank: "U",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   repo: null,
   resolved_repo: null,
   route: null,
@@ -245,6 +245,8 @@ const change: Comment = {
   },
   answers: null,
   artifact_id: spec.id,
+  direct_session_id: null,
+  broadcast_id: null,
   ask_id: null,
   author: { id: "alice", kind: "user" },
   body: "Say which pages this covers.",
@@ -281,7 +283,11 @@ function waitingOf(
     replies: undefined,
     viewer,
   })
-    .map((item) => `${item.kind}:${item.id}`)
+    .map((item) =>
+      item.kind === "decision"
+        ? `decision:${item.decision.document?.block_id}`
+        : `${item.kind}:${item.id}`
+    )
     .sort();
 }
 
@@ -492,7 +498,7 @@ test("a decision's document is the one the read names, before the issue read lis
   const listed = nodesInOrder(root).find(
     (node) => node.reference === `dispatch://${KEY}/spec#b-listed`
   );
-  expect(listed?.source).toEqual({ id: spec.id, issue: KEY, kind: "artifact" });
+  expect(listed?.source).toEqual({ document: spec.id, id: spec.id, issue: KEY, kind: "artifact" });
 });
 
 test("a person's comment on a decision block a person decided asks no change of it", () => {

@@ -7,34 +7,43 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 const personWordsEvent = `e.actor->>'kind' = 'user' and e.type in ` + model.PersonWordsEventTypesSQL
 
-const DeliveredPersonEvent = personWordsEvent + `
+var DeliveredPersonEvent = personWordsEvent + `
 	  and exists (select 1 from unnest(e.published_destinations) reached (topic)
-	              where reached.topic like '` + contracts.AgentTopicPrefix + `%')`
+	              where ` + subjectnames.AgentSessionSQL("reached.topic") + ` is not null)`
 
 const Length = 72 * time.Hour
 
-var StartQuery = `
+func startQuery(deliveries string) string {
+	return `
 	select max(e.created_at) - ` + fmt.Sprintf("interval '%d seconds'", int64(Length/time.Second)) + `
-	from events e
+	from ` + deliveries + ` e
 	where ` + DeliveredPersonEvent
+}
 
-const SessionsQuery = `
-	select substr(reached.topic, length('` + contracts.AgentTopicPrefix + `') + 1),
+// SessionsQuery counts each session's deliveries in the window that starts at $1 and before it, from deliveries, which
+// is what EventDeliveryRelation names.
+func SessionsQuery(deliveries string) string {
+	return `
+	select reached.session,
 	       count(*) filter (where e.created_at >= $1),
 	       count(*) filter (where e.created_at < $1)
-	from events e
-	cross join lateral unnest(e.published_destinations) reached (topic)
+	from ` + deliveries + ` e
+	cross join lateral (
+	    select distinct ` + subjectnames.AgentSessionSQL("d.topic") + ` as session
+	    from unnest(e.published_destinations) d (topic)
+	) reached
 	where ` + personWordsEvent + `
-	  and reached.topic like '` + contracts.AgentTopicPrefix + `%'
+	  and reached.session is not null
 	group by 1
 	order by 1`
+}
 
 type Subject struct {
 	Session      string
@@ -56,15 +65,19 @@ type Subjects struct {
 
 func Read(ctx context.Context, q store.Queryer) (Subjects, error) {
 	var subjects Subjects
+	deliveries, err := EventDeliveryRelation(ctx, q)
+	if err != nil {
+		return Subjects{}, err
+	}
 	var since *time.Time
-	if err := q.QueryRow(ctx, StartQuery).Scan(&since); err != nil {
+	if err := q.QueryRow(ctx, startQuery(deliveries)).Scan(&since); err != nil {
 		return Subjects{}, fmt.Errorf("read the answers window's start: %w", err)
 	}
 	if since == nil {
 		return subjects, nil
 	}
 	subjects.Since = since.UTC()
-	rows, err := q.Query(ctx, SessionsQuery, subjects.Since)
+	rows, err := q.Query(ctx, SessionsQuery(deliveries), subjects.Since)
 	if err != nil {
 		return Subjects{}, fmt.Errorf("count the deliveries of each session: %w", err)
 	}
@@ -94,4 +107,17 @@ func Read(ctx context.Context, q store.Queryer) (Subjects, error) {
 		}
 	}
 	return subjects, nil
+}
+
+// EventDeliveryRelation names the relation of q's database that holds each event's delivery values under the names of
+// the event's own columns: the view event_delivery, or events itself in the schema of a release from before that view.
+func EventDeliveryRelation(ctx context.Context, q store.Queryer) (string, error) {
+	var view bool
+	if err := q.QueryRow(ctx, `select to_regclass('public.event_delivery') is not null`).Scan(&view); err != nil {
+		return "", fmt.Errorf("look for the view event_delivery: %w", err)
+	}
+	if view {
+		return "event_delivery", nil
+	}
+	return "events", nil
 }

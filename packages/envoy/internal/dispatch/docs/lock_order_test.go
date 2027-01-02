@@ -21,6 +21,7 @@ func lockOrderServiceFor(t *testing.T, database *store.Store) *Service {
 	service := New(Deps{Store: database, Settle: time.Hour})
 	stop := testwait.Context(t)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, stop, service); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
@@ -89,7 +90,7 @@ func TestConditionalEditDoesNotInvertTheRoomLockOrder(t *testing.T) {
 		t.Fatalf("begin second transaction: %v", err)
 	}
 	defer txTwo.Rollback(context.Background())
-	secondBackend := txTwo.Conn().PgConn().PID()
+	secondBackend := storetest.ConnOf(txTwo).PgConn().PID()
 	secondDone := make(chan error, 1)
 	go func() {
 		joinedTwo, ledgerTwo := service.Join(ctx, txTwo)

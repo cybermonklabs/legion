@@ -1,30 +1,26 @@
 package daemon
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const launchReadCommit = "5a7c9e1b3d5f7a9c8c2e4a6b0d1f3e5a7c9b1d3f"
-
 func podlessBreakingRound(t *testing.T) *podUpdateRig {
 	t.Helper()
-	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true,
-		contract: api.DaemonAPIVersion(), suspendedBy: supervise.SuspendedByDaemon, round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
+	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true,
+		contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
 	rig.drifts(roundBreakingDrift)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 	return rig
 }
 
-func TestAReplacementByIssueThatALaunchsReplacementOvertookTellsTheArchitectOnce(t *testing.T) {
+func TestAReplacementByIssueThatALaunchOvertakesSettlesOneTarget(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)
 	rig.rt.RoundPodEnds = rig.s.roundPodEndsAtLaunch
@@ -37,9 +33,8 @@ func TestAReplacementByIssueThatALaunchsReplacementOvertookTellsTheArchitectOnce
 		if records := rig.replacementRecords(); records != 1 {
 			t.Errorf("the store holds %d records while the replacement by issue waits for the pod's launch turn, want its own", records)
 		}
-		rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{launchReadCommit}, Count: 1})
 		rig.intoRoundPod(claim.RoleImplementer)
-		rig.handle(claim.RoleImplementer, supervise.RequestResume{Claim: rig.tokens[claim.RoleImplementer], By: supervise.SuspendedByOperator})
+		rig.handle(claim.RoleImplementer, supervise.RequestSpawn{Claim: rig.tokens[claim.RoleImplementer], Exempt: true})
 	})
 	rig.tick()
 	if !launched {
@@ -57,13 +52,12 @@ func TestAReplacementByIssueThatALaunchsReplacementOvertookTellsTheArchitectOnce
 	}
 	rig.registerInto(claim.RoleImplementer, pod)
 	rig.awaitSwept(claim.RoleImplementer, "its round to end as the launch's replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	rig.wantToldOnceNaming("once the launch replaced the round's pod, told from the launcher's read at the launch", launchReadCommit)
 	if records := rig.replacementRecords(); records != 0 {
-		t.Fatalf("the store holds %d records of the round's pod once its notice is queued, want none", records)
+		t.Fatalf("pending records after the launch took the round's pod = %d, want none", records)
 	}
 }
 
-func TestALaunchThatFailedBeforeItsSuspensionLeavesOneNoticeOfTheReplacement(t *testing.T) {
+func TestALaunchThatFailsBeforeSuspensionLetsTheRoundReplaceItsPod(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)
 	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil || !ends {
@@ -76,17 +70,48 @@ func TestALaunchThatFailedBeforeItsSuspensionLeavesOneNoticeOfTheReplacement(t *
 	if replaced := rig.issueReplacements(); len(replaced) != 1 || replaced[0].PodUID != podUpdatePod {
 		t.Fatalf("the pod was replaced by issue %+v, want the round's pod %s once", replaced, podUpdatePod)
 	}
-	rig.wantToldOnce("once the replacement by issue took the pod whose launch had failed")
 	if records := rig.replacementRecords(); records != 0 {
-		t.Fatalf("the store holds %d records of the round's pod once its notice is queued, want none", records)
+		t.Fatalf("pending records after the round replaced its pod = %d, want none", records)
 	}
 }
 
-func TestTwoLaunchesThatDeleteOneKeptVolumeTellTheArchitectOnce(t *testing.T) {
+// A launch into the pod of an update round leaves the pod in place while the launching claim's last run
+// ended its process owing the end of a turn there: its launcher keeps that turn's report on the pod's
+// disk, and the claim's next run in that pod sends it.
+func TestALaunchKeepsThePodWhileItsOwnLastRunOwesTheEndOfATurn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		owes bool
+	}{{name: "the last run owes no end", owes: false}, {name: "the last run owes the end of a turn", owes: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true, inPod: true,
+				contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
+			rig.drifts(roundBreakingDrift)
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			launching := rig.claimOf(claim.RoleImplementer)
+			runs := unreadLauncherRuns(nil)
+			runs.runs.Ordered(launching.Token, taskway.Run{Generation: launching.Generation, PodUID: podUpdatePod})
+			if tc.owes {
+				runs.agents.Took(launching.Token, taskway.AgentState{Connection: 1, Generation: launching.Generation, Turn: "turn-1"})
+			}
+			runs.agents.Took(launching.Token, taskway.AgentState{Connection: 1, Generation: launching.Generation})
+			// The run's process ended, and the claim goes on: its next launch is this one.
+			runs.Forgot(launching.Token, true)
+			rig.s.plan.agentRuns = runs
+			ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, launching.Token, podUpdatePod, roundTestRepository)
+			if err != nil || ends == tc.owes {
+				t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced: %t", ends, err, !tc.owes)
+			}
+		})
+	}
+}
+
+func TestTwoLaunchesThatDeleteOneRetainedVolumeSettleBothRecords(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	first := volumeResetTaken(rig, "launch-reset-1", podUpdatePod)
-	first.Work, first.Err = roundUnpushed, nil
 	if err := rig.s.recordLaunchTakes(rig.ctx, first); err != nil {
 		t.Fatalf("record the first launch's delete of the Sandbox: %v", err)
 	}
@@ -104,18 +129,16 @@ func TestTwoLaunchesThatDeleteOneKeptVolumeTellTheArchitectOnce(t *testing.T) {
 	}
 	rig.rt.ScriptSandboxGone(keptSandboxUID)
 	rig.s.tellLaunchTook(rig.ctx, second)
-	rig.wantToldOnceNaming("once the second launch deleted the Sandbox", keptSandboxUID)
 	if records := rig.replacementRecords(); records != 0 {
-		t.Fatalf("the store holds %d records of the Sandbox once its notice is queued, want none", records)
+		t.Fatalf("pending records after the second launch deleted the Sandbox = %d, want none", records)
 	}
 }
 
-func TestALaunchsVolumeActOverTheLivePodOfARoundsRecordTellsTheArchitectOnce(t *testing.T) {
+func TestALaunchsVolumeDeletionFinishesTheRoundOfItsLivePod(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)
 	taken := runtime.TakenPod{Operation: "launch-volume-1", Claim: rig.tokens[claim.RoleImplementer], Issue: podUpdateIssue, PodUID: podUpdatePod,
-		Why: "the issue's Sandbox has a disk shape that this launch does not render", Act: runtime.VolumeAct(keptSandboxUID), WithPod: true,
-		Work: runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{launchReadCommit}, Count: 1}}
+		Why: "the issue's Sandbox has a disk shape that this launch does not render", Act: runtime.VolumeAct(keptSandboxUID), WithPod: true}
 	launched := false
 	rig.rt.HoldReplaceIssuePod(func() {
 		if launched {
@@ -136,20 +159,14 @@ func TestALaunchsVolumeActOverTheLivePodOfARoundsRecordTellsTheArchitectOnce(t *
 	for range roundSweeps {
 		rig.tick()
 	}
-	told := rig.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "deleted the Sandbox") || !strings.Contains(told[0].Reason, launchReadCommit) {
-		t.Fatalf("the architect was told %+v, want one workspace-taken notice, the launch's, naming the Sandbox it deleted and the commit %s its read found",
-			told, launchReadCommit)
-	}
 	if records := rig.replacementRecords(); records != 0 {
-		t.Fatalf("the store holds %d records once the notice is queued, want none", records)
+		t.Fatalf("pending records after the launch deleted the Sandbox and its pod = %d, want none", records)
 	}
 }
 
-func TestAReplacementThroughAProcessThatALaunchOvertookTellsTheLaunchsRead(t *testing.T) {
+func TestAReplacementThroughAProcessThatALaunchOvertakesSettlesOneTarget(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean)
 	token := rig.tokens[claim.RoleImplementer]
 	launched := false
 	rig.rt.HoldReplacePod(func() {
@@ -157,7 +174,6 @@ func TestAReplacementThroughAProcessThatALaunchOvertookTellsTheLaunchsRead(t *te
 			return
 		}
 		launched = true
-		rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 		if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod, roundTestRepository); err != nil || !ends {
 			t.Errorf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 		}
@@ -173,22 +189,18 @@ func TestAReplacementThroughAProcessThatALaunchOvertookTellsTheLaunchsRead(t *te
 	})
 	rig.displacedInto(claim.RoleImplementer, podUpdateReplacementPod)
 	rig.awaitSwept(claim.RoleImplementer, "its round to end as the launch's replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	rig.wantToldOnceNaming("once the launch replaced the round's pod, told from the launch's read", passedOverCommit)
 	if records := rig.replacementRecords(); records != 0 {
-		t.Fatalf("the store holds %d records of the round's pod once its notice is queued, want none", records)
+		t.Fatalf("pending records after the launch replaced the round's pod = %d, want none", records)
 	}
 }
 
-func TestTwoRecordsOfOneTargetAtOneSweepEndTheRoundOnceFromTheNewerRead(t *testing.T) {
+func TestTwoRecordsOfOneTargetAtOneSweepEndTheRoundOnce(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)
-	for _, work := range []runtime.WorkspaceWork{
-		{Head: passedOverHead, Commits: []string{launchReadCommit}, Count: 1},
-		roundUnpushed,
-	} {
-		read := workspaceRead{round: podUpdateRound, by: viaIssue, at: rig.clock.Now(), work: work}
-		if _, err := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read); err != nil {
-			t.Fatalf("record the round's replacement: %v", err)
+	replace := podReplacement{issue: podUpdateIssue, pod: podUpdatePod, round: podUpdateRound, reasons: roundBreakingDrift, by: viaIssue}
+	for range 2 {
+		if _, ok := rig.s.recordRoundReplacement(rig.ctx, replace); !ok {
+			t.Fatal("record the round's replacement")
 		}
 	}
 	rig.rt.ScriptSuspendedOver(podUpdatePod)
@@ -199,12 +211,7 @@ func TestTwoRecordsOfOneTargetAtOneSweepEndTheRoundOnceFromTheNewerRead(t *testi
 	if over := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(over) != 1 {
 		t.Errorf("the round was logged over %d times, want once: %+v", len(over), over)
 	}
-	told := rig.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, passedOverCommit) || strings.Contains(told[0].Reason, launchReadCommit) {
-		t.Fatalf("the architect was told %+v, want one workspace-taken notice naming the newer read's commit %s and not the older's %s",
-			told, passedOverCommit, launchReadCommit)
-	}
 	if records := rig.replacementRecords(); records != 0 {
-		t.Fatalf("the store holds %d records once the notice is queued, want none", records)
+		t.Fatalf("pending records after reconciling the same target = %d, want none", records)
 	}
 }

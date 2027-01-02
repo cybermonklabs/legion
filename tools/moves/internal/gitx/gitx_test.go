@@ -17,6 +17,10 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
+func TestMain(m *testing.M) {
+	os.Exit(testrepo.Run(m))
+}
+
 func open(t *testing.T, dir string) *gitx.Repo {
 	t.Helper()
 	r, err := gitx.Open(testrepo.Context(context.Background()), dir)
@@ -77,6 +81,146 @@ func TestEditTreeMovesAndDeletes(t *testing.T) {
 	}
 	if status := testrepo.Git(t, dir, "status", "--porcelain"); status != "" {
 		t.Fatalf("the work tree changed: %s", status)
+	}
+}
+
+func TestEditTreeAnswersWhatAnIndexDoes(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{"a/b/c/one": "1\n", "a/b/two": "2\n", "a/three": "3\n", "four": "4\n",
+		":x/five": "5\n", "-y/z/six": "6\n", "g*b/seven": "7\n", "gab/eight": "8\n", "line\nname/nine": "9\n"}
+	everyFile := make([]gitx.Edit, 0, len(files))
+	for p := range files {
+		everyFile = append(everyFile, gitx.Edit{Path: p, Delete: true})
+	}
+	put := func(p string) gitx.Edit { return gitx.Edit{Path: p, Mode: "100755"} }
+	gone := func(p string) gitx.Edit { return gitx.Edit{Path: p, Delete: true} }
+	for _, tc := range []struct {
+		name  string
+		edits []gitx.Edit
+	}{
+		{"new directories below an old one", []gitx.Edit{put("a/b/new/deep/file"), put("top/file")}},
+		{"a file changed and one beside it deleted", []gitx.Edit{put("a/b/two"), gone("a/b/c/one")}},
+		{"the last file of nested directories", []gitx.Edit{gone("-y/z/six")}},
+		{"a file where a directory was", []gitx.Edit{put("a/b")}},
+		{"a file where a directory was, then a file below it", []gitx.Edit{put("a/b"), put("a/b/again")}},
+		{"a directory where a file was", []gitx.Edit{put("four/below/it")}},
+		{"a deletion listed after the file of its directory", []gitx.Edit{put("a/b"), gone("a/b/two"), gone("a/b/c/one")}},
+		{"deletions of what is no file", []gitx.Edit{gone("a/b"), gone("four/below"), gone("nowhere/at/all"), gone("none")}},
+		{"names that git could read as a pattern or an option", []gitx.Edit{put(":x/new"), put("-y/z/new"), put("g*b/new"), put("line\nname/new")}},
+		{"every file deleted", everyFile},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testrepo.Context(context.Background())
+			dir := testrepo.Init(t, files)
+			r := open(t, dir)
+			oid, err := r.HashBlob(ctx, []byte("new\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range tc.edits {
+				if !tc.edits[i].Delete {
+					tc.edits[i].OID = oid
+				}
+			}
+			tree := testrepo.Git(t, dir, "rev-parse", "HEAD^{tree}")
+			got, err := r.EditTree(ctx, tree, tc.edits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, deletes := range []bool{true, false} {
+				for _, e := range tc.edits {
+					if e.Delete && deletes {
+						testrepo.Git(t, dir, "update-index", "--force-remove", "--", e.Path)
+					}
+					if !e.Delete && !deletes {
+						testrepo.Git(t, dir, "update-index", "--add", "--replace", "--cacheinfo", e.Mode+","+e.OID+","+e.Path)
+					}
+				}
+			}
+			if want := testrepo.Git(t, dir, "write-tree"); got != want {
+				t.Errorf("EditTree answers the files %q, an index %q", testrepo.Paths(t, dir, got), testrepo.Paths(t, dir, want))
+			}
+		})
+	}
+}
+
+func TestEditTreeRefusesAPathThatAnIndexLeavesOut(t *testing.T) {
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
+	dir := testrepo.Init(t, map[string]string{"a/x.txt": "x\n"})
+	r := open(t, dir)
+	x := testrepo.Git(t, dir, "rev-parse", "HEAD:a/x.txt")
+	const file, link = "100644", "120000"
+	for _, tc := range []struct {
+		mode, path string
+		held       bool
+	}{
+		{file, "", false}, {file, "/a", false}, {file, "a/", false}, {file, "a//b", false}, {file, "./a", false}, {file, "a/../b", false},
+		{file, "a\x00b", false}, {file, ".git/config", false}, {file, "a/.GIT/config", false}, {file, ".git . /config", false},
+		{file, ".git::$INDEX", false}, {file, "git~1/config", false}, {file, "a/GIT~1", false}, {file, `a\.git`, false}, {link, ".gitmodules", false},
+		{link, "a/gitmod~1", false}, {link, `a\.GITMODULES .`, false}, {link, ".gitmodules::$DATA", false}, {link, `.gitmodules\a`, true}, {file, "gitmod~1", true},
+		{file, ".gitmodules", true}, {link, ".gitignore", true}, {file, ".github/git~2", true}, {file, "...", true}, {file, `a\b:c`, true},
+	} {
+		got, err := r.EditTree(ctx, "HEAD^{tree}", []gitx.Edit{{Path: tc.path, Mode: tc.mode, OID: x}})
+		if (err == nil) != tc.held {
+			t.Errorf("EditTree with mode %s at %q answers %q, %v; want it held: %t", tc.mode, tc.path, got, err, tc.held)
+		}
+		_, err = testrepo.Try(dir, "git", "update-index", "--add", "--cacheinfo", tc.mode+","+x+","+tc.path)
+		if (err == nil) != tc.held {
+			t.Errorf("an index with mode %s at %q answers %v; want it held: %t", tc.mode, tc.path, err, tc.held)
+		}
+	}
+}
+
+func TestAScratchIndexIsWholeWhereTheRepositorySplitsItsIndex(t *testing.T) {
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
+	dir := testrepo.Init(t, map[string]string{"docs/a.txt": "a\n", "b.txt": "b\n"})
+	testrepo.Write(t, dir, map[string]string{"b.txt": "patched\n"})
+	patch := testrepo.Git(t, dir, "diff", "--full-index", "--binary") + "\n"
+	testrepo.Git(t, dir, "config", "core.splitIndex", "true")
+	r := open(t, dir)
+
+	got, err := r.ApplyPatch(ctx, "HEAD^{tree}", []byte(patch))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paths := testrepo.Paths(t, dir, got.Tree); !got.Clean || !slices.Equal(paths, []string{"b.txt", "docs/a.txt"}) {
+		t.Errorf("ApplyPatch = %+v with the files %q, want a clean tree of b.txt and docs/a.txt", got, paths)
+	} else if patched := testrepo.Git(t, dir, "cat-file", "blob", got.Tree+":b.txt"); patched != "patched" {
+		t.Errorf("the patched b.txt holds %q", patched)
+	}
+	selected, err := r.SelectPaths(ctx, []string{"docs"}, []string{"docs/a.txt", "b.txt"})
+	if err != nil || len(selected) != 1 || !selected["docs/a.txt"] {
+		t.Errorf("SelectPaths = %v, %v; want docs/a.txt alone", selected, err)
+	}
+	out := t.TempDir()
+	if err := r.CheckoutTree(ctx, "HEAD^{tree}", out); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := os.ReadFile(filepath.Join(out, "docs/a.txt")); err != nil || string(a) != "a\n" {
+		t.Errorf("CheckoutTree wrote docs/a.txt as %q, %v", a, err)
+	}
+}
+
+func TestApplyPatchRefusesATreeWithNoFile(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			ctx := testrepo.Context(context.Background())
+			dir := t.TempDir()
+			testrepo.Git(t, dir, "init", "-q", "-b", "main", "--object-format="+format)
+			testrepo.Commit(t, dir, map[string]string{"only.txt": "only\n"}, nil, "base")
+			if err := os.Remove(filepath.Join(dir, "only.txt")); err != nil {
+				t.Fatal(err)
+			}
+			patch := testrepo.Git(t, dir, "diff", "--full-index", "--binary") + "\n"
+			if got, err := open(t, dir).ApplyPatch(ctx, "HEAD^{tree}", []byte(patch)); err == nil || !strings.Contains(err.Error(), "no file") {
+				t.Fatalf("ApplyPatch = %+v, %v; want a refusal of a tree with no file", got, err)
+			}
+		})
 	}
 }
 
@@ -202,13 +346,20 @@ func TestPatchRenamesReadsGitHeaders(t *testing.T) {
 
 func TestPatchProbeKeepsCleanHunks(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"text", "binary"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		binary, linked bool
+	}{
+		{name: "text"},
+		{name: "binary", binary: true},
+		{name: "text in a linked worktree", linked: true},
+		{name: "binary in a linked worktree", binary: true, linked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			binary := name == "binary"
 			ctx := testrepo.Context(context.Background())
 			source := "choice=base\n" + strings.Repeat("spacer\n", 6) + "clean=base\n"
-			if binary {
+			if tc.binary {
 				source = "\x00" + source
 			}
 			patched := strings.ReplaceAll(strings.ReplaceAll(source, "choice=base", "choice=patch"), "clean=base", "clean=patch")
@@ -218,7 +369,12 @@ func TestPatchProbeKeepsCleanHunks(t *testing.T) {
 			testrepo.Write(t, dir, map[string]string{"f.txt": patched})
 			patch := testrepo.Git(t, dir, "diff", "--full-index", "--binary") + "\n\n"
 			input := testrepo.Commit(t, dir, map[string]string{"f.txt": branch}, nil, "branch edit")
-			r := open(t, dir)
+			checkout := dir
+			if tc.linked {
+				checkout = filepath.Join(t.TempDir(), "linked")
+				testrepo.Git(t, dir, "worktree", "add", "-q", "--detach", checkout)
+			}
+			r := open(t, checkout)
 			postOID, err := r.HashBlob(ctx, []byte(patched))
 			if err != nil {
 				t.Fatal(err)
@@ -243,17 +399,71 @@ func TestPatchProbeKeepsCleanHunks(t *testing.T) {
 				t.Fatal(err)
 			}
 			expected := branch
-			if !binary {
+			if !tc.binary {
 				expected = strings.ReplaceAll(expected, "clean=base", "clean=patch")
 			}
 			if string(probe) != expected {
 				t.Fatalf("probe lost input or clean hunks: %q, want %q", probe, expected)
 			}
-			if status := testrepo.Git(t, dir, "status", "--porcelain"); status != "" {
+			if status := testrepo.Git(t, checkout, "status", "--porcelain"); status != "" {
 				t.Fatalf("probe wrote checkout: %s", status)
 			}
 		})
 	}
+}
+
+func TestMergeFileKeepsBytes(t *testing.T) {
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
+	dir := testrepo.Init(t, map[string]string{".gitattributes": "* text eol=crlf\n"})
+	testrepo.Git(t, dir, "config", "core.autocrlf", "true")
+	r := open(t, dir)
+	for _, tc := range []struct {
+		name, ours, base, theirs, favor, want string
+		unmerged                              bool
+	}{
+		{name: "no final newline", ours: "A\n2\n3\n4\n5", base: "1\n2\n3\n4\n5", theirs: "1\n2\n3\n4\nB", want: "A\n2\n3\n4\nB"},
+		{name: "blank lines at the end", ours: "A\n2\n3\n4\n\n\n", base: "1\n2\n3\n4\n\n\n", theirs: "1\n2\n3\nB\n\n\n", want: "A\n2\n3\nB\n\n\n"},
+		{name: "CRLF beside LF", ours: "A\r\n2\n3\n4\n5\r\n", base: "1\r\n2\n3\n4\n5\r\n", theirs: "1\r\n2\n3\n4\nB\r\n", want: "A\r\n2\n3\n4\nB\r\n"},
+		{name: "empty result", ours: "", base: "1\n", theirs: "1\n", want: ""},
+		{name: "conflict", ours: "A\n", base: "1\n", theirs: "B\n", unmerged: true},
+		{name: "conflict for ours", ours: "A\n", base: "1\n", theirs: "B\n", favor: "--ours", want: "A\n"},
+		{name: "conflict for theirs", ours: "A\n", base: "1\n", theirs: "B\n", favor: "--theirs", want: "B\n"},
+		{name: "binary ours", ours: "\x00A\n", base: "1\n", theirs: "1\n", favor: "--ours", unmerged: true},
+		{name: "binary theirs", ours: "1\n", base: "1\n", theirs: "\x00B\n", unmerged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ids, err := r.HashBlobs(ctx, [][]byte{[]byte(tc.ours), []byte(tc.base), []byte(tc.theirs)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			merged, err := r.MergeFile(ctx, ids[0], ids[1], ids[2], tc.favor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.unmerged {
+				if merged != "" {
+					t.Fatalf("MergeFile = %s, want no blob", merged)
+				}
+				return
+			}
+			if got, err := r.Blob(ctx, merged); err != nil || string(got) != tc.want {
+				t.Fatalf("MergeFile = %q holding %q, %v; want a blob holding %q", merged, got, err, tc.want)
+			}
+		})
+	}
+
+	t.Run("missing blob", func(t *testing.T) {
+		t.Parallel()
+		held, err := r.HashBlob(ctx, []byte("1\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if merged, err := r.MergeFile(ctx, held, held, strings.Repeat("1", len(held)), ""); err == nil {
+			t.Fatalf("MergeFile = %q for a blob the repository does not hold, want an error", merged)
+		}
+	})
 }
 
 func TestOpenNonColocatedJJ(t *testing.T) {

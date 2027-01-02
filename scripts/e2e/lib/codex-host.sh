@@ -29,18 +29,8 @@ codex_build_market() {
 }
 
 codex_pack() {
-  local drop
   codex_build_market "$root"
-  for drop in "${manifest_drops[@]}"; do
-    jq --arg v "$drop" '.mcpServers.envoy.env_vars -= [$v]' "$codex_manifest" >"$work/codex-manifest.json"
-    mv "$work/codex-manifest.json" "$codex_manifest"
-  done
-  if jq -e '.mcpServers.envoy.env_vars | index("NATS_AUTH")' "$codex_manifest" >/dev/null; then
-    codex_names_nats_auth=true
-  else
-    codex_names_nats_auth=false
-  fi
-  echo "   codex-envoy $codex_plugin_version packed; its manifest names NATS_AUTH among env_vars: $codex_names_nats_auth"
+  echo "   codex-envoy $codex_plugin_version packed"
   [ "$hosts" = plugins ] || return 0
   (cd "$root" && bun build --compile "$drivers/codex-client.ts" --outfile "$work/codex-bin/codex") \
     >"$work/logs/build-codex-client.log" 2>&1 ||
@@ -49,9 +39,10 @@ codex_pack() {
 
 codex_envoy() {
   told "$1"
+  dialled "$1"
   mkdir -p "$2/.config/legion"
-  jq -n --arg url "$ENVOY_URL" --arg nats "$NATS_URLS" --argjson named "$told_file" \
-    '{envoy: ({enabled: true, url: $url, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
+  jq -n --arg url "$ENVOY_URL" --arg nats "$dial_url" --arg named "$told_file" \
+    '{envoy: ({enabled: true, url: $url, natsUrls: [$nats]} + (if $named == "" then {} else {natsAuth: $named} end)),
       dispatch: {enabled: false}}' >"$2/.config/legion/envoy.json"
 }
 
@@ -72,9 +63,9 @@ codex_start_standins() {
     client_fifo "$label"
     (close_held_fifos && cd -- "$base/cwd" &&
       exec env -i PATH="$PATH" HOME="$base/home" TMPDIR="$scratch" CODEX_HOME="$base/codex-home" \
-        ENVOY_HEARTBEAT_MS="$heartbeat_ms" "${broker_env[@]}" "${told_env[@]}" \
+        ENVOY_HEARTBEAT_MS="$heartbeat_ms" "${broker_env[@]}" "${dial_env[@]}" "${told_env[@]}" \
         "$work/codex-bin/codex" --plugin "$installed" --cwd "$base/cwd" \
-        --stderr "$work/logs/$label-server.err" --hook-log "$work/logs/$label-hooks.jsonl" "${flags[@]}") \
+        --stderr "$work/logs/$label-server.err" --hook-log "$base/hooks.jsonl" "${flags[@]}") \
       <"$work/$label.stdin" >"${client_out[$label]}" 2>"$work/logs/$label.err" &
     scenario_pids+=($!)
   done
@@ -106,8 +97,8 @@ codex_start_real() {
     codex_install_plugin "$label" "$base/codex-home" "$base/home" "$base/tmp" "$work/logs/$label-install.log"
     sock=$codex_tmux_dir/$label
     (isolated PATH="$PATH" HOME="$base/home" CODEX_HOME="$base/codex-home" TMPDIR="$base/tmp" \
-      TERM=xterm-256color LANG=C.UTF-8 NCS_CODEX_MODEL_KEY="$(<"$work/codex-model-key")" \
-      ENVOY_HEARTBEAT_MS="$heartbeat_ms" "${broker_env[@]}" "${told_env[@]}" -- \
+      TERM=xterm-256color LANG=C.UTF-8 NCS_CODEX_MODEL_KEY="$(<"$secrets/codex-model-key")" \
+      ENVOY_HEARTBEAT_MS="$heartbeat_ms" "${broker_env[@]}" "${dial_env[@]}" "${told_env[@]}" -- \
       "$tmux_bin" -S "$sock" -f /dev/null new-session -d -s codex -x 200 -y 50 -c "$base/cwd" \
       "$codex_bin" --dangerously-bypass-hook-trust) >>"$work/logs/$label-tmux.log" 2>&1 ||
       refuse "tmux did not start Codex for $label; see $work/logs/$label-tmux.log"
@@ -200,16 +191,6 @@ codex_received() {
   grep -qF -- "$2" "${codex_transcript[$1]}" 2>/dev/null
 }
 
-codex_manifest_gap() {
-  case " ${codex_labels[*]} " in
-    *" $1 "*) ;;
-    *) return 0 ;;
-  esac
-  told "$1"
-  { [ "${#told_env[@]}" -gt 0 ] && [ "${codex_names_nats_auth:-true}" = false ]; } || return 0
-  printf '; the installed codex-envoy manifest names no NATS_AUTH among its env_vars, so Codex hands the plugin'"'"'s server none and it dials with no credential'
-}
-
 codex_cwd() {
   if [ "$hosts" = plugins ]; then printf '%s' "$work/$1/cwd"; else printf '%s' "$codex_root/$1/cwd"; fi
 }
@@ -288,9 +269,12 @@ codex_reap() {
 }
 
 codex_clean() {
-  local transcript
+  local transcript hooks
   for transcript in "$work"/codex-*/codex-home/sessions/*/*/*/rollout-*.jsonl; do
     [ -f "$transcript" ] && cp "$transcript" "$evidence/client-logs/"
+  done
+  for hooks in "$work"/codex-*/hooks.jsonl; do
+    [ -f "$hooks" ] && cp "$hooks" "$evidence/client-logs/$(basename "$(dirname "$hooks")")-hooks.jsonl"
   done
   case ${codex_root:-} in
     */ncs-codex.??????) rm -rf -- "$codex_root" ;;

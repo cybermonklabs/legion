@@ -1,0 +1,16 @@
+# nats-verify-catchup-session-import-containment-only: catchup-session-import judges the containment cut alone, so at the first hold any account imports catch-up's session subjects.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/catchup-session-import-elsewhere
+# must fail: TestTheVerifierRefuses/catchup-session-from-another-exporter
+# must fail: TestTheVerifierRefuses/catchup-session-stream-under-a-prefix
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1064,7 +1064,7 @@
+ 		catchupSessionImportAtNative(j)
+ 		return
+ 	}
+-	if !beforeSession(j.l.Step) {
++	if j.l.Step != natslayout.StepContainment {
+ 		return
+ 	}
+ 	reached := func(subjects ...string) bool {

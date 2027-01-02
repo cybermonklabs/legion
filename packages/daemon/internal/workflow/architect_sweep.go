@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -47,7 +46,7 @@ func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root r
 
 func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (string, bool) {
 	if run.Claim == nil {
-		if queuedStart(run) {
+		if run.StartQueued() {
 			return "has a start still queued", true
 		}
 		return "", false
@@ -58,36 +57,6 @@ func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (
 		run.Claim = &held
 	}
 	return owed(run)
-}
-
-type ArchitectRelaunch int
-
-const (
-	RelaunchNone ArchitectRelaunch = iota
-	RelaunchFailing
-	RelaunchNext
-)
-
-func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.Time) ArchitectRelaunch {
-	stop := ActingStop(run, root)
-	lastStart := lastStartRow(run)
-	relaunch := RelaunchNone
-	for _, queued := range run.Queued {
-		if !StartActs(queued, stop, "") {
-			continue
-		}
-		if queued.Running {
-			return RelaunchNext
-		}
-		if queued.ID <= lastStart && queued.Attempts > 0 {
-			relaunch = RelaunchFailing
-			continue
-		}
-		if min(queued.Age, now.Sub(floor)) <= StrandedReleaseWake {
-			return RelaunchNext
-		}
-	}
-	return relaunch
 }
 
 func (e *Engine) SendArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, row record.PhaseRow) error {
@@ -112,7 +81,7 @@ func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root rec
 }
 
 func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, promoted bool) error {
-	if record.OnNextChange(root) {
+	if record.OnNextChange(root) && root.Readmitted() == nil {
 		stands, err := e.architectWorkStands(ctx, tx, root)
 		if err != nil {
 			return err

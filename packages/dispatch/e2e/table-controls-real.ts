@@ -1,26 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
-import { seedAgents } from "./agents";
-import { seedDeliveryFixture } from "./delivery-seed";
-import { functionInPage } from "./function-in-page";
-import { sql } from "./psql";
-import { MORE_CHIPS } from "./table-controls";
-
-export const DELIVERY_WINDOW = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
-
-export async function seedRealStackSurfaces(): Promise<{
-  deliveryQuery: string;
-  issue: string;
-  project: string;
-}> {
-  const issue = await seedAgents();
-  await seedDeliveryFixture();
-  await sql(
-    `UPDATE delivery_settings
-       SET last_error = 'the GitHub App is not installed on acme/widgets'
-     WHERE singleton`
-  );
-  return { deliveryQuery: DELIVERY_WINDOW, issue, project: "CORE" };
-}
+import type { Locator, Page } from "@playwright/test";
 
 export function sidewaysScrollers(row: Element): string[] {
   return [row, ...row.querySelectorAll("*")].flatMap((box) => {
@@ -62,70 +40,6 @@ export function chipNames(within: Locator): Promise<string[]> {
   return within
     .getByRole("button", { name: /^Remove .* filter$/ })
     .evaluateAll((all) => all.map((chip) => chip.getAttribute("aria-label") ?? ""));
-}
-
-export function cutInChipsLine(row: Element, shown: typeof shownOf): string[] {
-  const line = row.lastElementChild;
-  return [...(line?.querySelectorAll("a[href], button") ?? [])].flatMap((control) => {
-    const reading = shown(control);
-    if (reading.shown >= reading.width - 1) return [];
-    const name = (control.getAttribute("aria-label") ?? control.textContent ?? "").trim();
-    return [`"${name}" (${Math.round(reading.shown)} of ${Math.round(reading.width)}px shown)`];
-  });
-}
-
-export async function settledChipsLine(
-  row: Locator,
-  count: number,
-  where: string
-): Promise<{ left: number; line: string[] }> {
-  const more = row.getByRole("button", { name: MORE_CHIPS });
-  let left = 0;
-  await expect
-    .poll(
-      async () => {
-        const [line, named] = await Promise.all([
-          chipNames(row),
-          more.evaluateAll((all) => all.map((chip) => chip.getAttribute("aria-label") ?? "")),
-        ]);
-        left = Number.parseInt(named[0] ?? "0", 10);
-        return line.length + left;
-      },
-      {
-        message: `${where}: the chips line and its +N more stand for another number of chips than the ${count} narrowings that are on`,
-      }
-    )
-    .toBe(count);
-  const shown = await functionInPage(row.page(), shownOf);
-  const cut = await row.evaluate(cutInChipsLine, shown);
-  expect(cut, `${where}: the chips line cuts ${cut.join(", ")}`).toEqual([]);
-  return { left, line: await chipNames(row) };
-}
-
-export async function chipsInLineAndPanel(
-  row: Locator,
-  count: number,
-  where: string
-): Promise<{ line: string[]; panel: string[] }> {
-  const page = row.page();
-  const settled = await settledChipsLine(row, count, where);
-  let { line } = settled;
-  let listed: string[] = [];
-  if (settled.left > 0) {
-    await row.getByRole("button", { name: MORE_CHIPS }).click();
-    const panel = page.getByRole("dialog", { name: MORE_CHIPS });
-    await expect(panel, `${where}: +N more opened no panel named for it`).toBeVisible();
-    line = await chipNames(row);
-    listed = await chipNames(panel);
-    await page.keyboard.press("Escape");
-    await expect(panel, `${where}: Escape left the panel of +N more open`).toHaveCount(0);
-  }
-  const all = [...line, ...listed];
-  expect(
-    `${all.length} chips, ${new Set(all).size} of them named once`,
-    `${where}: the line draws ${line.join(", ")}, and the panel of +N more lists [${listed.join(", ")}]`
-  ).toBe(`${count} chips, ${count} of them named once`);
-  return { line, panel: listed };
 }
 
 export async function focusOutcome(

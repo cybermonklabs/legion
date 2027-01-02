@@ -3,11 +3,13 @@ package mergewindow_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -50,10 +53,11 @@ func (r *issueResults) at(_ context.Context, issue, _, _, _ string, _ int) (merg
 	if r.unread[issue] {
 		return mergebot.IssueResults{Read: false}, nil
 	}
+	out := mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: !r.rejected[issue]}
 	if r.failing[issue] {
-		return mergebot.IssueResults{Read: true, Failing: []string{"b-check"}}, nil
+		out.Failing = []string{"b-check"}
 	}
-	return mergebot.IssueResults{Read: true, AcceptanceRequired: r.rejected[issue]}, nil
+	return out, nil
 }
 
 func (r *issueResults) fail(issue string) {
@@ -77,10 +81,21 @@ func (r *issueResults) unreadable(issue string) {
 	r.unread[issue] = true
 }
 
+func (r *issueResults) readable(issue string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.unread, issue)
+}
+
 func newVerdictRig(t *testing.T) *verdictRig {
 	t.Helper()
 	requireDatabaseInCI(t)
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	return newVerdictRigOn(t, storetest.Open(t))
+}
+
+func newVerdictRigOn(t *testing.T, database *store.Store) *verdictRig {
+	t.Helper()
+	h := mergewindowtest.NewHarness(t, database)
 	r := &verdictRig{h: h, store: mergebotstore.New(h.Store.Pool), results: &issueResults{failing: map[string]bool{}, rejected: map[string]bool{}}, base: h.Origin.SHA("main")}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mergebot.ModeStage}, Stagings: r.store, Results: r.results.at}
 	h.Evaluator.Bot = mergebot.View{Bot: bot, Store: r.store}
@@ -88,7 +103,9 @@ func newVerdictRig(t *testing.T) *verdictRig {
 	attributor := delivery.NewAttributor()
 	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		s, err := attributor.LoadEveryWindowSnapshot(ctx, h.Store.Pool, repo, now)
-		s.BotHeadChecks = bot.Modes.HeadChecksEnabled(repo)
+		s.Producer = mergebot.CheckProducer()
+		s.Producer.DispatchApp = mergewindowtest.DispatchApp
+		s.Admission, s.BotRoute = mergewindow.RequireHeadCIOK, true
 		return s, err
 	}
 	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
@@ -199,6 +216,57 @@ func (r *verdictRig) requireFree(t *testing.T, step string, n int) {
 	}
 }
 
+func testLegionWindowIgnoresStaleVerification(t *testing.T) {
+	for _, name := range []string{"required_verification_stale_design_gate", "required_verification_stale_acceptance", "required_verification_stale_result"} {
+		t.Run(name, func(t *testing.T) {
+			r := newVerdictRig(t)
+			r.issue("ACME-1", "ACME", 1, "A")
+			r.issue("ACME-2", "ACME", 2, "M")
+			head := r.h.Commit(r.base, "#1 edits s.txt", map[string]string{"s.txt": "holder\n"})
+			r.h.OpenLinked(1, "ACME-1", head, "legion/ACME-1", "main")
+			r.h.Settle(1, head)
+			r.h.Approve(1, head)
+			lower := r.open(2, "ACME-2", true, "s.txt")
+			r.h.GitHub.PinCheck("Dispatch verification", mergewindowtest.DispatchApp)
+			for _, sha := range []string{head, lower} {
+				r.h.GitHub.SetHeadRollup(sha,
+					mergewindow.GitHubCheckEvidence{Name: "ci-ok", App: mergewindowtest.RequiredCheckApp, Run: 1, State: "COMPLETED", Conclusion: "SUCCESS"},
+					mergewindow.GitHubCheckEvidence{Name: "Dispatch verification", App: mergewindowtest.DispatchApp, Run: 2, State: "COMPLETED", Conclusion: "SUCCESS"})
+			}
+			r.h.RequireChecks("ci-ok", "Dispatch verification")
+			r.namePullRequestByDaemon(t, 1, "ACME-1", "ACME")
+			r.h.Reconcile()
+			r.pass(false)
+			r.requireHeld(t, "all direct facts pass", 2, 1)
+
+			change := func(fails bool) {
+				switch name {
+				case "required_verification_stale_design_gate":
+					r.h.Exec(`with changed as (
+						update design_gate_publications set open=$1, published_at=clock_timestamp()
+						where issue='ACME-1' returning issue
+					) insert into design_gate_changes (issue) select issue from changed`, !fails)
+				default:
+					r.results.mu.Lock()
+					if name == "required_verification_stale_acceptance" {
+						r.results.rejected["ACME-1"] = fails
+					} else {
+						r.results.failing["ACME-1"] = fails
+					}
+					r.results.mu.Unlock()
+					appendIssueEvent(t, r, "ACME-1", "result.recorded")
+				}
+			}
+			change(true)
+			r.pass(false)
+			r.requireFree(t, "direct fact revoked at the same head", 2)
+			change(false)
+			r.pass(false)
+			r.requireHeld(t, "direct fact restored at the same head", 2, 1)
+		})
+	}
+}
+
 func (r *verdictRig) startStaging(t *testing.T, members ...mergebot.Member) uuid.UUID {
 	t.Helper()
 	id := uuid.Must(uuid.NewV7())
@@ -238,7 +306,23 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				t.Fatalf("initial verdict: %+v, present %t", before, ok)
 			}
 
+			var readRefusal atomic.Bool
 			if name == "subject_refused" {
+				_, initial := r.last(t)
+				if initial.Bot == nil || !initial.Bot.Takes[1].Take {
+					t.Fatal("the merge bot did not initially accept the subject")
+				}
+				bot := r.h.Evaluator.Bot.(mergebot.View).Bot
+				readResults := bot.Results
+				bot.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+					results, err := readResults(ctx, issue, head, repo, base, number)
+					if issue == "ACME-1" && head == subject && number == 1 && err == nil &&
+						results.Read && results.AcceptanceRequired && !results.AcceptancePassed {
+						readRefusal.Store(true)
+					}
+					return results, err
+				}
+				r.h.Evaluator.FactWait = -1
 				r.results.reject("ACME-1")
 			}
 			next := r.h.Commit(peer, "peer now edits the subject's file", map[string]string{"s.txt": "peer\n"})
@@ -263,7 +347,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Errorf("the check flipped before the bound: %+v", kept)
 				}
 				if name == "worker_crosses_bound" {
-					r.h.Clock.Advance(mergewindow.GitHubReadBound - time.Second)
+					r.h.Clock.Advance(15*time.Minute - time.Second)
 					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 					newBase := r.h.Commit(r.base, "unrelated base change", map[string]string{"base.txt": "base\n"})
 					load := r.h.Evaluator.Load
@@ -281,12 +365,12 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Cleanup(server.Close)
 					r.h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 				} else {
-					r.h.Clock.Advance(mergewindow.GitHubReadBound)
+					r.h.Clock.Advance(15 * time.Minute)
 					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 				}
 				r.pass(false)
 			}
-			e, _ := r.last(t)
+			e, snapshot := r.last(t)
 			if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
 				return a.Number == 1 && a.Kind == mergewindow.Free
 			}) {
@@ -302,15 +386,39 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				if after.Conclusion != "failure" {
 					t.Fatalf("confirmed hold did not replace success: %+v", after)
 				}
-			case "expired", "worker_crosses_bound", "subject_refused":
-				if after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
+			case "expired", "worker_crosses_bound":
+				if after.Conclusion != "action_required" || !strings.HasPrefix(after.Title, "Not judged:") {
 					t.Fatalf("expired peer read did not replace success: %+v", after)
 				}
-				if name == "subject_refused" {
-					v, _ := r.verdict(t, 1)
-					if !v.PeerReadUntil.IsZero() {
-						t.Fatalf("a confirmed subject refusal got a peer deadline: %+v", v)
-					}
+			case "subject_refused":
+				if !readRefusal.Load() {
+					t.Fatal("Dispatch did not read the subject's missing acceptance")
+				}
+				if snapshot.Bot == nil {
+					t.Fatal("the merge bot's facts were not read")
+				}
+				take, ok := snapshot.Bot.Takes[1]
+				if !ok || take.Take || take.Unread != "" || take.ResultsUnread {
+					t.Fatalf("the subject did not get a read refusal: %+v, present %t", take, ok)
+				}
+				v, ok := r.verdict(t, 1)
+				peerFacts := []string{"GitHub's conflict result for #2", "whether the merge bot takes #2"}
+				if !ok || v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, peerFacts) {
+					t.Fatalf("want the subject judged only on the peer's missing facts %q: %+v, present %t", peerFacts, v, ok)
+				}
+				if !v.PeerReadUntil.IsZero() {
+					t.Errorf("a confirmed subject refusal got a peer deadline: %s", v.PeerReadUntil)
+				}
+				var deadline *time.Time
+				err := r.h.Store.Pool.QueryRow(t.Context(), `select peer_read_until from merge_window_decisions
+					where repo = $1 and number = 1 and head = $2 and verdict = 'unread'`,
+					mergewindowtest.Repo, subject).Scan(&deadline)
+				if err != nil || deadline != nil {
+					t.Errorf("want a recorded refusal decision without a peer deadline: deadline=%v err=%v", deadline, err)
+				}
+				if before.Name != "merge-window" || after.Name != "merge-window" ||
+					after.ID == before.ID || after.Conclusion != "action_required" || !strings.HasPrefix(after.Title, "Not judged:") {
+					t.Fatalf("a confirmed subject refusal did not replace success: before %+v; after %+v", before, after)
 				}
 			default:
 				if after.Conclusion != before.Conclusion || after.Title != before.Title || after.Summary != before.Summary {
@@ -321,7 +429,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					err := r.h.Store.Pool.QueryRow(t.Context(), `select peer_read_until from merge_window_events
 						where repo = $1 and number = 1 and head = $2 and kind = 'peer_read_decision' and verdict = 'unread' and changed`,
 						mergewindowtest.Repo, subject).Scan(&got)
-					if err != nil || !got.Equal(r.h.Clock.Now().Add(mergewindow.GitHubReadBound)) {
+					if err != nil || !got.Equal(r.h.Clock.Now().Add(15*time.Minute)) {
 						t.Fatalf("peer push did not journal the affected head's deadline: deadline=%v err=%v", got, err)
 					}
 				}
@@ -355,29 +463,38 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 		t.Fatalf("want #2 present but not selected for its head branch; snapshot = %+v", snapshot.PullRequests)
 	}
 	pr := snapshot.PullRequests[index]
-	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); !take || unread != "" {
-		t.Fatalf("with its gate open, would take #2 = %t, unread = %q; want true and fully read", take, unread)
+	base := mergewindow.BaseHeads(snapshot)[pr.BaseRef]
+	if got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr, base); !got.Take || got.Unread != "" {
+		t.Fatalf("with its gate open, would take #2 = %+v; want true and fully read", got)
 	}
 	r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
-	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); take || unread != "" {
-		t.Fatalf("with its gate closed, would take #2 = %t, unread = %q; want false and fully read", take, unread)
+	if got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr, base); got.Take || got.Unread != "" {
+		t.Fatalf("with its gate closed, would take #2 = %+v; want false and fully read", got)
 	}
 }
 
 // TestMergeWindowVerdictForEveryPullRequest holds one case for each fault of c-verdict's control:
-// for a repository whose bot mode is not off, each open pull request that is not a draft gets a
-// verdict, approved or not; a held verdict names each holder; a pull request holds others only
-// while the bot would take it at its current head (not excluded at it, and every fact of R1 holding
-// there); a member of a group in flight holds at any rank; a ready pull request of lower rank holds
-// nothing of higher rank; a pull request whose rank was not read is unread, which the bot does not
-// take; and a pull request whose results could not be read leaves a lower one that conflicts with
-// it not judged rather than free. R11's cases move a held pull request's issue to position 0 of the
-// board (moveToTop): the next decision frees it of a ready pull request of higher rank, a member of
-// a group in flight still holds it, and it and an unfinished prerequisite of its issue, which then
-// share one effective rank, hold nothing for each other outside a group in flight (INFRA-6648's
-// R3), while that prerequisite's pull request, as a member of a group in flight, still holds it.
+// for a repository whose bot mode is not off, each open pull request gets a verdict, approved or
+// not, draft or not (a loader or a window that leaves drafts out gives a draft none), and a draft
+// holds nothing until it is ready for review; a held verdict names each holder; a pull request
+// holds others only while the bot would take it at its current head (not excluded at it, and every
+// fact of R1 holding there); a member of a group in flight holds at any rank; a ready pull request
+// of lower rank holds nothing of higher rank; a pull request whose rank was not read is unread,
+// which the bot does not take; and a pull request whose results could not be read leaves a lower
+// one that conflicts with it not judged rather than free. R11's cases move a held pull request's
+// issue to position 0 of the board (moveToTop): the next decision frees it of a ready pull request
+// of higher rank, a member of a group in flight still holds it, and it and an unfinished
+// prerequisite of its issue, which then share one effective rank, hold nothing for each other
+// outside a group in flight (INFRA-6648's R3), while that prerequisite's pull request, as a member
+// of a group in flight, still holds it.
 func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Parallel()
+
+	t.Run("cold_700_without_statistics", func(t *testing.T) {
+		const onlyLimitOnTheRealClock = 90 * time.Second
+		noLimit := eventWork{passes: math.Inf(1), blocks: math.Inf(1), rows: math.Inf(1)}
+		runVerdictTime(t, verdictTimeNumbers(), true, onlyLimitOnTheRealClock, 0, noLimit)
+	})
 
 	t.Run("an open pull request with no approval gets a verdict", func(t *testing.T) {
 		t.Parallel()
@@ -391,6 +508,27 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		if run, ok := r.h.GitHub.LatestCheckRun(unapproved); !ok || run.Conclusion != "failure" || run.Title != "Held by #1" {
 			t.Fatalf("the check run at #2's head %s is %+v (posted %t); want a failure titled Held by #1", unapproved, run, ok)
 		}
+	})
+
+	t.Run("a draft gets a verdict and holds nothing until it is ready for review", func(t *testing.T) {
+		t.Parallel()
+		r := newVerdictRig(t)
+		r.issue("ACME-1", "ACME", 1, "A")
+		r.issue("ACME-2", "ACME", 2, "M")
+		r.issue("ACME-3", "ACME", 2, "T")
+		r.open(1, "ACME-1", true, "s.txt")
+		drafted := r.open(2, "ACME-2", true, "s.txt", "t.txt")
+		r.open(3, "ACME-3", true, "t.txt")
+		r.h.Draft(2, true)
+		r.pass(true)
+		r.requireHeld(t, "the pass after #2 became a draft", 2, 1)
+		if run, ok := r.h.GitHub.LatestCheckRun(drafted); !ok || run.Conclusion != "failure" || run.Title != "Held by #1" {
+			t.Fatalf("the check run at draft #2's head %s is %+v (posted %t); want a failure titled Held by #1", drafted, run, ok)
+		}
+		r.requireFree(t, "the pass after #2 became a draft", 3)
+		r.h.Draft(2, false)
+		r.pass(true)
+		r.requireHeld(t, "the pass after #2 became ready for review", 3, 2)
 	})
 
 	t.Run("a held verdict names each holder and the files of the conflict", func(t *testing.T) {
@@ -518,7 +656,7 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 						t.Errorf("#1 rank = %+v, want known=%t without an issue", pr.Rank, tc.known)
 					}
 					ready := mergebot.Ready(pr, mergewindow.Admission{Kind: mergewindow.Free}, mergebot.IssueResults{Read: true},
-						snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.DefaultBranch, snapshot.ApprovalCheck)
+						snapshot.DefaultBranch, mergewindow.BaseHeads(snapshot)[pr.BaseRef], 0)
 					if got := string(ready.Reason); got != tc.reason || ready.Ready != (tc.reason == "") {
 						t.Errorf("#1 readiness = %+v, want reason %q", ready, tc.reason)
 					}
@@ -592,7 +730,7 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 			if at >= 0 {
 				admission = e.Admissions[at]
 			}
-			if ready := mergebot.Ready(pr, admission, mergebot.IssueResults{Read: true}, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck); ready.Ready {
+			if ready := mergebot.Ready(pr, admission, mergebot.IssueResults{Read: true}, s.DefaultBranch, mergewindow.BaseHeads(s)[pr.BaseRef], 0); ready.Ready {
 				t.Fatalf("the bot takes #%d, whose rank was not read: %+v", n, ready)
 			}
 		}
@@ -603,14 +741,14 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r := newVerdictRig(t)
 		r.issue("ACME-1", "ACME", 1, "A")
 		r.issue("ACME-2", "ACME", 2, "M")
-		r.open(1, "ACME-1", true, "s.txt")
-		r.open(2, "ACME-2", true, "s.txt")
+		higher := r.open(1, "ACME-1", true, "s.txt")
+		moved := r.open(2, "ACME-2", true, "s.txt")
 		r.pass(true)
-		r.requireHeld(t, "before the move", 2, 1)
+		requireHeldCheck(t, r, "before the move", 2, moved, 1, "s.txt")
 		move := moveToTop(t, r, "ACME-2")
 		r.pass(false)
-		r.requireFree(t, "after ACME-2 moved to position 0", 2)
-		r.requireHeld(t, "after ACME-2 moved to position 0", 1, 2)
+		requireFreeCheck(t, r, "after ACME-2 moved to position 0", 2, moved)
+		requireHeldCheck(t, r, "after ACME-2 moved to position 0", 1, higher, 2, "s.txt")
 		requireJournalled(t, r, "rank", fmt.Sprint(move), 2)
 	})
 
@@ -670,11 +808,6 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	})
 }
 
-// TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges: each case starts from a
-// completed pass, changes one fact the verdict reads that GitHub's facts do not carry, and passes
-// again with GitHub's facts as they were; the affected verdict must change. Each fails where the
-// fact's revision is left out of the completed input (fingerprintOf), since the second pass then
-// finds the input unchanged and judges nothing.
 func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing.T) {
 	t.Parallel()
 	holderAndHeld := func(t *testing.T) (*verdictRig, string) {
@@ -760,6 +893,23 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 			t.Fatalf("a pass after a comment judged the repository (%d judgements, %d before); want none", got, judged)
 		}
 		r.requireHeld(t, "after a comment", 2, 1)
+	})
+
+	t.Run("a journal row of a judged input is decided without another judgement", func(t *testing.T) {
+		t.Parallel()
+		r, holder := holderAndHeld(t)
+		judged := r.judgements()
+		r.h.JournalPush(1, holder, r.h.Clock.Now())
+		r.pass(false)
+		if got := r.judgements(); got != judged {
+			t.Errorf("a pass after a journal row of a judged input judged the repository (%d judgements, %d before); want none", got, judged)
+		}
+		var verdict string
+		var decided bool
+		if err := r.h.Store.Pool.QueryRow(t.Context(), `select verdict, decided_at is not null from merge_window_events
+			where repo = $1 and kind = 'push' and number = 1 and head = $2`, mergewindowtest.Repo, holder).Scan(&verdict, &decided); err != nil || !decided || verdict != "free" {
+			t.Errorf("the journal row of #1's judged head: verdict %q, decided %t, %v; want it decided as free", verdict, decided, err)
+		}
 	})
 
 	t.Run("only a design gate changes", func(t *testing.T) {

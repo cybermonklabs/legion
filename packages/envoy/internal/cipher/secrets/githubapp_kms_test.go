@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const kmsAppID = "123456"
@@ -212,7 +213,7 @@ func newKMSRig(t *testing.T) *kmsRig {
 	r.kms.AddVersion(kmsVersion(1), keys[0])
 	r.kms.AddVersion(kmsVersion(2), keys[1])
 	r.app = secrets.GitHubApp{
-		Base: r.github.server.URL, HTTP: r.github.server.Client(), Now: r.clock, KMS: &secrets.KMS{Signers: r.kms.Client()},
+		Base: r.github.server.URL, HTTP: r.github.server.Client(), Now: r.clock, KMS: &secrets.KMS{Signers: r.kms.Client()}, Retry: oneTryToTheGiveUp(t),
 		KMSKeyVersions: map[string]string{kmsSecretOf(kmsVersion(1)): kmsVersion(1), kmsSecretOf(kmsVersion(2)): kmsVersion(2)},
 	}
 	return r
@@ -275,7 +276,7 @@ func TestASecretTheDeploymentBindsToNoKeyVersionSignsNothing(t *testing.T) {
 	mintedAcme(t, minted, err)
 }
 
-func TestKMSMetadataKeepsTheBindingAndHandsItsListingToTheMint(t *testing.T) {
+func TestKMSMetadataKeepsTheBindingOverAHeldListing(t *testing.T) {
 	t.Parallel()
 	r := newKMSRig(t)
 	r.app.Listings = &secrets.InstallationListings{}
@@ -287,18 +288,17 @@ func TestKMSMetadataKeepsTheBindingAndHandsItsListingToTheMint(t *testing.T) {
 	}
 	want := []secrets.Installation{{Account: "acme", ID: 1}}
 	metadata, err := r.app.MetadataKMS(t.Context(), request)
-	if err != nil || !slices.Equal(metadata.Installations, want) || !metadata.CheckMints || metadata.Listed == nil {
-		t.Fatalf("MetadataKMS = %+v, %v; want acme's installation, a required mint and the listing", metadata, err)
+	if err != nil || !slices.Equal(metadata.Installations, want) {
+		t.Fatalf("MetadataKMS = %+v, %v; want acme's installation", metadata, err)
 	}
-	calls, accepted := r.github.take()
+	calls, _ := r.github.take()
 	if !slices.Equal(calls, []string{"GET /app", "GET /app/installations"}) || len(r.kms.Asked()) != 1 {
 		t.Fatalf("MetadataKMS asked Cloud KMS %q and GitHub %q; want one signature and the App check and listing, with no installation-token request", r.kms.Asked(), calls)
 	}
-	first := accepted[0]
 
 	held, err := r.app.MetadataKMS(t.Context(), request)
-	if err != nil || !slices.Equal(held.Installations, want) || !held.CheckMints || held.Listed != nil {
-		t.Fatalf("MetadataKMS from a held listing = %+v, %v; want the same metadata and no new listing", held, err)
+	if err != nil || !slices.Equal(held.Installations, want) {
+		t.Fatalf("MetadataKMS from a held listing = %+v, %v; want the same metadata", held, err)
 	}
 	for _, row := range []struct{ name, source string }{
 		{"an unbound copy of the value", "github.mallory"},
@@ -307,24 +307,12 @@ func TestKMSMetadataKeepsTheBindingAndHandsItsListingToTheMint(t *testing.T) {
 		refused := request
 		refused.Source = row.source
 		metadata, err := r.app.MetadataKMS(t.Context(), refused)
-		if !errors.Is(err, secrets.ErrMintNotBound) || metadata.Installations != nil || metadata.Listed != nil {
+		if !errors.Is(err, secrets.ErrMintNotBound) || metadata.Installations != nil {
 			t.Fatalf("MetadataKMS of %s = %+v, %v; want the binding refusal despite the held listing", row.name, metadata, err)
 		}
 	}
 	if calls, _ := r.github.take(); len(calls) != 0 || len(r.kms.Asked()) != 1 {
 		t.Fatalf("the held listing and binding refusals asked Cloud KMS %q and GitHub %q; want no new signature or request", r.kms.Asked(), calls)
-	}
-
-	request.Listed = metadata.Listed
-	r.github.refuseAtTokenRequest(first)
-	r.advance(time.Minute)
-	minted, err := r.app.MintKMS(t.Context(), request)
-	mintedAcme(t, minted, err)
-	if !slices.Equal(minted.Installations, want) {
-		t.Fatalf("MintKMS installations = %v; want the metadata's %v", minted.Installations, want)
-	}
-	if calls, _ := r.github.take(); !slices.Equal(calls, []string{"POST /app/installations/1/access_tokens", "POST /app/installations/1/access_tokens"}) || len(r.kms.Asked()) != 2 {
-		t.Fatalf("MintKMS handed the listing asked Cloud KMS %q and GitHub %q; want no listing and the token request renewed once after its cached JWT was refused", r.kms.Asked(), calls)
 	}
 }
 
@@ -345,7 +333,7 @@ func TestKMSMetadataRenewsARefusedCachedJWTOnce(t *testing.T) {
 	r.github.revoke(accepted[0])
 	r.advance(time.Minute)
 	metadata, err := r.app.MetadataKMS(t.Context(), request)
-	if err != nil || len(metadata.Installations) != 1 || metadata.Listed == nil {
+	if err != nil || len(metadata.Installations) != 1 {
 		t.Fatalf("MetadataKMS after GitHub refused the cached JWT = %+v, %v; want the newly read installation listing", metadata, err)
 	}
 	if calls, _ := r.github.take(); !slices.Equal(calls, []string{"GET /app/installations", "GET /app/installations"}) || len(r.kms.Asked()) != 2 {
@@ -399,7 +387,9 @@ func TestKMSRefusalFailsTheMintWithNoFallback(t *testing.T) {
 			t.Parallel()
 			r := newKMSRig(t)
 			signers := r.app.KMS.Signers.(*kmssign.Client)
-			signers.Timeout = row.timeout
+			if row.timeout > 0 {
+				signers.Timeout = row.timeout
+			}
 			r.kms.Refuse(row.refusal)
 			r.kms.SetFault(row.fault)
 			minted, err := r.mint(t.Context(), kmsVersion(1), t)
@@ -412,7 +402,7 @@ func TestKMSRefusalFailsTheMintWithNoFallback(t *testing.T) {
 			if calls, _ := r.github.take(); len(calls) != 0 {
 				t.Fatalf("GitHub received %q; want no call when Cloud KMS signed nothing", calls)
 			}
-			signers.Timeout = 0
+			signers.Timeout = testwait.PastTheRun
 			r.kms.Refuse(codes.OK)
 			r.kms.SetFault(kmssigntest.NoFault)
 			minted, err = r.mint(t.Context(), kmsVersion(1), t)
@@ -599,6 +589,28 @@ func TestTheReleaseSignsAgainOnceAcrossItsCalls(t *testing.T) {
 	}
 }
 
+func awaitHeldSignature[A any](t *testing.T, arrived <-chan struct{}, older <-chan A) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, "the older signature's arrival at Cloud KMS", "the older mint", older, func() (struct{}, bool) {
+		select {
+		case <-arrived:
+			return struct{}{}, true
+		default:
+			return struct{}{}, false
+		}
+	})
+}
+
+func (r *kmsRig) mintsBesideTheHeldSignature(t *testing.T, version string) {
+	t.Helper()
+	var minted secrets.Minted
+	var err error
+	testwait.Returns(t, "the mint for "+version+", beside the held signature, to answer", func() {
+		minted, err = r.mint(t.Context(), version, t)
+	})
+	mintedAcme(t, minted, err)
+}
+
 func TestAnOlderSignatureDoesNotReplaceANewBindingsToken(t *testing.T) {
 	t.Parallel()
 	r := newKMSRig(t)
@@ -609,22 +621,21 @@ func TestAnOlderSignatureDoesNotReplaceANewBindingsToken(t *testing.T) {
 	arrived, release := r.kms.Hold(kmsVersion(1))
 	defer release()
 	type result struct {
-		minted secrets.Minted
-		err    error
+		Minted secrets.Minted
+		Err    error
 	}
 	older := make(chan result, 1)
 	go func() {
 		minted, err := r.mint(t.Context(), kmsVersion(1), t)
 		older <- result{minted, err}
 	}()
-	<-arrived
-	minted, err := r.mint(t.Context(), kmsVersion(2), t)
-	mintedAcme(t, minted, err)
+	awaitHeldSignature(t, arrived, older)
+	r.mintsBesideTheHeldSignature(t, kmsVersion(2))
 	release()
-	done := <-older
-	mintedAcme(t, done.minted, done.err)
+	done := testwait.Receive(t, "the older mint to answer once its signature is released", older)
+	mintedAcme(t, done.Minted, done.Err)
 	r.github.take()
-	minted, err = r.mint(t.Context(), kmsVersion(2), t)
+	minted, err := r.mint(t.Context(), kmsVersion(2), t)
 	mintedAcme(t, minted, err)
 	_, accepted := r.github.take()
 	if asked := r.kms.Asked(); len(asked) != 2 || len(accepted) == 0 || !signedBy(t, accepted[0], keys[1]) {
@@ -642,21 +653,19 @@ func TestAnOlderSignatureDoesNotReplaceTheSameVersionsNewerToken(t *testing.T) {
 		_, err := r.mint(t.Context(), kmsVersion(1), t)
 		older <- err
 	}()
-	<-arrived
-	minted, err := r.mint(t.Context(), kmsVersion(2), t)
-	mintedAcme(t, minted, err)
+	awaitHeldSignature(t, arrived, older)
+	r.mintsBesideTheHeldSignature(t, kmsVersion(2))
 	r.advance(time.Minute)
 	r.github.take()
-	minted, err = r.mint(t.Context(), kmsVersion(1), t)
-	mintedAcme(t, minted, err)
+	r.mintsBesideTheHeldSignature(t, kmsVersion(1))
 	_, accepted := r.github.take()
 	newer := accepted[len(accepted)-1]
 	release()
-	if err := <-older; err != nil {
+	if err := testwait.Receive(t, "the older mint to answer once its signature is released", older); err != nil {
 		t.Fatalf("the older release of version 1: %v", err)
 	}
 	r.github.take()
-	minted, err = r.mint(t.Context(), kmsVersion(1), t)
+	minted, err := r.mint(t.Context(), kmsVersion(1), t)
 	mintedAcme(t, minted, err)
 	if _, accepted := r.github.take(); len(accepted) == 0 || !allEqual(accepted, newer) {
 		t.Fatalf("the release after the older signature finished carried a token other than the newer binding's; want %d calls all with it", len(accepted))

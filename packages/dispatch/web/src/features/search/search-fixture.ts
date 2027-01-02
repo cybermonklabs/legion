@@ -1,7 +1,8 @@
+import type { SearchResult, SearchResultsV2 } from "@legion/contracts/dispatch-api-v2";
 import { displayTree, snippetTree } from "../../__tests__/display-trees";
-import type { SearchResponse, SearchResult, SearchResultsPage } from "../../api/types";
+import { searchResponse } from "../../__tests__/search-fixture";
 
-export function searchAnswer(hits: SearchResult[]): SearchResponse & SearchResultsPage {
+export function searchAnswer(hits: SearchResult[]): SearchResultsV2 {
   const read = hits.map((hit) => ({
     ...hit,
     ...(hit.ask?.state === "answered" &&
@@ -16,14 +17,5 @@ export function searchAnswer(hits: SearchResult[]): SearchResponse & SearchResul
       : {}),
     snippet_tree: hit.snippet_tree ?? snippetTree(hit.snippet),
   }));
-  return {
-    filters: {},
-    limit: 20,
-    offset: 0,
-    query: { broadened: false, operators: [] },
-    reachable: hits.length,
-    results: read,
-    took_ms: 1,
-    total: hits.length,
-  };
+  return searchResponse(read);
 }

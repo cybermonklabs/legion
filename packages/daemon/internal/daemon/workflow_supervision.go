@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,31 +24,114 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 	}
 }
 
+func (w *workflowRuntime) bootRelaunches(token claim.Token) bool {
+	r := w.outboxWake.Load()
+	if r == nil || r.supervisor == nil {
+		return false
+	}
+	machine, ok := r.supervisor.supervisedMachine(token)
+	return ok && machine.BootRelaunchOwed()
+}
+
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
+	w.terminalOf(c, state, false)
+}
+
+// terminalOf applies c's terminal fact live. With custody set, c holds a task launch, and its failure reaches the
+// workflow only to end the open retro c works (failsAnOpenRetro): the fact is marked RetroOnly.
+func (w *workflowRuntime) terminalOf(c supervise.Claim, state supervise.ClaimState, custody bool) {
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 	f := terminalFact(c, state)
 	if w.heldBack(f) {
 		return
 	}
-	err := w.applyLive(ctx, f, func(ctx context.Context) error { return w.applyTerminal(ctx, c, state) })
+	err := w.applyLive(ctx, f, func(ctx context.Context) error { return w.applyTerminalOf(ctx, c, state, custody) })
 	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, f, err)
 }
 
+// terminalUnapplied settles c's terminal fact that the daemon could not apply for cause, as a fact that fails to apply
+// live: a store failure stops the daemon, and another cause leaves the fact unapplied with an alert.
 func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Claim, state supervise.ClaimState, cause error) {
-	w.factUnapplied(ctx, terminalUnappliedLine, terminalFactFailedAlert, terminalFact(c, state), cause)
+	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, terminalFact(c, state), cause)
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
-	if state == supervise.StateWorking || state == supervise.StateFailed {
+	if w.taskIssues != nil && state == supervise.StateIdle && c.ServedEntry > 0 &&
+		claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+		w.readAdmittedTask(c.Issue)
+	}
+	if w.agentRuns != nil && (supervise.ClaimOver(&c) || !c.ProcessEndedAt().IsZero() ||
+		c.Locator == nil && c.State == supervise.StateQueued) {
+		w.agentRuns.Forgot(c.Token, !supervise.ClaimOver(&c) && c.Locator != nil && !supervise.IsGone(state))
+	}
+	if stopsChildArchitect(c) {
+		w.terminal(c, architectStopped)
+	}
+	custody, err := w.taskClaimCustody(c, state)
+	if err != nil {
+		// The terminal fact of a claim whose task custody the daemon could not read is not applied, as one that fails to
+		// apply is not (terminalUnapplied), and the boot replay reads the custody again. A state with no terminal fact
+		// has only the log.
+		if state == supervise.StateReady || supervise.IsGone(state) {
+			w.terminalUnapplied(pg.Worker(context.Background(), pg.ClassSupervise), c, state, err)
+		} else {
+			w.log.Warn(custodyUnreadLine, "claim", c.Token, "issue", c.Issue, "state", state, "error", err)
+		}
+		return
+	}
+	if custody && !w.failsAnOpenRetro(c, state) {
+		return
+	}
+	if state == supervise.StateWorking || supervise.IsGone(state) {
 		w.releaseStopped.settled(c.Token)
 	}
-	w.podResume(c, state)
-	if state == supervise.StateReady || state == supervise.StateFailed {
-		w.terminal(c, state)
+	if state == supervise.StateReady || supervise.IsGone(state) {
+		w.terminalOf(c, state, custody)
 	}
 }
 
+// failsAnOpenRetro reads whether a claim in task custody failed as the agent of an open retro of its issue.
+// The daemon leaves the terminal facts of such claims to their task observation, but only the claim's ClaimFailed ends
+// the retro (workflow's endRetroOfFailedClaim), so that fact still reaches the workflow, marked RetroOnly. The
+// claim can be both: the retro after the close runs on the implementer's own claim (retroAgent), which an implementer
+// task launches on too, and an owner's retro runs on the owner's claim, which an owner's step launches on.
+func (w *workflowRuntime) failsAnOpenRetro(c supervise.Claim, state supervise.ClaimState) bool {
+	if !supervise.IsGone(state) || !mayEndRetro(c) || w.bootStore == nil || w.life == nil {
+		return false
+	}
+	ctx := pg.Worker(w.life, pg.ClassSupervise)
+	open, err := w.bootStore.OpenRetroAgents(ctx, []claim.Token{c.Token})
+	if err != nil {
+		// The fact stays unapplied, as one that fails to apply does: an alert names it, and the boot replay reads it again.
+		w.terminalUnapplied(ctx, c, state, fmt.Errorf("read whether the failed claim in task custody works an open retro: %w", err))
+		return false
+	}
+	return worksOpenRetro(open, c)
+}
+
+// mayEndRetro says whether c names an issue whose open retros it could work.
+func mayEndRetro(c supervise.Claim) bool {
+	return c.Issue != ""
+}
+
+// worksOpenRetro says whether an open retro of c's issue names c as its agent. The workflow weighs when the retro
+// opened against c's failure, and the start queued for c (endRetrosOfGoneAgent).
+func worksOpenRetro(open map[store.RetroAgent]time.Time, c supervise.Claim) bool {
+	_, found := open[store.RetroAgent{Issue: c.Issue, Agent: c.Token}]
+	return found && mayEndRetro(c)
+}
+
+const architectStopped supervise.ClaimState = "stopped"
+
+func stopsChildArchitect(c supervise.Claim) bool {
+	return c.Role == claim.RoleArchitect && c.State == supervise.StateQueued && c.StopHolds() && !claim.IsTreeRoot(c.Issue, c.Tree)
+}
+
 func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, state supervise.ClaimState) error {
+	return w.applyTerminalOf(ctx, c, state, false)
+}
+
+func (w *workflowRuntime) applyTerminalOf(ctx context.Context, c supervise.Claim, state supervise.ClaimState, custody bool) error {
 	if c.Role == claim.RoleController {
 		return nil
 	}
@@ -59,8 +143,12 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 			ready.Relaunch = supervise.RelaunchSentence(c.EndedWork)
 		}
 		fact = ready
-	case supervise.StateFailed:
-		fact = intake.ClaimFailedOf(c, w.limits)
+	case supervise.StateFailed, supervise.StateExhausted:
+		failed := intake.ClaimFailedOf(c, w.limits)
+		failed.RetroOnly = custody
+		fact = failed
+	case architectStopped:
+		fact = intake.ChildArchitectStopped{Issue: c.Issue, Claim: intake.NamedClaim(c), Generation: c.Generation}
 	default:
 		return fmt.Errorf("claim %s has non-terminal workflow state %s", c.Token, state)
 	}
@@ -73,7 +161,12 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 
 const terminalSource = "supervise"
 
+// An exhausted claim's fact is keyed as the failed claim it is stored as, so that a daemon of the previous
+// release, which reads the claim as failed, finds the fact applied at its boot and applies none again.
 func terminalEventID(c supervise.Claim, state supervise.ClaimState) string {
+	if state == supervise.StateExhausted {
+		state = supervise.StateFailed
+	}
 	return fmt.Sprintf("supervise:%s:%d:%s", c.Token, c.Generation, state)
 }
 
@@ -85,6 +178,9 @@ func (w *workflowRuntime) claimReady(c supervise.Claim) {
 }
 
 func (w *workflowRuntime) taskConfirmed(ctx context.Context, c supervise.Claim) {
+	if c.Pending != nil && c.Pending.TaskLaunch != nil {
+		return
+	}
 	if ctx.Err() != nil {
 		return
 	}
@@ -117,16 +213,22 @@ func recordingOwnerTold(st *store.Store, records record.Store) supervise.Store {
 	return ownerToldStore{Store: st, st: st, records: records}
 }
 
-func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
+func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	if d.OwnerStep == nil || d.ConfirmedAt.IsZero() {
 		return s.Store.PutClaimAndDelivery(ctx, c, d)
 	}
-	return store.Transact(ctx, s.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := s.st.PutClaimAndDeliveryTx(ctx, tx, c, d); err != nil {
+	var over bool
+	err := s.st.TransactTask(ctx, c.Token, d.Kept, func(ctx context.Context, tx pgx.Tx) (err error) {
+		var delivered bool
+		if over, delivered, err = s.st.PutClaimAndDeliveryResultTx(ctx, tx, c, d); err != nil || !delivered {
 			return err
 		}
 		return markOwnerToldTx(ctx, tx, s.records, c, d)
 	})
+	if err != nil {
+		return false, err
+	}
+	return over, nil
 }
 
 func markOwnerToldTx(ctx context.Context, tx pgx.Tx, records record.Store, c supervise.Claim, d supervise.Delivery) error {
@@ -182,31 +284,81 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 }
 
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
-	if c.Issue == "" || w.admission == nil {
+	if c.Issue == "" || claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		return
 	}
 	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
-	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
-	told := record.ControllerNotice(notice)
-	told.Claim = intake.NamedClaim(c)
 	go func() {
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if tellsArchitect {
-				row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
-				if err != nil {
-					return err
-				}
-				if err := w.records.Enqueue(ctx, tx, row); err != nil {
-					return err
-				}
+			row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
+			if err != nil {
+				return err
 			}
-			return w.admission.TellController(ctx, tx, told, c.Issue)
+			return w.records.Enqueue(ctx, tx, row)
 		}); err != nil {
-			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
+			w.log.Warn("queue the provider-errors notice of a run of provider errors", "claim", c.Token, "error", err)
 		}
 	}()
+}
+
+func (w *workflowRuntime) queueArchitectFailure(ctx context.Context, tx pgx.Tx, c supervise.Claim, deaths bool) error {
+	notice := architectFailingNotice(c, w.limits)
+	if deaths {
+		notice = architectDyingNotice(c, w.limits)
+	}
+	row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())
+	if err != nil {
+		return err
+	}
+	if err := w.records.Enqueue(ctx, tx, row); err != nil || deaths || !claim.IsTreeRoot(c.Issue, c.Tree) {
+		return err
+	}
+	return w.tellRootArchitectCannotStart(ctx, tx, c)
+}
+
+func architectFailingNotice(c supervise.Claim, limits supervise.Limits) record.Notice {
+	cause := cmp.Or(string(c.PendingCause), string(supervise.CauseLaunchRefused))
+	if c.LastStartFailure != "" && !c.LastStartFailureAt.Before(c.LastDeathAt) {
+		cause = string(supervise.CauseLaunchRefused)
+	}
+	return record.Notice{Kind: "worker-died", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("The last %d launches of the architect of %s failed. The daemon keeps launching it at a capped interval until it starts or a stop ends it.",
+			c.Budgets.LaunchFailures, c.Issue),
+		Failure: &record.NoticeFailure{
+			Cause: cause, Detail: record.ArchitectLaunchesFailing,
+			StartFailure: c.LastStartFailure, Death: c.LastDeathCause,
+			LaunchFailures: record.FailureBudget{Count: c.Budgets.LaunchFailures, Limit: limits.LaunchFailures},
+		},
+	}
+}
+
+func architectDyingNotice(c supervise.Claim, limits supervise.Limits) record.Notice {
+	return record.Notice{Kind: "worker-died", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("The architect of %s died with work outstanding %d times with no turn ended between. The daemon keeps launching it until a turn ends or a stop ends it.",
+			c.Issue, c.Budgets.Deaths),
+		Failure: &record.NoticeFailure{
+			Cause: string(supervise.CauseDied), Detail: record.ArchitectDiesWithWork, Death: c.LastDeathCause,
+			Deaths: record.FailureBudget{Count: c.Budgets.Deaths, Limit: limits.LaunchFailures},
+		},
+	}
+}
+
+const stallBackstopNotice = "worker-stalled"
+
+func (s *supervision) promptAnswersReached(ctx context.Context, c supervise.Claim, reason string) (bool, error) {
+	if c.Issue == "" || s.plan.enqueue == nil {
+		s.log.Warn("supervise: a pending task keeps failing with an answer, and this daemon has no owner of its issue to tell",
+			"claim", c.Token, "issue", c.Issue, "reason", reason)
+		return false, nil
+	}
+	written, err := s.plan.enqueue(ctx, c.Issue, record.Notice{Kind: stallBackstopNotice, Role: c.Role, Reason: reason})
+	if err == nil && !written {
+		s.log.Warn("supervise: a pending task of a claim of another project's issue keeps failing with an answer; no owner is told",
+			"claim", c.Token, "issue", c.Issue, "reason", reason)
+	}
+	return written, err
 }
 
 func (w *workflowRuntime) releaseReadied(ctx context.Context) {

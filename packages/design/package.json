@@ -4,18 +4,23 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
   "exports": {
     "./checks": "./checks/index.ts",
     "./compositions": "./src/compositions/index.ts",
+    "./dom": "./src/dom/index.ts",
     "./forms": "./src/forms/index.ts",
     "./theme.css": "./src/theme.css",
     "./ui": "./src/ui/index.ts",
+    "./ui/deferred-tooltip": "./src/ui/DeferredTooltip.tsx",
     "./checks/built-css-tokens": "./checks/built-css-tokens.ts",
     "./checks/contrast": "./checks/contrast.ts"
   },
   "scripts": {
     "typecheck": "bun x --no-install tsgo --noEmit",
-    "test": "bun scripts/instrument-builds.ts dist && bun test --timeout 60000",
+    "test": "bun test --timeout 60000",
     "consumer": "vite --config consumer/vite.config.ts"
   },
   "dependencies": {
@@ -28,13 +33,13 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
-    "@happy-dom/global-registrator": "^20.14.0",
+    "@happy-dom/global-registrator": "^20.14.6",
     "@playwright/test": "^1.64.1",
     "@tailwindcss/vite": "^4.3.3",
     "@testing-library/react": "^16.3.3",
     "@types/bun": "1.4.2",
-    "@types/react": "^19.2.18",
-    "@types/react-dom": "^19.2.7",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.3.4",
     "react": "catalog:",
     "react-dom": "catalog:",

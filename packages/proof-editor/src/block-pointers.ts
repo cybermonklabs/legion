@@ -1,5 +1,8 @@
+import type { BlockTypeSchema } from "@legion/contracts";
 import {
+  type BlockPointerReading,
   blockPointerValueProblem,
+  ISSUE_KEY_PATTERN,
   parentProblem,
   parseBlockPointerValue,
   parseCanonicalBlockReference,
@@ -7,12 +10,10 @@ import {
 import { hasControlCharacter } from "@legion/contracts/dispatch-href";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import type { BlockTypeSchema } from "./block-schema";
 import { blockIdOf } from "./editor/schema/block-ids";
 
 const PROJECT_KEY = PROJECT_KEY_PATTERN.source.slice(1, -1);
-const ISSUE_KEY = `${PROJECT_KEY}-[1-9][0-9]*`;
-const ISSUE_KEY_ONLY = new RegExp(`^${ISSUE_KEY}$`);
+const ISSUE_KEY = ISSUE_KEY_PATTERN.source.slice(1, -1);
 const ISSUE_REFERENCE = new RegExp(`^dispatch://${ISSUE_KEY}$`);
 const ASK_REFERENCE = new RegExp(`^dispatch://(${ISSUE_KEY})/ask/([^/?#\\s'"<>\`\\[\\]|]+)$`);
 const ASK_PART_REFERENCE = new RegExp(`^dispatch://${ISSUE_KEY}/ask/[^/?#\\s]+#b-`);
@@ -90,13 +91,15 @@ export function findBlock(
   return found;
 }
 
-export function parseBlockPointers(typeName: string, name: string, value: string): string[] {
-  const pointers = parseBlockPointerValue(value);
+export function parseBlockPointers(reading: BlockPointerReading, value: string): string[] {
+  const pointers = parseBlockPointerValue(value, reading);
   const problem =
-    pointers === undefined ? blockPointerValueProblem(value) : parentProblem(name, pointers);
+    pointers === undefined
+      ? blockPointerValueProblem(value, reading)
+      : parentProblem(reading.attribute, pointers);
   if (problem !== undefined || pointers === undefined) {
     throw new Error(
-      `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
+      `typed block ${JSON.stringify(reading.type)} attribute ${JSON.stringify(reading.attribute)}: ${problem}`
     );
   }
   return pointers;
@@ -151,7 +154,7 @@ export function otherIssueRefusal(
   documentRef: string | undefined
 ): string | undefined {
   const owner = documentRef === undefined ? undefined : DOCUMENT_OWNER.exec(documentRef)?.[1];
-  if (owner === undefined || !ISSUE_KEY_ONLY.test(owner)) {
+  if (owner === undefined || !ISSUE_KEY_PATTERN.test(owner)) {
     return undefined;
   }
   for (const name of Object.keys(attrs).sort()) {

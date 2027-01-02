@@ -1,0 +1,16 @@
+# nats-native-session-a-seventh-verb: a native session publishes delete, a verb at the read service that it has no right to.
+# package: ./natsgrant/
+# must fail: TestNoClientsGrantPublishesACatchupSession
+# must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
+# must fail: TestAProgramHasTheReadingHalfOfASession
+--- a/packages/envoy/natsgrant/native_session.go
++++ b/packages/envoy/natsgrant/native_session.go
+@@ -33,7 +33,7 @@
+ 
+ func readServiceCaller(name, contextID string) (Permissions, error) {
+ 	var grant Permissions
+-	for _, verb := range slices.Concat([]string{native.HeartbeatVerb}, sessionCallVerbs) {
++	for _, verb := range slices.Concat([]string{native.HeartbeatVerb}, sessionCallVerbs, []string{"delete"}) {
+ 		call, err := native.SessionServiceSubject(verb, name, contextID)
+ 		if err != nil {
+ 			return Permissions{}, err

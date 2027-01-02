@@ -15,7 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -44,10 +46,7 @@ func envelopeRaw(t *testing.T, item contracts.Envelope, epoch int64, seq uint64)
 	if err != nil {
 		t.Fatalf("encode the envelope: %v", err)
 	}
-	return Raw{
-		Subject: item.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: published(seq),
-		CanHold: func() bool { return true }, Hold: func(string, string, func(HeldMessage)) {},
-	}
+	return Raw{Subject: item.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: published(seq)}
 }
 
 func applyCommitted(t *testing.T, pool *store.Pool, registry *Registry, raws ...Raw) []Result {
@@ -66,6 +65,63 @@ func applyCommitted(t *testing.T, pool *store.Pool, registry *Registry, raws ...
 		t.Fatalf("commit the batch: %v", err)
 	}
 	return results
+}
+
+func TestBuildTargetReportChunkChecksMatchIntake(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	const repo = "octo-org/octo-repo"
+	const constraint = "merge_bot_target_report_chunks_"
+	for _, row := range []struct {
+		name, constraint         string
+		push, index, count, size int
+		valid                    bool
+	}{
+		{"first push", "push_check", 1, 0, 1, 1, true},
+		{"zero push", "push_check", 0, 0, 1, 1, false},
+		{"last index", "check", 1, contracts.MaxBuildTargetReportChunks - 1, contracts.MaxBuildTargetReportChunks, 1, true},
+		{"negative index", "check", 1, -1, 1, 1, false},
+		{"index equal to count", "check", 1, 1, 1, 1, false},
+		{"largest count", "chunk_count_check", 1, 0, contracts.MaxBuildTargetReportChunks, 1, true},
+		{"zero chunks", "chunk_count_check", 1, 0, 0, 1, false},
+		{"too many chunks", "chunk_count_check", 1, 0, contracts.MaxBuildTargetReportChunks + 1, 1, false},
+		{"largest chunk", "data_check", 1, 0, 1, contracts.BuildTargetReportChunkBytes, true},
+		{"empty chunk", "data_check", 1, 0, 1, 0, false},
+		{"oversize chunk", "data_check", 1, 0, 1, contracts.BuildTargetReportChunkBytes + 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			chunk := contracts.BuildTargetReportChunk{
+				Run: fmt.Sprintf("01940000-0000-7000-8000-000000000001/%d", row.push), Digest: strings.Repeat("b", 64),
+				Index: row.index, Count: row.count, Data: make([]byte, row.size),
+			}
+			body, err := json.Marshal(chunk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx, err := db.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = applyBuildTargetReportChunk(t.Context(), tx, Message{
+				ID: chunk.MessageID(repo), Subject: contracts.GithubCIRepairSubject("octo-org", "octo-repo"),
+				Envelope: contracts.Envelope{Source: contracts.CIRepairSource},
+				Repair:   &contracts.CIRepair{Repo: repo, HeadSHA: strings.Repeat("a", 40), Reason: contracts.RepairColdStart, Body: body},
+			})
+			if rollback := tx.Rollback(t.Context()); rollback != nil {
+				t.Fatal(rollback)
+			}
+			if (err == nil) != row.valid || err != nil && !errors.Is(err, ErrPoison) {
+				t.Fatalf("intake error = %v, want valid=%t", err, row.valid)
+			}
+			values := map[string]map[string]any{
+				"push_check": {"push": row.push}, "check": {"chunk_index": row.index, "chunk_count": row.count},
+				"chunk_count_check": {"chunk_count": row.count}, "data_check": {"data": chunk.Data},
+			}
+			storetest.HoldCheckRows(t, db, constraint+row.constraint, []storetest.CheckRow{
+				{Name: row.name, Values: values[row.constraint], Go: err == nil},
+			})
+		})
+	}
 }
 
 type handlerCalls struct {
@@ -157,6 +213,68 @@ func TestAMessageUnderNoneOfTheDurablesFiltersIsRefused(t *testing.T) {
 		var refused *Refusal
 		if !errors.As(err, &refused) || refused.Reason != RefusedSubject {
 			t.Errorf("the message under %s: %v, want refused for its subject", subject, err)
+		}
+	}
+}
+
+// Every event the listener copies to its own stream reaches one of two ends here: the build has a
+// handler for it, or the intake acknowledges the copy and keeps nothing of it. A copy of any other
+// event is refused for its subject. Mutants: an event left out of Recorded that has a handler, or
+// marked Recorded without one (the handler clause); the copies of merge_group and pull_request
+// refused (the acknowledged clause).
+func TestACopyOfEachEventTheListenerCopiesIsAppliedOrAcknowledged(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	seq := uint64(0)
+	copied := func(event, action string) (Raw, bool) {
+		seq++
+		delivery := fmt.Sprintf("delivery-%d", seq)
+		item, ok := contracts.GithubCICopy(contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: map[string]any{
+			"action": action, "state": action, event: map[string]any{"id": 7},
+			"repository": map[string]any{"full_name": "octo-org/octo-repo", "name": "octo-repo", "owner": map[string]any{"login": "octo-org"}},
+		}}, []byte(`{}`))
+		item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
+		raw := envelopeRaw(t, item, applyEpoch, seq)
+		raw.Stream = cievidence.CopiesStream
+		return raw, ok
+	}
+	for _, kind := range contracts.GitHubCICopyKinds() {
+		if handled := len(Default().Handlers(kind.Event)) > 0; handled != kind.Recorded {
+			t.Errorf("%s: the build has a handler: %t, and the contract marks it recorded: %t", kind.Event, handled, kind.Recorded)
+		}
+		actions := kind.Actions
+		if actions == nil {
+			actions = []string{"completed"}
+		}
+		for _, action := range actions {
+			raw, ok := copied(kind.Event, action)
+			if !ok {
+				t.Errorf("the listener makes no copy of %s %s", kind.Event, action)
+				continue
+			}
+			if kind.Recorded {
+				if msg, err := Decode(raw); err != nil || msg.Kind != kind.Event {
+					t.Errorf("the copy on %s = kind %q, %v; want it decoded as %s", raw.Subject, msg.Kind, err, kind.Event)
+				}
+				continue
+			}
+			result := applyCommitted(t, pool, Default(), raw)[0]
+			if result.Outcome != Acknowledge || result.Refused != "" || result.Parked != "" || result.Err != nil || len(result.Applied) != 0 {
+				t.Errorf("the copy on %s = %+v, want it acknowledged and nothing else", raw.Subject, result)
+			}
+			if row, parked := readParked(t, pool, applyEpoch, raw.StreamSeq); parked {
+				t.Errorf("the copy on %s left the parked row %+v", raw.Subject, row)
+			}
+		}
+	}
+	for _, event := range []struct{ name, action string }{{"pull_request", "opened"}, {"deployment", "created"}} {
+		raw, ok := copied(event.name, event.action)
+		if ok {
+			t.Errorf("the listener copies %s %s", event.name, event.action)
+		}
+		raw.Subject = cievidence.CopiesSubjectPrefix + "octo-org.octo-repo." + event.name + "." + event.action
+		if result := applyCommitted(t, pool, Default(), raw)[0]; result.Refused != RefusedSubject {
+			t.Errorf("the copy on %s = %+v, want it refused for its subject", raw.Subject, result)
 		}
 	}
 }
@@ -262,7 +380,7 @@ func TestAKindsFirstHandlerReplaysItsParkedMessagesOnceInStreamOrder(t *testing.
 		}
 	}
 	calls := &handlerCalls{}
-	replayer := NewReplayer(NewRegistry(recordingHandler("ci_fake", calls, nil)), nil)
+	replayer := NewReplayer(NewRegistry(recordingHandler("ci_fake", calls, nil)))
 	if due, err := replayer.Due(t.Context(), pool, time.Now()); err != nil || !due {
 		t.Fatalf("Due with five parked rows of a handled kind = %t, %v; want true", due, err)
 	}
@@ -273,9 +391,8 @@ func TestAKindsFirstHandlerReplaysItsParkedMessagesOnceInStreamOrder(t *testing.
 	var order []uint64
 	for _, msg := range calls.all() {
 		order = append(order, msg.StreamSeq)
-		if msg.CanHold() || msg.AfterCommit != nil || msg.Replayed {
-			t.Errorf("replayed row %d could be held (CanHold %t, AfterCommit set %t) or read as a replay message (%t)",
-				msg.StreamSeq, msg.CanHold(), msg.AfterCommit != nil, msg.Replayed)
+		if msg.Replayed {
+			t.Errorf("replayed row %d read as a replay message", msg.StreamSeq)
 		}
 	}
 	if !slices.Equal(order, []uint64{1, 2, 3, 4, 5}) {
@@ -305,7 +422,7 @@ func TestTwoHandlersOnOneKindEachApplyOnce(t *testing.T) {
 	again := deliveryRaw(t, fakeKind, applyEpoch, 2, "delivery-live", `{}`)
 	applyCommitted(t, pool, registry, again)
 	applyCommitted(t, pool, NewRegistry(), deliveryRaw(t, fakeKind, applyEpoch, 3, "delivery-parked", `{}`))
-	if _, err := NewReplayer(registry, nil).Batch(t.Context(), pool, time.Now()); err != nil {
+	if _, err := NewReplayer(registry).Batch(t.Context(), pool, time.Now()); err != nil {
 		t.Fatalf("replay: %v", err)
 	}
 	for name, calls := range map[string]*handlerCalls{"first": first, "second": second} {
@@ -330,9 +447,6 @@ func fakeRowsTable(t *testing.T, pool *store.Pool) {
 func orderingHandler(calls *handlerCalls) Handler {
 	return Handler{Kind: fakeKind, Effect: "ci_fake_ordered", Version: 1, Apply: func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 		calls.add(msg)
-		if !msg.CanHold() {
-			return Applied{}, NeedsMessage
-		}
 		var body struct {
 			Object string `json:"object"`
 		}
@@ -359,34 +473,22 @@ func readFakeRow(t *testing.T, pool *store.Pool, object string) (int64, uint64, 
 	return epoch, uint64(seq), at
 }
 
-// A parked row whose handler needs a hold is published again as a replay message, and that message,
-// applied live at a later sequence, writes the parked message's own pair and publish time: a delivery
-// of the same object at a sequence between the two is newer than it (D6, V9-2). Mutant: the replay
-// message stamped with its own pair (the later delivery reads as older and changes nothing; fails).
+// A replay message of a parked delivery, applied live at a later sequence, writes the parked
+// message's own pair and publish time: a delivery of the same object at a sequence between the two is
+// newer than it (D6, V9-2). Mutant: the replay message stamped with its own pair (the later delivery
+// reads as older and changes nothing; fails).
 func TestAReplayedDeliveryKeepsItsOriginalSequence(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	fakeRowsTable(t, pool)
-	applyCommitted(t, pool, NewRegistry(), deliveryRaw(t, fakeKind, applyEpoch, 7, "delivery-7", `{"object":"run-1"}`))
-	var republished []contracts.Envelope
+	replay := contractstest.Replay{
+		Kind: fakeKind, Repo: "octo-org/octo-repo", Delivery: "delivery-7",
+		Of:   contracts.ReplayOf{PublishedAt: published(7), StreamEpoch: applyEpoch, StreamSeq: 7},
+		Body: json.RawMessage(`{"object":"run-1"}`),
+	}.Envelope()
 	calls := &handlerCalls{}
 	registry := NewRegistry(orderingHandler(calls))
-	replayer := NewReplayer(registry, func(_ context.Context, item contracts.Envelope) error {
-		republished = append(republished, item)
-		return nil
-	})
-	outcome, err := replayer.Batch(t.Context(), pool, time.Now())
-	if err != nil || outcome.Republished != 1 || len(republished) != 1 {
-		t.Fatalf("the replay of a row whose handler needs a hold = %+v, %v with %d publishes; want one published again",
-			outcome, err, len(republished))
-	}
-	if id := fmt.Sprintf("replay:%s:%d:7", fakeKind, applyEpoch); republished[0].SourceEventID != id {
-		t.Errorf("the replay message's id = %q, want %q", republished[0].SourceEventID, id)
-	}
-	if _, ok := readParked(t, pool, applyEpoch, 7); ok {
-		t.Errorf("the row is still parked after its replay message was acknowledged")
-	}
-	results := applyCommitted(t, pool, registry, envelopeRaw(t, republished[0], applyEpoch, 9000))
+	results := applyCommitted(t, pool, registry, envelopeRaw(t, replay, applyEpoch, 9000))
 	if !results[0].Replay || results[0].Parked != "" {
 		t.Fatalf("the replay message applied live = %+v, want a replay applied", results[0])
 	}
@@ -416,15 +518,18 @@ func TestARowRetriedPast24AttemptsIsParkedPoisonWithItsLastError(t *testing.T) {
 	calls := &handlerCalls{}
 	replayer := NewReplayer(NewRegistry(recordingHandler("ci_fake", calls, func(Message) error {
 		return fmt.Errorf("%w: waiting for the attempt row", RetryLater)
-	})), nil)
+	})))
 	now := time.Now().Truncate(time.Microsecond)
+	waits := append([]time.Duration{
+		time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute,
+	}, slices.Repeat([]time.Duration{time.Hour}, MaxReplayAttempts-6)...)
 	for attempt := 1; attempt <= MaxReplayAttempts; attempt++ {
 		outcome, err := replayer.Batch(t.Context(), pool, now)
 		if err != nil || outcome.Retried != 1 {
 			t.Fatalf("try %d = %+v, %v; want the row left to wait", attempt, outcome, err)
 		}
 		row, ok := readParked(t, pool, applyEpoch, 3)
-		wantWait := min(time.Minute<<(attempt-1), time.Hour)
+		wantWait := waits[attempt-1]
 		if !ok || row.reason != ParkedNoHandler || row.attempts != attempt || !row.notBefore.Equal(now.Add(wantWait).Truncate(time.Microsecond)) {
 			t.Fatalf("after try %d the row is %+v (held %t), want no_handler with attempts %d and not_before %s on",
 				attempt, row, ok, attempt, wantWait)

@@ -155,7 +155,7 @@ func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 			stop := ownersStop(t, issueOf(t, pool, engine, child.Key), "a")
 			if reentered {
 				todo := intake.DispatchIssue{Key: child.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
-					Title: child.Key, Parent: "LEGION-208", Rank: "V"}
+					Title: child.Key, Parent: "LEGION-208", Rank: "V", PersonActor: "smoke", StatusChanged: true}
 				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "dispatch", "todo", todo, engine, admissionStub{}); err != nil {
 					t.Fatalf("the person's todo: %v", err)
 				}
@@ -260,7 +260,7 @@ func TestAnOwnersPlanIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 		given := ownersPlan(t, "LEGION-209", 0, 1, widget(t))
 		result := applyFacts(t, pool, engine)(id, given)
 
-		assertPlanRefusal(t, pool, engine, "LEGION-209", 0, id, result, intake.IssueOutsideTree("LEGION-209", given.GivenBy, "register_plan"), before)
+		assertPlanRefusal(t, pool, engine, "LEGION-209", 0, id, result, intake.IssueOutsideTree("LEGION-209", given.GivenBy, "plan registration"), before)
 	})
 
 	for _, left := range []bool{false, true} {
@@ -286,7 +286,7 @@ func TestAnOwnersPlanIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				mustTake(t, "the sub-architect's plan", result)
 				return
 			}
-			assertPlanRefusal(t, pool, engine, target.Key, target.Generation, id, result, intake.IssueOutsideTree(target.Key, given.GivenBy, "register_plan"), before)
+			assertPlanRefusal(t, pool, engine, target.Key, target.Generation, id, result, intake.IssueOutsideTree(target.Key, given.GivenBy, "plan registration"), before)
 		})
 	}
 }

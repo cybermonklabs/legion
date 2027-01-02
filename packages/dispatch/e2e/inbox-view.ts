@@ -1,5 +1,5 @@
+import type { InboxRow, IssuePriority } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-import type { InboxRow, IssuePriority } from "../web/src/api/types";
 import { newestTimeFirst } from "../web/src/lib/timestamps";
 
 import { setLiveSessions } from "./agents";
@@ -177,7 +177,7 @@ export async function seedEveryField(): Promise<{
     issueKey: mirrorIssue.key,
     priority: "none",
     project: "MIRROR",
-    type: "message",
+    type: "comment",
     urgency: "none",
   });
 

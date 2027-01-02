@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { IssueStatus, StatusIcon, type StatusMark } from "./IssueStatus";
 import type { StatusDomain, StatusValue } from "./types";
 
 export const STATUS_DOMAINS = [
@@ -10,94 +10,9 @@ export const STATUS_DOMAINS = [
   "approval",
 ] as const satisfies readonly StatusDomain[];
 
-interface StatusMark {
-  readonly word: string;
-  readonly tone: string;
-  readonly shape: ReactNode;
-}
-
-const RING = <circle cx="8" cy="8" r="6.25" />;
-const DASHED_RING = <circle cx="8" cy="8" r="6.25" strokeDasharray="2.45 1.83" />;
-
-const MARKS: Readonly<Record<StatusDomain, Readonly<Record<string, StatusMark>>>> = {
-  issue: {
-    triage: {
-      word: "Triage",
-      tone: "text-issue-ring-idle",
-      shape: (
-        <>
-          {DASHED_RING}
-          <circle cx="8" cy="8" r="1.75" fill="currentColor" stroke="none" />
-        </>
-      ),
-    },
-    icebox: {
-      word: "Icebox",
-      tone: "text-issue-ring-idle",
-      shape: (
-        <>
-          {DASHED_RING}
-          <path d="M5 8h6" />
-        </>
-      ),
-    },
-    backlog: { word: "Backlog", tone: "text-issue-ring-idle", shape: DASHED_RING },
-    todo: { word: "Todo", tone: "text-issue-ring-idle", shape: RING },
-    in_progress: {
-      word: "In progress",
-      tone: "text-issue-ring-active",
-      shape: (
-        <>
-          {RING}
-          <path d="M8 8V4.25A3.75 3.75 0 0 1 11.75 8Z" fill="currentColor" stroke="none" />
-        </>
-      ),
-    },
-    testing: {
-      word: "Testing",
-      tone: "text-issue-ring-active",
-      shape: (
-        <>
-          {RING}
-          <path d="M8 8V4.25A3.75 3.75 0 0 1 8 11.75Z" fill="currentColor" stroke="none" />
-        </>
-      ),
-    },
-    needs_review: {
-      word: "Needs review",
-      tone: "text-issue-ring-active",
-      shape: (
-        <>
-          {RING}
-          <path d="M8 8V4.25A3.75 3.75 0 1 1 4.25 8Z" fill="currentColor" stroke="none" />
-        </>
-      ),
-    },
-    retro: {
-      word: "Retro",
-      tone: "text-issue-ring-active",
-      shape: (
-        <>
-          {RING}
-          <circle cx="8" cy="8" r="3.75" fill="currentColor" stroke="none" />
-        </>
-      ),
-    },
-    done: {
-      word: "Done",
-      tone: "text-issue-ring-done",
-      shape: (
-        <>
-          <circle cx="8" cy="8" r="7" fill="currentColor" stroke="none" />
-          <path
-            className="stroke-issue-ring-check"
-            d="M4.9 8.2l2.1 2.1 4.1-4.6"
-            strokeWidth="1.6"
-          />
-        </>
-      ),
-    },
-  },
+const MARKS: Readonly<
+  Record<Exclude<StatusDomain, "issue">, Readonly<Record<string, StatusMark>>>
+> = {
   check: {
     passed: { word: "Passed", tone: "text-success", shape: <path d="m3 8 3.5 3.5L13 4" /> },
     failed: { word: "Failed", tone: "text-danger", shape: <path d="m4 4 8 8M12 4l-8 8" /> },
@@ -298,23 +213,18 @@ export interface StatusProps {
 }
 
 export function Status({ value, className }: StatusProps) {
+  if (value.domain === "issue") {
+    return <IssueStatus className={className} state={value.state} word={value.word} />;
+  }
   const states = MARKS[value.domain];
   const mark = Object.hasOwn(states, value.state) ? states[value.state] : undefined;
-  const fallbackTone = value.domain === "issue" ? "text-issue-ring-idle" : "text-text-muted";
   return (
-    <svg
-      aria-label={mark?.word ?? value.word ?? value.state}
-      className={`inline-block size-4 shrink-0 align-middle ${mark?.tone ?? fallbackTone} ${className ?? ""}`}
-      data-status-glyph={value.state}
-      fill="none"
-      role="img"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth="1.5"
-      viewBox="0 0 16 16"
-    >
-      {mark?.shape ?? (value.domain === "issue" ? RING : UNKNOWN_MARK)}
-    </svg>
+    <StatusIcon
+      className={className}
+      shape={mark?.shape ?? UNKNOWN_MARK}
+      state={value.state}
+      tone={mark?.tone ?? "text-text-muted"}
+      word={mark?.word ?? value.word ?? value.state}
+    />
   );
 }

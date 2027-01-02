@@ -12,72 +12,111 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/sessiontiming"
 )
 
-// What an event still owes, as the record writes it to events.owed_keys, for each kind of
+// What an event still owes, as the record writes it to the event's owed_keys, for each kind of
 // destination its list can hold: the owner's topic family as model.OwedTopicFamily; a session's
 // own subject as itself; a role route as its role topic, whichever holder it resolved to, so a
 // holder that changes before the next record is still asked about; a copy that waits on a mention
 // as its key; and nothing for a destination already reached, by an earlier batch or this one, a
 // destination NATS refused for good, by an earlier batch (refused_destinations, which the batch
-// reads into batchEvent.delivered) or this one, a copy a fallback row owns, or a role route
-// reached with nothing to send. An event whose recipient read failed owes model.OwedAnySession
-// besides; one whose row scanned but whose payload does not decode owes nothing, as does a row
-// that did not scan (TestAnEventTheOutboxCannotReadOwesNothing records both). Whether the record
-// writes the answer is the outcome's owedKnown, so an answer that owes nothing may be nil or empty
-// alike.
+// reads into batchEvent.delivered) or this one, or a role route reached with nothing to send. An
+// event whose recipient read failed owes model.OwedAnySession besides; one whose row scanned but
+// whose actor does not decode owes nothing, as does a row that did not scan
+// (TestAnEventTheOutboxCannotReadOwesNothing records both). Whether the record writes the answer is
+// the outcome's owedKnown, so an answer that owes nothing may be nil or empty alike.
 func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	t.Parallel()
-	topic := "notifications.dispatch.issue.T-1.message.created"
-	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
+	topic := "notifications.dispatch.issue.TT.T-1.message.created"
 	s1 := contracts.LegacyAgentSubject("s1")
-	roleTopic := contracts.RoleTopicPrefix + "reviewer"
-	for _, row := range []struct {
+	noProjectForm, projectForm := dispatchForm(t, contracts.NoProject, "s1"), dispatchForm(t, "TT", "s1")
+	roleKey, rolePlanned := contracts.RoleTopicPrefix+"reviewer", subjectnamestest.RoleTopic("reviewer")
+	type owedRow struct {
 		name    string
 		event   batchEvent
 		reached []string
 		refused []refusedDestination
 		want    []string
-	}{
+	}
+	rows := []owedRow{
 		{
 			name:  "the topic family and a session's subject, neither reached",
-			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: projectTopic}, {subject: s1}}},
+			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: s1}}},
 			want:  []string{model.OwedTopicFamily, s1},
 		},
 		{
-			name: "the legacy subject reached but the project subject still owed",
+			name: "the issue's old subject reached by an older build, and its subject still owed",
 			event: batchEvent{
-				delivered:      map[string]struct{}{topic: {}},
-				destinationsOf: []destination{{subject: topic}, {subject: projectTopic}},
+				delivered:      recordedSetOf([]string{contracts.LegacyDispatchIssueSubject("T-1", "message.created")}),
+				destinationsOf: []destination{{subject: topic}},
 			},
 			want: []string{model.OwedTopicFamily},
 		},
 		{
-			name: "a role route resolved to a holder, recorded as its role topic",
+			name:  "Dispatch's form with no project and the topic family, neither reached",
+			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: noProjectForm}}},
+			want:  []string{model.OwedTopicFamily, s1},
+		},
+		{
+			name:  "Dispatch's form under a project beside the session's own subject, neither reached",
+			event: batchEvent{destinationsOf: []destination{{subject: projectForm}, {subject: s1}}},
+			want:  []string{s1},
+		},
+		{
+			name: "the session's own subject, reached on Dispatch's form by an earlier batch",
+			event: batchEvent{
+				delivered:      recordedSetOf([]string{topic, noProjectForm}),
+				destinationsOf: []destination{{subject: topic}, {subject: s1}},
+			},
+			want: []string{},
+		},
+		{
+			name: "Dispatch's form under a project, reached on the session's own subject by an earlier batch",
+			event: batchEvent{
+				delivered:      recordedSetOf([]string{s1}),
+				destinationsOf: []destination{{subject: projectForm}},
+			},
+			want: []string{},
+		},
+		{
+			name: "a role route resolved to a holder, recorded as the old form of its role topic",
 			event: batchEvent{destinationsOf: []destination{
 				{subject: topic},
-				{subject: roleTopic, role: "reviewer", forward: &roleForward{holder: "ses_holder"}},
+				{subject: rolePlanned, role: "reviewer", forward: &roleForward{holder: "ses_holder"}},
 			}},
 			reached: []string{topic},
-			want:    []string{roleTopic},
+			want:    []string{roleKey},
 		},
 		{
 			name:  "a role route with no holder known",
-			event: batchEvent{destinationsOf: []destination{{subject: roleTopic, role: "reviewer"}}},
-			want:  []string{roleTopic},
+			event: batchEvent{destinationsOf: []destination{{subject: rolePlanned, role: "reviewer"}}},
+			want:  []string{roleKey},
 		},
 		{
-			name:  "a copy that waits on a mention",
-			event: batchEvent{destinationsOf: []destination{{subject: s1, waiting: true}}},
-			want:  []string{s1},
+			name: "a role route under a project, recorded as the old form of its role topic",
+			event: batchEvent{destinationsOf: []destination{
+				{subject: contracts.RoleSubject("TEST", "legion-test-x-planner"), role: "legion-test-x-planner"},
+			}},
+			want: []string{contracts.RoleTopicPrefix + "legion-test-x-planner"},
+		},
+		{
+			name: "a copy that waits on a mention",
+			event: batchEvent{
+				destinationsOf: []destination{{subject: s1}},
+				sends:          []*chainSend{{dest: destination{subject: s1}, state: waiting}},
+			},
+			want: []string{s1},
 		},
 		{
 			name: "reached by an earlier batch, and by this one",
 			event: batchEvent{
-				delivered:      map[string]struct{}{topic: {}},
+				delivered:      recordedSetOf([]string{topic}),
 				destinationsOf: []destination{{subject: topic}, {subject: s1}},
 			},
 			reached: []string{s1},
@@ -92,14 +131,9 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 			want:    []string{s1},
 		},
 		{
-			name:  "a copy a fallback row owns",
-			event: batchEvent{destinationsOf: []destination{{subject: s1, heldAsARow: true}}},
-			want:  []string{},
-		},
-		{
 			name: "a role route reached with nothing to send",
 			event: batchEvent{destinationsOf: []destination{
-				{subject: roleTopic, role: "reviewer", forward: &roleForward{holder: "ses_holder", skip: "the holder wrote it"}},
+				{subject: rolePlanned, role: "reviewer", forward: &roleForward{holder: "ses_holder", skip: "the holder wrote it"}},
 			}},
 			want: []string{},
 		},
@@ -109,14 +143,35 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 			want:  []string{model.OwedAnySession, model.OwedTopicFamily},
 		},
 		{
-			name: "an event whose payload does not decode",
+			name: "an event whose actor does not decode",
 			event: batchEvent{
-				pendingEvent:   pendingEvent{failure: errors.New("the payload does not decode")},
+				pendingEvent:   pendingEvent{failure: errors.New("the actor does not decode")},
 				destinationsOf: []destination{{subject: topic}},
 			},
 			want: []string{},
 		},
-	} {
+	}
+	for _, role := range []string{"reviewer", "legion-test-x-planner"} {
+		old, project := contracts.RoleTopicPrefix+role, contracts.RoleSubject(contracts.RoleProject(role), role)
+		for _, build := range []struct{ planned, recorded string }{{project, old}, {old, project}} {
+			refused := recordedSet{}
+			refused.add(build.recorded)
+			for _, settled := range []struct {
+				how       string
+				delivered recordedSet
+			}{{"reached", recordedSetOf([]string{build.recorded})}, {"refused", refused}} {
+				rows = append(rows, owedRow{
+					name: fmt.Sprintf("%s planned, and recorded %s as %s by the other build", build.planned, settled.how, build.recorded),
+					event: batchEvent{
+						delivered:      settled.delivered,
+						destinationsOf: []destination{{subject: topic}, {subject: build.planned, role: role}},
+					},
+					want: []string{model.OwedTopicFamily},
+				})
+			}
+		}
+	}
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			got := owedKeys(&row.event, row.reached, row.refused)
@@ -130,8 +185,8 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 // An earlier event of T-1 is routed to role:reviewer, whose holder is not answering: its topic
 // family is reached, its forward waits for the holder, and the event backs off, its record owing
 // the role's topic. The role then moves to a live session, next, before the event's next record. A
-// later comment of T-1 mentions next. next's copy waits behind the earlier event, on the fallback
-// pass's road (copyHolder) as on the API's (TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow),
+// later comment of T-1 mentions next. next's copy waits behind the earlier event by the copy rule
+// (copyrule.Holder), as the API's mention does (TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow),
 // because the event's next try forwards it to the role's holder now, next.
 //
 // The first row moves the role after a record made as of the comment, while the old holder still
@@ -159,7 +214,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			ctx := context.Background()
 			rig := newRoleRig(t)
 			const role, stale, next = "reviewer", "ses_stale_holder", "ses_next_holder"
-			rig.claimRegisteredAt(t, role, stale, session.LiveWindow+time.Minute)
+			rig.claimRegisteredAt(t, role, stale, sessiontiming.LiveWindow+time.Minute)
 			recv := rig.receiver(t, next)
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			earlier := rig.routedEvent(t, "T-1", role, alice)
@@ -168,7 +223,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			var owed []string
 			var published bool
 			if err := rig.database.Pool.QueryRow(ctx, `
-				select coalesce(owed_keys, array['<null>']), published_at is not null from events where id = $1
+				select coalesce(owed_keys, array['<null>']), published_at is not null from event_delivery where id = $1
 			`, earlier.ID).Scan(&owed, &published); err != nil {
 				t.Fatalf("read the earlier event: %v", err)
 			}
@@ -178,7 +233,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			}
 
 			if !tc.afterRecord {
-				rig.claim(t, role, next, session.SessionEntry{SelfSubscribed: true})
+				rig.claim(t, role, next, roleresolution.SessionEntry{SelfSubscribed: true})
 			}
 			body := "@session:" + next + " look"
 			commentID := seedComment(t, rig.database, "T-1", alice, body, nil)
@@ -198,7 +253,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			// machine passes before this scan; it would then forward the event to next and owe
 			// nothing (INFRA-7852), so the back-off is moved an hour out first.
 			if _, err := rig.database.Pool.Exec(ctx,
-				`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID); err != nil {
+				`update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID); err != nil {
 				t.Fatalf("hold the earlier event not due: %v", err)
 			}
 			holding(t, rig.deps()).scan(ctx, unfenced{})
@@ -209,17 +264,23 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			}
 			t.Logf("after the record as of the comment: the earlier event owes %v; T-1's last_seq %d", owed, lastSeq)
 			if tc.afterRecord {
-				rig.claim(t, role, next, session.SessionEntry{SelfSubscribed: true})
+				rig.claim(t, role, next, roleresolution.SessionEntry{SelfSubscribed: true})
 				var after int
 				if err := rig.database.Pool.QueryRow(ctx, `select last_seq from issues where key = 'T-1'`).Scan(&after); err != nil || after != lastSeq {
 					t.Fatalf("the role's move wrote an event of T-1 (last_seq %d, was %d; %v), want none", after, lastSeq, err)
 				}
 			}
-			forNext, err := copyHolder(ctx, rig.deps(), comment.ID, contracts.LegacyAgentSubject(next), next)
+			heldNowBy := func(session string) func(context.Context, string) bool {
+				return func(ctx context.Context, role string) bool {
+					resolution, err := resolveRole(ctx, rig.deps(), role)
+					return err != nil || resolution.Holder == session
+				}
+			}
+			forNext, err := copyrule.Holder(ctx, rig.database.Pool, comment.ID, contracts.LegacyAgentSubject(next), heldNowBy(next))
 			if err != nil {
 				t.Fatalf("read the rule for %s: %v", next, err)
 			}
-			forOther, err := copyHolder(ctx, rig.deps(), comment.ID, contracts.LegacyAgentSubject("ses_other"), "ses_other")
+			forOther, err := copyrule.Holder(ctx, rig.database.Pool, comment.ID, contracts.LegacyAgentSubject("ses_other"), heldNowBy("ses_other"))
 			if err != nil {
 				t.Fatalf("read the rule for ses_other: %v", err)
 			}
@@ -253,7 +314,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 func eventRecord(t *testing.T, database *store.Store, id int64) (owed []string, next *time.Time, attempts int, version string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(owed_keys, array['<null>']), next_attempt_at, attempt_count, xmin::text from events where id = $1
+		select coalesce(owed_keys, array['<null>']), next_attempt_at, attempt_count, xmin::text from event_delivery_state where id = $1
 	`, id).Scan(&owed, &next, &attempts, &version); err != nil {
 		t.Fatalf("read event %d: %v", id, err)
 	}
@@ -275,9 +336,9 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	earlier := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0202", IssueKey: new("T-1"), Body: "earlier"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0202", IssueKey: new("T-1"), Body: "earlier"}},
 	})
-	publisher := &failingPublisher{topic: "notifications.dispatch.issue.T-1.message.created", answer: errors.New("no responders")}
+	publisher := &recordingPublisher{failTopic: "notifications.dispatch.issue.TT.T-1.message.created"}
 	deps := Deps{Store: database, Publisher: publisher, Broker: broker}
 	holding(t, deps).scan(ctx, unfenced{})
 	owed, next, attempts, _ := eventRecord(t, database, earlier.ID)
@@ -285,8 +346,12 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 		t.Fatalf("the earlier event has next_attempt_at %v and %d attempts, want it backed off", next, attempts)
 	}
 	t.Logf("backed off: owed_keys %v, next_attempt_at %v, %d attempts", owed, next, attempts)
-	if _, err := database.Pool.Exec(ctx, `update events set owed_keys = array['notifications.agent.ses_gone'] where id = $1`, earlier.ID); err != nil {
-		t.Fatalf("make the earlier event's owed_keys stale: %v", err)
+	// The back-off lasts about a second, which the scans below can outlive.
+	if err := database.Pool.QueryRow(ctx, `
+		update event_delivery_state set owed_keys = array['notifications.agent.ses_gone'], next_attempt_at = now() + interval '1 hour'
+		where id = $1 returning next_attempt_at
+	`, earlier.ID).Scan(&next); err != nil {
+		t.Fatalf("make the earlier event's owed_keys stale and its back-off far: %v", err)
 	}
 
 	commentID := seedComment(t, database, "T-1", alice, "a later comment", nil)
@@ -314,7 +379,7 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 }
 
 // An earlier event of T-1 that the outbox cannot read owes nothing, as the spec says, and so holds
-// no later copy of a mention: a row whose published_destinations holds a null, which the batch
+// no later copy of a mention: one whose state's published_destinations holds a null, which the batch
 // reads and cannot publish, and a row that fails the batch's scan - a created_at of infinity,
 // which no time.Time holds, as an operator's write or a restore can leave one. Each is backed off
 // with the read's failure, and the record writes it owing nothing ('{}') as of T-1's last_seq as
@@ -327,11 +392,13 @@ func TestAnEventTheOutboxCannotReadOwesNothing(t *testing.T) {
 	}{
 		{
 			name:       "its published_destinations holds a null: read, and not publishable",
-			unreadable: `published_destinations = array[null]::text[]`, failure: "published_destinations holds a null",
+			unreadable: `update event_delivery_state set published_destinations = array[null]::text[] where id = $1`,
+			failure:    "published_destinations holds a null",
 		},
 		{
 			name:       "its created_at is infinity: the row does not scan",
-			unreadable: `created_at = 'infinity'`, failure: "cannot scan Infinity",
+			unreadable: `update events set created_at = 'infinity' where id = $1`,
+			failure:    "cannot scan Infinity",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -340,11 +407,11 @@ func TestAnEventTheOutboxCannotReadOwesNothing(t *testing.T) {
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			earlier, comment, _ := earlierEventAndComment(t, database, broker)
-			if _, err := database.Pool.Exec(ctx, `update events set `+tc.unreadable+` where id = $1`, earlier.ID); err != nil {
+			if _, err := database.Pool.Exec(ctx, tc.unreadable, earlier.ID); err != nil {
 				t.Fatalf("make the earlier event unreadable: %v", err)
 			}
 			s1 := contracts.LegacyAgentSubject("s1")
-			if by, err := copyHolder(ctx, Deps{Store: database}, comment.ID, s1, "s1"); err != nil || by == nil || by.EventID != earlier.ID {
+			if by, err := copyrule.Holder(ctx, database.Pool, comment.ID, s1, nil); err != nil || by == nil || by.EventID != earlier.ID {
 				t.Fatalf("control: before any batch s1's copy waits behind %s (%v), want event %d, which no record has written", describeHolder(by), err, earlier.ID)
 			}
 
@@ -355,11 +422,11 @@ func TestAnEventTheOutboxCannotReadOwesNothing(t *testing.T) {
 			var published bool
 			if err := database.Pool.QueryRow(ctx, `
 				select coalesce(e.owed_keys, array['<null>']), e.owed_seq, i.last_seq, e.publish_error, e.published_at is not null
-				from events e join issues i on i.key = e.issue_key where e.id = $1
+				from event_delivery e join issues i on i.key = e.issue_key where e.id = $1
 			`, earlier.ID).Scan(&owed, &owedSeq, &lastSeq, &failure, &published); err != nil {
 				t.Fatalf("read the earlier event's record: %v", err)
 			}
-			by, err := copyHolder(ctx, Deps{Store: database}, comment.ID, s1, "s1")
+			by, err := copyrule.Holder(ctx, database.Pool, comment.ID, s1, nil)
 			if err != nil {
 				t.Fatalf("read the rule: %v", err)
 			}

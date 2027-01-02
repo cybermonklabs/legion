@@ -6,25 +6,32 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
+	"github.com/distribution/reference"
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const dispatchType = "envoy-infra:aws:Dispatch"
 
 type DispatchArgs struct {
-	Image   string `pulumi:"image"`
-	WebDist string `pulumi:"webDist,optional"`
+	Image                string `pulumi:"image"`
+	WebDist              string `pulumi:"webDist,optional"`
+	ProjectOwnerFallback string `pulumi:"projectOwnerFallback,optional"`
 
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
+	NativeNatsUrls         []string           `pulumi:"nativeNatsUrls,optional"`
+	NatsSeedSecretArn      pulumi.StringInput `pulumi:"natsSeedSecretArn,optional"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
+	OwnReplyInbox          bool               `pulumi:"ownReplyInbox,optional"`
 
 	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
@@ -163,6 +170,8 @@ type DispatchEventStoreArgs struct {
 	Url                     pulumi.StringInput `pulumi:"url"`
 	SchemaUser              pulumi.StringInput `pulumi:"schemaUser"`
 	SchemaPasswordSecretArn pulumi.StringInput `pulumi:"schemaPasswordSecretArn"`
+	ReadUser                pulumi.StringInput `pulumi:"readUser,optional"`
+	ReadPasswordSecretArn   pulumi.StringInput `pulumi:"readPasswordSecretArn,optional"`
 }
 
 func (a *DispatchEventStoreArgs) Annotate(an infer.Annotator) {
@@ -212,7 +221,7 @@ type dispatchSettings struct {
 	scheduleBoundaryDescription            string
 	taskGroupDescription                   string
 	minCapacity, maxCapacity               float64
-	publicURL                              string
+	publicURL, nativeNATSURLs              string
 	signInClientName                       string
 }
 
@@ -230,10 +239,52 @@ var (
 	githubAppClientIdRe = regexp.MustCompile(`^(Iv1\.[0-9a-f]{16}|Iv23li[A-Za-z0-9]{14})$`)
 	identifierRe        = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 	peerKeyRe           = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	leadingMajorRe      = regexp.MustCompile(`^[0-9]+`)
 )
 
+func officialPostgresBelow17(image string) bool {
+	ref, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		return false
+	}
+	tagged, ok := ref.(reference.Tagged)
+	if !ok {
+		return false
+	}
+	host, port, explicit := strings.Cut(strings.ToLower(reference.Domain(ref)), ":")
+	if number, err := strconv.Atoi(port); explicit && (err != nil || number != 443) {
+		return false
+	}
+	path := reference.Path(ref)
+	switch host {
+	case "docker.io", "index.docker.io", "registry-1.docker.io", "registry.hub.docker.com":
+		if path != "postgres" && path != "library/postgres" {
+			return false
+		}
+	case "public.ecr.aws":
+		if path != "docker/library/postgres" {
+			return false
+		}
+	default:
+		return false
+	}
+	major, err := strconv.Atoi(leadingMajorRe.FindString(tagged.Tag()))
+	return err == nil && major < 17
+}
+
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
+	if refusal := natsgrant.DispatchMachineIDRefusal(name); args.OwnReplyInbox && refusal != "" {
+		return dispatchSettings{}, core.InputErrorf("name", "name %q %s: with ownReplyInbox, Dispatch runs as the machine id <name> (ENVOY_MACHINE_ID), "+
+			"and a Dispatch that reads the setting refuses such an id at startup", name, refusal)
+	}
 	if err := seededPlainInput(*args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := core.RefuseDispatchProjectOwnerFallback(args.ProjectOwnerFallback); err != nil {
+		return dispatchSettings{}, err
+	}
+	nativeNATSURLs, err := core.DispatchNativeNATSURLs(args.NativeNatsUrls)
+	if err != nil {
 		return dispatchSettings{}, err
 	}
 	if args.DatabaseTls != "" && args.DatabaseTls != "verify" && args.DatabaseTls != "require" {
@@ -245,6 +296,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	}
 	if args.ExistingDatabaseServer != nil && args.DatabaseMasterSecretProtection != "" {
 		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection applies only to a database the component makes")
+	}
+	if officialPostgresBelow17(args.DatabaseClientImage) {
+		return dispatchSettings{}, core.InputErrorf("databaseClientImage", "databaseClientImage %q is a PostgreSQL client below 17, whose pg_restore cannot read the dumps that the backup writes: name an Alpine-based image of PostgreSQL 17 or later, such as postgres:17.12-alpine, or leave databaseClientImage unset", args.DatabaseClientImage)
 	}
 	encryptAlarmTopic, err := alarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil)
 	if err != nil {
@@ -355,6 +409,10 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 				return dispatchSettings{}, core.InputErrorf(in.input, "%s is required with eventStore: Dispatch applies the event schema at the URL, as the user, with the password", in.input)
 			}
 		}
+		if err := core.PairRefusal("eventStore.readUser", es.ReadUser != nil, "eventStore.readPasswordSecretArn", es.ReadPasswordSecretArn != nil,
+			"Dispatch reads the store's views as eventStore.readUser with the password in eventStore.readPasswordSecretArn; set both, or neither, and Dispatch reads none of them and says telemetry not configured"); err != nil {
+			return dispatchSettings{}, err
+		}
 	}
 	if err := checkRoleSettings(true, args.PermissionsBoundaryArn, args.IamPath, args.NamePrefix); err != nil {
 		return dispatchSettings{}, err
@@ -375,6 +433,7 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		databaseUser:          cmp.Or(args.DatabaseUser, "dispatch"),
 		schedule:              cmp.Or(args.BackupSchedule, "cron(0 0 * * ? *)"),
 		databaseClientImage:   cmp.Or(args.DatabaseClientImage, postgresImage),
+		nativeNATSURLs:        nativeNATSURLs,
 		protect:               args.DeletionProtection == nil || *args.DeletionProtection,
 		scheduleBoundary:      args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
 		disposable:            args.Disposable,
@@ -419,6 +478,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	if s.databaseUser == master {
 		return dispatchSettings{}, core.InputErrorf("databaseUser", "databaseUser %q is the database server's master login, whose password the bootstrap would replace: give Dispatch a login of its own", s.databaseUser)
 	}
+	if err := core.RefuseDispatchRoleAsLogin("databaseUser", s.databaseUser); err != nil {
+		return dispatchSettings{}, err
+	}
 	if len(args.SecretAdministrators) > 0 && len(args.SecretDeployers) == 0 {
 		return dispatchSettings{}, core.InputErrorf("secretDeployers", "secretAdministrators is given without secretDeployers: each secret's policy then lets no principal that runs pulumi up read the value it writes, and the apply stops there; name that principal in secretDeployers")
 	}
@@ -439,19 +501,29 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	return s, nil
 }
 
-func refuseEventStoreValues(storeURL, user string) error {
+func refuseEventStoreValues(storeURL, schemaUser string, readUser *string) error {
 	raw := strings.TrimSpace(storeURL)
 	u, err := url.Parse(raw)
 	switch {
 	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
 		return core.InputErrorf("eventStore.url", "eventStore.url is not an http(s) URL with a host, such as http://<host>:8123, which Dispatch requires of DISPATCH_CLICKHOUSE_URL (not echoed)")
 	case u.User != nil || strings.Contains(raw, "@"):
-		return core.InputErrorf("eventStore.url", "eventStore.url holds a user name or a password, which Dispatch refuses in DISPATCH_CLICKHOUSE_URL: the schema user and its password are eventStore's own fields (not echoed)")
+		return core.InputErrorf("eventStore.url", "eventStore.url holds a user name or a password, which Dispatch refuses in DISPATCH_CLICKHOUSE_URL: the logins and their passwords are eventStore's own fields (not echoed)")
 	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#"):
 		return core.InputErrorf("eventStore.url", "eventStore.url holds a query or a fragment, which Dispatch refuses in DISPATCH_CLICKHOUSE_URL (not echoed)")
 	}
-	if user == "" || strings.ContainsFunc(user, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-		return core.InputErrorf("eventStore.schemaUser", "eventStore.schemaUser %q is blank or holds whitespace or a control character: Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank, and no login of the store holds either", user)
+	logins := []struct{ input, user, blank string }{
+		{"eventStore.schemaUser", schemaUser, "Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank"},
+	}
+	if readUser != nil {
+		logins = append(logins, struct{ input, user, blank string }{
+			"eventStore.readUser", *readUser, "Dispatch reads none of the store's views with DISPATCH_CLICKHOUSE_READ_USER blank",
+		})
+	}
+	for _, login := range logins {
+		if login.user == "" || strings.ContainsFunc(login.user, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			return core.InputErrorf(login.input, "%s %q is blank or holds whitespace or a control character: %s, and no login of the store holds either", login.input, login.user, login.blank)
+		}
 	}
 	return nil
 }
@@ -471,6 +543,14 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	}
 	checked := *args
 	refuseSeedInputs(&checked, dispatchType+" "+name)
+	if checked.NatsSeedSecretArn != nil {
+		checked.NatsSeedSecretArn = checked.NatsSeedSecretArn.ToStringOutput().ApplyT(func(arn string) (string, error) {
+			if !natsSeedSecretArnShape.MatchString(arn) {
+				return "", core.InputErrorf("natsSeedSecretArn", "natsSeedSecretArn must be the full Secrets Manager ARN of Dispatch's NATS seed secret")
+			}
+			return arn, nil
+		}).(pulumi.StringOutput)
+	}
 	args = &checked
 
 	comp := &Dispatch{}

@@ -21,6 +21,11 @@ import (
 
 const pgStatementsExtension = "pg_stat_statements"
 
+const (
+	pgStatementsFileName = "pg-statements.json"
+	pgSizeFileName       = "pg-size.json"
+)
+
 const pgLockInterval = 2 * time.Second
 
 const pgTopStatements = 50
@@ -95,6 +100,7 @@ type pgSizeOut struct {
 }
 
 type pgResetFunc struct {
+	Schema    string
 	Name      string
 	Signature string
 	NArgs     int
@@ -190,9 +196,10 @@ order by a.attnum`, relation)
 }
 
 func (d *pgxStatsDB) resetFunctions(ctx context.Context) ([]pgResetFunc, error) {
-	rows, err := d.conn.Query(ctx, `select p.oid::regproc::text, p.oid::regprocedure::text,
+	rows, err := d.conn.Query(ctx, `select n.nspname::text, p.oid::regproc::text, p.oid::regprocedure::text,
        p.pronargs, coalesce(p.pronargdefaults, 0), pg_catalog.pg_get_function_result(p.oid)
 from pg_catalog.pg_proc p
+join pg_catalog.pg_namespace n on n.oid = p.pronamespace
 where p.proname = 'pg_stat_statements_reset'
 order by p.pronargs`)
 	if err != nil {
@@ -202,7 +209,7 @@ order by p.pronargs`)
 	var fs []pgResetFunc
 	for rows.Next() {
 		var f pgResetFunc
-		if err := rows.Scan(&f.Name, &f.Signature, &f.NArgs, &f.NDefaults, &f.Result); err != nil {
+		if err := rows.Scan(&f.Schema, &f.Name, &f.Signature, &f.NArgs, &f.NDefaults, &f.Result); err != nil {
 			return nil, err
 		}
 		fs = append(fs, f)
@@ -211,7 +218,12 @@ order by p.pronargs`)
 }
 
 func (d *pgxStatsDB) callReset(ctx context.Context, f pgResetFunc) (string, error) {
-	call := pgResetCall(f)
+	call := pgx.Identifier{f.Schema}.Sanitize() + ".pg_stat_statements_reset"
+	if f.callableWithNoArgs() {
+		call += "()"
+	} else {
+		call += "(0, 0, 0)"
+	}
 	if strings.EqualFold(strings.TrimSpace(f.Result), "void") {
 		_, err := d.conn.Exec(ctx, "select "+call)
 		return "", err
@@ -252,7 +264,7 @@ func (d *pgxStatsDB) topStatements(ctx context.Context, cols pgStatementColumns,
 }
 
 func (d *pgxStatsDB) lockWaits(ctx context.Context, waitstart bool) ([]pgLockObservation, error) {
-	rows, err := d.conn.Query(ctx, pgLockWaitsQuery(waitstart), commitOrderLockClassID, commitOrderLockObjID)
+	rows, err := d.conn.Query(ctx, pgLockWaitsQuery(waitstart))
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +396,6 @@ w as (
 )
 select w.locktype, w.mode,
   case
-    when w.locktype = 'advisory' and w.classid = $1 and w.objid = $2 then 'commit_order_lock'
     when w.locktype = 'advisory' then w.classid::text || ':' || w.objid::text
     when w.locktype = 'object' and w.classid = 'pg_database'::regclass and w.objid = 0 then 'notify_commit_lock'
     when w.locktype in ('relation', 'tuple') and w.database in (0, (select oid from pg_database where datname = current_database())) then w.relation::regclass::text
@@ -564,7 +575,7 @@ func pgResetStatistics(ctx context.Context, db pgStatsDB) pgStatementsReset {
 }
 
 func runPGStatements(args []string) error {
-	fs := flag.NewFlagSet("pg-statements", flag.ExitOnError)
+	fs := newCommandFlagSet("pg-statements", flag.ExitOnError)
 	step := fs.String("step", "", "the step directory the file is written in (required)")
 	out := fs.String("out", "", "where the JSON is written (default <step>/"+pgStatementsFileName+")")
 	top := fs.Int("top", pgTopStatements, "how many statements to keep, the slowest by total time first")
@@ -574,12 +585,6 @@ func runPGStatements(args []string) error {
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top 50] [-interval 2s] [-window 0]")
-		fmt.Fprintln(fs.Output(), "Resets "+pgStatementsExtension+" at the step's start, samples the lock waits of pg_locks")
-		fmt.Fprintln(fs.Output(), "until SIGTERM, and then writes the window's slowest statements and those waits as "+pgStatementsFileName+".")
-		fs.PrintDefaults()
-	}
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -636,7 +641,7 @@ const (
 )
 
 func runPGSize(args []string) error {
-	fs := flag.NewFlagSet("pg-size", flag.ExitOnError)
+	fs := newCommandFlagSet("pg-size", flag.ExitOnError)
 	step := fs.String("step", "", "the step directory the file is written in (required)")
 	out := fs.String("out", "", "where the JSON is written (default <step>/"+pgSizeFileName+")")
 	phase := fs.String("phase", "", "start, before the load, or end, after it (required)")
@@ -644,11 +649,6 @@ func runPGSize(args []string) error {
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen pg-size -step <step dir> -phase start|end (-pg <postgres url> | -pg-file <path>)")
-		fmt.Fprintln(fs.Output(), "Writes the database's size into "+pgSizeFileName+": -phase start writes start_bytes, -phase end adds end_bytes.")
-		fs.PrintDefaults()
-	}
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

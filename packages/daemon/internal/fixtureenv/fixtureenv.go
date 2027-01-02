@@ -54,9 +54,13 @@ func withoutImageWrappers(path string) string {
 	return strings.Join(entries, string(filepath.ListSeparator))
 }
 
+func runsDeadline(key string) bool {
+	return key == "LEGION_DEADLINE_END" || key == "LEGION_DEADLINE_BUDGET"
+}
+
 func testInput(key string, keep []string) bool {
 	return strings.HasPrefix(key, "LEGION_TEST_") || strings.HasPrefix(key, "LEGION_E2E") ||
-		key == "LEGION_GO_JOB_ARTIFACTS" || key == "GITHUB_ACTIONS" || slices.Contains(keep, key)
+		key == "LEGION_GO_JOB_ARTIFACTS" || key == "GITHUB_ACTIONS" || runsDeadline(key) || slices.Contains(keep, key)
 }
 
 var guardedKeep []string
@@ -301,15 +305,5 @@ func Home(home string) []string {
 		"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
 		"JJ_CONFIG=" + filepath.Join(home, "no-jj-config.toml"),
-	}
-}
-
-func Unset(t testing.TB, names ...string) {
-	t.Helper()
-	for _, name := range names {
-		t.Setenv(name, "")
-		if err := os.Unsetenv(name); err != nil {
-			t.Fatalf("unset %s: %v", name, err)
-		}
 	}
 }

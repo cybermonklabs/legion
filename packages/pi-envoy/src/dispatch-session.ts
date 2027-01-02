@@ -1,5 +1,5 @@
+import { linkBaseOf } from "@legion/envoy-client/dispatch-commands/links";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
-import { linkBaseOf } from "@legion/envoy-client/dispatch-execute";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import {
   type SessionConfigFile,
@@ -16,11 +16,16 @@ export async function sessionDispatchClient(
   cwd: string,
   limit: { readonly signal?: AbortSignal; readonly deadlineMs?: number },
   session: () => string,
-  userAgent: string
+  userAgent: string,
+  prefer: { readonly brokerFirst?: boolean } = {}
 ): Promise<DispatchSession | undefined> {
-  const config = activeDispatchSettings(
-    (await sessionDispatchSettings(file, process.env, { cwd, session })).dispatch
-  );
+  const settings = await sessionDispatchSettings(file, process.env, {
+    cwd,
+    session,
+    namesPath: true,
+    brokerFirst: prefer.brokerFirst,
+  });
+  const config = activeDispatchSettings(settings.dispatch);
   return config === null
     ? undefined
     : {

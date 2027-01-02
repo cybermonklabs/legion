@@ -177,7 +177,6 @@ payload() {
   case "$kind" in
     comment) jq -nc --arg body "$(body "$round")" '{body: $body}' ;;
     ask) jq -nc --arg question "$(body "$round" "$ask_bytes")" '{question: $question}' ;;
-    message) jq -nc --arg body "$(body "$round")" '{body: $body}' ;;
     upload)
       base="$(document_token "$slug")" || exit 1
       jq -nc --arg name "$artifact" --arg content "$(body "$round")" --arg base "$base" \
@@ -209,7 +208,6 @@ printf 'route timings: %s requests each against %s, issue %s, body %s bytes, doc
 
 measure "POST /issues/{key}/comments" POST "/api/v1/issues/${issue}/comments" comment
 measure "POST /issues/{key}/asks" POST "/api/v1/issues/${issue}/asks" ask
-measure "POST /issues/{key}/messages" POST "/api/v1/issues/${issue}/messages" message
 measure "POST /issues/{key}/artifacts" POST "/api/v1/issues/${issue}/artifacts" upload
 measure "POST /issues/{key}/artifacts, large document" POST "/api/v1/issues/${issue}/artifacts" large-upload
-measure "PATCH /issues/{key}" PATCH "/api/v1/issues/${issue}" title
+measure "PATCH /issues/{key}" PATCH "/api/v2/issues/${issue}" title

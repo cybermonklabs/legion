@@ -71,19 +71,6 @@ export async function recordFor(
     cwd: homes.cwd,
     session_id: sessionId,
     source: "startup",
-    transcript_path: null,
+    transcript_path: "/rollout.jsonl",
   })
-}
-
-export async function until(
-  condition: () => boolean,
-  what: string,
-  ms: number,
-  state: () => string,
-): Promise<void> {
-  const deadline = performance.now() + ms
-  while (!condition()) {
-    if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}: ${state()}`)
-    await Bun.sleep(50)
-  }
 }

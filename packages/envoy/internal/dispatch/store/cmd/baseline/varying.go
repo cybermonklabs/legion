@@ -3,11 +3,17 @@ package main
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
+
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // kind is a kind of value that differs between two replays of a set: the functions whose call in
@@ -47,12 +53,12 @@ var transactionTime = kind{
 	},
 }
 
-// transactionID is the id of the transaction that wrote the row, which a boot fill compares with
-// the snapshot's horizon: a frozen one can lie in the loading server's future, where that wait
-// never ends. On a replay and on a database that computes it again, the transaction that wrote the
-// value is the one that wrote the row's version, so its low 32 bits are the row's xmin, and it
-// committed. pg_xact_status is read only where the bits match, since it raises on a transaction
-// id in the server's future.
+// transactionID is the id of the transaction that wrote the row, which a reader compares with the
+// snapshot's horizon to wait for the transactions older than the row: a frozen one can lie in the
+// loading server's future, where that wait never ends. On a replay and on a database that computes
+// it again, the transaction that wrote the value is the one that wrote the row's version, so its
+// low 32 bits are the row's xmin, and it committed. pg_xact_status is read only where the bits
+// match, since it raises on a transaction id in the server's future.
 var transactionID = kind{
 	name:       "transaction id",
 	calls:      []string{"pg_current_xact_id"},
@@ -123,17 +129,21 @@ func kindOf(c column, sources []pgmigrate.ColumnSource) (*kind, error) {
 	if len(found) > 1 {
 		what = "the functions of more than one kind"
 	}
-	return nil, fmt.Errorf("%s differs between two replays, and its sources call %s, so no assertion holds it: %s; the kinds are %s",
-		c, what, describeSources(sources), strings.Join(names, "; "))
+	return nil, undecided{fmt.Errorf("%s differs between two replays, and its sources call %s, so no assertion holds it: %s; the kinds are %s",
+		c, what, describeSources(sources), strings.Join(names, "; "))}
 }
 
 func describeSources(sources []pgmigrate.ColumnSource) string {
 	if len(sources) == 0 {
 		return "no statement of the set writes it"
 	}
-	described := make([]string, len(sources))
+	var described []string
 	for i, source := range sources {
-		described[i] = fmt.Sprintf("%s:%d %s (calls: %s)", source.File, source.Line, source.Text, strings.Join(source.Calls, ", "))
+		if i == shownPerTable {
+			described = append(described, fmt.Sprintf("and %d more", len(sources)-shownPerTable))
+			break
+		}
+		described = append(described, fmt.Sprintf("%s:%d %s (calls: %s)", source.File, source.Line, source.Text, strings.Join(source.Calls, ", ")))
 	}
 	return strings.Join(described, "; ")
 }
@@ -150,9 +160,12 @@ func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[co
 	if err != nil {
 		return nil, nil, []error{fmt.Errorf("read the sources of the varying columns: %w", err)}
 	}
-	versionOf := make(map[string]int, len(migrations))
+	writtenAt := make(map[string][]int, len(migrations))
 	for _, migration := range migrations {
-		versionOf[migration.Name] = migration.Version
+		writtenAt[migration.Name] = []int{migration.Version}
+		if migration.Baseline != nil {
+			writtenAt[migration.Name] = coveredVersions(migration)
+		}
 	}
 	found := map[column]varyingKind{}
 	var records []string
@@ -169,7 +182,7 @@ func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[co
 		}
 		var versions []int
 		for _, source := range written {
-			versions = append(versions, versionOf[source.File])
+			versions = append(versions, writtenAt[source.File]...)
 		}
 		slices.Sort(versions)
 		found[c] = varyingKind{kind: k, versions: slices.Compact(versions)}
@@ -179,7 +192,7 @@ func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[co
 }
 
 func checkKind(ctx context.Context, databaseURL, label string, c column, k varyingKind, keys []key) ([]finding, error) {
-	conn, err := connect(ctx, databaseURL)
+	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -192,61 +205,177 @@ func checkKind(ctx context.Context, databaseURL, label string, c column, k varyi
 	if !ok {
 		return []finding{{"assertion", fmt.Sprintf("%s in %s: the table has no such column", c, label)}}, nil
 	}
-	where, err := table.keyClause(keys)
+	read, err := readRows(ctx, conn, table)
 	if err != nil {
 		return nil, err
 	}
-	held := map[key]bool{}
-	rows, err := conn.Query(ctx, "select "+table.keyText()+", coalesce("+k.holds("t", "t."+cell.sql, k.versions)+", false) from "+table.sql+" t where "+where)
-	if err != nil {
-		return nil, fmt.Errorf("read %s in %s: %w", c, label, err)
+	if c.tableName() == "graph_tuples" {
+		if err := placeFacts(ctx, conn, read); err != nil {
+			return nil, err
+		}
 	}
-	for rows.Next() {
-		var values []string
-		var holds bool
-		if err := rows.Scan(&values, &holds); err != nil {
-			rows.Close()
+	var named []key
+	for _, place := range keys {
+		if at, ok := read.at[place]; ok {
+			named = append(named, read.rows[at].key)
+		}
+	}
+	held := map[key]bool{}
+	if len(named) > 0 {
+		where, err := table.keyClause(named)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := conn.Query(ctx, "select "+table.keyText()+", coalesce("+k.holds("t", "t."+cell.sql, k.versions)+", false) from "+table.sql+" t where "+where)
+		if err != nil {
 			return nil, fmt.Errorf("read %s in %s: %w", c, label, err)
 		}
-		held[keyOf(values...)] = holds
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read %s in %s: %w", c, label, err)
+		var values []string
+		var holds bool
+		if _, err := pgx.ForEachRow(rows, []any{&values, &holds}, func() error {
+			held[keyOf(values...)] = holds
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("read %s in %s: %w", c, label, err)
+		}
 	}
 	var findings []finding
-	for _, at := range keys {
-		holds, ok := held[at]
+	for _, place := range keys {
+		at, ok := read.at[place]
 		switch {
 		case !ok:
-			findings = append(findings, finding{"assertion", fmt.Sprintf("%s in %s: %s holds no row %s, whose cell varies", c, label, label, at)})
-		case !holds:
-			findings = append(findings, finding{"assertion", fmt.Sprintf("%s in %s: the cell of row %s fails the assertion of the kind %s: %s", c, label, at, k.name, k.assertion)})
+			findings = append(findings, finding{"assertion", fmt.Sprintf("%s in %s: %s holds no row %s, whose cell varies", c, label, label, place)})
+		case !held[read.rows[at].key]:
+			findings = append(findings, finding{"assertion", fmt.Sprintf("%s in %s: the cell of row %s fails the assertion of the kind %s: %s", c, label, place, k.name, k.assertion)})
 		}
 	}
 	return findings, nil
 }
 
-// guard is a set of statements of a covered file that test the database itself and leave nothing
-// in it, which no dump carries: a baseline repeats them right after its dump's pre-data section,
-// copied from the file, so it refuses each database the whole set refuses. statements is the
-// leading text of each, as pgmigrate.Statements splits the file, each matching one statement.
 type guard struct {
-	file       string
-	statements []string
+	file        string
+	statements  []string
+	role        string
+	afterRights bool
 }
 
-// guards are the guards of Dispatch's set. 20261130131125's refuses a database that is not UTF8,
-// or whose collation folds an ASCII letter in another way than "C" does: it creates
-// attribution_database_refuse(), selects it, and drops it, while attribution_database_refusal(),
-// which it calls, stays in the schema and so in the dump.
-var guards = []guard{{
-	file: "20261130131125_pull_request_texts.up.sql",
-	statements: []string{
-		"create function attribution_database_refuse()",
-		"select attribution_database_refuse()",
-		"drop function attribution_database_refuse()",
+var guards = []guard{
+	{
+		file: "20261130131125_pull_request_texts.up.sql",
+		statements: []string{
+			"create function attribution_database_refuse()",
+			"select attribution_database_refuse()",
+			"drop function attribution_database_refuse()",
+		},
 	},
-}}
+	{file: "20261224031500_role_statement_timeout.up.sql", statements: []string{"do $$"}},
+	{
+		file: "20261224052013_dispatch_reader_columns.up.sql",
+		statements: []string{
+			"do $$\nbegin\n  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader')",
+			"alter default privileges revoke all on tables",
+			"alter default privileges revoke all on sequences",
+			"alter default privileges revoke all on functions",
+			"alter default privileges revoke all on types",
+			"alter default privileges revoke all on schemas",
+		},
+		role: "dispatch_reader",
+	},
+	{file: "20261224052013_dispatch_reader_columns.up.sql", statements: []string{"revoke all on all tables", "revoke all on all sequences"}},
+	{
+		file: "20261225163000_request_roles.up.sql",
+		statements: []string{
+			"do $$\nbegin\n  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_app')",
+			"do $$\nbegin\n  if not pg_catalog.pg_has_role(current_user, 'dispatch_app', 'SET')",
+			"grant select, insert, update, delete on all tables",
+			"grant usage, select, update on all sequences",
+		},
+		role: "dispatch_app",
+	},
+	{
+		file:       "20261225163000_request_roles.up.sql",
+		statements: []string{"do $$\nbegin\n  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_row_limited')"},
+		role:       "dispatch_row_limited",
+	},
+	{
+		file: "20261225163000_request_roles.up.sql",
+		statements: []string{
+			"alter default privileges in schema public grant select, insert, update, delete on tables",
+			"alter default privileges in schema public grant usage, select, update on sequences",
+		},
+	},
+	{file: "20261229060001_check_scope_trigger_owners.up.sql", statements: []string{"do $bindings$"}, afterRights: true},
+	{file: "20261229080210_content_row_security_functions.up.sql", statements: []string{"do $reader$"}},
+	{file: "20261230101500_dispatch_reader_replay_key_copies.up.sql", statements: []string{"do $$"}},
+	{file: "20261230112931_search_upkeep_function_owners.up.sql", statements: []string{"do $bindings$"}, afterRights: true},
+	{file: "20261230125920_one_process_maintenance.up.sql", statements: []string{"do $$"}},
+}
+
+var dumpedBlocks = []guard{
+	{file: "20261228210345_dispatch_reader_task_workflow_columns.up.sql", statements: []string{"do $$"}},
+	{file: "20261229080223_retained_document_revisions.up.sql", statements: []string{"do $legacy$"}},
+}
+
+type declarations struct {
+	guards, dumped []guard
+	retired        []string
+}
+
+var shipped = declarations{guards: guards, dumped: dumpedBlocks}
+
+func (d declarations) all() []guard {
+	return slices.Concat(d.guards, d.dumped)
+}
+
+const (
+	choicesPath   = commandDir + "/varying.go"
+	alsoInTheTest = `Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.`
+	howToDecide   = `
+If the line above names a statement of a migration, the command does not know if a baseline carries its work.
+The line gives only the start of each statement. Read the full statement in its file.
+Ask one question for each statement: does pg_dump of a clean server show what the statement does?
+  - If it does, add the kind of the statement to the list carried.
+  - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks. ` + alsoInTheTest + `
+  - If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks. If one does, a new migration on main must make the same REVOKE outside of it. Make the cut after a deploy of that migration, and add the statement to the list dumpedBlocks. ` + alsoInTheTest + `
+  - If it does not, add the statement to the list guards. The baseline then repeats the statement. ` + alsoInTheTest + `
+
+If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:
+  - If the object still has the same name after the block, add the REVOKE to the list guards.
+  - If the block drops the object, add the REVOKE to the list dumpedBlocks.
+  - If the block gives the object another name or another schema, no list can carry the REVOKE. A new migration on main must repeat it with the new name. Make the cut after a deploy of that migration, and add the older REVOKE to the list dumpedBlocks.
+` + alsoInTheTest + ` Add the file of the block to that list too. Without it, the cut in the test does not need the REVOKE.
+
+If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
+A baseline cannot hold such a value. Add a kind to the list kinds: the functions that give the value, the assertion that a check can prove, and the expression that computes it again.
+
+If the line above names a right, an owner, a comment, a default privilege or a table that the dump leaves out, it does not name the migration. A DO block or a function did the work. Find the migration with a name that the line gives:
+     git grep -l "<name>" -- '` + migrationsPath + `/*.up.sql'
+  - If it is a default privilege, or a right of a role that a migration makes, add the statement to the list guards. The entry of the statement that makes the role gives the name of the role in the field role. ` + alsoInTheTest + `
+  - In each other case, no baseline can carry the work. A new migration on main must take it back. Make the cut after a deploy of that migration.
+
+The lists are in ` + choicesPath + `.
+The reasons are in the package doc of ` + commandDir + `/main.go.
+Test your change with the same server:
+     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
+` + runAgain
+)
+
+func byPlace(source []pgmigrate.Migration, cut int, declared []guard) (makers, afterObjects, afterRights []guard, roles []string) {
+	for _, g := range declared {
+		switch {
+		case g.afterRights:
+			afterRights = append(afterRights, g)
+		case g.role == "":
+			afterObjects = append(afterObjects, g)
+		default:
+			makers = append(makers, g)
+			if slices.ContainsFunc(source, func(m pgmigrate.Migration) bool { return m.Name == g.file && m.Version <= cut }) {
+				roles = append(roles, g.role)
+			}
+		}
+	}
+	return makers, afterObjects, afterRights, roles
+}
 
 func guardStatements(source []pgmigrate.Migration, cut int, declared []guard) ([]string, error) {
 	var statements []string
@@ -264,10 +393,107 @@ func guardStatements(source []pgmigrate.Migration, cut int, declared []guard) ([
 				}
 			}
 			if len(matched) != 1 {
-				return nil, fmt.Errorf("the guard of %s declares a statement that begins %q, which the file holds %d times; want once", g.file, leading, len(matched))
+				return nil, fmt.Errorf("the guard of %s declares a statement that begins %q, which the file holds %d times; want once. Correct the entry in %s", g.file, leading, len(matched), choicesPath)
 			}
 			statements = append(statements, matched[0])
 		}
 	}
 	return statements, nil
+}
+
+func isDeclared(declared []guard, file, statement string) bool {
+	return slices.ContainsFunc(declared, func(g guard) bool {
+		return g.file == file && slices.ContainsFunc(g.statements, func(leading string) bool { return strings.HasPrefix(statement, leading) })
+	})
+}
+
+func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared []guard, roles []string) error {
+	var refused []string
+	for _, m := range source {
+		if m.Baseline != nil || m.Version > cut {
+			continue
+		}
+		for _, statement := range pgmigrate.Statements(m.SQL) {
+			if isDeclared(declared, m.Name, statement) {
+				continue
+			}
+			parsed, err := pgquery.Parse(statement)
+			takesInRoutine := revokeInRoutine.MatchString(statement)
+			if err != nil && !takesInRoutine && carriedUnread.MatchString(statement) {
+				continue
+			}
+			if err != nil || takesInRoutine || !carried(parsed.Stmts[0].Stmt, roles) || parsed.Stmts[0].Stmt.GetDoStmt() != nil && blockHides(statement, roles) {
+				start := strings.Join(strings.Fields(statement), " ")
+				refused = append(refused, m.Name+": "+start[:min(len(start), 120)])
+			}
+		}
+	}
+	if len(refused) > 0 {
+		return undecided{fmt.Errorf("no baseline is known to carry a statement of this kind, or a grant to a role that the baseline does not make; add the kind to carried where pg_dump writes its work, else declare the statement in guards, or in dumpedBlocks where the dump holds the work of a block and a repeat would do harm: %s", strings.Join(refused, "; "))}
+	}
+	return nil
+}
+
+var carriedUnread = regexp.MustCompile(`(?i)^(?:alter\s+table|create\s+(?:or\s+replace\s+)?function)\b`)
+
+var revokeInRoutine = regexp.MustCompile(`(?is)^create\s+(?:or\s+replace\s+)?(?:function|procedure)\b.*\brevoke\b`)
+
+var (
+	columnGrant   = regexp.MustCompile(`(?i)\bgrant\s+select\s*\([^)]*\)\s+on\s+([\w."]+)\s+to\s+(\w+)\s*;`)
+	hiddenInBlock = regexp.MustCompile(`(?i)\b(?:grant|revoke|default\s+privileges|(?:drop|reassign)\s+owned|(?:create|alter|drop)\s+(?:role|user|group|database|system)|policy|row\s+level\s+security)\b`)
+)
+
+func blockHides(block string, roles []string) bool {
+	return hiddenInBlock.MatchString(columnGrant.ReplaceAllStringFunc(block, func(grant string) string {
+		named := columnGrant.FindStringSubmatch(grant)
+		table := strings.ToLower(strings.ReplaceAll(named[1], `"`, ""))
+		if slices.ContainsFunc(runnerTables, func(runner string) bool { return strings.HasSuffix(table, runner) }) || strings.HasPrefix(table, "information_schema.") || !slices.Contains(roles, named[2]) {
+			return grant
+		}
+		return ""
+	}))
+}
+
+func carried(statement *pg_query.Node, roles []string) bool {
+	switch s := statement.Node.(type) {
+	case *pg_query.Node_CreateStmt, *pg_query.Node_CreateTableAsStmt, *pg_query.Node_AlterTableStmt, *pg_query.Node_IndexStmt,
+		*pg_query.Node_CreateSeqStmt, *pg_query.Node_ViewStmt, *pg_query.Node_CreateFunctionStmt, *pg_query.Node_AlterFunctionStmt,
+		*pg_query.Node_CreateTrigStmt, *pg_query.Node_CreateExtensionStmt, *pg_query.Node_DropStmt, *pg_query.Node_InsertStmt,
+		*pg_query.Node_UpdateStmt, *pg_query.Node_DeleteStmt, *pg_query.Node_TruncateStmt, *pg_query.Node_SelectStmt, *pg_query.Node_LockStmt,
+		*pg_query.Node_VariableSetStmt, *pg_query.Node_DoStmt, *pg_query.Node_CreatePolicyStmt:
+		return true
+	case *pg_query.Node_TransactionStmt:
+		return slices.Contains([]pg_query.TransactionStmtKind{pg_query.TransactionStmtKind_TRANS_STMT_BEGIN,
+			pg_query.TransactionStmtKind_TRANS_STMT_START, pg_query.TransactionStmtKind_TRANS_STMT_COMMIT}, s.TransactionStmt.Kind)
+	case *pg_query.Node_RenameStmt:
+		return slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_INDEX,
+			pg_query.ObjectType_OBJECT_COLUMN, pg_query.ObjectType_OBJECT_TABCONSTRAINT, pg_query.ObjectType_OBJECT_FUNCTION}, s.RenameStmt.RenameType)
+	case *pg_query.Node_GrantStmt:
+		if s.GrantStmt.Targtype != pg_query.GrantTargetType_ACL_TARGET_OBJECT || slices.ContainsFunc(s.GrantStmt.Objects, func(object *pg_query.Node) bool {
+			return slices.Contains(runnerTables, object.GetRangeVar().GetRelname()) || ofInformationSchema(object)
+		}) {
+			return false
+		}
+		if !s.GrantStmt.IsGrant && (s.GrantStmt.GrantOption || s.GrantStmt.Behavior == pg_query.DropBehavior_DROP_CASCADE ||
+			s.GrantStmt.Objtype != pg_query.ObjectType_OBJECT_TABLE && s.GrantStmt.Objtype != pg_query.ObjectType_OBJECT_FUNCTION) {
+			return false
+		}
+		ofAnyArguments := slices.ContainsFunc(s.GrantStmt.Objects, func(object *pg_query.Node) bool { return object.GetObjectWithArgs().GetArgsUnspecified() })
+		return !slices.ContainsFunc(s.GrantStmt.Grantees, func(grantee *pg_query.Node) bool {
+			unmade := grantee.GetRoleSpec().GetRoletype() != pg_query.RoleSpecType_ROLESPEC_CSTRING || !slices.Contains(roles, grantee.GetRoleSpec().GetRolename())
+			if s.GrantStmt.IsGrant {
+				return unmade || !slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE,
+					pg_query.ObjectType_OBJECT_SCHEMA, pg_query.ObjectType_OBJECT_FUNCTION}, s.GrantStmt.Objtype)
+			}
+			return (unmade || ofAnyArguments) && !isPublic(grantee)
+		})
+	}
+	return false
+}
+
+func ofInformationSchema(object *pg_query.Node) bool {
+	names := append(slices.Clone(object.GetObjectWithArgs().GetObjname()), object)
+	return object.GetRangeVar().GetSchemaname() == "information_schema" || slices.ContainsFunc(names, func(name *pg_query.Node) bool {
+		return name.GetString_().GetSval() == "information_schema"
+	})
 }

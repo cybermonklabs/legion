@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
+import { settled } from "@legion/test-fixtures/wait";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
@@ -23,6 +24,7 @@ import {
   everyBlockText,
   paragraphs,
 } from "./progressive-build-fixture";
+import { installWindowResizeObserver } from "./window-resize-observer";
 
 describe("the host's own node views", () => {
   test("are installed before the first batch, and built a batch at a time with it", async () => {
@@ -79,6 +81,37 @@ describe("the host's own node views", () => {
         ).toBeGreaterThan(0);
       } finally {
         await handle.destroy();
+      }
+    });
+  });
+
+  test("tear the editor down when they fail to install", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withDomWindow(async (window) => {
+      const sizes = installWindowResizeObserver();
+      try {
+        const failure = new Error("the host has no node views");
+        const built = Promise.withResolvers<{ controls: Element[]; view: EditorView }>();
+        const { building, root } = startTheBuild(window, update, {
+          beforeBuild: (view) => {
+            const controls = [...root.querySelectorAll("button")].filter(sizes.watched);
+            built.resolve({ controls, view });
+            throw failure;
+          },
+        });
+
+        await expect(building).rejects.toBe(failure);
+        const { controls, view } = await built.promise;
+        expect(controls.map((control) => control.getAttribute("aria-label"))).toEqual([
+          "Edit table",
+          "Insert",
+        ]);
+        expect(view.isDestroyed).toBe(true);
+        expect(controls.filter(sizes.watched)).toEqual([]);
+        expect(root.childElementCount).toBe(0);
+        expect(root.style.display).toBe("");
+      } finally {
+        sizes.restore();
       }
     });
   });
@@ -179,7 +212,10 @@ describe("a hold between two batches", () => {
         },
       });
 
-      const first = await Promise.race([holding.promise, building.then(() => "ended" as const)]);
+      const first = await settled(
+        "the build stopping at its hold after batch 2, or ending",
+        Promise.race([holding.promise, building.then(() => "ended" as const)])
+      );
       expect(first, "the build ended without ever stopping at the hold").toBe("held");
       const done = batches.flatMap((batch) => batch.ids);
       expect(told).toEqual(Array.from({ length: heldAt }, (_, index) => index + 1));
@@ -247,8 +283,11 @@ describe("a reader in the editor as its plugins change", () => {
           return awareness;
         }
       );
-      const view = await built.promise;
-      const first = await Promise.race([firstBatch.promise, building.then(() => "ended" as const)]);
+      const view = await settled("the build handing over its view", built.promise);
+      const first = await settled(
+        "the build's first batch landing, or the build ending",
+        Promise.race([firstBatch.promise, building.then(() => "ended" as const)])
+      );
       expect(first, "the build ended without a second batch").toBe("landed");
 
       view.focus();
@@ -343,7 +382,6 @@ type Moment =
   | "in the cursors' own task";
 
 interface Reader {
-  readonly acted: Promise<void>;
   readonly awareness: Awareness | undefined;
   readonly blocks: readonly (Y.XmlElement | Y.XmlText | Y.XmlHook)[];
   readonly building: Promise<ProofEditorHandle>;
@@ -351,6 +389,7 @@ interface Reader {
   readonly root: HTMLElement;
   readonly text: Text;
   readonly view: EditorView;
+  waitForAction(): Promise<void>;
   readonly words: string;
   readonly ydoc: Y.Doc;
 }
@@ -401,8 +440,11 @@ async function startTheHeldBuild(
     user: { color: "#0369a1", name: "alice" },
     ydoc,
   });
-  const view = await built.promise;
-  const first = await Promise.race([held.promise, building.then(() => "ended" as const)]);
+  const view = await settled("the held build handing over its view", built.promise);
+  const first = await settled(
+    "the held build stopping after its first batch, or ending",
+    Promise.race([held.promise, building.then(() => "ended" as const)])
+  );
   expect(first, "the build ended without stopping after its first batch").toBe("held");
   return { building, letGo: () => letGo.resolve(), root, view };
 }
@@ -453,7 +495,6 @@ async function theReaderActsIn(
   letGo();
   if (moment === "as the next batch lands") actNow();
   return {
-    acted: acted.promise,
     awareness,
     blocks,
     building,
@@ -461,6 +502,7 @@ async function theReaderActsIn(
     root,
     text,
     view,
+    waitForAction: () => settled(`the reader's act, ${moment}`, acted.promise),
     words,
     ydoc,
   };
@@ -724,7 +766,7 @@ describe("an act of the reader the browser has not reported, at each write of th
           editorAfterTheirs = view.state.selection.head;
         }
       );
-      await reader.acted;
+      await reader.waitForAction();
       const atEnd = end + THEIRS.length;
       expect(adoptedAtTheirChange, "the binding adopted before their change").toBe(false);
       expect(
@@ -776,7 +818,7 @@ describe("an act of the reader the browser has not reported, at each write of th
           end = theReaderPressesEnd(text);
         }
       );
-      await reader.acted;
+      await reader.waitForAction();
 
       const handle = await reader.building;
       try {
@@ -814,7 +856,7 @@ describe("an act of the reader the browser has not reported, at each write of th
           readAtTheKey = view.state.doc.firstChild?.textContent === text.textContent;
         }
       );
-      await reader.acted;
+      await reader.waitForAction();
 
       const handle = await reader.building;
       try {
@@ -839,7 +881,7 @@ describe("an act of the reader the browser has not reported, at each write of th
         "in a task before the adoption",
         ({ text, view }) => theReaderComposes(window, view, text)
       );
-      await reader.acted;
+      await reader.waitForAction();
       await twentyTasks();
       expect(reader.view.composing, "the composition ended with no compositionend").toBe(true);
       expect(blocksBuilt(reader.root)).toBe(BLOCKS);
@@ -949,7 +991,7 @@ describe("an act of the reader the browser has not reported, at each write of th
 
       const handle = await reader.building;
       try {
-        await reader.acted;
+        await reader.waitForAction();
         await twentyTasks();
         expect(reader.view.composing, "the composition ended with no compositionend").toBe(true);
         expect(

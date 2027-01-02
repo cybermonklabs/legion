@@ -29,11 +29,11 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 	const earlierComment, laterComment = "6a1f0c2e-1111-4c1a-9a51-0d2f3b4c5d01", "6a1f0c2e-2222-4c1a-9a51-0d2f3b4c5d02"
 	earlier := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-		Payload: map[string]any{"id": earlierComment, "body": "The earlier delivery."},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: earlierComment, Body: "The earlier delivery."}},
 	})
 	later := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-2"), Type: "comment.created", Actor: alice,
-		Payload: map[string]any{"id": laterComment, "body": "The later delivery."},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: laterComment, Body: "The later delivery."}},
 	})
 	if earlier.ID >= later.ID {
 		t.Fatalf("the earlier event is %d and the later %d; the test needs them in that order", earlier.ID, later.ID)
@@ -54,7 +54,7 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 	publisher.mu.Lock()
 	publisher.failSummary = ""
 	publisher.mu.Unlock()
-	if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = now() where id = $1`, earlier.ID); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = now() where id = $1`, earlier.ID); err != nil {
 		t.Fatalf("end event %d's back-off: %v", earlier.ID, err)
 	}
 	outbox.scan(ctx, unfenced{})
@@ -66,7 +66,7 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 	}
 
 	if _, err := database.Pool.Exec(ctx, `
-		update events set published_at = null, published_destinations = '{}', next_attempt_at = now()
+		update event_delivery_state set published_at = null, published_destinations = '{}', next_attempt_at = now()
 		where id = $1
 	`, earlier.ID); err != nil {
 		t.Fatalf("put event %d back as it was before its send: %v", earlier.ID, err)
@@ -123,7 +123,7 @@ func requirePublished(t *testing.T, database *store.Store, event model.Event, wa
 	t.Helper()
 	var published bool
 	if err := database.Pool.QueryRow(context.Background(),
-		`select published_at is not null from events where id = $1`, event.ID).Scan(&published); err != nil {
+		`select published_at is not null from event_delivery where id = $1`, event.ID).Scan(&published); err != nil {
 		t.Fatalf("read event %d: %v", event.ID, err)
 	}
 	if published != want {

@@ -39,7 +39,7 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	spec.Env = nil
 	in := PaneInputs{
 		StateDir: "/state", Workspace: "/state/controller", DaemonURL: "http://127.0.0.1:13370",
-		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},
+		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"}, NativeNATSURLs: []string{"wss://a.example.com:443"},
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: runtime.GHConfigDir("/state", spec.Claim), GHDefault: "acme", GH: "/usr/bin/gh",
 		SessionDSNFile:          "/etc/legion/session-dsn",
@@ -53,9 +53,6 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	}
 	if told["LEGION_CONTROLLER"] != "1" {
 		t.Errorf("LEGION_CONTROLLER = %q, want 1", told["LEGION_CONTROLLER"])
-	}
-	if value, ok := told["LEGION_SLACK_CHANNELS"]; !ok || value != "" {
-		t.Errorf("LEGION_SLACK_CHANNELS = %q (set %v), want it set and empty", value, ok)
 	}
 	want := map[string]bool{}
 	for name := range runtimeOwned {

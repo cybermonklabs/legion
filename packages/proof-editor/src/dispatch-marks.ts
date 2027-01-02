@@ -1,21 +1,14 @@
-import type {
-  Attrs,
-  MarkType,
-  Mark as ProseMirrorMark,
-  Node as ProseMirrorNode,
-} from "@milkdown/kit/prose/model";
+import type { Attrs, MarkType } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import type { ParserState } from "@milkdown/kit/transformer";
-import { $markAttr, $markSchema } from "@milkdown/kit/utils";
+import type { MarkSchema, ParserState } from "@milkdown/kit/transformer";
 import type { Info, State } from "mdast-util-to-markdown";
-import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 
 import { generateMarkId } from "proof-sdk-upstream/src/formats/marks";
 import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import { spanMarkPeek, writeSpanMark } from "./proof-mark-writer";
+import type { TextRanges } from "./selected-text";
 
 export type SelectionBarActionKind = "comment" | "ask" | "suggest";
-export type PopoverActionKind = "reply" | "resolve" | "unresolve" | "accept" | "reject" | "delete";
 
 export interface RecordMarkPlacement {
   readonly blockId: string | null;
@@ -31,11 +24,9 @@ export type MarkAction =
       quote: string;
       from: number;
       to: number;
-      placement: RecordMarkPlacement | null;
+      placement: RecordMarkPlacement | "apart" | null;
     }
-  | { kind: "quote-comment"; from: number; to: number }
-  | { kind: "reply"; markId: string; text: string }
-  | { kind: Exclude<PopoverActionKind, "reply">; markId: string };
+  | { kind: "quote-comment"; from: number; to: number };
 
 function parseCommonAttrs(dom: HTMLElement): { id: string | null; by: string } {
   return {
@@ -50,8 +41,6 @@ type DispatchMarkNode = {
   attrs?: Record<string, string | null | undefined>;
   children?: unknown[];
 };
-
-export const dispatchAskAttr = $markAttr("dispatchAsk", () => ({}));
 
 interface OpenAsks {
   readonly distinct: Attrs[];
@@ -88,7 +77,7 @@ function openAsksOf(state: ParserState, markType: MarkType): OpenAsks {
   return asks;
 }
 
-export const dispatchAskSchema = $markSchema("dispatchAsk", (ctx) => ({
+export const dispatchAskSpec: MarkSchema = {
   attrs: {
     id: { default: null },
     by: { default: "unknown" },
@@ -103,10 +92,8 @@ export const dispatchAskSchema = $markSchema("dispatchAsk", (ctx) => ({
     },
   ],
   toDOM: (mark) => {
-    const extra = ctx.get(dispatchAskAttr.key)(mark);
     const domAttrs: Record<string, string> = {
       "data-dispatch": "ask",
-      ...extra,
     };
     if (mark.attrs.id) domAttrs["data-id"] = String(mark.attrs.id);
     if (mark.attrs.by) domAttrs["data-by"] = String(mark.attrs.by);
@@ -158,9 +145,7 @@ export const dispatchAskSchema = $markSchema("dispatchAsk", (ctx) => ({
       });
     },
   },
-}));
-
-export const dispatchMarkPlugins = [dispatchAskAttr, dispatchAskSchema];
+};
 
 type MdastNode = {
   type: string;
@@ -472,54 +457,28 @@ export interface AskMarkResult {
   to: number;
 }
 
-export function createAskMark(
+export function markText(
   view: EditorView,
-  range: MarkRange,
+  type: "dispatchAsk" | "proofComment",
+  ranges: TextRanges,
   by: string
 ): AskMarkResult | null {
   const { state } = view;
-  const markType = state.schema.marks.dispatchAsk;
+  const markType = state.schema.marks[type];
   if (!markType) return null;
-  if (range.from >= range.to || range.to > state.doc.content.size) return null;
+  if (ranges.some(({ from, to }) => from >= to || to > state.doc.content.size)) return null;
 
   const id = generateMarkId();
-  const tr = state.tr.addMark(range.from, range.to, markType.create({ id, by }));
+  const { tr } = state;
+  for (const { from, to } of ranges) tr.addMark(from, to, markType.create({ id, by }));
   view.dispatch(tr);
-  return { id, from: range.from, to: range.to };
+  return { id, from: ranges[0].from, to: ranges[ranges.length - 1].to };
 }
 
-interface AskMarkSpan extends MarkRange {
-  mark: ProseMirrorMark;
-}
-
-function collectAskMarkRanges(doc: ProseMirrorNode, markId: string): AskMarkSpan[] {
-  const ranges: AskMarkSpan[] = [];
-  doc.descendants((node, pos) => {
-    if (!node.isText) return true;
-    for (const mark of node.marks as ProseMirrorMark[]) {
-      if (mark.type.name === "dispatchAsk" && mark.attrs.id === markId) {
-        ranges.push({ from: pos, to: pos + node.nodeSize, mark });
-      }
-    }
-    return true;
-  });
-  return ranges;
-}
-
-export function findAskMarkRange(doc: ProseMirrorNode, markId: string): MarkRange | null {
-  const ranges = collectAskMarkRanges(doc, markId);
-  if (ranges.length === 0) return null;
-  return { from: ranges[0].from, to: ranges[ranges.length - 1].to };
-}
-
-export function removeAskMark(view: EditorView, markId: string): boolean {
-  const { state } = view;
-  const ranges = collectAskMarkRanges(state.doc, markId);
-  if (ranges.length === 0) return false;
-  let tr = state.tr;
-  for (const { from, to, mark } of ranges) {
-    tr = tr.removeMark(from, to, mark);
-  }
-  view.dispatch(tr);
-  return true;
+export function createAskMark(
+  view: EditorView,
+  ranges: TextRanges,
+  by: string
+): AskMarkResult | null {
+  return markText(view, "dispatchAsk", ranges, by);
 }

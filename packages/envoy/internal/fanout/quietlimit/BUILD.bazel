@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "quietlimit",
+    srcs = ["quietlimit.go"],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/quietlimit",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/natsversion"],
+)
+
+go_test(
+    name = "quietlimit_test",
+    size = "small",
+    srcs = ["quietlimit_test.go"],
+    embed = [":quietlimit"],
+    deps = ["//packages/envoy/natsversion"],
+)

@@ -1,4 +1,5 @@
 import { afterEach, expect } from "bun:test";
+import { rmSync, writeFileSync } from "node:fs";
 import { link, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
@@ -23,7 +24,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
 
 const omp = process.env.LEGION_TEST_OMP;
-export const onActions = process.env.GITHUB_ACTIONS === "true";
+const onActions = process.env.GITHUB_ACTIONS === "true";
 export const skipped = omp === undefined && !onActions;
 export const binary = (): string => {
   if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
@@ -31,6 +32,27 @@ export const binary = (): string => {
 };
 
 export const DISPATCH_TOKEN = fixtureSecret("dsp");
+
+const SETTLE_TURN_READ = `import { existsSync } from "node:fs";
+const shared = Symbol.for("legion.pi-envoy.stale-asks-stop.v1");
+async function settle(context) {
+  const turnRead = globalThis[shared]?.turnReads?.get(context.sessionManager);
+  while (turnRead !== undefined && turnRead.outcome === undefined) {
+    const turned = Promise.withResolvers();
+    setImmediate(turned.resolve);
+    await turned.promise;
+  }
+}
+export default function settleTurnRead(pi) {
+  pi.on("before_agent_start", async (_event, context) => {
+    await settle(context);
+  });
+  pi.on("session_stop", async (_event, context) => {
+    if (existsSync(process.env.STALE_ASKS_UNSETTLED)) return;
+    await settle(context);
+  });
+}
+`;
 
 export const HOUR = 3_600;
 export const T = "2026-12-01T12:00:00.000Z";
@@ -85,7 +107,7 @@ interface Read {
   readonly index: number;
   readonly step: number;
   readonly session: string;
-  readonly kind: "arming" | "stop" | "self-check";
+  readonly kind: "start" | "stop" | "continuation" | "self-check";
   aborted: boolean;
 }
 
@@ -95,12 +117,25 @@ export interface Turn {
   readonly request: Request;
 }
 
-type StopAnswer = "snapshot" | "unavailable" | "hold";
+type ReadAnswer = "snapshot" | "answered" | "unavailable" | "hold";
 
 export function createStaleAskFixture() {
   const cleanup: Cleanup = [];
   afterEach(async () => {
-    for (const step of cleanup.splice(0).reverse()) await step();
+    const failures: unknown[] = [];
+    for (const step of cleanup.splice(0).reverse()) {
+      try {
+        await step();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) {
+      throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+        cause: failures[0],
+      });
+    }
   });
   return {
     cleanup,
@@ -115,7 +150,6 @@ function standIn(
   cleanup: Cleanup,
   workspace: string,
   options: {
-    readonly arm?: boolean;
     readonly reply?: (step: number, turn: number) => readonly Block[] | undefined;
   }
 ) {
@@ -126,14 +160,15 @@ function standIn(
     step: 0,
     turnsInStep: 0,
     asOf: undefined as string | undefined,
-    stopAnswer: "snapshot" as StopAnswer,
+    startAnswer: "snapshot" as ReadAnswer,
+    stopAnswer: "snapshot" as ReadAnswer,
     owner: undefined as string | undefined,
   };
   let held = Promise.withResolvers<Read>();
   let letGo = Promise.withResolvers<void>();
   cleanup.push(async () => letGo.resolve());
   let answered = 0;
-  const { requests, base } = serveStandin(cleanup, async (url, body, request) => {
+  const answer: Parameters<typeof serveStandin>[1] = async (url, body, request) => {
     const index = requests.length - 1;
     if (url.pathname === "/anthropic/v1/messages") {
       answered += 1;
@@ -158,30 +193,36 @@ function standIn(
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
     if (url.pathname === "/api/v1/asks/open") {
       const session = url.searchParams.get("author_session") ?? "";
+      const earlier = reads.filter(
+        (read) => read.step === state.step && read.kind !== "self-check"
+      ).length;
       const read: Read = {
         index,
         step: state.step,
         session,
         kind: url.searchParams.has("since")
           ? "self-check"
-          : state.turnsInStep === 0
-            ? "arming"
-            : "stop",
+          : earlier === 0
+            ? "start"
+            : earlier === 1
+              ? "stop"
+              : "continuation",
         aborted: false,
       };
       reads.push(read);
-      const snapshot = () =>
+      const snapshot = (asOf: string | undefined) =>
         Response.json(
-          openAsks(
-            session,
-            state.owner === undefined || state.owner === session ? state.asOf : undefined
-          )
+          openAsks(session, state.owner === undefined || state.owner === session ? asOf : undefined)
         );
-      if (read.kind === "arming" && options.arm !== true) {
-        return new Response("unavailable", { status: 503 });
-      }
-      if (read.kind !== "stop" || state.stopAnswer === "snapshot") return snapshot();
-      if (state.stopAnswer === "unavailable") return new Response("unavailable", { status: 503 });
+      const given =
+        read.kind === "start"
+          ? state.startAnswer
+          : read.kind === "stop"
+            ? state.stopAnswer
+            : "snapshot";
+      if (given === "snapshot") return snapshot(state.asOf);
+      if (given === "answered") return snapshot(undefined);
+      if (given === "unavailable") return new Response("unavailable", { status: 503 });
       held.resolve(read);
       const over = Promise.withResolvers<void>();
       request.signal.addEventListener("abort", () => {
@@ -190,7 +231,7 @@ function standIn(
       });
       void letGo.promise.then(over.resolve);
       await over.promise;
-      return snapshot();
+      return snapshot(state.asOf);
     }
     if (/^\/api\/v1\/agents\/[^/]+\/answers$/.test(url.pathname)) {
       return Response.json(
@@ -210,7 +251,8 @@ function standIn(
       topics: [],
       ...deliveryFor(url.pathname, body, id),
     });
-  });
+  };
+  const { requests, base } = serveStandin(cleanup, answer, { idleTimeout: 0 });
   return {
     base,
     state,
@@ -251,7 +293,7 @@ async function staleSession(
   cleanup: Cleanup,
   ompBinary: string,
   options: {
-    readonly arm?: boolean;
+    readonly nudge?: boolean;
     readonly reply?: (step: number, turn: number) => readonly Block[] | undefined;
     readonly extension?: string;
     readonly twoCopies?: boolean;
@@ -263,7 +305,10 @@ async function staleSession(
   await writeStandinProfile(home, stand.base);
   const extensionDir = path.join(import.meta.dir, "..", "extensions");
   const envoy = path.join(extensionDir, "envoy.ts");
-  const extensions = [envoy];
+  const settle = path.join(root, "settle.ts");
+  await writeFile(settle, SETTLE_TURN_READ);
+  const unsettled = path.join(root, "unsettled");
+  const extensions = [settle, envoy];
   if (options.twoCopies === true) {
     const copy = path.join(extensionDir, `.envoy-copy-${process.pid}-${Date.now()}.ts`);
     await link(envoy, copy);
@@ -286,7 +331,14 @@ async function staleSession(
         home,
         workspace,
         sessions,
-        env: { ENVOY_URL: stand.base, DISPATCH_URL: stand.base, DISPATCH_TOKEN, ...options.env },
+        env: {
+          ENVOY_URL: stand.base,
+          DISPATCH_URL: stand.base,
+          DISPATCH_TOKEN,
+          STALE_ASKS_UNSETTLED: unsettled,
+          ...(options.nudge === true ? {} : { ENVOY_ASK_NUDGE: "off" }),
+          ...options.env,
+        },
         args,
         onFrame: (frame) => {
           if (
@@ -308,6 +360,8 @@ async function staleSession(
   const sendPrompt = (message: string): void => {
     stand.state.step += 1;
     stand.state.turnsInStep = 0;
+    if (stand.state.startAnswer === "hold") writeFileSync(unsettled, "");
+    else rmSync(unsettled, { force: true });
     runEnded = Promise.withResolvers<void>();
     rpc.send({ type: "prompt", message });
   };
@@ -344,15 +398,12 @@ async function staleSession(
     },
     end: () => rpc.end(),
     stepOf: (step: number) => {
-      const turns = stand.turns.filter((turn) => turn.step === step);
-      const reads = stand.reads.filter((read) => read.step === step && read.kind !== "self-check");
-      const first = turns[0]?.index ?? Number.POSITIVE_INFINITY;
-      const last = turns.at(-1)?.index ?? Number.NEGATIVE_INFINITY;
+      const reads = stand.reads.filter((read) => read.step === step);
       return {
-        turns,
-        before: reads.filter((read) => read.index < first),
-        between: reads.filter((read) => read.index > first && read.index < last),
-        after: reads.filter((read) => read.index > last),
+        turns: stand.turns.filter((turn) => turn.step === step),
+        reads: reads.filter((read) => read.kind !== "self-check"),
+        start: reads.filter((read) => read.kind === "start"),
+        stop: reads.filter((read) => read.kind === "stop"),
       };
     },
   };

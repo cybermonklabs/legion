@@ -37,7 +37,6 @@ readonly session="node-author-$stamp"
 readonly missing="00000000-0000-4000-8000-000000000000"
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 cleanup() {
@@ -95,7 +94,7 @@ seeded_catalogue
 sign_in setup "$first"
 sign_in setup "$second"
 
-request agent POST /api/v1/issues "$(jq -cn --arg p "$project" --argjson a "$(actor)" \
+request agent POST /api/v2/issues "$(jq -cn --arg p "$project" --argjson a "$(actor)" \
   '{project: $p, title: "Node author check", force: true, actor: $a,
     spec: "The spec each lens of this run is written on.\n\nIt holds one more paragraph."}')"
 want_status 201 setup "create the issue"
@@ -122,7 +121,7 @@ expect B1 "$bearer_lens reads back at project, written by the session $session i
 
 
 spec_lenses B2 "the shared bearer reads the spec's lenses before it asks for author" agent "$work/before.json"
-request agent POST "/api/v1/issues/$key/lenses" "$(lens_write author "$(actor)")"
+request agent POST "/api/v2/issues/$key/lenses" "$(lens_write author "$(actor)")"
 [[ "$status" == 403 ]] ||
   fail B2 "the shared bearer's lens write asking for author is refused 403 AUTHOR_NAMES_NOBODY" \
     "it was answered HTTP $status and stored the lens $(jq -r '.address // "(none named)"' "$work/body" 2>/dev/null): $(body)"
@@ -139,7 +138,7 @@ expect B2 "the spec's lenses are the one the shared bearer wrote, and no new len
   "$(jq -cn --arg a "$bearer_lens" '[$a]')" '[.lenses[].address]'
 
 
-request agent POST /api/v1/going/requests "$(jq -cn --arg p "$project" '{words: "Who wrote the spec?", project: $p}')"
+request agent POST /api/v2/going-requests "$(jq -cn --arg p "$project" '{words: "Who wrote the spec?", project: $p}')"
 want_status 403 B3 "the going POST refuses the shared bearer as its asker"
 expect B3 "the refusal is GOING_ASKER_NAMES_NOBODY" '"GOING_ASKER_NAMES_NOBODY"' '.code'
 pass B3 "the going POST and the lens write refuse the one bearer, 403 each: $(jq -r '.error' "$work/body")"

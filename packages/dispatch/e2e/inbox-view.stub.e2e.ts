@@ -13,7 +13,7 @@ import { expect } from "@playwright/test";
 
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { control, controlRow } from "./filters";
-import { inboxList, inboxPane } from "./inbox-pane";
+import { columnWidths, expectOpeningWidths, inboxPane } from "./inbox-pane";
 import {
   bandHeadings,
   bandLabel,
@@ -119,9 +119,8 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
   expect(designOf(reading), `the bar, ${Math.round(reading.width)}px wide`).toEqual(
     barDesign("Inbox", narrow)
   );
-  expect(reading.controls[1]?.shown, "Blocked on you's words").toBe(
-    narrow ? "You · 5" : "Blocked on you 5"
-  );
+  const blocked = reading.controls.find((each) => /^(Blocked on you|You ·)/.test(each.shown ?? ""));
+  expect(blocked?.shown, "Blocked on you's words").toBe(narrow ? "You · 5" : "Blocked on you 5");
   await control(bar, CONTROL.moreMenu).click();
   const more = page.getByRole("menu", { name: "More" });
   for (const item of narrow ? ["View", "Mark all read"] : ["Mark all read"]) {
@@ -145,7 +144,8 @@ test("each of the five fields filters, bands and orders the list", async ({ page
 
     const options = await openField(page, field);
     const offeredOptions = options.getByRole("option");
-    const offered = values.length + (field === "assignee" ? 1 : 0);
+    // Beside the people, the assignee list offers Unassigned, and Everyone while nobody is chosen.
+    const offered = values.length + (field === "assignee" ? 2 : field === "type" ? 1 : 0);
     await expect(offeredOptions).toHaveCount(offered);
     for (const value of values) {
       const name = valueLabel(field, value);
@@ -157,9 +157,15 @@ test("each of the five fields filters, bands and orders the list", async ({ page
     }
     if (field === "assignee") {
       await expect(
+        options.getByRole("option", { exact: true, name: "Everyone" }),
+        "assignee:everyone, checked while nobody is chosen"
+      ).toHaveAttribute("aria-selected", "true");
+      await expect(
         options.getByRole("option", { name: /^Unassigned,/ }),
         "assignee:unassigned"
       ).toHaveAttribute("aria-label", /\b0 rows$/);
+    } else if (field === "type") {
+      await expect(options.getByRole("option", { exact: true, name: "Check-ins" })).toBeVisible();
     }
     const chosen = values[0] ?? "";
     const chosenName = valueLabel(field, chosen);
@@ -169,16 +175,28 @@ test("each of the five fields filters, bands and orders the list", async ({ page
       new Set(rows.filter((row) => String(row[field]) === chosen).map((row) => row.id))
     );
 
-    const searchLabel = field === "assignee" ? "Search people" : `Search ${field}`;
-    const search = page.getByRole("combobox", { name: searchLabel });
-    await search.fill(chosenName.slice(0, 3));
-    await expect(offeredOptions).not.toHaveCount(offered);
-    const matching = await offeredOptions.count();
-    expect(matching, `${field} search`).toBeGreaterThan(0);
-    expect(matching, `${field} search`).toBeLessThan(offered);
-    await search.fill("");
+    if (field === "project" || field === "assignee") {
+      const searchLabel = field === "assignee" ? "Search people" : `Search ${field}`;
+      const search = page.getByRole("combobox", { name: searchLabel });
+      await search.fill(chosenName.slice(0, 3));
+      await expect(offeredOptions).not.toHaveCount(offered);
+      const matching = await offeredOptions.count();
+      expect(matching, `${field} search`).toBeGreaterThan(0);
+      expect(matching, `${field} search`).toBeLessThan(offered);
+      await search.fill("");
+    } else {
+      await expect(
+        page.getByRole("combobox", { name: `Search ${field}` }),
+        `${field}: a short list draws no text box`
+      ).toHaveCount(0);
+    }
 
-    await options.getByRole("option", { name: new RegExp(`^${chosenName},`) }).click();
+    if (field === "assignee") {
+      // Unchecking the last person goes back to the reader's own list: Clear assignee is everyone.
+      await page.getByRole("button", { exact: true, name: "Clear assignee" }).click();
+    } else {
+      await options.getByRole("option", { name: new RegExp(`^${chosenName},`) }).click();
+    }
     await expect(listed).toHaveCount(rows.length);
     await page.keyboard.press("Escape");
 
@@ -240,31 +258,19 @@ test("a band folds and stays folded, and a thread the reader has read stays in t
   await expect(listed).toHaveCount(rows.length);
 });
 
-test("the divider resizes the two columns, the width survives a reload, and the pane opens at about 60%", async ({
+test("the divider resizes the two columns, the width survives a reload, and the list opens at most 520 px wide beside a pane of at least 480 px", async ({
   page,
   scene,
 }) => {
   const { rows } = scene;
   await page.goto(INBOX);
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
-  const list = inboxList(page);
-  const pane = inboxPane(page);
-  await expect(pane).toBeVisible();
+  await expect(inboxPane(page)).toBeVisible();
 
-  const widths = async (): Promise<{ list: number; pane: number }> => {
-    const [listBox, paneBox, reach] = await Promise.all([
-      list.boundingBox(),
-      pane.boundingBox(),
-      list.evaluate((element) => Number.parseFloat(getComputedStyle(element).marginLeft)),
-    ]);
-    if (listBox === null || paneBox === null) throw new Error("the Inbox drew one column");
-    return { list: listBox.width + reach, pane: paneBox.width };
-  };
-  const opened = await widths();
-  expect(opened.pane / (opened.pane + opened.list)).toBeCloseTo(0.6, 2);
+  const opened = await expectOpeningWidths(page);
 
   const divider = page.getByTestId("inbox-pane-divider");
-  await expect(divider).toHaveAttribute("aria-label", "Resize reading pane");
+  await expect(divider).toHaveAttribute("aria-label", "Resize the list");
   await expect(divider).toBeVisible();
   const handle = await divider.boundingBox();
   if (handle === null) throw new Error("the divider drew no box");
@@ -272,12 +278,12 @@ test("the divider resizes the two columns, the width survives a reload, and the 
   await page.mouse.down();
   await page.mouse.move(handle.x - 120, handle.y + handle.height / 2, { steps: 8 });
   await page.mouse.up();
-  const dragged = await widths();
+  const dragged = await columnWidths(page);
   expect(dragged.pane).toBeGreaterThan(opened.pane + 50);
   expect(dragged.list).toBeLessThan(opened.list - 50);
 
   await page.reload();
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
-  const reloaded = await widths();
+  const reloaded = await columnWidths(page);
   expect(Math.abs(reloaded.pane - dragged.pane)).toBeLessThanOrEqual(2);
 });

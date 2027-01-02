@@ -5,11 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -115,28 +115,23 @@ func TestTheCallLineNamesTheWay(t *testing.T) {
 // first. It fails t unless exactly one line matches.
 func callLineOf(t *testing.T, r *rig, match map[string]any) logLine {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var lines []logLine
+	lines := testwait.Until(t, fmt.Sprintf("the proxy to log a call line of %v", match), func() ([]logLine, bool) {
+		var matched []logLine
 		for _, line := range r.logs.calls() {
-			matched := true
+			all := true
 			for field, value := range match {
-				matched = matched && line.fields[field] == value
+				all = all && line.fields[field] == value
 			}
-			if matched {
-				lines = append(lines, line)
+			if all {
+				matched = append(matched, line)
 			}
 		}
-		switch {
-		case len(lines) == 1:
-			return lines[0]
-		case len(lines) > 1:
-			t.Fatalf("the proxy logged %d call lines of %v: %v; want one", len(lines), match, lines)
-		case time.Now().After(deadline):
-			t.Fatalf("the proxy logged no call line of %v: %v", match, r.logs.calls())
-		}
-		time.Sleep(time.Millisecond)
+		return matched, len(matched) > 0
+	})
+	if len(lines) != 1 {
+		t.Fatalf("the proxy logged %d call lines of %v: %v; want one", len(lines), match, lines)
 	}
+	return lines[0]
 }
 
 // TestAnExchangeLogsTheSHA256OfItsTokenAndNeverTheToken: the access token an azure-login exchange
@@ -195,8 +190,8 @@ func TestAnExchangeLogsTheSHA256OfItsTokenAndNeverTheToken(t *testing.T) {
 // it and the service still takes the call. The control: a header of the command's own that no
 // rule touches reaches the stand-in, so the stand-in records what it is sent.
 //
-// The named reverts: keep the header in Rewrite (proxyrules' go-cipher-repository-forwarded
-// mutant), or drop the removal before signAWS, and the header reaches the service.
+// The named reverts: keep the header in Rewrite, or drop the removal before signAWS, and the
+// header reaches the service.
 func TestCipherRepositoryNeverReachesTheService(t *testing.T) {
 	const repository, note = "ada/proofs", "the command's own header"
 	for _, row := range []struct {

@@ -8,18 +8,24 @@
       "current": false,
       "edited_at": null,
       "kind": "reply",
+      "labels": [],
       "owner": {
         "issue": {
           "key": "DONE-1",
           "title": "The rows the Done view draws"
         }
       },
+      "project": "DONE",
       "question": "Which database?",
+      "question_document": "00000000-0000-4000-8000-000000000002",
       "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000001",
       "reply": {
         "body": "Alice's reply.",
-        "id": "00000000-0000-4000-8000-000000000002"
-      }
+        "id": "00000000-0000-4000-8000-000000000003",
+        "question_document": "00000000-0000-4000-8000-000000000002"
+      },
+      "root": "DONE-1",
+      "waiting_on_person": "alice"
     },
     {
       "answer": {
@@ -29,7 +35,7 @@
             "approve"
           ],
           "session": "session-owner-proxy",
-          "token_id": "00000000-0000-4000-8000-000000000003",
+          "token_id": "00000000-0000-4000-8000-000000000004",
           "token_name": "owner-proxy"
         },
         "at": "2026-01-01T00:00:02Z",
@@ -39,21 +45,35 @@
         "text": "The owner proxy's answer.",
         "user": "alice"
       },
-      "ask_id": "00000000-0000-4000-8000-000000000004",
+      "answer_event_id": 2,
+      "ask_id": "00000000-0000-4000-8000-000000000005",
       "ask_kind": "question",
       "ask_state": "answered",
       "at": "2026-01-01T00:00:02Z",
       "current": true,
       "edited_at": null,
       "kind": "answer",
+      "labels": [],
       "owner": {
         "issue": {
           "key": "DONE-1",
           "title": "The rows the Done view draws"
         }
       },
+      "project": "DONE",
       "question": "Which region?",
-      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000004"
+      "question_document": "00000000-0000-4000-8000-000000000002",
+      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000005",
+      "root": "DONE-1",
+      "through_token": {
+        "scopes": [
+          "person",
+          "approve"
+        ],
+        "session": "session-owner-proxy",
+        "token_name": "owner-proxy"
+      },
+      "waiting_on_person": "bob"
     },
     {
       "answer": {
@@ -64,21 +84,27 @@
         "text": null,
         "user": "alice"
       },
-      "ask_id": "00000000-0000-4000-8000-000000000005",
+      "answer_event_id": 1,
+      "ask_id": "00000000-0000-4000-8000-000000000006",
       "ask_kind": "question",
       "ask_state": "answered",
       "at": "2026-01-01T00:00:01Z",
       "current": true,
       "edited_at": null,
       "kind": "answer",
+      "labels": [],
       "owner": {
         "issue": {
           "key": "DONE-1",
           "title": "The rows the Done view draws"
         }
       },
+      "project": "DONE",
       "question": "Which transport?",
-      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000005"
+      "question_document": "00000000-0000-4000-8000-000000000002",
+      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000006",
+      "root": "DONE-1",
+      "waiting_on_person": "alice"
     }
   ],
   "limit": 50,

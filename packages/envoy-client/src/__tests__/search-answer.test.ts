@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_PHRASE,
   type SearchAsk,
@@ -31,7 +32,6 @@ function degradedResponse(
 }
 
 describe("searchAnswer: degraded wording", () => {
-  // If this test fails because it is brittle, delete it.
   test("names the degraded reason in the text and carries it in details, with results", () => {
     const search = degradedResponse([hit], { took_ms: 9 });
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
@@ -44,14 +44,14 @@ describe("searchAnswer: degraded wording", () => {
       "Searched by keyword only: meaning search was unavailable for this request.",
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
     ]);
-    expect(details.degraded).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
+    expect(details["degraded"]).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
   });
 
   test("labels keyword results after the meaning statement times out", () => {
     const search = { ...fakeSearchResponse([hit]), degraded: "meaning_timeout" };
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
     expect(text).toContain("Searched by keyword only: meaning search timed out.");
-    expect(details.degraded).toBe("meaning_timeout");
+    expect(details["degraded"]).toBe("meaning_timeout");
   });
 
   test("labels results read around a search index still being built", () => {
@@ -60,10 +60,18 @@ describe("searchAnswer: degraded wording", () => {
     expect(text).toContain(
       "Search indexes are still being built after a deploy: keyword results may miss or misrank items."
     );
-    expect(details.degraded).toBe(SEARCH_DEGRADED_INDEXES_BUILDING);
+    expect(details["degraded"]).toBe(SEARCH_DEGRADED_INDEXES_BUILDING);
   });
 
-  // If this test fails because it is brittle, delete it.
+  test("labels results whose meaning search left part of its search out", () => {
+    const search = { ...fakeSearchResponse([hit]), degraded: SEARCH_DEGRADED_MEANING_PARTIAL };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text).toContain(
+      "Part of the meaning search did not run: some results were found by keyword only."
+    );
+    expect(details["degraded"]).toBe(SEARCH_DEGRADED_MEANING_PARTIAL);
+  });
+
   test("a busy search's answer prints the keyword-only warning that released clients print", () => {
     const busy = "embedder_unavailable";
     const search = { ...fakeSearchResponse([hit], { took_ms: 9 }), degraded: busy };
@@ -72,11 +80,10 @@ describe("searchAnswer: degraded wording", () => {
       '1 result for "astrolabe" (9 ms)',
       "Searched by keyword only: meaning search was unavailable for this request.",
     ]);
-    expect(details.degraded).toBe(busy);
+    expect(details["degraded"]).toBe(busy);
     expect(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE).toBe(busy);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("labels keyword results at a cut after the meaning statement times out", () => {
     const cut = "2026-11-15T16:30:00Z";
     const { snippet: _snippet, ...leftOut } = hit;
@@ -96,10 +103,9 @@ describe("searchAnswer: degraded wording", () => {
       "Searched by keyword only: meaning search timed out.",
       `LEGION-2 [triage] Astrolabe - comment: snippet left out at ${cut} -> http://dispatch.test/issues/LEGION-2/spec#comment-2`,
     ]);
-    expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_TIMEOUT);
+    expect(details["degraded"]).toBe(SEARCH_DEGRADED_MEANING_TIMEOUT);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("names the degraded reason even when the fallback finds nothing", () => {
     const search = degradedResponse([]);
     const { text, details } = searchAnswer(
@@ -115,7 +121,7 @@ describe("searchAnswer: degraded wording", () => {
         "Searched by keyword only: meaning search was unavailable for this request.",
       ].join("\n")
     );
-    expect(details.degraded).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
+    expect(details["degraded"]).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
   });
 
   test("names the degraded reason on a legacy no-paging response too", () => {
@@ -130,7 +136,7 @@ describe("searchAnswer: degraded wording", () => {
     expect(text).toContain(
       "Searched by keyword only: meaning search was unavailable for this request."
     );
-    expect(details.degraded).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
+    expect(details["degraded"]).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
   });
 
   test("omits the degraded line and the details field entirely when meaning search ran normally", () => {
@@ -164,7 +170,6 @@ function searchText(result: SearchResult): string[] {
 }
 
 describe("searchAnswer: where an ask hit stands", () => {
-  // If this test fails because it is brittle, delete it.
   test("an answered ask with no option chosen names who answered, when, and none chosen", () => {
     const lines = searchText(
       askHit({
@@ -197,7 +202,6 @@ describe("searchAnswer: where an ask hit stands", () => {
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("an answered ask lists its options and indents every later line of its text", () => {
     const lines = searchText(
       askHit({
@@ -222,7 +226,6 @@ describe("searchAnswer: where an ask hit stands", () => {
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("an answered ask with an empty or null text reads none", () => {
     for (const text of ["", null]) {
       const lines = searchText(
@@ -241,7 +244,6 @@ describe("searchAnswer: where an ask hit stands", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a resolved ask with no answer says so and names the actor as the tools do", () => {
     const lines = searchText(
       askHit({
@@ -266,7 +268,6 @@ describe("searchAnswer: where an ask hit stands", () => {
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a resolved ask with a last answer shows the closing and then that answer", () => {
     const lines = searchText(
       askHit({
@@ -362,7 +363,6 @@ describe("searchAnswer: where an ask hit stands", () => {
 });
 
 describe("searchAnswer: a deleted post's hit", () => {
-  // If this test fails because it is brittle, delete it.
   test("prints the deleted line in place of the snippet, on an issue's hit and a document's", () => {
     const deleted = {
       deleted_at: "2026-10-02T00:00:00Z",
@@ -413,7 +413,6 @@ describe("searchAnswer: an edited post's hit", () => {
 });
 
 describe("searchAnswer: the id of the search's record", () => {
-  // If this test fails because it is brittle, delete it.
   test("an answer that carries search_id reads as one without it", () => {
     const without = fakeSearchResponse([hit], { took_ms: 9 });
     const carrying: SearchResponse & { readonly search_id: string } = {
@@ -430,18 +429,33 @@ describe("searchAnswer: the id of the search's record", () => {
 describe("searchAnswer: a count that stopped at its cap", () => {
   const page = { total: 1000, reachable: 300, limit: 20, offset: 0, took_ms: 9 } as const;
 
-  // If this test fails because it is brittle, delete it.
   test("shows the count as 1000+ and carries total_capped in the details", () => {
     const search: SearchResponse = { ...fakeSearchResponse([hit], page), total_capped: true };
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
 
     expect(text.split("\n")).toEqual([
       '1 result for "astrolabe" (showing 1-1 of 1000+, 9 ms)',
-      "Each kind lists only its best 100 matches, so 300 of the 1000+ can be paged to; narrow the query or name a project to reach the rest.",
+      "The pages reach only the best matches, 300 of the 1000+; narrow the query or name a project to reach the rest.",
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
       "Next page: offset 1.",
     ]);
     expect(details).toMatchObject({ total: 1000, total_capped: true, reachable: 300 });
+  });
+
+  test("a count that ran out of time shows the hits within reach as the least number of matches", () => {
+    const search: SearchResponse = {
+      ...fakeSearchResponse([hit], { ...page, total: 300 }),
+      total_capped: true,
+    };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (showing 1-1 of 300+, 9 ms)',
+      "The search ran out of time before it counted every match, so there may be more than the 300 that the pages reach; narrow the query or name a project to find them.",
+      "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+      "Next page: offset 1.",
+    ]);
+    expect(details).toMatchObject({ total: 300, total_capped: true, reachable: 300 });
   });
 
   test("an exact count of the same size shows no + and its details carry no total_capped", () => {
@@ -458,8 +472,72 @@ describe("searchAnswer: a count that stopped at its cap", () => {
   });
 });
 
+describe("searchAnswer: an answer whose reachable rows outnumber its total", () => {
+  const issueHit: SearchResult = {
+    kind: "issue",
+    owner: { kind: "issue", key: "LEGION-3", title: "Pelican roster", status: "triage" },
+    id: "LEGION-3",
+    snippet: "The <mark>zygquxflux</mark> rollout schedule",
+    rank: 0.6,
+    href: "/issues/LEGION-3",
+  };
+  const planHit: SearchResult = {
+    kind: "document",
+    owner: { kind: "issue", key: "LEGION-3", title: "Pelican roster", status: "triage" },
+    id: "plan-3",
+    snippet: "The <mark>zygquxflux</mark> rollout schedule",
+    rank: 0.5,
+    href: "/issues/LEGION-3/rollout-plan",
+  };
+
+  test("a whole answer on one page reads as its rows, not as more than it matched", () => {
+    const search = fakeSearchResponse([issueHit, planHit], {
+      total: 1,
+      reachable: 2,
+      limit: 20,
+      offset: 0,
+      took_ms: 9,
+    });
+    const { text, details } = searchAnswer(search, "zygquxflux", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")[0]).toBe('2 results for "zygquxflux" (9 ms)');
+    expect(text).not.toContain("of 1,");
+    expect(text).not.toContain("Next page");
+    expect(details).toMatchObject({ total: 1, reachable: 2 });
+  });
+
+  test("a first page of such an answer shows its place among the reachable rows", () => {
+    const search = fakeSearchResponse([issueHit], {
+      total: 1,
+      reachable: 2,
+      limit: 1,
+      offset: 0,
+      took_ms: 9,
+    });
+    const { text } = searchAnswer(search, "zygquxflux", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")[0]).toBe('1 result for "zygquxflux" (showing 1-1 of 2, 9 ms)');
+    expect(text).toContain("Next page: offset 1.");
+    expect(text).not.toContain("can be paged to");
+  });
+});
+
+test("searchAnswer keeps meaning and reranking notices separate", () => {
+  const search: SearchResponse = {
+    ...fakeSearchResponse([hit], { took_ms: 9 }),
+    degraded: SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+    rerank_fallback: "timed_out",
+  };
+  const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+  expect(text).toContain("Searched by keyword only: meaning search was unavailable");
+  expect(text).toContain("Kept the original result order: reranking timed out.");
+  expect(details).toMatchObject({
+    degraded: SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+    rerank_fallback: "timed_out",
+  });
+});
+
 describe("searchAnswer: a broadened answer", () => {
-  // If this test fails because it is brittle, delete it.
   test("says no item met the operators, under the count, and carries broadened in the details", () => {
     const search: SearchResponse = {
       ...fakeSearchResponse([hit], { took_ms: 9 }),
@@ -477,7 +555,7 @@ describe("searchAnswer: a broadened answer", () => {
       "No item met the phrase, -word or OR as written, so those conditions were dropped.",
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
     ]);
-    expect(details.broadened).toBe(true);
+    expect(details["broadened"]).toBe(true);
   });
 
   test("an answer that is not broadened has no such line and no broadened detail", () => {
@@ -490,5 +568,45 @@ describe("searchAnswer: a broadened answer", () => {
 
     expect(text).not.toContain("No item met");
     expect(details).not.toHaveProperty("broadened");
+  });
+});
+
+describe("searchAnswer: an answer whose keyword half left words out", () => {
+  const leftOut = (words_left_out: number): SearchResponse => ({
+    ...fakeSearchResponse([hit], { took_ms: 9 }),
+    query: { operators: [], broadened: false, words_left_out },
+  });
+
+  test.each([
+    [
+      50,
+      "This search has too many different words, so 50 words were left out of the keyword search. Items that match only what was left out can be missing from the results and the count.",
+    ],
+    [
+      1,
+      "This search has too many different words, so 1 word was left out of the keyword search. Items that match only what was left out can be missing from the results and the count.",
+    ],
+  ])("says how many, %d, under the count, and carries it in the details", (count, line) => {
+    const { text, details } = searchAnswer(
+      leftOut(count),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test"
+    );
+
+    expect(text.split("\n").slice(0, 2)).toEqual(['1 result for "astrolabe" (9 ms)', line]);
+    expect(details["words_left_out"]).toBe(count);
+  });
+
+  test("an answer that used every word has no such line and no such detail", () => {
+    const { text, details } = searchAnswer(
+      fakeSearchResponse([hit], { took_ms: 9 }),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test"
+    );
+
+    expect(text).not.toContain("left out");
+    expect(details).not.toHaveProperty("words_left_out");
   });
 });

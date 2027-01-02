@@ -1,15 +1,12 @@
-import type { Actor, ArtifactUploadResponse, CreateArtifactInput } from "@legion/contracts";
+import type { Actor, CreateArtifactInput } from "@legion/contracts";
+import type { ArtifactUploadV2 } from "@legion/contracts/dispatch-api-v2";
 import { type DispatchOrigin, defaultExec, resolveOrigin } from "../dispatch-cwd";
 import { DispatchWriteLandedError } from "../dispatch-http";
+import type { Owner } from "../dispatch-owner";
 import { shownPictures, textWithPictures } from "../dispatch-picture-tools";
 import { ToolInputError } from "../tool-input-errors";
 import type { Reading } from "./as-of";
-import {
-  type CommandContext,
-  optionalString,
-  type ResolvedArtifact,
-  type SessionContext,
-} from "./context";
+import { type CommandContext, optionalString, type SessionContext } from "./context";
 import { documentTargets } from "./document-targets";
 
 function toolActor(origin: DispatchOrigin, session: SessionContext): Actor {
@@ -61,7 +58,7 @@ export async function commandContext(
   const postWithPictures = (
     text: string,
     owner: string,
-    upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadResponse>
+    upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadV2>
   ): Promise<string> =>
     textWithPictures(
       text,
@@ -77,15 +74,11 @@ export async function commandContext(
         }),
       actor
     );
-  const writePictures = (resolved: ResolvedArtifact | undefined, text: string): Promise<string> => {
-    if (resolved?.owner.kind === "project") {
-      const { project } = resolved.owner;
-      return postWithPictures(text, project, (upload) => client.projectArtifact(project, upload));
-    }
-    const issueKey = issue();
-    return postWithPictures(text, issueKey, (upload) => client.artifact(issueKey, upload));
-  };
-  const { hostSession } = session;
+  const writePictures = (to: Owner, text: string): Promise<string> =>
+    to.kind === "project"
+      ? postWithPictures(text, to.project, (upload) => client.projectArtifact(to.project, upload))
+      : postWithPictures(text, to.issue, (upload) => client.artifact(to.issue, upload));
+  const localSession = input.localSessionId ?? session.hostSession;
   return {
     ...session,
     client,
@@ -96,6 +89,6 @@ export async function commandContext(
     issue,
     postWithPictures,
     writePictures,
-    shown: hostSession ? shownPictures(hostSession) : undefined,
+    shown: localSession ? shownPictures(localSession) : undefined,
   };
 }

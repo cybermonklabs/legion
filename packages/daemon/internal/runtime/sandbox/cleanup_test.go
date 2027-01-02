@@ -31,6 +31,11 @@ type cleanupRig struct {
 
 func newCleanupRig(t *testing.T) *cleanupRig {
 	t.Helper()
+	return newTreeCleanupRig(t, false)
+}
+
+func newTreeCleanupRig(t *testing.T, scopedChild bool) *cleanupRig {
+	t.Helper()
 	c := &cleanupRig{
 		root: SandboxName(rootToken), child: SandboxName(childToken), other: "legion-legion-legion-300", probe: "legion-probe-cleanup",
 		disks:          map[string]string{SandboxName(rootToken): issueDiskName(rootToken), SandboxName(childToken): issueDiskName(childToken)},
@@ -42,6 +47,17 @@ func newCleanupRig(t *testing.T) *cleanupRig {
 	rootSandbox.SetResourceVersion("sandbox-rv-root")
 	childSandbox := sandboxObject(t, c.child, "uid-sandbox-child", modeRunning, childLabels)
 	childSandbox.SetResourceVersion("sandbox-rv-child")
+	if scopedChild {
+		s, err := decodeSandbox(withKeptTemplate(t, childSandbox, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Spec.VolumeClaimTemplates[0].Metadata.Labels[labelScopedVolume] = "true"
+		childSandbox, err = encodeSandbox(*s)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	otherSandbox := sandboxObject(t, c.other, "uid-sandbox-other", modeRunning,
 		map[string]string{labelProject: testProject, labelTree: "LEGION-300", labelIssue: "LEGION-300"})
 	probeSandbox := sandboxObject(t, c.probe, "uid-sandbox-probe", modeRunning,
@@ -52,14 +68,22 @@ func newCleanupRig(t *testing.T) *cleanupRig {
 		labels map[string]string
 	}{c.root: {"uid-sandbox-root", rootLabels}, c.child: {"uid-sandbox-child", childLabels}} {
 		pod := podObject(sandbox, "uid-pod-"+sandbox, string(issue.uid), issue.labels, runningStatus())
+		owner := metav1.OwnerReference{
+			APIVersion: "v1", Kind: "Pod", Name: pod.Name, UID: pod.UID, Controller: new(true), BlockOwnerDeletion: new(true),
+		}
+		if scopedChild && sandbox == c.child {
+			owner.APIVersion, owner.Kind, owner.UID = childSandbox.GetAPIVersion(), childSandbox.GetKind(), issue.uid
+		}
 		objects = append(objects, pod, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
 			Name: c.disks[sandbox], Namespace: testNamespace, UID: "uid-pvc-" + issue.uid, ResourceVersion: "pvc-rv-" + sandbox,
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: "v1", Kind: "Pod", Name: pod.Name, UID: pod.UID, Controller: new(true), BlockOwnerDeletion: new(true),
-			}},
+			OwnerReferences: []metav1.OwnerReference{owner},
 		}})
 	}
-	c.rig = newRig(t, objects, withoutController())
+	options := []rigOption{withoutController()}
+	if scopedChild {
+		options = append(options, withOptions(scopedCodexOptions))
+	}
+	c.rig = newRig(t, objects, options...)
 	c.dyn.PrependReactor("delete", "sandboxes", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		delete := action.(k8stesting.DeleteAction)
 		options := delete.GetDeleteOptions()
@@ -238,7 +262,7 @@ func TestATreeCleanupOfATreeWithNoSandboxWritesNothing(t *testing.T) {
 	}
 }
 
-func TestATreeCleanupDeletesACarriedIssuesSandboxToo(t *testing.T) {
+func TestATreeCleanupKeepsTheSandboxOfAnIssueCarriedIntoItsOwnTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -253,25 +277,135 @@ func TestATreeCleanupDeletesACarriedIssuesSandboxToo(t *testing.T) {
 			if !tc.opened {
 				c.store.close(childIssue)
 			}
+			before, pod, disk := c.sandbox(c.child), c.pod(c.child), c.disk(c.child)
+			if before == nil || pod == nil || disk == nil {
+				t.Fatal("the carried child did not start with its Sandbox, pod and disk")
+			}
 			if err := c.r.CleanupTree(c.ctx, testTree); err != nil {
 				t.Fatalf("cleanup: %v", err)
 			}
-			want := []string{"sandboxes " + c.child, "sandboxes " + c.root}
-			slices.Sort(want)
-			if got := c.deletes(); !slices.Equal(got, want) {
-				t.Fatalf("deletes = %v, want %v: the carried child's Sandbox goes with the tree's", got, want)
+			if got, want := c.deletes(), []string{"sandboxes " + c.root}; !slices.Equal(got, want) {
+				t.Fatalf("deletes = %v, want %v: the carried child's Sandbox stays with its pod", got, want)
 			}
+			var patched []string
 			for _, w := range c.writes() {
 				if w.resource == "sandboxes" && w.verb == "patch" {
-					t.Fatalf("the cleanup patched Sandbox %s (%s), want it deleted rather than handed over", w.name, w.patch)
+					patched = append(patched, w.name)
 				}
 			}
-			for _, name := range []string{c.child, c.root} {
-				if c.sandbox(name) != nil || c.disk(name) != nil {
-					t.Fatalf("after the cleanup Sandbox %s is %+v and its pod's disk %+v, want both gone", name, c.sandbox(name), c.disk(name))
-				}
+			if !slices.Equal(patched, []string{c.child}) {
+				t.Fatalf("the cleanup patched the Sandboxes %v, want one patch, which moves %s into its own tree", patched, c.child)
+			}
+			if c.sandbox(c.root) != nil || c.disk(c.root) != nil {
+				t.Fatalf("after the cleanup the root's Sandbox is %+v and its pod's disk %+v, want both gone", c.sandbox(c.root), c.disk(c.root))
+			}
+			kept := c.sandbox(c.child)
+			if kept == nil || kept.UID != before.UID || kept.Labels[labelTree] != childIssue || kept.mode() != modeRunning {
+				t.Fatalf("the carried child's Sandbox after the cleanup = %+v, want %s running in tree %s", kept, before.UID, childIssue)
+			}
+			if p, d := c.pod(c.child), c.disk(c.child); p == nil || p.UID != pod.UID || d == nil || d.UID != disk.UID {
+				t.Fatalf("the carried child's pod %+v and disk %+v after the cleanup, want pod %s and disk %s kept", p, d, pod.UID, disk.UID)
 			}
 		})
+	}
+}
+
+func TestOldTreeCleanupKeepsACarriedChildsScopedDiskInItsOwnTree(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		reap func(*cleanupRig) error
+	}{
+		{"tree cleanup", func(c *cleanupRig) error { return c.r.CleanupTree(c.ctx, testTree) }},
+		{"orphan sweep", func(c *cleanupRig) error { return c.r.ReconcileOrphans(c.ctx, nil, 0) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, live := range []bool{true, false} {
+				t.Run(map[bool]string{true: "admitted", false: "handover pending"}[live], func(t *testing.T) {
+					c := newTreeCleanupRig(t, true)
+					c.store.close(testTree)
+					c.store.mu.Lock()
+					c.store.homes[childIssue] = childIssue
+					c.store.mu.Unlock()
+					if !live {
+						c.store.close(childIssue)
+					}
+					before, disk := c.sandbox(c.child), c.disk(c.child)
+					if before == nil || !ownsScopedVolume(before) || disk == nil {
+						t.Fatal("the carried child did not start with its own scoped disk")
+					}
+					if err := tc.reap(c); err != nil {
+						t.Fatalf("reap old tree: %v", err)
+					}
+					if c.sandbox(c.root) != nil || c.disk(c.root) != nil {
+						t.Fatal("the old tree's own Sandbox and disk were kept")
+					}
+					held, heldDisk := c.sandbox(c.child), c.disk(c.child)
+					if held == nil || held.UID != before.UID || held.Labels[labelTree] != childIssue ||
+						heldDisk == nil || heldDisk.UID != disk.UID {
+						t.Fatal("the carried child's Sandbox or disk changed during the old tree's cleanup, or it was not moved into the child's tree")
+					}
+					spec := childSpec(t)
+					spec.Tree = childIssue
+					spec.KeepIssueVolume = true
+					relabel := launchOf(t, c.r, spec)
+					s, err := c.r.ensureSandbox(c.ctx, relabel)
+					if err != nil || s == nil || s.UID != before.UID || s.Labels[labelTree] != childIssue {
+						t.Fatalf("the carried child's launch did not relabel the kept Sandbox: %+v, %v", s, err)
+					}
+					c.store.close(childIssue)
+					if err := c.r.CleanupTree(c.ctx, childIssue); err != nil {
+						t.Fatalf("reap child's own tree: %v", err)
+					}
+					if c.sandbox(c.child) != nil || c.disk(c.child) != nil {
+						t.Fatal("closing the child's own tree kept its Sandbox or disk")
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestTheScopedDiskOfAChildInNoTreeGoesWithItsOldTree(t *testing.T) {
+	t.Parallel()
+	for name, reap := range map[string]func(*cleanupRig) error{
+		"tree cleanup": func(c *cleanupRig) error { return c.r.CleanupTree(c.ctx, testTree) },
+		"orphan sweep": func(c *cleanupRig) error { return c.r.ReconcileOrphans(c.ctx, nil, 0) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newTreeCleanupRig(t, true)
+			c.store.close(testTree)
+			if s := c.sandbox(c.child); s == nil || !ownsScopedVolume(s) || c.disk(c.child) == nil {
+				t.Fatal("the child did not start with its own scoped disk")
+			}
+			if err := reap(c); err != nil {
+				t.Fatalf("reap old tree: %v", err)
+			}
+			if s, d := c.sandbox(c.child), c.disk(c.child); s != nil || d != nil {
+				t.Fatalf("the Sandbox %+v and the disk %+v of a child in no tree were kept", s, d)
+			}
+		})
+	}
+}
+
+func TestACarriedChildsLaunchKeepsItsScopedSandboxPodAndDisk(t *testing.T) {
+	t.Parallel()
+	c := newTreeCleanupRig(t, true)
+	c.store.mu.Lock()
+	c.store.homes[childIssue] = childIssue
+	c.store.mu.Unlock()
+	before, pod, disk := c.sandbox(c.child), c.pod(c.child), c.disk(c.child)
+	if before == nil || before.Labels[labelTree] != testTree || !ownsScopedVolume(before) || pod == nil || disk == nil {
+		t.Fatal("the carried child did not start in its old tree with its pod and its own scoped disk")
+	}
+	spec := childSpec(t)
+	spec.Tree, spec.KeepIssueVolume = childIssue, true
+	s, err := c.r.ensureSandbox(c.ctx, launchOf(t, c.r, spec))
+	if err != nil || s == nil || s.UID != before.UID || s.Labels[labelTree] != childIssue || s.mode() != modeRunning {
+		t.Fatalf("the carried child's launch gave Sandbox %+v, %v; want %s relabelled for %s and running", s, err, before.UID, childIssue)
+	}
+	if p, d := c.pod(c.child), c.disk(c.child); p == nil || p.UID != pod.UID || d == nil || d.UID != disk.UID {
+		t.Fatalf("the carried child's pod %+v and disk %+v after its launch, want pod %s and disk %s kept", p, d, pod.UID, disk.UID)
 	}
 }
 

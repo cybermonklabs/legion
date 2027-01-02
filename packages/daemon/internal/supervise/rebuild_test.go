@@ -37,12 +37,12 @@ func refusingHarness(t *testing.T, c Claim, tune ...func(h *harness)) (*harness,
 	t.Helper()
 	h := newBareHarness(t)
 	s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
-	h.deps.Store, h.deps.PauseStopped = s, s.PauseStopped
+	h.deps.Store = s
 	for _, set := range tune {
 		set(h)
 	}
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -61,6 +61,23 @@ func (s *refusingStore) refuseCalls(method string) {
 
 func refuseMethod(method string) func(string, Claim) bool {
 	return func(asked string, _ Claim) bool { return asked == method }
+}
+
+func refuseAClaimWrite(t *testing.T, h *harness) {
+	t.Helper()
+	held, reread := h.pending().ID, len(h.records.of(RereadLine))
+	h.store.fail("PutClaim", checkRefusal())
+	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Uncertain, At: h.clock.Now()}}); err == nil {
+		t.Fatal("the uncertain observation's claim write was not refused")
+	}
+	h.store.fail("PutClaim", nil)
+	h.advance(testProbe)
+	if got := len(h.records.of(RereadLine)); got != reread+1 {
+		t.Fatalf("the claim was read again %d times after the refused write, want once", got-reread)
+	}
+	if p := h.pending(); p.ID != held {
+		t.Fatalf("the rebuild holds %+v, want the delivery %s it held before", p, held)
+	}
 }
 
 const refusedCall = " (refused)"
@@ -91,9 +108,9 @@ func (s *refusingStore) since(mark int) []string {
 	return slices.Clone(s.calls[mark:])
 }
 
-func (s *refusingStore) PutClaim(ctx context.Context, c Claim) error {
+func (s *refusingStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	if err := s.asked("PutClaim", c); err != nil {
-		return err
+		return false, err
 	}
 	return s.memStore.PutClaim(ctx, c)
 }
@@ -105,16 +122,16 @@ func (s *refusingStore) PutDelivery(ctx context.Context, token claim.Token, d De
 	return s.memStore.PutDelivery(ctx, token, d)
 }
 
-func (s *refusingStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
+func (s *refusingStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error) {
 	if err := s.asked("PutClaimAndDelivery", c); err != nil {
-		return err
+		return false, err
 	}
 	return s.memStore.PutClaimAndDelivery(ctx, c, d)
 }
 
-func (s *refusingStore) RetireDelivery(ctx context.Context, c Claim, deliveryID string) error {
+func (s *refusingStore) RetireDelivery(ctx context.Context, c Claim, deliveryID string) (bool, error) {
 	if err := s.asked("RetireDelivery", c); err != nil {
-		return err
+		return false, err
 	}
 	return s.memStore.RetireDelivery(ctx, c, deliveryID)
 }
@@ -133,21 +150,11 @@ func (s *refusingStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) 
 	return s.memStore.AdmitClaim(ctx, c)
 }
 
-func (s *refusingStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error) {
+func (s *refusingStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error) {
 	if err := s.asked("ReleaseHolds", c); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	return s.memStore.ReleaseHolds(ctx, c, holds)
-}
-
-func (s *refusingStore) PauseStopped(ctx context.Context, c Claim, _ PauseStop) error {
-	if err := s.asked("PauseStopped", c); err != nil {
-		return err
-	}
-	if c.Pending != nil {
-		return s.memStore.PutClaimAndDelivery(ctx, StoredClaim(c), *c.Pending)
-	}
-	return s.memStore.PutClaim(ctx, c)
 }
 
 func (s *refusingStore) ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error) {
@@ -229,7 +236,7 @@ func TestARefusalRebuildKeepsUnwrittenBackgroundLoss(t *testing.T) {
 			}
 			mark := s.mark()
 			s.refuseCalls("PutClaim")
-			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, NeverHold: true}); !errors.Is(err, s.err) {
+			if err := h.handle(RequestEnd{Claim: h.token}); !errors.Is(err, s.err) {
 				t.Fatalf("the suspension returned %v, want the store's refusal", err)
 			}
 			s.wantOneRefusalLast(t, mark, "PutClaim")
@@ -287,9 +294,9 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			return h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
 		}},
 		{"AdmitClaim", func(h *harness, _ *pauseFlag, refuse func()) error {
-			h.reach(StateSuspended)
+			h.ended()
 			refuse()
-			return h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+			return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 		}},
 		{"ReleaseHolds", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateReady)
@@ -298,13 +305,6 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			_, err := h.m.ReleaseNames(h.ctx)
 			testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 			return err
-		}},
-		{"PauseStopped", func(h *harness, pause *pauseFlag, refuse func()) error {
-			h.reach(StateIdle)
-			h.reportActivity()
-			pause.set(7)
-			refuse()
-			return h.handle(pauseStop(h.token, 7))
 		}},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
@@ -346,11 +346,18 @@ var rebuildFields = map[string]string{
 	"view":                  "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":              "kept: true only inside a runtime call of the decision",
 	"seq":                   "kept: a timer armed before the rebuild stays fenced out by its sequence",
+	"lastSend":              "kept: a later send fences an older attempt after its outcome",
 	"goroutines":            "kept: sends and revocations still running report to it",
 	"registrationEvents":    "kept: Taken callbacks of the registration still running report to it",
 	"startMu":               "kept: a start's cancel belongs to the decision that holds mu",
 	"cancelStart":           "kept: a start's cancel belongs to the decision that holds mu",
 	"startStopped":          "kept: a start's cancel belongs to the decision that holds mu",
+	"cancelRow":             "kept: goes with cancelStart; the outbox row of the start in flight, since an end asked from an older row does not cut that start short",
+	"startTree":             "kept: goes with cancelStart; the tree of the start in flight, since an end decided in another tree does not cut that start short",
+	"startGeneration":       "kept: goes with cancelStart; the generation of the start in flight, the one start a project release's cut names",
+	"startAttempt":          "kept: goes with cancelStart; the start in flight, which an end that names another start does not cut short",
+	"cutStartNoProcess":     "kept: the generation whose start a project release cut before it started a process, which the row does not record; the release's settle reads it",
+	"cutStartAttempt":       "kept: the start a project release cut; the cut stands only while that start is still the latest",
 	"turnOutcomeDecided":    "kept: a test's hook",
 	"sendAsked":             "kept: a test's hook",
 	"launchWritten":         "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
@@ -359,11 +366,14 @@ var rebuildFields = map[string]string{
 	"storeFaultTold":        "kept: the hour bound of a session store's notice",
 	"sentThrough":           "kept: the stream's registration sequence goes on rising in this daemon's run",
 	"answer":                "kept: what this daemon observed of the agent",
-	"steppedAt":             "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
+	"turnEndTaken":          "kept: the turn end this machine took in this daemon's run, which no row holds, so an end the shim sends again ends no later turn",
+	"markedThrough":         built,
+	"prompts":               built,
 	"openCalls":             "kept: what this daemon observed of the agent",
 	"podPark":               "kept: settled by unlock against the rebuilt claim",
+	"podRoundWakeOwed":      "kept: the next write that lands sends the wake owed for a write that had not landed before the rebuild",
+	"podRoundWakeDue":       "kept: unlock sends the wake owed for a write that landed before the rebuild",
 	"refreshCredit":         "kept: settled by unlock against the rebuilt claim",
-	"queueTold":             "kept: settled by unlock against the rebuilt claim",
 	"parkedWake":            "kept: settled by unlock against the rebuilt claim, which writes the drop line of a logged join the rebuild dropped",
 	"previous":              "kept: a process this daemon let go still runs in this runtime, but for the row's own",
 	"stopUnconfirmed":       "kept: goes with previous",
@@ -374,10 +384,12 @@ var rebuildFields = map[string]string{
 	"helloKey":              "kept: where the row records its process",
 	"podLoad":               "kept: where the row records its process, since a load has a bound once started",
 	"askDelivered":          "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
-	"bootRelaunchOwed":      "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
+	"bootReleaseRefused":    "kept: whether the boot's release of the claim's unfinished launch met a refused write, so the boot, not the rebuild, launches the claim; the release that stands clears it",
 	"refusal":               "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":            "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":         "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
+	"registerOwed":          "kept: the launch whose registration the daemon asked for and did not finish, which no row says; it stands only while the row names that launch",
+	"readyOwed":             "kept: goes with registerOwed, for the ready of that launch",
 	"writesWaitUntil":       "set by the rebuild: the state of the rule itself, the end of the window after a read that lands (D5)",
 	"registeredPods":        built + ": the row's joined with memory's, and no fake process registers in a pod",
 	"claim":                 built,
@@ -385,38 +397,42 @@ var rebuildFields = map[string]string{
 	"send":                  built,
 	"helloDuringSend":       built,
 	"heldSend":              built,
-	"refusedEarly":          built,
+	"refusedEarly":          built + ", but kept for the send lastSend retains, whose acknowledgement reads it",
 	"unansweredPrompt":      built,
 	"unsaved":               built,
 	"owedWrite":             built,
 	"rowState":              built,
 	"awaitingRecord":        built + ": the acts a refused decision would have made once its record was written are dropped (D6)",
 	"sessionFrom":           built,
+	"leaving":               built,
 	"lostCause":             built,
 	"launchProfiles":        "kept: a launch this machine started may still send its final totals, whose row names the profile it ran",
-	"reviewRaising":         built,
-	"reviewRaisedFor":       built,
-	"reviewRefused":         built,
 	"committing":            "kept: the answer of the launch of the generation it names and of the phase entry it was read for, which the row records the process of where it names that generation; at another generation or entry it is read again (roleCommits)",
 	"refusedEarlierRelease": built,
 	"outstanding":           built,
 	"answeredBusy":          built,
+	"waitedOut":             built,
+	"shimCopy":              built + ": read off the row's pending task, a record that may stand for a task a prompt was put to",
+	"issued":                "kept and merged with the row (restoreIssued): the live sends of other deliveries, the row's sends of its pending delivery with the marks the row holds, then the live sends the row lacks, at most maxIssuedSends",
 	"sends":                 "kept: Machine.sends, which the row does not hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed, recordPromptRefused)",
 	"owedEvents":            "kept: worker events the store did not take, which the row does not hold; the next decision writes them again (writeOwedWorkerEvents)",
 	"ranTask":               built,
 	"completedTask":         built + ": a rebuild has no proven result of an outstanding prompt",
+	"passedTask":            "kept: the id of an imported task's delivery that a pass found in its turn; the claim's own write of the delivery takes the launch that the import wrote off its row, so the row cannot say it",
+	"endUnreported":         "kept: the end of a turn that no report told yet, since the turn's end and its prompt's result may both have come",
+	"endWakes":              "kept: with endUnreported, whose report it decides, where the row of the retired delivery can no longer say it",
 	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",
 	"restoredDoubt":         built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":          built,
 	"askFirst":              built,
-	"unansweredAsks":        built,
+	"restoredTurn":          built + ": read off the row, a working claim whose turn the machine did not see end",
+	"unnumberedShim":        "kept: where the row records its process; what that process's hello said, whether its shim numbers its turn ends; letting the process go forgets it",
+	"unansweredTurnAsks":    built,
 	"asked":                 built,
 	"askConfirmed":          built,
 	"askRetired":            built,
-	"held":                  built,
-	"heldLaunch":            built,
 	"staleRelaunch":         built,
-	"floorHeld":             built,
+	"floorHeld":             built + ", but for the row's own pending delivery, whose hold the gate logged and does not log again",
 	"turnRepoint":           built,
 	"busyTurn":              built,
 	"turnsDelivery":         built,
@@ -425,7 +441,7 @@ var rebuildFields = map[string]string{
 	"carried":               built,
 	"compacting":            built,
 	"lostCompaction":        built,
-	"heldStopBack":          built,
+	"replaced":              built,
 	"processGone":           built,
 	"goneDeath":             built,
 	"relaunch":              built + ", and set for a row that names a launch no process carries (D4)",
@@ -435,19 +451,24 @@ var rebuildFields = map[string]string{
 	"credentialWaits":       built,
 	"credentialSince":       built,
 	"wake":                  built,
+	"taskStartLet":          built + ": the let-out of a held task process start goes with its wake, so the next start asks the pacing again",
+	"pacedRetro":            built + ": it says of that held or let-out start whether it outlives the close",
 	"pluginRelaunch":        built,
 	"heldNames":             built,
 	"unheldDelivery":        built,
+	"staleHeldDelivery":     built + ", but for the row's own pending delivery, whose hold the gate logged and does not log again",
+	"commandMessageTold":    "kept: the held delivery whose legacy start was logged; rebuilding the row does not undo that notice",
+	"taskBlockedTold":       "kept: the generation, state, delivery and reason whose task-binding block was logged; a different key logs again",
+	"leftTreeWaitLogged":    "kept: the tree whose launch wait for a refusal of a left tree was logged at Warn; rebuilding the row does not undo that notice, and a claim in another tree warns again",
 	"refusalLogged":         built,
 	"unagedSession":         built,
 	"admitted":              built,
 	"stale":                 built,
-	"lastSend":              "kept: a later send fences an older attempt after its outcome",
-	"markedThrough":         built,
-	"prompts":               built,
-	"waitedOut":             built,
-	"shimCopy":              built + ": read off the row's pending task, a record that may stand for a task a prompt was put to",
-	"replaced":              built,
+	"endRetires":            built,
+	"pauseOwed":             built + ": the pause's end that armed it asks again, and arms it again, until the end is written",
+	"cutShortEnd":           built + ": a daemon start holds no failed end of a start it cut short; the rebuilt machine reads the claim as the store holds it",
+	"stopRow":               "kept: the outbox row a stop's own decision read (Deps.StopRow), which ended() of that decision writes into the claim's stop mark and clears",
+	"endAsk":                "kept: the request the decision acts on, which ended() of that decision records as the claim's end cause; the decision's close drops it",
 }
 
 func fieldValue(v reflect.Value, i int) any {
@@ -567,6 +588,7 @@ func (h *harness) wantAskedBeforeSent(conn *orderedConn) {
 		h.t.Fatalf("the refused decision asked the agent %v, want nothing", asked)
 	}
 	h.conn.SetStreaming(false)
+	h.clock.Advance(testProbe)
 	h.observe(runtime.Alive)
 	p := h.pending()
 	if asked := conn.take(); !slices.Equal(asked, []string{"get_state", "prompt " + p.ID}) {
@@ -574,15 +596,24 @@ func (h *harness) wantAskedBeforeSent(conn *orderedConn) {
 	}
 }
 
+type sendMemory struct {
+	staleHeldDelivery string
+	floorHeld         string
+}
+
+func sendMemoryOf(m *Machine) sendMemory {
+	return sendMemory{staleHeldDelivery: m.staleHeldDelivery, floorHeld: m.floorHeld}
+}
+
 func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 	t.Parallel()
 	failed := queuedClaim()
 	failed.State, failed.Generation = StateFailed, 1
 	failed.FailureCause, failed.Failure, failed.FailedAt = CauseLaunchRefused, "launch failures ran out", epoch
-	retired := queuedClaim()
-	retired.State, retired.Generation = StateRetired, 1
-	uncertain := queuedClaim()
-	uncertain.State, uncertain.Generation = StateLaunchUncertain, 1
+	ended := queuedClaim()
+	ended.State, ended.Generation = StateQueued, 1
+	unfinished := queuedClaim()
+	unfinished.State, unfinished.Generation = StateLaunching, 1
 	for _, tc := range []struct {
 		name     string
 		claim    Claim
@@ -590,6 +621,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 		refuse   func(method string, c Claim) bool
 		decide   func(h *harness) error
 		relaunch bool
+		memory   func(m *Machine)
 	}{
 		{
 			name: "queued: a spawn's launching write", claim: queuedClaim(),
@@ -597,10 +629,10 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token}) },
 		},
 		{
-			name: "launch_uncertain: the release of an uncertain launch", claim: uncertain,
+			name: "an unfinished launch: the boot's release", claim: unfinished,
 			refuse: refuseMethod("PutClaim"),
 			decide: func(h *harness) error {
-				_, err := h.m.ReleaseUncertainLaunch(h.ctx)
+				_, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
 				return err
 			},
 		},
@@ -649,16 +681,25 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			decide: func(h *harness) error { return h.handleQuiet(StreamTurnEnd{Claim: h.token}) },
 		},
 		{
-			name: "idle: an operator's suspension", claim: queuedClaim(),
+			name: "idle: a daemon suspension", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn { h.reach(StateIdle); h.reportActivity(); return nil },
 			refuse: refuseMethod("PutClaim"),
-			decide: func(h *harness) error { return h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) },
+			decide: func(h *harness) error { return h.handle(RequestEnd{Claim: h.token}) },
 		},
 		{
-			name: "suspended: an operator's resume", claim: queuedClaim(),
-			before: func(h *harness) *orderedConn { h.reach(StateSuspended); return nil },
+			name: "queued: the operator's start", claim: queuedClaim(),
+			before: func(h *harness) *orderedConn { h.ended(); return nil },
 			refuse: refuseMethod("AdmitClaim"),
-			decide: func(h *harness) error { return h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator}) },
+			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, Exempt: true}) },
+		},
+		{
+			name: "idle: an operator's suspension, over the plugin gates' marks of a task the row does not hold", claim: queuedClaim(),
+			before: func(h *harness) *orderedConn { h.reach(StateIdle); h.reportActivity(); return nil },
+			memory: func(m *Machine) {
+				m.staleHeldDelivery, m.floorHeld = "outbox:41", "outbox:41"
+			},
+			refuse: refuseMethod("PutClaim"),
+			decide: func(h *harness) error { return h.handle(RequestStop{Claim: h.token, By: AskedByOperator}) },
 		},
 		{
 			name: "failed: a retry", claim: failed,
@@ -666,7 +707,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token}) },
 		},
 		{
-			name: "retired: a retry", claim: retired,
+			name: "queued after a launch: a retry", claim: ended,
 			refuse: refuseMethod("AdmitClaim"),
 			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token}) },
 		},
@@ -693,14 +734,32 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			if tc.before != nil {
 				conn = tc.before(h)
 			}
-			suspends := len(h.rt.CallsOf("Suspend"))
+			suspends := len(h.rt.CallsOf("Stop"))
 			process := h.claim().Locator
 			mark := s.mark()
-			s.refuseWhere(tc.refuse)
+			refuse := tc.refuse
+			var set, atRefusal sendMemory
+			if tc.memory != nil {
+				h.m.mu.Lock()
+				tc.memory(h.m)
+				set = sendMemoryOf(h.m)
+				h.m.mu.Unlock()
+				refuse = func(method string, c Claim) bool {
+					if !tc.refuse(method, c) {
+						return false
+					}
+					atRefusal = sendMemoryOf(h.m)
+					return true
+				}
+			}
+			s.refuseWhere(refuse)
 			if err := tc.decide(h); !errors.Is(err, s.err) {
 				t.Fatalf("the decision returned %v, want the store's refusal", err)
 			}
 			s.wantOneRefusalLast(t, mark, "")
+			if tc.memory != nil && atRefusal != set {
+				t.Fatalf("control: memory held %+v of the task's sends at the refused write, want %+v as the row set it", atRefusal, set)
+			}
 			h.wantBuiltAsAtStart(tc.relaunch)
 			h.wantMemoryIsTheRow()
 			if tc.relaunch {
@@ -708,7 +767,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 				h.m.mu.Lock()
 				previous := h.m.previous
 				h.m.mu.Unlock()
-				stopped := h.rt.CallsOf("Suspend")[suspends:]
+				stopped := h.rt.CallsOf("Stop")[suspends:]
 				switch {
 				case process == nil && previous == nil && h.claim().Generation == 1 && len(stopped) == 0 && len(h.rt.CallsOf("Spawn")) == 0:
 				case previous != nil && len(stopped) == 1 && stopped[0].Locator == *previous && previous.Claim == h.token:
@@ -778,6 +837,38 @@ func TestAClaimWriteRefusedForGoodIsLogged(t *testing.T) {
 	}
 }
 
+func TestAnOwedRelaunchLogsItsWriteHoldBelowAnAdmissionFailure(t *testing.T) {
+	t.Parallel()
+	c := queuedClaim()
+	c.Generation, c.BootRelaunchOwed = 1, true
+	h := newHarnessOf(t, c)
+	launch := RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation)}
+	refusal := checkRefusal()
+	h.store.fail("PutClaim", refusal)
+	if err := h.handle(launch); !errors.Is(err, refusal) {
+		t.Fatalf("the first admission returned %v, want the refusal that opens the write hold", err)
+	}
+
+	admission := brokenConnection()
+	h.store.fail("PutClaim", admission)
+	held := h.handle(launch)
+	if !errors.Is(held, ErrRetryOwedRelaunch) || !errors.Is(held, wait.ErrWaiting) || errors.Is(held, admission) {
+		t.Fatalf("the held admission returned %v, want a retryable wait before it can reach the store", held)
+	}
+	if level := DecisionErrorLevel(held); level >= slog.LevelError {
+		t.Errorf("the planned write hold logs at %s, want a level below Error", level)
+	}
+
+	h.advance(testProbe)
+	failed := h.handle(launch)
+	if !errors.Is(failed, ErrRetryOwedRelaunch) || !errors.Is(failed, admission) {
+		t.Fatalf("after the hold, the admission returned %v, want the retryable store failure", failed)
+	}
+	if level := DecisionErrorLevel(failed); level != slog.LevelError {
+		t.Errorf("the failed admission logs at %s, want Error", level)
+	}
+}
+
 func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -828,37 +919,15 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 
 func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 	t.Parallel()
-	t.Run("a refresh credit, a told wake wait and a paced wake", func(t *testing.T) {
+	t.Run("a refresh credit and a paced wake", func(t *testing.T) {
 		h, gate := gatedHarness(t, wakeRate)
 		s := &refusingStore{memStore: h.store, err: checkRefusal()}
-		var mu sync.Mutex
-		queued, letOut := 0, 0
 		h.deps.Store = s
-		h.deps.WakeQueued = func(token claim.Token, _ string, _ claim.Role) {
-			mu.Lock()
-			defer mu.Unlock()
-			if token == h.token {
-				queued++
-			}
-		}
-		h.deps.WakeLetOut = func(token claim.Token, _ string, _ claim.Role, _ time.Time) {
-			mu.Lock()
-			defer mu.Unlock()
-			if token == h.token {
-				letOut++
-			}
-		}
 		h.start(h.store.load(h.token))
 		h.reach(StateIdle)
 		h.m.deps.PluginContract = refreshContract
 		h.mustRefreshPass(gate, "sweep")
 		waiting := h.wantWaitingWake(WakePluginRefresh)
-		mu.Lock()
-		told, endedBefore := queued, letOut
-		mu.Unlock()
-		if told != 1 {
-			t.Fatalf("the daemon was told the wake waits %d times, want once", told)
-		}
 
 		s.refuseCalls("PutClaim")
 		err := h.handle(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true, HTTPStatus: 429})
@@ -867,12 +936,6 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		}
 
 		gate.wantAsks(t, "the refused decision", refreshAsks{asked: 1, granted: 1, released: 1})
-		mu.Lock()
-		ended := letOut - endedBefore
-		mu.Unlock()
-		if ended != 1 {
-			t.Fatalf("the daemon was told the wake's wait ended %d times, want once", ended)
-		}
 		if held := h.m.View().WakeWaiting; held != nil {
 			t.Fatalf("the claim still names wake %+v, want none", *held)
 		}
@@ -887,13 +950,13 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		h := podHarness(t, "")
 		s := &refusingStore{memStore: h.store, err: checkRefusal()}
 		h.deps.Store = s
-		first := h.podRole(claim.RoleImplementer, StateSuspended)
-		second := h.podRole(claim.RoleTester, StateSuspended)
-		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
-		h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
+		first := h.endedPodRole(claim.RoleImplementer)
+		second := h.endedPodRole(claim.RoleTester)
+		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+		h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
 
 		s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.Token == second.token })
-		if err := h.postTo(second.m, RequestSuspend{Claim: second.token, By: SuspendedByOperator}); !errors.Is(err, s.err) {
+		if err := h.postTo(second.m, RequestEnd{Claim: second.token}); !errors.Is(err, s.err) {
 			t.Fatalf("the suspension of the parked start returned %v, want the store's refusal", err)
 		}
 
@@ -909,7 +972,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 	t.Parallel()
 	type heard struct {
-		reports, confirmed, backstopped, lost, providerErrors int
+		reports, confirmed, lost, providerErrors int
 	}
 	for _, tc := range []struct {
 		name   string
@@ -933,17 +996,6 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 				h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 				refuse(refuseMethod("PutClaimAndDelivery"))
 				return h.handle(StreamTurnStart{Claim: h.token})
-			},
-		},
-		{
-			name: "a refused stall-backstop relaunch", claim: queuedClaim(),
-			decide: func(_ *testing.T, h *harness, refuse func(func(string, Claim) bool)) error {
-				h.workingOnATask("implement the plan")
-				started := h.clock.Now()
-				h.advance(backstopBound + time.Minute)
-				h.reportActivity()
-				refuse(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
-				return h.handle(h.backstop(started))
 			},
 		},
 		{
@@ -997,7 +1049,6 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 			}
 			h, s := refusingHarness(t, tc.claim, func(h *harness) {
 				h.deps.TaskConfirmed = func(Claim) { count(func(c *heard) { c.confirmed++ }) }
-				h.deps.StallBackstopped = func(Claim, StallBackstopStop) { count(func(c *heard) { c.backstopped++ }) }
 				h.deps.SessionLost = func(Claim, SessionLoss, string) { count(func(c *heard) { c.lost++ }) }
 				h.deps.ProviderErrorRunReached = func(Claim, string) { count(func(c *heard) { c.providerErrors++ }) }
 				if tc.specs != nil {
@@ -1229,8 +1280,8 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 
 func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 	t.Parallel()
-	uncertain := queuedClaim()
-	uncertain.State, uncertain.Generation = StateLaunchUncertain, 1
+	unfinished := queuedClaim()
+	unfinished.State, unfinished.Generation = StateLaunching, 1
 	for _, tc := range []struct {
 		name   string
 		claim  Claim
@@ -1241,30 +1292,24 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 		after  func(t *testing.T, h *harness)
 	}{
 		{
-			name: "the boot's release, then its launch", claim: uncertain,
+			name: "the boot's release, then its launch", claim: unfinished,
 			refuse: func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateQueued },
 			open: func(h *harness) error {
-				_, err := h.m.ReleaseUncertainLaunch(h.ctx)
+				_, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
 				return err
 			},
 			inside: func(t *testing.T, h *harness, until time.Time) bool {
-				released, err := h.m.ReleaseUncertainLaunch(h.ctx)
+				released, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
 				if at, waits := wait.UntilAt(err); released || !errors.Is(err, wait.ErrWaiting) || !waits || !at.Equal(until) {
 					t.Errorf("the release inside the window = %t, %v; want a wait until the window's end, %s", released, err, until)
 				}
-				if got, stored := h.claim().State, h.store.load(h.token).State; got != StateLaunchUncertain || stored != StateLaunchUncertain {
-					t.Errorf("after the release inside the window the machine holds %s and the store %s, want both launch_uncertain", got, stored)
+				if got, stored := h.claim().State, h.store.load(h.token).State; got != StateLaunching || stored != StateLaunching {
+					t.Errorf("after the release inside the window the machine holds %s and the store %s, want both launching", got, stored)
 				}
-				if err != nil {
-					return true
-				}
-				if released {
-					_ = h.handle(RequestSpawn{Claim: h.token})
-				}
-				return false
+				return err != nil
 			},
 			after: func(t *testing.T, h *harness) {
-				if released, err := h.m.ReleaseUncertainLaunch(h.ctx); err != nil || !released {
+				if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
 					t.Fatalf("the sweep's release after the window = %t, %v; want it released", released, err)
 				}
 				h.must(RequestSpawn{Claim: h.token})
@@ -1283,13 +1328,13 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 		},
 		{
 			name: "an operator's resume", claim: queuedClaim(),
-			before: func(h *harness) { h.reach(StateSuspended) },
+			before: func(h *harness) { h.ended() },
 			refuse: func(method string, _ Claim) bool { return method == "AdmitClaim" },
 			open: func(h *harness) error {
-				return h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+				return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 			},
 			inside: func(t *testing.T, h *harness, _ time.Time) bool {
-				if err := h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator}); err != nil {
+				if err := h.handle(RequestSpawn{Claim: h.token, Exempt: true}); err != nil {
 					t.Errorf("the resume inside the window answered %v, want it taken", err)
 				}
 				return false
@@ -1346,7 +1391,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 	t.Parallel()
 	inRound := func(t *testing.T) (*harness, *refusingStore) {
 		t.Helper()
-		h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginContract = PodUpdateContract })
+		h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginContract = podUpdateContract })
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		return h, s
@@ -1467,5 +1512,30 @@ func TestAReadAfterARefusedWriteThatFailedSaysWhy(t *testing.T) {
 			}
 			wantStoreFailureLine(t, h, rereadFailed, slog.LevelWarn, tc.stopped)
 		})
+	}
+}
+
+func TestATurnEndWhileTheReadOfTheClaimIsOwedIsNotDropped(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	conn := h.connectOrdered()
+	h.reach(StateReady)
+	conn.take()
+	h.store.fail("ReadClaim", brokenConnection())
+	s.refuseCalls("PutClaim")
+	if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
+		t.Fatalf("the turn start returned %v, want the store's refusal", err)
+	}
+	if h.m.rereadOwed == "" {
+		t.Fatal("the refused write left no read owed, so no event of this test is held by one")
+	}
+
+	err := h.handle(StreamTurnEnd{Claim: h.token, Number: 1, Generation: h.generation()})
+
+	if err == nil {
+		t.Fatalf("the turn end was answered with no error while the read was owed, so the shim reads it as recorded and holds it no more: dropped %+v", h.m.rereadDropped)
+	}
+	if n := h.m.rereadDropped[kindOf(StreamTurnEnd{})]; n != 0 {
+		t.Fatalf("the read owed dropped %d turn ends; a numbered end is held for the read, not dropped", n)
 	}
 }

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]\n       %s --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]\n' "$0" "$0" "$0" >&2
+  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --previous-release --resolve-tag\n       %s --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only | --listener] --out <dir> [--receipt <file>]\n       %s --commit <sha|tag> --listener --out <dir>\n       %s --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]\n' "$0" "$0" "$0" "$0" "$0" >&2
   exit 2
 }
 
@@ -33,9 +33,13 @@ entry_chunk() {
 
 receipt() {
   local parts=() digests lines entry script
-  [[ -n "$web_only" ]] || parts=(envoy-dispatch dispatch.js)
-  entry_chunk
-  parts+=(web/index.html "$entry")
+  if [[ -n "$listener" ]]; then
+    parts=(listener)
+  else
+    [[ -n "$web_only" ]] || parts=(envoy-dispatch dispatch.js)
+    entry_chunk
+    parts+=(web/index.html "$entry")
+  fi
   digests=$(cd -- "$out" && sha256sum -- "${parts[@]}") || fail "sha256sum could not read the parts of the build in $out."
   printf -v lines 'build-dispatch-build: %s\n%s\n' "$1" "$digests"
   if [[ -n "$receipt" ]]; then
@@ -59,6 +63,7 @@ commit=
 previous_release=
 resolve=
 web_only=
+listener=
 repo=
 archive=
 node_modules=
@@ -76,11 +81,19 @@ while (($# > 0)); do
     shift
     ;;
   --resolve)
-    resolve=1
+    resolve=commit
+    shift
+    ;;
+  --resolve-tag)
+    resolve=tag
     shift
     ;;
   --web-only)
     web_only=1
+    shift
+    ;;
+  --listener)
+    listener=1
     shift
     ;;
   --repo)
@@ -114,6 +127,7 @@ while (($# > 0)); do
 done
 [[ -n "$out" && -z "$resolve" || -z "$out" && -n "$resolve" ]] || usage
 [[ -n "$commit" && -z "$previous_release" || -z "$commit" && -n "$previous_release" ]] || usage
+[[ "$resolve" != tag || -n "$previous_release" ]] || usage
 [[ -z "$previous_release" || -z "$repo" ]] || usage
 [[ -z "$repo" || -z "$archive" ]] || usage
 [[ -z "$repo" || -n "$web_only" ]] || usage
@@ -122,11 +136,14 @@ done
 [[ -z "$resolve" || -z "$repo" ]] || usage
 [[ -z "$resolve" || -z "$node_modules" ]] || usage
 [[ -z "$resolve" || -z "$archive" ]] || usage
+[[ -z "$listener" || -z "$web_only$repo$receipt" ]] || usage
 
 required=()
-[[ -n "$archive" && -n "$node_modules" ]] || required+=(git)
+[[ -n "$archive" && ( -n "$node_modules" || -n "$listener" ) ]] || required+=(git)
+[[ -z "$previous_release" ]] || required+=(gh)
 if [[ -z "$resolve" ]]; then
-  required+=(tar bun sha256sum)
+  required+=(tar sha256sum)
+  [[ -n "$listener" ]] || required+=(bun)
   [[ -n "$web_only" ]] || required+=(go)
 fi
 for command in "${required[@]}"; do
@@ -135,20 +152,24 @@ done
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 readonly root
-readonly release_floor=legion-envoy-v30.11.0
+readonly release_floor=legion-envoy-v102.0.0
 source_repo=${repo:-$root}
 readonly source_repo
 
 if [[ -n "$previous_release" ]]; then
-  release_base=${DISPATCH_RELEASE_BASE:-origin/main}
+  release_base=origin/main
   git -C "$root" rev-parse --verify --quiet "${release_base}^{commit}" >/dev/null ||
     fail "this repository has no release base $release_base. Fetch that base and the release tags, then run this script again."
   base=$(git -C "$root" merge-base HEAD "$release_base") || fail "HEAD and $release_base have no merge base."
-  mapfile -t tags < <(git -C "$root" tag --list 'legion-envoy-v*' --sort=-v:refname --merged "$base")
-  ((${#tags[@]} > 0)) ||
+  tags=$(git -C "$root" tag --list 'legion-envoy-v*' --sort=-v:refname --merged "$base") ||
+    fail "git could not list the legion-envoy-v* tags in the history of $base."
+  [[ -n "$tags" ]] ||
     fail "no legion-envoy-v* tag is an ancestor of the merge base $base of HEAD and $release_base. Fetch the tags, then run this script again."
-  commit=${tags[0]}
-  note "the previous release is $commit (the newest legion-envoy-v* tag in the history of $base)"
+  commit=$("$root/packages/envoy/scripts/newest-public-release.sh" <<<"$tags") ||
+    fail "the previous release is unknown, because a release could not be read. Run this script again, or name the release with --commit."
+  [[ -n "$commit" ]] ||
+    fail "no legion-envoy-v* tag in the history of $base has a public release. Fetch the tags, then run this script again."
+  note "the previous release is $commit (the newest public legion-envoy-v* release in the history of $base)"
 fi
 
 if [[ -n "$archive" ]]; then
@@ -167,9 +188,10 @@ if [[ -z "$web_only" && -z "$repo" && -z "$archive" ]]; then
   floor_sha=$(git -C "$root" rev-parse --verify --quiet "$release_floor^{commit}") ||
     fail "this repository has no tag $release_floor, the oldest release a build of this script may be. Fetch the tags, then run this script again."
   git -C "$root" merge-base --is-ancestor "$floor_sha" "$sha" ||
-    fail "$commit ($sha) is older than the release $release_floor. The two-build tests need that release or later as the earlier build: it shares one database with this tree's build and writes the default assignee every project now requires (migration 20261111210103), serves on the socket the browser harness holds for it, and signs cookies with that run's shared dev sign-in key."
+    fail "$commit ($sha) is older than the release $release_floor. It is the rollback floor, so a build of this script by tag or commit takes no earlier release. Bazel's release builds come from --archive and need only FLOOR_COMMIT of dispatch-build-pins.txt to be older (release-source.sh)."
 fi
 if [[ -n "$resolve" ]]; then
+  if [[ "$resolve" == tag ]]; then sha=$commit; fi
   printf '%s\n' "$sha"
   exit 0
 fi
@@ -177,12 +199,13 @@ fi
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
 readonly out
-if [[ -f "$out/COMMIT" && "$(<"$out/COMMIT")" == "$sha" &&
-  -f "$out/web/index.html" && -d "$out/web/assets" ]] &&
-  { [[ -n "$web_only" ]] ||
-    [[ -x "$out/envoy-dispatch" && -f "$out/dispatch.js" &&
-      -d "$out/pmdoc/testdata/corpus" && -f "$out/pmdoc/schema/blocks.json" &&
-      -d "$out/text/testdata" ]]; }; then
+if [[ -f "$out/COMMIT" && "$(<"$out/COMMIT")" == "$sha" ]] &&
+  { [[ -n "$listener" && -x "$out/listener" ]] ||
+    { [[ -z "$listener" && -f "$out/web/index.html" && -d "$out/web/assets" ]] &&
+      { [[ -n "$web_only" ]] ||
+        [[ -x "$out/envoy-dispatch" && -f "$out/dispatch.js" &&
+          -d "$out/pmdoc/testdata/corpus" && -f "$out/pmdoc/schema/blocks.json" &&
+          -d "$out/text/testdata" ]]; }; }; }; then
   receipt "$out already holds the build of $sha. It stays as it is."
   exit 0
 fi
@@ -198,31 +221,42 @@ else
 fi
 readonly src=$out/src
 
-if [[ -n "$node_modules" ]]; then
-  tar -xf "$node_modules" -C "$src" || fail "the install $node_modules did not extract into the archive of $sha."
-else
-  (cd -- "$src" && bun install --frozen-lockfile --ignore-scripts) || fail "bun install --frozen-lockfile --ignore-scripts failed in the archive of $sha."
-fi
-(cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
-  fail "the contracts build (gen:go, build) of $sha failed."
-(cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun --bun run build:web) || fail "the web build (bun --bun run build:web) of $sha failed."
-[[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
-cp -R -- "$src/packages/dispatch/web/dist" "$out/web"
-if [[ -z "$web_only" ]]; then
-  cli_script=$src/packages/envoy-client/scripts/build-dispatch-cli.sh
-  [[ -f "$cli_script" ]] ||
-    fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
-  bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
-
+if [[ -n "$listener" ]]; then
   (cd -- "$src/packages/envoy" &&
-    GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -tags testhooks -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
-    fail "go build ./cmd/dispatch of $sha failed."
+    GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -o "$out/listener" ./cmd/listener) ||
+    fail "go build ./cmd/listener of $sha failed."
+else
+  if [[ -n "$node_modules" ]]; then
+    tar -xf "$node_modules" -C "$src" || fail "the install $node_modules did not extract into the archive of $sha."
+  else
+    (cd -- "$src" && bun install --frozen-lockfile --ignore-scripts) || fail "bun install --frozen-lockfile --ignore-scripts failed in the archive of $sha."
+  fi
+  generation=$(cd -- "$src/packages/contracts" && bun -e '
+    const { scripts } = await Bun.file("package.json").json();
+    process.stdout.write("gen:go:envoy-web" in scripts ? "gen:go:envoy-web" : "gen:go");
+  ') || fail "could not read the contracts' generation commands of $sha."
+  readonly generation
+  (cd -- "$src/packages/contracts" && bun run "$generation" && bun run build) ||
+    fail "the contracts build ($generation, build) of $sha failed."
+  (cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun --bun run build:web) || fail "the web build (bun --bun run build:web) of $sha failed."
+  [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
+  cp -R -- "$src/packages/dispatch/web/dist" "$out/web"
+  if [[ -z "$web_only" ]]; then
+    cli_script=$src/packages/envoy-client/scripts/build-dispatch-cli.sh
+    [[ -f "$cli_script" ]] ||
+      fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
+    bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
-  readonly dispatch_dir=$src/packages/envoy/internal/dispatch
-  mkdir -p -- "$out/pmdoc/testdata" "$out/pmdoc/schema" "$out/text"
-  cp -R -- "$dispatch_dir/pmdoc/testdata/corpus" "$out/pmdoc/testdata/corpus"
-  cp -- "$dispatch_dir/pmdoc/schema/blocks.json" "$out/pmdoc/schema/blocks.json"
-  cp -R -- "$dispatch_dir/text/testdata" "$out/text/testdata"
+    (cd -- "$src/packages/envoy" &&
+      GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -tags testhooks -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
+      fail "go build ./cmd/dispatch of $sha failed."
+
+    readonly dispatch_dir=$src/packages/envoy/internal/dispatch
+    mkdir -p -- "$out/pmdoc/testdata" "$out/pmdoc/schema" "$out/text"
+    cp -R -- "$dispatch_dir/pmdoc/testdata/corpus" "$out/pmdoc/testdata/corpus"
+    cp -- "$dispatch_dir/pmdoc/schema/blocks.json" "$out/pmdoc/schema/blocks.json"
+    cp -R -- "$dispatch_dir/text/testdata" "$out/text/testdata"
+  fi
 fi
 
 rm -rf -- "$src" || fail "could not remove $src, the archive the parts of $sha were built in."

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,78 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+func (s *Store) AskPauseStops(ctx context.Context, pause int64, claims []PauseStopClaim, at time.Time,
+	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
+	var asked []PauseStopClaim
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		held, err := LockPauseTx(ctx, tx, pause)
+		if err != nil {
+			return err
+		}
+		asked, err = askPauseStopsTx(ctx, tx, held, claims, at, stopRow)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ask pause %d's stops: %w", pause, err)
+	}
+	return asked, nil
+}
+
+func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time,
+	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
+	var asked []PauseStopClaim
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		held, err := LockPauseTx(ctx, tx, pause)
+		if err != nil {
+			return err
+		}
+		token, err := claim.ProjectToken(held.Project)
+		if err != nil {
+			return err
+		}
+		live, err := liveClaimsOf(ctx, tx, token, held.HoldsController())
+		if err != nil {
+			return err
+		}
+		asked, err = askPauseStopsTx(ctx, tx, held, live, at, stopRow)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ask pause %d's stops of the live claims: %w", pause, err)
+	}
+	return asked, nil
+}
+
+func askPauseStopsTx(ctx context.Context, tx pgx.Tx, held Pause, claims []PauseStopClaim, at time.Time,
+	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
+	if held.Ended() {
+		return nil, nil
+	}
+	var asked []PauseStopClaim
+	for _, stop := range claims {
+		var stopped bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from project_pause_stops where pause_id = $1 and claim = $2)`,
+			held.ID, string(stop.Claim)).Scan(&stopped); err != nil {
+			return nil, fmt.Errorf("read pause %d's stop of %s: %w", held.ID, stop.Claim, err)
+		}
+		if stopped {
+			continue
+		}
+		opened, err := OpenPauseStopTx(ctx, tx, held, stop, at)
+		if err != nil {
+			return nil, err
+		}
+		if !opened {
+			continue
+		}
+		if err := queuePauseStopRow(ctx, tx, held, stop, stopRow, at); err != nil {
+			return nil, err
+		}
+		asked = append(asked, stop)
+	}
+	return asked, nil
+}
 
 func stopsAsked(stops []PauseStopClaim) []claim.Token {
 	tokens := make([]claim.Token, len(stops))
@@ -42,15 +115,12 @@ func TestThePausesCatchUpAsksOnlyTheStopsItHasNotAsked(t *testing.T) {
 		t.Fatalf("pause_stop rows of LEGION-211 = %d, want the one the catch-up queued", got)
 	}
 
-	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := RecordPauseStoppedTx(ctx, tx, pause, implementer, "", pausedAt.Add(time.Minute), false)
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	if ended, err := st.EndPauseStop(ctx, pause.ID, implementer.Claim, PauseStopStopped, pausedAt.Add(time.Minute)); err != nil || !ended {
+		t.Fatalf("end the implementer's stop stopped = %t, %v", ended, err)
 	}
 	late := supervise.Claim{Token: "legion-legion-legion-212-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-212",
 		Role: claim.RoleTester, Generation: 3, State: supervise.StateLaunching}
-	if err := st.PutClaim(ctx, late); err != nil {
+	if _, err := st.PutClaim(ctx, late); err != nil {
 		t.Fatal(err)
 	}
 	asked, err = st.AskLivePauseStops(ctx, pause.ID, pausedAt.Add(2*time.Minute), pauseStopRow)
@@ -76,7 +146,7 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 	seedPauseClaims(t, st)
 	foreign := supervise.Claim{Token: "legion-legion-infra-5-implementer", Project: "legion", Tree: "INFRA-5", Issue: "INFRA-5",
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}
-	if err := st.PutClaim(ctx, foreign); err != nil {
+	if _, err := st.PutClaim(ctx, foreign); err != nil {
 		t.Fatal(err)
 	}
 
@@ -85,7 +155,7 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 	if err != nil {
 		t.Fatalf("pause with a live claim of another project's issue: %v", err)
 	}
-	if want := []claim.Token{foreign.Token, "legion-legion-legion-208-implementer", "legion-legion-legion-209-tester"}; !slices.Equal(stopsAsked(asked), want) {
+	if want := []claim.Token{claim.ControllerToken("legion"), foreign.Token, "legion-legion-legion-208-implementer", "legion-legion-legion-209-tester"}; !slices.Equal(stopsAsked(asked), want) {
 		t.Fatalf("the pause asked %v, want %v: the claim of INFRA-5 is the daemon's to stop", stopsAsked(asked), want)
 	}
 	var project string
@@ -97,7 +167,7 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 		t.Fatalf("outbox rows keyed by INFRA-5 = %d, want none: no daemon's outbox runs them", got)
 	}
 	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
-	if err := st.Pool().QueryRow(ctx, `select id, issue, payload from outbox where `+pauseStopRows+` and issue = 'LEGION'`).
+	if err := st.Pool().QueryRow(ctx, `select id, issue, payload from outbox where `+pauseStopRows+` and issue = 'LEGION' and payload->>'role' <> 'controller'`).
 		Scan(&row.ID, &row.Issue, &row.Payload); err != nil {
 		t.Fatalf("read the pause_stop row keyed by LEGION: %v", err)
 	}
@@ -109,22 +179,6 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 		t.Fatalf("the stop row keyed by LEGION = %+v, want pause %d's stop of INFRA-5's implementer", request, pause.ID)
 	}
 
-	if _, err := st.Pool().Exec(ctx, `update outbox set next_at = $2 where id = $1`, row.ID, pausedAt.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	var keys []string
-	inTx(t, st, func(tx pgx.Tx) error {
-		var err error
-		keys, err = ExpeditePauseStopRowsTx(ctx, tx, "LEGION", foreign.Issue, foreign.Role, pausedAt.Add(time.Minute))
-		return err
-	})
-	if !slices.Equal(keys, []string{"LEGION"}) {
-		t.Fatalf("the expedite of INFRA-5's implementer moved the rows keyed %v, want LEGION's alone", keys)
-	}
-	if got := pauseCount(t, st, `select count(*) from outbox where id = $1 and next_at = $2`, row.ID, pausedAt.Add(time.Minute)); got != 1 {
-		t.Fatalf("the stop row of %s is not due at the expedite's moment", foreign.Token)
-	}
-
 	if asked, err := st.AskLivePauseStops(ctx, pause.ID, pausedAt.Add(2*time.Minute), pauseStopRow); err != nil || len(asked) != 0 {
 		t.Fatalf("the boot's pass asked %v, %v; want nothing: every live role's stop is asked", stopsAsked(asked), err)
 	}
@@ -132,8 +186,8 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resumed.DeletedStopRows != 3 || pauseCount(t, st, `select count(*) from outbox where `+pauseStopRows) != 0 {
-		t.Fatalf("the resume deleted %d stop rows, want the three that had not run, the one keyed by LEGION among them", resumed.DeletedStopRows)
+	if resumed.DeletedStopRows != 4 || pauseCount(t, st, `select count(*) from outbox where `+pauseStopRows) != 0 {
+		t.Fatalf("the resume deleted %d stop rows, want the four that had not run, two keyed by LEGION (INFRA-5's and the controller's) among them", resumed.DeletedStopRows)
 	}
 
 	astray := func(p Pause, stop PauseStopClaim) (PauseRow, error) {
@@ -149,114 +203,5 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 	}
 	if got := pauseCount(t, st, `select count(*) from project_pauses where ended_at is null`); got != 0 {
 		t.Fatalf("open pauses after the refused pause = %d, want none", got)
-	}
-}
-
-func TestAPauseStopRecordedAgainKeepsItsOneRow(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	seedPauseClaims(t, st)
-	pause, stops := pauseLegion(t, st, pausedAt)
-	implementer, tester := stops[0], stops[1]
-
-	record := func(stop PauseStopClaim, owed bool) bool {
-		t.Helper()
-		var first bool
-		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			first, err = RecordPauseStoppedTx(ctx, tx, pause, stop, "", pausedAt.Add(time.Minute), owed)
-			return err
-		}); err != nil {
-			t.Fatalf("record the stop of %s: %v", stop.Claim, err)
-		}
-		return first
-	}
-	if !record(implementer, false) {
-		t.Fatal("the implementer's first stop answered no first record")
-	}
-	if record(implementer, true) {
-		t.Fatal("the implementer's stop made again answered a first record")
-	}
-	var rows int
-	var owed bool
-	if err := st.Pool().QueryRow(ctx, `select count(*), bool_or(launch_owed) from project_pause_stops where pause_id = $1 and claim = $2`,
-		pause.ID, string(implementer.Claim)).Scan(&rows, &owed); err != nil {
-		t.Fatal(err)
-	}
-	if rows != 1 || !owed {
-		t.Fatalf("the implementer's stops = %d rows, owed %t; want one row owing the launch the second owed", rows, owed)
-	}
-
-	if ended, err := st.EndPauseStop(ctx, pause.ID, tester.Claim, PauseStopTakenOver, pausedAt.Add(time.Minute)); err != nil || !ended {
-		t.Fatalf("end the tester's stop taken over = %t, %v", ended, err)
-	}
-	if !record(tester, true) {
-		t.Fatal("the tester's own stop after a take-over answered no first record")
-	}
-	var ends []string
-	rowsOf, err := st.Pool().Query(ctx, `select ended_as from project_pause_stops where pause_id = $1 and claim = $2 order by id`,
-		pause.ID, string(tester.Claim))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rowsOf.Next() {
-		var end string
-		if err := rowsOf.Scan(&end); err != nil {
-			t.Fatal(err)
-		}
-		ends = append(ends, end)
-	}
-	rowsOf.Close()
-	if !slices.Equal(ends, []string{"taken_over", "stopped"}) {
-		t.Fatalf("the tester's stops = %v, want the take-over and then its own stop", ends)
-	}
-
-	queued := PauseStopClaim{Claim: "legion-legion-legion-213-implementer", Tree: "LEGION-208", Issue: "LEGION-213",
-		Role: claim.RoleImplementer, Generation: 1}
-	if _, err := st.AskPauseStops(ctx, pause.ID, []PauseStopClaim{queued}, pausedAt, pauseStopRow); err != nil {
-		t.Fatal(err)
-	}
-	if ended, err := st.EndPauseStop(ctx, pause.ID, queued.Claim, PauseStopStopped, pausedAt.Add(time.Minute)); err != nil || !ended {
-		t.Fatalf("end the queued claim's stop stopped = %t, %v", ended, err)
-	}
-	if got := pauseCount(t, st, `select count(*) from project_pause_stops where claim = $1 and ended_as = 'stopped' and not launch_owed`,
-		string(queued.Claim)); got != 1 {
-		t.Fatalf("the queued claim's stops ended stopped owing nothing = %d, want 1", got)
-	}
-}
-
-func TestAPauseStopRecordRefusesTheBackstopOfAnotherRole(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	seedPauseClaims(t, st)
-	pause, stops := pauseLegion(t, st, pausedAt)
-	implementer := stops[0]
-
-	for _, tc := range []struct {
-		name  string
-		role  claim.Role
-		token claim.Token
-	}{
-		{"another role", claim.RoleTester, implementer.Claim},
-		{"another claim of the same role", implementer.Role, "legion-legion-legion-208-implementer-2"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-					HoldPod: true, Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Claim: tc.token, Role: tc.role,
-						ArmedAt: pausedAt.Add(time.Minute), DueAt: pausedAt.Add(time.Hour)}})
-				return err
-			})
-			wantRefusedRow(t, err, supervise.RulePauseStop)
-		})
-	}
-	if got := pauseCount(t, st, `select count(*) from project_pause_stops where claim = $1 and ended_at is not null`,
-		string(implementer.Claim)); got != 0 {
-		t.Fatalf("the implementer's stops recorded by the refused record = %d, want none", got)
-	}
-	if got := pauseCount(t, st, `select count(*) from project_pause_pod_holds`) + pauseCount(t, st, `select count(*) from pod_wake_backstops`); got != 0 {
-		t.Fatalf("holds and backstops written by the refused record = %d, want none", got)
 	}
 }

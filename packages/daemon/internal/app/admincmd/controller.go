@@ -126,7 +126,8 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		stateDir = filepath.Join(filepath.Dir(registry.Path(nil, home)), cfg.Project+"-controller")
 	}
 	controllerDir := filepath.Join(stateDir, "controller")
-	token := string(legionclaim.ControllerToken(cfg.Project))
+	// Each run has files of its own: a later run replaces this controller, and its secret is not this one's.
+	run := string(legionclaim.ControllerToken(cfg.Project)) + "-" + rand.Text()
 	gh, err := controllerRealGH(stateDir)
 	if err != nil {
 		return 0, err
@@ -138,13 +139,13 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	delete(env, "LEGION_BOOT_TOKEN")
 	delete(env, "LEGION_BOOT_TOKEN_FILE")
 	delete(env, runtime.RoleIdentitiesVariable)
-	delete(env, "LEGION_SLACK_CHANNELS")
 	delete(env, runtime.SessionExclusiveVariable)
+	delete(env, "ENVOY_NATIVE_NATS_URL")
 	if cfg.DispatchTokenBroker {
 		delete(env, "DISPATCH_TOKEN")
 		delete(env, "DISPATCH_TOKEN_FILE")
 	}
-	for _, pair := range controllerEnvironment(cfg, stateDir, runtime.SecretFilePath(stateDir, token), gh) {
+	for _, pair := range controllerEnvironment(cfg, stateDir, runtime.SecretFilePath(stateDir, run), gh) {
 		env[pair[0]] = pair[1]
 	}
 	created, err := makeDirs(controllerDir)
@@ -166,9 +167,11 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		return 0, err
 	}
 
-	if _, err := runtime.WriteSecretFile(stateDir, token, controllerSecretVariable, answer.Secret, paneuser.Modes{}); err != nil {
+	secretFile, err := runtime.WriteSecretFile(stateDir, run, controllerSecretVariable, answer.Secret, paneuser.Modes{})
+	if err != nil {
 		return 0, fmt.Errorf("write the controller secret: %w", err)
 	}
+	defer func() { _ = os.Remove(secretFile) }()
 	stopGitHubRefresh, defaultOwner, reach, err := controllerStartGitHubCredential(ctx, cfg.DaemonURL, answer.Secret, stateDir, stderr)
 	if err != nil {
 		return 0, err
@@ -211,7 +214,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err != nil {
 		return 0, fmt.Errorf("compose the controller's system prompt: %w", err)
 	}
-	promptFile, err := runtime.WriteSystemPrompt(stateDir, token+"-"+rand.Text(), prompt, paneuser.Modes{})
+	promptFile, err := runtime.WriteSystemPrompt(stateDir, run, prompt, paneuser.Modes{})
 	if err != nil {
 		return 0, err
 	}
@@ -258,6 +261,9 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 		{"LEGION_GH_PATH", gh},
 		{"LEGION_CONTROLLER_START_MESSAGE", daemon.ControllerStartMessage},
 		{runtime.PersonTradeVariable, runtime.PersonTradeOff},
+	}
+	if len(cfg.NativeNatsURLs) > 0 {
+		env = append(env, [2]string{"ENVOY_NATIVE_NATS_URL", strings.Join(cfg.NativeNatsURLs, ",")})
 	}
 	if cfg.DispatchURL != "" {
 		env = append(env, [2]string{"DISPATCH_URL", cfg.DispatchURL})

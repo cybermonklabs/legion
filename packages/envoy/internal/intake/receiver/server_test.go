@@ -7,25 +7,25 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -52,13 +52,99 @@ func openReceiverServer(t *testing.T, c clock.Clock, configure ...func(*receiver
 func serveOnReceiverServer(t *testing.T, rig *routeRig, c clock.Clock) string {
 	t.Helper()
 	server, address := openReceiverServer(t, c)
-	server.Ready(rig.handler, rig.receiver.RefusedByServer, func() bool { return true }, nil)
+	server.Ready(rig.handler, rig.receiver.RefusedByServer, nil)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		require.NoError(t, server.Stop(ctx))
 	})
 	return address
+}
+
+type refusalLogGate struct {
+	entered chan<- string
+	release <-chan struct{}
+}
+
+func (g refusalLogGate) Write(p []byte) (int, error) {
+	g.entered <- string(p)
+	<-g.release
+	return len(p), nil
+}
+
+func TestCompleteSignedRefusalWithBlockedDiagnostic(t *testing.T) {
+	_, restore := eventline.InstallForTest(eventline.IntakeReceiver, "refusal-test", io.Discard, eventline.AwaitRolesHeld())
+	t.Cleanup(restore)
+	for proto, name := range []string{"HTTP1", "HTTP2"} {
+		t.Run(name, func(t *testing.T) {
+			entered := make(chan string, 1)
+			unblock := make(chan struct{})
+			release := sync.OnceFunc(func() { close(unblock) })
+			served := newRouteRig(t, func(c *receiver.Config) {
+				c.Logger = slog.New(slog.NewJSONHandler(refusalLogGate{entered, unblock}, nil))
+				c.SlackBound = time.Second
+			})
+			served.store.put = func(ctx context.Context, _ delivery.Message) error {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			address := serveOnReceiverServer(t, served, clock.Real())
+			defer release()
+
+			protocols := new(http.Protocols)
+			protocols.SetHTTP1(proto == 0)
+			protocols.SetUnencryptedHTTP2(proto == 1)
+			transport := &http.Transport{Protocols: protocols}
+			defer transport.CloseIdleConnections()
+			client := &http.Client{Transport: transport}
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			request := intaketest.SlackRequest(t, "http://"+address+"/webhook/slack",
+				[]byte(`{"type":"event_callback","event_id":"blocked-refusal-log","event":{"type":"app_mention"}}`), time.Now())
+			type reply struct {
+				status, proto int
+				body          string
+				err           error
+			}
+			answered := make(chan reply, 1)
+			go func() {
+				response, err := client.Do(request.WithContext(ctx))
+				if err != nil {
+					answered <- reply{err: err}
+					return
+				}
+				defer response.Body.Close()
+				body, err := io.ReadAll(response.Body)
+				answered <- reply{response.StatusCode, response.ProtoMajor, string(body), err}
+			}()
+
+			select {
+			case line := <-entered:
+				require.Contains(t, line, `"msg":"intake refused"`)
+				require.Contains(t, line, `"reason":"store_timeout"`)
+			case <-ctx.Done():
+				t.Fatal("the signed refusal did not reach the diagnostic writer")
+			}
+			require.Len(t, served.store.Calls(), 1, "the signed request must reach the queue")
+
+			var got reply
+			waited := false
+			select {
+			case got = <-answered:
+			case <-time.After(time.Second):
+				waited = true
+				release()
+				got = testwait.Receive(t, "the response after releasing the diagnostic writer", answered)
+			}
+			require.NoError(t, got.err)
+			require.Equal(t, proto+1, got.proto)
+			require.Equal(t, http.StatusServiceUnavailable, got.status)
+			require.Equal(t, "intake refused: store_timeout\n", got.body)
+			if waited {
+				t.Error("complete 503 response arrived only after releasing the refusal diagnostic writer")
+			}
+		})
+	}
 }
 
 func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
@@ -71,7 +157,7 @@ func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
 	server.Ready(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(returned)
 		served.handler.ServeHTTP(w, r)
-	}), served.receiver.RefusedByServer, func() bool { return true }, nil)
+	}), served.receiver.RefusedByServer, nil)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
@@ -92,13 +178,13 @@ func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
 	require.False(t, errors.As(err, &timeout) && timeout.Timeout(), "the server neither answered nor closed the connection: %v", err)
 	require.Equal(t, int64(1), intaketest.Count(served.registry, receiver.DeliveriesMetric, map[string]string{"route": "github", "outcome": "stored"}),
 		"the handler did not store the delivery and go on to its 2xx:\n%s", served.registry.Text(receiver.DeliveriesMetric))
-	require.True(t, slices.ContainsFunc(served.store.Calls(), func(call string) bool { return strings.HasPrefix(call, "publish ") }), "the delivery never reached the store: %q", served.store.Calls())
+	require.Len(t, served.store.Calls(), 1, "the delivery must reach the queue")
 }
 
 func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 	server, address := openReceiverServer(t, clock.Real())
 	served := newRouteRig(t, func(c *receiver.Config) { c.BodyBudget = 1 })
-	server.Ready(served.handler, served.receiver.RefusedByServer, func() bool { return true }, nil)
+	server.Ready(served.handler, served.receiver.RefusedByServer, nil)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
@@ -118,9 +204,9 @@ func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 			require.NoError(t, err)
 			defer conn.Close()
-			deadline, ok := ctx.Deadline()
-			require.True(t, ok)
-			require.NoError(t, conn.SetDeadline(deadline))
+			if deadline, bounded := testwait.GiveUpAt(t); bounded {
+				require.NoError(t, conn.SetDeadline(deadline))
+			}
 			upload := fmt.Sprintf("POST /webhook/github HTTP/1.1\r\nHost: test\r\nContent-Length: %d\r\n\r\n%s",
 				row.size, strings.Repeat("x", 512<<10))
 			_, err = io.WriteString(conn, upload)
@@ -171,10 +257,10 @@ func exchange(t *testing.T, address string, requests ...[]byte) []int {
 
 func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.T) {
 	t.Parallel()
-	rig, served := realReceiver(t, nil, intaketest.BodiesLimit(8<<20))
+	served := newRouteRig(t, nil)
 	at := time.Now().UTC().Truncate(time.Second).Add(time.Second + 123456789)
 	address := serveOnReceiverServer(t, served, fixedClock{Clock: clock.Real(), at: at})
-	small, large := []byte(`{}`), bytes.Repeat([]byte("b"), delivery.InlineLimit+1)
+	small, large := []byte(`{}`), bytes.Repeat([]byte("b"), 512<<10+1)
 	hookOf := func(n int) string { return strings.Repeat("5", n) }
 	headOf := func(n int, body []byte) int { return len(rawGitHubRequest("x", hookOf(n), body)) - len(body) }
 	const ids = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -229,33 +315,21 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 		count(exchange(t, address, rawGitHubRequest("primer-2", "1", small), rawGitHubRequest(next(), hookOf(keptMax-headOf(1, small)+2), small))),
 		"a head of %d bytes on a kept-alive connection", keptMax+1)
 
-	bodies, err := rig.JS.ObjectStore(bus.IntakeBodiesBucket)
-	require.NoError(t, err)
-	stored := map[string]*nats.Msg{}
-	for _, msg := range intaketest.Take(t, rig.JS, delivery.GitHub, int(rig.Stored(t))) {
-		d, err := delivery.Read(testnats.Context(t), msg, bodies)
+	stored := map[string]delivery.Stored{}
+	for _, msg := range served.store.Calls() {
+		d, err := delivery.Read(msg)
 		require.NoError(t, err)
-		stored[d.SenderID] = msg
-		switch d.SenderID {
-		case freshSender:
-			require.Equal(t, hookOf(read), d.Hook, "the hook id was not stored whole")
-		case keptSender:
-			require.Equal(t, hookOf(kept), d.Hook, "the hook id was not stored whole")
-			require.Equal(t, large, d.Body)
-			require.True(t, at.Equal(d.Received), "received %s, the clock read %s", d.Received, at)
-		}
+		stored[d.ID()] = d
 	}
-	for _, row := range []struct {
-		name, sender string
-		head         int
-	}{{"new", freshSender, headOf(read, small)}, {"kept-alive", keptSender, keptMax}} {
-		msg, ok := stored[row.sender]
-		require.True(t, ok, "the largest head on a %s connection is not in the stream", row.name)
-		block := wireHeaderBlock(msg.Header)
-		t.Logf("the largest head on a %s connection is %d bytes; its stored header block is %d bytes", row.name, row.head, block)
-		require.LessOrEqual(t, block, 65_535)
-	}
-	require.NotEmpty(t, stored[keptSender].Header.Get("Envoy-Intake-Object"), "the kept-alive probe's body is not an object")
+	freshDelivery, ok := stored[freshSender]
+	require.True(t, ok, "the largest head on a fresh connection is absent")
+	require.Equal(t, hookOf(read), freshDelivery.Header.Get("X-GitHub-Hook-ID"))
+	require.Equal(t, small, freshDelivery.Body)
+	keptDelivery, ok := stored[keptSender]
+	require.True(t, ok, "the largest head on a kept-alive connection is absent")
+	require.Equal(t, hookOf(kept), keptDelivery.Header.Get("X-GitHub-Hook-ID"))
+	require.Equal(t, large, keptDelivery.Body)
+	require.True(t, at.Equal(keptDelivery.Received), "received %s, the clock read %s", keptDelivery.Received, at)
 
 	require.Positive(t, refusals[string(receiver.NoRoute)], "no 431 answered a later request on a kept-alive connection")
 	for _, route := range []string{"github", string(receiver.NoRoute)} {

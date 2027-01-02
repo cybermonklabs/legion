@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -44,18 +47,21 @@ type tokenLoginResponse struct {
 // (machine.Service's VerifyServiceToken, then TokenLogin). The account's one launcher credential
 // moves to the request's key and the token's expiry. Every token login spends its source address's bucket before
 // the token is verified (refuseAddress), so no flood of tokens, forged or real, costs the broker a
-// verification (and a fetch of the issuer's keys) past that bucket; a verified account then spends a
-// bucket of its own too (refuseAccount). The pair is the device-code route's, address then login.
+// verification (and a fetch of the issuer's keys) past that bucket; a verified login then spends its
+// own and its account's (refuseLogin, LauncherLimits). The pair is the device-code route's, address then login.
 // A login whose token verified and that the broker then could not complete (5xx, such as one the
-// database was away for) gives back both buckets. A token check that reaches no verdict because the
+// database was away for) gives back every bucket it spent. A token check that reaches no verdict because the
 // issuer, the person's pod cluster, or the roster is unavailable gives back its address's request,
 // the one bucket it reached. These logins retry through the outage, and the broker decided nothing
 // about them; spending their requests would leave the first login after the outage refused 429.
 // An unreadable issuer key set is fetched at most once per FailureSpacing (oidc.Keys), however
 // many tokens arrive. Every other answer keeps what its login spent: a refused credential (any
-// 4xx), since the limits exist to slow guessing, and any other 5xx before the token verified,
-// since the address's bucket guards the verifier's fetches of the issuer's keys. So a token the
+// 4xx), since the limits exist to slow guessing, any other 5xx before the token verified,
+// since the address's bucket guards the verifier's fetches of the issuer's keys, and a check or
+// login that fails after its caller hung up. So a token the
 // check refuses keeps its address's request whatever else is down, the database included.
+// A login of a pod that the operator has ended, 403 service_ended, spends its address's request alone, so it takes
+// nothing of its account's ceiling from the account's other pods.
 // A token that has expired is 401 TOKEN_EXPIRED, one that does not verify 401 TOKEN_INVALID, one
 // that lives longer than an hour from its issue 401 TOKEN_TOO_LONG_LIVED, one whose account
 // BROKER_SERVICE_LOGINS does not name for the requested service 403 ACCOUNT_NOT_LISTED, and for a
@@ -64,7 +70,7 @@ type tokenLoginResponse struct {
 // holds 409 KEY_HOLDS_LIVE_CREDENTIAL, a key a live read token is bound to 409
 // KEY_BINDS_READ_TOKEN, and a broker that trusts no Kubernetes token issuer answers 404
 // TOKEN_LOGIN_OFF. An unavailable issuer, person's pod cluster, or roster answers 503 with
-// Retry-After, not a final refusal.
+// Retry-After, not a final refusal, and a login whose caller hung up 503 REQUEST_ENDED.
 func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 	recorder := answer.FromContext(r.Context())
 	recorder.NoteCaller(answer.CallerUnauthenticated, "")
@@ -79,6 +85,9 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 	login := s.deps.MachineLogin
 	account, err := login.VerifyServiceToken(r.Context(), body.Token)
 	if err != nil {
+		if tokenLoginEnded(w, r) {
+			return
+		}
 		writeTokenLoginRefusal(w, err)
 		if errors.Is(err, oidc.ErrIssuerUnavailable) || errors.Is(err, podperson.ErrClusterUnavailable) || errors.Is(err, podperson.ErrRosterUnavailable) {
 			giveBackAddress()
@@ -86,14 +95,29 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recorder.NoteCaller(caller{service: account}.principal(authService).record())
-	giveBackAccount, refused := s.launcherLimiter.refuseAccount(w, account.Subject)
+	ended, unread := s.serviceEnded(r.Context(), serviceends.Origin{Pod: account.PodUID})
+	if writeServiceEnded(w, ended, nil) {
+		return
+	}
+	giveBackLogin, refused := s.launcherLimiter.refuseLogin(w, account.Subject, account.PodUID)
 	if refused {
+		return
+	}
+	if unread != nil {
+		if !tokenLoginEnded(w, r) {
+			writeServiceEnded(w, false, unread)
+			giveBackLogin()
+			giveBackAddress()
+		}
 		return
 	}
 	cred, err := login.TokenLogin(r.Context(), account, body.Request)
 	if err != nil {
+		if tokenLoginEnded(w, r) {
+			return
+		}
 		if writeTokenLoginRefusal(w, err) {
-			giveBackAccount()
+			giveBackLogin()
 			giveBackAddress()
 		}
 		return
@@ -101,9 +125,18 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tokenLoginResponse{CredentialID: cred.ID, ExpiresAt: cred.ExpiresAt})
 }
 
+func tokenLoginEnded(w http.ResponseWriter, r *http.Request) bool {
+	if !errors.Is(r.Context().Err(), context.Canceled) {
+		return false
+	}
+	answer.FromWriter(w).NoteCallerEnded()
+	writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the token login finished; send it again")
+	return true
+}
+
 // writeTokenLoginRefusal answers a token login's refusal with the code tokenLogin documents, and
 // reports couldNotComplete when it answered 5xx, which decided nothing about the login. tokenLogin
-// gives back both buckets on that report only after the token has verified. Before then it gives
+// gives back every bucket it spent on that report only after the token has verified. Before then it gives
 // back the address's request only for an unavailable issuer, person's pod cluster, or roster;
 // any other 5xx keeps it.
 func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete bool) {
@@ -111,6 +144,7 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 		return unavailable
 	}
 	switch {
+	case refuseEndedRight(w, err):
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the token login's ServiceAccount token", err)
 		return true
@@ -181,15 +215,25 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 // namespace and the person. It is also a request whose decision read a roster that names another
 // person than the reading its authentication took (requests.Machine.Create): the pod sends it
 // again, its authentication reads the roster afresh, and the request is decided on that one
-// reading; the log line says the roster moved. Either way the answer names the operation alone, as
-// every unavailable answer does (answerUnavailable). Any other err it leaves to the caller. op
-// names the operation.
+// reading; the log line says the roster moved. It is also a grant one of whose names' requesters
+// tag names a Google group with no read two hours old or newer (requests.RequesterGroupUnread), at
+// its release and at a request that would reuse it: the list may still name the session's person,
+// so the grant is paused, not ended, and the session sends the call again; the log line names the
+// name. The answer names the operation alone, as every unavailable answer does
+// (answerUnavailable), but for that paused grant: its answer names the secret and its unread
+// groups too, and ends in "try again", so the caller knows which group's read it waits for. Any
+// other err it leaves to the caller. op names the operation.
 func rosterUnavailable(w http.ResponseWriter, op string, err error) bool {
 	if !errors.Is(err, podperson.ErrRosterUnavailable) {
 		return false
 	}
 	logUnavailable(op, err)
 	w.Header().Set("Retry-After", "30")
+	var unread requests.RequesterGroupUnread
+	if errors.As(err, &unread) {
+		writeError(w, http.StatusServiceUnavailable, "ROSTER_UNAVAILABLE", op+" failed: "+unread.Error()+"; try again")
+		return true
+	}
 	answerUnavailable(w, "ROSTER_UNAVAILABLE", op)
 	return true
 }

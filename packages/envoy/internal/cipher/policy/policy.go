@@ -88,8 +88,8 @@ const (
 	// form; the broker mints nothing for it, and a token cannot be cut once it is minted, so a
 	// release serves a profile only the token whose permissions are within the profile's and whose
 	// repositories are the profile's exactly (none, for a token the seed minter marked
-	// "all-except-protected"), and a target of it names no repository
-	// (secrets.GitHubInstallations).
+	// "all-except-protected"), and a target of it names its account alone or exactly the
+	// profile's repositories of it (secrets.GitHubInstallations).
 	TypeGitHubInstallations = "github-installations"
 	// TypeGoogleLogin exchanges the stored authorized-user refresh token for an access token.
 	TypeGoogleLogin = "google-login"
@@ -106,6 +106,8 @@ const (
 	// secret to one account email, and a mint for any other account is refused, so a value
 	// rewritten to name another account releases no token.
 	TypeGoogleServiceAccount = "google-service-account"
+	// TypeGoogleSession signs a Google Workload Identity Federation assertion for one session.
+	TypeGoogleSession = "google-session"
 	// TypeAnthropicFederation mints an Anthropic organization's token by Workload Identity
 	// Federation: the Google identity token of the one service account the stored value names,
 	// {"organization_id", "federation_rule_id", "service_account_id", "service_account" and,
@@ -116,6 +118,11 @@ const (
 	// type is human tier only, its grants an hour at most, and its requesters held as
 	// google-service-account's are (TagRules).
 	TypeAnthropicFederation = "anthropic-federation"
+	// TypeTailscaleFederation mints a Tailscale access token for the federated identity its stored
+	// value names, {"client_id"}, by trading the broker's own projected token at Tailscale's token
+	// exchange (secrets.TailscaleFederation). The identity's own scopes bound the token, so a
+	// profile of the type is served behind no kind, and the type takes no way of the proxy (WayOf).
+	TypeTailscaleFederation = "tailscale-federation"
 	// TypeSlackLogin releases the access token of a Slack refresh chain seeded by a stored login.
 	TypeSlackLogin = "slack-login"
 	// TypeUserData mints a person's own token of a Cloud Storage bucket: a Google access token of
@@ -149,6 +156,8 @@ const (
 	// is the business of TagAdmin and of the google-service-account and anthropic-federation
 	// types, each of which demands one (TagRules).
 	TagRequesters = "requesters"
+	// TagRequesterRole requires a verified deployment placement on a group-owned agent-tier service account.
+	TagRequesterRole = "requester-role"
 	// TagScopes lists OAuth scope names, separated by white space, each the part of a Google scope
 	// that follows https://www.googleapis.com/auth/ (ParseScopes, Secret.ScopeURLs puts the prefix
 	// back). On a google-service-account secret they are the scopes its token is minted with; one
@@ -166,6 +175,8 @@ const (
 	// among them, ends each grant decided under the old one, which would otherwise mint at the new
 	// scopes at its next release.
 	TagScopes = "scopes"
+	// TagOneLiveToken limits a bound Google service account to one live access token.
+	TagOneLiveToken = "one-live-token"
 	// TagAdmin marks a secret whose grant is an administrator's: "true" is the only value the
 	// loader accepts, and anything else is refused (ReasonAdminMalformed). The broker cannot tell
 	// such a secret from its type — an admin console password and a personal API key are both
@@ -297,7 +308,7 @@ const (
 )
 
 // Types is every value a secret's type tag may name. The broker holds a minter for each.
-var Types = []string{TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeAnthropicFederation, TypeSlackLogin, TypeUserData}
+var Types = []string{TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeGoogleSession, TypeAnthropicFederation, TypeTailscaleFederation, TypeSlackLogin, TypeUserData}
 
 // ValidType reports whether type is one of Types.
 func ValidType(secretType string) bool {
@@ -572,10 +583,9 @@ type TagSet struct {
 //     administrator's credential is named, never left to owner and tier alone.
 //   - ReasonTypeHumanTier: an anthropic-federation secret is not human tier. Its token can be an
 //     organization administrator's, which a person approves each release of.
-//   - ReasonMaxGrantRequired: an admin secret, a google-service-account one or an
-//     anthropic-federation one sets no max-grant or one longer than an hour. Such a grant is
-//     reviewed while it is live, so it lasts an hour at most. A secret that merely lists its
-//     requesters keeps its own cap, or none.
+//   - ReasonTypeAgentTier: a google-session secret is not agent tier.
+//   - ReasonMaxGrantRequired: an admin, google-service-account, google-session or
+//     anthropic-federation secret lacks a max-grant of one hour or less.
 //   - ReasonRequestersNotOwner: a condition of RequesterRule refuses the secret's requesters —
 //     a google-service-account or anthropic-federation secret whose owner is neither a person
 //     nor a group, one whose list names a service below human tier, or one whose list does not
@@ -602,7 +612,10 @@ func TagRules(t TagSet) string {
 	if t.Type == TypeAnthropicFederation && t.Tier != TierHuman {
 		return ReasonTypeHumanTier
 	}
-	if (t.Admin || t.Type == TypeGoogleServiceAccount || t.Type == TypeAnthropicFederation) && (t.MaxGrant == 0 || t.MaxGrant > time.Hour) {
+	if t.Type == TypeGoogleSession && t.Tier != TierAgent {
+		return ReasonTypeAgentTier
+	}
+	if (t.Admin || t.Type == TypeGoogleServiceAccount || t.Type == TypeGoogleSession || t.Type == TypeAnthropicFederation) && (t.MaxGrant == 0 || t.MaxGrant > time.Hour) {
 		return ReasonMaxGrantRequired
 	}
 	if RequesterRule(t) != RequesterFaultNone {
@@ -635,10 +648,11 @@ func ActsAsGitHubApp(secretType string) bool {
 // under a kind whose ways hold sign and not swap, signed with again (proxyrules.WaySign): that is a
 // stored AWS key pair under the aws kind, whose credential goes into no header as it is. A
 // github-app, github-app-kms, github-installations, google-login, google-service-account,
-// anthropic-federation, slack-login or userdata secret's token is minted, or taken from its stored
+// google-session, anthropic-federation, slack-login or userdata secret's token is minted, or taken from its stored
 // tokens, and swapped in (proxyrules.WayMint), and an azure-login secret's is exchanged at
 // Microsoft's token endpoint
-// (proxyrules.WayExchange). A type it does not know takes no way. The policy load refuses a secret
+// (proxyrules.WayExchange). A tailscale-federation secret takes no way, nor does a type it does
+// not know. The policy load refuses a secret
 // whose way its kind's ways do not hold (ReasonProxyWay): its credential would go into no call.
 func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
 	var way string
@@ -648,7 +662,7 @@ func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
 		if !slices.Contains(kind.Ways, proxyrules.WaySwap) && slices.Contains(kind.Ways, proxyrules.WaySign) {
 			way = proxyrules.WaySign
 		}
-	case TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeAnthropicFederation, TypeSlackLogin, TypeUserData:
+	case TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeGoogleSession, TypeAnthropicFederation, TypeSlackLogin, TypeUserData:
 		way = proxyrules.WayMint
 	case TypeAzureLogin:
 		way = proxyrules.WayExchange
@@ -701,9 +715,10 @@ func ParseTypeSource(source string) (secretType, storeSource string, minted bool
 	return secretType, storeSource, true, nil
 }
 
-// ErrUnknownSecret is a name no secret the policy serves carries: none exists under the namespace
-// prefix, or the one that does was refused.
-var ErrUnknownSecret = errors.New("no agent secret has this name")
+// ErrUnknownSecret is a name the policy serves no secret by: none exists under the namespace
+// prefix, or the one that does is deleted or was refused. Its text is the same for each, so the
+// refusal does not say which.
+var ErrUnknownSecret = errors.New("the broker does not serve a secret by this name to this session")
 
 // ErrPendingValue is a name whose secret exists and waits for its first value
 // (ReasonPendingValue): `agent-secrets secret create` made it and its owner has not yet stored the
@@ -791,6 +806,10 @@ type Secret struct {
 	// administrator's, which the rules hold to human tier, a requesters list and an hour's cap
 	// (TagRules).
 	Admin bool
+	// GoogleAccount is the configured target account of a typed Google account binding.
+	GoogleAccount string `json:",omitempty"`
+	// OneLiveToken requires one live access token for GoogleAccount across broker replicas.
+	OneLiveToken bool `json:",omitempty"`
 	// Judge is the secret's judge tag as ParseJudge answers it, whole seconds from 1 to
 	// MaxJudgeSeconds, and 0 for a secret carrying none, which the model judge never decides
 	// (Set.JudgeSeconds). A value, never a pointer, for the same reason as MaxGrant. It is in
@@ -801,7 +820,8 @@ type Secret struct {
 	// none: the instruction the model judge follows when it decides a request for the secret. It
 	// is not in Version: it tells the judge how to decide requests to come and changes nothing a
 	// live grant may do, so writing it ends no grant.
-	Guidance string
+	Guidance      string
+	RequesterRole string
 	// ProfileDigest is the fingerprint of what a name is served as, for each name a grant of which
 	// a tag or the profiles file can widen:
 	// a profile's entry's, with the kind it is behind, its source's proxy-narrowed tag and, behind
@@ -863,14 +883,34 @@ func (secret Secret) Type() string {
 	return secretType
 }
 
-// PersonApprovesEveryRelease reports whether a person approves every release of the secret, so
-// the model judge decides none of its requests whatever its judge tag says: a secret tagged admin
-// (TagAdmin), and an anthropic-federation secret (TypeAnthropicFederation, read from its Source
-// with ParseTypeSource), whose token can be an organization administrator's whether or not the
-// tag says so. Each of the judge's gates reads it (requests' judgeKey, judgeStillDecides,
-// currentPolicyAdmits and JudgePolicy).
+// PersonApprovesEveryRelease reports whether only a person can give any approval the policy
+// requires. The model judge cannot approve secrets tagged admin or one-live-token, or secrets
+// of type anthropic-federation.
 func (secret Secret) PersonApprovesEveryRelease() bool {
-	return secret.Admin || secret.Type() == TypeAnthropicFederation
+	return secret.Admin || secret.OneLiveToken || secret.Type() == TypeAnthropicFederation
+}
+
+func oneLiveTokenDigest(secret Secret) string {
+	if !secret.OneLiveToken {
+		return secret.ProfileDigest
+	}
+	digest := sha256.Sum256([]byte(TagOneLiveToken + "\n" + secret.GoogleAccount + "\n" + secret.ProfileDigest))
+	return hex.EncodeToString(digest[:])
+}
+
+// LegionSlackBotToken is the stored secret that holds the Legion Slack app's bot token, by the
+// name slack_post asks for (SLACK_BOT_TOKEN_SECRET in packages/envoy-client/src/slack-post.ts).
+// Legion posts only in Slack channels and never sends a person a direct message, so the
+// airlock's proxy holds every grant of it to that (requests.AirlockSecret.ChannelsOnly).
+const LegionSlackBotToken = "LEGION_SLACK_BOT_TOKEN"
+
+// ServesLegionSlackBotToken reports whether the secret serves LegionSlackBotToken's credential:
+// that stored secret by its own name, or a profile whose source it is, under any name.
+func (secret Secret) ServesLegionSlackBotToken() bool {
+	if secret.Profile != nil {
+		return secret.Profile.Source == LegionSlackBotToken
+	}
+	return secret.Name == LegionSlackBotToken
 }
 
 // GitHubOwnerLogins is GitHubOwners as a list of lowercase logins, nil when it is "".
@@ -915,7 +955,7 @@ type Set struct {
 	// excludes value versions and local value-read outcomes.
 	observed map[string]*sourceMetadata
 	// Version is the SHA-256 of every served secret's name, owner, tier, source, max-grant,
-	// github-owners, requesters, scopes, admin, project, project-channels and judge, and of the
+	// github-owners, requesters, requester-role, scopes, admin, project, project-channels and judge, and of the
 	// fingerprint of each profile it serves and of each name it serves behind the proxy
 	// (Secret.ProfileDigest): equal versions are equal policies. A request records
 	// the version it was decided under, so a live grant is re-evaluated only once the policy
@@ -995,13 +1035,10 @@ func (s *Set) ProfilesOf(source string) []string { return s.profiles.Of(source) 
 func (s *Set) ProxyRules() proxyrules.Rules { return s.rules }
 
 // Kinds is the kinds the profiles file declares, in the file's order (Profiles.Kinds), which GET
-// /v1/settings lists: the kinds a secret's proxy tag or a profile's proxy string may name. It holds
-// neither the kind a file that declares none serves each transitional proxy block behind
-// (readsBlocks) nor a dpop block's inline rule, which ProxyRules holds beside them, so it is empty
-// for a set of a file that declares no kind. It is built once with the set, as ProxyRules is, so a
-// set of a file that holds kinds and no profile, which the profiles' apply answers as it was, names
-// them too; a set NewSet builds, outside a load, has none. The answer is the set's own and is
-// never changed.
+// /v1/settings lists: the kinds a secret's proxy tag or a profile's proxy string may name. It is
+// built once with the set, as ProxyRules is, so a set of a file that holds kinds and no profile
+// names them too; a set NewSet builds, outside a load, has none. The answer is the set's own and
+// is never changed.
 func (s *Set) Kinds() []proxyrules.Kind { return s.kinds }
 
 // ValueVersion is the version of the type secret name's value as s lists it, and "" for a name s
@@ -1119,11 +1156,27 @@ func NewSet(secrets map[string]Secret) *Set {
 		default:
 			fmt.Fprintf(digest, "%s\t%s\t%s\t%s\t%s\t%s%s%s%s%s%s\n", s.secret.Name, s.secret.Owner, s.secret.Tier, s.secret.Source, s.secret.MaxGrant, s.secret.GitHubOwners, requesters, scopes, admin, projectTags, judge)
 		}
-		if s.secret.ProfileDigest != "" && (s.secret.Profile != nil || s.secret.Proxy != "") {
+		if s.secret.RequesterRole != "" {
+			fmt.Fprintf(digest, "%s\trequester-role=%s\n", s.secret.Name, s.secret.RequesterRole)
+		}
+		if s.secret.ProfileDigest != "" && (s.secret.Profile != nil || s.secret.Proxy != "" || s.secret.OneLiveToken) {
 			fmt.Fprintf(digest, "%s\tprofile=%s\n", s.secret.Name, s.secret.ProfileDigest)
 		}
 	}
 	return &Set{Version: hex.EncodeToString(digest.Sum(nil)), Secrets: secrets}
+}
+
+// ValidRequesterRole reports whether role is one placement label in a source tag or broker setting.
+func ValidRequesterRole(role string) bool {
+	return record.ValidService(role) && role[0] != '-' && role[len(role)-1] != '-'
+}
+
+func requesterRoleDigest(digest, role string) string {
+	if role == "" {
+		return digest
+	}
+	sum := sha256.Sum256([]byte(digest + "\trequester-role=" + role))
+	return hex.EncodeToString(sum[:])
 }
 
 // ServiceOwned reports whether the set serves name as a registered service's secret. Who is a

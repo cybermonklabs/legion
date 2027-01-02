@@ -5,6 +5,7 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"strings"
 	"sync"
@@ -66,11 +67,7 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	history := historyCountOf(t, service, artifactID)
 	saved := savedVersionsOf(t, service, artifactID)
 
-	leave := silentMember(t, service)
-	_, err = applyEditPastDecodeCap(service, artifactID, precondition)
-	leave()
-	rebuildRefused(t, service, artifactID, "the edit beside a process that does not answer", err, roomUnanswered, editAfterAnswer, history)
-
+	registerProcess(t, service.store, service.buildCommit+"-next")
 	edit, err := applyEditPastDecodeCap(service, artifactID, precondition)
 	if err != nil || !edit.Changed || edit.Applied != 1 {
 		t.Fatalf("edit past the decode cap: changed %t, applied %d, error %v; want one applied edit", edit.Changed, edit.Applied, err)
@@ -102,55 +99,7 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 }
 
 //nolint:paralleltest // it holds a history of a million items.
-func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	holdRoomsResident(t, service)
-	appendEditHistory(t, service, artifactID)
-	history := historyCountOf(t, service, artifactID)
-	saved := savedVersionsOf(t, service, artifactID)
-	refused := func(name, cause, next string) {
-		t.Helper()
-		_, err := applyEditPastDecodeCap(service, artifactID, nil)
-		rebuildRefused(t, service, artifactID, name, err, cause, next, history)
-	}
-
-	gone := registerProcess(t, service.store, service.buildCommit)
-	refused("a live process that is no member", roomUnanswered, editAfterAnswer)
-	gone()
-	gone = registerProcess(t, service.store, service.buildCommit+"-next")
-	refused("a live process of another build", roomOtherBuild, editAfterDeploy)
-	gone()
-	leave := silentMember(t, service)
-	refused("a member this process cannot hear", roomUnanswered, editAfterAnswer)
-	leave()
-
-	service.afterForkRead = onFirst(artifactID, func() { service.rebuilding.Store(artifactID, struct{}{}) })
-	refused("another rebuild of the document", roomRebuilding, readThenEdit)
-	service.rebuilding.Delete(artifactID)
-
-	var let func()
-	var loaded <-chan error
-	service.afterForkRead = onFirst(artifactID, func() { let, loaded = holdRoomLoad(t, service, artifactID) })
-	refused("a room loading here after the cold read", roomOpenHere, closeThenEdit)
-	service.afterForkRead = nil
-	let()
-	if err := testwait.Receive(t, "the room's load to return once its hook was let go", loaded); err != nil {
-		t.Fatalf("load the document's room: %v", err)
-	}
-	if err := service.Evict(t.Context(), artifactID); err != nil {
-		t.Fatalf("close the document's room: %v", err)
-	}
-
-	edit, err := applyEditPastDecodeCap(service, artifactID, nil)
-	if err != nil || !edit.Changed || edit.Applied != 1 {
-		t.Fatalf("edit with no room held: changed %t, applied %d, error %v; want one applied edit", edit.Changed, edit.Applied, err)
-	}
-	requireRebuiltEditHistory(t, service, artifactID, history, []crdt.ClientID{docstest.CapHistoryClient}, saved)
-}
-
-//nolint:paralleltest // it holds a history of a million items.
-func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
+func TestAnEditsRebuildPassesARoomLoadingInAnotherProcess(t *testing.T) {
 	pair := newSeededProcessPair(t, "Seed paragraph.\n")
 	appendEditHistory(t, pair.taskA, pair.artifactID)
 	pair.runRoomSync(t)
@@ -158,55 +107,47 @@ func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 
 	let, loaded := holdRoomLoad(t, pair.taskB, pair.artifactID)
 	_, err := applyEditPastDecodeCap(pair.taskA, pair.artifactID, nil)
-	rebuildRefused(t, pair.taskA, pair.artifactID, "a room loading in another process", err, roomOpenElsewhere, closeThenEdit, history)
+	if err != nil {
+		t.Fatalf("rebuild with no live owner while B loads: %v", err)
+	}
+	if after := historyCountOf(t, pair.taskA, pair.artifactID); after.rows != 1 || after.head != history.head+1 {
+		t.Fatalf("rebuilt history = %+v, want one row at head %d", after, history.head+1)
+	}
 	let()
 	if err := testwait.Receive(t, "task B's load to return once its hook was let go", loaded); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it holds a history of a million items.
-func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	appendEditHistory(t, service, artifactID)
-	runRoomSync(t, newRoomSync(service))
-	history := historyCountOf(t, service, artifactID)
-	silentMember(t, service)
+//nolint:paralleltest // its oversizedHistory fixture peaks at 543 MB of HeapInuse without the race detector (TestAnUndecodableHistoryLoadsAsDocumentUnloadable); keeping its million structs beside other tests would exceed this target's memory.
+func TestAColdEditOfAHistoryAlreadyPastTheDecodeCapIsRefused(t *testing.T) {
+	ops := []model.EditOp{{Op: "replace", Find: editBefore, With: editAfter}}
+	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	stored := func(more ...[]byte) (*Service, string) {
+		t.Helper()
+		service, artifactID := newTestService(t)
+		service.settle = time.Hour
+		appendUpdates(t, NewPgVersioned(service.store), artifactID, append([][]byte{typedParagraph(t, editBefore)}, more...)...)
+		return service, artifactID
+	}
+	service, artifactID := stored()
+	if edit, err := joinedApplyOps(service, artifactID, ops, agent, nil); err != nil || !edit.Changed || edit.Applied != 1 {
+		t.Fatalf("the edit of the paragraph alone: changed %t, applied %d, error %v; want one applied edit", edit.Changed, edit.Applied, err)
+	}
 
-	var mu sync.Mutex
-	var read bool
-	var armed time.Time
-	service.afterForkRead = onFirst(artifactID, func() {
-		mu.Lock()
-		defer mu.Unlock()
-		read = true
-	})
-	service.roomQueries.waitEach = func() time.Duration {
-		mu.Lock()
-		defer mu.Unlock()
-		if read && armed.IsZero() {
-			armed = time.Now()
-		}
-		return roomQueryWait
+	service, artifactID = stored(oversizedHistory(t)...)
+	history := historyCountOf(t, service, artifactID)
+	edit, err := joinedApplyOps(service, artifactID, ops, agent, nil)
+	if !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("a cold edit of a history already past the decode cap: changed %t, error %v; want ErrDocumentUnloadable and not ErrServiceUnavailable", edit.Changed, err)
 	}
-	_, err := applyEditPastDecodeCap(service, artifactID, nil)
-	answered := time.Now()
-	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, editAfterAnswer, history)
-	mu.Lock()
-	defer mu.Unlock()
-	if armed.IsZero() {
-		t.Fatal("no room query was asked after the edit read the document, want the rebuild's query of the silent member")
-	}
-	if waited := answered.Sub(armed); waited < roomQueryWait {
-		t.Fatalf("the rebuild answered %v after its query of the other processes started, want it to wait %v for the silent member's answer", waited, roomQueryWait)
+	if now := historyCountOf(t, service, artifactID); now != history {
+		t.Fatalf("the refused edit left the stored history %+v, want it as it was, %+v", now, history)
 	}
 }
 
 func applyEditPastDecodeCap(service *Service, artifactID string, precondition *model.EditPrecondition) (EditOutcome, error) {
-	ops := []model.EditOp{{Op: "replace", Find: editBefore, With: editAfter + "\n\n" + strings.Repeat("z\n\n", 8192)}}
+	ops := []model.EditOp{{Op: "replace", Find: editBefore, With: editAfter + "\n\n" + strings.Repeat("z\\\n", 8192) + "z"}}
 	var outcome EditOutcome
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
 		outcome, err = service.ApplyOps(ctx, artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, precondition)

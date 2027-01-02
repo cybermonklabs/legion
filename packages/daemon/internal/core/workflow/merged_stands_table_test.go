@@ -3,6 +3,7 @@ package workflow
 import (
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ var (
 
 func msATask(pull string) Task {
 	return Task{ID: "a", Line: []LineStep{msImplStep("i")}, At: 1, State: TaskPassed, PassedHead: "a1", JoinedHead: "a1",
-		JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, ReadComparedKnown: true, PullState: pull, PullHead: "a1"}
+		JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, PullState: pull, PullHead: "a1"}
 }
 
 func msCIntegration() Task {
@@ -66,7 +67,7 @@ func msImplementing(pull string, line []LineStep, place int64, role, claim strin
 	s.Attests = attests
 	s.PullRequest = msOwnPull(pull, "m", "m1")
 	s.Tasks = []Task{{ID: "m", Line: line, At: 2, State: TaskRunning, PassedHead: "m1", JoinedHead: "m1",
-		JoinedInputs: []Input{{Key: "head:m", Head: "m1"}}, ReadComparedKnown: true, PullState: pull, PullHead: "m1"}}
+		JoinedInputs: []Input{{Key: "head:m", Head: "m1"}}, PullState: pull, PullHead: "m1"}}
 	s.Runs = []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true},
 		{Task: "m", Place: place, Role: role, Claim: claim, Entry: 1, Given: true}}
 	s.Rows = []Row{{Task: "m", Place: 1, Role: Implementer, Commit: "m1", Completed: 50},
@@ -96,7 +97,7 @@ func msStaleJoin(iState TaskState, pull string) State {
 	s.PullRequest = msOwnPull(PullRequestOpen, "a", "a2")
 	s.Tasks = []Task{
 		{ID: "a", Line: []LineStep{msImplStep("i")}, At: 1, State: TaskPassed, PassedHead: "a2", JoinedHead: "a2",
-			JoinedInputs: []Input{{Key: "head:a", Head: "a2"}}, ReadComparedKnown: true, PullState: PullRequestOpen, PullHead: "a2"},
+			JoinedInputs: []Input{{Key: "head:a", Head: "a2"}}, PullState: PullRequestOpen, PullHead: "a2"},
 		{ID: "i", Line: []LineStep{msTestStep}, At: 1, State: iState, Needs: []string{"a"}, PassedHead: "i1", JoinedHead: "i1",
 			JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: pull, PullHead: "i1"}}
 	s.Runs = []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 2, Given: true},
@@ -106,7 +107,7 @@ func msStaleJoin(iState TaskState, pull string) State {
 
 func msDoneInput(id, claim, head, pull string) Task {
 	return Task{ID: id, Line: []LineStep{msImplStep(claim)}, At: 1, State: TaskDone, PassedHead: head, JoinedHead: head,
-		JoinedInputs: []Input{{Key: "head:" + id, Head: head}}, ReadComparedKnown: true, PullState: pull}
+		JoinedInputs: []Input{{Key: "head:" + id, Head: head}}, PullState: pull}
 }
 
 func msLaterPass(input, attester string, position int64, head, readHead string) Attestation {
@@ -119,7 +120,7 @@ func msNoFailed(tPull, aPull string) State {
 	s.PullRequest = msOwnPull(PullRequestOpen, "t", "t1")
 	s.Tasks = []Task{msDoneInput("a", "ia", "a1", aPull), msDoneInput("c", "ic", "c1", aPull),
 		{ID: "t", Line: []LineStep{msTestStep}, At: 1, State: TaskRunning, Needs: []string{"a", "c"}, JoinedHead: "t0",
-			JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}, JoinAttempt: 1, PullState: tPull, PullHead: "t1"}}
+			JoinedInputs: []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, JoinAttempt: 1, PullState: tPull, PullHead: "t1"}}
 	s.Runs = []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "ia", Entry: 1, Given: true},
 		{Task: "c", Place: 1, Role: Implementer, Claim: "ic", Entry: 1, Given: true},
 		{Task: "t", Place: 1, Role: Tester, Claim: "t", Entry: 1, Given: true}}
@@ -129,8 +130,6 @@ func msNoFailed(tPull, aPull string) State {
 
 func msTReport() Report {
 	r := msTesterReport("t", "t1", []string{"a", "c"})
-	r.Read = AttestationRead{Task: "t", Position: 1, Entry: 1, Attempt: 1, Head: "t1",
-		Inputs: []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}}
 	return r
 }
 
@@ -153,7 +152,7 @@ func msLateTwo() State {
 	s := msBase()
 	s.PullRequest = msOwnPull(PullRequestOpen, "c", "c1")
 	b := Task{ID: "b", Line: []LineStep{msImplStep("ib")}, At: 1, State: TaskRunning, Pass: 1, PassedHead: "b1",
-		JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}}, ReadComparedKnown: true, PullState: PullRequestOpen,
+		JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}}, PullState: PullRequestOpen,
 		PullHead: "b1"}
 	c := msCIntegration()
 	c.Needs, c.JoinedInputs, c.Wait = []string{"a", "b"}, []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}, WaitAttestation
@@ -187,7 +186,7 @@ func msWaitingAt(id string, line []LineStep, at int64, pullHead string, row Row)
 	s := msBase()
 	s.PullRequest = msOwnPull(PullRequestMerged, id, pullHead)
 	s.Tasks = []Task{{ID: id, Line: line, At: at, State: TaskRunning, Wait: WaitAttestation, PassedHead: "x1", JoinedHead: "x1",
-		PullState: PullRequestMerged, PullHead: pullHead}}
+		PullState: PullRequestMerged, PullHead: pullHead, PullRepo: s.PullRequest.Repo, PullNumber: s.PullRequest.Number}}
 	s.Runs = []Run{{Task: id, Place: at, Role: row.Role, Claim: row.Claim, Entry: 1, Given: true}}
 	s.Rows = []Row{row}
 	return s
@@ -253,10 +252,75 @@ func msDefects(want ...Defect) func(t *testing.T, start, got State, effects []Ef
 	}
 }
 
+// msNamedHead reads the head a refusal of a completion at another head than the merged one names.
+var msNamedHead = regexp.MustCompile(`complete again with a report whose head is ([0-9a-z]+)\.`)
+
+// msFollowsNamedRoute checks the refusal of an implementer's completion at another head than its task's merged pull
+// request: the refusal is the words given and records nothing, it names no stop_task and no plan version without the
+// task, which register_plan refuses for a task with implementation work, and it names the merged head. It then follows
+// the refusal. A completion at another head than the named one is refused again, and a completion at the named head
+// moves the task to the step after it, whose run carries that head.
+func msFollowsNamedRoute(words string, followed []string) func(t *testing.T, start, got State, effects []Effect) {
+	return func(t *testing.T, start, got State, effects []Effect) {
+		t.Helper()
+		msRefusedUnchanged(words)(t, start, got, effects)
+		if len(effects) != 1 || effects[0].Kind != EffectRefuse {
+			t.Fatalf("the step emitted %+v, want one refusal", effects)
+		}
+		refusal := effects[0].Refuse
+		if refusal.Status != 409 || refusal.Code != "HANDOFF_NO_PULL_REQUEST" {
+			t.Errorf("the refusal is %d %s, want 409 HANDOFF_NO_PULL_REQUEST", refusal.Status, refusal.Code)
+		}
+		for _, forbidden := range []string{"stop_task", "in its place"} {
+			if strings.Contains(refusal.Words, forbidden) {
+				t.Errorf("the refusal directs to the plan edit register_plan refuses for a task with implementation work (%q): %s", forbidden, refusal.Words)
+			}
+		}
+		if !strings.Contains(refusal.Words, "keeps task m in the plan") {
+			t.Errorf("the refusal does not keep task m in the plan: %s", refusal.Words)
+		}
+		named := msNamedHead.FindStringSubmatch(refusal.Words)
+		if named == nil || named[1] != start.PullRequest.Head {
+			t.Fatalf("the refusal names the head %v, want the merged head %s: %s", named, start.PullRequest.Head, refusal.Words)
+		}
+		other := msImplementerReport()
+		other.Key, other.Commit = "impl-other", "m2"
+		again, otherEffects := Step(got, NewReport(205, other))
+		if dump := mergedStandsDump(again, otherEffects); !slices.Equal(dump, []string{
+			"task m: at=1 state=running wait= pass=0 pull= joinAttempt=0", "effect refuse 409 HANDOFF_NO_PULL_REQUEST"}) {
+			t.Errorf("the completion at m2, a head the refusal does not name, answered\n  %s\nwant the same refusal", strings.Join(dump, "\n  "))
+		}
+		next := msImplementerReport()
+		next.Key, next.Commit = "impl-named", named[1]
+		moved, movedEffects := Step(again, NewReport(210, next))
+		if dump := mergedStandsDump(moved, movedEffects); !slices.Equal(dump, followed) {
+			t.Errorf("the completion at the named head %s answered\n  %s\nwant\n  %s", named[1], strings.Join(dump, "\n  "), strings.Join(followed, "\n  "))
+		}
+		var ended, owed bool
+		for _, e := range movedEffects {
+			switch e.Kind {
+			case EffectEndStep:
+				ended = e.Step.Task == "m" && e.Step.Place == 1 && e.Step.Role == Implementer && e.Step.Result == ResultPassed && e.Step.Commit == named[1]
+			case EffectOweTask:
+				owed = e.Owe.Task == "m" && e.Owe.Place == 2 && e.Owe.Role == Tester && e.Owe.Report.Head == named[1]
+			}
+		}
+		if !ended || !owed {
+			t.Errorf("the completion at %s emitted %+v, want step 1 of task m ended passed at %s and step 2 owed with that head", named[1], movedEffects, named[1])
+		}
+		if row, ok := rowOf(moved.Rows, "m", 1, Implementer); !ok || row.Commit != named[1] || row.Completed != 210 {
+			t.Errorf("the implementer's row of task m is %+v (found %t), want the completion at %s at 210", row, ok, named[1])
+		}
+	}
+}
+
 const (
 	msFailureOnMainA  = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task c's step, and every task that step fails, [a], counts as merged, so no return can take that work back. Nothing was sent back. Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass."
-	msFailureOnMainM  = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task m's step, and every task that step fails, [m], counts as merged, so no return can take that work back. Nothing was sent back. Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass."
+	msFailureOnMainM  = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task m's step, and every task that step fails, [m], counts as merged, so no return can take that work back. Nothing was sent back. Complete this step: Legion records a defect of the issue, which the issue's next change carries, and the step goes on as after a pass. Send no failed_tasks unless this step reads another task's work and that work failed."
 	msLinkedUndecided = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task c's step, and task c's own pull request holds no review decision of this round, so the request names no task that step fails. Nothing was recorded. Review task c's own pull request: approve it, or request changes there and name the tasks that fail."
+	msMergedOtherHead = "pull request o/r#12 of task m is merged at head m0, not at this completion's commit m1, so this completion cannot move the task; nothing was recorded. " +
+		"That merge is task m's work, and only a completion at m0 moves the task: complete again with a report whose head is m0. " +
+		"If m0 lacks work of yours, tell your architect what it lacks: it keeps task m in the plan and gives a later plan version that adds a task for that work."
 )
 
 func TestMergedStandsTable(t *testing.T) {
@@ -293,8 +357,9 @@ func TestMergedStandsTable(t *testing.T) {
 			start: msIntegration(PullRequestMerged, msDecision(DecisionChangesRequested, "c1"), nil),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
-				"effect record_defect", "effect read_attestations", "effect end_step task=c result=failed returnedTo=0"},
+				"task c: at=2 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
+				"effect record_defect", "effect owe_task task=c place=2", "effect open", "effect notice",
+				"effect end_step task=c result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "a", Role: Reviewer, Head: "c1", Why: "Step 1 (reviewer) of task c of L-7 failed task a, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-rev): review"})},
 		{name: "row8_a_late_path", start: msCaseALate(), event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
@@ -349,7 +414,7 @@ func TestMergedStandsTable(t *testing.T) {
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			event: NewSettle(300),
 			want: []string{"task x: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0", "effect notice",
-				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"}},
+				"effect end_step task=x result=passed returnedTo=0"}},
 		{name: "site1_go_only_review_hold_merged_merges",
 			start: msWaitingAt("x", []LineStep{msImplStep("i"), msReviewStep, msMergeStep}, 2, "x2",
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
@@ -359,16 +424,15 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site2a_t_merged", start: msNoFailed(PullRequestMerged, ""), event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull= joinAttempt=0",
-				"task t: at=1 state=passed wait= pass=0 pull=merged joinAttempt=1", "evidence a<-t pass", "evidence c<-t pass",
-				"effect record_defect", "effect notice", "effect end_step task=t result=failed returnedTo=0", "effect read_attestations"},
+				"task t: at=1 state=done wait= pass=0 pull=merged joinAttempt=1", "evidence a<-t pass", "evidence c<-t pass",
+				"effect record_defect", "effect notice", "effect end_step task=t result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "t", Role: Tester, Head: "t1", Why: "Step 1 (tester) of task t of L-7 failed task t, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"})},
 		{name: "site2b_inputs_merged", start: msNoFailed(PullRequestOpen, PullRequestMerged), event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
-				"task t: at=1 state=passed wait= pass=0 pull=open joinAttempt=1", "evidence a<-t pass", "evidence c<-t pass",
-				"effect record_defect", "effect record_defect", "effect notice", "effect end_step task=t result=failed returnedTo=0",
-				"effect read_attestations"},
+				"task t: at=1 state=done wait= pass=0 pull=open joinAttempt=1", "evidence a<-t pass", "evidence c<-t pass",
+				"effect record_defect", "effect record_defect", "effect notice", "effect end_step task=t result=failed returnedTo=0"},
 			also: msDefects(
 				Defect{Task: "a", Role: Tester, Head: "t1", Why: "Step 1 (tester) of task t of L-7 failed task a, " +
 					"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"},
@@ -455,8 +519,13 @@ func TestMergedStandsTable(t *testing.T) {
 			event: NewReport(200, msImplementerReport()),
 			want: []string{"task m: at=1 state=running wait= pass=0 pull= joinAttempt=0",
 				"effect refuse 409 HANDOFF_NO_PULL_REQUEST"},
-			also: msRefusedUnchanged("pull request o/r#12 of task m is merged at head m0, not at this completion's commit m1, so this completion cannot move the task; nothing was recorded. " +
-				"If m0 holds your work, complete again with a report whose head is m0; otherwise tell your architect what m0 lacks: it stops task m with stop_task, then gives a plan version with a new task in its place for that work.")},
+			also: msRefusedUnchanged(msMergedOtherHead)},
+		{name: "site_i_go_only_merged_other_head_follows_named_route", start: msImplementer(msOwnPull(PullRequestMerged, "m", "m0"), ""),
+			event: NewReport(200, msImplementerReport()),
+			want: []string{"task m: at=1 state=running wait= pass=0 pull= joinAttempt=0",
+				"effect refuse 409 HANDOFF_NO_PULL_REQUEST"},
+			also: msFollowsNamedRoute(msMergedOtherHead, []string{"task m: at=2 state=running wait= pass=0 pull= joinAttempt=0",
+				"effect owe_task task=m place=2", "effect open", "effect notice", "effect end_step task=m result=passed returnedTo=0"})},
 		{name: "site_i_go_only_merged_own_head_applies", start: msImplementer(msOwnPull(PullRequestMerged, "m", "m1"), ""),
 			event: NewReport(200, msImplementerReport()),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull= joinAttempt=0",

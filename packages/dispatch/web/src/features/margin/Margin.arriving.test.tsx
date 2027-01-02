@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Comment, IssueDetails } from "@legion/contracts";
 import { hashKey, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   BODY,
@@ -17,9 +17,9 @@ import {
   threadA,
   threadB,
 } from "../../__tests__/draft-matrix-fixture";
+import { pressHeld } from "../../__tests__/held-press";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
-import type { Comment, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { buildIssuePath } from "../refs/page-routes";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
@@ -66,6 +66,7 @@ function Page(): ReactNode {
 
 interface Drawn {
   readonly answer: (key: string, comments: readonly Comment[]) => Promise<void>;
+  readonly issueReads: () => number;
   readonly refuse: (key: string, error: unknown) => Promise<void>;
   readonly restore: () => void;
   readonly user: UserEvent;
@@ -77,7 +78,11 @@ interface HeldRead {
   readonly resolve: (comments: Comment[]) => void;
 }
 
-function drawPage(queryClient: QueryClient, issueRead?: unknown): Drawn {
+function drawPage(
+  queryClient: QueryClient,
+  issueRead?: unknown,
+  issueAnswers: readonly (() => Promise<IssueDetails>)[] = []
+): Drawn {
   const reads = new Map<string, HeldRead>();
   const read = (key: string) => {
     const known = reads.get(key);
@@ -89,7 +94,10 @@ function drawPage(queryClient: QueryClient, issueRead?: unknown): Drawn {
   const listComments = spyOn(api, "listCommentThreads").mockImplementation(async (key) =>
     commentThreadPage(await read(key).promise)
   );
+  const answers = [...issueAnswers];
   const getIssue = spyOn(api, "getIssue").mockImplementation(async (key: string) => {
+    const next = answers.shift();
+    if (next !== undefined) return next();
     if (issueRead !== undefined) throw issueRead;
     return key === secondIssue.key ? secondIssue : issue;
   });
@@ -107,6 +115,7 @@ function drawPage(queryClient: QueryClient, issueRead?: unknown): Drawn {
     answer: async (key, comments) => {
       await act(async () => read(key).resolve([...comments]));
     },
+    issueReads: () => getIssue.mock.calls.length,
     refuse: async (key, error) => {
       await act(async () => read(key).reject(error));
     },
@@ -131,6 +140,19 @@ function threadsUnread(): QueryClient {
   );
   return queryClient;
 }
+
+const UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "down" });
+
+function issueUnread(): QueryClient {
+  const queryClient = threadsUnread();
+  queryClient.removeQueries({ queryKey: ["issue", issue.key] });
+  queryClient.setQueryDefaults(["issue"], { retryDelay: 0 });
+  return queryClient;
+}
+
+const unavailableOnEachTry = Array.from({ length: 3 }, () => async (): Promise<IssueDetails> => {
+  throw UNAVAILABLE;
+});
 
 function busy(): string | null {
   const sheet = screen.queryByTestId("margin-sheet");
@@ -253,9 +275,7 @@ test("the margin clears its aria-busy when the document's threads read fails", a
 });
 
 test("the margin is never aria-busy when the issue read fails, since it has no document to arrive on", async () => {
-  const queryClient = threadsUnread();
-  queryClient.removeQueries({ queryKey: ["issue", issue.key] });
-  const page = drawPage(queryClient, new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+  const page = drawPage(issueUnread(), UNAVAILABLE);
   try {
     await screen.findByText("Could not load this issue's margin.");
     expect({
@@ -340,5 +360,49 @@ test("an arrival that throws leaves nothing aria-busy: the margin's error bounda
   } finally {
     page.restore();
     get.mockRestore();
+  }
+});
+
+const noDocument: IssueDetails = { ...issue, artifacts: [], primary_artifact_id: "" };
+
+test("the margin's Retry of its issue read keeps the focus, refuses a second press and says it is busy while the read runs", async () => {
+  const queryClient = issueUnread();
+  const retried = Promise.withResolvers<IssueDetails>();
+  const page = drawPage(queryClient, undefined, [
+    async () => noDocument,
+    ...unavailableOnEachTry,
+    () => retried.promise,
+  ]);
+  try {
+    await waitFor(() => expect(page.issueReads()).toBe(1));
+    await act(async () => queryClient.invalidateQueries({ queryKey: ["issue", issue.key] }));
+    const sheet = screen.getByTestId("margin-sheet");
+    await within(sheet).findByText("Could not load this issue's margin.");
+    expect(page.issueReads()).toBe(4);
+    const retry = within(sheet).getByRole("button", { name: "Retry" });
+    await pressHeld(page.user, retry, { name: "Retry", sent: () => page.issueReads() - 4 });
+    expect(retry).toHaveAccessibleName("Retrying…");
+  } finally {
+    await act(async () => retried.resolve(noDocument));
+    page.restore();
+  }
+});
+
+test("the margin's Retry of a first issue read that failed hands the focus on when its press takes the error away", async () => {
+  const retried = Promise.withResolvers<IssueDetails>();
+  const page = drawPage(issueUnread(), undefined, [...unavailableOnEachTry, () => retried.promise]);
+  try {
+    const sheet = await screen.findByTestId("margin-sheet");
+    await within(sheet).findByText("Could not load this issue's margin.");
+    const retry = within(sheet).getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await page.user.keyboard("{Enter}");
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    expect(page.issueReads()).toBe(4);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.isConnected).toBe(true);
+  } finally {
+    await act(async () => retried.resolve(noDocument));
+    page.restore();
   }
 });

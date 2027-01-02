@@ -18,7 +18,7 @@ type pauseLine struct {
 
 func pauseLines() []pauseLine {
 	return []pauseLine{
-		{name: "the catch-up after a pause", match: "insert into project_pause_stops",
+		{name: "fresh pause creates no catch-up stop",
 			line: "pause: the catch-up asked the stop of live roles the pause's transaction did not name",
 			seed: func(t *testing.T) (*pauseRig, func(*store.Store) error, func() bool) {
 				r := newPauseRig(t)
@@ -33,12 +33,12 @@ func pauseLines() []pauseLine {
 					},
 					func() bool { return len(r.stops(held.ID, claim.RoleImplementer)) == 1 }
 			}},
-		{name: "the boot's ask of a live role's stop", match: "insert into project_pause_stops",
+		{name: "boot creates no stop of a live role",
 			line: "pause: the boot asked the stop of the live roles the project's pause has not stopped",
 			seed: func(t *testing.T) (*pauseRig, func(*store.Store) error, func() bool) {
 				r := newPauseRig(t)
 				held := r.pauseLegion()
-				if err := r.st.PutClaim(r.ctx, r.claim(claim.RoleImplementer, supervise.StateIdle)); err != nil {
+				if _, err := r.st.PutClaim(r.ctx, r.claim(claim.RoleImplementer, supervise.StateIdle)); err != nil {
 					t.Fatalf("seed the implementer's claim: %v", err)
 				}
 				return r, func(st *store.Store) error {
@@ -64,7 +64,7 @@ func pauseLines() []pauseLine {
 						return r.count(`select count(*) from outbox where payload->>'op' = 'pause_stop' and next_at > now()`) == 0
 					}
 			}},
-		{name: "a stop row the executor ends", match: "update project_pause_stops",
+		{name: "the executor cancels a legacy stop", match: "update project_pause_stops",
 			line: "outbox pause stop ended its stop row",
 			seed: func(t *testing.T) (*pauseRig, func(*store.Store) error, func() bool) {
 				r := newPauseRig(t, claim.RoleTester)
@@ -80,7 +80,7 @@ func pauseLines() []pauseLine {
 					},
 					func() bool {
 						stops := r.stops(held.ID, claim.RoleTester)
-						return len(stops) == 1 && stops[0] == (pauseStopRecord{end: store.PauseStopFailed})
+						return len(stops) == 1 && stops[0] == (pauseStopRecord{end: store.PauseStopCancelled})
 					}
 			}},
 	}
@@ -99,6 +99,15 @@ func TestAPauseLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits(t *te
 				t.Fatalf("lines before the owner ran = %d, want 0: the case proves nothing", got)
 			}
 			direct := r.st
+			if tc.match == "" {
+				if err := act(direct); err != nil {
+					t.Fatal(err)
+				}
+				if wrote() || lines() != 0 {
+					t.Fatalf("fresh Pause created a stop or a stop log:\n%s", r.logs.String())
+				}
+				return
+			}
 			faulted, fault := faultedStoreOf(t, direct)
 
 			fired := fault.Cut(tc.match, testdb.CutBeforeCommit)

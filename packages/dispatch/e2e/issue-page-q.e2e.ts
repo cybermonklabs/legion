@@ -31,6 +31,7 @@ import {
   DESKTOP,
   drawnRows,
   expectIssuePageDrawn,
+  expectOpeningLanded,
   expectRowGroups,
   expectRowLayouts,
   focusRow,
@@ -73,6 +74,7 @@ import {
   seedDecisionsLayout,
 } from "./issue-page-q";
 import { openSettledView, verificationBody } from "./issue-page-v";
+import { pressChord } from "./keyboard";
 import { expect, test } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { asUser } from "./users";
@@ -218,6 +220,7 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
     await page.setViewportSize(DESKTOP);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
     await expect
       .poll(
         async () => {
@@ -292,6 +295,7 @@ test("only a decision that changed a statement waits for review @phone", async (
     await page.setViewportSize(DESKTOP);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
     await unfoldEveryBranch(page);
     for (const block of [seeded.tiedToNote, seeded.untied]) {
       const row = await focusRow(page, id(block));
@@ -389,6 +393,7 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
 
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
     await expect
       .poll(
         async () => {
@@ -567,13 +572,11 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
 });
 
 async function expectTdReachesTheList(page: Page, key: string, at: string): Promise<void> {
-  await page.keyboard.press("t");
-  await page.keyboard.press("c");
+  await pressChord(page, "t", "c");
   await expect(page, `t c did not turn the Decisions view off ${at}`).toHaveURL(
     new RegExp(`${presetPath(key, "conversation")}$`)
   );
-  await page.keyboard.press("t");
-  await page.keyboard.press("d");
+  await pressChord(page, "t", "d");
   await expect(page, `t d did not turn the Decisions view on ${at}`).toHaveURL(
     new RegExp(`${presetPath(key, "decisions")}$`)
   );

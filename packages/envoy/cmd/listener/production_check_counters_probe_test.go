@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -25,6 +26,7 @@ type observedBucketWrite struct {
 
 type bucketWriteProbe struct {
 	nats.KeyValue
+	leader       bus.KeyValue
 	writes       atomic.Int64
 	conflicts    atomic.Int64
 	beforeUpdate func(string)
@@ -32,18 +34,31 @@ type bucketWriteProbe struct {
 	beforeSend   func(kind, key string) error
 	answer       func(observedBucketWrite) error
 	read         func(key string) error
+	readLeader   func(key string) error
 	mu           sync.Mutex
 	attempts     []bucketWriteAttempt
 }
 
+func (p *bucketWriteProbe) set(hook func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	hook()
+}
+
+func hookOf[Hook any](p *bucketWriteProbe, hook *Hook) Hook {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return *hook
+}
+
 func (p *bucketWriteProbe) write(kind, key string, value []byte, call func() (uint64, error)) (uint64, error) {
-	if kind == "Update" && p.beforeUpdate != nil {
-		p.beforeUpdate(key)
+	if beforeUpdate := hookOf(p, &p.beforeUpdate); kind == "Update" && beforeUpdate != nil {
+		beforeUpdate(key)
 	}
 	var revision uint64
 	var err error
-	if p.beforeSend != nil {
-		err = p.beforeSend(kind, key)
+	if beforeSend := hookOf(p, &p.beforeSend); beforeSend != nil {
+		err = beforeSend(kind, key)
 	}
 	outcome := "failed"
 	if err == nil {
@@ -61,27 +76,36 @@ func (p *bucketWriteProbe) write(kind, key string, value []byte, call func() (ui
 		p.conflicts.Add(1)
 	}
 	write := observedBucketWrite{kind, key, slices.Clone(value), revision}
-	if err == nil && p.answer != nil {
-		if err = p.answer(write); err != nil {
+	if answer := hookOf(p, &p.answer); err == nil && answer != nil {
+		if err = answer(write); err != nil {
 			outcome = "lost"
 		}
 	}
 	p.mu.Lock()
 	p.attempts = append(p.attempts, bucketWriteAttempt{write, outcome})
 	p.mu.Unlock()
-	if (outcome == "answered" || outcome == "lost") && p.after != nil {
-		p.after(write)
+	if after := hookOf(p, &p.after); (outcome == "answered" || outcome == "lost") && after != nil {
+		after(write)
 	}
 	return revision, err
 }
 
 func (p *bucketWriteProbe) Get(key string) (nats.KeyValueEntry, error) {
-	if p.read != nil {
-		if err := p.read(key); err != nil {
+	if read := hookOf(p, &p.read); read != nil {
+		if err := read(key); err != nil {
 			return nil, err
 		}
 	}
 	return p.KeyValue.Get(key)
+}
+
+func (p *bucketWriteProbe) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if p.readLeader != nil {
+		if err := p.readLeader(key); err != nil {
+			return nil, err
+		}
+	}
+	return p.leader.NewestFromLeader(ctx, key)
 }
 
 func (p *bucketWriteProbe) Put(key string, value []byte) (uint64, error) {
@@ -99,7 +123,7 @@ func (p *bucketWriteProbe) Delete(key string, opts ...nats.DeleteOpt) error {
 }
 
 func (p *bucketWriteProbe) wrap(kv bus.KeyValue) bus.KeyValue {
-	p.KeyValue = kv.Legacy()
+	p.KeyValue, p.leader = kv.Legacy(), kv
 	return bus.NewKeyValue(p, watchHandleFor(p, kv.WatchHandle()), kv.Streams())
 }
 

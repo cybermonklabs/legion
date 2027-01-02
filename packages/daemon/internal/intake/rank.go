@@ -6,10 +6,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+type RankOrder struct {
+	Project  string
+	Seq      int64
+	Revision int64
+	Keys     []string
+}
+
+func (RankOrder) namedIssue() (string, bool) { return "", false }
+
+// ProjectUpdated is a change of a project that gives no order. AsksReread is set where Dispatch names the order as changed
+// all the same: it can then have hidden an issue from the project, or shown it one, and it does not say which.
 type ProjectUpdated struct {
 	Project      string
 	Seq          int64
 	RankRevision *int64
+	AsksReread   bool
 }
 
 func (ProjectUpdated) namedIssue() (string, bool) { return "", false }
@@ -25,11 +37,12 @@ type ForeignIssue struct {
 func (ForeignIssue) namedIssue() (string, bool) { return "", false }
 
 type RankAsk struct {
-	ID                 uint64
-	Project            string
-	Returned, Starting []string
-	Holding            []string
-	Waiting            []string
+	ID                   uint64
+	Project              string
+	Returned, Starting   []string
+	Holding              []string
+	Waiting              []string
+	RecheckTaskAdmission bool
 }
 
 type RankDecisionRead struct {

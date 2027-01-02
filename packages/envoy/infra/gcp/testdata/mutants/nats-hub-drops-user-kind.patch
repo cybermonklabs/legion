@@ -1,0 +1,13 @@
+# nats-hub-drops-user-kind: the hub builds the grants for the entries in users but leaves their Kind unset.
+# package: ./infra/gcp/
+# must fail: TestTheHubSetsEachUsersKind
+--- a/packages/envoy/infra/core/hub_users.go
++++ b/packages/envoy/infra/core/hub_users.go
+@@ -68,6 +68,7 @@
+ 		if err != nil {
+ 			return Authorization{}, err
+ 		}
++		user.Kind = ""
+ 		auth.Users = append(auth.Users, user)
+ 	}
+ 	if l := args.Listener; l != nil {

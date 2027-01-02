@@ -9,66 +9,94 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The views 20261222201500_issue_state_spans_linear makes again, events.issue_state_spans and
-// events.issue_intervals, in memory that grows with an issue's state changes rather than with their
-// square. The reference for each is its quadratic text as the newest migration before it writes it
-// (quadraticMigrations): an applied migration's file does not change
-// (//packages/envoy:edited_migrations), so the test reads that text from the file and makes it
-// beside the store's view (quadraticView).
 var quadraticMigrations = map[string]string{
 	"issue_state_spans": "20261222150106_design_gate_stepless.up.sql",
 	"issue_intervals":   "20261222150341_check_attempts.up.sql",
 }
 
-// The linear views' rows equal the quadratic views' rows, compared as the whole multiset of each
-// issue's rows (EXCEPT ALL both ways), on the timeline fixture (TL-1 to TL-6: TL-2's phases, slot,
-// claims and wait, TL-3's claims after done) and on project MIX: five issues of 600 state events
-// each in an even mix of the six fields, whose changes share commit times in threes (ordered by
-// store, then sequence) and two in each fourth event (ordered by place), and MIX-9, whose changes
-// give each rule an edge (mixFill). Each issue is read alone, as the quadratic views take memory
-// that grows with the square of an issue's changes, beyond the test server's 819 MiB for a
-// project read whole. Each view's controls: the linear view made again with one rule broken gives
-// rows the quadratic view does not.
 func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
-	store := fixtureStore(t)
+	setupStart := time.Now()
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	seedStart := time.Now()
+	timelineIssues(t).send(store)
 	admin := store.Client(telemetrytest.Admin)
 	for _, statement := range mixFill {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("fill MIX: %v", err)
 		}
 	}
+	comparisonStart := time.Now()
+	t.Logf("store setup: %s; seed TL and MIX: %s", seedStart.Sub(setupStart), comparisonStart.Sub(seedStart))
 	// The columns that run to now read NULL, as each side reads now at its own moment.
 	columns := map[string]string{
 		"issue_state_spans": "*",
 		"issue_intervals":   "project, issue_key, issue_type, position, from_at, if(open, NULL, to_at), if(open, NULL, minutes), kind, segment, state, person, detail, ref, open",
 	}
-	// differ answers the linear view's rows of each issue of project, the quadratic view's rows it
-	// lacks and the rows it gives that the quadratic view does not, summed over the issues.
-	differ := func(t *testing.T, view, project string) (rows, missing, extra int) {
+	readRows := func(view, projection, where string, counts map[string]int) int {
 		t.Helper()
-		issues := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT DISTINCT issue_key FROM events.timeline_changes WHERE project = '"+project+"' ORDER BY issue_key"))
-		if len(issues) == 0 {
-			t.Fatalf("project %s has no issue", project)
+		answer := store.Query(t, telemetrytest.Admin, "SELECT "+projection+" FROM "+view+" WHERE "+where)
+		if answer == "" {
+			return 0
 		}
-		for _, issue := range issues {
-			read := func(name string) string {
-				return "SELECT " + columns[view] + " FROM events." + name + " WHERE project = '" + project + "' AND issue_key = '" + issue + "'"
-			}
-			linear, quadratic := read(view), read(view+"_quadratic")
-			rows += count(t, store, "SELECT count() FROM ("+linear+")")
-			missing += count(t, store, "SELECT count() FROM ("+quadratic+" EXCEPT ALL "+linear+")")
-			extra += count(t, store, "SELECT count() FROM ("+linear+" EXCEPT ALL "+quadratic+")")
+		rows := 0
+		for row := range strings.SplitSeq(answer, "\n") {
+			counts[row]++
+			rows++
+		}
+		return rows
+	}
+	differ := func(view, project string, want map[string]int) (rows, missing, extra int) {
+		t.Helper()
+		got := make(map[string]int, len(want))
+		rows = readRows("events."+view, columns[view], "project = '"+project+"'", got)
+		for row, n := range want {
+			missing += max(0, n-got[row])
+		}
+		for row, n := range got {
+			extra += max(0, n-want[row])
 		}
 		return rows, missing, extra
 	}
+	changedIssues := func(project string) []string {
+		t.Helper()
+		found := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT DISTINCT issue_key FROM events.timeline_changes WHERE project = '"+project+"' ORDER BY issue_key"))
+		if len(found) == 0 {
+			t.Fatalf("project %s has no issue with a timeline change", project)
+		}
+		return found
+	}
+	changedIssues("TL")
+	mixIssues := changedIssues("MIX")
+	columnTypes := func(table string) string {
+		t.Helper()
+		return store.Query(t, telemetrytest.Admin,
+			"SELECT name, type FROM system.columns WHERE database = 'events' AND table = '"+strings.TrimPrefix(table, "events.")+"' ORDER BY position")
+	}
+	mixQuadratic := make(map[string]map[string]int, len(columns))
 	for _, view := range []string{"issue_state_spans", "issue_intervals"} {
-		quadraticView(t, store, view)
+		quadratic := viewBeside(t, store, view, quadraticMigrations[view], "_quadratic")
+		wantTypes := columnTypes(quadratic)
+		if got := columnTypes("events." + view); wantTypes == "" || got != wantTypes {
+			t.Fatalf("events.%s columns and types: got %q, quadratic view has %q", view, got, wantTypes)
+		}
 		for _, project := range []string{"TL", "MIX"} {
-			rows, missing, extra := differ(t, view, project)
+			want := make(map[string]int)
+			where := "project = '" + project + "'"
+			if project == "MIX" {
+				for _, issue := range mixIssues {
+					readRows(quadratic, columns[view], where+" AND issue_key = '"+issue+"'", want)
+				}
+				mixQuadratic[view] = want
+			} else {
+				readRows(quadratic, columns[view], where, want)
+			}
+			rows, missing, extra := differ(view, project, want)
 			t.Logf("events.%s of %s: %d rows; %d of the quadratic view's rows missing, %d rows it lacks", view, project, rows, missing, extra)
 			if rows == 0 {
 				t.Errorf("events.%s of %s gives no row to compare", view, project)
@@ -89,19 +117,21 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 		{"issue_intervals", "keeps a claim state past its end", []string{"held.1 = e.1 AND held.5 > e.2", "held.1 = e.1"}},
 	} {
 		restore := changedView(t, store, control.view, control.replacements...)
-		_, missing, extra := differ(t, control.view, "MIX")
+		_, missing, extra := differ(control.view, "MIX", mixQuadratic[control.view])
 		t.Logf("control: events.%s that %s: %d of the quadratic view's rows missing, %d rows it lacks", control.view, control.what, missing, extra)
 		if missing == 0 && extra == 0 {
 			t.Errorf("control: events.%s that %s still gives the quadratic view's rows", control.view, control.what)
 		}
 		restore()
 	}
+	t.Logf("parity queries and controls: %s", time.Since(comparisonStart))
 }
 
-// One issue of LINUX-3996's shape, the issue production's refresh failed on (7,825 claim changes
-// over 4 roles, 11 phase changes, 1 slot change, on 2026-12-22), and the refresh over 20 of them
-// (claimsFill: 10,001 claim changes over 4 roles, 10 phase changes and 1 slot change each), on a
-// server of its own sized 4 GiB, so a query's own limit is what stops it:
+// TestTheRefreshStoresIssuesOfTenThousandClaimChanges: one issue of LINUX-3996's shape, the issue
+// production's refresh failed on (7,825 claim changes over 4 roles, 11 phase changes, 1 slot
+// change, on 2026-12-22), and the refresh over 20 of them (claimsFill: 10,001 claim changes over 4
+// roles, 10 phase changes and 1 slot change each), on a server of its own sized 4 GiB, so a query's
+// own limit is what stops it:
 //   - one issue's events.issue_state_spans and events.issue_intervals each read under
 //     max_memory_usage = 1,000,000,000, and so does its stored timeline (events.issue_timeline);
 //   - the refresh's own SELECT over the 20 issues reads under 2,000,000,000, its definer's limit in
@@ -111,86 +141,147 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 //     issue_intervals of one issue each fail under 1,000,000,000, and the refresh's SELECT with
 //     either quadratic view in place fails under 2,000,000,000 with ClickHouse's memory limit
 //     (code 241), as production's refresh did.
-func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
-	options := telemetrytest.EnvOptions()
-	options.ClickHouseMemory = linearViewsClickHouseMemory
-	store := telemetrytest.Start(t, options)
-	store.MigrateSchema(t)
-	holdTimelineRefreshes(t, store)
-	admin := store.Client(telemetrytest.Admin)
+//
+// The case runs in parts (claimChangesParts), in their order, on one store: each part goes on from
+// the store the part before it left (runCasePart), so each of the case's writes, reads and checks
+// runs once, as in one case.
+func TestTheRefreshStoresIssuesOfTenThousandClaimChangesReadsOneIssue(t *testing.T) {
+	runClaimChanges(t)
+}
+
+func TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticSpansControl(t *testing.T) {
+	runClaimChanges(t)
+}
+
+func TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticIntervalsControl(t *testing.T) {
+	runClaimChanges(t)
+}
+
+func TestTheRefreshStoresIssuesOfTenThousandClaimChangesSelects(t *testing.T) { runClaimChanges(t) }
+
+func TestTheRefreshStoresIssuesOfTenThousandClaimChangesRefreshes(t *testing.T) {
+	runClaimChanges(t)
+}
+
+const (
+	claimChangesIssue        = " WHERE project = 'CLM' AND issue_key = 'CLM-1'"
+	claimChangesReadLimit    = 1_000_000_000
+	claimChangesRefreshLimit = 2_000_000_000
+)
+
+// claimChanges is a part of TestTheRefreshStoresIssuesOfTenThousandClaimChanges and its store.
+type claimChanges struct {
+	t     *testing.T
+	store *telemetrytest.Store
+}
+
+// claimChangesParts are the case's parts, in their order, by test name.
+var claimChangesParts = []casePart[*claimChanges]{
+	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesReadsOneIssue", func(v *claimChanges) { v.fills(); v.readsOneIssue() }},
+	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticSpansControl", func(v *claimChanges) { v.selectsWithQuadratic("issue_state_spans") }},
+	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticIntervalsControl", func(v *claimChanges) { v.selectsWithQuadratic("issue_intervals") }},
+	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesSelects", (*claimChanges).selects},
+	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesRefreshes", (*claimChanges).refreshes},
+}
+
+var claimChangesLeft partsLeft[*claimChanges]
+
+func runClaimChanges(t *testing.T) {
+	t.Helper()
+	runCasePart(t, &claimChangesLeft, claimChangesParts, func(t *testing.T) *claimChanges { return &claimChanges{t: t} },
+		func(t *testing.T, v *claimChanges) {
+			v.t = t
+			t.Log("went on from the store the part before it left")
+		})
+}
+
+// fills makes the store, holds its timeline refreshes, and fills project CLM (claimsFill).
+func (v *claimChanges) fills() {
+	t := v.t
+	v.store = telemetrytest.Start(t, telemetrytest.EnvOptions())
+	v.store.MigrateSchema(t)
+	holdTimelineRefreshes(t, v.store)
+	admin := v.store.Client(telemetrytest.Admin)
 	for _, statement := range claimsFill {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("fill CLM: %v", err)
 		}
 	}
-	if got := count(t, store, "SELECT count() FROM events.legion_state_events WHERE project = 'CLM' AND issue_key = 'CLM-1'"); got != 10_012 {
+	if got := count(t, v.store, "SELECT count() FROM events.legion_state_events WHERE project = 'CLM' AND issue_key = 'CLM-1'"); got != 10_012 {
 		t.Fatalf("CLM-1 holds %d state events, want 10,012", got)
 	}
+}
 
-	const oneIssue = " WHERE project = 'CLM' AND issue_key = 'CLM-1'"
-	const readLimit, refreshLimit = 1_000_000_000, 2_000_000_000
+// readsOneIssue reads each linear view of CLM-1 under the read limit, and its quadratic control.
+func (v *claimChanges) readsOneIssue() {
+	t, store := v.t, v.store
 	for _, view := range []string{"issue_state_spans", "issue_intervals"} {
-		memory, err := readUnder(t, store, telemetrytest.Admin, "SELECT * FROM events."+view+oneIssue, readLimit)
+		memory, err := readUnder(t, store, telemetrytest.Admin, "SELECT * FROM events."+view+claimChangesIssue, claimChangesReadLimit)
 		if err != nil {
-			t.Errorf("events.%s of CLM-1 under max_memory_usage %d: %v", view, readLimit, err)
+			t.Errorf("events.%s of CLM-1 under max_memory_usage %d: %v", view, claimChangesReadLimit, err)
 		}
 		t.Logf("events.%s of CLM-1: %d bytes at its peak", view, memory)
-		quadratic := quadraticView(t, store, view)
-		memory, err = readUnder(t, store, telemetrytest.Admin, "SELECT * FROM "+quadratic+oneIssue, readLimit)
+		quadratic := viewBeside(t, store, view, quadraticMigrations[view], "_quadratic")
+		memory, err = readUnder(t, store, telemetrytest.Admin, "SELECT * FROM "+quadratic+claimChangesIssue, claimChangesReadLimit)
 		t.Logf("control: the quadratic events.%s of CLM-1: %d bytes at its peak, %v", view, memory, err)
-		if !telemetry.IsCode(err, 241) {
-			t.Errorf("control: the quadratic events.%s of CLM-1 under max_memory_usage %d answered %v, want its memory limit (code 241)", view, readLimit, err)
+		if !eventstoreaccess.IsCode(err, 241) {
+			t.Errorf("control: the quadratic events.%s of CLM-1 under max_memory_usage %d answered %v, want its memory limit (code 241)", view, claimChangesReadLimit, err)
 		}
 	}
+}
 
-	refresh := refreshSelect(t)
-	for _, view := range []string{"issue_state_spans", "issue_intervals"} {
-		restore := quadraticInPlace(t, store, view)
-		memory, err := readUnder(t, store, telemetrytest.Schema, refresh, refreshLimit)
-		t.Logf("control: the refresh's SELECT of the 20 issues with the quadratic events.%s: %d bytes at its peak, %v", view, memory, err)
-		if !telemetry.IsCode(err, 241) {
-			t.Errorf("control: the refresh's SELECT with the quadratic events.%s under max_memory_usage %d answered %v, want its memory limit (code 241)", view, refreshLimit, err)
-		}
-		restore()
+// selectsWithQuadratic reads the refresh's SELECT of the 20 issues with the quadratic view in
+// place, a control, under the refresh's limit, and puts the linear view back.
+func (v *claimChanges) selectsWithQuadratic(view string) {
+	t, store := v.t, v.store
+	restore := viewInPlace(t, store, view, quadraticMigrations[view])
+	memory, err := readUnder(t, store, telemetrytest.Schema, refreshSelect(t), claimChangesRefreshLimit)
+	t.Logf("control: the refresh's SELECT of the 20 issues with the quadratic events.%s: %d bytes at its peak, %v", view, memory, err)
+	if !eventstoreaccess.IsCode(err, 241) {
+		t.Errorf("control: the refresh's SELECT with the quadratic events.%s under max_memory_usage %d answered %v, want its memory limit (code 241)", view, claimChangesRefreshLimit, err)
 	}
-	memory, err := readUnder(t, store, telemetrytest.Schema, refresh, refreshLimit)
+	restore()
+}
+
+// selects reads the refresh's SELECT of the 20 issues with the linear views, after both controls,
+// under the refresh's limit.
+func (v *claimChanges) selects() {
+	t, store := v.t, v.store
+	memory, err := readUnder(t, store, telemetrytest.Schema, refreshSelect(t), claimChangesRefreshLimit)
 	if err != nil {
-		t.Fatalf("the refresh's SELECT of the 20 issues under max_memory_usage %d: %v", refreshLimit, err)
+		t.Fatalf("the refresh's SELECT of the 20 issues under max_memory_usage %d: %v", claimChangesRefreshLimit, err)
 	}
 	t.Logf("the refresh's SELECT of the 20 issues: %d bytes at its peak", memory)
-	if memory > refreshLimit/2 {
-		t.Errorf("the refresh's SELECT of the 20 issues used %d bytes at its peak, want at most %d (half its definer's limit)", memory, refreshLimit/2)
+	if memory > claimChangesRefreshLimit/2 {
+		t.Errorf("the refresh's SELECT of the 20 issues used %d bytes at its peak, want at most %d (half its definer's limit)", memory, claimChangesRefreshLimit/2)
 	}
+}
 
-	// The refresh itself, its definer held to production's limit.
-	if err := admin.Exec(t.Context(), "ALTER USER "+telemetrytest.Schema.User+" SETTINGS max_memory_usage = "+strconv.Itoa(refreshLimit)); err != nil {
+// refreshes runs the refresh itself, its definer held to production's limit, and reads CLM-1's
+// stored timeline under the read limit.
+func (v *claimChanges) refreshes() {
+	t, store := v.t, v.store
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER USER "+telemetrytest.Schema.User+" SETTINGS max_memory_usage = "+strconv.Itoa(claimChangesRefreshLimit)); err != nil {
 		t.Fatal(err)
 	}
-	refreshReads(t, store)
+	markRefreshReads(t, store)
 	refreshTimeline(t, store)
 	t.Logf("the refresh of the 20 issues: %d bytes at its peak", refreshPeak(t, store))
 	if got := count(t, store, "SELECT count() FROM events.issue_timeline_rows FINAL WHERE project = 'CLM' AND notEmpty(segments)"); got != 20 {
 		t.Errorf("the refresh stored segments of %d issues of CLM, want 20", got)
 	}
-	memory, err = readUnder(t, store, telemetrytest.Admin, "SELECT * FROM events.issue_timeline"+oneIssue, readLimit)
+	memory, err := readUnder(t, store, telemetrytest.Admin, "SELECT * FROM events.issue_timeline"+claimChangesIssue, claimChangesReadLimit)
 	if err != nil {
-		t.Errorf("events.issue_timeline of CLM-1 under max_memory_usage %d: %v", readLimit, err)
+		t.Errorf("events.issue_timeline of CLM-1 under max_memory_usage %d: %v", claimChangesReadLimit, err)
 	}
 	t.Logf("events.issue_timeline of CLM-1: %d bytes at its peak", memory)
 }
 
-// linearViewsClickHouseMemory is the claims case's ClickHouse container, 4 GiB, its server capped at
-// 80% of it (3.2 GiB): above the refresh's 2,000,000,000-byte limit and the server's own 540 to
-// 760 MiB beside it (volumeClickHouseMemory), so the controls stop at their query's limit.
-const linearViewsClickHouseMemory = 4 << 30
-
-// quadraticView makes the view as quadraticMigrations names it, as events.<view>_quadratic, as the
-// schema login, and answers its name; the test's end drops it.
-func quadraticView(t *testing.T, store *telemetrytest.Store, view string) string {
+func viewBeside(t *testing.T, store *telemetrytest.Store, view, file, suffix string) string {
 	t.Helper()
 	start := "CREATE OR REPLACE VIEW events." + view + "\n"
-	name := "events." + view + "_quadratic"
-	statement := strings.Replace(migrationStatement(t, quadraticMigrations[view], start), start, "CREATE OR REPLACE VIEW "+name+"\n", 1)
+	name := "events." + view + suffix
+	statement := strings.Replace(migrationStatement(t, file, start), start, "CREATE OR REPLACE VIEW "+name+"\n", 1)
 	schema := store.Client(telemetrytest.Schema)
 	if err := schema.Exec(t.Context(), statement); err != nil {
 		t.Fatalf("make %s: %v", name, err)
@@ -206,14 +297,12 @@ func quadraticView(t *testing.T, store *telemetrytest.Store, view string) string
 	return name
 }
 
-// quadraticInPlace makes the store's view as quadraticMigrations names it, as the schema login, so
-// the views that read it read the quadratic one; restore makes it as its newest migration writes it.
-func quadraticInPlace(t *testing.T, store *telemetrytest.Store, view string) (restore func()) {
+func viewInPlace(t *testing.T, store *telemetrytest.Store, view, file string) (restore func()) {
 	t.Helper()
 	start := "CREATE OR REPLACE VIEW events." + view + "\n"
 	schema := store.Client(telemetrytest.Schema)
-	if err := schema.Exec(t.Context(), migrationStatement(t, quadraticMigrations[view], start)); err != nil {
-		t.Fatalf("make events.%s quadratic: %v", view, err)
+	if err := schema.Exec(t.Context(), migrationStatement(t, file, start)); err != nil {
+		t.Fatalf("make events.%s as %s writes it: %v", view, file, err)
 	}
 	return func() {
 		t.Helper()
@@ -223,9 +312,6 @@ func quadraticInPlace(t *testing.T, store *telemetrytest.Store, view string) (re
 	}
 }
 
-// refreshSelect is the SELECT of the refresh of events.issue_timeline_rows as its newest migration
-// writes it: the stale issues from the refresh's mark on, the first 2,000, each with its visits,
-// segments and life from the live views.
 func refreshSelect(t *testing.T) string {
 	t.Helper()
 	create := "CREATE MATERIALIZED VIEW IF NOT EXISTS events." + timelineRefresh + "\n"
@@ -244,19 +330,33 @@ func refreshSelect(t *testing.T) string {
 
 // readUnder runs query as login under max_memory_usage limit, its answer discarded, and answers
 // the memory system.query_log gives it at its end, finished or failed, with the query's error.
-func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string, limit int) (int, error) {
+func readUnder(t *testing.T, store *telemetrytest.Store, login eventstoreaccess.Login, query string, limit int) (int, error) {
 	t.Helper()
 	comment := "linear-" + uuid.NewString()
 	_, err := store.Client(login).Query(t.Context(), query+" FORMAT Null SETTINGS max_memory_usage = "+strconv.Itoa(limit)+
 		", query_plan_join_swap_table = 0, log_comment = '"+comment+"'")
-	var refused *telemetry.Error
+	var refused *eventstoreaccess.Error
 	if err != nil && !errors.As(err, &refused) {
 		t.Fatalf("%s as %s: %v", query, login.User, err)
 	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
+	flushedLogQuery := func(columns string) string {
+		store.FlushLogs(t)
+		return "SELECT " + columns + " FROM system.query_log WHERE log_comment = '" + comment + "' AND type != 'QueryStart'"
 	}
-	return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE log_comment = '"+comment+"' AND type != 'QueryStart'"), err
+	if err != nil {
+		return count(t, store, flushedLogQuery("max(memory_usage)")), err
+	}
+	logged := ""
+	testwait.Eventually(t, "the end of the query "+comment+" in system.query_log", func() bool {
+		logged = store.Query(t, telemetrytest.Admin, flushedLogQuery("count(), max(memory_usage)"))
+		return !strings.HasPrefix(logged, "0\t")
+	})
+	_, peak, _ := strings.Cut(logged, "\t")
+	memory, convErr := strconv.Atoi(peak)
+	if convErr != nil || memory <= 0 {
+		t.Fatalf("UNKNOWN: system.query_log gave %q (rows, peak) for %s as %s (%s): no peak was measured", logged, query, login.User, comment)
+	}
+	return memory, nil
 }
 
 // mixFill fills project MIX beside the timeline fixture: MIX-1 to MIX-5, 600 state events each,

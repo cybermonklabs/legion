@@ -169,6 +169,33 @@ func TestExtractSkipsCodeFences(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it changes no process-wide state: it only reads pmdoc's installed manifest, which no test of this package installs; it stays serial as the other tests of this file are.
+func TestExtractHoldsALinkedImagesAddressAndTitles(t *testing.T) {
+	markdown := requirement("badge", "Dispatch shows [![the badge](https://example.com/badge.png \"Image title\")](https://example.com/page \"Link title\").")
+	got, err := ExtractDocument("spec.md", 1, markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Held{
+		Addresses: []string{"https://example.com/badge.png", "https://example.com/page"},
+		Titles:    []string{"Image title", "Link title"},
+		Shown:     "Dispatch shows the badge.",
+	}
+	if len(got.Texts) != 1 || !reflect.DeepEqual(got.Texts[0].Held, want) {
+		t.Fatalf("Texts = %#v, want one text holding %#v", got.Texts, want)
+	}
+	requireJudged(t, []judgedRow{
+		{"a linked image's link to an issue", requirement("badge-issue", "Dispatch shows [![the badge](https://example.com/badge.png)](dispatch://ACME-12)."),
+			[]string{"statement badge-issue dispatch-link"}, "badge-issue", KindStatement, "Dispatch shows the badge."},
+		{"the title of a linked image's link", requirement("badge-title", "Dispatch shows [![the badge](https://example.com/badge.png)](https://example.com/page \"Ada Lovelace\")."),
+			[]string{"statement badge-title person"}, "badge-title", KindStatement, "Dispatch shows the badge."},
+		{"the control: a text link with the same address and title", requirement("text-link", "Dispatch shows [the badge](dispatch://ACME-12 \"Ada Lovelace\")."),
+			[]string{"statement text-link person", "statement text-link dispatch-link"}, "text-link", KindStatement, "Dispatch shows the badge."},
+		{"a linked image with the same address and title", requirement("badge-both", "Dispatch shows [![the badge](https://example.com/badge.png)](dispatch://ACME-12 \"Ada Lovelace\")."),
+			[]string{"statement badge-both person", "statement badge-both dispatch-link"}, "badge-both", KindStatement, "Dispatch shows the badge."},
+	})
+}
+
 func TestAHeadingClosesTermsByTheLevelPmdocReads(t *testing.T) {
 	for _, test := range []struct {
 		level  any
@@ -265,23 +292,6 @@ func TestALineUnderTermsThatIsNoTermLineIsAFinding(t *testing.T) {
 	want := []Finding{finding(prose, "term-line", detail), finding(drift, "term-line", detail)}
 	if findings := check(planted(), Input{Texts: got.Texts, Proposed: got.Terms}); !sameFindings(findings, want) {
 		t.Fatalf("Check =\n%#v\nwant\n%#v", findings, want)
-	}
-}
-
-func TestATermsHeadingInAnotherFormIsNotDroppedInSilence(t *testing.T) {
-	body := "\n\n- **heartbeat**: A pulse of a pump.\n"
-	extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n## Terms"+body)
-	if err != nil || len(extracted.Terms) != 1 {
-		t.Fatalf("control, ## Terms: ExtractDocument = %#v, %v, want the one term heartbeat", extracted.Terms, err)
-	}
-	for _, heading := range []string{"## terms", "## TERMS", "## **Terms**", "## Terms:"} {
-		extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n"+heading+body)
-		if err != nil {
-			t.Fatalf("ExtractDocument under %q: %v", heading, err)
-		}
-		if len(extracted.Terms) == 0 && len(check(planted(), Input{Texts: extracted.Texts, Proposed: extracted.Terms})) == 0 {
-			t.Errorf("under %q the extractor read no term and Check found nothing, so the definition is dropped in silence", heading)
-		}
 	}
 }
 

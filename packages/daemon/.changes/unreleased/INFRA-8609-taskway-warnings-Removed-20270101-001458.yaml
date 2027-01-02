@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The daemon no longer logs `taskway: dropped a state of another run` or `taskway: the agent
+  session differs from its registration` for an agent that its pod's launcher runs. It still drops
+  a launcher's state of a run that it did not order, as before.
+time: 2027-01-01T00:14:58Z
+custom:
+  Issue: INFRA-8609

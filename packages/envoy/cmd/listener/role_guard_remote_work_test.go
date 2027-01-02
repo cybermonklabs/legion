@@ -90,13 +90,11 @@ func TestASweepHandoverStartedFromAStaleLaneHeadHandsNoCopyOverAgain(t *testing.
 			}
 			ctx := testwait.Context(t)
 			lane := keptLane{role: rig.role}
-			if !laneHasCopiesLeft(ctx, rig.cfg, lane, []walkedKeptCopy{{seq: kept.sequence}}, &keptSweepHold{}) {
+			if !laneHasCopiesLeft(ctx, rig.cfg, lane, []walkedKeptCopy{{KeptPosition: bus.KeptPosition{Sequence: kept.sequence}}}, &keptSweepHold{}) {
 				t.Fatalf("control: the sweep's read of the lane found no copy left past its cursor; the listener log says why:\n%s", rig.harness.logs.String())
 			}
 			other := rig.cfg
-			other.dedupeCache, other.attemptCache = dedupe.New[bus.MsgKey](10*time.Minute), dedupe.New[bus.MsgKey](5*time.Minute)
-			t.Cleanup(other.dedupeCache.Stop)
-			t.Cleanup(other.attemptCache.Stop)
+			other.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
 			if err := drainKeptRole(ctx, other, rig.role, other.now); err != nil {
 				t.Fatalf("the other handover of the role: %v", err)
 			}
@@ -150,7 +148,7 @@ func TestTheClaimHandoverReadsTheTakeoverRecordsHoldingNoGuard(t *testing.T) {
 	if !free {
 		t.Fatal("the role's guard was held while the claim route's handover read the role's takeover records: the handover reads them under the guard")
 	}
-	rig.requireHanded(t, takenFrameDedupeKey(taken.DedupeKey, seq))
+	rig.requireHanded(t, takenFrameDedupeKey(taken.DedupeKey, taken.Source, seq))
 }
 
 func TestAClaimHandoverPassMadeFromAMovedRecordWritesNothingOverIt(t *testing.T) {
@@ -204,7 +202,7 @@ func TestAClaimHandoverPassMadeFromAMovedRecordWritesNothingOverIt(t *testing.T)
 	if got, want := records[0].Sequence, movedAt.Load(); got != want {
 		t.Fatalf("the takeover record is the write stored at %d, want the other pass's at %d: the pass made from the record before it wrote over it", got, want)
 	}
-	if n := rig.handedCount(takenFrameDedupeKey(taken.DedupeKey, seq)); n != 1 {
+	if n := rig.handedCount(takenFrameDedupeKey(taken.DedupeKey, taken.Source, seq)); n != 1 {
 		t.Fatalf("the holder was handed the previous holder's unread message %d times, want once; the listener log says why:\n%s", n, rig.harness.logs.String())
 	}
 }

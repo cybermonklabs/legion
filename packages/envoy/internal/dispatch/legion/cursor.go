@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -22,10 +23,6 @@ type owedRead struct {
 	joined  []string
 	clears  []string
 	store   string
-}
-
-func readOf(setting Settings, reason string) owedRead {
-	return owedRead{setting: setting, reason: reason, joined: []string{reason}}
 }
 
 func owe(ctx context.Context, db Execer, project string, answer readAnswer, seq int64) error {
@@ -343,8 +340,8 @@ func writeSkipped(ctx context.Context, tx pgx.Tx, project string, stateIDs []str
 	return nil
 }
 
-func writeReadStart(ctx context.Context, db Execer, project string, started time.Time) error {
-	if _, err := db.Exec(ctx, `
+func writeReadStart(ctx context.Context, db duty.Writer, project string, started time.Time) error {
+	if _, err := duty.ExecFenced(ctx, db, `
 		insert into legion_event_cursors (project, state_url, last_read_started_at)
 		select $1, '', $2
 		where exists (select 1 from legion_settings where project = $1)
@@ -359,6 +356,8 @@ func writeReadStart(ctx context.Context, db Execer, project string, started time
 	return nil
 }
 
+const deleteEventPartsQuery = `delete from legion_event_parts where project = $1`
+
 func resetCursor(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
 	current, err := scanCursor(tx.QueryRow(ctx, lockedCursorQuery, project))
 	if err != nil || !current.exists || (before == stateURL && current.readHolder != nil) {
@@ -367,7 +366,7 @@ func resetCursor(ctx context.Context, tx pgx.Tx, project, before, stateURL strin
 	if err := writeCursor(ctx, tx, project, current.reset(stateURL)); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project)
+	_, err = tx.Exec(ctx, deleteEventPartsQuery, project)
 	return err
 }
 

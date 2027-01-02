@@ -1,0 +1,14 @@
+# nats-session-path-step-over-a-change-to-native: the operator's step stores legacy for a session without a row whose newest change is to native.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheOperatorsStepStoresLegacyOnlyWhereNoPathCounts/example-moved
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -349,7 +349,7 @@
+ func (s Store) storeWhereNone(ctx context.Context, tx pgx.Tx, session string) (Changed, bool, error) {
+ 	tag, err := tx.Exec(ctx, `insert into `+s.table("session_paths")+` as p (session, path, link, set_at, used_at)
+ 		select $1, 'legacy', $2, clock_timestamp(), clock_timestamp()
+-		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'`+
++		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') <> ''`+
+ 		overARowThatCountsAsNone, session, logindb.NewID())
+ 	if err != nil {
+ 		return Changed{}, false, fmt.Errorf("sessionpath: store the path of a session without one: %w", err)

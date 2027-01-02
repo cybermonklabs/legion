@@ -32,7 +32,7 @@ func NewEvents(runner EventsRunner, c Core) Events {
 	return Events{runner: runner, core: c}
 }
 
-func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error {
+func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, at time.Time) error {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
 		return err
@@ -42,14 +42,17 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
 	read := e.core.pullRequestOf(stood, stored)
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
-		Tells: tells}))); err != nil {
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read}))); err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
 	return nil
 }
 
 func (e Events) ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error {
+	owned, err := record.HasTaskWorkflowImport(ctx, tx, e.core.store, issue.Project, issue.Key)
+	if err != nil || owned {
+		return err
+	}
 	l, ok := lineOf(linesOf(stored), failed.Task)
 	if !ok {
 		return nil
@@ -58,7 +61,11 @@ func (e Events) ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	open, err := e.core.openRuns(ctx, tx, issue)
+	rows, err := e.core.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return err
+	}
+	open, err := e.core.openRuns(ctx, tx, issue, rows)
 	if err != nil {
 		return err
 	}

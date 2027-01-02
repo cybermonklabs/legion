@@ -1,15 +1,21 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { IssueSummary } from "@legion/contracts";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { issueListingQuery, issueQuery, listingFirstPageQuery } from "../../api/queries";
-import type { IssueSummary } from "../../api/types";
-import { claimIsTakeable } from "../issue/ClaimChip";
-import { useAgentText } from "../refs/AgentName";
+import { issueListingQuery, listingFirstPageQuery } from "../../api/queries";
+import { claimIsTakeable } from "../../components/list/holder";
+import { openIssueStatuses } from "../../lib/issue-status";
+import { actorLabelText, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
-import { openIssueStatuses } from "./board-model";
 import { claimHolders } from "./issue-filters";
-import { buildItems, type EpicAncestor, isEpic } from "./issues-table-model";
+import { buildItems, createdBy } from "./issues-table-model";
 
-const PARENT_READS_IN_FLIGHT = 8;
+const agentsOf = (issues: readonly IssueSummary[]): readonly string[] => [
+  ...issues.flatMap((issue) => {
+    const creator = createdBy(issue);
+    return creator?.kind === "session" ? [creator.id] : [];
+  }),
+  ...claimHolders(issues),
+];
 
 export type IssueListing = { readonly project: string } | AdvancesListing;
 
@@ -44,6 +50,8 @@ export interface ListingRead {
   readonly total: number | undefined;
   readonly isPending: boolean;
   readonly isError: boolean;
+  readonly error: Error | null;
+  readonly retrying: boolean;
   readonly refetch: () => Promise<unknown>;
 }
 
@@ -56,14 +64,23 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
   const page = first.data?.pages[0];
   const complete = page !== undefined && (page.issues ?? []).length >= page.total;
   const rows = whole.data ?? page?.issues ?? undefined;
-  return {
-    data: rows,
-    allIn: whole.data !== undefined || complete,
-    total: whole.data?.length ?? page?.total,
-    isPending: rows === undefined && !whole.isError,
-    isError: whole.isError,
-    refetch: () => whole.refetch(),
-  };
+  const allIn = whole.data !== undefined || complete;
+  const total = whole.data?.length ?? page?.total;
+  const { error, isError, refetch } = whole;
+  const retrying = isError && whole.isFetching;
+  return useMemo(
+    () => ({
+      data: rows,
+      allIn,
+      total,
+      isPending: rows === undefined && !isError,
+      isError,
+      error,
+      retrying,
+      refetch: () => refetch(),
+    }),
+    [rows, allIn, total, isError, error, retrying, refetch]
+  );
 }
 
 export const listingName = (listing: IssueListing): string =>
@@ -77,85 +94,49 @@ export const listingName = (listing: IssueListing): string =>
 
 export function useIssueTableItems(
   listing: IssueListing,
-  { readsRegistry, wantsDone }: { readsRegistry: boolean; wantsDone: boolean }
+  {
+    openRead,
+    readsNames,
+    readsRegistry,
+    wantsDone,
+  }: {
+    openRead: ListingRead | undefined;
+    readsNames: boolean;
+    readsRegistry: boolean;
+    wantsDone: boolean;
+  }
 ) {
-  const queryClient = useQueryClient();
   const everyIssue = useListingRead(listing, false, wantsDone);
   const doneLoaded = wantsDone && everyIssue.data !== undefined;
-  const openIssues = useListingRead(listing, true, !doneLoaded);
-  const issues = doneLoaded ? everyIssue : openIssues;
+  const openIssues = useListingRead(listing, true, openRead === undefined && !doneLoaded);
+  const issues = doneLoaded ? everyIssue : (openRead ?? openIssues);
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
-  const text = useAgentText(all);
+  const text = useAgentText(all, readsNames);
+  const label = readsNames ? text.label : actorLabelText;
+  const agents = useMemo(() => (readsNames ? agentsOf(all) : []), [all, readsNames]);
+  const names = useAgentRegistry({ sessions: agents }, readsNames);
   const holders = useMemo(() => (readsRegistry ? claimHolders(all) : []), [all, readsRegistry]);
   const registry = useAgentRegistry({ sessions: holders }, readsRegistry);
-  const missingParents = useMemo(() => {
-    const keys = new Set(all.map((issue) => issue.key));
-    return [
-      ...new Set(
-        all.flatMap((issue) => (issue.parent && !keys.has(issue.parent) ? [issue.parent] : []))
-      ),
-    ];
-  }, [all]);
-  const ancestry = useQuery({
-    queryKey: ["issue-ancestors", listingName(listing), ...missingParents],
-    enabled: missingParents.length > 0 && issues.allIn,
-    retry: false,
-    queryFn: async () => {
-      const known = new Map<string, EpicAncestor>(all.map((issue) => [issue.key, issue]));
-      const ancestors: EpicAncestor[] = [];
-      const unreadable = new Set<string>();
-      for (;;) {
-        const missing = [
-          ...new Set(
-            [...known.values()].flatMap((issue) =>
-              issue.parent && !known.has(issue.parent) && !unreadable.has(issue.parent)
-                ? [issue.parent]
-                : []
-            )
-          ),
-        ];
-        if (missing.length === 0) return { ancestors, unreadable: [...unreadable] };
-        for (let from = 0; from < missing.length; from += PARENT_READS_IN_FLIGHT) {
-          const slice = missing.slice(from, from + PARENT_READS_IN_FLIGHT);
-          const answers = await Promise.allSettled(
-            slice.map((key) => queryClient.fetchQuery({ ...issueQuery(key), staleTime: Infinity }))
-          );
-          answers.forEach((answer, index) => {
-            const key = slice[index];
-            if (answer.status === "fulfilled") {
-              known.set(answer.value.key, answer.value);
-              ancestors.push(answer.value);
-            } else if (key !== undefined) unreadable.add(key);
-          });
-        }
-      }
-    },
-  });
-  const epics = useMemo(() => all.filter(isEpic), [all]);
   const allItems = useMemo(
     () =>
       buildItems(
         all,
-        text.label,
-        ancestry.data?.ancestors,
+        label,
         (issue) =>
           issue.claim === null ||
           claimIsTakeable(issue.claim, registry, undefined, issue.claim_liveness)
       ),
-    [all, text, ancestry.data, registry]
+    [all, label, registry]
   );
   return {
-    all,
     allItems,
-    ancestry,
+    awaitsNames: !names.known && !names.isError,
     doneLoaded,
-    epics,
     everyIssue,
     issues,
     listingError,
-    missingParents,
     registry,
   };
 }

@@ -267,13 +267,13 @@ def plant_clones(hostile):
 
 
 def helpers_of_this_user(ops):
-    """Each process of this user's whose own command line is `<legion> worker-shim host <op>`, for
+    """Each process of this user's whose own command line is `<legion> pane-host <op>`, for
     an op of ops: its pid, its start time in clock ticks, which tells it from a later process at
     the same pid, and its argv. It reads /proc for them, never a pid a file names."""
     wanted = {op.encode() for op in ops}
     me, my_uid = os.getpid(), os.getuid()
     found = []
-    for entry in os.listdir("/proc"):
+    for entry in dict.fromkeys(os.listdir("/proc")):
         if not entry.isdigit():
             continue
         pid = int(entry)
@@ -284,7 +284,7 @@ def helpers_of_this_user(ops):
                 continue
             with open(f"/proc/{entry}/cmdline", "rb") as opened:
                 argv = opened.read().split(b"\0")
-            if argv[1:3] != [b"worker-shim", b"host"] or len(argv) <= 3 or argv[3] not in wanted:
+            if argv[1:2] != [b"pane-host"] or len(argv) <= 2 or argv[2] not in wanted:
                 continue
             with open(f"/proc/{entry}/stat", "rb") as opened:
                 fields = opened.read().rsplit(b")", 1)[1].split()

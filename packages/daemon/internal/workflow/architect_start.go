@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -20,21 +19,22 @@ const (
 	ArchitectGateRowsLabel      = "its design gate already stands part way"
 	ArchitectGateOpenLabel      = "its design gate is open"
 	ArchitectReadmittedLabel    = "ran at an earlier generation"
-	ArchitectDecompositionLabel = "every child of your decomposition filed"
+	ArchitectDecompositionLabel = "the work divided into tasks or necessary independent children"
 )
 
 type ArchitectStart struct {
-	Root          record.Issue
-	Carried       bool
-	GateCarried   bool
-	PhaseFinished bool
-	Runs          []record.Run
-	Gate          record.TreeGate
-	Served        uint64
-	ServedEntry   int64
-	MembersRun    bool
-	Decided       string
-	Requested     bool
+	Root            record.Issue
+	Carried         bool
+	GateCarried     bool
+	PhaseFinished   bool
+	Runs            []record.Run
+	Gate            record.TreeGate
+	Served          uint64
+	ServedEntry     int64
+	MembersRun      bool
+	Decided         string
+	CarriedRequests []record.Defect
+	RetainedChecks  []record.Defect
 }
 
 func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, renames ghrepo.Renames, steps []record.DesignStep,
@@ -52,8 +52,22 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 	if start.Served, start.ServedEntry, err = store.ArchitectServed(ctx, tx, project, root.Tree); err != nil {
 		return ArchitectStart{}, err
 	}
-	if start.Requested, err = changeCarriesRequest(ctx, tx, store, root); err != nil {
-		return ArchitectStart{}, err
+	if record.OnNextChange(root) && root.Readmitted() != nil && root.ClosedOnChecksAt != nil {
+		open, err := store.OpenDefects(ctx, tx, root.Key)
+		if err != nil {
+			return ArchitectStart{}, err
+		}
+		for _, defect := range open {
+			if defect.CarriedBy != root.Generation {
+				continue
+			}
+			if defect.Kind == record.DefectKindRequest {
+				start.CarriedRequests = append(start.CarriedRequests, defect)
+			}
+			if retainedClosedCheck(root, defect) {
+				start.RetainedChecks = append(start.RetainedChecks, defect)
+			}
+		}
 	}
 	if root.Phase == phase.Admitted {
 		if start.MembersRun, err = store.TreeMembersRun(ctx, tx, root.Tree); err != nil {
@@ -81,7 +95,8 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 
 func ArchitectStartTask(start ArchitectStart) string {
 	carried := start.Carried && start.Root.Phase != phase.Admitted
-	if !start.Requested && start.Root.Phase != phase.Admitted && !carried {
+	reopened := len(start.CarriedRequests) != 0 || len(start.RetainedChecks) != 0
+	if !reopened && start.Root.Phase != phase.Admitted && !carried {
 		return start.Decided
 	}
 	var task strings.Builder
@@ -90,11 +105,18 @@ func ArchitectStartTask(start ArchitectStart) string {
 		task.WriteString("\n\n")
 	}
 	switch {
-	case start.Requested:
-		task.WriteString(requestedTask(start.Root))
-		if carried {
-			task.WriteString(" ")
-			writeCarriedPhase(&task, start)
+	case reopened:
+		fmt.Fprintf(&task, "%s is open again. Record the next change on this issue and leave completed tasks as they stand.", start.Root.Key)
+		if repo, err := ghrepo.Parse("earlier merge repository", start.Root.NextChangeFollowsRepo); err == nil && start.Root.NextChangeFollows > 0 {
+			fmt.Fprintf(&task, " This change follows the merged pull request <https://github.com/%s/pull/%d>.", repo, start.Root.NextChangeFollows)
+		}
+		if len(start.CarriedRequests) != 0 {
+			task.WriteString(" Read the requested scope on the issue, including any reason the requester recorded for reopening it. The change carries these requests:")
+			task.WriteString(bulleted(reasonLines(start.CarriedRequests)))
+		}
+		if len(start.RetainedChecks) != 0 {
+			task.WriteString("\nDispatch kept these failed checks after the previous close:")
+			task.WriteString(bulleted(reasonLines(start.RetainedChecks)))
 		}
 	case carried:
 		writeCarriedPhase(&task, start)
@@ -109,19 +131,6 @@ func ArchitectStartTask(start ArchitectStart) string {
 		writeFreshTree(&task, start)
 	}
 	return task.String()
-}
-
-func changeCarriesRequest(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue) (bool, error) {
-	if !record.OnNextChange(issue) {
-		return false, nil
-	}
-	open, err := store.OpenDefects(ctx, tx, issue.Key)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(open, func(defect record.Defect) bool {
-		return defect.Kind == record.DefectKindRequest && defect.CarriedBy == issue.Generation
-	}), nil
 }
 
 func writeFreshTree(task *strings.Builder, start ArchitectStart) {
@@ -172,7 +181,7 @@ func writeGateOpen(task *strings.Builder, start ArchitectStart) {
 		"Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands. "+
 		"The daemon starts its first phase itself once it holds an admission slot and nothing holds that phase back. "+
 		"An open child under it holds that phase back, and so does an issue it is blocked by. "+
-		"Each open child under it that is not released yet waits for its plan and its release, which you give in this turn, "+
+		"Each open child under it that is not released yet waits for its plan and its release, which you give once its work is ready, "+
 		"as your role says, so do not wait for that phase.",
 		start.Root.Key, ArchitectGateOpenLabel, gateStanding(start.Gate))
 }
@@ -189,12 +198,12 @@ func writeEarlierGeneration(task *strings.Builder, start ArchitectStart) {
 func writeGateAsk(task *strings.Builder, steps []record.DesignStep, again string) {
 	switch {
 	case len(steps) == 1:
-		fmt.Fprintf(task, " request approval of %s and register that step of its design gate%s.", gatedDocuments(steps), again)
+		fmt.Fprintf(task, " request approval of %s in Dispatch%s. Dispatch reads that approval itself, so there is nothing to register.", gatedDocuments(steps), again)
 	case len(steps) > 1:
-		fmt.Fprintf(task, " request approval of each document this deployment gates and register each of their steps of its design gate%s: %s.",
-			again, gatedDocuments(steps))
+		fmt.Fprintf(task, " request approval of each document this deployment gates in Dispatch%s: %s. "+
+			"Dispatch reads those approvals itself, so there is nothing to register.", again, gatedDocuments(steps))
 	default:
-		fmt.Fprintf(task, " register that spec%s at its current version, which opens the design gate with no approval.", again)
+		task.WriteString(" carry on as your role says: the design gate is off, so the spec needs no approval, and there is nothing to register.")
 	}
 }
 

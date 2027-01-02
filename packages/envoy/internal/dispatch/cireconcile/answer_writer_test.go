@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -18,11 +18,15 @@ type answerWriter struct {
 	created            map[string]time.Time
 	failReadAfterWrite bool
 	failNextRead       bool
+	failLookAfterWrite bool
+	failNextLook       bool
+	duringFailedLook   func()
+	headRunsErr        error
 	afterLook          func()
 	lookArmed          bool
 	clears             int
 	lagging            bool
-	beforeWrites       *cistore.HeadRecord
+	beforeWrites       *cirecord.HeadRecord
 	written            bool
 	laggedReads        int
 }
@@ -67,10 +71,16 @@ func (w *answerWriter) HasRecord(ctx context.Context, owner, repo, number, sha s
 	return exists, created, err
 }
 
-func (w *answerWriter) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
-	changed, err := w.Writer.RecordRuns(ctx, observations)
+func (w *answerWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cirecord.HeadListing) (bool, error) {
+	changed, err := w.Writer.RecordHeadRuns(ctx, head, listing)
+	if err == nil && w.headRunsErr != nil {
+		err, w.headRunsErr = w.headRunsErr, nil
+	}
 	if w.failReadAfterWrite {
 		w.failReadAfterWrite, w.failNextRead = false, true
+	}
+	if w.failLookAfterWrite {
+		w.failLookAfterWrite, w.failNextLook = false, true
 	}
 	if w.afterLook != nil {
 		w.lookArmed = true
@@ -79,7 +89,15 @@ func (w *answerWriter) RecordRuns(ctx context.Context, observations []contracts.
 	return changed, err
 }
 
-func (w *answerWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {
+func (w *answerWriter) CarriesHead(owner, repo, number, sha string) (cirecord.Carriage, error) {
+	if w.failNextLook {
+		w.failNextLook = false
+		if hook := w.duringFailedLook; hook != nil {
+			w.duringFailedLook = nil
+			hook()
+		}
+		return cirecord.Carriage{}, errors.New("the test fails the look into the bucket after the writes")
+	}
 	carriage, err := w.Writer.CarriesHead(owner, repo, number, sha)
 	if hook := w.afterLook; hook != nil && w.lookArmed {
 		w.afterLook, w.lookArmed = nil, false
@@ -88,15 +106,15 @@ func (w *answerWriter) CarriesHead(owner, repo, number, sha string) (cistore.Car
 	return carriage, err
 }
 
-func (w *answerWriter) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cistore.VerifyStop, stream int64) (bool, error) {
+func (w *answerWriter) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cirecord.VerifyStop, stream int64) (bool, error) {
 	w.clears++
 	return w.Writer.ClearVerifyStop(ctx, head, stop, stream)
 }
 
-func (w *answerWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error) {
+func (w *answerWriter) ReadHead(owner, repo, number, sha string) (cirecord.HeadRecord, error) {
 	if w.failNextRead {
 		w.failNextRead = false
-		return cistore.HeadRecord{}, errors.New("the test fails the read of the record after the writes")
+		return cirecord.HeadRecord{}, errors.New("the test fails the read of the record after the writes")
 	}
 	if w.lagging && w.written && w.beforeWrites != nil {
 		w.laggedReads++
@@ -109,10 +127,10 @@ func (w *answerWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRe
 	return record, err
 }
 
-func (w *answerWriter) ReadHeadFromLeader(owner, repo, number, sha string) (cistore.HeadRecord, error) {
+func (w *answerWriter) ReadHeadFromLeader(owner, repo, number, sha string) (cirecord.HeadRecord, error) {
 	if w.failNextRead {
 		w.failNextRead = false
-		return cistore.HeadRecord{}, errors.New("the test fails the read of the record after the writes")
+		return cirecord.HeadRecord{}, errors.New("the test fails the read of the record after the writes")
 	}
 	return w.Writer.ReadHeadFromLeader(owner, repo, number, sha)
 }

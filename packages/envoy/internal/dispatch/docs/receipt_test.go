@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -9,20 +11,22 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const receiptPairingFixtureEnv = "DISPATCH_CAPTURE_RECEIPT_PAIRING"
@@ -93,24 +97,6 @@ func (w *answerWatch) end() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.ended
-}
-
-func within[T any](t *testing.T, what string, read func() (T, bool)) T {
-	t.Helper()
-	var last T
-	held := false
-	defer func() {
-		if !held {
-			t.Logf("%s: last read: %+v", what, last)
-		}
-	}()
-	testwait.Eventually(t, what, func() bool {
-		var ok bool
-		last, ok = read()
-		return ok
-	})
-	held = true
-	return last
 }
 
 func receiveWithin[T any](t *testing.T, what string, ch <-chan T) T {
@@ -204,7 +190,7 @@ func (w *answerWatch) requireClosedWithNoAnswer(t *testing.T, who string, code i
 
 func parkedOnlyEdit(client crdt.ClientID, text string) []byte {
 	other := crdt.New(crdt.WithClientID(client))
-	otherText := other.GetText("t")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })
 	atBase := other.StateVector()
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 4, text, nil) })
@@ -213,14 +199,14 @@ func parkedOnlyEdit(client crdt.ClientID, text string) []byte {
 
 func parkedEditBase(client crdt.ClientID) []byte {
 	other := crdt.New(crdt.WithClientID(client))
-	otherText := other.GetText("t")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })
 	return crdt.EncodeStateAsUpdateV1(other, nil)
 }
 
 func parkedDeletion(client crdt.ClientID) []byte {
 	other := crdt.New(crdt.WithClientID(client))
-	otherText := other.GetText("t")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "gone", nil) })
 	inserted := other.StateVector()
 	other.Transact(func(txn *crdt.Transaction) { otherText.Delete(txn, 0, 4) })
@@ -229,34 +215,9 @@ func parkedDeletion(client crdt.ClientID) []byte {
 
 func parkedDeletionTarget(client crdt.ClientID) []byte {
 	other := crdt.New(crdt.WithClientID(client))
-	otherText := other.GetText("t")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "gone", nil) })
 	return crdt.EncodeStateAsUpdateV1(other, nil)
-}
-
-func (r *storeHoldRig) storeHoldsDeletionOf(client crdt.ClientID) (bool, error) {
-	rows, err := r.database.Pool.Query(context.Background(),
-		`select update from doc_updates where artifact_id = $1 order by version`, r.artifactID)
-	if err != nil {
-		return false, err
-	}
-	updates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]byte, error) {
-		var update []byte
-		return update, row.Scan(&update)
-	})
-	if err != nil {
-		return false, err
-	}
-	for _, update := range updates {
-		ids, err := crdt.ContentIDsFromUpdateV1(update)
-		if err != nil {
-			return false, err
-		}
-		if slices.Contains(ids.Deletes.Clients(), client) {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func (r *storeHoldRig) integratedAndParkedEdit(t *testing.T, paragraphText, parkedText string) []byte {
@@ -282,26 +243,6 @@ func (r *storeHoldRig) requireParked(t *testing.T) {
 	if pending := live.PendingStats(); pending.Items+pending.Guarded == 0 {
 		t.Fatalf("the room parked nothing (%+v), so nothing here is tested", pending)
 	}
-}
-
-func (r *storeHoldRig) awaitParkedTaken(t *testing.T, entries uint64) {
-	t.Helper()
-	within(t, fmt.Sprintf("the room's appender to take %d entries of parked bytes and hold them", entries), func() (string, bool) {
-		queued := 0
-		if state := r.service.lockExistingState(r.artifactID); state != nil {
-			queued = len(state.parked)
-			r.service.unlockState(r.artifactID, state)
-		}
-		instance := r.service.liveInstance(r.artifactID)
-		if instance == nil {
-			return "the room holds no instance", false
-		}
-		instance.unstoredMu.Lock()
-		taken, stored := instance.delivery.parkedQueued, instance.delivery.parkedStored
-		instance.unstoredMu.Unlock()
-		return fmt.Sprintf("%d waiting in the room's queue, %d queued by the instance, %d stored", queued, taken, stored),
-			queued == 0 && taken >= entries && stored == 0
-	})
 }
 
 func (r *storeHoldRig) requireNotStored(t *testing.T, text, why string) {
@@ -366,6 +307,71 @@ const (
 	receiptParagraph   = "A PARAGRAPH THE ROOM INTEGRATES"
 	receiptReadOnly    = "AN EDIT OF A READ-ONLY SOCKET"
 )
+
+func (r *storeHoldRig) requireSchemaAdmissionForSyncReply(t *testing.T) {
+	t.Helper()
+	const text = "Paragraph carried in the sync reply."
+	local := crdt.New()
+	testcleanup.Add(t, local.Destroy)
+	if err := crdt.ApplyUpdateV1(local, typedParagraph(t, text), nil); err != nil {
+		t.Fatalf("put the unsent paragraph in the page: %v", err)
+	}
+	roomBefore := residentRoomMarkdown(t, r.service, r.artifactID)
+	storedBefore := storedMarkdown(t, r.database, r.artifactID)
+	headBefore := storedHead(t, r.database, r.artifactID)
+	var replay []byte
+	sendReply := func(t *testing.T, version int, wantScope string, wantStatus uint64) {
+		t.Helper()
+		socket := mustDialPage(t, r.serverURL, r.artifactID, page(version, pmdoc.SchemaCreatable()))
+		first := readUntil(t, socket, hocuspocusSync).RemainingBytes()
+		step2, err := ygsync.EncodeSyncStep2(local, first)
+		if err != nil {
+			t.Fatalf("encode the reply to the room's SyncStep1: %v", err)
+		}
+		if !bytes.Contains(step2, []byte(text)) {
+			t.Fatal("the SyncStep2 reply did not carry the unsent paragraph")
+		}
+		if replay == nil {
+			replay = step2
+		} else if !bytes.Equal(step2, replay) {
+			t.Fatal("the compatible page did not compute the same SyncStep2 as the stale page")
+		}
+
+		sendToken(t, socket, r.artifactID, strconv.Itoa(version))
+		if answer := readTokenAnswer(t, socket); answer.scope != wantScope {
+			t.Fatalf("the token was answered %s, want Authenticated %s", answer, wantScope)
+		}
+		if err := socket.WriteMessage(gws.BinaryMessage, hocuspocusSyncMessage(r.artifactID, replay)); err != nil {
+			t.Fatalf("send the nonempty SyncStep2 after authentication: %v", err)
+		}
+		status, err := readUntil(t, socket, hocuspocusSyncStatus).ReadVarUint()
+		if err != nil || status != wantStatus {
+			t.Fatalf("authenticated %s page's SyncStep2 = SyncStatus %d (%v), want %d", wantScope, status, err, wantStatus)
+		}
+	}
+
+	if !t.Run("stale", func(t *testing.T) {
+		sendReply(t, 0, "readonly", 0)
+		room := residentRoomMarkdown(t, r.service, r.artifactID)
+		stored := storedMarkdown(t, r.database, r.artifactID)
+		head := storedHead(t, r.database, r.artifactID)
+		if room != roomBefore || stored != storedBefore || head != headBefore {
+			t.Fatalf("stale page changed room %q -> %q or store %q -> %q (head %d -> %d)",
+				roomBefore, room, storedBefore, stored, headBefore, head)
+		}
+	}) {
+		return
+	}
+	t.Run("compatible", func(t *testing.T) {
+		sendReply(t, pmdoc.SchemaVersion(), "read-write", 1)
+		room := residentRoomMarkdown(t, r.service, r.artifactID)
+		stored := storedMarkdown(t, r.database, r.artifactID)
+		head := storedHead(t, r.database, r.artifactID)
+		if !strings.Contains(room, text) || !strings.Contains(stored, text) || head <= headBefore {
+			t.Fatalf("compatible page's paragraph did not reach the room and store: room %q, store %q, head %d -> %d", room, stored, headBefore, head)
+		}
+	})
+}
 
 func TestAReceiptFollowsTheStore(t *testing.T) {
 	t.Parallel()
@@ -607,6 +613,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 			waitingOnce.Do(func() { outcome <- "waiting for the parked appends" })
 		}
 		shutDown := make(chan error, 1)
+		drainToGiveUp(t, rig.service)
 		go func() {
 			err := rig.service.Shutdown(context.Background())
 			shutDown <- err
@@ -672,6 +679,60 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		answers.requireClosedWithNoAnswer(t, "the writing socket", contracts.DocumentAdmissionRevokedCloseCode)
 		rig.requireDroppedByClose(t)
 		rig.requireNotStored(t, receiptParked, "after their append failed")
+	})
+
+	t.Run("a writer's receipt follows the settlement that stores its edit", func(t *testing.T) {
+		t.Parallel()
+		rig := newStoreHoldRigWith(t, func(deps *Deps) { deps.TestHooks = true })
+		room := rig.artifactID
+		writer := rig.writerSocket(t)
+		answers := watchAnswers(writer)
+		instance := rig.awaitLiveInstance(t, nil)
+		if err := rig.service.HoldRoomPersistence(room, time.Hour); err != nil {
+			t.Fatalf("hold the writer's append: %v", err)
+		}
+		testcleanup.Add(t, func() { rig.service.hooks.releasePersistenceHold(room) })
+
+		reached := make(chan struct{})
+		var once sync.Once
+		rig.service.beforeSettleCommit = func(settling string) {
+			if settling == room {
+				once.Do(func() { close(reached) })
+			}
+		}
+		rig.switches.Set(safedeletehooks.Settings{SettlementCommitPause: room})
+		sendUpdate(t, writer, room, typedParagraph(t, heldEdit))
+		rig.roomHoldsUnstored(t, heldEdit)
+		settled := make(chan struct{})
+		go func() {
+			defer close(settled)
+			settleNow(rig.service, room)
+		}()
+		receiveWithin(t, "the settlement to stage the edit before committing", reached)
+		if len(inFlightVersions(&instance.cursor)) == 0 {
+			t.Fatal("the settlement staged no document update")
+		}
+		rig.requireNotStored(t, heldEdit, "before the settlement commits")
+		rig.service.hooks.releasePersistenceHold(room)
+		early := within(t, "the writer's append to wait behind the settlement or answer early", func() (bool, bool) {
+			if len(answers.statuses()) > 0 {
+				return true, true
+			}
+			return false, lockWaits(t, t.Context(), rig.database, "%pg_advisory_xact_lock(hashtext%") > 0
+		})
+		if early {
+			t.Fatal("the writer got a receipt before its settlement committed")
+		}
+		answers.pingAnsweredFirst(t, writer, room, "the writer's Ping is answered while the settlement is held",
+			"the writer got a receipt before its settlement committed")
+		rig.requireNotStored(t, heldEdit, "while the settlement is still held")
+
+		rig.switches.Set(safedeletehooks.Settings{})
+		receiveWithin(t, "the settlement to commit", settled)
+		if status := answers.awaitStatus(t, 1, "the writer's receipt once the settlement committed"); status != 1 {
+			t.Fatalf("the writer got receipt %d after its settlement committed, want 1", status)
+		}
+		rig.requireStored(t, heldEdit, "after the writer's receipt")
 	})
 
 	t.Run("a frame that integrates and parks while a settlement holds the document's lock does not deadlock its room", func(t *testing.T) {
@@ -758,6 +819,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		if path := os.Getenv(receiptPairingFixtureEnv); path != "" {
 			writeReceiptPairingFixture(t, path, statuses[:2])
 		}
+		t.Run("schema admission for a nonempty SyncStep2", rig.requireSchemaAdmissionForSyncReply)
 	})
 
 	for _, answers := range receiptAnswerModes {

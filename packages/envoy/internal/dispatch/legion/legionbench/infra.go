@@ -15,7 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 var roles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
@@ -402,7 +404,7 @@ func (s *eventSource) Values() ([]any, error) {
 		actorJSON = helperActor(int(event.helper))
 	}
 	at := time.Unix(0, event.at).UTC()
-	s.values = append(s.values[:0], issue.key, event.seq, kindNames[event.kind], actorJSON, s.payload(event, issue), false, at, at)
+	s.values = append(s.values[:0], issue.key, event.seq, kindNames[event.kind], actorJSON, s.payload(event, issue), false, at)
 	return s.values, nil
 }
 
@@ -433,8 +435,17 @@ func (s *eventSource) payload(event plannedEvent, issue plannedIssue) string {
 func (s *eventSource) Err() error { return nil }
 
 func copyEvents(ctx context.Context, pool *store.Pool, spec Spec, history infraHistory) error {
-	return copyRows(ctx, pool, "events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at", "created_at"},
-		&eventSource{history: history, events: planEvents(spec, history)})
+	if err := copyRows(ctx, pool, "events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "created_at"},
+		&eventSource{history: history, events: planEvents(spec, history)}); err != nil {
+		return err
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into event_delivery_state (id, published_at) select id, created_at from events
+		on conflict (id) do update set published_at = excluded.published_at
+	`); err != nil {
+		return fmt.Errorf("write the events' delivery state: %w", err)
+	}
+	return nil
 }
 
 func copyHandoffs(ctx context.Context, pool *store.Pool, history infraHistory) error {
@@ -454,9 +465,9 @@ func copyHandoffs(ctx context.Context, pool *store.Pool, history infraHistory) e
 }
 
 func copyObservations(ctx context.Context, pool *store.Pool, history infraHistory) error {
-	var rows [][]any
+	var rows []legionseed.Observation
 	observe := func(issue, field, value string, at time.Time) {
-		rows = append(rows, []any{Project, issue, field, value, at})
+		rows = append(rows, legionseed.Observation{Issue: issue, Field: field, Value: value, At: at})
 	}
 	for _, issue := range history.issues {
 		if !issue.observed {
@@ -464,9 +475,10 @@ func copyObservations(ctx context.Context, pool *store.Pool, history infraHistor
 		}
 		for r := range issue.reached {
 			observe(issue.key, legion.FieldPhase, fmt.Sprintf("%q", rolePhases[r]), issue.stretch[r])
-			observe(issue.key, legion.ClaimFieldPrefix+roles[r], `"working"`, issue.stretch[r].Add(time.Minute))
+			observe(issue.key, legion.ClaimFieldPrefix+roles[r], `"running"`, issue.stretch[r].Add(time.Minute))
+			observe(issue.key, legion.InTurnFieldPrefix+roles[r], `true`, issue.stretch[r].Add(time.Minute))
 			if r+1 < issue.reached || issue.closed != nil {
-				observe(issue.key, legion.ClaimFieldPrefix+roles[r], `"idle"`, issue.stretch[r+1].Add(-time.Minute))
+				observe(issue.key, legion.InTurnFieldPrefix+roles[r], `false`, issue.stretch[r+1].Add(-time.Minute))
 			}
 		}
 		if issue.reached > 2 {
@@ -477,6 +489,30 @@ func copyObservations(ctx context.Context, pool *store.Pool, history infraHistor
 			observe(issue.key, legion.FieldSlot, "null", *issue.closed)
 		}
 	}
-	slices.SortStableFunc(rows, func(a, b []any) int { return a[4].(time.Time).Compare(b[4].(time.Time)) })
-	return copyRows(ctx, pool, "legion_observations", []string{"project", "issue_key", "field", "value", "observed_at"}, pgx.CopyFromRows(rows))
+	slices.SortStableFunc(rows, func(a, b legionseed.Observation) int { return a.At.Compare(b.At) })
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		batch := &pgx.Batch{}
+		var locks advisorystore.Batch
+		legion.QueueLockObservations(batch, &locks)
+		if err := locks.Send(ctx, tx, batch).Close(); err != nil {
+			return err
+		}
+		var legacy bool
+		if err := tx.QueryRow(ctx, `
+			select not exists (select from pg_attribute
+				where attrelid = 'legion_current'::regclass and attname = 'changed_at' and not attisdropped)
+		`).Scan(&legacy); err != nil {
+			return err
+		}
+		if legacy {
+			_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_observations"},
+				[]string{"project", "issue_key", "field", "value", "observed_at"},
+				pgx.CopyFromSlice(len(rows), func(i int) ([]any, error) {
+					row := rows[i]
+					return []any{Project, row.Issue, row.Field, row.Value, row.At}, nil
+				}))
+			return err
+		}
+		return legionseed.Write(ctx, tx, Project, rows)
+	})
 }

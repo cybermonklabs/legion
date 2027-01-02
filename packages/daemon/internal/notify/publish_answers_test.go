@@ -24,10 +24,11 @@ import (
 const capturedAnswersDir = "testdata/publish"
 
 const (
-	capturedListener        = "1917c68c619e8ead89046ff83011df4e392d5810"
-	capturedSizeListener    = "69d535656cbbd4b0138e0e5fd0f265ccd727a8bf"
-	capturedReceiptListener = "d05a4bb416e691aafc56df0016894fd367116e2a"
-	capturedEpochListener   = "e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7"
+	capturedListener            = "1917c68c619e8ead89046ff83011df4e392d5810"
+	capturedSizeListener        = "69d535656cbbd4b0138e0e5fd0f265ccd727a8bf"
+	capturedReceiptListener     = "d05a4bb416e691aafc56df0016894fd367116e2a"
+	capturedEpochListener       = "e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7"
+	capturedReservedKeyListener = "10d13cdd8dd93f97f7c9299f9e5ff9dc8a4f865b"
 )
 
 const capturedNamed = "\x00named"
@@ -70,12 +71,18 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 		status: 403, fields: map[string]any{"reason": "capability", "holder": capturedNamed}},
 	"403-publish-denied": {listener: capturedListener, reading: readPublishDenied,
 		status: 403, errorHas: listenerwire.PublishDeniedPrefix},
+	"403-reserved-key": {listener: capturedReservedKeyListener, reading: readRetried,
+		status: 403, fields: map[string]any{"reason": nil, "code": nil},
+		errorHas: "only the Legion daemon's own broker token may publish under"},
 	"413-forward-too-large": {listener: capturedSizeListener, reading: readMessageRefused,
 		status: 413, errorHas: "bytes, its headers included, against the server's max payload of"},
 	"413-forward-relay-room": {listener: capturedSizeListener, reading: readMessageRefused,
 		status: 413, errorHas: "bytes, which reaches a session in a relay frame of"},
 	"500-claim-unreadable": {listener: capturedListener, reading: readRetried,
 		status: 500, errorHas: "malformed role claim"},
+	// The listener wrote no code for these two causes when the fixtures were captured. It now writes
+	// bus_unanswered and stored_copy_unread, so a recapture records those and these rows move with it.
+	// The reading is the same either way: the daemon reads the status, not the code.
 	"503-bus-unanswered": {listener: capturedListener, reading: readRetried,
 		status: 503, retryAfter: "1", fields: map[string]any{"code": nil}, errorHas: "envoy: the message bus did not answer"},
 	"503-maybe-stored-in-process": {listener: capturedListener, reading: readRetried,
@@ -90,7 +97,7 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 	"504-delivery-failed": {listener: capturedListener, reading: readNotDelivered,
 		status: 504, fields: map[string]any{"reason": ReasonDeliveryFailed}},
 	"504-receipt-timeout": {listener: capturedReceiptListener, reading: readNotDelivered,
-		status: 504, fields: map[string]any{"reason": ReasonReceiptTimeout}},
+		status: 504, fields: map[string]any{"reason": "receipt_timeout"}},
 }
 
 var capturedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)

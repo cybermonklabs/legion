@@ -100,7 +100,7 @@ A change to a guide governs pull requests after it merges into their base branch
 applies the same repository rules to each pull request it reviews. You don't need a separate CI
 reviewer to apply those rules to Legion's work.
 
-Read the [part every Legion role gets](https://github.com/cybermonklabs/legion/blob/main/packages/daemon/internal/prompts/roles/core/common.md), whose workflow says how a role finds and reads your guides.
+Read the [part every Legion role gets](https://github.com/cybermonklabs/legion/blob/main/packages/daemon/internal/prompts/roles/common.md), whose workflow says how a role finds and reads your guides.
 
 ## A file for each of Legion's roles
 
@@ -110,7 +110,8 @@ at `.legion/roles/<role>.md`: `architect.md`, `planner.md`,
 launches the role it gives it the file as the default branch's newest commit holds it, and puts it in
 the role's instructions after Legion's own role text. For that repository's work the file applies
 over Legion's text, except where it would change the role's task, its handoff or its `legion`
-commands. No setting names the file.
+commands. A direction in the file to use a merge queue applies only while the base branch has that
+queue. No setting names the file.
 
 - The architect, planner, implementer, tester, reviewer and merger read the file of their issue's
   repository, from the default branch that the issue records. They never read it from the issue's
@@ -119,13 +120,13 @@ commands. No setting names the file.
 - The controller reads the file of its project's default repository in Dispatch, from that
   repository's default branch. A project with no default repository gives the controller no file.
   The controller you start with `legion controller start` gets the file from the daemon.
-- Without a repository file for a built-in role, its launch uses Legion's text alone. Launches
-  of roles named by a plan block or a custom role file use the definition recorded with the plan.
-- The daemon reads the file from GitHub at each launch until it has heard a push to the default
-  branch since a launch first read the branch, then again only after a push moves the default
-  branch, and an hour after it last learned the branch's commit. So a change to the file applies
-  from the first launch after its push reaches the daemon and GitHub serves the pushed commit,
-  which takes GitHub a few seconds, and within an hour if that push never reaches the daemon.
+- Without a repository file for a built-in role, its launch uses Legion's text alone. A custom task role takes its
+  block from the selected plan version. When the plan gives no block for that role, the daemon
+  resolves the role file from the default branch at launch.
+- The daemon keeps the commit each repository branch points to and reuses role files it already read at that commit.
+  Where the webhook listener runs with `ENVOY_GITHUB_REPOSITORY_CACHE=on`, a push to the branch makes the next launch check the head again.
+  If a lookup starts within 30 seconds of a push and GitHub may still be behind, the daemon can check again after three seconds.
+  If no push reaches the daemon, the next launch after 30 minutes checks the head.
 - If GitHub does not answer a read, the launch uses the copy the daemon last read, and the daemon
   logs a warning naming the repository and the role. If the daemon has no earlier copy, the launch
   fails and the daemon retries it.
@@ -144,10 +145,7 @@ mode: replace
 
 - `mode: overlay`, which a file with no front matter or no `mode` also gets, puts the file after
   Legion's role text, as above.
-- `mode: replace` puts the file in place of Legion's role text. Legion keeps only the part of its
-  text that tells the role how it works with Legion: its task, its handoff and its `legion`
-  commands, the role's `Working with Legion` section. The file follows that part, and it applies
-  except where it would change them.
+- `mode: replace` puts the repository file in place of the role's own text. Issue roles keep the pod and common parts, and architects also keep the operations part with the root goal-check instructions. The controller keeps the common part and its headless or terminal launch part. The file follows the parts Legion keeps. The daemon still sends each task's instructions and the applicable GitHub review instructions.
 - Any other `mode`, or front matter that no line of `---` closes, counts as a read that fails: the
   launch uses the copy the daemon last read, or fails when there is none. The model never sees the
   front matter.
@@ -162,17 +160,20 @@ reads those two directories of the project's default repository at the commit it
 controller the daemon launches gets them at its registration; `legion controller start` writes them
 into the controller's own directory before its Oh My Pi starts.
 
-A change to a role file or a skill reaches each role launched after the change merges into the
-default branch. A role that is already running keeps the text it was launched with. A role on
-Claude Code that resumes its session keeps the prompt of the launch that began that session, so
-it takes a changed role file only at its next fresh session.
+A launch uses a changed role file or skill once the daemon reads the branch's new commit.
+A role that is already running keeps the text it was launched with.
+A role on Claude Code that resumes its session keeps the prompt of the launch that began that session.
+It takes a changed role file at its next fresh session.
 
 ## A file that defines a role of its own
 
 A file at `.legion/roles/<role>.md` whose name is none of Legion's roles, such as `fuzzer.md`,
-defines a role that a step of an issue's plan in that repository may name. Its front matter names
+defines a role that a task of an issue's plan in that repository may name. Its front matter names
 the role's `type`, one of Legion's five or another label that follows the role grammar.
-If it names a `model`, the deployment must list that model. The text after the front matter is the role's prompt.
+If it names a `model`, the deployment must list that model.
+The text after the front matter gives the role its own instructions.
+For `planning`, `implementation`, `testing` and `review`, the role receives Legion's instructions for the type before its own.
+Give the role its assignment and limits in the plan or role file.
 Such a file has no `mode`:
 
 ```markdown
@@ -184,9 +185,7 @@ model: <a model the deployment lists>
 Fuzz each parser the change touches for ten minutes, and fail with the inputs that break it.
 ```
 
-When the issue's plan names the role without defining it in a `plan_role` block, `register_plan`
-reads the file and records its definition with that version of the plan. It reads all files for
-one registration at the same commit of the default branch. Later versions reuse a role the
-current plan got from a file rather than reading it again. A file may be at most 64 KiB.
-An invalid file refuses the plan, naming the file and what is wrong
-([Concepts](/legion/legion/concepts/#the-plan-of-an-issue)).
+To assign the role, give the task `role="fuzzer"` in the issue's `plan.md`.
+Use `needs` for its inputs and, for a checking role, `attests` for the tasks whose work it judges.
+By default, this release of Dispatch refuses the first `role` or `attests` of a plan document; it takes them where its servers run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, and a later release takes them by default.
+See [The plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) for a complete plan.

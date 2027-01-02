@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -45,6 +46,24 @@ func TestAProberNeedsNoSupervision(t *testing.T) {
 	}
 	if _, err := configureProber(proberOptions()); err != nil {
 		t.Fatalf("configureProber = %v, want the probe's options accepted", err)
+	}
+}
+
+func TestTheAgentSandboxRuntimeRefusesRDSSessions(t *testing.T) {
+	t.Parallel()
+	opts := proberOptions()
+	if _, err := configureProber(opts); err != nil {
+		t.Fatalf("the supported session store must work before exercising the RDS refusal: %v", err)
+	}
+	opts.SessionStore = ompsessions.Store{
+		Kind: ompsessions.StoreRDSIAM,
+		Database: ompsessions.Database{
+			Host: "sessions.abc123.us-west-2.rds.amazonaws.com", Port: 5432, Region: "us-west-2",
+			Name: "legion_sessions", User: "legion_writer", CAFile: "/run/rds/ca-bundle.pem",
+		},
+	}
+	if configured, err := configureProber(opts); err == nil || configured != nil {
+		t.Fatal("the Agent Sandbox runtime configured a pod with the RDS session store")
 	}
 }
 
@@ -80,11 +99,11 @@ func TestAProberBuildsTheProbeSandboxTheDaemonBuilds(t *testing.T) {
 	}
 	opts := goldenOptions()
 	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
-	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts, clock.Real())
+	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewSimpleClientset()}), opts, clock.Real())
 	if err != nil {
 		t.Fatal(err)
 	}
-	another, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts, clock.Real())
+	another, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewSimpleClientset()}), opts, clock.Real())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +274,7 @@ const bubbleWait = time.Minute
 
 func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
 	t.Helper()
-	g := &rig{t: t, conns: fake.NewConns(), dyn: newDynamic(t), kube: kubefake.NewClientset()}
+	g := &rig{t: t, conns: fake.NewConns(), dyn: newDynamic(t), kube: kubefake.NewSimpleClientset()}
 	start := rigNow
 	g.now.Store(&start)
 	g.dyn.PrependReactor("patch", "sandboxes", applySandboxPatches(generationTracker{g.dyn.Tracker()}))

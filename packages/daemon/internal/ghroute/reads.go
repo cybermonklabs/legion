@@ -22,8 +22,8 @@ var readLeaves = map[string]map[string]bool{
 		readRepo+"--color -e --exclude",
 		"--allow-escape-sequences --name-only --patch"),
 	"pr checks": readOptions(
-		readRepo+readJSON+"-i --interval",
-		"--fail-fast --required --watch"),
+		readRepo+readJSON,
+		"--fail-fast --required"),
 	"pr status": readOptions(
 		readRepo+readJSON,
 		"-c --conflict-status"),
@@ -33,9 +33,6 @@ var readLeaves = map[string]map[string]bool{
 	"run list": readOptions(
 		readRepo+readJSON+"-b --branch -c --commit --created -e --event -L --limit -s --status -u --user -w --workflow",
 		"-a --all"),
-	"run watch": readOptions(
-		readRepo+"-i --interval",
-		"--compact --exit-status"),
 	"issue view": readOptions(
 		readRepo+readJSON,
 		"-c --comments"),
@@ -98,7 +95,7 @@ const (
 	readJSON = "-q --jq -t --template --json "
 )
 
-var apiReadOptions = readOptions("-q --jq -t --template --cache -X --method -H --header", "--paginate --slurp")
+var apiReadOptions = readOptions("-q --jq -t --template --cache -X --method -H --header", "--paginate --slurp --allow-escape-sequences")
 
 func apiReadValue(option, value string) bool {
 	switch option {

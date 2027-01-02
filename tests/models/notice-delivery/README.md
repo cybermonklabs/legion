@@ -5,10 +5,10 @@ The daemon's notice core decides the notice, and the outbox executor publishes e
 
 It states the notice core at `origin/infra-3570/notice-core` `5e58256c` (`Cores/Notice/Step.lean` and `State.lean`, and its executor in `internal/daemon/notice_core.go`), with the two rules changed that break the exactly-one pair there (see "Where the model differs from the core"). The core's own two rules are the planted fault `core-bound-from-sent`. The model started from the delivery part of the conflict-notice model of cybermonklabs/legion#9473.
 
-Each behaviour chooses one of two protocols at its start:
+Each model behavior chooses a publish protocol.
 
-- today's publish, which asks Envoy to keep nothing (`notify.HTTPPublisher.Publish`): a role with no live holder answers 404, and the core publishes again;
-- the keep-time publish of cybermonklabs/legion#10289 (merged 2026-12-18), where the daemon asks Envoy to keep the notice for the core's keep (`keep_for`) and Envoy answers 202.
+- A publish with `keep: false` asks Envoy to keep nothing. A role with no live holder answers 404, and the executor retries.
+- A timed publish sends `keep_for`. Envoy answers 202 when it keeps the notice for the next holder.
 
 ## Files
 
@@ -16,6 +16,8 @@ Each behaviour chooses one of two protocols at its start:
 | --- | --- |
 | `notice_delivery.qnt` | The model, with its environment budget as the constant `BUDGET`. |
 | `notice_delivery_checks.qnt` | The instances the checks run: `notice_delivery_ci` and `notice_delivery_deep`. |
+| `notice_delivery_replay.qnt` | The listener trace drivers. |
+| `notice_delivery_daemon_replay.qnt` | The daemon trace drivers for the no-keep notice path. |
 | `faults/` | The planted faults, each a patch of `notice_delivery.qnt` that breaks the one property the manifest names. |
 
 ## The bounds each depth checks
@@ -45,7 +47,7 @@ raise, which comes at time 0.
 | `ack` | The holder's live session takes a frame stored on its agent subject, inside the frame's window, and Envoy sends the sender a receipt (#10420). |
 | `takeover` | The holder lost the role before its session read a stored frame. The next claim's takeover pass copies the frame to the lane's kept lane under its key, keeping the frame's own window (`runTakeoverPass`, `keepTakenRoleFrame`, `role_takeover.go`), or does not copy a frame past its window. |
 | `handOver` | Envoy hands a kept copy inside its window to the lane's live session (`drainKeptRole`, `role_keep.go`) and sends the sender a receipt. |
-| `drop` | A walk drops a kept copy past its window (`keptCopyExpired`, `judgeKeptRoleCopy`) and sends the sender a dead letter, which can be lost. |
+| `drop` | A walk drops a kept copy past its window (`bus.KeptCopyExpired`, `judgeKeptRoleCopy`) and sends the sender a dead letter, which can be lost. |
 | `report` | A receipt or a dead letter reaches the daemon, on time or late. A receipt ends the notice whatever its target (`takeCopy`, `Step.lean:106`: the one rule that ends a notice). A dead letter for the notice's current target moves it on once its current publish is answered: from the role to the controller, and from the controller into the outage item (`expire`, `Step.lean:101-102`). A dead letter for a target it has left changes nothing. Both match the notice and the target, not the attempt. |
 | `roleChanges`, `ctrlChanges`, `tellHolder` | The role's session starts or ends, Legion's ability to start one changes, its issue's eligibility changes; the controller starts or ends, or its project is paused. The core hears each as a holder event, mapped to its holder states (`Holder`, `State.lean:80-83`; NT-17: Envoy's live session is `running`, none is `startable` or `notStartable`), any time later. |
 | `tick` | One time unit passes. |
@@ -143,15 +145,35 @@ Simulation misses this trace at `ci` bounds, so TLC decides the fault.
 
 One notice, one role and the controller; upgrade notices, the issue write and the alert (R42's exception), which the Lean core proves; refusals (403), which keep nothing; a project pause as one event (NT-19); the outage item's own write.
 
+## Replay against the listener and daemon
+
+Quint generates five timed-publish traces for the listener.
+The replay drives the listener's publish and role-claim routes, reads the stored frame and its deadline from JetStream, and exercises delivery to the current or next holder.
+When an HTTP reply is lost, retrying the same key leaves exactly one frame with the original event ID.
+The replay checks that the listener stores one sender receipt for the event after the session answers `done` and before it acknowledges the JetStream message.
+At expiry, the listener advances the kept-lane cursor and writes the sender a dead letter for the original notice.
+
+The daemon replay starts an outbox notice in PostgreSQL and runs the current executor and HTTP publisher.
+A test endpoint returns Envoy's publish responses for the role state in the trace or closes the connection without a response.
+The replay reads the first publish from PostgreSQL when the HTTP request arrives, checks the pending row through retry backoff, and checks that HTTP 200 settles it.
+The daemon sends `keep: false`. A definite refusal because no worker holds the role leaves the row pending and clears the saved send. The retry after the first refusal uses a new key ending in `:r1` and the current notice. If storage is uncertain or the reply is lost, the daemon keeps the row pending and retries with the original key and request bytes.
+Quint models the historical daemon's timed retries, fallback to the controller on an expired copy, and receipt-driven completion.
+Issue comments use a separate outbox handler.
+
 ## Run it
 
 From the repository root, with the pinned tools on `PATH` (see [Tools](../README.md#tools)):
 
 ```sh
-go -C tools run ./models/cmd/models run notice-delivery --depth ci
+MODELS_JAVA=1 go -C tools run ./models/cmd/models run notice-delivery --depth ci --leg quint --enforce-limit
+go -C tools run ./models/cmd/models run notice-delivery --depth deep
 ```
 
-With `MODELS_JAVA=1`, the run checks each property and fault in TLC as well.
+The full `ci` model leg checks the two faults that need exhaustive search.
+The `deep` profile samples the wider bounds.
+Affected CI runs typecheck, simulation and the four simulation faults through `//tests/models:formal_model_notice_delivery`.
+The replay targets are `//packages/envoy/cmd/listener:notice_delivery_replay_test` and `//packages/daemon/internal/daemon:notice_delivery_replay_test`.
+Changing either Go replay driver selects the model and both replay targets in affected CI.
 
 ## Results
 

@@ -10,8 +10,17 @@ fi
 [[ -s "$log" ]] || { echo "api-no-database-skips: missing or empty test log: $log" >&2; exit 2; }
 report=${XML_OUTPUT_FILE:?Bazel sets XML_OUTPUT_FILE to the test report}
 table="${TEST_SRCDIR:?Bazel sets TEST_SRCDIR}/_main/packages/envoy/scripts/database-skips.sh"
+label=${TEST_TARGET:?Bazel sets TEST_TARGET to the label it tests}
+label=${label#@@}
+label=${label#@}
+if [[ ! $label =~ ^//(packages/envoy/internal/dispatch|dispatch/internal)/(api/tests/[^/:]+): ]]; then
+  echo "api-no-database-skips: $label is not a target of an API test package, //packages/envoy/internal/dispatch/api/tests/<subject>" >&2
+  exit 2
+fi
+package="github.com/sjawhar/envoy/internal/dispatch/${BASH_REMATCH[2]}"
 
-python3 - "$table" "$report" "$@" <<'PY'
+python3 - "$table" "$report" "$package" "$@" <<'PY'
+import json
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -32,7 +41,7 @@ def names(flag, pattern):
     return set(values)
 
 
-table, report, *args = sys.argv[1:]
+table, report, package, *args = sys.argv[1:]
 run = skip = None
 it = iter(args)
 for arg in it:
@@ -62,11 +71,14 @@ if not match:
     unknown("cannot read EXPECTED_SKIPS")
 allowed = set()
 for line in match.group(1).splitlines():
-    fields = line.split(maxsplit=2)
-    if len(fields) != 3 or not fields[2]:
+    try:
+        row = json.loads(line)
+    except ValueError:
+        row = None
+    if not isinstance(row, list) or len(row) != 3 or not all(isinstance(value, str) and value for value in row):
         unknown(f"invalid EXPECTED_SKIPS line: {line!r}")
-    if fields[0] == "github.com/sjawhar/envoy/internal/dispatch/api":
-        allowed.add(fields[1])
+    if row[0] == package:
+        allowed.add(row[1])
 expected = (allowed & selected) - excluded
 
 try:
@@ -99,9 +111,9 @@ if missing:
     unknown("EXPECTED_SKIPS names tests absent from the report: " + ", ".join(sorted(missing)))
 unexpected = skipped - allowed
 for name in sorted(unexpected):
-    print(f"SKIP github.com/sjawhar/envoy/internal/dispatch/api {name}")
+    print(f"SKIP {package} {name}")
 for name in sorted(failed):
-    print(f"FAIL github.com/sjawhar/envoy/internal/dispatch/api {name}", file=sys.stderr)
+    print(f"FAIL {package} {name}", file=sys.stderr)
 print(f"database_skips={len(unexpected)}")
 if unexpected or failed:
     sys.exit(1)

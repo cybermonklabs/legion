@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -94,19 +95,33 @@ func threeTexts(build func(first, second, third string) (string, error)) func([]
 	}
 }
 
+func fourTexts(build func(first, second, third, fourth string) (string, error)) func([]any) (string, error) {
+	return func(args []any) (string, error) {
+		first, err := text(args, 0)
+		if err != nil {
+			return "", err
+		}
+		return threeTexts(func(second, third, fourth string) (string, error) { return build(first, second, third, fourth) })(args[1:])
+	}
+}
+
 var subjectBuilders = map[string]func(args []any) (string, error){
 	"sessionMailboxSubject":      twoTexts(native.SessionMailboxSubject),
 	"roleMailboxSubject":         twoTexts(native.RoleMailboxSubject),
 	"sessionLiveSubject":         twoTexts(native.SessionLiveSubject),
 	"repositoryAuthoritySubject": twoTexts(native.RepositoryAuthoritySubject),
 	"contextSubject":             twoTexts(native.ContextSubject),
+	"contextSyncSubject":         func([]any) (string, error) { return native.ContextSyncSubject, nil },
 	"sessionReplyPrefix":         twoTexts(native.SessionReplyPrefix),
 	"deadLetterSubject":          twoTexts(native.DeadLetterSubject),
 	"roleDeadLetterSubject":      twoTexts(native.RoleDeadLetterSubject),
 	"sessionServiceSubject":      threeTexts(native.SessionServiceSubject),
-	"roleCatchupSubject":         twoTexts(native.RoleCatchupSubject),
+	"roleCallSubject":            threeTexts(native.RoleCallSubject),
+	"roleHoldersSubject":         oneText(native.RoleHoldersSubject),
+	"sessionServiceReplyPrefix":  twoTexts(native.SessionServiceReplyPrefix),
 	"roleChainSubject":           twoTexts(native.RoleChainSubject),
 	"roleChainReplyPrefix":       twoTexts(native.RoleChainReplyPrefix),
+	"dispatchEndpointSubject":    twoTexts(native.DispatchEndpointSubject),
 	"copyFenceSubject": func(args []any) (string, error) {
 		p, err := partition(args)
 		return native.CopyFenceSubject(p), err
@@ -115,36 +130,41 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 		p, err := partition(args)
 		return native.MailboxFenceSubject(p), err
 	},
-	"transferKeySubject":             oneText(native.TransferKeySubject),
-	"presenceKeySubject":             twoTexts(native.PresenceKeySubject),
-	"legacyPositionKeySubject":       oneText(native.LegacyPositionKeySubject),
-	"nativePositionKeySubject":       twoTexts(native.NativePositionKeySubject),
-	"nativePositionDirectGetSubject": twoTexts(native.NativePositionDirectGetSubject),
-	"predecessorProgressKeySubject":  threeTexts(native.PredecessorProgressKeySubject),
-	"agentInputSubject":              threeTexts(native.AgentInputSubject),
-	"daemonReadSubject":              oneText(native.DaemonReadSubject),
-	"daemonReplyPrefix":              oneText(native.DaemonReplyPrefix),
-	"agentSubject":                   twoTexts(func(project, sid string) (string, error) { return contracts.AgentSubject(project, sid), nil }),
-	"authorityPassSubject":           func([]any) (string, error) { return native.AuthorityPassSubject, nil },
-	"authorityIndexSubject":          func([]any) (string, error) { return native.AuthorityIndexSubject, nil },
-	"agentInputCutSubject":           func([]any) (string, error) { return native.AgentInputCutSubject, nil },
-	"catchupVisibilitySubject":       func([]any) (string, error) { return native.CatchupVisibilitySubject, nil },
+	"retirementRequestSubject": func(args []any) (string, error) {
+		p, err := partition(args)
+		return native.RetirementRequestSubject(p), err
+	},
+	"transferKeySubject":       oneText(native.TransferKeySubject),
+	"presenceKeySubject":       twoTexts(native.PresenceKeySubject),
+	"agentInputSubject":        threeTexts(native.AgentInputSubject),
+	"daemonReadSubject":        oneText(native.DaemonReadSubject),
+	"daemonReplyPrefix":        oneText(native.DaemonReplyPrefix),
+	"agentSubject":             twoTexts(func(project, sid string) (string, error) { return contracts.AgentSubject(project, sid), nil }),
+	"authorityPassSubject":     func([]any) (string, error) { return native.AuthorityPassSubject, nil },
+	"authorityIndexSubject":    func([]any) (string, error) { return native.AuthorityIndexSubject, nil },
+	"agentInputCutSubject":     func([]any) (string, error) { return native.AgentInputCutSubject, nil },
+	"catchupVisibilitySubject": func([]any) (string, error) { return native.CatchupVisibilitySubject, nil },
+	"brokerWakeSubject":        oneText(native.BrokerWakeSubject),
+	"noticeSubject":            twoTexts(native.NoticeSubject),
+	"mergeStateSubject":        fourTexts(native.MergeStateSubject),
+	"dispatchAgentSubject":     twoTexts(native.DispatchAgentSubject),
 }
 
 var sessionIDBuilders = []string{
 	"agentInputSubject",
 	"agentSubject",
+	"brokerWakeSubject",
 	"contextSubject",
 	"deadLetterSubject",
-	"legacyPositionKeySubject",
-	"nativePositionDirectGetSubject",
-	"nativePositionKeySubject",
-	"predecessorProgressKeySubject",
+	"dispatchAgentSubject",
+	"mergeStateSubject",
+	"noticeSubject",
 	"presenceKeySubject",
-	"roleCatchupSubject",
+	"roleCallSubject",
 	"sessionLiveSubject",
 	"sessionMailboxSubject",
 	"sessionReplyPrefix",
+	"sessionServiceReplyPrefix",
 	"sessionServiceSubject",
 	"transferKeySubject",
 }
@@ -165,7 +185,6 @@ type sessionIDBound struct {
 	SubscriptionIDMaxDigits int         `json:"subscription_id_max_digits"`
 	Fill                    string      `json:"fill"`
 	Native                  []boundCase `json:"native"`
-	Legacy                  []boundCase `json:"legacy"`
 }
 
 func (c boundCase) at(fill string, bytes int) (string, error) {
@@ -190,15 +209,14 @@ func TestNativeSubjectVectors(t *testing.T) {
 		SessionIDs []struct {
 			SID    string `json:"sid"`
 			Native bool   `json:"native"`
-			Legacy bool   `json:"legacy"`
 		} `json:"sessionIds"`
 		Bound sessionIDBound `json:"session_id_bound"`
 	}
 	readVectors(t, "subjects", &vectors)
-	atLeast(t, "builders", len(vectors.Builders), 51)
-	atLeast(t, "refusals", len(vectors.Refused), 58)
+	atLeast(t, "builders", len(vectors.Builders), 59)
+	atLeast(t, "refusals", len(vectors.Refused), 84)
 	atLeast(t, "session ids", len(vectors.SessionIDs), 29)
-	atLeast(t, "session-id bound cases", len(vectors.Bound.Native), 14)
+	atLeast(t, "session-id bound cases", len(vectors.Bound.Native), 17)
 	if got := native.Families(); !slices.Equal(got, vectors.Families) {
 		t.Errorf("Families() = %q, want the shared %q", got, vectors.Families)
 	}
@@ -214,11 +232,15 @@ func TestNativeSubjectVectors(t *testing.T) {
 		}
 		project, repo, ok := contracts.SubjectProject(row.Want)
 		switch {
+		case row.Fn == "noticeSubject", row.Fn == "dispatchAgentSubject":
+			if project != row.Args[0] || !ok {
+				t.Errorf("SubjectProject(%q) = %q, %t; want the project %v it was built under", row.Want, project, ok, row.Args[0])
+			}
 		case strings.HasPrefix(row.Want, "notifications.envoy."), strings.HasPrefix(row.Want, "$KV."+native.TransfersBucket+"."):
 			if project != contracts.NoProject || !ok {
 				t.Errorf("SubjectProject(%q) = %q, %t; want no project", row.Want, project, ok)
 			}
-		case strings.HasPrefix(row.Want, "$KV."+native.PresenceBucket+"."), strings.HasPrefix(row.Want, "$KV."+native.PositionsBucket+"."):
+		case strings.HasPrefix(row.Want, "$KV."+native.PresenceBucket+"."):
 			if project != "" || repo != "" || ok {
 				t.Errorf("SubjectProject(%q) = %q, %q, %t; want no row", row.Want, project, repo, ok)
 			}
@@ -231,6 +253,10 @@ func TestNativeSubjectVectors(t *testing.T) {
 			}
 		}
 	}
+	vectors.Refused = append(vectors.Refused,
+		builderVector{Fn: "mergeStateSubject", Args: []any{"a\xffb", "widgets", "7", "ses_a"}},
+		builderVector{Fn: "mergeStateSubject", Args: []any{"acme", "a\xffb", "7", "ses_a"}},
+	)
 	for _, row := range vectors.Refused {
 		build, ok := subjectBuilders[row.Fn]
 		if !ok {
@@ -242,8 +268,8 @@ func TestNativeSubjectVectors(t *testing.T) {
 		}
 	}
 	for _, row := range vectors.SessionIDs {
-		if nativeOK, legacyOK := native.ValidNativeSessionID(row.SID), native.ValidLegacySessionID(row.SID); nativeOK != row.Native || legacyOK != row.Legacy {
-			t.Errorf("ValidNativeSessionID, ValidLegacySessionID(%q) = %t, %t; want %t, %t", row.SID, nativeOK, legacyOK, row.Native, row.Legacy)
+		if valid := native.ValidNativeSessionID(row.SID); valid != row.Native {
+			t.Errorf("ValidNativeSessionID(%q) = %t; want %t", row.SID, valid, row.Native)
 		}
 	}
 
@@ -256,7 +282,7 @@ func TestNativeSubjectVectors(t *testing.T) {
 		t.Errorf("NativeReplySuffixMaxBytes, NatsMaxControlLineBytes = %d, %d; want 66, 4096", native.NativeReplySuffixMaxBytes, native.NatsMaxControlLineBytes)
 	}
 	named := map[string]bool{}
-	for _, row := range append(slices.Clone(bound.Native), bound.Legacy...) {
+	for _, row := range bound.Native {
 		named[row.Fn] = true
 	}
 	if got := slices.Sorted(maps.Keys(named)); !slices.Equal(got, sessionIDBuilders) {
@@ -278,15 +304,6 @@ func TestNativeSubjectVectors(t *testing.T) {
 			}
 		}
 	}
-	for _, row := range bound.Legacy {
-		got, err := row.at(bound.Fill, native.LegacySessionIDMaxBytes)
-		if row.Want == nil || err != nil || got != strings.ReplaceAll(*row.Want, "{sid}", strings.Repeat(bound.Fill, native.LegacySessionIDMaxBytes)) {
-			t.Errorf("%s at the legacy bound = %q, %v", row.Fn, got, err)
-		}
-		if got, err := row.at(bound.Fill, native.LegacySessionIDMaxBytes+1); err == nil {
-			t.Errorf("%s a byte past the legacy bound = %q, want a refusal", row.Fn, got)
-		}
-	}
 	for _, family := range vectors.Families {
 		subject := strings.TrimSuffix(family, ">") + "x"
 		if !strings.HasSuffix(family, ">") {
@@ -296,6 +313,128 @@ func TestNativeSubjectVectors(t *testing.T) {
 			t.Errorf("SubjectProject(%q) = %q, %t; want no project", subject, project, ok)
 		}
 	}
+}
+
+func TestEachPerSessionSubjectParserAnswersTheSharedParserVectors(t *testing.T) {
+	t.Parallel()
+	var vectors struct {
+		Parsers []struct {
+			Fn      string   `json:"fn"`
+			Subject string   `json:"subject"`
+			Want    []string `json:"want"`
+		} `json:"parsers"`
+		MergeStateBound []struct {
+			Fill   string `json:"fill"`
+			Repeat int    `json:"repeat"`
+			Bytes  int    `json:"bytes"`
+			Valid  bool   `json:"valid"`
+		} `json:"merge_state_bound"`
+		Bound struct {
+			Fill    string `json:"fill"`
+			Parsers []struct {
+				Fn      string   `json:"fn"`
+				Subject string   `json:"subject"`
+				Want    []string `json:"want"`
+			} `json:"parsers"`
+		} `json:"session_id_bound"`
+	}
+	readVectors(t, "subjects", &vectors)
+	atLeast(t, "parser rows", len(vectors.Parsers), 48)
+	atLeast(t, "merge-state bound rows", len(vectors.MergeStateBound), 4)
+	atLeast(t, "session-id bound parser rows", len(vectors.Bound.Parsers), 4)
+	parsers := map[string]func(string) ([]string, bool){
+		"parseBrokerWakeSubject":    brokerWake,
+		"parseNoticeSubject":        notice,
+		"parseMergeStateSubject":    mergeState,
+		"parseDispatchAgentSubject": dispatchAgent,
+	}
+	accepted, refused := map[string]bool{}, map[string]bool{}
+	for _, row := range vectors.Parsers {
+		if row.Want != nil {
+			accepted[row.Fn] = true
+		} else {
+			refused[row.Fn] = true
+		}
+		parse, ok := parsers[row.Fn]
+		if !ok {
+			t.Errorf("the shared vectors name a parser, %s, with no Go twin", row.Fn)
+			continue
+		}
+		got, ok := parse(row.Subject)
+		if ok != (row.Want != nil) || (ok && !slices.Equal(got, row.Want)) {
+			t.Errorf("%s(%q) = %q, %t; want %q, %t", row.Fn, row.Subject, got, ok, row.Want, row.Want != nil)
+		}
+	}
+	for _, fn := range slices.Sorted(maps.Keys(parsers)) {
+		if !accepted[fn] || !refused[fn] {
+			t.Errorf("the shared parser rows of %s hold an accepted row: %t, a refused row: %t; want both", fn, accepted[fn], refused[fn])
+		}
+	}
+	bounded := map[string]bool{}
+	for _, row := range vectors.Bound.Parsers {
+		bounded[row.Fn] = true
+		parse, ok := parsers[row.Fn]
+		if !ok {
+			t.Errorf("the shared vectors name a parser, %s, with no Go twin", row.Fn)
+			continue
+		}
+		for _, bytes := range []int{native.NativeSessionIDMaxBytes, native.NativeSessionIDMaxBytes + 1} {
+			sid := strings.Repeat(vectors.Bound.Fill, bytes)
+			want := make([]string, len(row.Want))
+			for i, token := range row.Want {
+				want[i] = strings.ReplaceAll(token, "{sid}", sid)
+			}
+			accepted := bytes <= native.NativeSessionIDMaxBytes
+			if got, ok := parse(strings.ReplaceAll(row.Subject, "{sid}", sid)); ok != accepted || (ok && !slices.Equal(got, want)) {
+				t.Errorf("%s(%s) with a %d-byte session id = %t, or other tokens than its want's; want %t", row.Fn, row.Subject, bytes, ok, accepted)
+			}
+		}
+	}
+	for _, fn := range slices.Sorted(maps.Keys(parsers)) {
+		if !bounded[fn] {
+			t.Errorf("the shared session-id bound holds no parser row of %s", fn)
+		}
+	}
+	valid := map[bool]bool{}
+	for _, row := range vectors.MergeStateBound {
+		valid[row.Valid] = true
+		repo := strings.Repeat(row.Fill, row.Repeat)
+		subject := "notifications.github._._.merge_state.ses_a.acme." + repo + ".7"
+		if len(subject) != row.Bytes {
+			t.Fatalf("merge-state vector: %d bytes, want %d", len(subject), row.Bytes)
+		}
+		built, err := native.MergeStateSubject("acme", repo, "7", "ses_a")
+		if (err == nil) != row.Valid || (row.Valid && built != subject) {
+			t.Errorf("MergeStateSubject at %d bytes = %q, %v; valid = %t", row.Bytes, built, err, row.Valid)
+		}
+		got, ok := mergeState(subject)
+		if ok != row.Valid || (ok && !slices.Equal(got, []string{"acme", repo, "7", "ses_a"})) {
+			t.Errorf("ParseMergeStateSubject at %d bytes = %t; want %t with the builder's tokens", row.Bytes, ok, row.Valid)
+		}
+	}
+	if !valid[true] || !valid[false] {
+		t.Errorf("the shared merge_state_bound rows hold a valid row: %t, an invalid row: %t; want both", valid[true], valid[false])
+	}
+}
+
+func brokerWake(subject string) ([]string, bool) {
+	sid, ok := native.ParseBrokerWakeSubject(subject)
+	return []string{sid}, ok
+}
+
+func notice(subject string) ([]string, bool) {
+	project, sid, ok := native.ParseNoticeSubject(subject)
+	return []string{project, sid}, ok
+}
+
+func mergeState(subject string) ([]string, bool) {
+	owner, repo, pullRequest, sid, ok := native.ParseMergeStateSubject(subject)
+	return []string{owner, repo, pullRequest, sid}, ok
+}
+
+func dispatchAgent(subject string) ([]string, bool) {
+	project, sid, ok := native.ParseDispatchAgentSubject(subject)
+	return []string{project, sid}, ok
 }
 
 func buildersOf(vectors []builderVector, fn string) []builderVector {
@@ -531,7 +670,7 @@ func TestLegionWakeSubjectVectors(t *testing.T) {
 		} `json:"wakes"`
 	}
 	readVectors(t, "subjects", &vectors)
-	atLeast(t, "wakes", len(vectors.Wakes), 7)
+	atLeast(t, "wakes", len(vectors.Wakes), 8)
 	for _, row := range vectors.Wakes {
 		got, err := listenerwire.ProjectWakeSubject(row.Project, row.Private)
 		switch {
@@ -540,6 +679,21 @@ func TestLegionWakeSubjectVectors(t *testing.T) {
 		case !row.Refused && (err != nil || got != row.Want):
 			t.Errorf("ProjectWakeSubject(%q, %t) = %q, %v; want %q", row.Project, row.Private, got, err, row.Want)
 		}
+	}
+}
+
+func TestAPrivateWakeSubjectTakesTheLongestKeyThatFits(t *testing.T) {
+	t.Parallel()
+	shortest, err := listenerwire.ProjectWakeSubject("A", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	longest := strings.Repeat("A", native.SubjectMaxBytes-len(shortest)+1)
+	if got, err := listenerwire.ProjectWakeSubject(longest, true); err != nil || len(got) != native.SubjectMaxBytes {
+		t.Errorf("a key of %d bytes gives a subject of %d bytes, %v; want %d", len(longest), len(got), err, native.SubjectMaxBytes)
+	}
+	if got, err := listenerwire.ProjectWakeSubject(longest+"A", true); err == nil {
+		t.Errorf("a key one byte longer gives a subject of %d bytes, want a refusal", len(got))
 	}
 }
 
@@ -572,23 +726,26 @@ func TestRoleChainSubjectVectors(t *testing.T) {
 		t.Errorf("RoleChainIdentityMaxBytes, SubjectMaxBytes, NatsMaxControlLineBytes, NativeReplySuffixMaxBytes, NatsSizeFieldMaxDigits = %v; want the shared %v", exported, shared)
 	}
 
+	multiByte := func(identity string, bytes int) bool {
+		return len(identity) == bytes && len(identity) > utf8.RuneCountInString(identity)
+	}
 	for _, fn := range []string{"roleChainSubject", "roleChainReplyPrefix"} {
-		for _, caller := range []string{native.RoleChainCallerCatchup, native.RoleChainCallerFanout} {
-			built := buildersOf(vectors.Builders, fn)
+		built := buildersOf(vectors.Builders, fn)
+		for _, caller := range []string{native.RoleChainCallerCatchup, native.RoleChainCallerListener} {
 			at := slices.IndexFunc(built, func(row builderVector) bool {
 				identity, _ := row.Args[1].(string)
-				return row.Args[0] == caller && len(identity) == native.RoleChainIdentityMaxBytes
+				return row.Args[0] == caller && multiByte(identity, native.RoleChainIdentityMaxBytes)
 			})
 			if at < 0 {
-				t.Errorf("the shared %s vectors build no %s identity of RoleChainIdentityMaxBytes, %d bytes", fn, caller, native.RoleChainIdentityMaxBytes)
+				t.Errorf("the shared %s vectors build no %s identity of RoleChainIdentityMaxBytes, %d bytes, with fewer characters than bytes", fn, caller, native.RoleChainIdentityMaxBytes)
 				continue
 			}
 			identity, _ := built[at].Args[1].(string)
 			if !slices.ContainsFunc(buildersOf(vectors.Refused, fn), func(row builderVector) bool {
 				refused, _ := row.Args[1].(string)
-				return row.Args[0] == caller && strings.HasPrefix(refused, identity) && len(refused) == len(identity)+1
+				return row.Args[0] == caller && strings.HasPrefix(refused, identity) && multiByte(refused, len(identity)+1)
 			}) {
-				t.Errorf("the shared %s refusals hold no %s identity one byte past the %d-byte identity at the bound", fn, caller, len(identity))
+				t.Errorf("the shared %s refusals hold no %s identity one byte past the %d-byte identity at the bound, with fewer characters than bytes", fn, caller, len(identity))
 			}
 		}
 	}

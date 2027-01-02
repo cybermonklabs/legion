@@ -23,6 +23,262 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestOneLiveTokenTagRefusals(t *testing.T) {
+	t.Parallel()
+	const account = "robot-1@example-project.iam.gserviceaccount.com"
+	for _, check := range []struct {
+		name, tag, tier, kind, proxy string
+		want                         string
+	}{
+		{"ordinary secret", "true", "human", "", "", "one-live-token-type"},
+		{"false", "false", "human", "google-service-account", "", "one-live-token-malformed"},
+		{"empty", "", "human", "google-service-account", "", "one-live-token-malformed"},
+		{"agent tier", "true", "agent", "google-service-account", "", ""},
+		{"proxy", "true", "human", "google-service-account", "gcp", "one-live-token-proxy"},
+		{"allowed", "true", "human", "google-service-account", "", ""},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			const name = "GCP_TOKEN"
+			source := policytest.TypeSecret(name, owner, check.tier, check.kind, `{"service_account":"`+account+`"}`)
+			source.Tags["one-live-token"] = check.tag
+			if check.kind == "" {
+				delete(source.Tags, "type")
+			}
+			if check.proxy != "" {
+				source.Tags["proxy"] = check.proxy
+			}
+			loader := policytest.Loader(memory.New(source))
+			loader.Configuration.ServiceAccounts = map[string]string{name: account}
+			loader.Profiles = policytest.Profiles(t, policytest.KindsFile())
+			found, err := loader.LoadOne(t.Context(), name)
+			if err != nil || found.Reason != check.want || found.Served != (check.want == "") {
+				t.Fatalf("LoadOne(%s) served = %t, reason = %q, err = %v; want reason %q", name, found.Served, found.Reason, err, check.want)
+			}
+		})
+	}
+}
+
+func TestOneLiveTokenRefusesUntaggedAccountAlias(t *testing.T) {
+	t.Parallel()
+	const account = "robot-1@example-project.iam.gserviceaccount.com"
+	source := func(name string) memory.Secret {
+		return policytest.TypeSecret(name, owner, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+	}
+	tagged, untagged := source("GCP_TAGGED"), source("GCP_UNTAGGED")
+	tagged.Tags["one-live-token"] = "true"
+	memoryStore := memory.New(tagged, untagged)
+	loader := policytest.Loader(memoryStore)
+	loader.Configuration.ServiceAccounts = map[string]string{
+		"GCP_TAGGED": account, "GCP_UNTAGGED": account,
+	}
+	list, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	servedSecret(t, list, "GCP_TAGGED")
+	refusedSecret(t, list, "GCP_UNTAGGED", "one-live-token-account")
+	current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := current.RefreshOne(t.Context(), "GCP_UNTAGGED")
+	if err != nil || found.Served || found.Reason != "one-live-token-account" {
+		t.Fatalf("RefreshOne of untagged alias served = %t, reason = %q, err = %v", found.Served, found.Reason, err)
+	}
+	refusedSecret(t, current.Get(), "GCP_UNTAGGED", "one-live-token-account")
+	untagged.Tags["one-live-token"] = "true"
+	memoryStore.Put(untagged)
+	if found, err := current.RefreshOne(t.Context(), "GCP_UNTAGGED"); err != nil || !found.Served {
+		t.Fatalf("RefreshOne after tagging alias served = %t, reason = %q, err = %v", found.Served, found.Reason, err)
+	}
+	servedSecret(t, current.Get(), "GCP_UNTAGGED")
+}
+
+func TestOneLiveTokenRefusesProxiedProfiles(t *testing.T) {
+	t.Parallel()
+	tagged := policytest.TypeSecret("GCP_TAGGED", owner, policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	tagged.Tags["one-live-token"] = "true"
+	loader := policytest.Loader(memory.New(tagged))
+	loader.Configuration.ServiceAccounts = map[string]string{"GCP_TAGGED": "robot-1@acme-deployment.iam.gserviceaccount.com"}
+	loader.Profiles = policytest.Profiles(t, policytest.KindsFile(`{"name":"GCP_PROFILE","source":"GCP_TAGGED","proxy":"gcp"}`))
+	current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := current.Get()
+	if _, served := set.Secrets["GCP_PROFILE"]; served || set.ProxyRules().Lookup("GCP_PROFILE") != nil {
+		t.Fatal("a proxied profile of a tagged source was served")
+	}
+}
+
+// TestOneLiveTokenRefusesAProtectedAccountAsAMintSource: BROKER_SERVICE_ACCOUNT_MINT_SOURCES names
+// the account of a one-live-token secret as the minting source of a stored secret (GCP_READER) and
+// of a profile (GCP_PROFILE). Before the tag both are served; once a policy update tags the
+// account's secret, the reload refuses both, each naming itself and the account, a bare Load
+// refuses the stored one, and a reread answers the refusal. The control: a name whose minting
+// source is an untagged account (GCP_CONTROL) stays served, and so does the tagged secret.
+func TestOneLiveTokenRefusesAProtectedAccountAsAMintSource(t *testing.T) {
+	t.Parallel()
+	const (
+		protected = "robot-1@example-project.iam.gserviceaccount.com"
+		target    = "robot-2@example-project.iam.gserviceaccount.com"
+		untagged  = "robot-3@example-project.iam.gserviceaccount.com"
+	)
+	secret := func(name, account string) memory.Secret {
+		return policytest.TypeSecret(name, owner, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+	}
+	tagged := secret("GCP_TAGGED", protected)
+	memoryStore := memory.New(tagged, secret("GCP_READER", target), secret("GCP_SOURCE", target), secret("GCP_PLAIN", untagged), secret("GCP_CONTROL", target))
+	loader := policytest.Loader(memoryStore)
+	loader.Configuration.ServiceAccounts = map[string]string{
+		"GCP_TAGGED": protected, "GCP_READER": target, "GCP_SOURCE": target, "GCP_PROFILE": target, "GCP_PLAIN": untagged, "GCP_CONTROL": target,
+	}
+	loader.Configuration.GoogleMintSources = map[string]string{"GCP_READER": protected, "GCP_PROFILE": protected, "GCP_CONTROL": untagged}
+	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(`{"name":"GCP_PROFILE","source":"GCP_SOURCE"}`))
+	current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servedSecret(t, current.Get(), "GCP_READER")
+	servedProfile(t, current.Get(), "GCP_PROFILE")
+
+	tagged.Tags[policy.TagOneLiveToken] = "true"
+	memoryStore.Put(tagged)
+	if err := current.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	set := current.Get()
+	for _, refusal := range []policy.Refusal{
+		refusedSecret(t, set, "GCP_READER", policy.ReasonOneLiveTokenMintSource),
+		refusedProfile(t, set, "GCP_PROFILE", policy.ReasonOneLiveTokenMintSource),
+	} {
+		if !strings.Contains(refusal.Detail, protected) || !strings.Contains(refusal.Detail, "GCP_TAGGED") {
+			t.Errorf("refusal detail %q does not name the protected account %s and its tagged secret", refusal.Detail, protected)
+		}
+	}
+	if detail := set.Refused[policytest.ID("GCP_READER")].Detail; !strings.Contains(detail, "GCP_READER") {
+		t.Errorf("GCP_READER's refusal %q does not name GCP_READER", detail)
+	}
+	if detail := set.Refused[profileKey("GCP_PROFILE")].Detail; !strings.Contains(detail, "GCP_PROFILE") {
+		t.Errorf("GCP_PROFILE's refusal %q does not name GCP_PROFILE", detail)
+	}
+	if _, err := set.Evaluate("GCP_PROFILE", policy.Requester{}); !errors.Is(err, policy.ErrProfileRefused) {
+		t.Errorf("Evaluate(GCP_PROFILE) = %v; want ErrProfileRefused", err)
+	}
+	if found, err := current.RefreshOne(t.Context(), "GCP_READER"); err != nil || found.Served || found.Reason != policy.ReasonOneLiveTokenMintSource {
+		t.Errorf("RefreshOne(GCP_READER) served = %t, reason = %q, err = %v; want %s", found.Served, found.Reason, err, policy.ReasonOneLiveTokenMintSource)
+	}
+	servedSecret(t, current.Get(), "GCP_CONTROL")
+	servedSecret(t, current.Get(), "GCP_TAGGED")
+	bare, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusedSecret(t, bare, "GCP_READER", policy.ReasonOneLiveTokenMintSource)
+	servedSecret(t, bare, "GCP_CONTROL")
+}
+
+// TestARedundantProxyProfileRefusedAsAMintSourceDoesNotStopTheReload: a profile whose proxy
+// string repeats its source's proxy tag is in the set's redundant-proxy list, and the reload
+// writes ProxyKindRedundantMessage for it. Once a policy update tags the account its minting
+// source names, the reload refuses it one-live-token-mint-source, after the profiles are applied,
+// and goes on: it does not panic on the refused profile's list entry, and it writes no redundant
+// line for it. Both shapes the redundant list takes: a google-service-account source behind the
+// gcp kind, and a plain source behind github.
+func TestARedundantProxyProfileRefusedAsAMintSourceDoesNotStopTheReload(t *testing.T) {
+	// No t.Parallel: the log capture is global, so a parallel test's lines would land in it.
+	const protected, target = "robot-1@example-project.iam.gserviceaccount.com", "robot-2@example-project.iam.gserviceaccount.com"
+	google := func(name, account string) memory.Secret {
+		return policytest.TypeSecret(name, owner, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+	}
+	for _, shape := range []struct {
+		name, kind string
+		source     func() memory.Secret
+	}{
+		{"google source behind gcp", "gcp", func() memory.Secret { return policytest.Proxied(google("GCP_SOURCE", target), "gcp") }},
+		{"plain source behind github", "github", func() memory.Secret {
+			return policytest.Proxied(policytest.Secret("GCP_SOURCE", appOwner, policy.TierAgent, "plain-v1"), "github")
+		}},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			logged := policytest.CaptureLog(t)
+			tagged := google("GCP_TAGGED", protected)
+			store := memory.New(tagged, shape.source())
+			loader := policytest.Loader(store, daemonService)
+			loader.Configuration.ServiceAccounts = map[string]string{"GCP_TAGGED": protected, "GCP_SOURCE": target, "GCP_PROFILE": target}
+			loader.Configuration.GoogleMintSources = map[string]string{"GCP_PROFILE": protected}
+			loader.Profiles = policytest.Profiles(t, policytest.KindsFile(`{"name":"GCP_PROFILE","source":"GCP_SOURCE","proxy":"`+shape.kind+`"}`), daemonService)
+			current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			servedProfile(t, current.Get(), "GCP_PROFILE")
+			if !strings.Contains(logged.String(), policy.ProxyKindRedundantMessage) {
+				t.Fatalf("the boot wrote no %q line for GCP_PROFILE, so it is in no redundant-proxy list:\n%s", policy.ProxyKindRedundantMessage, logged.String())
+			}
+			tagged.Tags[policy.TagOneLiveToken] = "true"
+			store.Put(tagged)
+			boot := len(logged.String())
+			var panicked any
+			func() {
+				defer func() { panicked = recover() }()
+				err = current.Refresh(t.Context())
+			}()
+			if panicked != nil {
+				t.Fatalf("the reload that refuses GCP_PROFILE as a minting source panicked: %v", panicked)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			refusedProfile(t, current.Get(), "GCP_PROFILE", policy.ReasonOneLiveTokenMintSource)
+			if reload := logged.String()[boot:]; strings.Contains(reload, policy.ProxyKindRedundantMessage) {
+				t.Errorf("the reload wrote %q for the refused GCP_PROFILE:\n%s", policy.ProxyKindRedundantMessage, reload)
+			}
+		})
+	}
+}
+
+// TestTheRevisionIdentityNamesTheMintSources: two loaders over one store that differ only in
+// BROKER_SERVICE_ACCOUNT_MINT_SOURCES serve different sets (one serves GCP_READER, the other
+// refuses it one-live-token-mint-source), so their revision identities differ: the minting
+// sources are a member of the configuration the identity's configuration digest covers.
+func TestTheRevisionIdentityNamesTheMintSources(t *testing.T) {
+	t.Parallel()
+	const protected, target = "robot-1@example-project.iam.gserviceaccount.com", "robot-2@example-project.iam.gserviceaccount.com"
+	google := func(name, account string) memory.Secret {
+		return policytest.TypeSecret(name, owner, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+	}
+	tagged := google("GCP_TAGGED", protected)
+	tagged.Tags[policy.TagOneLiveToken] = "true"
+	store := memory.New(tagged, google("GCP_READER", target))
+	without := policytest.Loader(store)
+	without.Configuration.ServiceAccounts = map[string]string{"GCP_TAGGED": protected, "GCP_READER": target}
+	with := without
+	with.Configuration.GoogleMintSources = map[string]string{"GCP_READER": protected}
+	var identities [2]string
+	var served [2]bool
+	for i, loader := range []policy.Loader{without, with} {
+		current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, served[i] = current.Get().Secrets["GCP_READER"]
+		set, err := loader.Load(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if identities[i], err = policy.RevisionDigestForTest(loader, set); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !served[0] || served[1] {
+		t.Fatalf("GCP_READER served without the minting source %t, with it %t; want served without and refused with", served[0], served[1])
+	}
+	if identities[0] == identities[1] {
+		t.Errorf("the loaders with and without the minting source give one revision identity %s for two served sets", identities[0])
+	}
+}
+
 // TestLoadRefusesEachUnservableSecretByNameWithTheExactLine pins every reason a secret under the
 // prefix is refused, each handed to the set under its whole name in the store with its reason
 // and its owner tag, while every other secret is still served: one person's malformed tag never

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import type { PiApi } from "@legion/pi-shared/pi-types";
+import type { connect } from "@nats-io/transport-node";
 import { postmortem } from "@oh-my-pi/pi-utils";
-import type { connect } from "nats";
 import envoyExtension, { setNatsConnectForTests } from "../extensions/envoy";
 import { type BranchEntry, createStandInHost, type EventHandler } from "./stand-in-host";
 
@@ -29,6 +29,7 @@ function quietConnection() {
   });
   return {
     isClosed: () => closed,
+    closed: () => ended.promise,
     close,
     drain: close,
     status: () => endsWith(ended.promise),

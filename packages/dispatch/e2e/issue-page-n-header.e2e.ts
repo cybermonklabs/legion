@@ -5,10 +5,12 @@
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { PULL_REQUEST_STATE_WORDS } from "../web/src/features/issue-page/page-words";
 import { getIssue, getMyState, patchIssue, requestApproval } from "./api";
+import { setDefaultFont } from "./default-font";
 import { filterRow, gotoIssue, phase } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import {
+  editTitleButton,
   expectHeaderDrawn,
   TWENTY_LABELS as HEADER_LABELS,
   headerReading,
@@ -47,14 +49,20 @@ async function asReader(browser: Browser, login: string): Promise<BrowserContext
 interface HeaderSize {
   readonly height: number;
   readonly lines: readonly string[];
+  readonly stateRow: number;
 }
 
 function headerLimit(
-  width: number
+  width: number,
+  longTitle: boolean,
+  stateRow: number
 ): { readonly height: number; readonly lines: number } | undefined {
   if (width === 1440) return { height: 130, lines: 3 };
-  if (width === 390) return { height: 180, lines: 6 };
-  return undefined;
+  if (width !== 390) return undefined;
+  const touch = test.info().project.name === "iphone";
+  return longTitle
+    ? { height: (touch ? 320 : 290) + stateRow, lines: 10 }
+    : { height: (touch ? 188 : 180) + stateRow, lines: 7 };
 }
 
 const HEADER_LABELS_MEASURE = "issue-header-labels";
@@ -133,7 +141,7 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
 });
 
 const NARROWED_ONCE_DRAWN =
-  '[data-testid="issue-state-actions"] [data-testid="issue-header-labels"]:not(.invisible):has(> [data-header-label]:nth-child(12)) { max-width: calc(100% - 170px) !important; }';
+  '[data-testid="issue-state-actions"] [data-testid="issue-header-labels"]:not(.invisible):has(> [data-header-label]:nth-child(13)) { max-width: calc(100% - 120px) !important; }';
 
 interface LabelLine {
   chips: number;
@@ -179,9 +187,10 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       });
     }, NARROWED_ONCE_DRAWN);
     await page.context().addInitScript(recordLabelLines);
-    await page.setViewportSize(viewportAt(1000));
+    await page.setViewportSize(viewportAt(949));
+    const traffic = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}`);
-    await expectHeaderDrawn(page);
+    await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
     const countReadings = () =>
       page.evaluate(
         (name) =>
@@ -255,7 +264,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       page.getByTestId("issue-header-labels"),
       "the labels' box is drawn"
     ).not.toHaveClass(/\binvisible\b/);
-    const where = "at 1000 px, the box narrowed in the frame of the reading that drew its fit";
+    const where = "at 949 px, the box narrowed in the frame of the reading that drew its fit";
     const drawn = await settledValue(`the header's labels ${where}`, async () => ({
       ...(await labelsAgainstTheCount(page)),
       held: await propertiesLine(page).evaluate(
@@ -267,21 +276,36 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
         const box = properties.querySelector('[data-testid="issue-header-labels"]');
         return box === null ? "no box" : getComputedStyle(box).maxWidth;
       }),
+      moved: await propertiesLine(page).evaluate((properties) => {
+        const box = properties.querySelector('[data-testid="issue-header-labels"]');
+        const count = properties.querySelector('[data-testid="issue-labels-left"]');
+        const first = properties.firstElementChild;
+        if (box === null || count === null || first === null) return false;
+        const outer = box.getBoundingClientRect();
+        return (
+          outer.top >= first.getBoundingClientRect().bottom &&
+          count.getBoundingClientRect().top < outer.bottom
+        );
+      }),
     }));
     const lines = await page.evaluate(() => window.__labelLines ?? []);
     const drawnLines = lines.filter((line) => !line.hidden);
     expect(
-      drawnLines.some((line) => line.chips === 11 && line.maxWidth !== "none"),
-      `${where}: the narrowing rule never held a drawn line of 11 chips: ${JSON.stringify(lines)}`
+      drawnLines.some((line) => line.chips === 12 && line.maxWidth !== "none"),
+      `${where}: the narrowing rule never held a drawn line of 12 chips: ${JSON.stringify(lines)}`
     ).toBe(true);
     expect(
       drawnLines.slice(-2),
-      `${where}: the line did not go from 11 narrowed chips to 10 in one trim: ${JSON.stringify(lines)}`
+      `${where}: the line did not go from 12 narrowed chips to 11 in one trim: ${JSON.stringify(lines)}`
     ).toEqual([
-      { chips: 11, hidden: false, maxWidth: expect.not.stringMatching(/^none$/) },
-      { chips: 10, hidden: false, maxWidth: "none" },
+      { chips: 12, hidden: false, maxWidth: expect.not.stringMatching(/^none$/) },
+      { chips: 11, hidden: false, maxWidth: "none" },
     ]);
-    expect(drawn.held, `${where}: the line holds ${drawn.held} chips, not 10`).toBe(10);
+    expect(
+      drawn.moved,
+      `${where}: the fit did not move the labels' box under the row's first line, with the count beside it`
+    ).toBe(true);
+    expect(drawn.held, `${where}: the line holds ${drawn.held} chips, not 11`).toBe(11);
     expect(drawn.maxWidth, `${where}: the narrowing rule still holds the labels' box`).toBe("none");
     expect(drawn.cut, `${where}: the labels' box cuts a chip the line holds`).toEqual([]);
     expect(
@@ -292,6 +316,24 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       drawn.whole + drawn.left,
       `${where}: ${drawn.whole} chips drawn whole and a count of ${drawn.left}, of ${HEADER_LABELS.length} labels`
     ).toBe(HEADER_LABELS.length);
+  });
+});
+
+// SLOW(>=2s): the header's seed with 20 labels written, then one load of the issue.
+test("under a default font of 32 px the header draws each label it holds whole", async ({
+  browser,
+}) => {
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await patchIssue(seeded.key, { labels: [...HEADER_LABELS] });
+    await page.setViewportSize(DESKTOP);
+    await gotoIssue(page, `/issues/${seeded.key}`);
+    await expectHeaderDrawn(page);
+    await setDefaultFont(page, 32);
+    await expect
+      .poll(() => labelsAgainstTheCount(page), {
+        message: "the header's labels under a font of 32 px",
+      })
+      .toEqual({ cut: [], left: 12, whole: 8 });
   });
 });
 
@@ -306,15 +348,12 @@ async function readHeader(page: Page, width: number, where: string): Promise<Hea
   if (width === IPHONE_13.width) {
     await assertWhole(issueHeader(page).getByRole("heading", { level: 1 }));
   }
-  return reading;
-}
-
-const WORST_HEADER_AT_390 = { height: 280, lines: 9 } as const;
-
-function headerLimitOf(width: number, longTitle: boolean): { height: number; lines: number } {
-  const limit = longTitle && width === IPHONE_13.width ? WORST_HEADER_AT_390 : headerLimit(width);
-  if (limit === undefined) throw new Error(`no limit on the header at ${width} px`);
-  return limit;
+  if (width > 760) return { ...reading, stateRow: 0 };
+  const stateRow = issueHeader(page).getByTestId("issue-head-state");
+  await expect(stateRow, `the head draws no state row above the title ${where}`).toBeVisible();
+  const box = await stateRow.boundingBox();
+  if (box === null) throw new Error(`the state row has no box ${where}`);
+  return { ...reading, stateRow: box.height };
 }
 
 function expectHeaderWithinItsLimit(
@@ -323,7 +362,8 @@ function expectHeaderWithinItsLimit(
   where: string,
   longTitle: boolean
 ): void {
-  const limit = headerLimitOf(width, longTitle);
+  const limit = headerLimit(width, longTitle, reading.stateRow);
+  if (limit === undefined) throw new Error(`no limit on the header at ${width} px`);
   const drawnAs = `${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;
   expect
     .soft(
@@ -361,10 +401,11 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
     const openUrl = `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/101`;
     const mergedUrl = `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/102`;
     const link = () => propertiesLine(page).getByRole("link");
+    const traffic = watchApiRequests(page);
     const loadAt = async (width: number) => {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seeded.key}`);
-      await expectHeaderDrawn(page);
+      await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
     };
     const lineParts = () =>
       lineOrder(page, [
@@ -386,11 +427,21 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
         await expect(link(), "the header's link says no number or no state").toHaveText(
           `#101 ${PULL_REQUEST_STATE_WORDS.open}`
         );
-        expect(await lineParts(), "the link is not between the assignee and the count").toEqual([
-          "assignee",
-          "pull request",
-          "count",
-        ]);
+        const stateAbove = width <= 760;
+        expect(
+          await lineParts(),
+          stateAbove
+            ? "the link does not lead the properties row, before the assignee"
+            : "the link is not between the priority and the count, before the assignee"
+        ).toEqual(
+          stateAbove ? ["pull request", "assignee"] : ["pull request", "count", "assignee"]
+        );
+        if (stateAbove) {
+          await expect(
+            issueHeader(page).getByTestId("issue-head-state").getByTestId("issue-whose-turn"),
+            "the count is not in the state row above the title"
+          ).toHaveCount(1);
+        }
         judge(await readHeader(page, width, where), width);
       }
     };
@@ -474,6 +525,103 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
   });
 });
 
+interface TitleEdge {
+  readonly gap: number;
+  readonly names: readonly string[];
+  readonly lost: readonly string[];
+  readonly taken: readonly string[];
+  readonly low: readonly string[];
+  readonly narrow: readonly string[];
+}
+
+function titleEdgeByTouch(page: Page): Promise<TitleEdge> {
+  return editTitleButton(page).evaluate((title) => {
+    const top = title.getBoundingClientRect().top;
+    const above = [...document.querySelectorAll("[data-issue-header] button")]
+      .map((button) => {
+        const box = button.getBoundingClientRect();
+        const area = getComputedStyle(button, "::before");
+        const reach = area.position === "absolute" ? Number.parseFloat(area.height) : box.height;
+        return {
+          bottom: box.bottom,
+          button,
+          foot: Math.min(top, box.top + (box.height + reach) / 2),
+          middle: box.top + box.height / 2,
+          name: button.getAttribute("aria-label") ?? button.textContent ?? "",
+          x: box.left + box.width / 2,
+        };
+      })
+      .filter(({ bottom }) => bottom > 0 && bottom <= top + 1);
+    const at = (x: number, y: number) => document.elementFromPoint(x, y);
+    const half = 21;
+    return {
+      gap: top - Math.max(...above.map(({ bottom }) => bottom)),
+      lost: above
+        .filter(({ button, foot, x }) => !button.contains(at(x, foot - 1)))
+        .map(({ name }) => name),
+      low: above
+        .filter(({ button, middle, x }) =>
+          [-half, half].some((reach) => !button.contains(at(x, middle + reach)))
+        )
+        .map(({ name }) => name),
+      names: above.map(({ name }) => name),
+      narrow: above
+        .filter(({ button, middle, x }) =>
+          [-half, half].some((reach) => !button.contains(at(x + reach, middle)))
+        )
+        .map(({ name }) => name),
+      taken: above.filter(({ x }) => at(x, top + 1) !== title).map(({ name }) => name),
+    };
+  });
+}
+
+// SLOW(>=2s): the header's seed, then six loads of the issue: three widths, two titles.
+test("by touch the title's top edge opens the title and each button above it works down to that edge @phone", async ({
+  browser,
+}) => {
+  test.skip(test.info().project.name !== "iphone", "the phone profile has the touch screen");
+  test.setTimeout(180_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const readAt = async (width: number, title: string, words: readonly string[]) => {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, `/issues/${seeded.key}`);
+      await expectHeaderDrawn(page);
+      const where = `${title} at ${width} px`;
+      for (const drawn of words) await expect(issueHeader(page), where).toContainText(drawn);
+      const edge = await settledValue(`the title's top edge, ${where}`, () =>
+        titleEdgeByTouch(page)
+      );
+      expect(edge.names, `the buttons above the title, ${where}`).toEqual([
+        "Open navigation",
+        expect.stringMatching(/^Copy /),
+        "Pin issue",
+        "Close issue",
+        ...(width >= 480 ? ["Details"] : []),
+        "Issue actions",
+        ...(width <= 760
+          ? [
+              expect.stringMatching(/^Status /),
+              "P1",
+              expect.stringMatching(/^Waiting on you · \d+$/),
+            ]
+          : []),
+      ]);
+      expect.soft(edge.taken, `above the title a button takes its press, ${where}`).toEqual([]);
+      expect.soft(edge.lost, `a button's lowest pixel misses it, ${where}`).toEqual([]);
+      expect.soft(edge.narrow, `a button's press area is under 44 px wide, ${where}`).toEqual([]);
+      expect.soft(edge.low, `a button's press area is under 44 px high, ${where}`).toEqual([]);
+      expect
+        .soft(edge.gap, `the room over the title, ${where}`)
+        .toBeCloseTo(width > 760 ? 12 : 7, 0);
+    };
+    for (const width of [IPHONE_13.width, 760, 761]) await readAt(width, "a short title", []);
+    await patchIssue(seeded.key, { labels: [...HEADER_LABELS], title: MEASURED_TITLE });
+    await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
+    for (const width of [IPHONE_13.width, 760, 761])
+      await readAt(width, "a long title", [MEASURED_TITLE, "Awaiting approval"]);
+  });
+});
+
 function titleBlockEdge(shadow: string, lineColour: string): string[] {
   if (shadow === "none") return [];
   return shadow
@@ -521,7 +669,7 @@ test("the title block draws its lower line from the first pixel scrolled", async
           "the properties line holds no label"
         ).toBeVisible();
         await expect(
-          propertiesLine(page).locator("[data-initial]"),
+          propertiesLine(page).locator("[data-person-avatar]"),
           "the properties line holds no photo"
         ).toBeVisible();
       }

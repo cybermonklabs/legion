@@ -172,6 +172,23 @@ func TestATokenFileItCannotUseSendsNothing(t *testing.T) {
 	}
 }
 
+func TestABrokerAtASpellingOfLocalhostThatGoSendsToAProxyIsRefused(t *testing.T) {
+	const proxied, good = "http://LOCALHOST:8443", "https://broker.example.test"
+	command := []string{"machine-approve", "--code", "KQ7M-X4PZ", "--account-token-file", tokenFile(t, "account-token"), "--login", testApprover}
+	for name, given := range map[string]struct {
+		environment string
+		args        []string
+	}{"the flag": {good, append(command, "--broker", proxied)}, "the environment": {proxied, command}} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("AGENT_SECRETS_URL", given.environment)
+			var stdout, stderr bytes.Buffer
+			if code := run(given.args, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "HTTP_PROXY") {
+				t.Fatalf("exit %d, stderr %q; want 1 naming the proxy", code, stderr.String())
+			}
+		})
+	}
+}
+
 func TestABrokerItCannotReachNamesNoCredentialTheURLCarries(t *testing.T) {
 	token := tokenFile(t, "caller-token")
 	np := `"` + redact.NotPrinted + `": `
@@ -208,9 +225,10 @@ func TestABrokerItCannotReachNamesNoCredentialTheURLCarries(t *testing.T) {
 
 func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 	token := tokenFile(t, "caller-token")
-	var words string
+	words, refusal := "", map[string]string{"code": "CALLER_NOT_LISTED"}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := json.Marshal(map[string]string{"code": "CALLER_NOT_LISTED", "error": words})
+		refusal["error"] = words
+		body, _ := json.Marshal(refusal)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write(body)
@@ -240,6 +258,10 @@ func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("the refusal beside a clean address is %q, want it to carry %q", out, want)
 		}
+	}
+	delete(refusal, "code")
+	if out, want := approve(srv.URL), ": "+words+" (HTTP 403)"; !strings.Contains(out, want) {
+		t.Errorf("a refusal without a code, such as a proxy's, is %q, want it to carry %q", out, want)
 	}
 }
 

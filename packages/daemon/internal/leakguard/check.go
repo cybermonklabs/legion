@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
@@ -121,9 +120,8 @@ func BrokenAt(err error) (string, bool) {
 }
 
 type sharedRun struct {
-	path    string
-	program []byte
-	dir     string
+	path string
+	dir  string
 }
 
 func (r sharedRun) remove() {
@@ -132,42 +130,65 @@ func (r sharedRun) remove() {
 	}
 }
 
+func (r sharedRun) env(extra ...string) []string {
+	if r.dir == "" {
+		return extra
+	}
+	return append(slices.Clip(extra), "TMPDIR="+r.dir)
+}
+
+func (g *Guard) Verify(what string) error {
+	_, _, err := g.verifiedCheck(what)
+	return err
+}
+
 func (g *Guard) sharedCheck(what string) (sharedRun, error) {
+	check, held, err := g.verifiedCheck(what)
+	switch {
+	case err != nil:
+		return sharedRun{}, err
+	case held == nil:
+		return sharedRun{path: check}, nil
+	}
+	dir, err := held.privateCopy(g.privateBase, g.privateFallback)
+	if err != nil {
+		return sharedRun{}, &SetupFailure{What: what, Why: "the shared public leak check could not be copied where only this role can reach it",
+			Err: fmt.Errorf("the check at %s, of the manifest digest %s=%s: %w", shownText(check), CheckerVar, value(g.base(), CheckerVar), err)}
+	}
+	return sharedRun{path: filepath.Join(dir, checkName), dir: dir}, nil
+}
+
+func (g *Guard) verifiedCheck(what string) (string, *heldCheck, error) {
 	base := g.base()
 	checker := value(base, CheckerVar)
 	check, err := g.Resolve()
 	if err != nil {
 		if NoneNamed(err) && checker == "" {
-			return sharedRun{}, nil
+			return "", nil, nil
 		}
-		return sharedRun{}, &SetupFailure{What: what, Why: WhyNoCheck, Err: err}
+		return "", nil, &SetupFailure{What: what, Why: WhyNoCheck, Err: err}
 	}
 	if checker == "" {
-		return sharedRun{path: check}, nil
+		return check, nil, nil
 	}
 	held, err := readHeldCheck(check, value(base, TagVariable))
 	switch {
 	case err != nil:
-		return sharedRun{}, &SetupFailure{What: what, Why: whyOtherCheck,
+		return "", nil, &SetupFailure{What: what, Why: whyOtherCheck,
 			Err: fmt.Errorf("%s=%s, and the manifest of the check at %s could not be read: %w", CheckerVar, checker, shownText(check), err)}
 	case !strings.EqualFold(held.digest, checker):
-		return sharedRun{}, &SetupFailure{What: what, Why: whyOtherCheck,
+		return "", nil, &SetupFailure{What: what, Why: whyOtherCheck,
 			Err: fmt.Errorf("%s=%s, and the check at %s has the manifest digest %s", CheckerVar, checker, shownText(check), held.digest)}
 	}
 	if bytecode := value(base, BytecodeCheckerVar); bytecode != "" {
 		pair, err := readHeldBytecode(held.dir, bytecode, held.files[checkProgram])
 		if err != nil {
-			return sharedRun{}, &SetupFailure{What: what, Why: whyOtherCheck,
+			return "", nil, &SetupFailure{What: what, Why: whyOtherCheck,
 				Err: fmt.Errorf("%s=%s, and the bytecode pair of the check at %s could not be verified: %w", BytecodeCheckerVar, shownText(bytecode), shownText(check), err)}
 		}
 		held.bytecode = pair
 	}
-	dir, err := held.privateCopy(g.privateBase, g.privateFallback)
-	if err != nil {
-		return sharedRun{}, &SetupFailure{What: what, Why: "the shared public leak check could not be copied where only this role can reach it",
-			Err: fmt.Errorf("the check at %s, of the manifest digest %s=%s: %w", shownText(check), CheckerVar, checker, err)}
-	}
-	return sharedRun{path: filepath.Join(dir, checkName), program: held.files[checkProgram], dir: dir}, nil
+	return check, &held, nil
 }
 
 const PrivateCopyBase = "/var/run/legion/private"
@@ -320,22 +341,8 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 		}
 		cmd.Stderr = through
 	}
-	if w := watchOf(ctx); w != nil {
-		stdout := w.writer(cmd.Stdout)
-		if c.stderr == nil && c.stdout == nil {
-			cmd.Stderr = stdout
-		}
-		cmd.Stdout = stdout
-	}
 	started := time.Now()
-	err := cmd.Start()
-	if err == nil {
-		left := joined(ctx, cmd.Process.Pid)
-		err = cmd.Wait()
-		left()
-	}
-	err = procgroup.Err(err)
-	progressed(ctx)
+	err := procgroup.Err(cmd.Run())
 	end(procgroup.ExitStatus(cmd.ProcessState))
 	switch {
 	case killed():
@@ -377,12 +384,6 @@ func stopped(ctx context.Context, c child, started time.Time) *stoppedError {
 	if deadline, ok := ctx.Deadline(); ok {
 		stop.bound = deadline.Sub(started)
 	}
-	if stop.stalled = stalledBy(ctx); stop.stalled > 0 && stop.program == "git" {
-		stop.program += " " + gitCommand(c.argv[1:])
-		if last := c.argv[len(c.argv)-1]; commitid.Valid(last) {
-			stop.program += " " + short(last)
-		}
-	}
 	return stop
 }
 
@@ -391,7 +392,6 @@ type stoppedError struct {
 	ran       time.Duration
 	bound     time.Duration
 	cancelled bool
-	stalled   time.Duration
 }
 
 func (s *stoppedError) Error() string {
@@ -399,10 +399,7 @@ func (s *stoppedError) Error() string {
 }
 
 func (s *stoppedError) said(name string) string {
-	switch {
-	case s.stalled > 0:
-		return fmt.Sprintf("%s ran %s and was stopped after %s with no answer", name, spoken(s.ran), spoken(s.stalled))
-	case s.cancelled || s.bound == 0:
+	if s.cancelled || s.bound == 0 {
 		return fmt.Sprintf("%s ran %s and was stopped by a cancel", name, spoken(s.ran))
 	}
 	return fmt.Sprintf("%s ran %s and was stopped by its bound of %s", name, spoken(s.ran), spoken(s.bound))

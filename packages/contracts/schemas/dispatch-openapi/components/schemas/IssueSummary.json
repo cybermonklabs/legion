@@ -19,6 +19,12 @@
         "string"
       ]
     },
+    "billing_owner_email": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "blocked_by": {
       "items": {
         "type": "string"
@@ -27,6 +33,10 @@
         "array",
         "null"
       ]
+    },
+    "cancelled_close_seq": {
+      "format": "int64",
+      "type": "integer"
     },
     "claim": {
       "anyOf": [

@@ -80,12 +80,12 @@ func repoRoot(dir string) (string, error) {
 	return manifest.Root(".")
 }
 
-func loadCatalog(ctx context.Context, dir string) (string, manifest.Manifest, error) {
+func loadCatalog(ctx context.Context, dir string, models ...string) (string, manifest.Manifest, error) {
 	root, err := repoRoot(dir)
 	if err != nil {
 		return "", manifest.Manifest{}, err
 	}
-	catalog, err := manifest.Load(ctx, root)
+	catalog, err := manifest.Load(ctx, root, models...)
 	if ctx.Err() != nil {
 		return "", manifest.Manifest{}, ctx.Err()
 	}

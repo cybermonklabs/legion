@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,6 +52,7 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 			"DISPATCH_OIDC_ISSUER":               podIssuer.URL(),
 			"DISPATCH_OIDC_AUDIENCE":             issuerDownAudience,
 			"DISPATCH_TEST_OIDC_DISCOVERY_RETRY": "100ms",
+			"DISPATCH_TEST_OIDC_GIVE_UP":         clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 		},
 	})
 	process.waitHealthy(t)
@@ -73,7 +75,7 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 	if started.StatusCode != http.StatusServiceUnavailable || errorCodeOf(string(body)) != "SIGNIN_UNAVAILABLE" {
 		t.Fatalf("/auth/start while the sign-in issuer is down: %d %s, want 503 SIGNIN_UNAVAILABLE", started.StatusCode, body)
 	}
-	process.awaitLog(t, `msg="oidc: discover the issuer`, "issuer="+signInIssuer.URL())
+	process.awaitLoggedLine(t, logLineStarting("oidc: discover the issuer").holding("issuer", signInIssuer.URL()))
 
 	signInIssuer.FailDiscovery(0)
 	podIssuer.FailDiscovery(0)

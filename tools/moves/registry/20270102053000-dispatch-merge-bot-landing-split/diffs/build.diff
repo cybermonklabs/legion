@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/mergebot/BUILD.bazel b/packages/envoy/internal/dispatch/mergebot/BUILD.bazel
+index e9506d9fce1451cb6b07a13544cb913d8b067ba9..763255adc43a584baf5a88ee3fe83c722db047ae 100644
+--- a/packages/envoy/internal/dispatch/mergebot/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/mergebot/BUILD.bazel
+@@ -26,6 +26,10 @@ go_library(
+         "land_guard.go",
+         "land_write.go",
+         "landing.go",
++        "landing_found.go",
++        "landing_merge.go",
++        "landing_settle.go",
++        "landing_sweep.go",
+         "landing_target_reports.go",
+         "main_failures.go",
+         "modes.go",

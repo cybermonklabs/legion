@@ -1,17 +1,18 @@
+import type { InboxReadResponse, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
+import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
-
 import { markInboxReadByTypeRequest, markInboxReadRequest } from "../../api/client";
+import { withUnreadTaken } from "../../api/inbox-one-read";
 import {
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
   myRepliesKey,
   userAgentStateQuery,
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { InboxReadResponse, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote, endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
@@ -19,9 +20,14 @@ import { type InboxWriteScope, inboxWriteScope, inWriteScope, sameWriteScope } f
 
 export const MARK_ALL_REFUSED_TEXT = "Nothing was marked read.";
 
-export const MARK_ALL_STOPPED_TEXT = stoppedWriteNote("the read mark", "saved", {
-  anew: "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.",
-});
+function markAllDoubt(refusal: unknown): string | undefined {
+  return doubtedNote(
+    refusal,
+    "the read mark",
+    "saved",
+    "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread."
+  );
+}
 
 export type MarkAllReadBody = InboxWriteScope & { readonly read_through: string };
 
@@ -57,14 +63,15 @@ export function applyMarkAll(
 }
 
 interface MarkAllRollback {
-  readonly count: number | undefined;
+  readonly count: MeInboxCounts | undefined;
   readonly threads: MyRepliesResponse | undefined;
 }
 
 export interface MarkAllRead {
+  readonly doubt: string | undefined;
   readonly markAll: () => void;
-  readonly failure: "refused" | "stopped" | undefined;
   readonly offered: boolean;
+  readonly refused: boolean;
 }
 
 export function useMarkAllRead({
@@ -78,7 +85,7 @@ export function useMarkAllRead({
 }): MarkAllRead {
   const queryClient = useQueryClient();
   const threadsKey = inboxThreadsQuery().queryKey;
-  const countKey = myRepliesCountQuery().queryKey;
+  const countKey = myInboxCountQuery().queryKey;
   const scope = inboxWriteScope(filters);
   const body = asOf === undefined ? undefined : markAllReadBody(filters, asOf);
   const readAgain = () => {
@@ -94,7 +101,7 @@ export function useMarkAllRead({
     inline: true,
     label: () => "Inbox marked read",
     onError: (error, _input, rollback) => {
-      if (error instanceof SendStoppedError) {
+      if (endedWithoutVerdict(error)) {
         readAgain();
         return;
       }
@@ -104,7 +111,7 @@ export function useMarkAllRead({
     },
     onMutate: (input) => {
       const threads = queryClient.getQueryData<MyRepliesResponse>(threadsKey);
-      const count = queryClient.getQueryData<number>(countKey);
+      const count = queryClient.getQueryData(countKey);
       const marked = new Set(
         (threads?.rows ?? [])
           .filter((thread) => marksThread(thread, input))
@@ -118,7 +125,7 @@ export function useMarkAllRead({
         );
       }
       if (count !== undefined) {
-        replaceQueryData(queryClient, countKey, Math.max(0, count - marked.size));
+        replaceQueryData(queryClient, countKey, withUnreadTaken(count, marked.size));
       }
       return { count, threads };
     },
@@ -129,11 +136,14 @@ export function useMarkAllRead({
   });
   const failed = useRefusalOfSubject(write, (input) => sameWriteScope(input, scope));
 
+  const doubt = failed ? markAllDoubt(write.error) : undefined;
+
   return {
-    failure: failed ? (write.error instanceof SendStoppedError ? "stopped" : "refused") : undefined,
+    doubt,
     markAll: () => {
       if (body !== undefined) write.mutate(body);
     },
     offered,
+    refused: failed && doubt === undefined,
   };
 }

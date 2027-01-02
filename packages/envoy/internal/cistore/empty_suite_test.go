@@ -19,6 +19,7 @@ const actionsApp = "15368"
 
 // If this test fails because it is brittle, delete it.
 func TestAQueuedSuiteHoldsAHeadOnlyIfItIsActionsOrOfNoApp(t *testing.T) {
+	t.Parallel()
 	if contracts.GithubActionsAppID != actionsApp {
 		t.Fatalf("contracts.GithubActionsAppID is %q, want GitHub Actions' App id %q", contracts.GithubActionsAppID, actionsApp)
 	}
@@ -75,6 +76,7 @@ func TestAQueuedSuiteHoldsAHeadOnlyIfItIsActionsOrOfNoApp(t *testing.T) {
 }
 
 func TestASettledHeadIsNotPublishedAgainUntilALaterRun(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -112,6 +114,7 @@ func TestASettledHeadIsNotPublishedAgainUntilALaterRun(t *testing.T) {
 }
 
 func TestAHeadReArmedByASuiteRequestSettlesOnceItsRunsFinish(t *testing.T) {
+	t.Parallel()
 	r, fake := newHeldRigOnFake(t)
 	h := head{"example-org", "example-repo", "67", "e3b7000000000000000000000000000000000067"}
 	putRecord(t, r.store, h, func(st *State) {
@@ -160,7 +163,7 @@ func putRecord(t *testing.T, s *Store, h head, edit func(st *State)) {
 			"test":  {Name: "test", CheckRunID: 802, URL: "https://example-host/runs/802", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
 		},
 		Suites: map[string]Suite{
-			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
+			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z", LatestRuns: countedNoRuns},
 		},
 		Generation: 1,
 		Schema:     recordSchema,

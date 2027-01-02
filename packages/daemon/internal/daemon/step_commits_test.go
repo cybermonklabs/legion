@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -19,10 +20,9 @@ import (
 )
 
 type commitsPut struct {
-	Issue   string
-	ID      string
-	Write   dispatch.StepWrite
-	Commits dispatch.StepCommits
+	Issue string
+	ID    string
+	Write report.StepCommitsWrite
 }
 
 type commitsDispatch struct {
@@ -39,26 +39,26 @@ func (d *commitsDispatch) wrote(route string) {
 	d.routes = append(d.routes, route)
 }
 
-func (d *commitsDispatch) PutStep(ctx context.Context, key, id string, write dispatch.StepWrite) error {
+func (d *commitsDispatch) PutStep(ctx context.Context, key, id string, write report.StepWrite) error {
 	d.wrote("step")
 	return d.stepRecordDispatch.PutStep(ctx, key, id, write)
 }
 
-func (d *commitsDispatch) PutStepRating(ctx context.Context, key, id string, write dispatch.StepWrite, rating dispatch.PlanRating) error {
+func (d *commitsDispatch) PutStepRating(ctx context.Context, key, id string, write report.StepRatingWrite) error {
 	d.wrote("rating")
-	return d.stepRecordDispatch.PutStepRating(ctx, key, id, write, rating)
+	return d.stepRecordDispatch.PutStepRating(ctx, key, id, write)
 }
 
-func (d *commitsDispatch) PutStepExperiment(ctx context.Context, key, id string, write dispatch.StepWrite, experiment dispatch.StepExperiment) error {
+func (d *commitsDispatch) PutStepExperiment(ctx context.Context, key, id string, write report.StepExperimentWrite) error {
 	d.wrote("experiment")
-	return d.stepRecordDispatch.PutStepExperiment(ctx, key, id, write, experiment)
+	return d.stepRecordDispatch.PutStepExperiment(ctx, key, id, write)
 }
 
-func (d *commitsDispatch) PutStepCommits(_ context.Context, key, id string, write dispatch.StepWrite, commits dispatch.StepCommits) error {
+func (d *commitsDispatch) PutStepCommits(_ context.Context, key, id string, write report.StepCommitsWrite) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.routes = append(d.routes, "commits")
-	d.commits = append(d.commits, commitsPut{Issue: key, ID: id, Write: write, Commits: commits})
+	d.commits = append(d.commits, commitsPut{Issue: key, ID: id, Write: write})
 	return d.refuse
 }
 
@@ -83,29 +83,6 @@ func inAnExperiment(rec record.StepRecord) record.StepRecord {
 
 func TestARecordWithCommitsWritesThemAfterTheRecord(t *testing.T) {
 	t.Parallel()
-	recordType := reflect.TypeFor[record.StepRecord]()
-	writeType, commitsType := reflect.TypeFor[dispatch.StepWrite](), reflect.TypeFor[dispatch.StepCommits]()
-	ownRoute := map[string]bool{"ID": true, "PlanRating": true, "StepExperiment": true}
-	for i := range recordType.NumField() {
-		field := recordType.Field(i)
-		if _, written := writeType.FieldByName(field.Name); written || ownRoute[field.Name] {
-			continue
-		}
-		mirror, ok := commitsType.FieldByName(field.Name)
-		if !ok || field.Type != reflect.TypeFor[*string]() || mirror.Type != reflect.TypeFor[string]() {
-			t.Errorf("record.StepRecord's %s (%s) is no field of the step write, and dispatch.StepCommits holds it as %s (present: %t), want a string of the same name",
-				field.Name, field.Type, mirror.Type, ok)
-		}
-	}
-	for i := range commitsType.NumField() {
-		if _, ok := recordType.FieldByName(commitsType.Field(i).Name); !ok {
-			t.Errorf("dispatch.StepCommits' %s is no field of record.StepRecord", commitsType.Field(i).Name)
-		}
-	}
-	if t.Failed() {
-		t.FailNow()
-	}
-
 	t.Run("the end of a review that names its commits", func(t *testing.T) {
 		t.Parallel()
 		rec := stepRecordOf()
@@ -118,20 +95,26 @@ func TestARecordWithCommitsWritesThemAfterTheRecord(t *testing.T) {
 		if !slices.Equal(routes, []string{"step", "commits"}) {
 			t.Fatalf("the routes written = %v, want the step route, then the commits route", routes)
 		}
-		puts := rig.client.received()
-		if len(commits) != 1 || commits[0].Issue != stepIssue || commits[0].ID != rec.ID || !reflect.DeepEqual(commits[0].Write, puts[0].Write) {
-			t.Fatalf("the commits writes = %+v, want one of record %s under %s carrying the record's write %+v", commits, rec.ID, stepIssue, puts[0].Write)
+		want := []commitsPut{{Issue: stepIssue, ID: rec.ID, Write: report.StepCommitsWrite{StepIdentity: stepIdentityOf(rec),
+			StartCommit: rec.StartCommit, EndCommit: rec.EndCommit}}}
+		if !reflect.DeepEqual(commits, want) {
+			t.Fatalf("the commits writes = %+v, want the one %+v", commits, want)
 		}
-		written, value := reflect.ValueOf(commits[0].Commits), reflect.ValueOf(rec)
-		for i := range commitsType.NumField() {
-			name := commitsType.Field(i).Name
-			want := value.FieldByName(name)
-			if want.IsNil() {
-				t.Fatalf("the fixture names no %s, so a write that dropped it would pass", name)
-			}
-			if got := written.Field(i).String(); got != want.Elem().String() {
-				t.Errorf("the commits write's %s = %q, want the record's %q", name, got, want.Elem().String())
-			}
+	})
+
+	t.Run("the start of a run that names its start commit alone", func(t *testing.T) {
+		t.Parallel()
+		rec := stepRecordOf()
+		rec.EndCommit = nil
+		rig, client := newCommitsRig(t, rec, nil)
+		rig.run()
+		if left := rig.left(); left != 0 {
+			t.Fatalf("rows left after Dispatch took the record and its start commit = %d, want none", left)
+		}
+		routes, commits := client.written()
+		want := []commitsPut{{Issue: stepIssue, ID: rec.ID, Write: report.StepCommitsWrite{StepIdentity: stepIdentityOf(rec), StartCommit: rec.StartCommit}}}
+		if !slices.Equal(routes, []string{"step", "commits"}) || !reflect.DeepEqual(commits, want) {
+			t.Fatalf("the routes written = %v with the commits %+v, want the step route, then the one write %+v", routes, commits, want)
 		}
 	})
 
@@ -166,7 +149,7 @@ func TestARecordsCommitsWaitForADispatchThatHasNoRouteForThem(t *testing.T) {
 	t.Parallel()
 	rig := newStepRecordRig(t, nil)
 	rig.runner.log = slog.New(slog.NewJSONHandler(rig.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	stepRoute := "/api/v1/issues/" + stepIssue + "/steps/" + stepRecordID
+	stepRoute := "/api/v2/issues/" + stepIssue + "/steps/" + stepRecordID
 	commitsRoute := stepRoute + "/commit-set"
 
 	var mu sync.Mutex
@@ -193,7 +176,7 @@ func TestARecordsCommitsWaitForADispatchThatHasNoRouteForThem(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]string{
-				"code": "NOT_FOUND", "error": "no route for " + req.Method + " " + req.URL.Path, "hint": "GET /api/v1 lists every route",
+				"code": "NO_ROUTE", "error": "no route for " + req.Method + " " + req.URL.Path, "hint": "GET /api/v2 lists every route",
 			})
 		}
 	}))

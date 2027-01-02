@@ -72,13 +72,13 @@ export const stubProjects: Readonly<Record<string, StubProject>> = {
 
 export const stubProjectNames: readonly string[] = Object.keys(stubProjects);
 
-export const chromiumStubProjectNames: readonly string[] = stubProjectNames.filter(
-  (name) => stubProjects[name]?.engine === "chromium"
-);
-
 export const stubSpecs = /\.stub\.e2e\.ts$/;
 
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
+
+export const crossBuildSpec = "cross-build.multiprocess.e2e.ts";
+
+export const sameBuildStoreSuffix = " with both servers from this tree";
 
 export const verifiedGithubSpecNames: readonly string[] = [
   "github-line-snippets",
@@ -125,12 +125,15 @@ export const clockProjectNames: readonly string[] = [
 const clockSpecNames: readonly string[] = [
   "agent-workspace-budget",
   "agent-workspace-timing",
+  "code-highlighting-timing",
   "conversation-large",
   "deep-documents",
   "heavy-bodies",
+  "markdown-table-speed",
   "model-aid-latency",
   "nested-directive",
   "textarea-list-newline-timing",
+  "threads-large",
 ];
 
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts$`);
@@ -158,11 +161,11 @@ export function busRunOf(projects: readonly string[]): boolean {
   const others = projects.filter((name) => !busProjectNames.includes(name));
   if (others.length > 0) {
     throw new Error(
-      `This run selects the bus project ${bus.join(", ")} beside ${others.join(", ")}, which ` +
-        "run without a bus. A bus project's stack runs a JetStream server its Dispatch server " +
-        "publishes every event through, and that changes the server for every row of the run: a " +
-        "mention's send waits for the events before it, and GET /api/v1/messages/_test/queued " +
-        "answers 404. Run the bus projects in a run of their own (`bun run e2e:bus` in " +
+      `This run selects the bus project ${bus.join(", ")} beside ${others.join(", ")}, which, ` +
+        "with one Dispatch server, run without a bus. A bus project's stack runs a JetStream " +
+        "server its Dispatch server publishes every event through, and that changes the server for " +
+        "every row of the run: a mention's send waits for the events before it, and GET " +
+        "/api/v1/messages/_test/queued answers 404. Run the bus projects in a run of their own (`bun run e2e:bus` in " +
         "packages/dispatch), and the others without them."
     );
   }

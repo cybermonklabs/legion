@@ -5,8 +5,10 @@ package presence_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -45,7 +48,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		revision, err := presence.Write(ctx, r.conn, "ses_a", record)
 		require.NoError(t, err)
 		writes = append(writes, write{before: before, after: time.Now(), entry: presence.PresenceEntry{
-			ClientInstanceID: record.ClientInstanceID, InstanceMissing: record.InstanceMissing(), Revision: revision,
+			ClientInstanceID: record.ClientInstanceID, InstanceMissing: record.InstanceMissing(), Revision: revision, Record: &record,
 		}})
 	}
 	require.Len(t, writes, 3, "ses_a's vectors hold two instances and a client with no instance id")
@@ -53,6 +56,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	t.Run("a session with no entry reads absent", func(t *testing.T) {
 		session, err := readGranted(t, reader, errs, "ses_absent")
 		require.NoError(t, err)
+		require.Equal(t, "ses_absent", session.SessionID)
 		require.False(t, session.Present)
 		require.Empty(t, session.Entries)
 	})
@@ -60,6 +64,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	t.Run("a present session reads each instance's entry", func(t *testing.T) {
 		session, err := readGranted(t, reader, errs, "ses_a")
 		require.NoError(t, err)
+		require.Equal(t, "ses_a", session.SessionID)
 		require.True(t, session.Present)
 		require.Len(t, session.Entries, len(writes))
 		for i, entry := range session.Entries {
@@ -68,6 +73,24 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 				"entry %+v: stored at %s, not between %s and %s, the moments around its write", entry, entry.StoredAt, w.before, w.after)
 			entry.StoredAt = time.Time{}
 			require.Equal(t, w.entry, entry, "the entries in the order the bucket stored them")
+		}
+	})
+
+	t.Run("a starting member that answers before the leader hides no entry", func(t *testing.T) {
+		member := testnats.StartStartingMember(t, r.cluster.Servers[0].URL(), presenceStream)
+		var lists atomic.Int32
+		member.Answers(func(ofSubjects bool) bool { return ofSubjects && lists.Add(1) == 1 })
+		conn := testnats.Connect(t, member.URL())
+		t.Cleanup(conn.Close)
+		js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+		require.NoError(t, err)
+		session, err := presence.ReadSession(ctx, js, "ses_a")
+		require.NoError(t, err)
+		require.NotZero(t, lists.Load(), "the read's first list of the session's keys did not go to the member")
+		require.Len(t, session.Entries, len(writes), "the member holds no session, and the leader holds each instance of ses_a")
+		for i, entry := range session.Entries {
+			entry.StoredAt = time.Time{}
+			require.Equal(t, writes[i].entry, entry)
 		}
 	})
 
@@ -159,31 +182,6 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		require.False(t, stopped.Present, "the stop's delete reads as an entry: %+v", stopped.Entries)
 	})
 
-	t.Run("a live key past a first page of delete markers is read", func(t *testing.T) {
-		const sid = "ses_paged"
-		first, _, _ := instanceVectors(t)
-		record := first.record(t)
-		record.SessionID = sid
-		record.ClientInstanceID = "zzzz"
-		live, err := record.Key()
-		require.NoError(t, err)
-		markerKey := func(i int) string { return fmt.Sprintf("%s.A%06d", sid, i) }
-		require.Greater(t, live, markerKey(subjectsPerPage-1), "the live key sorts past every marker")
-		started := time.Now()
-		r.deleteMarkers(t, subjectsPerPage, markerKey)
-		revision, err := presence.Write(ctx, r.conn, sid, record)
-		require.NoError(t, err)
-		t.Logf("%d delete markers and the live key %s written in %s", subjectsPerPage, live, time.Since(started))
-		read := time.Now()
-		session, err := readGranted(t, reader, errs, sid)
-		require.NoError(t, err)
-		t.Logf("read in %s", time.Since(read))
-		require.True(t, session.Present, "the live key past the first page of %d subjects reads as absent", subjectsPerPage)
-		require.Len(t, session.Entries, 1)
-		require.Equal(t, "zzzz", session.Entries[0].ClientInstanceID)
-		require.Equal(t, revision, session.Entries[0].Revision)
-	})
-
 	t.Run("a later page whose request fails is an outage", func(t *testing.T) {
 		first, _, _ := instanceVectors(t)
 		session, err := standInRead(t, "ses_a", infoPage(2, 0, 1, "n1", first.Key))
@@ -194,7 +192,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 
 	t.Run("a page that names no leader is an outage", func(t *testing.T) {
 		first, _, _ := instanceVectors(t)
-		session, err := standInRead(t, "ses_a", infoPage(1, 0, subjectsPerPage, "", first.Key))
+		session, err := standInRead(t, "ses_a", atEachAsk(infoPage(1, 0, subjectsPerPage, "", first.Key))...)
 		var outage *presence.Outage
 		require.ErrorAs(t, err, &outage, "the read of a page that names no leader answered %+v", session)
 		require.Contains(t, err.Error(), "names no leader")
@@ -202,10 +200,10 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 
 	t.Run("a later page that names no leader is an outage", func(t *testing.T) {
 		first, second, _ := instanceVectors(t)
-		session, err := standInRead(t, "ses_a",
-			infoPage(2, 0, 1, "n1", first.Key),
-			infoPage(2, 1, 1, "", second.Key),
-		)
+		session, err := standInRead(t, "ses_a", slices.Concat(
+			[]string{infoPage(2, 0, 1, "n1", first.Key)},
+			atEachAsk(infoPage(2, 1, 1, "", second.Key)),
+		)...)
 		var outage *presence.Outage
 		require.ErrorAs(t, err, &outage, "the read whose second page names no leader answered %+v", session)
 		require.Contains(t, err.Error(), "names no leader")
@@ -271,6 +269,30 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		}
 	})
 
+	t.Run("an answer to another question is an outage and not an absent session", func(t *testing.T) {
+		first, _, _ := instanceVectors(t)
+		ofAnother, err := native.PresenceKey("ses_another", "a")
+		require.NoError(t, err)
+		held := infoPage(1, 0, subjectsPerPage, "n1", first.Key)
+		for name, row := range map[string]struct{ page, message string }{
+			"a page about another stream":   {page: infoPageOf("KV_another", streamState{}, 0, 0, subjectsPerPage, "n1")},
+			"the error of another request":  {page: `{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`},
+			"a message of another stream":   {page: held, message: "notifications.agent.ses_a"},
+			"the record of another session": {page: held, message: "$KV." + native.PresenceBucket + "." + ofAnother},
+			"a page of another session":     {page: infoPage(1, 0, subjectsPerPage, "n1", ofAnother), message: "$KV." + native.PresenceBucket + "." + ofAnother},
+		} {
+			t.Run(name, func(t *testing.T) {
+				s := startStandIn(t)
+				s.servePages(t, atEachAsk(row.page)...)
+				s.serveLeaderGets(t, func(string) storedMessage { return storedMessage{subject: row.message, sequence: 7} })
+				session, err := presence.ReadSession(testnats.Context(t), s.client, "ses_a")
+				var outage *presence.Outage
+				require.ErrorAs(t, err, &outage, "the read answered %+v", session)
+				require.ErrorIs(t, err, bus.ErrOtherAnswer)
+			})
+		}
+	})
+
 	t.Run("an unanswered read is an outage beside a refusal of another request of the stream", func(t *testing.T) {
 		s := startStandIn(t)
 		asked := make(chan struct{}, 1)
@@ -304,6 +326,8 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		const sid = "ses_odd"
 		first, _, _ := instanceVectors(t)
 		_, err := r.kv.Put(ctx, sid+".YR", []byte(first.Value))
+		require.NoError(t, err)
+		_, err = r.js.Publish(ctx, "$KV."+native.PresenceBucket+"."+sid+".>", []byte(first.Value))
 		require.NoError(t, err)
 		record := first.record(t)
 		record.SessionID = sid
@@ -353,4 +377,78 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		var outage *presence.Outage
 		require.ErrorAs(t, err, &outage)
 	})
+}
+
+// One member has no Raft node yet: it names itself as the leader and holds nothing. The other had a write error
+// and knows no leader: it answers the first asking of each question.
+func TestReadSessionBesideAMemberThatDoesNotLead(t *testing.T) {
+	r := startRigOnOneServer(t)
+	written := r.write(t, "ses_a", "p1")
+
+	t.Run("one that is still starting hides no session", func(t *testing.T) {
+		member := testnats.StartStartingMember(t, r.url, presenceStream)
+		js, _ := connectJetStream(t, member.URL(), "")
+		member.Answers(func(bool) bool { return true })
+		session, err := presence.ReadSession(testnats.Context(t), js, "ses_a")
+		var outage *presence.Outage
+		require.ErrorAs(t, err, &outage, "the read answered %+v", session)
+		require.ErrorIs(t, err, bus.ErrNotFromLeader)
+	})
+
+	t.Run("one that knows no leader stops no read", func(t *testing.T) {
+		js, _ := connectJetStream(t, testnats.StartLeaderlessMember(t, r.url, presenceStream).URL(), "")
+		session, err := presence.ReadSession(testnats.Context(t), js, "ses_a")
+		require.NoError(t, err)
+		require.Len(t, session.Entries, 1)
+		require.Equal(t, written.Revision, session.Entries[0].Revision)
+	})
+}
+
+func TestAnAnswerOfAnotherCopyHidesNoSession(t *testing.T) {
+	const copied = "test.another-copy"
+	r := startRigOnOneServer(t)
+	r.write(t, "ses_a", "p1")
+	relay := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.STREAM.INFO."+presenceStream)
+	conn := testnats.Connect(t, r.url)
+	t.Cleanup(conn.Close)
+	_, err := conn.Subscribe(copied, func(m *natsgo.Msg) {
+		_ = m.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + presenceStream + `","num_replicas":3},"state":{},"cluster":{"leader":"other","leader_since":"2026-01-01T00:00:00Z","replicas":[{"name":"other","current":true}]}}`))
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.Flush())
+	relay.Misdirect(0, math.MaxInt, copied)
+	js, _ := connectJetStream(t, relay.URL(), "")
+	session, err := presence.ReadSession(testnats.Context(t), js, "ses_a")
+	var outage *presence.Outage
+	require.ErrorAs(t, err, &outage, "the read answered %+v", session)
+	require.ErrorContains(t, err, "is not the stream's leader")
+}
+
+func TestReadSessionReadsALiveKeyPastAFirstPageOfDeleteMarkers(t *testing.T) {
+	r := startDispatchWithBucket(t)
+	ctx := testnats.Context(t)
+	const sid = "ses_paged"
+	first, _, _ := instanceVectors(t)
+	_, err := presence.Write(ctx, r.conn, "ses_a", first.record(t))
+	require.NoError(t, err)
+	record := first.record(t)
+	record.SessionID = sid
+	record.ClientInstanceID = "zzzz"
+	live, err := record.Key()
+	require.NoError(t, err)
+	markerKey := func(i int) string { return fmt.Sprintf("%s.A%06d", sid, i) }
+	require.Greater(t, live, markerKey(subjectsPerPage-1), "the live key sorts past every marker")
+	started := time.Now()
+	r.deleteMarkers(t, subjectsPerPage, markerKey)
+	revision, err := presence.Write(ctx, r.conn, sid, record)
+	require.NoError(t, err)
+	t.Logf("%d delete markers and the live key %s written in %s", subjectsPerPage, live, time.Since(started))
+	read := time.Now()
+	session, err := readGranted(t, r.dispatch, r.errs, sid)
+	require.NoError(t, err)
+	t.Logf("read in %s", time.Since(read))
+	require.True(t, session.Present, "the live key past the first page of %d subjects reads as absent", subjectsPerPage)
+	require.Len(t, session.Entries, 1)
+	require.Equal(t, "zzzz", session.Entries[0].ClientInstanceID)
+	require.Equal(t, revision, session.Entries[0].Revision)
 }

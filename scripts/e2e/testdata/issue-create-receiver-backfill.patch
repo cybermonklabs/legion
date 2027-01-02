@@ -1,8 +1,15 @@
---- a/packages/envoy/internal/dispatch/store/migrations/20261211035406_agent_token_scopes_issue_create.up.sql
-+++ b/packages/envoy/internal/dispatch/store/migrations/20261211035406_agent_token_scopes_issue_create.up.sql
-@@ -17,3 +17,5 @@
-     drop constraint agent_tokens_scopes_check,
-     add constraint agent_tokens_scopes_check
-         check (scopes <@ array['person','approve','p0','issue-create'] and ('approve' <> all(scopes) or 'person' = any(scopes))) not valid;
-+
-+update agent_tokens set scopes = array_append(scopes, 'issue-create') where not ('issue-create' = any(scopes));
+--- a/packages/envoy/internal/dispatch/store/migration_set.go
++++ b/packages/envoy/internal/dispatch/store/migration_set.go
+@@ -14,5 +14,11 @@
+ 	if err := pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{FirstText: true}); err != nil {
+ 		return nil, err
+ 	}
+-	return set, nil
++	const sql = `update agent_tokens set scopes = array_append(scopes, 'issue-create') where not ('issue-create' = any(scopes));`
++	return append(set, pgmigrate.Migration{
++		Version:  99991231235959,
++		Name:     "99991231235959_control_backfill.up.sql",
++		SQL:      sql,
++		Checksum: pgmigrate.Checksum([]byte(sql)),
++	}), nil
+ })

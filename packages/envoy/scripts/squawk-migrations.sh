@@ -35,9 +35,13 @@ if [[ ! -f $named ]]; then
   echo "::error::squawk-migrations: the change-base repository holds no named listing $named" >&2
   exit 2
 fi
+# The two places of a package of Dispatch. Its migrations have one name at both, so a package that moves adds none.
+own=dispatch/internal/
+envoys=packages/envoy/internal/dispatch/
 declare -A held=()
 while IFS= read -r -d '' path; do
-  held[$path]=1
+  name=${path/#"$own"/"$envoys"}
+  held[$name]=1
 done <"$named"
 
 if ! cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || [[ ! -d packages/envoy ]]; then
@@ -46,10 +50,13 @@ if ! cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || [[ ! -d packages/envoy ]]; 
 fi
 read -r -a squawk <<<"${SQUAWK:-squawk}"
 
-tree=$(mktemp) || exit 2
-trap 'rm -f "$tree"' EXIT
-if ! find packages/envoy -name '*.up.sql' ! -type d -print0 | LC_ALL=C sort -z >"$tree"; then
-  echo "::error::squawk-migrations: could not list the tree's migrations under packages/envoy" >&2
+work=$(mktemp -d) || exit 2
+tree=$work/migrations
+trap 'rm -f -- "$tree"; rmdir -- "$work"' EXIT
+trees=(packages/envoy)
+[[ ! -d dispatch ]] || trees+=(dispatch)
+if ! find "${trees[@]}" -name '*.up.sql' ! -type d -print0 | LC_ALL=C sort -z >"$tree"; then
+  echo "::error::squawk-migrations: could not list the tree's migrations under ${trees[*]}" >&2
   exit 2
 fi
 transactional=()
@@ -60,7 +67,8 @@ while IFS= read -r -d '' file; do
   [[ /$file/ == */testdata/* ]] && continue
   directory=${file%/*}
   [[ ${directory##*/} == migrations ]] || continue
-  [[ -n ${held[$file]+set} ]] && continue
+  name=${file/#"$own"/"$envoys"}
+  [[ -n ${held[$name]+set} ]] && continue
   if [[ $file == *[[:cntrl:]]* ]]; then
     refused+=("$file")
     continue
@@ -85,7 +93,7 @@ if ((${#baselines[@]} > 0)); then
 fi
 
 if ((${#transactional[@]} + ${#non_transactional[@]} == 0)); then
-  echo "squawk-migrations: the change adds no migration to lint under packages/envoy"
+  echo "squawk-migrations: the change adds no migration to lint under ${trees[*]}"
   exit 0
 fi
 

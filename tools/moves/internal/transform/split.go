@@ -256,8 +256,7 @@ func checkSplitMap(ctx context.Context, r *gitx.Repo, m manifest.Manifest) error
 func globDestinationProblems(ctx context.Context, r *gitx.Repo, shared string, destinations []string) ([]string, error) {
 	var problems []string
 	for _, d := range destinations {
-		dir, pattern := path.Split(d)
-		dir = path.Clean(dir)
+		dir := path.Dir(d)
 		switch {
 		case !manifest.IsGlob(d):
 		case strings.Contains(d, "**"):
@@ -267,10 +266,6 @@ func globDestinationProblems(ctx context.Context, r *gitx.Repo, shared string, d
 		case dir != path.Dir(shared):
 			problems = append(problems, fmt.Sprintf("destination %s is a glob outside %s, the shared file's directory: a glob destination selects files beside the shared file", d, path.Dir(shared)))
 		default:
-			if _, err := path.Match(pattern, path.Base(shared)); err != nil {
-				problems = append(problems, fmt.Sprintf("destination %s is no valid glob: %v", d, err))
-				continue
-			}
 			selected, err := manifest.Select(ctx, r, []string{d}, []string{shared})
 			if err != nil {
 				return nil, err
@@ -582,6 +577,17 @@ func runJoiner(ctx context.Context, r *gitx.Repo, m manifest.Manifest, input []b
 	return out, nil
 }
 
+// Program answers the command that runs in place of argv, a splitter or joiner, from the registry
+// directory of its map and with env.
+type Program func(ctx context.Context, registry string, argv, env []string) ([]string, error)
+
+type programKey struct{}
+
+// WithProgram returns a context under which choose names the command of each splitter and joiner.
+func WithProgram(ctx context.Context, choose Program) context.Context {
+	return context.WithValue(ctx, programKey{}, choose)
+}
+
 func runFromRegistry(ctx context.Context, r *gitx.Repo, m manifest.Manifest, role string, argv []string, input []byte) ([]byte, error) {
 	scratch, err := os.MkdirTemp("", "legion-carry-"+role+"-")
 	if err != nil {
@@ -591,10 +597,17 @@ func runFromRegistry(ctx context.Context, r *gitx.Repo, m manifest.Manifest, rol
 	if err := writeRegistry(ctx, r, m, scratch); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = scratch
-	cmd.Env = append(append(os.Environ(), gitx.CommandEnv(ctx)...), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
+	env := append(append(os.Environ(), gitx.CommandEnv(ctx)...), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
 		"GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -trimpath"))
+	command := argv
+	if choose, _ := ctx.Value(programKey{}).(Program); choose != nil {
+		if command, err = choose(ctx, scratch, argv, env); err != nil {
+			return nil, err
+		}
+	}
+	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+	cmd.Dir = scratch
+	cmd.Env = env
 	cmd.Stdin = bytes.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

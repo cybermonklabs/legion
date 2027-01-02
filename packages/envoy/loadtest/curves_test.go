@@ -37,17 +37,6 @@ func curveFixture(t *testing.T, root, name string, sum summary, cg *cgroupFile, 
 	return dir
 }
 
-func writeFixtureJSON(t *testing.T, path string, v any) {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func withCopyMeta(t *testing.T, dir, phase string, readsOnly bool, pgCPUs string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
@@ -100,7 +89,6 @@ func goodSummary(f float64) summary {
 				"idle in tx|x": {N: 120, P50: 1, Max: 2},
 			},
 		},
-		CommitOrderLock: lockSummary{Samples: 25000, Waiters: stat{N: 25000, P50: 1, Max: 6}, HeldFraction: 0.12},
 	}
 }
 
@@ -362,6 +350,30 @@ func TestCurvesFailARoleAtNinetyPercentOfItsLimit(t *testing.T) {
 	}
 }
 
+func TestCurvesJudgeEachDispatchPodByItsOwnLimit(t *testing.T) {
+	root := t.TempDir()
+	onTwoPods := func(first, second float64) *cgroupFile {
+		cg, limit := fixtureCgroup(first+second), 16.0
+		d := cg.Roles["dispatch"]
+		d.ByPod = map[string]cgroupPod{"dispatch-a": {LimitCores: &limit, CoresMean: &first}, "dispatch-b": {LimitCores: &limit, CoresMean: &second}}
+		cg.Roles["dispatch"] = d
+		return cg
+	}
+	out := curves(t,
+		curveFixture(t, root, "1x", goodSummary(1), onTwoPods(8, 8)),
+		curveFixture(t, root, "2x", goodSummary(2), onTwoPods(1, 15)))
+	_, rows := curvesCSV(t, out)
+	for step, want := range map[string][2]string{"1x": {"ok", "0.5"}, "2x": {"FAIL", "0.9375"}} {
+		if got := rows[step]; got["pass_d_cpu_limit"] != want[0] || got["dispatch_limit_share"] != want[1] || got["dispatch_cores_mean"] != "16" {
+			t.Errorf("%s: (d) %q at share %q of %q cores; want %q at %q of 16", step, got["pass_d_cpu_limit"], got["dispatch_limit_share"],
+				got["dispatch_cores_mean"], want[0], want[1])
+		}
+	}
+	if knees := readText(t, filepath.Join(out, "KNEES.md")); !lineReports(knees, "(d)", "2x", "dispatch pod dispatch-b", "15.00", "16.00") {
+		t.Errorf("KNEES.md does not name the pod at its limit:\n%s", knees)
+	}
+}
+
 func TestCurvesRefineAWideKneeAtMostTwice(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -589,7 +601,7 @@ func withCloudSQLCPU(t *testing.T, dir string, coresMean, limitCores float64) st
 func generatorCgroup(role string, share, processors float64) *cgroupFile {
 	cg := fixtureCgroup(2)
 	cores := share * processors
-	cg.Roles[role] = cgroupRole{Container: "vm", Samples: 120, CoresMean: &cores, LimitCores: &processors}
+	cg.Roles[role] = cgroupRole{Container: "loadgen", Samples: 120, CoresMean: &cores, LimitCores: &processors}
 	return cg
 }
 
@@ -600,13 +612,13 @@ func generatorStep(t *testing.T, root, name string, f, share float64, role strin
 	return curveFixture(t, root, name, sum, generatorCgroup(role, share, 8))
 }
 
-const loopGenerator = "vm-gen"
+const loopGenerator = "generator"
 
 func loopFixture(t *testing.T, root, name string, sum summary, cg *cgroupFile) string {
 	t.Helper()
 	sum.Config.GeneratorRole = loopGenerator
 	cores, processors := 1.6, 8.0
-	cg.Roles[loopGenerator] = cgroupRole{Container: "vm", Samples: 120, CoresMean: &cores, LimitCores: &processors}
+	cg.Roles[loopGenerator] = cgroupRole{Container: "loadgen", Samples: 120, CoresMean: &cores, LimitCores: &processors}
 	return curveFixture(t, root, name, sum, cg)
 }
 
@@ -749,7 +761,7 @@ func TestCurvesFailTheCloudSQLInstanceAtNineTenthsOfItsVCPUs(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestCurvesVoidAStepWhoseGeneratorWasStarved(t *testing.T) {
 	root := t.TempDir()
-	const role = "vm-gen1"
+	const role = "generator-1"
 	out := loopCurves(t,
 		generatorStep(t, root, "1x", 1, 0.69, role),
 		generatorStep(t, root, "2x", 2, 0.70, role),
@@ -757,18 +769,18 @@ func TestCurvesVoidAStepWhoseGeneratorWasStarved(t *testing.T) {
 	_, rows := curvesCSV(t, out)
 	for _, c := range []struct{ step, void, passes string }{
 		{"1x", "", "true"},
-		{"2x", "vm-gen1 at 0.70 of its 8.00 processors", "void"},
-		{"3x", "vm-gen1 at 0.71 of its 8.00 processors", "void"},
+		{"2x", "generator-1 at 0.70 of its 8.00 processors", "void"},
+		{"3x", "generator-1 at 0.71 of its 8.00 processors", "void"},
 	} {
 		if rows[c.step]["void"] != c.void || rows[c.step]["passes"] != c.passes {
 			t.Errorf("curves.csv %s: void %q passes %q; want %q and %q", c.step, rows[c.step]["void"], rows[c.step]["passes"], c.void, c.passes)
 		}
 	}
 	lost := goodSummary(1)
-	lost.Config.GeneratorRole = "vm-gen9"
+	lost.Config.GeneratorRole = "generator-9"
 	err := runCurves([]string{"-out", filepath.Join(t.TempDir(), "curves"), "-series", loopSeries.name,
 		curveFixture(t, t.TempDir(), "1x", lost, fixtureCgroup(2))})
-	if err == nil || !strings.Contains(err.Error(), `config.generator_role is "vm-gen9"`) {
+	if err == nil || !strings.Contains(err.Error(), `config.generator_role is "generator-9"`) {
 		t.Errorf("a generator role with no series gave %v, want an error that names it", err)
 	}
 }
@@ -776,7 +788,7 @@ func TestCurvesVoidAStepWhoseGeneratorWasStarved(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestCurvesTakeNoKneeFromAVoidStep(t *testing.T) {
 	root := t.TempDir()
-	const role = "vm-gen1"
+	const role = "generator-1"
 	starved := collapsed(2)
 	starved.Config.GeneratorRole = role
 	pass := loopFixture(t, root, "1x", goodSummary(1), fixtureCgroup(2))
@@ -894,10 +906,37 @@ func TestCurvesKeepTheClusterSeriesPassRule(t *testing.T) {
 	}
 }
 
+func TestCurvesFailAStepWhosePoolMadeRequestsWait(t *testing.T) {
+	root := t.TempDir()
+	dirs := []string{loopFixture(t, root, "1x", goodSummary(1), fixtureCgroup(2))}
+	for _, step := range []struct {
+		name    string
+		factor  float64
+		waiting stat
+	}{
+		{"2x-half-the-samples-wait", 2, stat{N: 120, P50: 1, Max: 3}},
+		{"3x-no-sample", 3, stat{}},
+	} {
+		sum := goodSummary(step.factor)
+		sum.Resources.PoolAcquireGoroutines = step.waiting
+		dirs = append(dirs, loopFixture(t, root, step.name, sum, fixtureCgroup(2)))
+	}
+	_, rows := curvesCSV(t, loopCurves(t, dirs...))
+	for _, want := range []struct{ step, pool, passes string }{
+		{"1x", "ok", "true"},
+		{"2x-half-the-samples-wait", "FAIL", "false"},
+		{"3x-no-sample", "FAIL", "false"},
+	} {
+		if got := rows[want.step]; got["pass_e_pool"] != want.pool || got["passes"] != want.passes {
+			t.Errorf("curves.csv %s: criterion (e) %q, passes %q; want %q and %q", want.step, got["pass_e_pool"], got["passes"], want.pool, want.passes)
+		}
+	}
+}
+
 func TestCurvesFailACgroupJSONThatDidNotSampleDispatch(t *testing.T) {
 	root := t.TempDir()
 	noDispatch := fixtureCgroup(2)
-	delete(noDispatch.Roles, dispatchRoleName)
+	delete(noDispatch.Roles, "dispatch")
 	_, loop := curvesCSV(t, loopCurves(t,
 		loopFixture(t, root, "1x", goodSummary(1), fixtureCgroup(2)),
 		loopFixture(t, root, "2x", goodSummary(2), noDispatch)))

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The answerer's model is told when its search can have missed items, as while a search index is
+  being built or where no embedder answers, and to say so where the items do not hold the answer.
+  Before, it was told only what the search found, so it could say that Dispatch holds nothing on
+  the question.
+time: 2026-12-27T21:30:00Z
+custom:
+  Issue: INFRA-9980

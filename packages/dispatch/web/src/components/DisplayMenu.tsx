@@ -1,173 +1,143 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import type { ReactNode } from "react";
 
-import { inputMethodKey } from "../hooks/inputMethodKey";
-import { selectedCardBg, textMutedOnCanvas } from "../theme/classes";
-import {
-  focusVisibleRing,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../theme/shell-classes";
+import type { CountSignalLine } from "./CountSignal";
 import { CONTROL, type ControlSize } from "./control-names";
-import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
+import type { DisplayChoicesProps } from "./DisplayChoices";
+import type { FieldGroup } from "./field-menu";
+import { type BarAppearance, type ItemAppearance, PanelTrigger } from "./PanelTrigger";
+import { usePanelParts } from "./panel-parts-store";
 
 export interface DisplayMenuOption {
-  readonly detail?: ReactNode;
+  readonly detail?: CountSignalLine;
   readonly label: string;
   readonly value: string;
 }
 
 export interface DisplayMenuSection {
+  readonly group?: string;
   readonly id: string;
   readonly label?: string;
   readonly onChange: (value: string) => void;
   readonly onChosenPress?: (value: string) => void;
   readonly options: readonly DisplayMenuOption[];
+  readonly short?: string;
   readonly value: string;
 }
 
 export interface DisplayMenuProps {
-  readonly appearance?: PanelTriggerAppearance;
   readonly closeOnChoice?: boolean;
   readonly label: string;
+  readonly layout?: "fields" | "list";
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   readonly openOnArrow?: boolean;
-  readonly optionClassName?: string;
-  readonly role?: "menuitem";
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
-  readonly trigger?: ReactNode;
-  readonly triggerClassName?: string;
 }
 
-function Choice({
-  chosen,
-  close,
-  detail,
-  group,
-  height,
-  label,
-  onChoose,
-  onChosenPress,
-  value,
+export type DisplayMenuLook =
+  | {
+      readonly appearance?: BarAppearance | ItemAppearance;
+      readonly children?: undefined;
+      readonly triggerClassName?: undefined;
+    }
+  | {
+      readonly appearance?: undefined;
+      readonly children?: ReactNode;
+      readonly triggerClassName: string;
+    };
+
+export function displayFieldGroups({ label, sections }: DisplayMenuProps): FieldGroup[] {
+  const groups: FieldGroup[] = [];
+  for (const section of sections) {
+    const field = {
+      id: section.id,
+      kind: "one",
+      label: section.short ?? section.label ?? label,
+      name: section.label ?? label,
+      onChange: section.onChange,
+      onChosenPress: section.onChosenPress,
+      options: section.options,
+      value: section.value,
+    } as const;
+    const last = groups[groups.length - 1];
+    if (last !== undefined && last.heading === section.group) {
+      groups[groups.length - 1] = { ...last, fields: [...last.fields, field] };
+    } else {
+      groups.push({ fields: [field], heading: section.group, id: section.group ?? section.id });
+    }
+  }
+  return groups;
+}
+
+function LoadedChoices(props: DisplayChoicesProps): ReactNode {
+  const parts = usePanelParts();
+  return parts === undefined ? null : <parts.DisplayChoices {...props} />;
+}
+
+export function LoadedFieldMenu({
+  children,
+  groups,
 }: {
-  chosen: boolean;
-  close: (() => void) | undefined;
-  detail: ReactNode;
-  group: string;
-  height: string;
-  label: string;
-  onChoose: (value: string) => void;
-  onChosenPress: ((value: string) => void) | undefined;
-  value: string;
+  readonly children?: ReactNode;
+  readonly groups: readonly FieldGroup[];
 }): ReactNode {
-  const radio = useRef<HTMLInputElement>(null);
-  const opensHere = close !== undefined && chosen;
-  useEffect(() => {
-    if (opensHere) radio.current?.focus();
-  }, [opensHere]);
-  const pressChosen = () => {
-    onChosenPress?.(value);
-    close?.();
-  };
-  const choose = () => {
-    onChoose(value);
-    close?.();
-  };
-  return (
-    <label
-      className={`flex ${height} w-full cursor-pointer items-center gap-2 rounded px-2 text-left text-sm ${
-        chosen ? `font-semibold ${selectedCardBg} ${textSecondaryOnSurface}` : textSecondaryOnCanvas
-      }`}
-    >
-      <input
-        checked={chosen}
-        className={`size-4 shrink-0 outline-none focus-visible:ring-2 ${focusVisibleRing}`}
-        name={group}
-        onChange={choose}
-        onClick={chosen ? pressChosen : undefined}
-        onKeyDown={
-          close === undefined
-            ? undefined
-            : (event) => {
-                if (inputMethodKey(event)) return;
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  if (chosen) pressChosen();
-                  else choose();
-                } else if (event.key === " " && chosen) {
-                  event.preventDefault();
-                  pressChosen();
-                }
-              }
-        }
-        ref={radio}
-        type="radio"
-        value={value}
-      />
-      {label}
-      {detail === undefined ? null : <> {detail}</>}
-    </label>
-  );
+  const parts = usePanelParts();
+  return parts === undefined ? null : <parts.FieldMenu groups={groups}>{children}</parts.FieldMenu>;
 }
 
-export function DisplayMenu({
-  appearance,
-  closeOnChoice = false,
-  label,
-  onOpenChange,
-  open,
-  openOnArrow,
-  optionClassName = "min-h-11",
-  role,
-  sections,
-  size,
-  trigger,
-  triggerClassName,
-}: DisplayMenuProps): ReactNode {
-  const id = useId();
-  const triggerAppearance: PanelTriggerAppearance | undefined =
-    appearance ??
-    (triggerClassName === undefined ? undefined : { className: triggerClassName, kind: "class" });
+export function DisplayMenu(props: DisplayMenuProps & DisplayMenuLook): ReactNode {
+  const {
+    appearance,
+    children,
+    closeOnChoice = false,
+    label,
+    layout = "list",
+    onOpenChange,
+    open,
+    openOnArrow,
+    sections,
+    size,
+    triggerClassName,
+  } = props;
+  const fields = layout === "fields";
+  const look =
+    triggerClassName === undefined
+      ? appearance
+      : ({ className: triggerClassName, kind: "class" } as const);
+  const face =
+    look === undefined || look.kind === "bar"
+      ? {
+          appearance:
+            fields && look?.kind === "bar"
+              ? { ...look, look: { ...look.look, trailing: "chevron-down" as const } }
+              : look,
+          label,
+        }
+      : { appearance: look, label: children ?? label };
   return (
     <PanelTrigger
-      align={role === undefined ? "left" : "right"}
-      appearance={triggerAppearance}
+      align={fields || appearance?.kind === "item" ? "right" : "left"}
+      {...face}
       control={CONTROL.displayMenu}
-      handOffOnPress={!closeOnChoice}
-      label={trigger ?? label}
+      fields={fields}
+      handOffOnPress={!closeOnChoice && !fields}
       onOpenChange={onOpenChange}
       open={open}
-      openOnArrow={openOnArrow}
+      openOnArrow={openOnArrow ?? fields}
       panelLabel={label}
-      pressClosesToTrigger={closeOnChoice}
-      role={role}
       size={size}
     >
       {(close) =>
-        sections.map((section) => (
-          <fieldset className="py-1" key={section.id}>
-            {section.label === undefined ? null : (
-              <legend className={`px-2 pb-1 text-xs font-semibold ${textMutedOnCanvas}`}>
-                {section.label}
-              </legend>
-            )}
-            {section.options.map((option) => (
-              <Choice
-                chosen={option.value === section.value}
-                close={closeOnChoice ? close : undefined}
-                detail={option.detail}
-                group={`${id}-${section.id}`}
-                height={optionClassName}
-                key={option.value}
-                label={option.label}
-                onChoose={section.onChange}
-                onChosenPress={section.onChosenPress}
-                value={option.value}
-              />
-            ))}
-          </fieldset>
-        ))
+        fields ? (
+          <LoadedFieldMenu groups={displayFieldGroups(props)} />
+        ) : (
+          <LoadedChoices
+            close={closeOnChoice ? close : undefined}
+            label={label}
+            sections={sections}
+          />
+        )
       }
     </PanelTrigger>
   );

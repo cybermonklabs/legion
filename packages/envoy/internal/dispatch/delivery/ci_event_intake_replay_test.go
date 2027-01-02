@@ -3,19 +3,18 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,7 +30,7 @@ func parkedPublished(seq uint64) time.Time {
 	return time.Date(2026, 12, 19, 5, 0, 0, 0, time.UTC).Add(time.Duration(seq) * time.Second)
 }
 
-func replayed(msg cievents.Message) bool { return !msg.CanHold() && msg.AfterCommit == nil }
+func replayed(msg cievents.Message) bool { return strings.HasPrefix(msg.ID, "parked-") }
 
 func countReplayed(calls *recordingCI) int {
 	n := 0
@@ -47,10 +46,6 @@ func TestAReplayedRowIsFinishedInlineOrLeftParked(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
 	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_holding", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
-		if msg.AfterCommit != nil {
-			msg.AfterCommit(func(h cievents.HeldMessage) { _ = h.Ack() })
-			return cievents.Held
-		}
 		if msg.ID == "parked-2" {
 			return fmt.Errorf("%w: not yet", cievents.RetryLater)
 		}
@@ -78,22 +73,12 @@ func TestAReplayedRowIsFinishedInlineOrLeftParked(t *testing.T) {
 	}
 }
 
-func countingRederive(runs *atomic.Int64) func(context.Context, *store.Pool) error {
-	return func(context.Context, *store.Pool) error {
-		runs.Add(1)
-		return nil
-	}
-}
-
 func TestAProjectionReplayRunsInOneReplica(t *testing.T) {
 	t.Parallel()
 	calls := [2]*recordingCI{{}, {}}
-	var rederived [2]atomic.Int64
 	registries := [2]*cievents.Registry{}
 	for i := range registries {
-		handler := ciHandler(ciTestKind, "ci_rig_replayed", calls[i], nil)
-		handler.Rederive = countingRederive(&rederived[i])
-		registries[i] = cievents.NewRegistry(handler)
+		registries[i] = cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_replayed", calls[i], nil))
 	}
 	r := newCIRig(t, registries[0], ciRigOptions{})
 	epoch := r.streamEpoch()
@@ -107,9 +92,8 @@ func TestAProjectionReplayRunsInOneReplica(t *testing.T) {
 	})
 	r.awaitFetches(4)
 	first, second := calls[0].count(), calls[1].count()
-	if first+second != 500 || (first != 0 && second != 0) || rederived[0].Load()+rederived[1].Load() != 1 {
-		t.Errorf("the replicas made %d and %d handler calls and %d and %d rederives, want 500 from one replica alone and one rederive",
-			first, second, rederived[0].Load(), rederived[1].Load())
+	if first+second != 500 || (first != 0 && second != 0) {
+		t.Errorf("the replicas made %d and %d handler calls, want 500 from one replica alone", first, second)
 	}
 	var version int
 	if err := r.pool.QueryRow(context.Background(), `select version from ci_event_projections where kind = $1`, ciTestKind).Scan(&version); err != nil || version != 1 {
@@ -120,10 +104,7 @@ func TestAProjectionReplayRunsInOneReplica(t *testing.T) {
 func TestARowParkedAfterTheVersionWasRecordedIsAppliedAtTheNextBind(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
-	var rederived atomic.Int64
-	handler := ciHandler(ciTestKind, "ci_rig_versioned", calls, nil)
-	handler.Rederive = countingRederive(&rederived)
-	r := newCIRig(t, cievents.NewRegistry(handler), ciRigOptions{})
+	r := newCIRig(t, cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_versioned", calls, nil)), ciRigOptions{})
 	if _, err := r.pool.Exec(context.Background(), `insert into ci_event_projections (kind, version) values ($1, 1)`, ciTestKind); err != nil {
 		t.Fatal(err)
 	}
@@ -134,9 +115,6 @@ func TestARowParkedAfterTheVersionWasRecordedIsAppliedAtTheNextBind(t *testing.T
 		_, held := r.parked(epoch, 4)
 		return calls.count(), !held && calls.count() == 1
 	})
-	if rederived.Load() != 0 {
-		t.Errorf("Rederive ran %d times for a version already recorded, want 0", rederived.Load())
-	}
 }
 
 func TestARowParkedAfterTheBindIsReplayedAfterTheNextFetchNotOnATimer(t *testing.T) {
@@ -148,7 +126,7 @@ func TestARowParkedAfterTheBindIsReplayedAfterTheNextFetchNotOnATimer(t *testing
 	r.awaitBound()
 	r.awaitFetches(2)
 	r.parkedAt(epoch, 1000)
-	r.tuning.offset.Add(int64(time.Hour))
+	setClockOffset(t, r.tuning, time.Hour)
 	r.awaitFetches(10)
 	if n := countReplayed(calls); n != 0 {
 		t.Fatalf("with no message, a clock an hour on replayed %d rows, want none", n)
@@ -184,7 +162,7 @@ func TestARetryLaterRowWaitsItsBackoffAcrossFetches(t *testing.T) {
 	if n := countReplayed(calls); n != 1 {
 		t.Fatalf("over 100 fetches within the backoff the row was tried %d times, want once", n)
 	}
-	r.tuning.offset.Add(int64(time.Minute))
+	setClockOffset(t, r.tuning, time.Minute)
 	seq := r.publishDelivery(ciTestKind, "delivery-after-the-minute", `{}`)
 	r.awaitAckFloor(seq)
 	row := testwait.Until(t, "the second try after the minute", func() (ciParked, bool) {
@@ -199,61 +177,63 @@ func TestARetryLaterRowWaitsItsBackoffAcrossFetches(t *testing.T) {
 	}
 }
 
-func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) {
+// A replay batch that fails is tried again no sooner than ciReplayRetryPause after it failed,
+// however soon the next fetch returns. A parked row whose apply a deadlock ends on every try is
+// tried once by the bind's replay; 100 deliveries, each fetched as soon as it is published, bring
+// no second try within the pause, and the row stays parked; with the clock 30 seconds on, the
+// replay after the next fetch tries it again. The control: a replay tried again after every fetch
+// tries the row about 100 times.
+func TestAFailedReplayBatchIsTriedAgainNoSoonerThanItsPause(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
-	var acked atomic.Int64
-	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_needs", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
-		if !msg.CanHold() {
-			return cievents.NeedsMessage
-		}
-		if err := writeRow(ctx, tx, msg); err != nil {
+	r := newCIRig(t, cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_replay_pause", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+		if replayed(msg) {
+			_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = 'deadlock_detected'; end $$`)
 			return err
 		}
-		msg.AfterCommit(func(h cievents.HeldMessage) {
-			if h.Ack() == nil {
-				acked.Add(1)
-			}
-		})
-		return cievents.Held
-	}))
-	r := newCIRig(t, registry, ciRigOptions{duplicates: time.Second})
+		return nil
+	})), ciRigOptions{})
+	epoch := r.streamEpoch()
+	r.parkedAt(epoch, 1)
+	r.start()
+	testwait.Until(t, "the bind's replay to try the row once", func() (int, bool) { return countReplayed(calls), countReplayed(calls) >= 1 })
+	for i := range 100 {
+		seq := r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-%d", i), `{}`)
+		r.awaitAckFloor(seq)
+	}
+	if n := countReplayed(calls); n != 1 {
+		t.Fatalf("over 100 fetches within the %s pause the failed replay batch was tried %d times, want once", ciReplayRetryPause, n)
+	}
+	if _, held := r.parked(epoch, 1); !held {
+		t.Fatalf("the row a deadlock ends on every try is no longer parked")
+	}
+	setClockOffset(t, r.tuning, ciReplayRetryPause)
+	seq := r.publishDelivery(ciTestKind, "delivery-after-the-pause", `{}`)
+	r.awaitAckFloor(seq)
+	testwait.Until(t, "the second try after the pause", func() (int, bool) { return countReplayed(calls), countReplayed(calls) == 2 })
+}
+
+// A replay message (contracts.RepairReplay) is applied as the parked delivery it stands for, at that
+// delivery's own position and publish time, and a second copy of it applies nothing.
+func TestAReplayMessageIsAppliedOnceAtItsParkedPosition(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_replay_message", &recordingCI{}, writeRow)), ciRigOptions{duplicates: time.Second})
 	r.standIn()
 	r.rowsTable()
 	epoch := r.streamEpoch()
-	failPublish := func() error { return errors.New("the injected publish failure") }
-	r.tuning.beforePublish.Store(&failPublish)
-	r.parkedAt(epoch, 7)
-	r.start()
-	failed := testwait.Until(t, "the failed publish to leave the row parked", func() (ciParked, bool) {
-		row, _ := r.parked(epoch, 7)
-		return row, row.attempts == 1
-	})
-	if failed.reason != cievents.ParkedNoHandler || !strings.Contains(failed.errText, "the injected publish failure") {
-		t.Fatalf("after a failed publish the row is %+v, want it parked no_handler with the failure", failed)
-	}
-	r.tuning.beforePublish.Store(nil)
-	r.tuning.offset.Add(int64(time.Minute))
-	r.publishDelivery(ciTestKind, "delivery-wake", `{}`)
-	testwait.Until(t, "the replay message to be applied and acknowledged", func() (int64, bool) {
-		_, held := r.parked(epoch, 7)
-		return acked.Load(), !held && acked.Load() >= 2
-	})
-	replayID := fmt.Sprintf("replay:%s:%d:7", ciTestKind, epoch)
-	stored, err := r.js.GetLastMsg(bus.Stream, contracts.GithubCIRepairSubject("octo-org", "octo-repo"))
-	if err != nil || stored.Header.Get("Nats-Msg-Id") != replayID {
-		t.Fatalf("the stream's last .repair message is %+v (%v), want the replay message %s", stored, err, replayID)
-	}
-	original, err := json.Marshal(ciEnvelope(ciTestKind, "parked-7", `{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, err := cievents.ReplayEnvelope(ciCopySubject(ciTestKind), original, epoch, 7, parkedPublished(7))
-	if err != nil {
-		t.Fatal(err)
-	}
-	last := r.republish(again)
-	r.awaitAckFloor(last)
+	copies, _ := r.start()
+	repairs, client := r.openLane(cievidence.NotificationsDurable)
+	repairs.metrics = copies.metrics
+	r.run(repairs, client)
+	r.awaitRepairDurable()
+	replay := contractstest.Replay{
+		Kind: ciTestKind, Repo: "octo-org/octo-repo", Delivery: "parked-7",
+		Of:   contracts.ReplayOf{PublishedAt: parkedPublished(7), StreamEpoch: epoch, StreamSeq: 7},
+		Body: json.RawMessage(`{}`),
+	}.Envelope()
+	r.publish(replay)
+	last := r.republish(replay)
+	r.awaitRepairFloor(last)
 	var replays []rigRow
 	for _, row := range r.rows() {
 		if row.delivery == "parked-7" {

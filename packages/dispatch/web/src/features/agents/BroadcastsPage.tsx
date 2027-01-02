@@ -4,21 +4,15 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
+import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+import { borderDefault, card, dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { capabilityLabel } from "../conversation/delivery";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { ReferenceHostIs } from "../refs/reference-host";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
@@ -41,17 +35,11 @@ export function BroadcastsPage(): ReactNode {
 
   return (
     <section aria-label="Broadcasts">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents">
-          ← Agents
-        </Link>
-        <h1 className={`mt-1 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          Broadcasts
-        </h1>
+      <PageHeader back={{ to: "/agents", words: "Agents" }} title="Broadcasts">
         <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
           One message sent to many agents, and how each of them answered.
         </p>
-      </header>
+      </PageHeader>
       {broadcasts.data.length === 0 ? (
         <EmptyState
           label="Broadcasts empty state"
@@ -60,7 +48,7 @@ export function BroadcastsPage(): ReactNode {
       ) : (
         <ul className="space-y-3">
           {broadcasts.data.map((sent) => (
-            <li className={`rounded-xl border ${card} ${borderDefault}`} key={sent.id}>
+            <li className={`rounded-lg border ${card} ${borderDefault}`} key={sent.id}>
               {}
               <p className={`min-w-0 break-words px-3 pt-3 text-xs ${textMutedOnCanvas}`}>
                 <AgentName actor={sent.author} />

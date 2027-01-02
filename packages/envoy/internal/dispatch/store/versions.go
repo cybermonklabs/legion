@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,16 +13,12 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
+var checkedEmbeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
+	return pgmigrate.Load(migrationFiles, "migrations")
+})
+
 func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
-	return checkVersions(ctx, databaseURL, false)
-}
-
-func CheckRequiredVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
-	return checkVersions(ctx, databaseURL, true)
-}
-
-func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (*pgmigrate.VersionCheck, error) {
-	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+	migrations, err := checkedEmbeddedMigrations()
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}
@@ -37,19 +35,27 @@ func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (
 	}
 	defer conn.Close(ctx)
 	check, err := pgmigrate.CheckVersions(ctx, conn, migrations, versionTable)
-	if err != nil || !requiredOnly {
+	if err != nil {
 		return check, err
 	}
-	for _, migration := range migrations {
-		if deferredIndexVersion(migration.Version) {
-			check.Pending = slices.DeleteFunc(check.Pending, func(name string) bool { return name == migration.Name })
+	for _, refusalErr := range check.Refusals {
+		var refusal *pgmigrate.Refusal
+		if errors.As(refusalErr, &refusal) {
+			refusal.File.Replaces = slices.Clone(refusal.File.Replaces)
+			if refusal.File.Baseline != nil {
+				baseline := *refusal.File.Baseline
+				baseline.Covers = slices.Clone(baseline.Covers)
+				refusal.File.Baseline = &baseline
+			}
 		}
 	}
 	return check, nil
 }
 
-func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
-	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+// UnappliedMigrations is the versions that the database does not record, in order: those of this
+// build's files, and those that its baseline covers and it holds no file of (pgmigrate.MissingCovers).
+func UnappliedMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
+	migrations, err := EmbeddedMigrations()
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}
@@ -57,11 +63,10 @@ func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) 
 	if err != nil {
 		return nil, err
 	}
-	var unapplied []int
-	for _, migration := range migrations {
-		if !recorded[migration.Version] && !deferredIndexVersion(migration.Version) {
-			unapplied = append(unapplied, migration.Version)
-		}
+	unapplied := pgmigrate.MissingCovers(migrations, recorded)
+	for _, migration := range pgmigrate.Unrecorded(migrations, recorded) {
+		unapplied = append(unapplied, migration.Version)
 	}
+	slices.Sort(unapplied)
 	return unapplied, nil
 }

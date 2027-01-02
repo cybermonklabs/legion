@@ -1,25 +1,62 @@
 package workspace
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 // WorkingCopyStart names the initial revision of a branch or the merge a next change starts from.
 type WorkingCopyStart struct {
 	Branch, From, Base, MergedHead string
+	AuthorizedRepository           ghrepo.Repository
+	AuthorizedOrigin               string
+	Clock                          Clock
+	Log                            func(line string)
+	Deadline                       time.Time
+}
+
+func CheckedWorkingCopy(issueDir, dir string) (Workspace, error) {
+	issue, err := layoutWorkspace(issueDir)
+	if err != nil {
+		return Workspace{}, err
+	}
+	copy := issue
+	if dir != issue.Dir {
+		suffix, ok := strings.CutPrefix(dir, issue.Dir+".")
+		if !ok {
+			return Workspace{}, fmt.Errorf("the Codex workspace is outside the retained issue and its tasks")
+		}
+		copy, err = taskLocation(issue, Bookmark(strings.ToUpper(filepath.Base(issue.Dir)))+"."+suffix)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if copy.Dir != dir {
+			return Workspace{}, fmt.Errorf("the Codex workspace is not the retained task working copy")
+		}
+	}
+	if _, err := guardWorkspace(copy.Dir, copy.Clone, true); err != nil {
+		return Workspace{}, err
+	}
+	return copy, nil
 }
 
 // Prepare ensures the branch exists on origin. For the issue's first or next change it also
 // starts the issue workspace; task workspaces are provisioned separately.
 // A failed create reports whether the server said the ref already exists.
-func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), create func(repo, ref, commit string) (alreadyExists bool, err error), git, jj, dir string) (StartedAt, error) {
+func (s WorkingCopyStart) Prepare(ctx context.Context, run func(args ...string) (string, error), create func(repo, ref, commit string) (alreadyExists bool, err error), git, jj, dir string) (StartedAt, error) {
+	if s.Clock == nil || s.Log == nil || s.Deadline.IsZero() {
+		return StartedAt{}, errors.New("the working copy start needs a clock, a log and a deadline for its fetch retries")
+	}
 	issue, err := locationOf(dir)
 	if err != nil {
 		return StartedAt{}, err
@@ -39,6 +76,21 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 	gitDir := filepath.Join(issue.Clone, ".git")
 	inGit := func(args ...string) (string, error) {
 		return run(append([]string{git, "--git-dir=" + gitDir}, args...)...)
+	}
+	retries := transientRetries{clock: s.Clock, log: s.Log, deadline: s.Deadline}
+	repository := s.AuthorizedRepository
+	checkOrigin := func() error { return checkBranchOrigin(inGit, issue, gitDir) }
+	if repository.IsZero() {
+		repository = issue.Repo
+	} else {
+		effective, err := inGit("remote", "get-url", "origin")
+		if err != nil {
+			return StartedAt{}, err
+		}
+		if effective != s.AuthorizedOrigin {
+			return StartedAt{}, fmt.Errorf("the managed Git origin does not name the authorized repository %s", repository)
+		}
+		checkOrigin = func() error { return nil }
 	}
 	ref := "refs/heads/" + s.Branch
 	startRef := "HEAD"
@@ -75,14 +127,14 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 	var prepare func() error
 	if old == "" {
 		prepare = func() error {
-			if err := checkBranchOrigin(inGit, issue, gitDir); err != nil {
+			if err := checkOrigin(); err != nil {
 				return err
 			}
-			alreadyExists, err := create(issue.Repo.String(), ref, at)
+			alreadyExists, err := create(repository.String(), ref, at)
 			if err == nil {
 				return nil
 			}
-			refusal := fmt.Errorf("create %s at %s on %s: %w", ref, at, issue.Repo, err)
+			refusal := fmt.Errorf("create %s at %s on %s: %w", ref, at, repository, err)
 			if !alreadyExists {
 				return refusal
 			}
@@ -99,16 +151,16 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 			return nil
 		}
 	} else if old != at {
-		move, err := mergedBranchTip(inGit, old, s.MergedHead)
+		move, err := mergedBranchTip(ctx, inGit, retries, old, s.MergedHead)
 		if err != nil {
 			return StartedAt{}, err
 		}
 		if move {
 			prepare = func() error {
-				if err := checkBranchOrigin(inGit, issue, gitDir); err != nil {
+				if err := checkOrigin(); err != nil {
 					return err
 				}
-				return moveOriginBranch(inGit, ref, old, at)
+				return moveOriginBranch(ctx, inGit, retries, ref, old, at)
 			}
 		}
 	}
@@ -213,12 +265,12 @@ func checkBranchOrigin(git func(args ...string) (string, error), issue Workspace
 	return nil
 }
 
-func mergedBranchTip(git func(args ...string) (string, error), old, mergedHead string) (bool, error) {
+func mergedBranchTip(ctx context.Context, git func(args ...string) (string, error), retries transientRetries, old, mergedHead string) (bool, error) {
 	if old == mergedHead {
 		return true, nil
 	}
 	for _, id := range []string{old, mergedHead} {
-		if err := needOriginCommit(git, id); err != nil {
+		if err := needOriginCommit(ctx, git, retries, id); err != nil {
 			return false, err
 		}
 	}
@@ -229,8 +281,8 @@ func mergedBranchTip(git func(args ...string) (string, error), old, mergedHead s
 	return descendant != "", nil
 }
 
-func moveOriginBranch(git func(args ...string) (string, error), ref, old, at string) error {
-	if err := needOriginCommit(git, at); err != nil {
+func moveOriginBranch(ctx context.Context, git func(args ...string) (string, error), retries transientRetries, ref, old, at string) error {
+	if err := needOriginCommit(ctx, git, retries, at); err != nil {
 		return err
 	}
 	fetchURL, err := git("remote", "get-url", "origin")
@@ -250,11 +302,16 @@ func moveOriginBranch(git func(args ...string) (string, error), ref, old, at str
 	return nil
 }
 
-func needOriginCommit(git func(args ...string) (string, error), id string) error {
+func needOriginCommit(ctx context.Context, git func(args ...string) (string, error), retries transientRetries, id string) error {
 	if _, err := git("cat-file", "-e", id+"^{commit}"); err == nil {
 		return nil
 	}
-	if _, err := git("fetch", "--no-tags", "--no-write-fetch-head", "origin", id); err != nil {
+	retries.verb = "fetch of " + id
+	err := retries.run(ctx, func() (Result, error) {
+		_, err := git("fetch", "--no-tags", "--no-write-fetch-head", "origin", id)
+		return exitOf(err), err
+	})
+	if err != nil {
 		return fmt.Errorf("fetch commit %s from origin: %w", id, err)
 	}
 	return nil

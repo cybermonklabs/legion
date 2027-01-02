@@ -63,16 +63,18 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 
 	holder := contracts.LegacyAgentSubject("ses_forward_stored")
 	item := forward("stored")
-	opts := RequestOptions{MsgID: ForwardMsgID(item.DedupeKey, holder), Timeout: testwait.Remaining(t, 30*time.Second)}
-	refused(1, holder, item, opts)
-	if err := answer(client.WindowUntil(nil).Request(holder, item, opts)); err != nil {
+	opts := func() RequestOptions {
+		return RequestOptions{MsgID: ForwardMsgID(item.DedupeKey, holder), Timeout: ownWait(t)}
+	}
+	refused(1, holder, item, opts())
+	if err := answer(client.WindowUntil(nil).Request(holder, item, opts())); err != nil {
 		t.Fatalf("the forward retried once the stream had room = %v, want nil", err)
 	}
 	if n := held(holder); n != 1 {
 		t.Fatalf("the retried forward answered nil and the stream holds %d copies on %s, want 1", n, holder)
 	}
 
-	if err := answer(client.WindowUntil(nil).Request(holder, item, opts)); err != nil {
+	if err := answer(client.WindowUntil(nil).Request(holder, item, opts())); err != nil {
 		t.Fatalf("the forward sent again once the stream held it = %v, want nil", err)
 	}
 	if n := held(holder); n != 1 {
@@ -81,14 +83,14 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 
 	fencedHolder := contracts.LegacyAgentSubject("ses_forward_fenced")
 	fenced := forward("fenced")
-	fencedOpts := RequestOptions{MsgID: ForwardMsgID(fenced.DedupeKey, fencedHolder), Timeout: testwait.Remaining(t, 30*time.Second)}
+	fencedOpts := RequestOptions{MsgID: ForwardMsgID(fenced.DedupeKey, fencedHolder), Timeout: ownWait(t)}
 	fencedWindow := client.WindowUntil(func() time.Time { return time.Unix(1, 0) })
 	if err := answer(fencedWindow.Request(fencedHolder, fenced, fencedOpts)); !errors.Is(err, ErrWindowDeadline) {
 		t.Fatalf("a forward through a window whose deadline has passed = %v, want ErrWindowDeadline", err)
 	}
 	markerHolder := contracts.LegacyAgentSubject("ses_forward_fence_marker")
 	marker := forward("fence-marker")
-	markerOpts := RequestOptions{MsgID: ForwardMsgID(marker.DedupeKey, markerHolder), Timeout: testwait.Remaining(t, 30*time.Second)}
+	markerOpts := RequestOptions{MsgID: ForwardMsgID(marker.DedupeKey, markerHolder), Timeout: ownWait(t)}
 	if err := testwait.Receive(t, "the answer to the marker sent after the fenced forward", client.WindowUntil(nil).Request(markerHolder, marker, markerOpts)); err != nil {
 		t.Fatalf("the marker sent after the fenced forward = %v, want it stored", err)
 	}

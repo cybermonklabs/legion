@@ -1,4 +1,4 @@
-//go:build memory
+//go:build memory && testhooks
 
 package main
 
@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,8 +15,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -94,25 +97,40 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 		}
 	}()
 
-	app, err := routes.BuildAppContext(appContextOptions(boot, routes.AppContextOptions{
+	appCtx, err := routes.BuildAppContext(appContextOptions(boot, routes.AppContextOptions{
 		Store: database, People: people, Sessions: sessions, SigningKey: signingKey,
 		Identity: identity, Events: broker, Docs: documents, Lifetime: lifetime,
 	}))
 	if err != nil {
 		return fmt.Errorf("build the memory seed router: %w", err)
 	}
-	handler, background := routes.New(app)
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	waitBackground = background.Wait
 	return seed(handler)
 }
 
 func postMemorySeed(handler http.Handler, path, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	return postMemoryFixture(context.Background(), handler, path, strings.NewReader(body), "X-Dispatch-User", "alice")
+}
+
+func postMemoryFixture(ctx context.Context, handler http.Handler, path string, body io.Reader, header, value string) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, body)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Dispatch-User", "alice")
+	req.Header.Set(header, value)
 	answer := httptest.NewRecorder()
 	handler.ServeHTTP(answer, req)
 	return answer
+}
+
+func (h *memoryHarness) buildSnapshotFixture(t *testing.T, write func(context.Context, http.Handler) error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if err := withMemorySeedRouter(h.database, func(handler http.Handler) error {
+		return write(ctx, handler)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.drainAfterSnapshotBuild(t, "")
 }
 
 func createSeedIssue(handler http.Handler, body string) (createdIssue, error) {

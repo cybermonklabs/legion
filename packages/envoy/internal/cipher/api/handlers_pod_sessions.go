@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -79,8 +80,9 @@ type podSessionResponse struct {
 //
 // The refusals come in this order: the body; the pod token; the list (403
 // POD_REGISTRAR_NOT_LISTED); the caller's own pod (403 POD_CALLER_IS_THE_POD); the thumbprint
-// (400 THUMBPRINT_INVALID); the generation (400 GENERATION_INVALID); the policy's; and then the
-// store's (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR).
+// (400 THUMBPRINT_INVALID, then 400 THUMBPRINT_REQUIRED for an OIDC workload's token); the
+// generation (400 GENERATION_INVALID); the policy's; and then the store's (409
+// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR, then 409 GENERATION_SUPERSEDED).
 //
 // The body's token is verified at two audiences (podSessionToken): the broker's own, with the
 // verifier an enrolling pod's token is verified with (Deps.Enroll.Pod), which the serviceAuth
@@ -158,12 +160,32 @@ type podSessionResponse struct {
 // delegation holds to the account's current entry. A token whose issuer Deps.Enroll cannot name
 // as a URL (enroll.Service.IssuerURL) may register only on the unrestricted route; its write
 // keeps no evidence and clears any earlier pod's.
+//
+// A token of an OIDC issuer BROKER_OIDC_ISSUERS lists is a workload's (instanceTokens): it
+// is verified at that issuer's own audience, its account is oidc:<issuer name>:<account claim
+// value> and its instance stands for the pod uid in every check above, the registration rule
+// being its provider's (oauth.Provider.RegisterPodSession), and its evidence names the URL its
+// exact iss gave. Such a registration must name the thumbprint of the key the session proves, or
+// it is 400 THUMBPRINT_REQUIRED: the token names the workload and no session, so the key is the
+// one thing that tells two sessions of one instance apart.
+//
+// A registration moves its session when its account or the account the name's last registration
+// verified is an OIDC workload's: a move from one workload to another, and between a Kubernetes
+// pod and a workload both ways (oauthstore.Store.RegisterPodSession). Such a write takes the
+// name's binding first, so registrations and releases of one session take turns. While the
+// registrar's live registration of the session for another instance has a later generation, it
+// is 409 GENERATION_SUPERSEDED and writes nothing, so a late write of the instance the session
+// left does not move it back; it logs a line at Warn naming both generations. An applied move
+// releases the session's registrations for every other instance and ends every token those
+// registrations admitted, whoever released them, with the ended right that cuts their
+// connections, so the instance the session moved away from is refused before the new one can
+// trade.
 func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {
 	var body podSessionBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
 	}
-	claims, err := s.podSessionToken(r.Context(), body.PodToken)
+	claims, issuerURL, err := s.podSessionToken(r.Context(), body.PodToken)
 	switch {
 	case errors.Is(err, oidc.ErrExpired):
 		writeError(w, http.StatusUnauthorized, "POD_TOKEN_EXPIRED", "the pod's ServiceAccount token has expired")
@@ -198,17 +220,26 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 			"the thumbprint must be a key's RFC 7638 SHA-256 thumbprint: 43 base64url characters, unpadded")
 		return
 	}
+	if issuerURL != "" && body.Thumbprint == "" {
+		writeError(w, http.StatusBadRequest, "THUMBPRINT_REQUIRED",
+			fmt.Sprintf("%s is a workload of an OIDC issuer BROKER_OIDC_ISSUERS lists, and its registration must name the thumbprint of the key its session proves", claims.Subject))
+		return
+	}
 	if body.Generation < 0 {
 		writeError(w, http.StatusBadRequest, "GENERATION_INVALID",
 			fmt.Sprintf("the generation must be 0 or more, not %d", body.Generation))
 		return
 	}
-	verified := oauthstore.PodEvidence{Account: claims.Subject}
-	if issuer, named := s.deps.Enroll.IssuerURL(claims.Issuer); named {
+	verified := oauthstore.PodEvidence{Account: claims.Subject, Issuer: issuerURL}
+	if issuer, named := s.deps.Enroll.IssuerURL(claims.Issuer); issuerURL == "" && named {
 		verified.Issuer = issuer
 	}
-	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, verified, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
+	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, serviceends.Origin{Pod: registrar.PodUID}, verified, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
+	if refuseEndedRight(w, err) {
+		return
+	}
 	var held *oauthstore.PodSessionHeldError
+	var superseded *oauthstore.PodSessionSupersededError
 	switch {
 	case errors.Is(err, exchange.ErrNoPodBinding):
 		writeError(w, http.StatusBadRequest, "POD_NOT_BOUND", err.Error())
@@ -224,6 +255,12 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 			"account", claims.Subject, "pod", claims.PodUID, "session", body.Session)
 		writeError(w, http.StatusConflict, "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
 			fmt.Sprintf("the session name %s is bound to another registrar, %s, which registered it first and holds it for good", held.Session, held.Holder))
+	case errors.As(err, &superseded):
+		slog.Warn("broker: a pod's session registration was refused: the session's registration for another instance has a later generation",
+			"service", registrar.Service, "registrar", registrar.Subject, "account", claims.Subject, "pod", claims.PodUID,
+			"session", body.Session, "sent_generation", body.Generation, "later_generation", superseded.Later)
+		writeError(w, http.StatusConflict, "GENERATION_SUPERSEDED",
+			fmt.Sprintf("the session %s is registered for another instance at generation %d, later than this write's %d, so the session moved on from %s", superseded.Session, superseded.Later, superseded.Generation, superseded.Instance))
 	case err != nil:
 		writeInternal(w, "register the pod's session name", err)
 	default:
@@ -244,7 +281,35 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 	}
 }
 
-// podSessionToken verifies a registration's pod token, raw: at the audiences the broker's own
+// podSessionToken verifies a registration's token, raw, and answers its claims and, for a token of
+// an OIDC issuer an instanceTokens verifier takes by its exact iss, that issuer's URL: such a token
+// is that verifier's alone to judge. Every other token is a pod's (kubernetesPodToken), answered
+// no URL, as before the OIDC issuers existed.
+func (s *server) podSessionToken(ctx context.Context, raw string) (identity.AccountClaims, string, error) {
+	if iss, err := oidc.UnverifiedIssuer(raw); err == nil {
+		for _, instances := range s.instanceTokens() {
+			if instances.TakesIssuer(iss) {
+				claims, err := instances.VerifyAccount(ctx, raw)
+				return claims, iss, err
+			}
+		}
+	}
+	claims, err := s.kubernetesPodToken(ctx, raw)
+	return claims, "", err
+}
+
+// instanceTokens are the verifiers of the registration tokens of the OIDC issuers the identity
+// registry lists (identity.Registry.Instances, through Deps.OAuth, whose rule the route then
+// runs), so every server built on that registry takes those workloads' tokens and no caller sets
+// them apart.
+func (s *server) instanceTokens() []identity.InstanceVerifier {
+	if s.deps.OAuth == nil {
+		return nil
+	}
+	return s.deps.OAuth.Instances()
+}
+
+// kubernetesPodToken verifies a registration's pod token, raw: at the audiences the broker's own
 // BROKER_K8S_OIDC_AUDIENCE lists (Deps.Enroll.Pod) and, where BROKER_POD_REGISTRATION_AUDIENCE is
 // set, at that audience too (Deps.PodRegistrationTokens). A token either verifier accepts is
 // answered its claims. Any other is answered the error of the verifier whose audience it carries:
@@ -253,7 +318,7 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 // oidc.ErrExpired, and the daemon retries it; a token of none of them answers the second
 // verifier's oidc.ErrAudience. registerPodSession is the one caller, so no other route accepts a
 // token of the registration audience.
-func (s *server) podSessionToken(ctx context.Context, raw string) (identity.AccountClaims, error) {
+func (s *server) kubernetesPodToken(ctx context.Context, raw string) (identity.AccountClaims, error) {
 	claims, err := s.deps.Enroll.Pod.VerifyAccount(ctx, raw)
 	if err == nil || s.deps.PodRegistrationTokens == nil {
 		return claims, err

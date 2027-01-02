@@ -1,6 +1,6 @@
+import type { Actor, Ask } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { Actor, Ask } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { useTooltips } from "../../components/tooltips";
 import {
   pageMutedText,
@@ -11,7 +11,6 @@ import {
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskHandOnWrite } from "../inbox/useAskHandOn";
-import { Timestamp } from "../refs/Timestamp";
 import { HandOnOutcome } from "./AskHandOn";
 import { AskAgent } from "./ask-agent";
 import { ASK_HAND_ON_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
@@ -27,6 +26,7 @@ export function AskTurnLine({
   ask,
   handOn,
   marks,
+  quiet = false,
   turnHolder,
   viewer,
 }: {
@@ -34,6 +34,7 @@ export function AskTurnLine({
   ask: Ask;
   handOn: AskHandOnWrite;
   marks?: TextMarks;
+  quiet?: boolean;
   turnHolder: "you" | Actor | null;
   viewer: string | undefined;
 }): ReactNode {
@@ -59,13 +60,13 @@ export function AskTurnLine({
   return (
     <>
       {}
-      {turnLabel === null && !handedOn ? null : (
+      {quiet || (turnLabel === null && !handedOn) ? null : (
         <p
-          className={`mt-1.5 flex min-w-0 items-center gap-x-1.5 text-xs ${tooltips ? `whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
+          className={`mt-1 flex min-w-0 items-center gap-x-1 text-xs ${tooltips ? `whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
         >
           {turnLabel === null ? null : (
             <span
-              className={`${tooltips ? (turnHolder === "you" ? "shrink-0" : "min-w-0 truncate") : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
+              className={`${tooltips ? (turnHolder === "you" ? "max-w-full shrink-0 whitespace-normal [overflow-wrap:anywhere]" : "min-w-0 truncate") : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
               data-testid={`turn-${ask.id}`}
               {...marks?.pageChrome}
             >
@@ -85,7 +86,7 @@ export function AskTurnLine({
           ) : null}
         </p>
       )}
-      <HandOnOutcome className="mt-1.5" marks={marks} write={handOn} />
+      <HandOnOutcome className="mt-1" marks={marks} write={handOn} />
     </>
   );
 }

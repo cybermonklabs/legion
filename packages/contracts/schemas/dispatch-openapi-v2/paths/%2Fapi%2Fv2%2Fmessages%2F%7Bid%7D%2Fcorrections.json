@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The bodies an edit or a delete of this message replaced, each with the actor that replaced it and the time, beside the message's own deleted_at and deleted_by, null on a message that stands. Read under GET /api/v2/messages/{id}'s rule: a credential without the person scope reading a direct message names its session in session= (400 SESSION_REQUIRED, 403 THREAD_FORBIDDEN). A message nobody edited or deleted answers no item; a delete writes an item of its own, so a message deleted with no edit lists one, and a deleted message answers the bodies empty. Position: edited_at,id, each bound \u003cRFC3339 time\u003e,\u003cid\u003e, the edited_at and id of an item a page answered, the id breaking a tie between two corrections written at one time. before keeps the items written before that item and after those written after it, both together a window; the items come newest first, and oldest first from an after. limit 1 to 200 (default 200) and offset; total the exact count of the items the window keeps. An after or a before that is no time and id, and an after above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id. 404 MESSAGE_NOT_FOUND for an id no message has.",
+    "description": "The bodies an edit or a delete of this message replaced, each with the actor that replaced it and the time, beside the message's own deleted_at and deleted_by, null on a message that stands. Read under GET /api/v2/messages/{id}'s rule: a credential without the person scope reading a direct message names its session in session= (400 SESSION_REQUIRED, 403 THREAD_FORBIDDEN, 403 ACTOR_SESSION_MISMATCH). A message nobody edited or deleted answers no item; a delete writes an item of its own, so a message deleted with no edit lists one, and a deleted message answers the bodies empty. Position: edited_at,id, each bound \u003cRFC3339 time\u003e,\u003cid\u003e, the edited_at and id of an item a page answered, the id breaking a tie between two corrections written at one time. before keeps the items written before that item and after those written after it, both together a window; the items come newest first, and oldest first from an after. limit 1 to 200 (default 200) and offset; total the exact count of the items the window keeps. An after or a before that is no time and id, and an after above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id. 404 MESSAGE_NOT_FOUND for an id no message has.",
     "operationId": "getApiV2MessagesByIdCorrections",
     "parameters": [
       {
@@ -55,17 +55,35 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-        "content": {
-          "application/json": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -75,19 +93,63 @@
         }
       },
       "304": {
-        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -106,6 +168,7 @@
       "type": "time,id"
     },
     "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
       "APPROVE_ONLY_TOKEN": 403,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -114,6 +177,8 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "ENVOY_UNAVAILABLE": 503,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
@@ -129,12 +194,15 @@
       "POSITION_INVALID": 400,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
       "RESULTS_ONLY_TOKEN": 403,
       "SESSION_REQUIRED": 400,
       "SIGNIN_UNAVAILABLE": 503,
       "THREAD_FORBIDDEN": 403,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   }

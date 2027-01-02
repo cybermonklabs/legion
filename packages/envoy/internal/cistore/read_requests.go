@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -24,6 +23,7 @@ const (
 
 	readAskMax   = 6 * time.Hour
 	readAskRetry = time.Minute
+	rerunAskFor  = 6 * time.Hour
 )
 
 func readKey(owner, repo, number, sha string) string {
@@ -58,9 +58,10 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 	if err != nil {
 		return false, err
 	}
-	kv := s.kv()
+	rewatched, kv := s.currentHandle()
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
-	_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.CreateWithin(ctx, key, buf) })
+	_, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) { return kv.CreateWithin(ctx, key, buf) })
+	err = kv.ExpectedEmptyRefusal(key, err)
 	if bus.IsCASConflict(err) {
 		return false, nil
 	}
@@ -70,38 +71,32 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	watcher, err := w.store.kv().WatchKeys(ctx, readRequestKeys, jetstream.IgnoreDeletes())
-	if err != nil {
-		return nil, err
-	}
-	var requests []contracts.CIReadRequest
-	for entry := range watcher.Updates() {
-		if entry == nil {
-			_ = watcher.Stop()
-			go bus.DrainWatcher(watcher)
-			return requests, nil
-		}
-		var request readRequest
-		if err := json.Unmarshal(entry.Value(), &request); err != nil ||
-			entry.Key() != readKey(request.Owner, request.Repo, request.Number, request.SHA) {
-			continue
-		}
-		requests = append(requests, contracts.CIReadRequest{
-			Head:     contracts.CIHead{Owner: request.Owner, Repo: request.Repo, Number: request.Number, SHA: request.SHA},
-			Revision: entry.Revision(),
-			Created:  entry.Created(),
-		})
-	}
-	return nil, fmt.Errorf("cistore: the watch of the read requests ended before it delivered them all: %w", ctx.Err())
+	return w.requests.reads.list(ctx, w.store.kv())
 }
 
-func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {
+func (w *Writer) DoneReading(ctx context.Context, request contracts.CIReadRequest) error {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	kv := w.store.kv()
+	head := request.Head
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
-	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
+	entry, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (nats.KeyValueEntry, error) {
+		return kv.GetFromLeader(ctx, key)
+	})
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var held readRequest
+	want := readRequest{Kind: readKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA}
+	if entry.Key() != key || entry.Revision() != request.Revision || !entry.Created().Equal(request.Created) ||
+		json.Unmarshal(entry.Value(), &held) != nil || held != want {
+		return nil
+	}
+	_, err = kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
+		return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(request.Revision))
 	})
 	if err == nil || bus.IsCASConflict(err) || errors.Is(err, nats.ErrKeyNotFound) {
 		return nil
@@ -122,13 +117,18 @@ type owedRead struct {
 }
 
 func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
-	if !r.waiting {
+	first := now
+	switch {
+	case r.rerun && now < r.LastEventAt+rerunAskFor.Milliseconds():
+		first = r.LastEventAt + z.debounce.Milliseconds()
+	case r.waiting || r.owesMembership || r.owesFacts:
+	default:
 		delete(z.reads, key)
 		return
 	}
 	ask, held := z.reads[key]
 	if !held || ask.snapshot != r.snapshot {
-		ask = readAsk{snapshot: r.snapshot, nextAt: now}
+		ask = readAsk{snapshot: r.snapshot, nextAt: first}
 	}
 	if now >= ask.nextAt {
 		ask.asks++
@@ -136,7 +136,11 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
 		z.owedReads = append(z.owedReads, owedRead{key: key, head: r.CIHead, asks: ask.asks})
 	}
 	z.reads[key] = ask
-	z.queue.set(key, ask.nextAt)
+	at := ask.nextAt
+	if line := heldLineAt(r); now < line {
+		at = min(at, line)
+	}
+	z.queue.set(key, at)
 }
 
 func (z *summarizer) askOwedReads(ctx context.Context, logger *logging.Logger, now int64) {

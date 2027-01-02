@@ -17,6 +17,8 @@ import {
   BROKER_VARIABLES,
   brokerTokenClient,
   IDENTITY_DEVICE_LOGIN,
+  IDENTITY_KUBERNETES,
+  IDENTITY_OIDC,
   IDENTITY_VAR,
   KEY_DIR_VAR,
   MACHINE_AUDIENCE_VAR,
@@ -29,6 +31,7 @@ import {
   tradeProjects,
   tradeSession,
 } from "../environment";
+import { SettingError } from "../error-text";
 import {
   ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR,
   ACTIONS_ID_TOKEN_REQUEST_URL_VAR,
@@ -41,6 +44,8 @@ import {
   FORM_PROJECTS,
   FORM_SCOPE,
   SCOPE_READ,
+  SUBJECT_TOKEN_TYPE_JWT,
+  SUBJECT_TOKEN_TYPE_KUBERNETES,
 } from "../wire";
 import { accepted, refusalOf, stubBroker } from "./stub";
 
@@ -88,16 +93,17 @@ test("an identity named with its variables missing is refused naming them", () =
     `${MACHINE_TOKEN_FILE_VAR} is required by ${IDENTITY_VAR}=pool`
   );
   const pasted = "canary-pasted-identity-secret";
-  let refused = "";
+  let refused: unknown;
   try {
     machineIdentity({ [IDENTITY_VAR]: pasted });
   } catch (error) {
-    refused = error instanceof Error ? error.message : String(error);
+    refused = error;
   }
-  expect(refused).toBe(
-    "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine can prove; it takes kubernetes, metadata, pool, github-actions, device-login or pane"
+  expect(refused).toBeInstanceOf(SettingError);
+  expect((refused as Error).message).toBe(
+    "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine can prove; it takes kubernetes, oidc, metadata, pool, github-actions, device-login or pane"
   );
-  expect(refused).not.toContain(pasted);
+  expect(Bun.inspect(refused)).not.toContain(pasted);
 });
 
 // If this test fails because it is brittle, delete it.
@@ -137,7 +143,7 @@ test.each([
     () => undefined,
     (error: unknown) => error
   );
-  if (!(refusal instanceof Error)) throw new Error("the factory made a client");
+  if (!(refusal instanceof SettingError)) throw new Error("expected a setting refusal");
   expect(refusal.message).toBe(`${BROKER_URL_VAR} is not an http or https URL`);
   expect(Bun.inspect(refusal)).not.toContain(pasted);
 });
@@ -180,12 +186,16 @@ test("a machine's client this factory builds asks the broker for no launcher cre
   }
 });
 
-async function podRole(brokerUrl: string, keyDir: string): Promise<Record<string, string>> {
+async function podRole(
+  brokerUrl: string,
+  keyDir: string,
+  kind: string = IDENTITY_KUBERNETES
+): Promise<Record<string, string>> {
   const token = join(makeDirectory(), "token");
   await writeFile(token, `${fixtureSecret("role")}\n`);
   return {
     [BROKER_URL_VAR]: brokerUrl,
-    [IDENTITY_VAR]: "kubernetes",
+    [IDENTITY_VAR]: kind,
     [MACHINE_TOKEN_FILE_VAR]: token,
     [KEY_DIR_VAR]: keyDir,
     AGENT_SECRETS_SESSION: "implementer-g1",
@@ -193,16 +203,20 @@ async function podRole(brokerUrl: string, keyDir: string): Promise<Record<string
   };
 }
 
-test("a pod role trades with its own agent-secrets key", async () => {
+test.each([
+  [IDENTITY_KUBERNETES, SUBJECT_TOKEN_TYPE_KUBERNETES],
+  [IDENTITY_OIDC, SUBJECT_TOKEN_TYPE_JWT],
+])("a %s role trades with its own agent-secrets key, sending %s", async (kind, tokenType) => {
   const keyDir = makeDirectory();
   const roleKey = await writeRoleKey(keyDir);
   const broker = stubBroker(() => ({ body: accepted("role-access-token", 600) }));
   try {
-    const made = await brokerTokenClient(await podRole(broker.url, keyDir));
+    const made = await brokerTokenClient(await podRole(broker.url, keyDir, kind));
     await made?.client.token();
     expect(broker.trades).toHaveLength(1);
     const proved = await calculateJwkThumbprint(broker.trades[0]?.proofHeader.jwk as JWK);
     expect(proved).toBe(roleKey);
+    expect(broker.trades[0]?.form.get("subject_token_type")).toBe(tokenType);
   } finally {
     broker.stop();
   }
@@ -230,7 +244,7 @@ test("a role key that cannot be read or parsed refuses the trade, naming AGENT_S
       const refusal = await refusalOf(async () =>
         brokerTokenClient(await podRole(broker.url, dir))
       );
-      expect(refusal).toBeInstanceOf(Error);
+      expect(refusal).toBeInstanceOf(SettingError);
       expect(refusal?.message).toBe(want);
       expect(refusal?.cause).toBeUndefined();
       expect(refusal?.message).not.toContain(root);
@@ -257,7 +271,9 @@ test("the projects a person's trade names are AGENT_SECRETS_PROJECTS, read by th
     ["priv", '"priv" is not a project key'],
     ["PRIV,PUB", '"PRIV,PUB" is not a project key'],
     ["P", '"P" is not a project key'],
-    ["PRIV PUB PRIV", "PRIV is named twice"],
+    // The key is not named: the refusal prints whole (`SettingError`), and a key of the project
+    // shape may be a secret pasted into the variable.
+    ["PRIV PUB PRIV", "names a project twice"],
     [seventeen.join(" "), "at most 16"],
   ] as const) {
     expect(() => tradeProjects({ [PROJECTS_VAR]: bad })).toThrow(says);

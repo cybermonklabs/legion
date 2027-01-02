@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -17,9 +18,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -32,7 +33,7 @@ import (
 func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_NEWS_MODEL_STEPS", 40)
-	seeds := []int64{newsModelCISeed, newsModelReplacementSeed}
+	seeds := []int64{newsModelCISeed, newsModelReplacementSeed, newsModelReadmissionSeed}
 	if named := os.Getenv("LEGION_NEWS_MODEL_SEED"); named != "" {
 		seed, err := strconv.ParseInt(named, 10, 64)
 		if err != nil {
@@ -53,7 +54,7 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 			m := newNewsModel(t, seed)
 			m.drive(steps)
 			m.quiesce()
-			t.Logf("seed %d ran %d kinds of step: %v; %s", seed, len(m.kinds), m.ran, m.ambiguity)
+			t.Logf("seed %d ran %d kinds of step: %v; %s; %d looks at the news", seed, len(m.kinds), m.ran, m.ambiguity, m.looks)
 			mu.Lock()
 			defer mu.Unlock()
 			for op, n := range m.ran {
@@ -88,9 +89,102 @@ func TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain(
 	m.quiesce()
 }
 
+func TestTheModelsReadmissionRelaunchesAnIdleReviewerThroughItsTaskLaunch(t *testing.T) {
+	t.Parallel()
+	m := newNewsModel(t, 0)
+	holdWorkerLaunches(t, m.r.ctx, m.r.pool, nil)
+	if held := m.reviewer.machine.Claim(); held.State == supervise.StateWorking || held.Pending != nil {
+		m.fail("the reviewer is %s holding %+v before the re-admission, want it holding nothing: the case's own premise", held.State, held.Pending)
+	}
+	m.readmit()
+}
+
+// TestTheModelsFailedArchitectHearsTheNewsItMissedOnItsRetry: a version is approved while the root's architect is
+// failed, so the look passes it by. A person's retry takes the claim out of failed and queues a look in the same write,
+// and the architect then hears the version.
+func TestTheModelsFailedArchitectHearsTheNewsItMissedOnItsRetry(t *testing.T) {
+	t.Parallel()
+	m := newNewsModel(t, 0)
+	m.architectFaults = true
+	m.direct("approve-changed", "reconcile", "root-task", "root-task-result", "architect-fails", "approve-changed")
+	looks := func() int { return len(m.r.held(ofKind(record.OutboxKindDesignChanges))) }
+	for range 4 {
+		if looks() == 0 {
+			break
+		}
+		m.direct("reconcile")
+	}
+	a := m.architect
+	if took, _ := m.r.toldOf(pathRoot, record.AudienceArchitect).Took(record.DesignStepSpec); looks() != 0 || took == m.latest {
+		m.fail("UNKNOWN: before the retry %d looks wait and the failed architect took version %d of %d, want no look and the version untold",
+			looks(), took, m.latest)
+	}
+	m.direct("architect-retry")
+	if looks() != 1 {
+		m.fail("after a person's retry of the failed architect %d looks at the news wait, want the one that the retry queued", looks())
+	}
+	for range 12 {
+		held := m.r.observe()
+		switch {
+		case a.turn != "":
+			m.direct("root-task-result")
+		case a.next != "":
+			m.direct("architect-turn-start")
+		case slices.ContainsFunc(held, ofKind(record.OutboxKindDesignChanges)):
+			m.direct("reconcile")
+		case slices.ContainsFunc(held, architectNewsStarts):
+			m.direct("architect-starts")
+		}
+	}
+	if took, _ := m.r.toldOf(pathRoot, record.AudienceArchitect).Took(record.DesignStepSpec); took != m.latest {
+		m.fail("the retried architect took version %d and never heard version %d; its agent holds %q in a turn and %q not started, outbox %s",
+			took, m.latest, a.turn, a.next, m.outboxRows())
+	}
+	m.quiesce()
+}
+
+// newsModelRetrySeeds run the model with the root's architect failing, a person retrying it, and its news starts and
+// turns.
+var newsModelRetrySeeds = []int64{1, 2, 3, 4, 5, 6}
+
+func TestTheModelsFailedArchitectsAndTheirRetriesComeToRest(t *testing.T) {
+	t.Parallel()
+	steps := keptPropertyEnv(t, "LEGION_NEWS_MODEL_STEPS", 40)
+	var mu sync.Mutex
+	counts, looks := map[string]int{}, 0
+	for _, seed := range newsModelRetrySeeds {
+		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
+			m := newNewsModel(t, seed)
+			m.architectFaults = true
+			m.drive(steps)
+			if a := m.architect.machine; a != nil && a.Claim().State == supervise.StateFailed {
+				m.direct("architect-retry")
+			}
+			m.quiesce()
+			t.Logf("seed %d ran %v; %d looks at the news", seed, m.ran, m.looks)
+			mu.Lock()
+			defer mu.Unlock()
+			for op, n := range m.ran {
+				counts[op] += n
+			}
+			looks += m.looks
+		})
+	}
+	t.Logf("%d runs of %d steps; steps run: %v; %d looks at the news", len(newsModelRetrySeeds), steps, counts, looks)
+	if counts["architect-fails"] == 0 || counts["architect-retry"] == 0 {
+		t.Fatalf("UNKNOWN: the runs failed the root's architect %d times and retried it %d times, want both: the test's own premise",
+			counts["architect-fails"], counts["architect-retry"])
+	}
+}
+
 const newsModelCISeed = 35
 
 const newsModelReplacementSeed = 5
+
+// newsModelReadmissionSeed re-admits the tree while the reviewer holds the task of its entry untaken, then
+// approves newer versions: the reviewer's step runs on through a task launch, and the news reaches it only
+// once that launch takes the step's entry.
+const newsModelReadmissionSeed = 2
 
 var errModelWrite = errors.New("the claim store refused this write")
 
@@ -162,26 +256,28 @@ func (s *newsModelStore) PutDelivery(ctx context.Context, token claim.Token, d s
 	return nil
 }
 
-func (s *newsModelStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
+func (s *newsModelStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	if err := s.take(c.Token); err != nil {
-		return err
+		return false, err
 	}
-	if err := s.Store.PutClaimAndDelivery(ctx, c, d); err != nil {
-		return err
+	over, err := s.Store.PutClaimAndDelivery(ctx, c, d)
+	if err != nil {
+		return false, err
 	}
 	s.land(c.Token, &d)
-	return nil
+	return over, nil
 }
 
-func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, id string) error {
+func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, id string) (bool, error) {
 	if err := s.take(c.Token); err != nil {
-		return err
+		return false, err
 	}
-	if err := s.Store.RetireDelivery(ctx, c, id); err != nil {
-		return err
+	over, err := s.Store.RetireDelivery(ctx, c, id)
+	if err != nil {
+		return false, err
 	}
 	s.land(c.Token, nil)
-	return nil
+	return over, nil
 }
 
 func (s *newsModelStore) MarkDeliveryRan(ctx context.Context, token claim.Token, id string) error {
@@ -235,6 +331,17 @@ type newsModelPrompt struct {
 	pairs        []newsModelLink
 	opening      int
 	entry        int64
+	process      uint64
+	news         []byte
+}
+
+// sameNewsModelNews compares the news of two sends as the daemon does: as JSON values, not as bytes.
+func sameNewsModelNews(a, b []byte) bool {
+	var x, y any
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == len(b)
+	}
+	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
 func (p *newsModelPrompt) tells() bool { return len(p.pairs) > 0 || p.opening != newsModelNoOpening }
@@ -474,6 +581,17 @@ type newsModel struct {
 	ambiguity                   newsModelAmbiguity
 	superseding                 string
 	entryStarts                 bool
+	readsMu                     sync.Mutex
+	reads                       map[string]int
+	relaunches                  int64
+	// launchOwed says that the last read of the child's tasks left the reviewer's claim without the launch's
+	// delivery: it held the task of its entry, or the claim store refused the delivery's write after Dispatch
+	// confirmed the launch. The daemon's read of the tasks once the reviewer holds nothing starts it again.
+	launchOwed bool
+	// looks counts the looks at the news that ran.
+	looks int
+	// architectFaults enables the steps that fail the root's architect, retry it, start its news and start its turns.
+	architectFaults bool
 }
 
 type newsModelStored struct {
@@ -540,7 +658,9 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 		claim.Agent(claim.RoleTester))
 	root := newNewsModelRow("root's architect", pathRoot, record.AudienceArchitect, "")
 	m := &newsModel{t: t, seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), r: r, clock: &heldClock{},
-		latest: 4, decisionOnly: map[int]bool{}, childGen: 1, rootGen: 1, child: child, root: root, ran: map[string]int{}, kinds: map[string]bool{}}
+		latest: 4, decisionOnly: map[int]bool{}, childGen: 1, rootGen: 1, child: child, root: root, ran: map[string]int{}, kinds: map[string]bool{},
+		reads: map[string]int{}}
+	r.admission.UseTaskReader(m.taskRead)
 	m.reviewer = child.agent(t, "reviewer", claim.RoleReviewer)
 	m.tester = child.agent(t, "tester", claim.RoleTester)
 	m.architect = root.agent(t, "root's architect", claim.RoleArchitect)
@@ -549,6 +669,9 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 	r.client.answer = m.answer
 	r.client.before = func(_ string, version int) (int, error) { return version - 1, nil }
 	r.runner.githubAPI = newBranchGitHub(t, r.rt, branchExists).url
+	for _, a := range []*newsModelAgent{m.reviewer, m.tester} {
+		r.rt.ScriptPodRepository(a.token, "example/widgets")
+	}
 	m.reviewer.machine, m.reviewer.conn, _ = r.reviewerBetweenTurns(pathChild)
 	m.reviewer.seen = len(m.reviewer.conn.Prompts())
 	m.claims.drain()
@@ -609,11 +732,11 @@ func (m *newsModel) gens(row *newsModelRow) (uint64, uint64) {
 	return m.rootGen, m.rootGen
 }
 
-func (m *newsModel) answer(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-	changes := dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}
+func (m *newsModel) answer(pair record.VersionPair) (documents.ArtifactChanges, error) {
+	changes := documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}
 	if !m.workUnchanged(pair.From, pair.To) {
 		changes.DecisionOnly = false
-		changes.Sections = []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}
+		changes.Sections = []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}}
 	}
 	return changes, nil
 }
@@ -720,6 +843,8 @@ func (m *newsModel) observeAgent(a *newsModelAgent) {
 		if opened {
 			told.opening = rec.openSeq
 		}
+		told.process = a.machine.Claim().Generation
+		earlier := row.prompts[prompt.DeliveryID]
 		row.prompts[prompt.DeliveryID] = told
 		a.next = prompt.DeliveryID
 		if told.tells() {
@@ -727,6 +852,10 @@ func (m *newsModel) observeAgent(a *newsModelAgent) {
 		}
 		if p := a.machine.Claim().Pending; p != nil && p.ID == prompt.DeliveryID {
 			told.entry = p.Entry
+			told.news = p.News
+			// One process got the task twice, with other news in it. The daemon cannot tell which of the two a turn took, so
+			// it credits neither (supervise's shimCopy), and tells the news again. A new process starts afresh.
+			a.lost[p.ID] = earlier != nil && earlier.process == told.process && (a.lost[p.ID] || !sameNewsModelNews(earlier.news, told.news))
 			if why := m.namesExactly(row, told, p.News); why != "" {
 				m.fail("invariant 1: the news the %s's delivery %s records is not the news the prompt it was sent carried: %s", a.name, p.ID, why)
 			}
@@ -823,9 +952,19 @@ func (m *newsModel) quiesce() {
 				m.wait()
 			}
 			m.do("hello")
-			m.do("sweep")
+			m.r.inTx(func(tx pgx.Tx) error {
+				_, err := m.r.engine.PhaseWorkerOwedEntry(m.r.ctx, tx, pathChild, m.childGen, claim.RoleReviewer, rev.token)
+				return err
+			})
+			m.do("tick")
 			m.do("reconcile")
 			m.do("starts")
+			// The daemon reads an issue's tasks again whenever a worker of it reports idle (taskClaimCustody).
+			if child := readIssue(m.t, m.r.pool, pathChild); rev.machine.Claim().Pending == nil && child != nil && len(child.Running) > 0 &&
+				(m.launchOwed || rev.machine.Claim().GivenEntryOf(claim.RoleReviewer) < rolePhaseRow(m.t, m.r.pool, pathChild, claim.RoleReviewer).Entry) {
+				m.trace = append(m.trace, "the reviewer holds nothing: the child's tasks are read again")
+				m.relaunch(child.Running[0])
+			}
 		}
 		m.observe()
 		m.check()
@@ -836,6 +975,7 @@ func (m *newsModel) quiesce() {
 			if upper := m.truth(rev.reads(), m.child.toldPrompts(rev.reads(), false), true); upper != m.latest {
 				m.fail("at quiescence the record says version %d and the model %d", took, upper)
 			}
+			m.rest()
 			return
 		}
 	}

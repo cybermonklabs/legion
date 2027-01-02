@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -17,6 +19,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -75,8 +78,11 @@ func systemTrust() *x509.CertPool {
 }
 
 type airlockFiles struct {
-	bundle string
-	wgetrc string
+	bundle      string
+	wgetrc      string
+	curlrc      string
+	proxyRoots  string
+	proxyCAPath string
 }
 
 func envValue(environ []string, key string) string {
@@ -126,7 +132,7 @@ const airlockBuildPrefix = ".building-"
 
 const airlockBuildLifetime = time.Hour
 
-func writeProxyFiles(own, command []string, release *AirlockRelease, grantID string, expiresAt *time.Time) (airlockFiles, error) {
+func writeProxyFiles(own, command []string, release *AirlockRelease, grantID string, expiresAt *time.Time, direct bool) (airlockFiles, error) {
 	if grantID == "" || grantID == "." || grantID == ".." || grantID != filepath.Base(grantID) {
 		return airlockFiles{}, errors.New("the grant id the broker answered is not a single path element (not printed), so its airlock files have nowhere to go")
 	}
@@ -150,13 +156,30 @@ func writeProxyFiles(own, command []string, release *AirlockRelease, grantID str
 	}
 
 	bundle, wgetrcLines := trustBundle(command, release.CACertificate), commandWgetrcLines(command)
-	dir := filepath.Join(root, proxyTrustDirName(key, grantID, bundle, wgetrcLines))
+	var curlrcKey, proxyRoots []byte
+	if direct {
+		curlrcKey = curlrcFor("", "")
+		proxyRoots = withFinalNewline([]byte(release.CACertificate))
+	}
+	dir := filepath.Join(root, proxyTrustDirName(key, grantID, bundle, wgetrcLines, curlrcKey, proxyRoots))
 	files := airlockFiles{bundle: filepath.Join(dir, "ca-bundle.pem"), wgetrc: filepath.Join(dir, "wgetrc")}
 	if err := writeFileAtomic(filepath.Join(build, "ca-bundle.pem"), bundle); err != nil {
 		return airlockFiles{}, fmt.Errorf("write the trust bundle: %w", err)
 	}
 	if err := writeFileAtomic(filepath.Join(build, "wgetrc"), wgetrcFor(wgetrcLines, files.bundle)); err != nil {
 		return airlockFiles{}, fmt.Errorf("write the wgetrc: %w", err)
+	}
+	if direct {
+		files.proxyRoots, files.proxyCAPath, files.curlrc = filepath.Join(dir, proxyRootsName), filepath.Join(dir, proxyCAPathName), filepath.Join(dir, curlrcName)
+		if err := writeFileAtomic(filepath.Join(build, proxyRootsName), proxyRoots); err != nil {
+			return airlockFiles{}, fmt.Errorf("write the airlock's roots: %w", err)
+		}
+		if err := os.Mkdir(filepath.Join(build, proxyCAPathName), 0o700); err != nil {
+			return airlockFiles{}, fmt.Errorf("make the empty proxy CA directory: %w", err)
+		}
+		if err := writeFileAtomic(filepath.Join(build, curlrcName), curlrcFor(files.proxyRoots, files.proxyCAPath)); err != nil {
+			return airlockFiles{}, fmt.Errorf("write the curlrc: %w", err)
+		}
 	}
 	if err := writeFileAtomic(filepath.Join(build, "expires"), []byte(expiresText(expiresAt))); err != nil {
 		return airlockFiles{}, fmt.Errorf("write the airlock expiry: %w", err)
@@ -268,18 +291,23 @@ func trustBundle(environ []string, caPEM string) []byte {
 	return bundle
 }
 
-func proxyTrustDirName(key []byte, grantID string, bundle, wgetrcLines []byte) string {
+func proxyTrustDirName(key []byte, grantID string, bundle, wgetrcLines, curlrc, proxyRoots []byte) string {
 	h := hmac.New(sha256.New, key)
-	writeProxyTrustDirInput(h, bundle, wgetrcLines)
+	writeProxyTrustDirInput(h, bundle, wgetrcLines, curlrc, proxyRoots)
 	return grantID + "." + hex.EncodeToString(h.Sum(nil))[:proxyTrustDirHashLen]
 }
 
-func writeProxyTrustDirInput(w io.Writer, bundle, wgetrcLines []byte) {
-	var length [8]byte
-	binary.BigEndian.PutUint64(length[:], uint64(len(bundle)))
-	w.Write(length[:])
-	w.Write(bundle)
-	w.Write(wgetrcLines)
+func writeProxyTrustDirInput(w io.Writer, bundle, wgetrcLines, curlrc, proxyRoots []byte) {
+	parts := [][]byte{bundle, wgetrcLines}
+	if curlrc != nil {
+		parts = append(parts, []byte{1}, curlrc, proxyRoots)
+	}
+	for _, part := range parts {
+		var length [8]byte
+		binary.BigEndian.PutUint64(length[:], uint64(len(part)))
+		w.Write(length[:])
+		w.Write(part)
+	}
 }
 
 const (
@@ -371,13 +399,13 @@ func proxyTrustDirGrant(name string) (string, bool) {
 
 func prepareProxyTrustForCommand(environ []string, released releasedEnv, release *AirlockRelease, grantID string, expiresAt *time.Time, stderr io.Writer) (airlockFiles, error) {
 	command := released.command(environ)
-	if proxyRootsTrusted(command, release.CACertificate, systemTrust) {
+	if released.tlsProxy == "" && proxyRootsTrusted(command, release.CACertificate, systemTrust) {
 		return airlockFiles{}, nil
 	}
 	if released.bundleClash != nil {
 		return airlockFiles{}, released.bundleClash
 	}
-	files, err := writeProxyFiles(environ, command, release, grantID, expiresAt)
+	files, err := writeProxyFiles(environ, command, release, grantID, expiresAt, released.tlsProxy != "")
 	if err != nil {
 		return files, err
 	}
@@ -436,6 +464,29 @@ func wgetrcFor(inherited []byte, bundle string) []byte {
 	return append(slices.Clone(inherited), "ca_certificate = "+bundle+"\n"...)
 }
 
+const (
+	curlrcName      = ".curlrc"
+	proxyRootsName  = "airlock-roots.pem"
+	proxyCAPathName = "airlock-capath"
+)
+
+func withFinalNewline(data []byte) []byte {
+	if len(data) > 0 && !bytes.HasSuffix(data, []byte("\n")) {
+		return append(data, '\n')
+	}
+	return data
+}
+
+var curlEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`, "\v", `\v`)
+
+func curlQuoted(s string) string {
+	return `"` + curlEscapes.Replace(s) + `"`
+}
+
+func curlrcFor(proxyRoots, proxyCAPath string) []byte {
+	return []byte("proxy-cacert = " + curlQuoted(proxyRoots) + "\nproxy-capath = " + curlQuoted(proxyCAPath) + "\n")
+}
+
 var airlockBundleVars = []string{
 	"SSL_CERT_FILE",
 	"CURL_CA_BUNDLE",
@@ -445,6 +496,53 @@ var airlockBundleVars = []string{
 	"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE",
 	"AWS_CA_BUNDLE",
 	"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+}
+
+const airlockTLSURLVar = "CIPHER_AIRLOCK_TLS_URL"
+
+const (
+	gitProxyCAVar = "GIT_PROXY_SSL_CAINFO"
+	curlHomeVar   = "CURL_HOME"
+)
+
+var airlockTLSTrustVars = []string{gitProxyCAVar, curlHomeVar}
+
+func airlockTLSProxy(environ []string) (string, error) {
+	value := envValue(environ, airlockTLSURLVar)
+	if value == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Scheme != "https" || "https://"+parsed.Host != value || !dnsName(parsed.Hostname()) || !originPort(parsed.Host) {
+		return "", refuseRelease("%s is not https://HOST or https://HOST:PORT, where HOST is a DNS name and PORT is 1 to 65535 (its value is not printed), so the command has no airlock proxy to use", airlockTLSURLVar)
+	}
+	return parsed.Host, nil
+}
+
+const dnsLabelBytes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+
+func dnsName(host string) bool {
+	if len(host) > 253 {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' || strings.Trim(label, dnsLabelBytes) != "" {
+			return false
+		}
+	}
+	last := strings.ToLower(labels[len(labels)-1])
+	digits, isHex := strings.CutPrefix(last, "0x")
+	return strings.Trim(last, "0123456789") != "" && !(isHex && strings.Trim(digits, "0123456789abcdef") == "")
+}
+
+func originPort(host string) bool {
+	_, port, found := strings.Cut(host, ":")
+	if !found {
+		return true
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == port
 }
 
 var airlockProxyVars = []airlockProxyVar{
@@ -473,12 +571,16 @@ func isAirlockProxyVar(variable string) bool {
 }
 
 func airlockVars(environ []string, released releasedEnv, release *AirlockRelease, files airlockFiles) (map[string]string, error) {
-	proxy, err := airlockProxyURL(release)
+	proxy, err := released.proxyURL(release)
 	if err != nil {
 		return nil, err
 	}
-	git := gitProxyPairs(released.gitPlan, released.inheritedGit, proxy)
-	vars := make(map[string]string, len(airlockProxyVars)+len(airlockBundleVars)+1+len(git))
+	plan := released.gitPlan
+	if files.bundle != "" {
+		plan = plan.withBundle()
+	}
+	git := gitProxyPairs(plan, released.inheritedGit, proxy)
+	vars := make(map[string]string, len(airlockProxyVars)+len(airlockBundleVars)+1+len(airlockTLSTrustVars)+len(git))
 	holds := [...]string{holdsProxy: proxy, holdsNoProxy: airlockNoProxy(environ, release), holdsNodeSwitch: "1"}
 	for _, v := range airlockProxyVars {
 		vars[v.name] = holds[v.holds]
@@ -489,11 +591,32 @@ func airlockVars(environ []string, released releasedEnv, release *AirlockRelease
 		}
 		vars["WGETRC"] = files.wgetrc
 	}
+	if files.proxyRoots != "" {
+		vars[gitProxyCAVar] = files.proxyRoots
+	}
+	if files.curlrc != "" {
+		vars[curlHomeVar] = filepath.Dir(files.curlrc)
+	}
 	maps.Copy(vars, git)
 	return vars, nil
 }
 
 func airlockProxyURL(release *AirlockRelease) (string, error) {
+	return (releasedEnv{}).proxyURL(release)
+}
+
+func airlockCommandUser() string {
+	host, _ := os.Hostname()
+	session := cmp.Or(requestSessionID(), os.Getenv("LEGION_SESSION_ID"))
+	return cipheraddr.AirlockProxyUserFor(session, host, rand.Text())
+}
+
+func (r releasedEnv) proxyURL(release *AirlockRelease) (string, error) {
+	user := url.UserPassword(cmp.Or(r.proxyUser, cipheraddr.AirlockProxyUser), release.ProxyPassword)
+	if r.tlsProxy != "" {
+		direct := url.URL{Scheme: "https", User: user, Host: r.tlsProxy}
+		return direct.String(), nil
+	}
 	parsed, err := url.Parse(release.ProxyURL)
 	if err != nil {
 		return "", errors.New("the broker's airlock proxy URL (proxy_url) is not a URL")
@@ -501,7 +624,7 @@ func airlockProxyURL(release *AirlockRelease) (string, error) {
 	if parsed.Host == "" {
 		return "", errors.New("the broker's airlock proxy URL (proxy_url) names no host")
 	}
-	parsed.User = url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword)
+	parsed.User = user
 	return parsed.String(), nil
 }
 
@@ -515,6 +638,14 @@ const (
 const gitConfigMaxCount = math.MaxInt32
 
 const githubHost = "github.com"
+
+const githubURL = "https://" + githubHost + "/"
+
+const githubOwnerStarts = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+const gitRouteProbeURL = githubURL
+
+const gitRouteProbeWait = 10 * time.Second
 
 const gitPlaceholderVar = "CIPHER_GIT_PLACEHOLDER"
 
@@ -542,6 +673,12 @@ func gitProxyPairs(plan gitPlan, inherited inheritedGitConfig, proxy string) map
 		add(key, "")
 		add(key, gitCredentialHelper)
 	}
+	if plan.keepsGitHub {
+		for _, start := range githubOwnerStarts {
+			prefix := githubURL + string(start)
+			add("url."+prefix+".insteadOf", prefix)
+		}
+	}
 	vars[gitConfigCountVar] = strconv.Itoa(n)
 	return vars
 }
@@ -550,13 +687,59 @@ type gitPlan struct {
 	hosts       []string
 	githubHosts []string
 	placeholder string
+	routed      bool
+	keepsGitHub bool
 }
 
-func planGitPairs(hosts, githubHosts []string, placeholder string) gitPlan {
-	return gitPlan{hosts: foldedHosts(hosts), githubHosts: foldedHosts(githubHosts), placeholder: placeholder}
+func planGitPairs(hosts, githubHosts []string, placeholder string, routed bool) gitPlan {
+	folded := foldedHosts(hosts)
+	return gitPlan{hosts: folded, githubHosts: foldedHosts(githubHosts), placeholder: placeholder, routed: routed,
+		keepsGitHub: routed && proxyrules.HostBound(folded, githubHost)}
 }
 
-func (p gitPlan) pairs() int { return 2*len(p.hosts) + 2*len(p.githubHosts) }
+func (p gitPlan) withBundle() gitPlan {
+	p.keepsGitHub = p.routed
+	return p
+}
+
+func (p gitPlan) pairs() int {
+	pairs := 2*len(p.hosts) + 2*len(p.githubHosts)
+	if p.keepsGitHub {
+		pairs += len(githubOwnerStarts)
+	}
+	return pairs
+}
+
+func gitHubRouted(environ []string) bool {
+	git := commandOnPath(environ, "git")
+	if git == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gitRouteProbeWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, git, "ls-remote", "--get-url", gitRouteProbeURL)
+	cmd.Env = environ
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	target, err := url.Parse(strings.TrimSpace(string(out)))
+	return err == nil && target.Scheme == "https" && target.Hostname() != "" && !strings.EqualFold(target.Hostname(), githubHost)
+}
+
+func commandOnPath(environ []string, name string) string {
+	for _, dir := range filepath.SplitList(envValue(environ, "PATH")) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return candidate
+		}
+	}
+	return ""
+}
 
 const gitProxyAuthMethod = "basic"
 
@@ -680,7 +863,7 @@ func airlockNoProxy(environ []string, release *AirlockRelease) string {
 			entries = append(entries, entry)
 		}
 	}
-	if host := brokerHostname(envValue(environ, "AGENT_SECRETS_URL")); host != "" && !overlapsBoundHost(host, bound) {
+	if host := brokerHostname(strings.TrimSpace(envValue(environ, "AGENT_SECRETS_URL"))); host != "" && !overlapsBoundHost(host, bound) {
 		entries = append(entries, host)
 	}
 	apiServer := envValue(environ, "KUBERNETES_SERVICE_HOST")
@@ -918,6 +1101,8 @@ type releasedEnv struct {
 	bundleClash  error
 	gitPlan      gitPlan
 	inheritedGit inheritedGitConfig
+	tlsProxy     string
+	proxyUser    string
 }
 
 func (r releasedEnv) command(environ []string) []string {
@@ -1124,7 +1309,8 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 	if len(github) == 1 {
 		githubHosts, placeholder = github[0].hosts, github[0].placeholder
 	}
-	plan := planGitPairs(hosts, githubHosts, placeholder)
+	routed := release != nil && git.takes && gitHubRouted(environ)
+	plan := planGitPairs(hosts, githubHosts, placeholder, routed)
 	for _, n := range names {
 		if n.held == nil || n.Variable == "" {
 			continue
@@ -1148,8 +1334,14 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 			return releasedEnv{}, refuseRelease("%s would change %s, which the run writes itself for git's credential helper", n.Name, variableWords(gitPlaceholderVar))
 		}
 	}
+	var tlsProxy string
+	var bundleGitClash error
 	if release != nil {
-		pairs := plan.pairs()
+		var err error
+		if tlsProxy, err = airlockTLSProxy(environ); err != nil {
+			return releasedEnv{}, err
+		}
+		pairs, bundlePairs := plan.pairs(), plan.withBundle().pairs()
 		for _, n := range names {
 			for _, f := range n.fills {
 				switch {
@@ -1159,6 +1351,8 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as git's own configuration", n.Name, variableWords(f.variable))
 				case git.writes(f.variable, pairs):
 					return releasedEnv{}, refuseRelease("%s would go in %s, which the run sets itself for git", n.Name, variableWords(f.variable))
+				case bundleGitClash == nil && git.writes(f.variable, bundlePairs):
+					bundleGitClash = refuseRelease("%s would go in %s, which the run sets itself for git when it writes the trust bundle", n.Name, variableWords(f.variable))
 				}
 			}
 			for _, variable := range n.drops {
@@ -1178,15 +1372,18 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 			}
 		}
 		if git.takes && !git.fits(pairs) {
-			return releasedEnv{}, refuseRelease("the inherited GIT_CONFIG_COUNT of %d leaves no room for the %d pairs the run writes for git, which reads at most %d",
-				git.count, pairs, gitConfigMaxCount)
+			return releasedEnv{}, gitCountRefusal(git.count, pairs)
+		}
+		if bundleGitClash == nil && git.takes && !git.fits(bundlePairs) {
+			bundleGitClash = gitCountRefusal(git.count, bundlePairs)
 		}
 	}
-	released := releasedEnv{set: make(map[string]string, len(filledBy)), drop: make(map[string]bool, len(filledBy)), gitPlan: plan, inheritedGit: git}
+	released := releasedEnv{set: make(map[string]string, len(filledBy)), drop: make(map[string]bool, len(filledBy)), gitPlan: plan, inheritedGit: git, tlsProxy: tlsProxy}
 	for _, n := range names {
 		for _, f := range n.fills {
 			released.set[f.variable] = f.holds
-			if release != nil && released.bundleClash == nil && (f.variable == "WGETRC" || slices.Contains(airlockBundleVars, f.variable)) {
+			pointed := f.variable == "WGETRC" || slices.Contains(airlockBundleVars, f.variable) || tlsProxy != "" && slices.Contains(airlockTLSTrustVars, f.variable)
+			if release != nil && released.bundleClash == nil && pointed {
 				released.bundleClash = refuseRelease("%s would go in %s, which the run points at the trust bundle it writes", n.Name, variableWords(f.variable))
 			}
 		}
@@ -1194,5 +1391,13 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 			released.drop[variable] = true
 		}
 	}
+	if released.bundleClash == nil {
+		released.bundleClash = bundleGitClash
+	}
 	return released, nil
+}
+
+func gitCountRefusal(count, pairs int) error {
+	return refuseRelease("the inherited GIT_CONFIG_COUNT of %d leaves no room for the %d pairs the run writes for git, which reads at most %d",
+		count, pairs, gitConfigMaxCount)
 }

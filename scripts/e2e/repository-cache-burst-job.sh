@@ -160,7 +160,7 @@ quantity='^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|k|M|G|T|P)?$'
 [[ $double_memory =~ $quantity ]] || refuse "--double-memory $double_memory is no quantity"
 [[ $disk =~ $quantity ]] || refuse "--disk $disk is no quantity"
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || refuse "--deadline $deadline is no whole number of seconds"
-[ "$deadline" -le 43200 ] || refuse "--deadline $deadline is over 43200, the longest docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md allows a workload"
+[ "$deadline" -le 43200 ] || refuse "--deadline $deadline is over 43200"
 case "$prefix" in
   *-) ;;
   *) refuse "the prefix $prefix does not end in a hyphen; the API server appends five characters to it" ;;
@@ -218,6 +218,7 @@ for pair in "${annotations[@]}"; do
 done
 
 command -v kubectl > /dev/null 2>&1 || refuse "no kubectl on PATH"
+export KUBECONFIG=/dev/null
 command -v jq > /dev/null 2>&1 || refuse "no jq on PATH: the cache container's admitted CPU request is read back with it"
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -169,7 +170,7 @@ func walkTestTrees(t *testing.T) []namedTree {
 		if err != nil {
 			t.Fatal(err)
 		}
-		doc, err := Parse(LineFeeds(string(raw)))
+		doc, err := Parse(lineending.ToLF(string(raw)))
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
@@ -177,7 +178,7 @@ func walkTestTrees(t *testing.T) []namedTree {
 	}
 
 	for _, fx := range loadFixtures(t) {
-		doc, err := Parse(LineFeeds(fx.Markdown))
+		doc, err := Parse(lineending.ToLF(fx.Markdown))
 		if err != nil {
 			t.Fatalf("fixture %s: %v", fx.Name, err)
 		}
@@ -198,7 +199,7 @@ func walkTestTrees(t *testing.T) []namedTree {
 	if len(markdown) < 400_000 {
 		t.Fatalf("generated markdown is %d bytes, want at least 400,000", len(markdown))
 	}
-	generated, err := Parse(LineFeeds(markdown))
+	generated, err := Parse(lineending.ToLF(markdown))
 	if err != nil {
 		t.Fatalf("generated document: %v", err)
 	}
@@ -417,7 +418,7 @@ func blockquoteChains(depth, nodes int) *Node {
 var positionedWalkSink int
 
 func BenchmarkPositionedWalk(b *testing.B) {
-	generated, err := Parse(LineFeeds(generatedMarkdown()))
+	generated, err := Parse(lineending.ToLF(generatedMarkdown()))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -547,33 +548,24 @@ func middleThird(value string) (from, to int) {
 
 func TestWalkMatchesTheReferenceWalkOnACorpus(t *testing.T) {
 	t.Parallel()
-	dir := os.Getenv("PMDOC_WALK_CORPUS")
-	if dir == "" {
-		t.Skip("PMDOC_WALK_CORPUS unset; set it to a directory of .md files to run this")
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("PMDOC_WALK_CORPUS: %v", err)
+	paths, err := filepath.Glob(filepath.Join("testdata", "corpus", "*.md"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("corpus: %d files, %v", len(paths), err)
 	}
 
 	var (
-		files, marks, mismatches, visitCountChanges int
-		refusals, roundTripFailures                 []string
-		parsedCensus, readCensus                    walkCensus
+		marks, mismatches, visitCountChanges int
+		parsedCensus, readCensus             walkCensus
 	)
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".md") {
-			continue
-		}
-		files++
-		raw, err := os.ReadFile(filepath.Join(dir, name))
+	for _, path := range paths {
+		name := filepath.Base(path)
+		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		parsed, err := Parse(LineFeeds(string(raw)))
+		parsed, err := Parse(lineending.ToLF(string(raw)))
 		if err != nil {
-			refusals = append(refusals, name)
+			t.Errorf("%s: Parse refused it: %v", name, err)
 			continue
 		}
 
@@ -582,7 +574,7 @@ func TestWalkMatchesTheReferenceWalkOnACorpus(t *testing.T) {
 		readBack, marked, err := markedReadBack(parsed)
 		marks += marked
 		if err != nil {
-			roundTripFailures = append(roundTripFailures, name)
+			t.Errorf("%s: Update, MarkRange or Read refused it after %d marks: %v", name, marked, err)
 		} else {
 			readCount, readFirst, read := checkWalkedTree(readBack)
 			readCensus.add(read)
@@ -599,12 +591,15 @@ func TestWalkMatchesTheReferenceWalkOnACorpus(t *testing.T) {
 			t.Errorf("%s: %d mismatches; first: %s", name, count, first)
 		}
 	}
+	if marks == 0 || readCensus.nodes == 0 {
+		t.Errorf("%d marks applied and %d nodes read back over %d files: the read-back walk compared nothing", marks, readCensus.nodes, len(paths))
+	}
 
-	t.Logf("walk corpus: %d files; %d parse refusals %v; %d Update/mark/Read failures %v; "+
+	t.Logf("walk corpus: %d files; "+
 		"nodes %d parsed + %d read back; text nodes %d + %d; text nodes above U+FFFF %d + %d; "+
 		"empty text nodes %d + %d; max depth %d; marks applied %d; mismatches %d; "+
 		"read-back trees whose visit count differs from the parsed tree's %d",
-		files, len(refusals), refusals, len(roundTripFailures), roundTripFailures,
+		len(paths),
 		parsedCensus.nodes, readCensus.nodes, parsedCensus.texts, readCensus.texts,
 		parsedCensus.astralTexts, readCensus.astralTexts, parsedCensus.emptyTexts, readCensus.emptyTexts,
 		max(parsedCensus.maxDepth, readCensus.maxDepth), marks, mismatches, visitCountChanges)

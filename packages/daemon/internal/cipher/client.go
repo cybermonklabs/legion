@@ -55,6 +55,7 @@ type Client struct {
 	URL       string
 	HTTP      *http.Client
 	TokenFile string
+	Service   string
 	Log       *slog.Logger
 	Machine   MachineIdentity
 
@@ -169,7 +170,7 @@ func (c *Client) Login(ctx context.Context) (time.Time, error) {
 		return time.Time{}, err
 	}
 	c.state.Store(&loginState{cred: cred})
-	c.log().Info("agent-secrets: logged in with the daemon's ServiceAccount token", "expires_at", cred.expires.UTC().Format(time.RFC3339))
+	c.log().Info("agent-secrets: logged in with the daemon's ServiceAccount token", "service", c.loginService(), "expires_at", cred.expires.UTC().Format(time.RFC3339))
 	return cred.expires, nil
 }
 
@@ -188,7 +189,8 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 		return nil, fmt.Errorf("agent-secrets login: generate key: %w", err)
 	}
 	now, issued := time.Now(), c.clockOrReal().Now()
-	request, err := signRequestObject(key, c.URL, launcherService, now)
+	service := c.loginService()
+	request, err := signRequestObject(key, c.URL, service, now)
 	if err != nil {
 		return nil, fmt.Errorf("agent-secrets login: sign request object: %w", err)
 	}
@@ -213,6 +215,13 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 		return nil, fmt.Errorf("broker answered %d with no credential_id or no expires_at", status)
 	}
 	return &credential{key: key, id: answer.CredentialID, expires: answer.ExpiresAt, renewAt: issued.Add(answer.ExpiresAt.Sub(issued) / 2)}, nil
+}
+
+func (c *Client) loginService() string {
+	if c.Service != "" {
+		return c.Service
+	}
+	return launcherService
 }
 
 func unansweredLogin(ctx context.Context, err error) error {
@@ -314,7 +323,7 @@ func (c *Client) keepLoggedIn(ctx context.Context, retry loginRetry, retryAt tim
 func (c *Client) retryAfter(ctx context.Context, retry *loginRetry, err error) time.Time {
 	class, wait := retry.failed(err)
 	if ctx.Err() == nil {
-		c.log().Error("agent-secrets: the token login failed; retrying",
+		c.log().Error("agent-secrets: the token login failed; retrying", "service", c.loginService(),
 			"class", string(class), "schedule", class.schedule(), "retry_in", wait, "error", err)
 	}
 	return c.clockOrReal().Now().Add(wait)
@@ -476,11 +485,11 @@ type podSessionBody struct {
 }
 
 func (c *Client) RegisterPodSession(ctx context.Context, podUID, podToken, session, thumbprint string, generation int64) (time.Time, error) {
-	expires, _, err := c.registerPodSession(ctx, podUID, podToken, session, thumbprint, generation)
+	expires, _, err := c.registerPodSession(ctx, podUID, podToken, session, thumbprint, generation, false)
 	return expires, err
 }
 
-func (c *Client) registerPodSession(ctx context.Context, podUID, podToken, session, thumbprint string, generation int64) (expires time.Time, answered bool, err error) {
+func (c *Client) registerPodSession(ctx context.Context, podUID, podToken, session, thumbprint string, generation int64, exact bool) (expires time.Time, answered bool, err error) {
 	if thumbprint == "" {
 		return time.Time{}, false, &MissingThumbprintError{Session: session}
 	}
@@ -502,6 +511,7 @@ func (c *Client) registerPodSession(ctx context.Context, podUID, podToken, sessi
 	}
 	var answer struct {
 		PodUID     string    `json:"pod_uid"`
+		Session    string    `json:"session"`
 		Thumbprint string    `json:"thumbprint"`
 		Generation int64     `json:"generation"`
 		ExpiresAt  time.Time `json:"expires_at"`
@@ -514,6 +524,13 @@ func (c *Client) registerPodSession(ctx context.Context, podUID, podToken, sessi
 	}
 	if answer.Generation > generation {
 		return time.Time{}, true, &SupersededError{Pod: podUID, Session: session, Sent: generation, Answered: answer.Generation}
+	}
+	if exact && answer.Generation != generation {
+		return time.Time{}, true, &AnswerMismatchError{Field: "generation", Pod: podUID, Session: session,
+			Sent: fmt.Sprint(generation), Answered: fmt.Sprint(answer.Generation)}
+	}
+	if exact && answer.Session != session {
+		return time.Time{}, true, &AnswerMismatchError{Field: "session", Pod: podUID, Session: session, Sent: session, Answered: answer.Session}
 	}
 	if answer.Thumbprint != thumbprint {
 		return time.Time{}, true, &AnswerMismatchError{Field: "thumbprint", Pod: podUID, Session: session, Sent: thumbprint, Answered: answer.Thumbprint}

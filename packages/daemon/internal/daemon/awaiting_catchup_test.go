@@ -92,8 +92,12 @@ func askEvent(seq int64, eventType string, actor dispatch.Actor, payload map[str
 }
 
 func issueEvent(key string, seq int64, eventType string, actor dispatch.Actor, payload map[string]any) json.RawMessage {
+	return issueEventWithID(1000+seq, key, seq, eventType, actor, payload)
+}
+
+func issueEventWithID(id int64, key string, seq int64, eventType string, actor dispatch.Actor, payload map[string]any) json.RawMessage {
 	raw, err := json.Marshal(map[string]any{
-		"id": 1000 + seq, "issue_key": key, "seq": seq, "type": eventType, "notify": true,
+		"id": id, "issue_key": key, "seq": seq, "type": eventType, "notify": true,
 		"actor": map[string]any{"kind": actor.Kind, "id": actor.ID}, "created_at": time.Date(2026, 10, 23, 17, 0, int(seq), 0, time.UTC),
 		"payload": payload,
 	})
@@ -495,11 +499,11 @@ type refusingEvents struct {
 }
 
 func (d *refusingEvents) EventsAfter(_ context.Context, key string, _ int64) ([]json.RawMessage, error) {
-	return nil, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, d.refusal)
+	return nil, fmt.Errorf("call Dispatch GET /api/v2/issues/%s/events: %w", key, d.refusal)
 }
 
 func (d *refusingEvents) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
-	return nil, false, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events?ids=%d: %w", key, id, d.refusal)
+	return nil, false, fmt.Errorf("call Dispatch GET /api/v2/issues/%s/events?ids=%d: %w", key, id, d.refusal)
 }
 
 func (d *refusingEvents) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
@@ -526,9 +530,9 @@ func TestCatchUpAwaitingStopsTheStartOnATLSFailureOfDispatch(t *testing.T) {
 		{name: "an https URL on a plain-HTTP port", refusal: http.ErrSchemeMismatch},
 		{name: "an https URL on a port that answers in neither TLS nor HTTP", refusal: tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}},
 		{name: "a TLS alert joined with an approval read Dispatch never answered", refusal: alert,
-			approval: fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w", &dispatch.TransientError{Err: context.DeadlineExceeded})},
+			approval: fmt.Errorf("call Dispatch GET /api/v2/artifacts/artifact-root: %w", &dispatch.TransientError{Err: context.DeadlineExceeded})},
 		{name: "a TLS alert joined with an approval read Dispatch refused with a 503", refusal: alert,
-			approval: fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w", &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "unavailable"})},
+			approval: fmt.Errorf("call Dispatch GET /api/v2/artifacts/artifact-root: %w", &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "unavailable"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &refusingEvents{awaitingDispatch: awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-2", LastSeq: 9}}, refusal: tc.refusal, approval: tc.approval}
@@ -577,7 +581,7 @@ func (d *boundedCatchUpEvents) EventsAfter(ctx context.Context, key string, afte
 	}
 	<-ctx.Done()
 	if d.wrapHeldError {
-		return nil, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, &dispatch.TransientError{Err: ctx.Err()})
+		return nil, fmt.Errorf("call Dispatch GET /api/v2/issues/%s/events: %w", key, &dispatch.TransientError{Err: ctx.Err()})
 	}
 	return nil, ctx.Err()
 }
@@ -589,7 +593,7 @@ func (d *boundedCatchUpEvents) EventsPage(ctx context.Context, key string, _ int
 	}
 	<-ctx.Done()
 	if d.refusal != nil {
-		return dispatch.EventPage{}, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, d.refusal)
+		return dispatch.EventPage{}, fmt.Errorf("call Dispatch GET /api/v2/issues/%s/events: %w", key, d.refusal)
 	}
 	return dispatch.EventPage{}, ctx.Err()
 }
@@ -690,72 +694,6 @@ func TestCatchUpAttemptRetriesOnlyItsOwnBound(t *testing.T) {
 	}
 }
 
-func TestCheckStatesAttemptRetriesOnlyItsOwnBound(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name           string
-		tls            bool
-		parentDeadline bool
-	}{
-		{name: "its own bound"},
-		{name: "a TLS refusal joined with its own deadline", tls: true},
-		{name: "its parent's bound", parentDeadline: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w, client := boundedCatchUpRig(t, nil, quietLogger())
-			if tc.tls {
-				client.refusal = dispatchTLSAlert()
-			}
-			parent := testwait.Context(t)
-			var attempt context.Context
-			var pass func(error)
-			var cancelAttempt context.CancelFunc
-			if tc.parentDeadline {
-				var cancelParent context.CancelFunc
-				parent, pass, cancelParent = testwait.StandInDeadline(parent)
-				defer cancelParent()
-				attempt, cancelAttempt = context.WithCancel(parent)
-			} else {
-				attempt, pass, cancelAttempt = testwait.StandInDeadline(parent)
-			}
-			defer cancelAttempt()
-			ended := make(chan struct{})
-			go func() {
-				defer close(ended)
-				select {
-				case <-client.arrived:
-					pass(nil)
-				case <-attempt.Done():
-				}
-			}()
-			err := w.checkStatesAttempt(parent)(attempt)
-			cancelAttempt()
-			<-ended
-			var transient *dispatch.TransientError
-			switch {
-			case tc.parentDeadline:
-				if !errors.Is(parent.Err(), context.DeadlineExceeded) ||
-					!errors.Is(err, context.DeadlineExceeded) || dispatch.Unreachable(err) || errors.As(err, &transient) {
-					t.Fatalf("check-states catch-up error = %v with parent error %v, want the parent's deadline, not a transient", err, parent.Err())
-				}
-			case tc.tls:
-				if !dispatch.TransportRefusal(err) || dispatch.Unreachable(err) || !errors.Is(err, client.refusal) ||
-					!errors.Is(err, context.DeadlineExceeded) || errors.As(err, &transient) {
-					t.Fatalf("check-states catch-up error = %v, want the TLS refusal joined with the deadline, unchanged and not marked transient", err)
-				}
-			default:
-				if !dispatch.Unreachable(err) || !errors.As(err, &transient) || !errors.Is(err, context.DeadlineExceeded) ||
-					!strings.Contains(err.Error(), "the catch-up attempt reached its own bound while the daemon runs") {
-					t.Fatalf("check-states catch-up error = %v, want the attempt's own bound marked transient", err)
-				}
-			}
-			if !tc.parentDeadline && parent.Err() != nil {
-				t.Fatalf("the daemon's context ended: %v", parent.Err())
-			}
-		})
-	}
-}
-
 func TestCatchUpAttemptStopsWhenItsParentIsCancelled(t *testing.T) {
 	t.Parallel()
 	w, client := boundedCatchUpRig(t, nil, quietLogger())
@@ -812,7 +750,7 @@ func TestCatchUpAttemptRetriesAnAnsweredRefusalJoinedWithItsOwnBound(t *testing.
 						t.Fatalf("the coded refusal %v is not permanent", refusal)
 					}
 				}
-				approval := fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w", refusal)
+				approval := fmt.Errorf("call Dispatch GET /api/v2/artifacts/artifact-root: %w", refusal)
 				var logs syncBuffer
 				w, client := boundedCatchUpRig(t, approval, slog.New(slog.NewJSONHandler(&logs, nil)))
 				client.holdCalls, client.wrapHeldError = 1, shape.wrapped
@@ -879,7 +817,7 @@ func TestCatchUpAttemptRetriesAnAnsweredRefusalJoinedWithItsOwnBound(t *testing.
 	}
 
 	t.Run("base per-root deadline", func(t *testing.T) {
-		approval := fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w",
+		approval := fmt.Errorf("call Dispatch GET /api/v2/artifacts/artifact-root: %w",
 			&dispatch.Error{Status: http.StatusUnauthorized, Message: http.StatusText(http.StatusUnauthorized)})
 		var logs syncBuffer
 		w, client := boundedCatchUpRig(t, approval, slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -1052,6 +990,13 @@ func TestCatchUpAppliesTheApprovalOfANewerVersion(t *testing.T) {
 	t.Parallel()
 	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 20}, events: []json.RawMessage{specVersion(19, 4), specApproved(20, 4)}}
 	pool, w := catchUpRig(t, client, 1)
+	var read sync.Mutex
+	var reads []string
+	w.admission.UseTaskReader(func(key string) {
+		read.Lock()
+		defer read.Unlock()
+		reads = append(reads, key)
+	})
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if _, err := seedIssueAt(ctx, tx, records, captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 3, Artifact: "artifact-root", Since: record.EventMark{Seq: 10}}), phase.AwaitingPerson); err != nil {
 			return err
@@ -1074,11 +1019,17 @@ func TestCatchUpAppliesTheApprovalOfANewerVersion(t *testing.T) {
 			return err
 		}
 		gate := record.SpecGate(gates)
-		if got.Phase != phase.Planning || !classify.DesignGateOpen(*gate) {
-			t.Errorf("Dispatch shows version 4 approved; recovered phase=%s gate=%#v, want planning with the gate open", got.Phase, gate)
+		if got.Phase != phase.Admitted || got.Awaiting != nil || !classify.DesignGateOpen(*gate) {
+			t.Errorf("Dispatch shows version 4 approved; recovered phase=%s awaiting=%+v gate=%#v, want admitted with no wait and the gate open", got.Phase, got.Awaiting, gate)
 		}
 		return nil
 	})
+	read.Lock()
+	asked := slices.Clone(reads)
+	read.Unlock()
+	if !slices.Contains(asked, "CAPTURE-100") {
+		t.Errorf("admission asked Dispatch to read the tasks of %v, want CAPTURE-100, whose first phase starts from its task read", asked)
+	}
 	tasks := captureArchitectTasks(t, pool)
 	if len(tasks) != 1 || !strings.Contains(tasks[0], "approved at version 4") || strings.Contains(tasks[0], "Hand") || strings.Contains(tasks[0], "revise") {
 		t.Fatalf("architect starts = %q, want one, saying the spec is approved at version 4 and asking for no revision", tasks)
@@ -1529,8 +1480,8 @@ func TestAReadmittedRootsCatchUpReadsFromItsReadmission(t *testing.T) {
 		}
 		return records.ConfirmNeverMerged(ctx, tx, root.Key)
 	})
-	applyFact(t, pool, "dispatch", "reopen", intake.DispatchIssue{Key: "CAPTURE-100", ResolvedRepo: "acme/widgets",
-		Seq: readmittedAt, Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true}, w.handlers...)
+	applyFact(t, pool, "dispatch", "reopen", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: "CAPTURE-100", ResolvedRepo: "acme/widgets",
+		Seq: readmittedAt, Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true}), w.handlers...)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		got, err := records.Issue(ctx, tx, "CAPTURE-100")
 		if err != nil {

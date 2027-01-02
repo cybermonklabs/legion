@@ -68,10 +68,14 @@
       "$JS.API.STREAM.INFO.KV_envoy_listener",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-__MACHINE_ID__",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-__MACHINE_ID__.*",
+      "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.standby.listener-__MACHINE_ID__.*",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-__MACHINE_ID__.*.*",
+      "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.renewal.listener-__MACHINE_ID__.*",
       "$KV.envoy_listener.lease.listener-__MACHINE_ID__",
       "$KV.envoy_listener.handback.listener-__MACHINE_ID__.*",
+      "$KV.envoy_listener.standby.listener-__MACHINE_ID__.*",
       "$KV.envoy_listener.delivery.listener-__MACHINE_ID__.*.*",
+      "$KV.envoy_listener.renewal.listener-__MACHINE_ID__.*",
       "$JS.API.STREAM.INFO.KV_envoy_refusals",
       "$JS.API.DIRECT.GET.KV_envoy_refusals.$KV.envoy_refusals.refusal.listener-__MACHINE_ID__.*.*",
       "$KV.envoy_refusals.refusal.listener-__MACHINE_ID__.*.*",
@@ -86,7 +90,12 @@
     "deny": [
       "notifications.dispatch.>",
       "notifications.github.>",
-      "notifications.ci.>"
+      "notifications.ci.>",
+      "notifications.envoy.hold.barrier",
+      "notifications.envoy.mailbox.hold.barrier",
+      "notifications.legion.*.wake",
+      "private.*.notifications.legion.*.wake",
+      "private.*.notifications.legion.wake"
     ]
   },
   "subscribe": {

@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,14 +37,13 @@ import (
 // (filler.sweepFrom), and one over the replaced rows of given issues (filler.sweepKeys). A serving
 // process runs it under the fill's hold, between the fill's passes (runner.specVectors): the
 // first sweep of each hold, and then the keys of the issues whose versions the fill wrote since
-// (filler.keep). SweepToEnd runs one whole first sweep, for tests and tools.
+// (filler.keep).
 const (
-	// sweepRows and sweepBytes are the bounds of one batch of the pass and of the restore that
-	// newFiller gives (filler.maxSweepRows, filler.maxSweepBytes): at most 200 issue rows, and at
-	// most 2 MB of the vectors it reads, each row's stored search and its spec version's
-	// artifact_versions.search as pg_column_size gives them, which reads no TOAST value. The first
-	// row is in the batch whatever its bytes, so a row whose vectors pass the bound alone is a
-	// batch alone.
+	// sweepRows and sweepBytes are the bounds of one batch of the pass that NewFiller gives
+	// (filler.maxSweepRows, filler.maxSweepBytes): at most 200 issue rows, and at most 2 MB of the
+	// vectors it reads, each row's stored search and its spec version's artifact_versions.search as
+	// pg_column_size gives them, which reads no TOAST value. The first row is in the batch whatever
+	// its bytes, so a row whose vectors pass the bound alone is a batch alone.
 	sweepRows  = 200
 	sweepBytes = 2 << 20
 	// sweepKeysRead bounds what a first sweep's batch reads of the primary key: 5,000 keys of
@@ -87,7 +85,7 @@ const (
 // specVectorParts are the two parts an issue row v's whole vector recomposes from, over av, the
 // version of its primary document that it names, as the relation spells them
 // (store.TextVersionParts), so the pass compares a row with the whole vector the relation answers
-// once it is narrowed, and the restore writes that vector back.
+// once it is narrowed.
 var specVectorParts = store.TextVersionPartsOf("v.search", versions.SearchOf("av"))
 
 // specVectorSourceSQL joins an issue row v of the keyword table to the version of its primary
@@ -99,9 +97,7 @@ var specVectorParts = store.TextVersionPartsOf("v.search", versions.SearchOf("av
 // follow the head's, and ts_filter keeps of a lexeme of both only its positions at weight A, so
 // the join of the two parts gives the whole vector again exactly where av.search is the vector
 // issue_search_vector made of the same markdown. It is the source of the pass's decision
-// (specVectorDecisionSQL) and of the narrowed vector (specVectorNarrowedSQL), and of a restore
-// that writes a narrowed row whole again (specVectorWholeSQL): ts_filter of a narrowed row keeps
-// its head too, since a stripped lexeme has no position to keep.
+// (specVectorDecisionSQL) and of the narrowed vector (specVectorNarrowedSQL).
 var specVectorSourceSQL = `
 	  left join public.artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
 	  cross join lateral (select ` + specVectorParts.Head + ` as head, ` + specVectorParts.Spec + ` as spec offset 0) w`
@@ -134,10 +130,11 @@ var specVectorDecisionSQL = `case
 	       end`
 
 // specVectorLeftSQL is whether the spec version av that an issue row names is a document version
-// (versions.IsDocument) with no vector (versions.SearchOf), which only a write of
-// artifact_versions.search past its trigger leaves: the pass cannot compare such a row, and leaves
-// it unmarked for a later first sweep (specVectorDecisionSQL, sweepKeysQuery). It reads whether
-// each column is null, and so no TOAST value.
+// (versions.IsDocument) with no vector (versions.SearchOf), which a save leaves until a builder has
+// made its words (store.FillVersionWords): the pass cannot compare such a row, and leaves it
+// unmarked and whole for a later first sweep (specVectorDecisionSQL, sweepKeysQuery), which costs
+// disk until then and changes no answer. It reads whether each column is null, and so no TOAST
+// value.
 var specVectorLeftSQL = versions.IsDocument("av") + ` and ` + versions.SearchOf("av") + ` is null`
 
 // specVectorBoundSQL is the size guard of the join of an issue row's parts (specVectorWholeSQL),
@@ -149,8 +146,7 @@ var specVectorLeftSQL = versions.IsDocument("av") + ` and ` + versions.SearchOf(
 // alignment, and four bytes of entry for each lexeme besides), so the guard, a sum of 1,000,000
 // bytes or more, is true wherever the join would pass the bound. pg_column_size(av.search) as
 // stored would not do: PostgreSQL compresses a large vector, and a spec vector of 1,397,922 bytes
-// is stored in 719,581. The pass keeps whole each row the guard holds (specVectorDecisionSQL), and
-// the restore leaves such a row as it stands (restoreQuery).
+// is stored in 719,581. The pass keeps whole each row the guard holds (specVectorDecisionSQL).
 const specVectorBoundSQL = `pg_column_size(w.head) + pg_column_size(w.spec) >= 1000000`
 
 // sweepCandidatesSQL is what a batch reads of each issue row it may take, over the table k: its
@@ -192,7 +188,7 @@ var sweepFromQuery = `
 	       end
 	  from (select t.id, t.event_seq, t.search, t.spec_artifact_id, t.spec_version
 	          from public.search_text_versions t
-	         where t.kind = 'issue' and (t.kind, t.id, t.event_seq) > ('issue', $1::text, $2::integer)
+	         where t.kind = 'issue' and (t.id, t.event_seq) > ($1::text, $2::integer)
 	         order by t.kind, t.id, t.event_seq
 	         limit $3) k` + sweepCandidatesSQL + `
 	 order by k.id, k.event_seq`
@@ -262,12 +258,6 @@ const sweepStaleMarksQuery = `
 	 using (select t.id, t.event_seq from public.search_text_versions_spec t where t.fill_token <> $1::uuid limit $2) d
 	 where s.id = d.id and s.event_seq = d.event_seq`
 
-// ErrSpecVectorsHeld is a batch of the pass that wrote nothing because a process of a build
-// before processes.KeywordSpecVectors is in the fleet (processes.EarlierKeywordSpecVectors): such
-// a build reads a narrowed row's stored vector as its whole one. SweepToEnd answers it, wrapped,
-// with what it did before.
-var ErrSpecVectorsHeld = errors.New("a process of a build that reads no narrowed keyword version is in the fleet")
-
 // SpecVectorSweep is what a sweep of the pass did, the counts its end line carries: the issue rows
 // it examined, of those the rows it narrowed, the rows it kept whole (marked 'row') and the rows
 // it left for a later sweep (their spec version has markdown and no vector), the bytes of the
@@ -290,42 +280,6 @@ func (s *SpecVectorSweep) add(r sweepResult) {
 	s.BytesAfter += r.bytesAfter
 	s.Changed += r.changed
 	s.Stale += r.stale
-}
-
-// SweepToEnd runs one whole first sweep of the pass, from the first issue row to the last, in its
-// batches, with no hold and no pause or rest, and answers what it did: for tests and tools, as
-// FillToHorizon is for the fill. Each batch takes the lock on the fill's cursor row and reads the
-// event log and the fleet as a serving process's pass does, so a sweep and a fill that run at once
-// take turns on the cursor row. A batch that finds a process of an earlier build in the fleet ends
-// the sweep with ErrSpecVectorsHeld, and one that finds the event log reset under the cursor ends
-// it with an error, both having written nothing; a fill batch then empties the table. A sweep that
-// reaches the last issue row logs the rows whose spec vector changed, as the pass does
-// (filler.reportChanged), to the default logger, where FillToHorizon logs too. The pass reads the
-// spec versions' vectors in the head schema's form (specVectorParts), so it runs on a migrated
-// database, and its filler takes versions.HeadForm.
-func SweepToEnd(ctx context.Context, db *store.Store) (SpecVectorSweep, error) {
-	f := newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin, versions.HeadForm)
-	var swept SpecVectorSweep
-	var changed []changedSpecVector
-	var after sweepKey
-	for {
-		result, err := f.sweepFrom(ctx, after)
-		switch {
-		case err != nil:
-			return swept, err
-		case result.held:
-			return swept, fmt.Errorf("keyword spec vector sweep: %w", ErrSpecVectorsHeld)
-		case result.reset:
-			return swept, errors.New("keyword spec vector sweep: the event log was reset under the keyword fill's cursor, and the next fill batch empties the table")
-		}
-		swept.add(result)
-		changed = firstChanged(changed, result.changedRows)
-		if result.done {
-			f.reportChanged(swept.Changed, changed)
-			return swept, nil
-		}
-		after = result.next
-	}
 }
 
 // sweepKey is a key of the keyword table's primary key past its kind, 'issue': an issue's key and
@@ -415,10 +369,10 @@ type sweepRow struct {
 	bytes int64
 }
 
-// batchFull is whether a batch of the pass or of the restore that has taken rows rows, of
-// bytesRead bytes of vectors, is full before a row of bytes more: it holds maxSweepRows rows, or
-// it holds one and the row would take it past maxSweepBytes. The first row is in a batch whatever
-// its bytes, so a row whose vectors pass the bound alone is a batch alone.
+// batchFull is whether a batch of the pass that has taken rows rows, of bytesRead bytes of vectors,
+// is full before a row of bytes more: it holds maxSweepRows rows, or it holds one and the row would
+// take it past maxSweepBytes. The first row is in a batch whatever its bytes, so a row whose
+// vectors pass the bound alone is a batch alone.
 func (f *filler) batchFull(rows int, bytesRead, bytes int64) bool {
 	return rows == f.maxSweepRows || (rows > 0 && bytesRead+bytes > f.maxSweepBytes)
 }
@@ -530,8 +484,7 @@ func (f *filler) sweepKeys(ctx context.Context, keys []string) (sweepResult, err
 // (sweepStaleMarksQuery), and where it deleted that many commits with no row taken, so the next
 // batch deletes again; takes its rows (pick); bounds its statements by their vectors' bytes
 // (statementTimeout); narrows the rows whose comparison holds and writes the mark of each row it
-// decides in one statement (sweepNarrowQuery); calls sweepWritten, where a test set it; and
-// commits.
+// decides in one statement (sweepNarrowQuery); and commits.
 func (f *filler) sweep(ctx context.Context, first bool, pick func(context.Context, pgx.Tx, *sweepResult) ([]sweepRow, error)) (sweepResult, error) {
 	started := f.clock.Now()
 	ctx = poolguard.WithTransactionTracking(ctx)
@@ -582,9 +535,7 @@ func (f *filler) sweep(ctx context.Context, first bool, pick func(context.Contex
 			}
 		}
 	}
-	if f.sweepWritten != nil {
-		f.sweepWritten(ctx, tx, result)
-	}
+	f.runBeforeSweepCommit(ctx, tx, result)
 	if err := tx.Commit(ctx); err != nil {
 		return sweepResult{}, fmt.Errorf("keyword spec vector pass: commit the batch: %w", err)
 	}
@@ -666,7 +617,7 @@ type specVectorPass struct {
 // specVectors runs the pass after a fill pass that caught up (fillUnder), in the fill's goroutine
 // and on its connection, so no batch of the pass runs beside a batch of the fill: a batch at once
 // and, while the pass has work left, the next after a rest as long as the batch ran
-// (filler.rest, on the fill's clock), each after the answers reads' pause (filler.pause). Its
+// (filler.rest, on the fill's clock), each after the pause on the database's load (filler.pause). Its
 // work is the hold's first sweep, from the first issue row to the last (filler.sweepFrom), and
 // once that has ended the keys the fill kept (filler.takeKept): those it kept while the sweep ran
 // at once, since the sweep's cursor may have passed their issues, and then those of each fill
@@ -678,8 +629,10 @@ type specVectorPass struct {
 //
 // It answers true for a fill pass to run before the next batch: once cfg.Events was signalled
 // during a rest, whose wake it takes, or once a rest ends at or after until, when the fill's
-// read of the horizon again is due (zero for none), so the fill's reach keeps moving while a first
-// sweep runs. It answers false once the pass has no work left, the first sweep ended and no key
+// read of the horizon again is due, so the fill's reach keeps moving while a first sweep runs.
+// until is zero where the horizon held nothing back from the last pass, and where it did, a signal
+// counts only if the horizon has left safe since (horizonMoved). It answers false once the pass has
+// no work left, the first sweep ended and no key
 // kept, which arms no timer and sends no statement; and, for the next fill pass to try again,
 // once a batch wrote nothing for a process of an earlier build in the fleet (said once while it
 // lasts, sweepHeldMessage) or for a reset of the log (which the fill's next batch empties the
@@ -687,7 +640,7 @@ type specVectorPass struct {
 // that keeps failing (on its statement bound, say) takes no more of a backend than one that
 // writes; a batch that found the hold lost (duty.ErrHoldLost) answers at once, since the pass
 // ends with the hold. The caller reads an error that ended the hold with lost.
-func (r *runner) specVectors(held context.Context, pass *specVectorPass, until time.Time) (bool, error) {
+func (r *runner) specVectors(held context.Context, pass *specVectorPass, safe int64, until time.Time) (bool, error) {
 	f := r.fill
 	for {
 		if pass.swept && len(pass.keys) == 0 {
@@ -744,18 +697,17 @@ func (r *runner) specVectors(held context.Context, pass *specVectorPass, until t
 		if pass.swept && len(pass.keys) == 0 && len(f.kept) == 0 {
 			return false, nil
 		}
-		if err := f.rest(held, result.took); err != nil {
-			return false, err
-		}
-		select {
-		case <-r.cfg.Events:
-			return true, nil
-		default:
-		}
-		if !until.IsZero() && !f.clock.Now().Before(until) {
-			return true, nil
+		if fillFirst, err := r.restThenFill(held, result.took, safe, until); fillFirst || err != nil {
+			return fillFirst, err
 		}
 	}
+}
+
+func (r *runner) restThenFill(held context.Context, took time.Duration, safe int64, until time.Time) (fillFirst bool, err error) {
+	if err := r.fill.rest(held, took); err != nil {
+		return false, err
+	}
+	return r.signalled(held, safe, until) || !until.IsZero() && !r.fill.clock.Now().Before(until), nil
 }
 
 // sweptBatch counts a batch of the first sweep into pass and moves its cursor, and logs, on the

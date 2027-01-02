@@ -1,9 +1,10 @@
+import type { Artifact } from "@legion/contracts";
+import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import { PLAIN_ISSUE_TABS } from "@legion/contracts/dispatch-issue-tabs";
 import { isSessionId } from "@legion/contracts/dispatch-text-rules";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { matchPath } from "react-router-dom";
-
-import type { Artifact } from "../../api/types";
 import {
   // biome-ignore lint/style/noRestrictedImports: This module owns live-route parsing and building.
   AGENT_LIVE_PATH,
@@ -11,7 +12,7 @@ import {
   CREDENTIALS_PATH,
   INBOX_PATH,
   MACHINE_LOGIN_PATH,
-} from "../../app-route-paths";
+} from "../../lib/app-route-paths";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath } from "../../lib/page-address";
 import type { BlockTarget } from "./block-reference";
@@ -55,18 +56,12 @@ export type ProjectRoute =
 
 export type DispatchRoute = IssueRoute | ProjectRoute;
 
-export const PROJECT_TABS = [
-  "architecture",
-  "issues",
-  "documents",
-  "delivery",
-  "pipeline",
-  "access",
-] as const;
+export const PROJECT_TABS = ["architecture", "issues", "documents", "access"] as const;
+const RETIRED_PROJECT_TABS: readonly string[] = ["delivery", "finished", "pipeline"];
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;
 
-export const INBOX_FILTER_FIELDS = ["priority", "urgency", "type", "project"] as const;
+export const INBOX_FILTER_FIELDS = ["priority", "urgency", "type", "project", "label"] as const;
 export type InboxFilterField = (typeof INBOX_FILTER_FIELDS)[number];
 
 export const ISSUE_TABS = [
@@ -82,7 +77,7 @@ export const ISSUE_TABS = [
   "dashboard",
   "collaborators",
 ] as const;
-export type IssueTab = (typeof ISSUE_TABS)[number];
+export type IssueTab = Exclude<(typeof ISSUE_TABS)[number], "steps"> | "threads";
 
 export const ISSUE_DOCUMENT_SEGMENTS = ["artifacts", "artifact"] as const;
 
@@ -100,8 +95,8 @@ export function isPlainIssueRoute(route: IssueRoute): route is PlainIssueRoute {
   return ISSUE_TAB_ROUTES.some((tab) => tab === route.kind);
 }
 
-export const projectKeyPattern = "[A-Z][A-Z0-9]{1,9}";
-export const issueKeyPattern = `${projectKeyPattern}-[1-9]\\d*`;
+export const projectKeyPattern = PROJECT_KEY_PATTERN.source.slice(1, -1);
+export const issueKeyPattern = ISSUE_KEY_PATTERN.source.slice(1, -1);
 const issuePathPattern = new RegExp(`^/issues/(${issueKeyPattern})(?:/(.*))?$`);
 const projectPathPattern = new RegExp(`^/projects/(${projectKeyPattern})(?:/(.*))?$`);
 const issueDocumentPathPattern = new RegExp(
@@ -119,14 +114,17 @@ export function issueTabForRoute(
   route: IssueRoute,
   artifact: Pick<Artifact, "kind" | "primary"> | undefined
 ): IssueTab {
+  if (route.kind === "steps") {
+    return "plan";
+  }
   if (isPlainIssueRoute(route)) {
     return route.kind;
   }
   if (route.kind === "conversation") {
     return "conversation";
   }
-  if (route.kind === "dashboard") {
-    return "dashboard";
+  if (route.kind === "dashboard" || route.kind === "threads") {
+    return route.kind;
   }
   if (route.kind === "artifact") {
     return isPrimaryDocumentArtifactRoute(route, artifact) ? "spec" : "artifacts";
@@ -249,7 +247,21 @@ export function parseIssuePath(pathname: string, search = ""): IssueRoute | unde
   };
 }
 
-export function unknownToShell(pathname: string, newPage = false): boolean {
+export const THREADS_TAB = { name: "threads", value: "1" } as const;
+
+export function threadsTabOn(search: string): boolean {
+  return new URLSearchParams(search).get(THREADS_TAB.name) === THREADS_TAB.value;
+}
+
+export function threadsTabRoute(pathname: string, threads: boolean): boolean {
+  return threads && parseIssuePath(pathname)?.kind === "threads";
+}
+
+export function unknownToShell(pathname: string, threads: boolean): boolean {
+  return !threads && parseIssuePath(pathname)?.kind === "threads";
+}
+
+export function marginlessThreads(pathname: string, newPage = false): boolean {
   return !newPage && parseIssuePath(pathname)?.kind === "threads";
 }
 
@@ -301,6 +313,21 @@ export function routeProjectOf(pathname: string): string | undefined {
     (issueKey === undefined ? undefined : issueProject(issueKey))
   );
 }
+
+export function retiredProjectTabRedirect(pathname: string): string | undefined {
+  const match = pathname.match(projectPathPattern);
+  const project = match?.[1];
+  const tab = match?.[2] ?? "";
+  if (project === undefined || !RETIRED_PROJECT_TABS.includes(tab)) {
+    return undefined;
+  }
+  return tab === "finished"
+    ? buildDoneIssuesPath(project)
+    : buildProjectPath({ kind: "issues", project });
+}
+
+export const buildDoneIssuesPath = (project: string): string =>
+  `${buildProjectPath({ kind: "issues", project })}?view=done`;
 
 export function buildIssuePath(route: IssueRoute): string {
   const issue = `/issues/${encodeURIComponent(route.key)}`;
@@ -357,8 +384,52 @@ export function buildProjectPath(route: ProjectRoute): string {
   return addressPath(document, query);
 }
 
-export function routeHasMargin(pathname: string, search = ""): boolean {
-  if (unknownToShell(pathname)) return false;
+const CONVERSATION = "conversation";
+
+export const CONVERSATION_TODAY = { name: CONVERSATION, value: "today" } as const;
+
+export function conversationIsTree(search: string): boolean {
+  return new URLSearchParams(search).get(CONVERSATION) === "tree";
+}
+
+export function conversationAskedOf(search: string): "today" | "tree" | undefined {
+  const asked = new URLSearchParams(search).get(CONVERSATION);
+  return asked === "tree" || asked === CONVERSATION_TODAY.value ? asked : undefined;
+}
+
+const TREE_ROW = "row";
+
+export function treeRowPath(issueKey: string, rowId: string): string {
+  const query = new URLSearchParams({ conversation: "tree", [TREE_ROW]: rowId });
+  return `${buildIssuePath({ key: issueKey, kind: "conversation" })}?${query.toString()}`;
+}
+
+export function treeRowOf(search: string): string | null {
+  return conversationIsTree(search) ? new URLSearchParams(search).get(TREE_ROW) : null;
+}
+
+const TREE_MODE_KINDS: ReadonlySet<string> = new Set([
+  "conversation",
+  "spec",
+  "verification",
+  "decisions",
+]);
+
+export function isTreeModeKind(kind: string): boolean {
+  return TREE_MODE_KINDS.has(kind);
+}
+
+export function routeIsConversationTree(pathname: string, search = ""): boolean {
+  const kind = parseIssuePath(pathname, search)?.kind;
+  return kind !== undefined && isTreeModeKind(kind) && conversationIsTree(search);
+}
+
+export function routeHasMargin(
+  pathname: string,
+  search = "",
+  conversationTree = routeIsConversationTree(pathname, search)
+): boolean {
+  if (marginlessThreads(pathname) || conversationTree) return false;
   return (
     parseIssuePath(pathname, search) !== undefined ||
     parseProjectPath(pathname, search)?.kind === "document"

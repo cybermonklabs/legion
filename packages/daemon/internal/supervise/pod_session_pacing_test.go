@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/roundtrip"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -68,8 +69,8 @@ func TestANewProcessesRegistrationIsWrittenInItsHelloDecision(t *testing.T) {
 	r.h.ready()
 
 	r.h.rt.ScriptResume(r.inPod(2))
-	r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
-	r.h.must(RequestResume{Claim: r.h.token, By: SuspendedByOperator})
+	r.h.must(RequestEnd{Claim: r.h.token})
+	r.h.must(RequestSpawn{Claim: r.h.token, Exempt: true})
 	r.fillQueue(100)
 	writesBefore := len(r.broker.writesFor(session))
 	if err := r.hello(newKey); err != nil {
@@ -109,8 +110,8 @@ func TestARestartBeforeTheFirstRegistrationIsTakenKeepsItABindingWrite(t *testin
 		r.h.ready()
 
 		r.h.rt.ScriptResume(r.inPod(2))
-		r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
-		r.h.must(RequestResume{Claim: r.h.token, By: SuspendedByOperator})
+		r.h.must(RequestEnd{Claim: r.h.token})
+		r.h.must(RequestSpawn{Claim: r.h.token, Exempt: true})
 		r.broker.setStatus(session, http.StatusServiceUnavailable)
 		if err := r.hello(newKey); err != nil {
 			t.Fatal(err)
@@ -209,6 +210,42 @@ func TestARetryTakenLaterRecordsTheRegistration(t *testing.T) {
 	}
 	if queued := r.recordsFor("agent-secrets: the pod's session registration is queued", session); len(queued) != 1 {
 		t.Fatalf("queued log lines for %s = %d, want 1", session, len(queued))
+	}
+}
+
+func TestARetryConfirmedBeforeReadinessWakesTheReadyWorkerOnce(t *testing.T) {
+	t.Parallel()
+	const pod, key = "pod-retry-before-ready", "retry-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	r := newSeamRig(t, pod)
+	wakes := make(chan bool, 3)
+	r.h.deps.AgentRun = func(claim.Token, uint64) bool { return true }
+	r.h.deps.TaskWorkerKeyReady = func(token claim.Token) {
+		c := r.h.m.Published()
+		wakes <- token == r.h.token && c.State == StateReady && r.h.m.TaskWorkerKey(c) == key
+	}
+	r.h.restart()
+	r.broker.setStatus(session, http.StatusServiceUnavailable)
+	r.h.rt.ScriptSpawn(r.inPod(1))
+	r.h.launch()
+	if err := r.hello(key); err != nil {
+		t.Fatal(err)
+	}
+	r.h.register()
+	r.h.wantState(StateRegistered)
+	if c := r.h.m.Published(); r.h.m.TaskWorkerKey(c) != "" {
+		t.Fatal("the failed registration supplied a worker key")
+	}
+
+	r.broker.setStatus(session, http.StatusOK)
+	r.timers.fire()
+	testwait.Returns(t, "the retry's verified registration to settle", r.h.m.Wait)
+	if c := r.h.store.load(r.h.token); c.PodSessionRegistered != c.Locator.Incarnation || len(wakes) != 0 {
+		t.Fatal("the retry did not record the process, or woke it before it was ready")
+	}
+
+	r.h.ready()
+	if len(wakes) != 1 || !<-wakes {
+		t.Fatal("readiness did not wake the exact worker with its confirmed key once")
 	}
 }
 
@@ -370,14 +407,14 @@ func TestATakenEventOfAnOlderIncarnationRecordsNothing(t *testing.T) {
 	r.h.rt.ScriptResume(r.inPod(2))
 	relaunched := make(chan error, 1)
 	go func() {
-		if err := r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator}); err != nil {
+		if err := r.h.handle(RequestEnd{Claim: r.h.token}); err != nil {
 			relaunched <- err
 			return
 		}
-		relaunched <- r.h.handle(RequestResume{Claim: r.h.token, By: SuspendedByOperator})
+		relaunched <- r.h.handle(RequestSpawn{Claim: r.h.token, Exempt: true})
 	}()
-	testwait.Eventually(t, "suspend waiting on held registration write", func() bool {
-		_, ok := r.h.m.Deciding().(RequestSuspend)
+	testwait.Eventually(t, "end waiting on held registration write", func() bool {
+		_, ok := r.h.m.Deciding().(RequestEnd)
 		return ok
 	})
 	release()
@@ -483,7 +520,7 @@ func TestARoleStoppedWhileItsWriteIsQueuedIsCountedCancelled(t *testing.T) {
 	if err := r.hello(key); err != nil {
 		t.Fatal(err)
 	}
-	r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
+	r.h.must(RequestEnd{Claim: r.h.token})
 
 	if got := len(r.broker.writesFor(session)); got != writesBefore {
 		t.Fatalf("stopped queued write reached broker %d times, want 0", got-writesBefore)
@@ -521,10 +558,6 @@ func (r observedStopRegistrar) KeepPodSession(ctx context.Context, s PodSession)
 	}, err
 }
 
-type seamTransport func(*http.Request) (*http.Response, error)
-
-func (f seamTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
-
 type heldRevokeEnroller struct {
 	Enroller
 	release <-chan struct{}
@@ -555,11 +588,7 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 			_ = r.h.ctx.Done()
 			synctest.Test(t, func(t *testing.T) {
 				defer r.h.shutdown()
-				r.client.HTTP = &http.Client{Transport: seamTransport(func(req *http.Request) (*http.Response, error) {
-					rec := httptest.NewRecorder()
-					r.broker.ServeHTTP(rec, req)
-					return rec.Result(), nil
-				})}
+				r.client.HTTP = &http.Client{Transport: roundtrip.Handler(r.broker)}
 				entered := make(chan struct{})
 				var allow chan struct{}
 				if tc.stopAfterWrite {
@@ -587,13 +616,13 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 
 				stopped := make(chan error, 1)
 				go func() {
-					stopped <- r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
+					stopped <- r.h.handle(RequestEnd{Claim: r.h.token})
 				}()
 				<-entered
 				synctest.Wait()
 				select {
 				case err := <-stopped:
-					t.Fatalf("suspend returned before held write answered: %v", err)
+					t.Fatalf("the end returned before held write answered: %v", err)
 				default:
 				}
 				release()
@@ -603,7 +632,7 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 					close(allow)
 				}
 				if err := <-stopped; err != nil {
-					t.Fatalf("suspend: %v", err)
+					t.Fatalf("end: %v", err)
 				}
 
 				if got := len(r.recordsFor("agent-secrets: registered the pod to trade under its session", session)); got != tc.wantRegistered {

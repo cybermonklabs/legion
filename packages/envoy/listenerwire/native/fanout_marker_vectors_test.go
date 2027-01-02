@@ -131,7 +131,7 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 	var vectors fanoutMarkerVectors
 	readVectors(t, "frames", &vectors)
 	atLeast(t, "fan-out markers", len(vectors.FanoutMarkers), 8)
-	atLeast(t, "fan-out marker refusals", len(vectors.FanoutMarkerRefusals), 37)
+	atLeast(t, "fan-out marker refusals", len(vectors.FanoutMarkerRefusals), 39)
 	atLeast(t, "fan-out marker frame refusals", len(vectors.FanoutMarkerFrameRefusals), 3)
 
 	kinds := map[string]bool{}
@@ -190,11 +190,11 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 					t.Fatalf("the rebuild_complete marker decodes to %+v, want one naming no source", item)
 				}
 			case native.GapKindContextUnknown:
-				if item.Type != native.ItemTypeGap || item.Gap == nil || item.Gap.Kind != marker.Kind || item.Gap.Context != marker.GapContext || item.Gap.Loss != marker.GapLoss || item.Gap.Digest != "" {
+				if item.Type != native.ItemTypeGap || item.Gap == nil || item.Gap.Kind != marker.Kind || item.Gap.Context != marker.GapContext || item.Gap.Loss != marker.GapLoss {
 					t.Fatalf("the context_unknown marker decodes to %+v, want a gap naming its context and its loss", item)
 				}
 			default:
-				if item.Type != native.ItemTypeGap || item.Gap == nil || item.Gap.Kind != marker.Kind || item.Gap.Digest != "" || item.Gap.Context != "" || item.Gap.Loss != "" {
+				if item.Type != native.ItemTypeGap || item.Gap == nil || item.Gap.Kind != marker.Kind || item.Gap.Context != "" || item.Gap.Loss != "" {
 					t.Fatalf("the %s marker decodes to %+v, want a gap of that kind", marker.Kind, item)
 				}
 			}
@@ -336,7 +336,7 @@ func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 	if got := pairsOf(headers); !slices.Equal(got[len(got)-3:], want) {
 		t.Fatalf("the marker ends with %q, want %q", got[len(got)-3:], want)
 	}
-	const sourceLimit int64 = native.NotificationsSourceLimitMinBytes
+	const sourceLimit int64 = 65_536
 	limit, err := native.MailboxMaxMsgSize(sourceLimit, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -370,7 +370,6 @@ func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 		t.Fatalf("the republished marker is %d bytes, past the republished frame bound %d (%v)", encodedSize(t, republished), bound, err)
 	}
 	service, err := native.BuildServiceFrame(native.ServiceFrame{
-		Kind:         native.FrameKindCatchup,
 		Stored:       native.StoredCopy{Subject: mailbox, Sequence: sequence, StoredAt: storedAt, Headers: headers.Map()},
 		ReadStreamID: strings.Repeat("s", native.StreamIDMaxBytes),
 		RequestID:    strings.Repeat("b", 32),

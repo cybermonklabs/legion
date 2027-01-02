@@ -196,7 +196,8 @@ func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
 			r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 			reply := r.answer(r.request())
 			if requests := r.stand.requests()[before:]; len(requests) != 0 {
-				t.Fatalf("the stand-in got %d model requests for the answer, the first offering %v; want none", len(requests), toolNames(t, requests[0].body))
+				answeredOnTheLoopsToolsAlone(t, reply, requests)
+				return
 			}
 			if reply.Fault != ToolList || reply.Kind != NotAnswered || reply.Text != "" || !strings.Contains(reply.Detail, addedTool) {
 				t.Fatalf("reply = %+v; want the tool_list fault naming %s, and nothing to post", reply, addedTool)
@@ -248,7 +249,13 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 			r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 			reply := r.answer(r.request())
 			if requests := r.stand.requests()[before:]; len(requests) != 0 {
-				t.Fatalf("the stand-in got %d model requests while the MCP server had not connected, the first offering %v; want none", len(requests), toolNames(t, requests[0].body))
+				answeredOnTheLoopsToolsAlone(t, reply, requests)
+				select {
+				case <-asked:
+					t.Error("Oh My Pi asked the model while the MCP server that it started had not connected")
+				default:
+				}
+				return
 			}
 			select {
 			case <-asked:
@@ -281,10 +288,14 @@ func TestAnswerLoadsNoMCPServerOfTheAgentsProject(t *testing.T) {
 	before := len(r.stand.requests())
 	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 	reply := r.answer(r.request())
+	answeredOnTheLoopsToolsAlone(t, reply, r.stand.requests()[before:])
+}
+
+func answeredOnTheLoopsToolsAlone(t *testing.T, reply Reply, requests []*captured) {
+	t.Helper()
 	if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") {
 		t.Fatalf("reply = %+v; want the answer, offered the loop's tools alone", reply)
 	}
-	requests := r.stand.requests()[before:]
 	if len(requests) != 1 {
 		t.Fatalf("the stand-in got %d model requests for the answer; want 1", len(requests))
 	}

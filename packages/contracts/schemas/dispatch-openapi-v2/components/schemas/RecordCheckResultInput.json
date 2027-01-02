@@ -28,10 +28,20 @@
     "observed": {
       "type": "string"
     },
-    "role": {
+    "ran": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "request_id": {
       "type": "string"
     },
     "run": {
+      "type": "string"
+    },
+    "run_branch": {
+      "description": "The branch of the recorded run. Supersession uses the run branch captured with the measurement.",
       "type": "string"
     },
     "screenshots": {

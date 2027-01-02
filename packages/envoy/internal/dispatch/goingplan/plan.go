@@ -15,7 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
-const maxRows = 50
+// MaxRows is the most changes one plan holds.
+const MaxRows = 50
 
 // Holder identifies the holder of the issue's claim as shown to the person.
 type Holder struct {
@@ -35,26 +36,31 @@ type Observation struct {
 	Deleted bool            `json:"-"`
 }
 
-// Row is one waiting change. Needs names zero-based earlier rows, not issue IDs.
+// Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
+// key of the issue a done row filed, and Reason says in words why a row failed or was skipped;
+// only a read of the plan fills them, from what the rows' landings recorded.
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
-	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain"`
-	State     string                `json:"state" enum:"waiting"`
+	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document"`
+	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped"`
 	Arguments json.RawMessage       `json:"arguments"`
 	Needs     []int                 `json:"needs"`
+	Created   string                `json:"created,omitempty"`
+	Reason    string                `json:"reason,omitempty"`
 	Observation
 }
 
-// Plan is an in-memory review of one proposal, not an approval or execution grant.
+// Plan is the persisted, person-visible review and execution state of one proposal.
 type Plan struct {
-	Run     string `json:"run"`
-	Number  int    `json:"plan"`
-	Mode    string `json:"mode" enum:"ask,auto_review"`
-	State   string `json:"state" enum:"waiting"`
-	Summary string `json:"summary"`
-	Rows    []Row  `json:"rows"`
-	Version string `json:"version"`
+	Run     string            `json:"run"`
+	Number  int               `json:"plan"`
+	Mode    string            `json:"mode" enum:"ask,auto_review"`
+	State   string            `json:"state" enum:"waiting,approved,done,rejected"`
+	Summary string            `json:"summary"`
+	Rows    []Row             `json:"rows"`
+	Version string            `json:"version"`
+	Titles  map[string]string `json:"titles,omitempty"`
 }
 
 // Backend is bound to the authenticated person for the run. None of its methods
@@ -75,6 +81,32 @@ type Refusal struct{ Reason string }
 
 func (r Refusal) Error() string { return r.Reason }
 
+type refusalContext struct {
+	prefix string
+	err    error
+}
+
+func (e *refusalContext) Error() string { return e.prefix + e.err.Error() }
+
+func (e *refusalContext) Unwrap() error { return e.err }
+
+// RefusalText is err's whole text and true where err is a Refusal wrapped only by this package's
+// own prefixes (refusalContext), each of which Dispatch writes itself, from a change's index and
+// tool or a read's kind and reference. For any other err, nil included, and for a Refusal under any
+// other wrapper, which can add upstream text, it is "" and false.
+func RefusalText(err error) (string, bool) {
+	for cause := err; ; {
+		switch causeError := cause.(type) {
+		case Refusal:
+			return err.Error(), true
+		case *refusalContext:
+			cause = causeError.err
+		default:
+			return "", false
+		}
+	}
+}
+
 var registeredWrites = func() map[string]goingtools.Tool {
 	writes := goingtools.Writes()
 	byName := make(map[string]goingtools.Tool, len(writes))
@@ -88,8 +120,8 @@ var registeredWrites = func() map[string]goingtools.Tool {
 // separate rows, and checks the person's permission for each resulting operation.
 // On refusal it returns no plan. All rows wait, irrespective of the run's mode.
 func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal, backend Backend) (Plan, error) {
-	if count := len(proposal.Changes); count < 1 || count > maxRows {
-		return Plan{}, refusal("a plan needs 1 to %d changes; got %d", maxRows, count)
+	if count := len(proposal.Changes); count < 1 || count > MaxRows {
+		return Plan{}, refusal("a plan needs 1 to %d changes; got %d", MaxRows, count)
 	}
 	if backend == nil {
 		return Plan{}, errors.New("plan building needs a person-bound backend")
@@ -129,13 +161,14 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 	return plan, nil
 }
 
-// Version identifies the shown state, summary and ordered rows, including claim holders.
+// Version identifies the shown state, ordered rows and the preceding revision.
 func Version(plan Plan) (string, error) {
 	shown, err := json.Marshal(struct {
 		State   string `json:"state"`
 		Summary string `json:"summary"`
 		Rows    []Row  `json:"rows"`
-	}{plan.State, plan.Summary, plan.Rows})
+		Prior   string `json:"prior,omitempty"`
+	}{plan.State, plan.Summary, plan.Rows, plan.Version})
 	if err != nil {
 		return "", fmt.Errorf("encode the shown plan: %w", err)
 	}
@@ -148,12 +181,12 @@ func refusal(format string, args ...any) error {
 }
 
 func changeError(index int, tool string, err error) error {
-	return fmt.Errorf("change %d (%s): %w", index, tool, err)
+	return &refusalContext{prefix: fmt.Sprintf("change %d (%s): ", index, tool), err: err}
 }
 
 type proposalInput struct {
 	tool string
-	args map[string]any
+	args goingtools.Arguments
 	need []int
 }
 

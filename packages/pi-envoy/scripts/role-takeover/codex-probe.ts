@@ -69,7 +69,7 @@ async function main(): Promise<never> {
       ? "the session's broker token"
       : kind === "seed"
         ? "an nkey seed"
-        : "no credential (no broker route or seed)";
+        : "no credential (NATS_AUTH or natsAuth is none, or there is no broker route and no seed)";
   process.stdout.write(
     `codex-probe: the plugin's settings present ${said} in its server's environment\n`
   );

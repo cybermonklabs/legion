@@ -32,7 +32,11 @@ func profileKey(name string) string { return profileKeyPrefix + name }
 //     (ReasonProfileNameTaken), by its own id, unless it is superseded by that profile's source
 //     (supersededBy): then the profile is served by the name and the stored secret is not;
 //   - a source profiles of other names use (Set.ProfilesOf) is served by its own name only where
-//     a profile holds that name, and otherwise only through them;
+//     a profile holds that name, and otherwise only through them, unless every such profile is a
+//     login alias that leaves its source's name (Profile.LoginAlias, ReplacesSource): such an
+//     alias leaves its source served by its own name, and one written with replacesSource
+//     (Profile.ReplacesSourceName) takes that name from it, and keeps it while the load refuses
+//     the alias, withheld for its name (withWords) as for any other fault;
 //   - each served dotted github-app or github-app-kms secret (ActsAsGitHubApp) whose first label is
 //     github (accessWordKind) and that does not carry proxy-narrowed=true gets five access-word
 //     profiles (withWords, AccessWords) with its github-owners accounts, the word's permissions
@@ -120,9 +124,15 @@ func (p Profiles) apply(set *Set, prefix string, uppercaseOff bool) *Set {
 		}
 	}
 	for source := range derived.of {
-		if derived.Lookup(source) == nil {
+		if derived.Lookup(source) == nil && derived.ReplacesSource(source) {
 			delete(served, source)
 			delete(versions, source)
+		}
+	}
+	for _, profile := range p.list {
+		if _, withheld := rejected[profileKey(profile.Name)]; withheld && profile.ReplacesSourceName && derived.Lookup(profile.Source) == nil {
+			delete(served, profile.Source)
+			delete(versions, profile.Source)
 		}
 	}
 	for name, secret := range set.Secrets {
@@ -297,7 +307,7 @@ func (p Profiles) narrowed(set *Set) (map[string]Refusal, map[string]Refusal) {
 func (p Profiles) NarrowedFaults(name string) (ProfileFault, map[string]ProfileFault) {
 	var naming []string
 	for i := range p.list {
-		if p.list[i].Source == name || p.list[i].Name == name {
+		if !p.list[i].LoginAlias && (p.list[i].Source == name || p.list[i].Name == name) {
 			naming = append(naming, p.list[i].Name)
 		}
 	}
@@ -366,8 +376,10 @@ func sourcelessRefusal(profile *Profile, set *Set, uppercaseOff bool) Refusal {
 // serve one person's source in another's namespace. The load holds each profile to it after its
 // source and its name are found servable and before its blocks (serve), and `envoy-broker profiles
 // check` holds each profile to it under its source as Profiles.SecretOfTags reads the store's
-// tags, which leave a secret with no owner tag no owner: such a source takes no rule here, as no
-// secret the load serves lacks one.
+// tags. Both refuse a source with no owner tag before this rule (ownerTag), so the one source
+// here with no owner is one whose owner tag is empty: the load refuses it
+// (ReasonOwnerTagMalformed), and the check, which lists no registered service, does not. Such a
+// source takes no rule here.
 func (p Profiles) NamespaceFault(profile *Profile, source Secret) ProfileFault {
 	if source.Owner == "" {
 		return ProfileFault{}
@@ -425,10 +437,13 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 		MaxGrant:        cmp.Or(profile.MaxGrant, source.MaxGrant),
 		GitHubOwners:    source.GitHubOwners,
 		Requesters:      source.Requesters,
+		RequesterRole:   source.RequesterRole,
 		Scopes:          source.Scopes,
 		Project:         source.Project,
 		ProjectChannels: source.ProjectChannels,
 		Admin:           source.Admin,
+		GoogleAccount:   source.GoogleAccount,
+		OneLiveToken:    source.OneLiveToken,
 		Judge:           source.Judge,
 		Guidance:        source.Guidance,
 		SessionDefault:  source.SessionDefault,
@@ -466,6 +481,7 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 	if reason, detail := p.proxied(i, source, &secret); reason != "" {
 		return refuse(reason, detail)
 	}
+	secret.ProfileDigest = oneLiveTokenDigest(secret)
 	return secret, Refusal{}
 }
 
@@ -484,12 +500,12 @@ func (p Profiles) proxied(i int, source Secret, secret *Secret) (reason, detail 
 	}
 	kind := p.fileRules.Kind(ProfileKind(profile, source.Proxy))
 	if kind == nil {
-		secret.ProfileDigest = p.servedDigest(i, servedAs{scopes: scopes})
+		secret.ProfileDigest = requesterRoleDigest(p.servedDigest(i, servedAs{scopes: scopes}), source.RequesterRole)
 		return "", ""
 	}
 	way, _ := WayOf(*kind, source.Type())
 	secret.Proxy, secret.Way, secret.ProxyNarrowed = kind.Name, way, source.ProxyNarrowed
-	secret.ProfileDigest = p.servedDigest(i, servedAs{kind: kind.Name, kindAllow: p.kindAllowForm(kind.Name), narrowed: source.ProxyNarrowed, judge: source.Judge, scopes: scopes})
+	secret.ProfileDigest = requesterRoleDigest(p.servedDigest(i, servedAs{kind: kind.Name, kindAllow: p.kindAllowForm(kind.Name), narrowed: source.ProxyNarrowed, judge: source.Judge, scopes: scopes}), source.RequesterRole)
 	return "", ""
 }
 
@@ -500,13 +516,9 @@ type ProfileFault struct {
 	Detail string
 }
 
-// ProfileKind is the name of the kind profile p is served behind, where its source's proxy tag
-// names sourceTag ("" for none): that tag's kind, or else the kind p's own proxy string names, or
-// else, in a file that declares no kinds, the kind of its own its proxy block is served behind
-// (readsBlocks), or "" for none. The tag wins because the store, not the file, says where a
-// credential may go; a string that names another kind is a fault (ReasonProxyKindConflict). In a
-// file that declares no kinds no tag names a kind (proxyTags) and no string does (checkProxy), so
-// the block's kind is the one there.
+// ProfileKind resolves a profile's kind, with the source's proxy tag first, then the profile's
+// proxy string, then its derived legacy kind. ProxyFaults checks that these settings agree
+// before the policy serves the profile.
 func ProfileKind(p *Profile, sourceTag string) string {
 	return cmp.Or(sourceTag, p.ProxyKind, p.blockKind)
 }
@@ -516,18 +528,22 @@ func ProfileKind(p *Profile, sourceTag string) string {
 // the first (proxied), and `envoy-broker profiles check` reports each. source is profile's source
 // as the load reads it (Profiles.SecretOfTags reads one from its store tags), and nil where its
 // tags were not read: then each fault a tag decides is left out, and a profile with no proxy
-// string, whose kind is its source's tag, is held to no kind at all. The faults:
+// string, whose kind is its source's tag, is held to no kind at all. A login alias
+// (Profile.LoginAlias) is held to the alias rule alone (aliasFault), which answers at most one
+// fault, ReasonProfileBlockMismatch. Every other profile's faults:
 //
 //   - its github or google block does not fit its source's type, or its github block has the
 //     value app on a source that is not a github-app (ReasonProfileBlockMismatch), which the load
 //     checks before its rules at the proxy (blockMismatch);
-//   - its proxy string names another kind than its source's proxy tag (ReasonProxyKindConflict);
-//     the rest are weighed under the tag's kind, which the load serves it behind when the two agree;
+//   - its source has a proxy tag and the profile has a legacy proxy block or a proxy string
+//     naming a different kind (ReasonProxyKindConflict);
 //   - it is behind no kind (ProfileKind), and its source's credential is one only the proxy scopes
 //     (a stored token, a google-login, an azure-login or an anthropic-federation secret), it is
 //     the App's own JSON Web Token (github.value app), which only the proxy puts into a call, or it
 //     has an allow, which narrows only at the proxy (ReasonProfileSourceNotProxied); no fault
 //     follows;
+//   - it is behind a kind, and its source carries one-live-token (ReasonOneLiveTokenProxy), since
+//     a source whose account holds one live token is served behind no proxy; no fault follows;
 //   - the kind it is behind is no kind of p (ReasonProxyKindUnknown); no fault follows. The load
 //     never meets it: ParseProfiles holds a proxy string to the file's kinds, and the load refuses
 //     a source whose tag names none (SecretOfTags);
@@ -546,13 +562,18 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //   - its name is dotted, and its first label is not the kind its source's proxy tag names, or
 //     else its own proxy string (ReasonNameKindMismatch). With source nil it is weighed against
 //     the string alone, since a tag that was not read decides nothing, and it is never weighed
-//     against the kind of its own that a file of no kinds serves its proxy block behind
-//     (blockKind), so a dotted profile with such a block takes no kind rule.
+//     against a derived legacy kind (blockKind).
 //
 // It reads nothing but p and its arguments, and answers nil for a profile the load serves.
 func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 	var faults []ProfileFault
 	fault := func(reason, detail string) { faults = append(faults, ProfileFault{reason, detail}) }
+	if profile.LoginAlias {
+		if detail := p.aliasFault(profile, source); detail != "" {
+			fault(ReasonProfileBlockMismatch, detail)
+		}
+		return faults
+	}
 	var tag, sourceType string
 	if source != nil {
 		tag = source.Proxy
@@ -561,7 +582,9 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 			fault(ReasonProfileBlockMismatch, why)
 		}
 	}
-	if tag != "" && profile.ProxyKind != "" && tag != profile.ProxyKind {
+	if tag != "" && profile.block != nil {
+		fault(ReasonProxyKindConflict, fmt.Sprintf("the profile has a legacy proxy block, and its source %s's %s tag names %s", profile.Source, TagProxy, tag))
+	} else if tag != "" && profile.ProxyKind != "" && tag != profile.ProxyKind {
 		fault(ReasonProxyKindConflict, fmt.Sprintf("the profile's proxy string names the kind %s, and its source %s's %s tag names %s", profile.ProxyKind, profile.Source, TagProxy, tag))
 	}
 	name := ProfileKind(profile, tag)
@@ -575,6 +598,10 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 		case profile.Allow != nil:
 			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("its allow narrows its source's credential only at Cipher's proxy, and neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
 		}
+		return faults
+	}
+	if source != nil && source.OneLiveToken {
+		fault(ReasonOneLiveTokenProxy, "a source carrying one-live-token cannot be served behind the proxy")
 		return faults
 	}
 	kind := p.fileRules.Kind(name)
@@ -625,9 +652,47 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 	return faults
 }
 
+// aliasFault says why profile, a login alias of p (Profile.LoginAlias), cannot be served from its
+// source, and is "" where it can. source is the source as the load reads it, and nil where its
+// tags were not read, which leaves out each fault a tag decides. The alias is a second name of a
+// person's own login, and the load hands it the release of its source's stored value. So its
+// source must be a stored secret, not another profile's name, and no profile of another name that
+// is no login alias may use it (proxiesSource); an alias written with replacesSource takes its
+// source's name itself (ReplacesSource). The source must also be a
+// slack-login or google-login secret, owned by a person, and behind no kind and not narrowed. An
+// alias is never held behind the proxy (proxied), so it must not reach a credential that only the
+// proxy may put into a call. The source's requesters tag decides nothing here. serve copies the
+// source's requesters, tier, owner and so its approver (Secret.approver) into the alias, and
+// Evaluate reads only those for a person's secret. So every identity gets the same decision under
+// both names, whatever the list: an identity that is not listed is denied, the owner's own session
+// at agent tier is served at once, and any other request is sent to the owner.
+func (p Profiles) aliasFault(profile *Profile, source *Secret) string {
+	switch {
+	case p.Lookup(profile.Source) != nil:
+		return fmt.Sprintf("a login alias is a second name of a stored secret, and %s is a profile's name", profile.Source)
+	case p.proxiesSource(profile.Source):
+		return fmt.Sprintf("a login alias shares its source with other login aliases alone, and a profile of another name that is no login alias uses %s", profile.Source)
+	case source == nil:
+		return ""
+	case source.Type() != TypeSlackLogin && source.Type() != TypeGoogleLogin:
+		return fmt.Sprintf("a login alias's source is a %s or %s secret, and %s is a %s secret", TypeSlackLogin, TypeGoogleLogin, profile.Source, kindOf(source.Type()))
+	case source.ownership != ownerPerson || !ValidPersonOwner(source.Owner):
+		return fmt.Sprintf("a login alias's source is a login a person owns, and no person owns %s", profile.Source)
+	case source.Proxy != "" || source.ProxyNarrowed:
+		return fmt.Sprintf("a login alias is served directly, and its source %s is behind the proxy", profile.Source)
+	}
+	return ""
+}
+
 // RowWords is the description policy refusals and the profiles command use for an allow row.
 func RowWords(row proxyrules.Allow) string {
 	words := row.Method + " " + row.PathPrefix
+	if row.PathExact != "" {
+		words = fmt.Sprintf("%s exact path %q", row.Method, row.PathExact)
+		if query, set := row.QueryExact.Value(); set {
+			words += fmt.Sprintf(" with raw query %q", query)
+		}
+	}
 	if row.Host != "" {
 		words += " on " + row.Host
 	}
@@ -836,7 +901,8 @@ func (e *notServed) Unwrap() []error { return []error{e.kind, ErrUnknownSecret} 
 // unservedError is Evaluate's error for name, which s does not serve: the refusal the profiles file
 // gives it, with its reason and detail; the profiles of name that s serves, to ask for in its
 // place, or, where s refuses each of them, that each is refused, naming them, so a caller is never
-// sent to a name it would be refused again for; or ErrUnknownSecret.
+// sent to a name it would be refused again for; or ErrUnknownSecret, its words led by name, so a
+// session that asked for several names is told which one s does not serve.
 func (s *Set) unservedError(name string) error {
 	if refusal, refused := s.profileRefused[name]; refused {
 		why := refusal.Reason
@@ -847,7 +913,7 @@ func (s *Set) unservedError(name string) error {
 	}
 	profiles := s.ProfilesOf(name)
 	if len(profiles) == 0 {
-		return ErrUnknownSecret
+		return fmt.Errorf("%s: %w", name, ErrUnknownSecret)
 	}
 	var served []string
 	for _, profile := range profiles {

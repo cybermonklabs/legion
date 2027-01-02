@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -42,6 +43,18 @@ type Row struct {
 	UpdatedBy string
 	SignedAt  time.Time
 	Sig       string
+}
+
+type Effective struct {
+	Phase  string
+	Reason string
+	At     time.Time
+}
+
+type Snapshot struct {
+	Row       *Row
+	Now       time.Time
+	Effective Effective
 }
 
 const (
@@ -88,8 +101,9 @@ type Cutover struct {
 }
 
 type Store struct {
-	Pool   *pgxpool.Pool
-	Schema string
+	Pool      *pgxpool.Pool
+	Schema    string
+	effective func(Row, time.Time) Effective
 }
 
 const rowColumns = `gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig`
@@ -101,76 +115,80 @@ func (s Store) in(ctx context.Context, access pgx.TxAccessMode, fn func(pgx.Tx) 
 }
 
 func (s Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) error) error {
-	tx, err := s.Pool.BeginTx(ctx, options)
-	if err != nil {
-		return fmt.Errorf("natshold: begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
-		return fmt.Errorf("natshold: set the search path: %w", err)
-	}
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return logindb.InTx(ctx, s.Pool, options, func(tx pgx.Tx) (bool, error) {
+		err := fn(tx)
+		return err == nil, err
+	})
 }
 
-func scanRow(row pgx.Row) (Row, error) {
+func scanRow(row pgx.Row, extra ...any) (Row, error) {
 	var out Row
-	var gen int64
-	if err := row.Scan(&gen, &out.Phase, &out.HoldID, &out.Reason, &out.UpdatedAt, &out.UpdatedBy, &out.SignedAt, &out.Sig); err != nil {
+	if err := row.Scan(append([]any{&out.Gen, &out.Phase, &out.HoldID, &out.Reason, &out.UpdatedAt, &out.UpdatedBy, &out.SignedAt, &out.Sig}, extra...)...); err != nil {
 		return Row{}, err
 	}
-	if gen < 0 {
-		return Row{}, fmt.Errorf("natshold: the hold row's gen is %d", gen)
-	}
-	out.Gen = uint64(gen)
 	return out, nil
 }
 
 func (s Store) currentRow(ctx context.Context, tx pgx.Tx, lock string) (Row, bool, error) {
-	row, err := scanRow(tx.QueryRow(ctx, `select `+rowColumns+` from `+s.table("nats_hold")+` where id = 1 `+lock))
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return Row{}, false, nil
-	case err != nil:
-		return Row{}, false, fmt.Errorf("natshold: read the hold row: %w", err)
-	}
-	return row, true, nil
-}
-
-func (s Store) Row(ctx context.Context) (Row, bool, error) {
-	var row Row
-	var found bool
-	err := s.in(ctx, pgx.ReadOnly, func(tx pgx.Tx) error {
-		var err error
-		row, found, err = s.currentRow(ctx, tx, "")
-		return err
-	})
+	row, _, found, err := s.selectedRow(ctx, tx, lock)
 	return row, found, err
 }
 
-func moveRefusal(current Row, phase, holdID string, used bool) error {
+func (s Store) selectedRow(ctx context.Context, tx pgx.Tx, lock string) (Row, time.Time, bool, error) {
+	var now time.Time
+	row, err := scanRow(tx.QueryRow(ctx, `select `+rowColumns+`, now() from `+s.table("nats_hold")+` where id = 1 `+lock), &now)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return Row{}, time.Time{}, false, nil
+	case err != nil:
+		return Row{}, time.Time{}, false, fmt.Errorf("natshold: read the hold row: %w", err)
+	}
+	return row, now, true, nil
+}
+
+func (s Store) evaluate(row Row, now time.Time) Effective {
+	if s.effective != nil {
+		return s.effective(row, now)
+	}
+	return Effective{Phase: row.Phase, At: row.UpdatedAt}
+}
+
+func (s Store) RowSnapshot(ctx context.Context) (Snapshot, error) {
+	var snapshot Snapshot
+	err := s.in(ctx, pgx.ReadOnly, func(tx pgx.Tx) error {
+		row, now, found, err := s.selectedRow(ctx, tx, "")
+		if err == nil && found {
+			snapshot = Snapshot{Row: &row, Now: now, Effective: s.evaluate(row, now)}
+		}
+		return err
+	})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return snapshot, nil
+}
+
+func moveRefusal(phase, currentHoldID, nextPhase, holdID string, used bool) error {
 	released, prepare, held := string(natsgrant.OperatorPhaseReleased), string(natsgrant.OperatorPhasePrepare), string(natsgrant.OperatorPhaseHeld)
 	switch {
-	case current.Phase == released && phase == prepare:
-		if holdID == "" || holdID == current.HoldID || used {
+	case phase == released && nextPhase == prepare:
+		if holdID == "" || holdID == currentHoldID || used {
 			return fmt.Errorf("%w: a hold begins with a new hold id, never empty and never one an earlier hold held", ErrBadTransition)
 		}
 		return nil
-	case current.Phase == prepare && phase == held, (current.Phase == prepare || current.Phase == held) && phase == released:
-		if holdID != current.HoldID {
+	case phase == prepare && nextPhase == held, (phase == prepare || phase == held) && nextPhase == released:
+		if holdID != currentHoldID {
 			return ErrHoldMismatch
 		}
 		return nil
 	}
-	return fmt.Errorf("%w: %s may not move to %q", ErrBadTransition, current.Phase, phase)
+	return fmt.Errorf("%w: %s may not move to %q", ErrBadTransition, phase, nextPhase)
 }
 
 func (s Store) Move(ctx context.Context, expectedGen uint64, next Row, accept func(current Row, log []LogEntry) error) (Row, error) {
 	var moved Row
 	err := s.in(ctx, pgx.ReadWrite, func(tx pgx.Tx) error {
-		current, found, err := s.currentRow(ctx, tx, "for update")
+		current, now, found, err := s.selectedRow(ctx, tx, "for update")
 		switch {
 		case err != nil:
 			return err
@@ -187,13 +205,14 @@ func (s Store) Move(ctx context.Context, expectedGen uint64, next Row, accept fu
 		if current.Gen != expectedGen {
 			return &Conflict{Err: ErrGenMismatch, Current: &current}
 		}
+		effective := s.evaluate(current, now)
 		used := false
-		if current.Phase == string(natsgrant.OperatorPhaseReleased) && next.Phase == string(natsgrant.OperatorPhasePrepare) && next.HoldID != "" {
+		if effective.Phase == string(natsgrant.OperatorPhaseReleased) && next.Phase == string(natsgrant.OperatorPhasePrepare) && next.HoldID != "" {
 			if err := tx.QueryRow(ctx, `select exists (select 1 from `+s.table("nats_hold_log")+` where hold_id = $1)`, next.HoldID).Scan(&used); err != nil {
 				return fmt.Errorf("natshold: read the log's hold ids: %w", err)
 			}
 		}
-		if err := moveRefusal(current, next.Phase, next.HoldID, used); err != nil {
+		if err := moveRefusal(effective.Phase, current.HoldID, next.Phase, next.HoldID, used); err != nil {
 			conflict := &Conflict{Err: err, Current: &current}
 			if errors.Is(err, ErrHoldMismatch) {
 				conflict.HoldID = current.HoldID

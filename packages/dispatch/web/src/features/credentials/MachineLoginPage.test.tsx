@@ -1,17 +1,22 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { DecisionResponse, RecordResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
 import { realClock } from "../../__tests__/fake-clock";
-import { pressHeld } from "../../__tests__/held-press";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { lateEndings } from "../../__tests__/late-endings";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { DecisionResponse, RecordResponse } from "../../api/types";
+import { pressIsArmedOwn } from "../../components/focus-place";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/useWrites";
 import { MachineLoginPage } from "./MachineLoginPage";
 
 beforeAll(async () => {
@@ -47,7 +52,9 @@ function renderPage() {
   render(
     <MemoryRouter initialEntries={["/credentials/machine"]}>
       <QueryClientProvider client={queryClient}>
-        <MachineLoginPage />
+        <main>
+          <MachineLoginPage />
+        </main>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -69,7 +76,7 @@ async function lookUpBoxApprove(check: (user: UserEvent, client: QueryClient) =>
       thumbprint: boxThumbprint,
     })
   );
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   try {
     const queryClient = renderPage();
     await user.click(screen.getByLabelText("Code shown on the machine"));
@@ -91,6 +98,20 @@ test("a box-approve request shows its machine, its key and an unticked approve c
     expect(screen.getAllByRole("checkbox")).toHaveLength(1);
     expect(screen.getByRole("checkbox", { name: "Approve as you" })).not.toBeChecked();
     expect(screen.getByText(/Creates and approves no credential/)).toBeInTheDocument();
+  });
+});
+
+test("the approve choice ticks on its words and on Space, and not on Enter", async () => {
+  await lookUpBoxApprove(async (user) => {
+    const choice = screen.getByRole("checkbox", { name: "Approve as you" });
+    await user.click(screen.getByText("Approve as you"));
+    expect(choice).toBeChecked();
+    act(() => choice.focus());
+    await user.keyboard(" ");
+    expect(choice).not.toBeChecked();
+    await user.keyboard("{Enter}");
+    expect(choice).not.toBeChecked();
+    expect(choice).toHaveFocus();
   });
 });
 
@@ -138,8 +159,10 @@ test("pressing Approve with approve unticked sends no scope and shows the broker
   }
 });
 
-test("Deny on a box-approve request posts the code", async () => {
-  const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue({ state: "denied" });
+test("Deny on a box-approve request sends the code", async () => {
+  const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue(
+    machineRecord({ state: "denied" })
+  );
   try {
     await lookUpBoxApprove(async (user, queryClient) => {
       const invalidate = spyOn(queryClient, "invalidateQueries");
@@ -184,21 +207,32 @@ test("Look up keeps the focus while the lookup runs", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<RecordResponse>();
   const lookup = spyOn(api, "lookupMachineCredential").mockReturnValue(answer.promise);
-  const logins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const logins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   try {
     renderPage();
     const code = screen.getByLabelText("Code shown on the machine");
+    const button = screen.getByRole("button", { name: "Look up" });
+    const reason = "Enter the code shown on the machine.";
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAttribute("title", reason);
+    expect(button).toHaveAccessibleDescription(reason);
+    expect(await tabComesBackTo(user, button)).toBe(false);
     await user.click(code);
     await user.keyboard("{Enter}");
     expect(lookup).not.toHaveBeenCalled();
     await user.paste("abcd1234");
-    const button = screen.getByRole("button", { name: "Look up" });
+    expect(button).not.toHaveAttribute("aria-disabled");
+    disarm();
+    expect(pressIsArmedOwn(button)).toBe(false);
     await pressHeld(user, button, { name: "Look up", sent: () => lookup.mock.calls.length });
+    expect(pressIsArmedOwn(button)).toBe(true);
     expect(button).toHaveTextContent("Looking up…");
+    expect(button).toHaveAttribute("aria-busy", "true");
     await user.clear(code);
     expect(button).toHaveAttribute("aria-disabled", "true");
     await user.keyboard("{Enter}");
     expect(lookup).toHaveBeenCalledTimes(1);
+    expect(await tabComesBackTo(user, button)).toBe(true);
     expect(button).not.toHaveAttribute("disabled");
   } finally {
     await act(async () => answer.resolve(machineRecord()));
@@ -218,9 +252,9 @@ test.each([
 ])("$title", async ({ busy, name }) => {
   const user = userEvent.setup();
   const approval = Promise.withResolvers<DecisionResponse>();
-  const denial = Promise.withResolvers<{ state: "denied" }>();
+  const denial = Promise.withResolvers<RecordResponse>();
   const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord());
-  const logins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const logins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approve = spyOn(api, "approveCredentialRecord").mockReturnValue(approval.promise);
   const deny = spyOn(api, "denyCredentialRecord").mockReturnValue(denial.promise);
   try {
@@ -234,15 +268,50 @@ test.each([
     const sent = () => approve.mock.calls.length + deny.mock.calls.length;
     await pressHeld(user, button, { name, sent });
     expect(button).toHaveTextContent(busy);
+    expect(button).toHaveAttribute("aria-busy", "true");
     expect(other).toHaveAttribute("aria-disabled", "true");
+    expect(other).toHaveAttribute("aria-busy", "true");
     await user.click(other);
     expect(sent()).toBe(1);
   } finally {
     await act(async () => {
       approval.resolve({ credential_id: "cred-9", state: "approved" });
-      denial.resolve({ state: "denied" });
+      denial.resolve(machineRecord({ state: "denied" }));
     });
     cleanup();
+    lookup.mockRestore();
+    logins.mockRestore();
+    approve.mockRestore();
+    deny.mockRestore();
+  }
+});
+
+test.each(["Approve", "Deny"])("%s hands the focus on once its decision lands", async (name) => {
+  const user = userEvent.setup();
+  const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord());
+  const logins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
+  const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue({
+    credential_id: "cred-9",
+    state: "approved",
+  });
+  const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue(
+    machineRecord({ state: "denied" })
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    renderPage();
+    await user.click(screen.getByLabelText("Code shown on the machine"));
+    await user.paste("abcd1234");
+    await user.click(screen.getByRole("button", { name: "Look up" }));
+    const pressed = await screen.findByRole("button", { name });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "Look up" })).toHaveFocus();
+  } finally {
+    cleanup();
+    stopFixup();
     lookup.mockRestore();
     logins.mockRestore();
     approve.mockRestore();
@@ -254,7 +323,7 @@ test("code -> lookup -> Approve posts the looked-up code", async () => {
   const user = userEvent.setup();
   const record = machineRecord();
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -288,11 +357,63 @@ test("code -> lookup -> Approve posts the looked-up code", async () => {
   }
 });
 
+function storedWrites(): { readonly name: string; readonly code: boolean }[] {
+  const stored: { name: string; code: boolean }[] = [];
+  for (let at = 0; at < window.sessionStorage.length; at += 1) {
+    const name = window.sessionStorage.key(at);
+    if (name === null || !name.startsWith("dispatch.write:")) continue;
+    const code = /abcd-?1234/i.test(window.sessionStorage.getItem(name) ?? "");
+    stored.push({ code, name });
+  }
+  return stored;
+}
+
+test.each([
+  ["a lookup", undefined],
+  ["an approval", "Approve"],
+  ["a denial", "Deny"],
+] as const)(
+  "the code of %s still out is in no storage of the tab, and leaving still asks first",
+  async (_write, press) => {
+    const user = userEvent.setup();
+    const out = Promise.withResolvers<Response>();
+    const fetched = spyOn(globalThis, "fetch").mockImplementation(((input: RequestInfo | URL) =>
+      press !== undefined && String(input).endsWith("/machine-login-lookups")
+        ? Promise.resolve(Response.json(machineRecord()))
+        : out.promise) as typeof fetch);
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
+    let queryClient: QueryClient | undefined;
+    try {
+      queryClient = renderPage();
+      queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+      await user.click(screen.getByLabelText("Code shown on the machine"));
+      await user.paste("abcd1234");
+      await user.click(screen.getByRole("button", { name: "Look up" }));
+      if (press !== undefined) {
+        await screen.findByText("worker-7.example.com");
+        await user.click(screen.getByRole("button", { name: press }));
+      }
+      await waitFor(() => expect(fetched).toHaveBeenCalledTimes(press === undefined ? 1 : 2));
+      expect(JSON.stringify(fetched.mock.calls.at(-1)?.[1]?.body)).toContain("ABCD-1234");
+      expect(storedWrites()).toEqual([]);
+      const leaving = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(leaving);
+      expect(leaving.defaultPrevented).toBe(true);
+    } finally {
+      cleanup();
+      if (queryClient !== undefined) writesOf(queryClient).clear();
+      fetched.mockRestore();
+      getMachineLogins.mockRestore();
+      window.sessionStorage.clear();
+    }
+  }
+);
+
 test("a Dispatch sign-in shows its asked scopes and sends the ticked subset", async () => {
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -304,10 +425,8 @@ test("a Dispatch sign-in shows its asked scopes and sends the ticked subset", as
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const person = (await screen.findByRole("checkbox", {
-      name: "Act as you",
-    })) as HTMLInputElement;
-    expect(person.checked).toBe(true);
+    const person = await screen.findByRole("checkbox", { name: "Act as you" });
+    expect(person).toBeChecked();
     expect(
       screen.getByText(
         "Whatever is ticked, approving lets this session or tool write in Dispatch and work on Envoy as its own session within your projects, and it reads no secret; Act as you adds acting as you."
@@ -315,6 +434,7 @@ test("a Dispatch sign-in shows its asked scopes and sends the ticked subset", as
     ).toBeDefined();
 
     await user.click(person);
+    expect(person).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() =>
       expect(approveCredentialRecord).toHaveBeenCalledWith(
@@ -336,7 +456,7 @@ test("a Dispatch sign-in requesting only issue-create offers and approves only C
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(
     machineRecord({ dispatch_scopes: ["issue-create"] })
   );
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -348,10 +468,7 @@ test("a Dispatch sign-in requesting only issue-create offers and approves only C
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const createIssues = await screen.findByRole<HTMLInputElement>("checkbox", {
-      name: "Create issues",
-    });
-    expect(createIssues.checked).toBe(true);
+    expect(await screen.findByRole("checkbox", { name: "Create issues" })).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "Act as you" })).toBeNull();
     expect(screen.queryByRole("checkbox", { name: "Set P0" })).toBeNull();
 
@@ -375,7 +492,7 @@ test("an approved Dispatch sign-in names the scopes Approve sent, not the ones i
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -406,7 +523,7 @@ test("an approved Dispatch sign-in with a reason names it beside its host", asyn
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person"], reason: "the release tool" });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -436,7 +553,7 @@ test("an approval still out keeps the scopes its press sent, whatever the boxes 
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const decided = Promise.withResolvers<DecisionResponse>();
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockReturnValue(
     decided.promise
@@ -480,7 +597,7 @@ test("a Dispatch sign-in's unknown scope shows as its word, unticked, and is sen
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person", "triage"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -492,12 +609,10 @@ test("a Dispatch sign-in's unknown scope shows as its word, unticked, and is sen
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const person = (await screen.findByRole("checkbox", {
-      name: "Act as you",
-    })) as HTMLInputElement;
-    const triage = screen.getByRole("checkbox", { name: "triage" }) as HTMLInputElement;
-    expect(person.checked).toBe(true);
-    expect(triage.checked).toBe(false);
+    const person = await screen.findByRole("checkbox", { name: "Act as you" });
+    const triage = screen.getByRole("checkbox", { name: "triage" });
+    expect(person).toBeChecked();
+    expect(triage).not.toBeChecked();
     expect(
       screen.getByText("This page does not know what this scope allows: tick it only if you do.")
     ).toBeDefined();
@@ -527,7 +642,7 @@ test("a Dispatch sign-in asking for p0 draws it unticked, and Approve without ti
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["p0", "person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -539,10 +654,10 @@ test("a Dispatch sign-in asking for p0 draws it unticked, and Approve without ti
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const p0 = (await screen.findByRole("checkbox", { name: "Set P0" })) as HTMLInputElement;
-    const person = screen.getByRole("checkbox", { name: "Act as you" }) as HTMLInputElement;
-    expect(p0.checked).toBe(false);
-    expect(person.checked).toBe(true);
+    const p0 = await screen.findByRole("checkbox", { name: "Set P0" });
+    const person = screen.getByRole("checkbox", { name: "Act as you" });
+    expect(p0).not.toBeChecked();
+    expect(person).toBeChecked();
     expect(
       screen.getByText("Makes work P0: sets P0, or moves, clears or files work under a P0 issue.")
     ).toBeDefined();
@@ -572,7 +687,7 @@ test("a Dispatch sign-in's p0, once its person ticks it, is sent with the approv
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["p0", "person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -584,9 +699,9 @@ test("a Dispatch sign-in's p0, once its person ticks it, is sent with the approv
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const p0 = (await screen.findByRole("checkbox", { name: "Set P0" })) as HTMLInputElement;
+    const p0 = await screen.findByRole("checkbox", { name: "Set P0" });
     await user.click(p0);
-    expect(p0.checked).toBe(true);
+    expect(p0).toBeChecked();
 
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() =>
@@ -613,7 +728,7 @@ test("a Dispatch sign-in that asks for no scope says so, and only what approving
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: [] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
 
   try {
     renderPage();
@@ -645,7 +760,7 @@ test("a Dispatch sign-in looked up once approved names what it asked for, not wh
     state: "approved",
   });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
 
   try {
     renderPage();
@@ -665,12 +780,12 @@ test("a Dispatch sign-in looked up once approved names what it asked for, not wh
   }
 });
 
-test("a NO_SUCH_CODE lookup failure renders inline under the input", async () => {
+test("a NO_SUCH_CODE lookup failure renders inline under the input and describes it", async () => {
   const user = userEvent.setup();
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockRejectedValue(
     new ApiError(404, { code: "NO_SUCH_CODE", error: "No pending request matches that code." })
   );
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
 
   try {
     renderPage();
@@ -680,6 +795,9 @@ test("a NO_SUCH_CODE lookup failure renders inline under the input", async () =>
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
     expect(await screen.findByText("No pending request matches that code.")).toBeDefined();
+    expect(screen.getByLabelText("Code shown on the machine")).toHaveAccessibleDescription(
+      "No pending request matches that code."
+    );
     expect(screen.queryByText("worker-7.example.com")).not.toBeInTheDocument();
   } finally {
     cleanup();
@@ -698,7 +816,9 @@ async function stoppedPage(
   render(
     <MemoryRouter initialEntries={["/credentials/machine"]}>
       <QueryClientProvider client={queryClient}>
-        <MachineLoginPage />
+        <main>
+          <MachineLoginPage />
+        </main>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -714,80 +834,95 @@ async function stoppedPage(
   return user;
 }
 
-test("a lookup the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const lookup = spyOn(api, "lookupMachineCredential").mockRejectedValue(dropped());
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    await stoppedPage(queryClient);
-    await stopTheLateWrite(queryClient);
-    expect(
-      screen.getByText(
-        stoppedWriteNote("the lookup of that code", "made", {
-          anew: "Look up sends the code in the field as a new lookup.",
-        })
-      )
-    ).toBeDefined();
-  } finally {
-    realClock();
-    cleanup();
-    queryClient.clear();
-    lookup.mockRestore();
-    getMachineLogins.mockRestore();
+test.each(lateEndings)(
+  "a lookup %s says it may have been made, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const lookup = spyOn(api, "lookupMachineCredential").mockRejectedValue(dropped());
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      await stoppedPage(queryClient);
+      await end(queryClient, lookup);
+      expect(
+        screen.getByText(
+          stoppedWriteNote("the lookup of that code", "made", {
+            anew: "Look up sends the code in the field as a new lookup.",
+            stopped,
+          })
+        )
+      ).toBeDefined();
+    } finally {
+      realClock();
+      cleanup();
+      queryClient.clear();
+      lookup.mockRestore();
+      getMachineLogins.mockRestore();
+    }
   }
-});
+);
 
-test("an approval the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const lookedUp = Promise.withResolvers<RecordResponse>();
-  const lookup = spyOn(api, "lookupMachineCredential").mockReturnValue(lookedUp.promise);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
-  const approve = spyOn(api, "approveCredentialRecord").mockRejectedValue(dropped());
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    const user = await stoppedPage(queryClient, lookedUp.resolve);
-    await user.click(screen.getByRole("button", { name: "Approve" }));
-    await stopTheLateWrite(queryClient);
-    expect(
-      screen.getByText(
-        stoppedWriteNote("the approval", "made", {
-          anew: "Pressing Approve again sends a new approval.",
-        })
-      )
-    ).toBeDefined();
-  } finally {
-    realClock();
-    cleanup();
-    queryClient.clear();
-    lookup.mockRestore();
-    getMachineLogins.mockRestore();
-    approve.mockRestore();
+test.each(lateEndings)(
+  "an approval %s says it may have been made, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const lookedUp = Promise.withResolvers<RecordResponse>();
+    const lookup = spyOn(api, "lookupMachineCredential").mockReturnValue(lookedUp.promise);
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
+    const approve = spyOn(api, "approveCredentialRecord").mockRejectedValue(dropped());
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const user = await stoppedPage(queryClient, lookedUp.resolve);
+      await user.click(screen.getByRole("button", { name: "Approve" }));
+      await end(queryClient, approve);
+      expect(
+        screen.getByText(
+          stoppedWriteNote("the approval", "made", {
+            anew: "Pressing Approve again sends a new approval.",
+            stopped,
+          })
+        )
+      ).toBeDefined();
+    } finally {
+      realClock();
+      cleanup();
+      queryClient.clear();
+      lookup.mockRestore();
+      getMachineLogins.mockRestore();
+      approve.mockRestore();
+    }
   }
-});
+);
 
-test("a denial the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const lookedUp = Promise.withResolvers<RecordResponse>();
-  const lookup = spyOn(api, "lookupMachineCredential").mockReturnValue(lookedUp.promise);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
-  const deny = spyOn(api, "denyCredentialRecord").mockRejectedValue(dropped());
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    const user = await stoppedPage(queryClient, lookedUp.resolve);
-    await user.click(screen.getByRole("button", { name: "Deny" }));
-    await stopTheLateWrite(queryClient);
-    expect(
-      screen.getByText(
-        stoppedWriteNote("the denial", "made", { anew: "Pressing Deny again sends a new denial." })
-      )
-    ).toBeDefined();
-  } finally {
-    realClock();
-    cleanup();
-    queryClient.clear();
-    lookup.mockRestore();
-    getMachineLogins.mockRestore();
-    deny.mockRestore();
+test.each(lateEndings)(
+  "a denial %s says it may have been made, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const lookedUp = Promise.withResolvers<RecordResponse>();
+    const lookup = spyOn(api, "lookupMachineCredential").mockReturnValue(lookedUp.promise);
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
+    const deny = spyOn(api, "denyCredentialRecord").mockRejectedValue(dropped());
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const user = await stoppedPage(queryClient, lookedUp.resolve);
+      await user.click(screen.getByRole("button", { name: "Deny" }));
+      expect(writesOf(queryClient).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
+      await end(queryClient, deny);
+      expect(
+        screen.getByText(
+          stoppedWriteNote("the denial", "made", {
+            anew: "Pressing Deny again sends a new denial.",
+            stopped,
+          })
+        )
+      ).toBeDefined();
+    } finally {
+      realClock();
+      cleanup();
+      queryClient.clear();
+      lookup.mockRestore();
+      getMachineLogins.mockRestore();
+      deny.mockRestore();
+    }
   }
-});
+);

@@ -7,6 +7,15 @@
         "string"
       ]
     },
+    "entries": {
+      "items": {
+        "$ref": "#/components/schemas/DecisionEntry"
+      },
+      "type": "array"
+    },
+    "index_owed": {
+      "$ref": "#/components/schemas/IndexOwed"
+    },
     "items": {
       "items": {
         "$ref": "#/components/schemas/Decision"

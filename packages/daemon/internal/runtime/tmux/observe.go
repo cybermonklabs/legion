@@ -4,12 +4,82 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
+
+func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	r.launchMu.Lock()
+	defer r.launchMu.Unlock()
+	loc, found, err := r.findTaskPane(ctx, token, generation)
+	if found || err != nil {
+		return loc, found, err
+	}
+	loc, runs, err := r.recordedLauncher(token)
+	if err != nil || !runs || loc.Tmux.Generation > generation {
+		return runtime.Locator{}, false, err
+	}
+	if loc.Tmux.Generation < generation {
+		return runtime.Locator{}, false, fmt.Errorf("find the task process of %s at generation %d: the launcher %s of generation %d still runs",
+			token, generation, loc.Incarnation, loc.Tmux.Generation)
+	}
+	return loc, true, nil
+}
+
+func (*Runtime) TaskProcessMissProvesAbsence() bool { return true }
+
+func (r *Runtime) findTaskPane(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	result, err := r.run(ctx, utf8Argv(r.socket, "list-panes", "-a", "-F",
+		"#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_start_command}"))
+	if err != nil || targetAbsent(result) {
+		return runtime.Locator{}, false, err
+	}
+	if result.exitCode != 0 {
+		return runtime.Locator{}, false, fmt.Errorf("find the task process: list-panes%s", exited(result))
+	}
+	stamp := "export LEGION_GENERATION=" + strconv.FormatUint(generation, 10) + " && "
+	bootFile := filepath.Join(runtime.SecretsDir(r.stateDir), string(token))
+	shimFile, launcherFile := " --boot-token-file "+shellprefix.Word(bootFile)+" ", launcherTokenFlag(bootFile)
+	var found runtime.Locator
+	for _, line := range strings.Split(result.stdout, "\n") {
+		fields := strings.SplitN(line, "\t", 5)
+		if len(fields) != 5 || fields[3] != "0" || !strings.Contains(fields[4], stamp) {
+			continue
+		}
+		pane := &runtime.TmuxLocator{Window: fields[1], Pane: fields[0]}
+		switch {
+		case strings.Contains(fields[4], launcherFile):
+			pane.Generation = generation
+		case !strings.Contains(fields[4], shimFile):
+			continue
+		}
+		pid, err := strconv.Atoi(fields[2])
+		if err != nil || pid <= 0 {
+			return runtime.Locator{}, false, fmt.Errorf("the task pane %s has invalid PID %q", fields[0], fields[2])
+		}
+		ticks, alive, err := r.startTicks(pid)
+		if err != nil {
+			return runtime.Locator{}, false, err
+		}
+		if !alive {
+			continue
+		}
+		if found.Claim != "" {
+			return runtime.Locator{}, false, fmt.Errorf("more than one tmux pane serves %s at generation %d", token, generation)
+		}
+		found = runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token,
+			Incarnation: incarnation{pid: pid, ticks: ticks}.String(),
+			Tmux:        pane}
+	}
+	return found, found.Claim != "", nil
+}
 
 func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	out := make(chan runtime.Observation)
@@ -102,7 +172,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	}
 	r.adoptExactly(located)
 	if r.paneBroker != nil {
-		r.keepAdoptedPaneSessions(located)
+		r.keepAdoptedPaneSessions(located, known)
 	}
 	r.displaceExactly(foreigners)
 	knownWindows, knownPanes := map[string]bool{}, map[string]bool{}
@@ -194,6 +264,8 @@ type ownedPane struct {
 	activity   time.Time
 }
 
+var panePrograms = []string{"worker-shim", "pane-host"}
+
 func readUnknownPanes(stdout, owner string, known map[string]bool) []ownedPane {
 	var out []ownedPane
 	for _, line := range strings.Split(stdout, "\n") {
@@ -201,7 +273,8 @@ func readUnknownPanes(stdout, owner string, known map[string]bool) []ownedPane {
 		if len(fields) < 5 || !paneID.MatchString(fields[0]) || fields[1] == "" || known[fields[0]] || fields[2] != owner {
 			continue
 		}
-		if !strings.Contains(strings.Join(fields[3:len(fields)-1], "\t"), "worker-shim") {
+		command := strings.Join(fields[3:len(fields)-1], "\t")
+		if !slices.ContainsFunc(panePrograms, func(program string) bool { return strings.Contains(command, program) }) {
 			continue
 		}
 		activity, ok := unixSeconds(fields[len(fields)-1])

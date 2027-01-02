@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -45,7 +44,7 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 	pause, stops := pauseLegion(t, st, pausedAt)
 	implementer := stops[0]
 	held := tmuxClaim("legion-LEGION-209-implementer")
-	if err := st.PutClaim(ctx, held); err != nil {
+	if _, err := st.PutClaim(ctx, held); err != nil {
 		t.Fatalf("seed the claim the deliveries ride on: %v", err)
 	}
 	claimWith := func(change func(*supervise.Claim)) supervise.Claim {
@@ -67,28 +66,25 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		rule  string
 	}{
 		{"a generation no bigint holds", func() error {
-			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Generation = math.MaxUint64 }))
-		}, supervise.RuleBigintFit},
-		{"a tree epoch no bigint holds", func() error {
-			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.TreeEpoch = math.MaxUint64 }))
+			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Generation = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
 		{"a serving generation no bigint holds", func() error {
-			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ServingGeneration = math.MaxUint64 }))
+			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ServingGeneration = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
 		{"a handshake's generation no bigint holds", func() error {
-			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Handshake.Generation = math.MaxUint64 }))
+			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Handshake.Generation = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
 		{"a resume generation no bigint holds", func() error {
-			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.AgentResumeGeneration = math.MaxUint64 }))
+			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.AgentResumeGeneration = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
 		{"a reviewer's launch head generation no bigint holds", func() error {
-			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ReviewLaunchGeneration = math.MaxUint64 }))
+			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ReviewLaunchGeneration = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
 		{"a serving retro run no bigint holds", func() error {
-			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ServingRetroRun = math.MaxUint64 }))
+			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ServingRetroRun = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
 		{"a start's run no bigint holds", func() error {
-			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Start.Generation = math.MaxUint64 }))
+			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Start.Generation = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
 		{"a delivery's generation no bigint holds", func() error {
 			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.Generation = math.MaxUint64 }))
@@ -97,39 +93,24 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.RetroRun = math.MaxUint64 }))
 		}, supervise.RuleBigintFit},
 		{"a claim whose JSON does not encode", func() error {
-			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) {
+			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) {
 				c.Abandoned = supervise.AbandonedSession{Session: "ses_abandoned", Why: "a retry asked for a new session",
 					At: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}
-			}))
+			})))
 		}, supervise.RuleJSONEncode},
 		{"a delivery whose JSON does not encode", func() error {
 			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.Resume = []byte("{") }))
 		}, supervise.RuleJSONEncode},
 		{"a claim's integer past its column", func() error {
-			return st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Budgets.LaunchFailures = math.MaxInt32 + 1 }))
+			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Budgets.LaunchFailures = math.MaxInt32 + 1 })))
 		}, supervise.RuleInt4Fit},
 		{"a delivery's integer past its column", func() error {
 			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.SendFailures = math.MaxInt32 + 1 }))
 		}, supervise.RuleInt4Fit},
-		{"a pause's stop that arms the backstop of another issue", func() error {
-			return inTx(func(ctx context.Context, tx pgx.Tx) error {
-				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-					Backstop: &PodWakeBackstop{Project: "legion", Issue: "LEGION-209", Claim: implementer.Claim, Role: implementer.Role,
-						ArmedAt: pausedAt.Add(time.Minute), DueAt: pausedAt.Add(time.Hour)}})
-				return err
-			})
-		}, supervise.RulePauseStop},
 		{"a pause's stop of a claim it does not name", func() error {
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
-				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: PauseStopClaim{Issue: implementer.Issue, Role: implementer.Role},
-					At: pausedAt.Add(time.Minute)})
-				return err
-			})
-		}, supervise.RulePauseStop},
-		{"a pause's stop whose backstop names no due time", func() error {
-			return inTx(func(ctx context.Context, tx pgx.Tx) error {
-				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-					Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Claim: implementer.Claim, Role: implementer.Role}})
+				_, err := OpenPauseStopTx(ctx, tx, pause, PauseStopClaim{Issue: implementer.Issue, Role: implementer.Role},
+					pausedAt.Add(time.Minute))
 				return err
 			})
 		}, supervise.RulePauseStop},
@@ -142,12 +123,6 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 				return err
 			})
 		}, supervise.RulePauseStop},
-		{"a pause's owed launch whose wake names no project", func() error {
-			return inTx(func(ctx context.Context, tx pgx.Tx) error {
-				_, err := (&PodRecords{store: st}).TakePodWake(ctx, tx, implementer.Issue, implementer.Claim, implementer.Role, pods.WakePause, pausedAt, pause.ID)
-				return err
-			})
-		}, supervise.RulePauseStop},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wantRefusedRow(t, tc.write(), tc.rule)
@@ -156,6 +131,92 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 	if stored := onlyClaimOf(t, st, held.Token); stored.Generation != held.Generation || stored.Pending != nil {
 		t.Fatalf("the refused writes left the claim at generation %d with pending %+v, want the seeded row unchanged",
 			stored.Generation, stored.Pending)
+	}
+}
+
+func claimRows(t *testing.T, st *Store, token claim.Token) string {
+	t.Helper()
+	var rows string
+	if err := st.Pool().QueryRow(context.Background(), `select jsonb_build_object(
+		'claim', (select to_jsonb(c) from claims c where c.token = $1),
+		'delivery', (select to_jsonb(d) from pending_task_deliveries d where d.claim_token = $1),
+		'holds', (select jsonb_agg(to_jsonb(h) order by h.kind, h.name) from claim_sessions h where h.claim = $1))::text`,
+		string(token)).Scan(&rows); err != nil {
+		t.Fatalf("read the rows of %s: %v", token, err)
+	}
+	return rows
+}
+
+func wantStaleWriter(t *testing.T, st *Store, token claim.Token, write func() error) {
+	t.Helper()
+	before := claimRows(t, st, token)
+	err := write()
+	if after := claimRows(t, st, token); after != before {
+		t.Errorf("the older write changed the rows of %s:\n got %s\nwant %s", token, after, before)
+	}
+	wantRefusedRow(t, err, supervise.RuleStaleWriter)
+	if !errors.Is(err, ErrStaleWriter) {
+		t.Fatalf("the older write's error %v is no ErrStaleWriter", err)
+	}
+}
+
+func TestAClaimWriteOfALowerGenerationIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	older := tmuxClaim("legion-LEGION-209-implementer")
+	newer := older
+	newer.Generation++
+	for _, c := range []supervise.Claim{older, newer} {
+		if _, err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("write generation %d: %v", c.Generation, err)
+		}
+	}
+	wantStaleWriter(t, st, older.Token, func() error { return claimWritten(st.PutClaim(ctx, older)) })
+	newer.Session = "ses_next"
+	if _, err := st.PutClaim(ctx, newer); err != nil {
+		t.Fatalf("write generation %d again: %v", newer.Generation, err)
+	}
+	if stored := onlyClaimOf(t, st, newer.Token); stored.Session != newer.Session || stored.Generation != newer.Generation {
+		t.Fatalf("the row holds session %s at generation %d, want the second write of generation %d", stored.Session, stored.Generation, newer.Generation)
+	}
+}
+
+func TestAnOlderLaunchWithoutAProcessChangesNothingOfTheNewerOne(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	for _, tc := range []struct {
+		name  string
+		role  claim.Role
+		write func(older supervise.Claim, hold supervise.Hold) error
+	}{
+		{"a delivery", claim.RoleImplementer, func(older supervise.Claim, _ supervise.Hold) error {
+			return claimWritten(st.PutClaimAndDelivery(ctx, older, supervise.Delivery{ID: "delivery-2", Task: "test the older launch", QueuedAt: at(2)}))
+		}},
+		{"a retired delivery", claim.RoleTester, func(older supervise.Claim, _ supervise.Hold) error {
+			return claimWritten(st.RetireDelivery(ctx, older, "delivery-1"))
+		}},
+		{"a released session", claim.RoleReviewer, func(older supervise.Claim, hold supervise.Hold) error {
+			_, _, err := st.ReleaseHolds(ctx, older, []supervise.Hold{hold})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newer := tmuxClaim(claim.Token("legion-LEGION-209-" + string(tc.role)))
+			newer.Role = tc.role
+			older := newer
+			older.State, older.Locator = supervise.StateQueued, nil
+			newer.Generation++
+			if _, err := st.PutClaimAndDelivery(ctx, newer, supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1)}); err != nil {
+				t.Fatalf("write generation %d and its delivery: %v", newer.Generation, err)
+			}
+			hold := supervise.Hold{Kind: supervise.HoldSessionID, Name: "ses_" + string(tc.role)}
+			if _, err := st.HoldSessions(ctx, newer.Project, newer.Token, []supervise.Hold{hold}); err != nil {
+				t.Fatalf("hold the session of generation %d: %v", newer.Generation, err)
+			}
+			wantStaleWriter(t, st, newer.Token, func() error { return tc.write(older, hold) })
+		})
 	}
 }
 
@@ -195,7 +256,7 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	seeded := tmuxClaim("legion-LEGION-209-implementer")
-	if err := st.PutClaim(ctx, seeded); err != nil {
+	if _, err := st.PutClaim(ctx, seeded); err != nil {
 		t.Fatalf("seed the claim: %v", err)
 	}
 	for _, tc := range []struct {
@@ -210,7 +271,7 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 			write: func(*testing.T) error {
 				c := seeded
 				c.State = "napping"
-				return st.PutClaim(ctx, c)
+				return claimWritten(st.PutClaim(ctx, c))
 			},
 			class: fault.Permanent, sqlstate: "23514", constraint: "claims_state_check",
 		},
@@ -219,7 +280,7 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 			write: func(*testing.T) error {
 				c := tmuxClaim("legion-LEGION-209-tester")
 				c.Role, c.BootTokenHash = claim.RoleTester, seeded.BootTokenHash
-				return st.PutClaim(ctx, c)
+				return claimWritten(st.PutClaim(ctx, c))
 			},
 			class: fault.Permanent, sqlstate: "23505", constraint: "claims_boot_token_hash",
 		},
@@ -228,7 +289,7 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 			write: func(t *testing.T) error {
 				c := seeded
 				c.State = supervise.StateWorking
-				return readOnlyStore(t, st).PutClaim(ctx, c)
+				return claimWritten(readOnlyStore(t, st).PutClaim(ctx, c))
 			},
 			class: fault.Transient, sqlstate: "25006",
 		},
@@ -238,7 +299,7 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 				if _, err := st.Pool().Exec(ctx, `alter table claims drop column leak_check_cause`); err != nil {
 					t.Fatalf("take the column away: %v", err)
 				}
-				return st.PutClaim(ctx, seeded)
+				return claimWritten(st.PutClaim(ctx, seeded))
 			},
 			class: fault.Transient, sqlstate: "42703",
 		},
@@ -282,7 +343,7 @@ func intColumnWrites(ctx context.Context, token claim.Token) map[string]intColum
 		return func(st *Store, value int) error {
 			c := tmuxClaim(token)
 			set(&c, value)
-			return st.PutClaim(ctx, c)
+			return claimWritten(st.PutClaim(ctx, c))
 		}
 	}
 	deliveryWrite := func(set func(*supervise.Delivery, int)) intColumnWrite {
@@ -297,6 +358,7 @@ func intColumnWrites(ctx context.Context, token claim.Token) map[string]intColum
 		"claims.deaths":                         claimWrite(func(c *supervise.Claim, v int) { c.Budgets.Deaths = v }),
 		"claims.prompt_failures":                claimWrite(func(c *supervise.Claim, v int) { c.Budgets.PromptFailures = v }),
 		"claims.prompt_retires":                 claimWrite(func(c *supervise.Claim, v int) { c.Budgets.PromptRetires = v }),
+		"claims.architect_exit_streak":          claimWrite(func(c *supervise.Claim, v int) { c.ArchitectExitStreak = v }),
 		"claims.uncertain_streak":               claimWrite(func(c *supervise.Claim, v int) { c.UncertainStreak = v }),
 		"claims.plugin_contract":                claimWrite(func(c *supervise.Claim, v int) { c.PluginContract = v }),
 		"claims.plugin_relaunch_for":            claimWrite(func(c *supervise.Claim, v int) { c.PluginRelaunchFor = v }),
@@ -316,7 +378,7 @@ func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T
 	st := migratedStore(t)
 	token := claim.Token("legion-LEGION-209-implementer")
 	seeded := tmuxClaim(token)
-	if err := st.PutClaim(ctx, seeded); err != nil {
+	if _, err := st.PutClaim(ctx, seeded); err != nil {
 		t.Fatalf("seed the claim: %v", err)
 	}
 	rows, err := st.Pool().Query(ctx, `select table_name, column_name, data_type from information_schema.columns

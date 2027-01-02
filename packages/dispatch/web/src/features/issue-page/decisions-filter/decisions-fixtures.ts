@@ -7,7 +7,7 @@ import type {
   DecisionLink,
   IssueDecisions,
   IssueDetails,
-} from "../../../api/types";
+} from "@legion/contracts";
 import { decision, KEY, type MadeDecision } from "../../decision-card/decision-fixture";
 import type { TreeNode } from "../issue-tree";
 import type { NodeType } from "../page-words";
@@ -77,7 +77,7 @@ export function issueDetails(): IssueDetails {
     progress: { children: null, tasks: null },
     project: "CORE",
     rank: "U",
-    referenced_by_count: 0,
+    referenced_by_count: null,
     repo: null,
     resolved_repo: null,
     route: null,

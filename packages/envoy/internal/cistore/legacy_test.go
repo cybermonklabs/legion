@@ -84,7 +84,7 @@ func putHeadGatedRecord(t *testing.T, s *Store, h head, lastEventAt int64, edit 
 			"build": {Name: "build", CheckRunID: 700, URL: "https://example-host/runs/700", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z"},
 		},
 		Suites: map[string]Suite{
-			"9001": {ID: "9001", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z"},
+			"9001": {ID: "9001", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z", LatestRuns: countedNoRuns},
 		},
 		LastEventAt: lastEventAt,
 		Generation:  2,
@@ -138,6 +138,7 @@ func legacyFake() *clocktest.Fake {
 
 // If this test fails because it is brittle, delete it.
 func TestAHeadGatedListenersUnsettledRecordPastTheGraceIsNotSettled(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := legacyFake()
@@ -176,6 +177,7 @@ func TestAHeadGatedListenersUnsettledRecordPastTheGraceIsNotSettled(t *testing.T
 
 // If this test fails because it is brittle, delete it.
 func TestANewCheckRunOnAHeadGatedRecordSettlesItOnce(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := legacyFake()
@@ -216,6 +218,7 @@ func TestANewCheckRunOnAHeadGatedRecordSettlesItOnce(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAHeadGatedRecordInsideTheGraceSettles(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := legacyFake()
@@ -236,6 +239,7 @@ func TestAHeadGatedRecordInsideTheGraceSettles(t *testing.T) {
 }
 
 func TestAStampedRecordPendingAcrossARestartSettles(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := legacyFake()
@@ -259,6 +263,7 @@ func TestAStampedRecordPendingAcrossARestartSettles(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestTheHeldBacklogIsCountedAndLoggedOnce(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := legacyFake()

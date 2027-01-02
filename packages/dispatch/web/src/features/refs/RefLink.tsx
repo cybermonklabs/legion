@@ -10,20 +10,24 @@ import {
 import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { dispatchOrigins, hereHref } from "../../api/origins";
-import { StatusGlyph } from "../../components/StatusGlyph";
+import { StatusGlyph } from "../../components/list/status";
 import { borderDefault } from "../../theme/shell-classes";
 import { isDocumentBlock } from "./block-reference";
 import type { TextExtent } from "./code-ranges";
+import { fileAtVersion } from "./file-address";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
 import { showReferenceEllipsis } from "./reference-punctuation";
+import { useOpensVersion } from "./reference-queries";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
   issueOfRoute,
+  namedWithoutPage,
   nodeRouteFromHref,
+  parseNodeReference,
   referenceHref,
   referenceRouteFromHref,
   shortForm,
@@ -34,6 +38,7 @@ import {
   SearchHighlightClassName,
 } from "./search-highlight";
 import { readTextReferences, type TextReference, type TextReferenceFacts } from "./text-references";
+import type { HoldsTreeRow } from "./tree-row-words";
 
 export interface WordStretch {
   readonly start: number;
@@ -53,20 +58,27 @@ export interface ReferenceAnchor {
   readonly reads: ReferenceReading;
   readonly address: boolean;
   readonly marked: readonly WordStretch[];
+  readonly nativeHref?: string;
+  readonly holdsPicture: boolean;
   readonly wordsKept: boolean;
 }
 
-export const pictureThumbnailClassName = `not-prose inline-block h-10 w-10 shrink-0 rounded border object-cover align-middle ${borderDefault}`;
+export const pictureThumbnailClassName = `not-prose inline-block h-10 w-10 shrink-0 rounded-md border object-cover align-middle ${borderDefault}`;
 
 export interface ReferenceLinking {
   readonly facts: TextReferenceFacts;
   readonly cited: ReadonlySet<string>;
 }
 
+type ReadAuthoredAttributes = (anchor: Element) => ReadonlyMap<string, string> | undefined;
+
 export function RefLink({
   address,
   anchor,
+  holdsPicture = false,
   marked = NO_STRETCHES,
+  nativeHref,
+  readAuthoredAttributes,
   reads,
   route,
   text,
@@ -74,7 +86,10 @@ export function RefLink({
 }: {
   address: boolean;
   anchor?: HTMLElement;
+  holdsPicture?: boolean;
   marked?: readonly WordStretch[];
+  nativeHref?: string;
+  readAuthoredAttributes?: ReadAuthoredAttributes;
   reads: ReferenceReading;
   route: DispatchReferenceRoute;
   text: string;
@@ -82,28 +97,38 @@ export function RefLink({
 }): ReactNode {
   const held = useContext(ReferenceReadsHeld);
   const target = useReferenceTarget(route, { text: false });
-  const { known, missing, picture, status, title } = target;
+  const { known, picture, status, title } = target;
+  const opensVersion = useOpensVersion(
+    target.missing && reads === "words" && !holdsPicture ? route : undefined
+  );
+  const missing = target.missing && !opensVersion;
   const documentBlock = isDocumentBlock(route);
   const label = useReferenceLabel(
-    reads === "words" && !documentBlock ? undefined : route,
+    holdsPicture || (reads === "words" && !documentBlock) ? undefined : route,
     target,
     address
   );
-  const href = useReferenceHref(route);
+  const canonicalHref = useReferenceHref(route);
+  const href = nativeHref ?? canonicalHref;
+  const paintedAttributes =
+    missing && anchor !== undefined ? readAuthoredAttributes?.(anchor) : undefined;
   useLayoutEffect(() => {
-    if (anchor instanceof HTMLAnchorElement && href !== undefined && !missing) {
+    if (anchor === undefined) return;
+    if (missing) {
+      return unlinkMissingReference(
+        anchor,
+        readAuthoredAttributes,
+        paintedAttributes !== undefined
+      );
+    }
+    if (anchor instanceof HTMLAnchorElement && href !== undefined) {
       anchor.setAttribute("href", href);
     }
-  }, [anchor, href, missing]);
-  useLayoutEffect(() => {
-    if (anchor === undefined || !missing) {
-      return;
-    }
-    return unlinkMissingReference(anchor);
-  }, [anchor, missing]);
+  }, [anchor, href, missing, paintedAttributes, readAuthoredAttributes]);
   const wordedMarked = useContext(WordedLinksMarked);
   const issueKey = issueOfRoute(route);
   const issue: IssueMark | undefined =
+    holdsPicture ||
     issueKey === undefined ||
     missing ||
     title === undefined ||
@@ -123,7 +148,7 @@ export function RefLink({
         : issueKey !== undefined
           ? (issue?.key ?? text)
           : (label.text ?? text);
-  const endsInEllipsis = (drawnText ?? text).endsWith("…");
+  const endsInEllipsis = !holdsPicture && (drawnText ?? text).endsWith("…");
   useLayoutEffect(() => {
     if (anchor === undefined || !endsInEllipsis) return;
     return () => showReferenceEllipsis(anchor, false);
@@ -150,6 +175,7 @@ export function RefLink({
     anchor.setAttribute("aria-label", issueLabel);
     return () => anchor.removeAttribute("aria-label");
   }, [anchor, issueLabel]);
+  if (holdsPicture) return null;
   return (
     <>
       {held || picture === undefined || picture === failedPicture ? null : (
@@ -255,9 +281,19 @@ function markedWords(text: string, marked: readonly WordStretch[]): ReactNode {
   return drawn;
 }
 
-const LINK_ATTRIBUTES = ["href", "data-dispatch-ref", "data-dispatch-href", "data-markdown-link"];
+const LINK_ATTRIBUTES = [
+  "href",
+  "data-dispatch-ref",
+  "data-dispatch-href",
+  "data-dispatch-authored-link",
+  "data-markdown-link",
+];
 
-function unlinkMissingReference(anchor: HTMLElement): () => void {
+function unlinkMissingReference(
+  anchor: HTMLElement,
+  readAuthoredAttributes: ReadAuthoredAttributes | undefined,
+  wasPainted: boolean
+): () => void {
   const saved = LINK_ATTRIBUTES.flatMap((name) => {
     const value = anchor.getAttribute(name);
     return value === null ? [] : [[name, value] as const];
@@ -270,8 +306,17 @@ function unlinkMissingReference(anchor: HTMLElement): () => void {
   anchor.setAttribute("data-dispatch-missing", reference);
   return () => {
     anchor.removeAttribute("data-dispatch-missing");
-    for (const [name, value] of saved) {
-      anchor.setAttribute(name, value);
+    const current = readAuthoredAttributes?.(anchor);
+    if (current === undefined && !wasPainted) {
+      for (const [name, value] of saved) {
+        if (!anchor.hasAttribute(name)) anchor.setAttribute(name, value);
+      }
+      return;
+    }
+    for (const name of LINK_ATTRIBUTES) {
+      const value = current?.get(name);
+      if (value === undefined) anchor.removeAttribute(name);
+      else anchor.setAttribute(name, value);
     }
   };
 }
@@ -286,10 +331,6 @@ function linkPassReads(node: Node, root: Node): boolean {
     current = current.parentNode;
   }
   return true;
-}
-
-function namedWithoutPage(route: DispatchReferenceRoute): boolean {
-  return route.kind === "person";
 }
 
 function linksReference(reference: TextReference, cited: ReadonlySet<string>): boolean {
@@ -530,7 +571,10 @@ function portalHost(
   return { host: opening, wordsKept: true };
 }
 
-export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
+export function collectReferenceAnchors(
+  root: HTMLElement,
+  holdsTreeRow?: HoldsTreeRow
+): ReferenceAnchor[] {
   const appOrigins = dispatchOrigins();
   const targets: ReferenceAnchor[] = [];
   const anchors = Array.from(
@@ -544,13 +588,25 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     }
     const text = anchor.textContent ?? "";
     const bare = anchor.getAttribute("data-dispatch-bare");
+    const holdsPicture =
+      anchor.querySelector("img, [data-dispatch-picture], [data-dispatch-doc-picture]") !== null;
     const textUrl = wordsAreAddress(text, href);
-    const route = textUrl
-      ? referenceRouteFromHref(href, appOrigins)
-      : nodeRouteFromHref(href, appOrigins);
+    // DISPATCH_TEXT_REFERENCES: a path or a fragment alone in a word link names no page. A query
+    // alone selects something on the page that shows the link, so it names that page.
+    const base = holdsPicture || href.startsWith("?") ? anchor.baseURI : appOrigins[0];
+    const route =
+      textUrl && !holdsPicture
+        ? referenceRouteFromHref(href, appOrigins)
+        : nodeRouteFromHref(href, appOrigins, base);
     if (route === undefined) {
       if (href.startsWith("dispatch://")) {
         anchor.replaceWith(...anchor.childNodes);
+        continue;
+      }
+      const file = fileAtVersion(href);
+      if (file !== undefined) {
+        anchor.setAttribute("data-dispatch-href", href);
+        anchor.setAttribute("href", file.link);
         continue;
       }
       const shown = anchor.getAttribute("href") ?? "";
@@ -560,35 +616,79 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       }
       continue;
     }
-    const reads = referenceReading({
-      address: href,
-      party: isPartyRoute(route),
-      words: bare === null ? text : undefined,
-      wordsFormatting: formatting[position],
-    });
+    const reads = holdsPicture
+      ? "words"
+      : referenceReading({
+          address: href,
+          party: isPartyRoute(route),
+          words: bare === null ? text : undefined,
+          wordsFormatting: formatting[position],
+        });
     const reference = buildDispatchReference(route);
     const marked = markedStretches(anchor);
     const path = referenceHref(route);
-    if (path === undefined && (reads === "words" || !namedWithoutPage(route))) {
+    const inTree =
+      (route.kind === "requirement" || route.kind === "check") &&
+      holdsTreeRow?.(reference) === true;
+    if (path === undefined && !inTree && (reads === "words" || !namedWithoutPage(route))) {
       anchor.replaceWith(...anchor.childNodes);
       continue;
     }
+    let authoredDestination: URL | undefined;
+    if (path !== undefined && reads === "words" && !href.startsWith("dispatch://")) {
+      const authored = new URL(href, base);
+      const rendered = new URL(path, anchor.baseURI);
+      if (authored.search !== rendered.search || authored.hash !== rendered.hash) {
+        authoredDestination = authored;
+      }
+    }
+    const nativeHref =
+      authoredDestination === undefined
+        ? undefined
+        : `${authoredDestination.pathname}${authoredDestination.search}${authoredDestination.hash}`;
     let link: HTMLElement = anchor;
-    if (path === undefined) {
+    if (path === undefined && inTree) {
+      anchor.removeAttribute("href");
+      anchor.setAttribute("data-dispatch-ref", reference);
+      anchor.setAttribute("role", "link");
+      anchor.setAttribute("tabindex", "0");
+      anchor.classList.add("cursor-pointer");
+      anchor.addEventListener("keydown", (event: KeyboardEvent) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        anchor.click();
+      });
+    } else if (path === undefined) {
       link = document.createElement("span");
       link.append(...anchor.childNodes);
       anchor.replaceWith(link);
     } else {
-      anchor.setAttribute("href", path);
+      anchor.setAttribute("href", nativeHref ?? path);
       anchor.setAttribute("data-dispatch-ref", reference);
+      if (reads === "words") {
+        const canonicalRoute = parseNodeReference(reference);
+        const quoteHref =
+          authoredDestination?.href ??
+          (canonicalRoute !== undefined && referenceHref(canonicalRoute) === path
+            ? reference
+            : new URL(href, base).href);
+        anchor.setAttribute("data-dispatch-authored-link", quoteHref);
+      } else {
+        anchor.removeAttribute("data-dispatch-authored-link");
+      }
     }
-    const { host, wordsKept } = portalHost(link, reads === "words");
+    const { host, wordsKept } = holdsPicture
+      ? { host: link, wordsKept: true }
+      : portalHost(link, reads === "words");
     targets.push({
       address: bare === null || bare === "address",
       anchor: link,
       host,
+      holdsPicture,
       key: `${reference}:${targets.length}`,
       marked,
+      nativeHref,
       reads,
       route,
       text,

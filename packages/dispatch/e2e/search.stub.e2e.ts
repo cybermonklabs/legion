@@ -20,6 +20,7 @@ import {
   searchTerm,
   seedSearchFixture,
 } from "./search";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
 const ownerSearchTerm = "conversation";
@@ -45,6 +46,8 @@ const phoneTest = stubbed(async () => {
     selected: ["On the chart table"],
     text: "Keep the astrolabe on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and the instrument's serial number, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port.",
   });
+  await searchable(searchTerm, "ask", ask.id);
+  await markIssuesRead([fixture.commentIssueKey]);
   return fixture;
 });
 
@@ -86,6 +89,10 @@ phoneTest(
     const dialog = page.getByRole("dialog", { name: "Search" });
     const options = dialog.getByRole("option");
     const hits = 4;
+    await expect(
+      dialog.getByTestId("search-degraded"),
+      "the palette's second answer has come"
+    ).toBeVisible();
     await expect(options).toHaveCount(hits);
     await expect(dialog.getByRole("option", { name: /^issue / })).toHaveCount(1);
     await expect(dialog.getByRole("option", { name: /^ask / })).toContainText(
@@ -106,7 +113,7 @@ phoneTest(
     await expect(page).toHaveURL(
       new RegExp(`/issues/${scene.commentIssueKey}/comments/${scene.commentID}$`)
     );
-    const conversation = page.getByRole("region", { name: "Conversation" });
+    const conversation = page.getByRole("region", { includeHidden: true, name: "Conversation" });
     await expect(conversation).toBeVisible();
     const thread = page.getByRole("dialog", { name: "Thread" });
     await expect(thread.getByText("Move the astrolabe diagram.")).toBeVisible();

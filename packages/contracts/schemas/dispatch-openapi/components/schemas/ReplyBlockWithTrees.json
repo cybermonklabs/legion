@@ -20,8 +20,18 @@
     "occurrence": {
       "type": "integer"
     },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "quote": {
       "type": "string"
+    },
+    "quote_withheld": {
+      "description": "True where the reply quotes words that this answer leaves out, because the post they are of was deleted or because the caller does not see the project that they name. The thread is then one that a list of threads with person=in holds.",
+      "type": "boolean"
     },
     "ref": {
       "type": "string"

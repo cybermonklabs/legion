@@ -1,17 +1,4 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the hover-intent sites below need a pointer event user-event cannot send (a pointerType, a held button, a relatedTarget), and `scroll` has no user-event form at all.
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { type ReactNode, useEffect, useRef } from "react";
-import { Link, MemoryRouter } from "react-router-dom";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { displayTree } from "../../__tests__/display-trees";
-import { graphNodeFields } from "../../__tests__/graph-fixture";
-import { pressAsInputMethod } from "../../__tests__/input-method-keys";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { statesOf } from "../../__tests__/registry-states";
-import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
 import type {
   AskRead,
   BlockPin,
@@ -19,12 +6,35 @@ import type {
   GraphReferences,
   IssueDetails,
   IssueReferenceSummary,
-} from "../../api/types";
+} from "@legion/contracts";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@legion/design/ui";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: the hover-intent sites below need a pointer event user-event cannot send (a pointerType, a held button, a relatedTarget), and `scroll` has no user-event form at all.
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { type ReactNode, useEffect, useRef } from "react";
+import { Link, MemoryRouter } from "react-router-dom";
+import { commentDeliveryFields, movedMessage } from "../../__tests__/comment-fixture";
+import { displayTree } from "../../__tests__/display-trees";
+import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { pressAsInputMethod } from "../../__tests__/input-method-keys";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import {
+  answerQuestionOf,
+  NAMED_ASK,
+  NAMED_DOCUMENT,
+  NAMED_QUESTION,
+} from "../../__tests__/question-answers";
+import { statesOf } from "../../__tests__/registry-states";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api } from "../../api/client";
+import { issueQuery } from "../../api/queries";
+import { AnchoredPanel } from "../../components/AnchoredPanel";
+import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../../lib/ref-preview-card";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
 import { MarkdownBody } from "./MarkdownBody";
-import { warmMarkdownRenderer } from "./markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";
-import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./ref-preview-card";
 import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
 import { referenceTriggerProps } from "./reference-trigger";
 import { shortForm } from "./routes";
@@ -72,7 +82,7 @@ function issue(key: string, title: string): IssueDetails {
     priority_from: null,
     project: "CORE",
     rank: "U",
-    referenced_by_count: 0,
+    referenced_by_count: null,
     route: null,
     repo: null,
     resolved_repo: null,
@@ -144,7 +154,11 @@ test("the card opens only after the hover delay, loads populated, and closes whe
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS - 1);
     });
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-    expect(getIssue).toHaveBeenCalledWith("CORE-1", { artifacts: "documents", versions: "latest" });
+    expect(getIssue).toHaveBeenCalledWith("CORE-1", {
+      artifacts: "documents",
+      referenced_by_count: "none",
+      versions: "latest",
+    });
 
     act(() => {
       jest.advanceTimersByTime(1);
@@ -275,9 +289,12 @@ test("the issue preview draws and reads references from the excerpt, not the who
   }
 });
 
-test.each([true, false])(
-  "a preview with stored tree=%s keeps a short link and the reference after its long URL",
-  async (stored) => {
+test.each([
+  ["a", true],
+  ["no", false],
+] as const)(
+  "a preview with %s stored tree keeps a short link and the reference after its long URL",
+  async (_tree, stored) => {
     const markdown =
       `[brief](https://example.invalid/${"a".repeat(600)}) see CORE-2.\n\n` +
       `${"padding ".repeat(128)} Only outside the excerpt: CORE-9.`;
@@ -477,6 +494,129 @@ test("a hover that ends before the delay, a touch pointer, or a held button neve
   }
 });
 
+test("a reference the page brings under a still pointer reads nothing and opens no card until the pointer moves on it", () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const view = render(<Harness />);
+  try {
+    const first = screen.getByRole("link", { name: "first" });
+    const second = screen.getByRole("link", { name: "second" });
+    const left = { clientX: 40, clientY: 60, pointerType: "mouse" };
+    fireEvent.pointerMove(document.body, left);
+    fireEvent.pointerOver(first, left);
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS * 2);
+    });
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(getIssue).not.toHaveBeenCalled();
+
+    fireEvent.pointerOut(first, { ...left, relatedTarget: document.body });
+    fireEvent.pointerMove(document.body, { ...left, clientX: 41 });
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(getIssue).not.toHaveBeenCalled();
+
+    fireEvent.pointerOver(first, { ...left, clientX: 41 });
+    fireEvent.pointerMove(first, { ...left, clientX: 42 });
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(first).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);
+    expect(getIssue.mock.calls.map(([key]) => key)).toEqual(["CORE-1"]);
+
+    const onSecond = { ...left, clientY: 90 };
+    fireEvent.pointerOut(first, { ...onSecond, relatedTarget: second });
+    fireEvent.pointerOver(second, { ...onSecond, relatedTarget: first });
+    fireEvent.pointerMove(second, onSecond);
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(second).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+const STILL_POINTER = { clientX: 40, clientY: 60, pointerType: "mouse" };
+
+function bringUnderAStillPointer(place: HTMLElement): void {
+  fireEvent.pointerMove(document.body, STILL_POINTER);
+  fireEvent.pointerOver(place, STILL_POINTER);
+}
+
+test("a reference the page brings under a still pointer opens its card when the pointer moves from one part of it to another", () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const view = render(
+    <Harness>
+      <Link to="/issues/CORE-2" {...referenceTriggerProps({ key: "CORE-2", kind: "issue" })}>
+        <span>CORE-2</span>
+        <span>its title</span>
+      </Link>
+    </Harness>
+  );
+  try {
+    const key = screen.getByText("CORE-2");
+    const title = screen.getByText("its title");
+    bringUnderAStillPointer(key);
+    const onTitle = { ...STILL_POINTER, clientX: 90 };
+    fireEvent.pointerOut(key, { ...onTitle, relatedTarget: title });
+    fireEvent.pointerOver(title, { ...onTitle, relatedTarget: key });
+    fireEvent.pointerMove(title, onTitle);
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(title.closest("a")).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("a card that keyboard focus opened stays open when the still pointer on its reference moves", () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const view = render(<Harness />);
+  try {
+    const first = screen.getByRole("link", { name: "first" });
+    bringUnderAStillPointer(first);
+    act(() => {
+      first.focus();
+    });
+    const card = screen.getByRole("tooltip");
+    fireEvent.pointerMove(first, { ...STILL_POINTER, clientX: 42 });
+    expect(screen.getByRole("tooltip")).toBe(card);
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS + REF_PREVIEW_CLOSE_DELAY_MS);
+    });
+    expect(screen.getByRole("tooltip")).toBe(card);
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("a touch on a reference the page brought under a still mouse opens no card", () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const view = render(<Harness />);
+  try {
+    const first = screen.getByRole("link", { name: "first" });
+    bringUnderAStillPointer(first);
+    fireEvent.pointerMove(first, { ...STILL_POINTER, clientX: 42, pointerType: "touch" });
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS * 2);
+    });
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(getIssue).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
 const NO_HOVER_FRAME = { [NO_HOVER_PREVIEW_ATTRIBUTE]: "" };
 
 test("a reference on the issue page opens no card on hover, its keyboard focus does, and another page's hover still does", () => {
@@ -590,6 +730,165 @@ test("Escape closes the open card", async () => {
     expect(screen.getByRole("tooltip")).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("Escape closes the card of a reference in the panel that holds the focus, and reaches no other key handler", async () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const heard: string[] = [];
+  const view = render(
+    // biome-ignore lint/a11y/noStaticElementInteractions: it stands for a page that answers keys.
+    <div data-anchored-panel="" onKeyDown={(event) => heard.push(event.key)}>
+      <Harness />
+    </div>
+  );
+  try {
+    act(() => screen.getByRole("link", { name: "first" }).focus());
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(heard).toEqual([]);
+    await user.keyboard("{Escape}");
+    expect(heard).toEqual(["Escape"]);
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("one Escape closes the card of a reference in an anchored panel, and the next one the panel", async () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const closed: string[] = [];
+  function Panel(): ReactNode {
+    const anchor = useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        <button ref={anchor} type="button">
+          Recipients
+        </button>
+        <AnchoredPanel
+          anchorRef={anchor}
+          className=""
+          label="Recipients"
+          onDismiss={(how) => closed.push(how)}
+          role="dialog"
+        >
+          <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+            cited
+          </Link>
+        </AnchoredPanel>
+      </>
+    );
+  }
+  const view = render(<Harness />);
+  view.rerender(
+    <Harness>
+      <Panel />
+    </Harness>
+  );
+  try {
+    act(() => screen.getByRole("link", { name: "cited" }).focus());
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(closed, "one Escape closed the card and the panel under it").toEqual([]);
+    await user.keyboard("{Escape}");
+    expect(closed).toEqual(["escape"]);
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("one Escape closes the card of a reference while the Define panel is open, and the next one the panel", async () => {
+  const getIssue = mockIssues();
+  const define = spyOn(api, "defineWords").mockReturnValue(new Promise(() => undefined));
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const closed: string[] = [];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const view = render(<Harness />);
+  view.rerender(
+    <Harness>
+      <QueryClientProvider client={client}>
+        <DefinePopover
+          column={{ left: 0, right: 800 }}
+          onClose={() => closed.push("define")}
+          place={{ ask_id: "ask-1" }}
+          range={document.createRange()}
+          rect={new DOMRect(40, 40, 80, 20)}
+          retryKey="d"
+          words="lease"
+        />
+      </QueryClientProvider>
+    </Harness>
+  );
+  try {
+    expect(screen.getByRole("dialog", { name: "What “lease” means" })).toBeTruthy();
+    act(() => screen.getByRole("link", { name: "first" }).focus());
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(closed, "one Escape closed the card and the Define panel").toEqual([]);
+    await user.keyboard("{Escape}");
+    expect(closed).toEqual(["define"]);
+  } finally {
+    view.unmount();
+    define.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("Escape goes to an open menu, and leaves the open card open", async () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const view = render(
+    <>
+      <Harness />
+      <Menu defaultOpen>
+        <MenuTrigger>Choices</MenuTrigger>
+        <MenuPopup aria-label="Choices">
+          <MenuItem>Copy</MenuItem>
+        </MenuPopup>
+      </Menu>
+    </>
+  );
+  try {
+    const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
+    fireEvent.pointerOver(first, { pointerType: "mouse" });
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    act(() => screen.getByRole("menuitem", { name: "Copy" }).focus());
+    await user.keyboard("{Escape}");
+    expect(
+      document.querySelector('[role="menu"]:not([data-closed])'),
+      "the open menu did not take the Escape"
+    ).toBeNull();
+    expect(
+      screen.queryByRole("tooltip"),
+      "the card took an Escape the open menu had answered"
+    ).toBeInTheDocument();
   } finally {
     view.unmount();
     getIssue.mockRestore();
@@ -1024,6 +1323,161 @@ test("a document's card shows its owner, name, latest version and text from its 
   }
 });
 
+test("a version-pinned document preview draws the version's tree with each block's server id", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(summaryWithSpec());
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    authors: [],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: "One.\n\nTwo.\n",
+    markdown_tree: {
+      content: [
+        { attrs: { blockId: "p1" }, content: [{ text: "One.", type: "text" }], type: "paragraph" },
+        { attrs: { blockId: "p2" }, content: [{ text: "Two.", type: "text" }], type: "paragraph" },
+      ],
+      type: "doc",
+    },
+    named: true,
+    number: 1,
+    summary: null,
+  });
+  const engine = loadedEngine();
+  if (engine === undefined) {
+    throw new Error("the Markdown engine did not load");
+  }
+  const drawnDocuments: ReturnType<typeof engine.draw>[] = [];
+  const drawWithTheEngine = engine.draw.bind(engine);
+  const draw = spyOn(engine, "draw").mockImplementation((tree) => {
+    const drawn = drawWithTheEngine(tree);
+    drawnDocuments.push(drawn);
+    return drawn;
+  });
+  const view = render(
+    <Harness>
+      <Link
+        to="/issues/CORE-1/artifacts/design-md?v=1"
+        {...referenceTriggerProps({
+          key: "CORE-1",
+          kind: "artifact",
+          slug: "design-md",
+          version: 1,
+        })}
+      >
+        the pinned version
+      </Link>
+    </Harness>
+  );
+  try {
+    act(() => {
+      screen.getByRole("link", { name: "the pinned version" }).focus();
+    });
+    const card = screen.getByRole("tooltip");
+    await waitFor(() => expect(card).toHaveTextContent("One. Two."));
+    expect(getArtifactVersion).toHaveBeenCalledWith("spec", 1);
+    const drawnDocument = drawnDocuments.at(-1);
+    if (drawnDocument === undefined) {
+      throw new Error("the card drew no document from the version's tree");
+    }
+    expect(drawnDocument.childCount).toBe(2);
+    expect(drawnDocument.child(0).textContent).toBe("One.");
+    expect(drawnDocument.child(0).attrs.blockId).toBe("p1");
+    expect(drawnDocument.child(1).textContent).toBe("Two.");
+    expect(drawnDocument.child(1).attrs.blockId).toBe("p2");
+  } finally {
+    view.unmount();
+    draw.mockRestore();
+    getArtifactVersion.mockRestore();
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("a document card changes its versioned text without reading its summary again", async () => {
+  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
+    id: "doc-9",
+    kind: "doc",
+    latest_version: 4,
+    name: "Runbook.md",
+    project: "CORE",
+    slug: "runbook-md",
+  });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_id, number) => ({
+      authors: [],
+      created_at: "2026-12-01T00:00:00Z",
+      markdown: number === 2 ? "Restart the **pod** first." : "Restart the **service** first.",
+      named: false,
+      number,
+      summary: null,
+    })
+  );
+  const getArtifactText = spyOn(api, "getArtifactText");
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link
+          to="/projects/CORE/documents/runbook-md?version=2"
+          {...referenceTriggerProps({
+            kind: "document",
+            project: "CORE",
+            slug: "runbook-md",
+            version: 2,
+          })}
+        >
+          second version
+        </Link>
+        <Link
+          to="/projects/CORE/documents/runbook-md?version=3"
+          {...referenceTriggerProps({
+            kind: "document",
+            project: "CORE",
+            slug: "runbook-md",
+            version: 3,
+          })}
+        >
+          third version
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    act(() => screen.getByRole("link", { name: "second version" }).focus());
+    const card = screen.getByRole("tooltip");
+    await waitFor(() => expect(card.querySelector("strong")?.textContent).toBe("pod"));
+    expect(card).toHaveTextContent("CORE · Runbook.md");
+    expect(card).toHaveTextContent("v4");
+    expect(card.querySelector("a")).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/runbook-md?version=2"
+    );
+
+    act(() => screen.getByRole("link", { name: "third version" }).focus());
+    expect(screen.getByRole("tooltip")).toBe(card);
+    await waitFor(() => expect(card.querySelector("strong")?.textContent).toBe("service"));
+    expect(card).not.toHaveTextContent("Restart the pod first.");
+    expect(card).toHaveTextContent("CORE · Runbook.md");
+    expect(card.querySelector("a")).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/runbook-md?version=3"
+    );
+    expect(getProjectDocumentSummary).toHaveBeenCalledTimes(1);
+    expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "runbook-md");
+    expect(getArtifactVersion.mock.calls).toEqual([
+      ["doc-9", 2],
+      ["doc-9", 3],
+    ]);
+    expect(getArtifactText).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    client.clear();
+    getArtifactText.mockRestore();
+    getArtifactVersion.mockRestore();
+    getProjectDocumentSummary.mockRestore();
+  }
+});
+
 function summaryWithSpec(): IssueReferenceSummary {
   return {
     documents: [
@@ -1106,7 +1560,7 @@ test.each([
       expect(getIssue).not.toHaveBeenCalled();
       expect(card.querySelector("a")).toHaveAttribute(
         "href",
-        "/issues/CORE-1/artifacts/design-md?v=2"
+        "/issues/CORE-1/artifacts/design-md?v=2#b-p1"
       );
     } finally {
       view.unmount();
@@ -1254,7 +1708,6 @@ test("a comment or message block's card names its item and author, a comment's p
   const message = "33333333-3333-4333-8333-333333333333";
   const getIssue = mockIssues();
   const getComment = spyOn(api, "getComment");
-  const getMessage = spyOn(api, "getMessage");
   const getIssueSummary = spyOn(api, "getIssueSummary");
   const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary");
   const getReferences = spyOn(api, "getReferences").mockImplementation((reference) =>
@@ -1378,7 +1831,6 @@ test("a comment or message block's card names its item and author, a comment's p
       { view: "node" }
     );
     expect(getComment).not.toHaveBeenCalled();
-    expect(getMessage).not.toHaveBeenCalled();
     expect(getIssue).not.toHaveBeenCalled();
     expect(getIssueSummary).not.toHaveBeenCalled();
     expect(getProjectDocumentSummary).not.toHaveBeenCalled();
@@ -1387,8 +1839,66 @@ test("a comment or message block's card names its item and author, a comment's p
     getReferences.mockRestore();
     getProjectDocumentSummary.mockRestore();
     getIssueSummary.mockRestore();
-    getMessage.mockRestore();
     getComment.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("a comment block's card reads a #id in its text against the document its parent names", async () => {
+  const comment = "11111111-1111-4111-8111-111111111111";
+  const getIssue = mockIssues();
+  const answers = answerQuestionOf("comment", comment);
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: {
+      ...graphNodeFields(),
+      block_id: "b2",
+      id: `comment/${comment}#b2`,
+      issue_key: "CORE-1",
+      kind: "block",
+      made_by: [{ id: "alice", kind: "user" }],
+      parent: {
+        id: comment,
+        kind: "comment",
+        question_document: NAMED_DOCUMENT,
+        ref: `dispatch://CORE-1/comment/${comment}`,
+      },
+      project: "CORE",
+      ref: `dispatch://CORE-1/comment/${comment}#b-b2`,
+      text: "Decide #q2 now.",
+    },
+  });
+  const view = render(
+    <Harness>
+      <Link
+        to="/"
+        {...referenceTriggerProps({
+          block: { id: "b2" },
+          id: comment,
+          key: "CORE-1",
+          kind: "comment",
+        })}
+      >
+        the comment block
+      </Link>
+    </Harness>
+  );
+  try {
+    act(() => {
+      screen.getByRole("link", { name: "the comment block" }).focus();
+    });
+    const card = screen.getByRole("tooltip");
+    await waitFor(() =>
+      expect(card.querySelector(`[data-dispatch-ref="${NAMED_ASK}"]`)?.textContent).toBe(
+        NAMED_QUESTION
+      )
+    );
+    expect(card).toHaveTextContent(`Decide ${NAMED_QUESTION} now.`);
+    expect(answers.questions.mock.calls).toEqual([["artifact", NAMED_DOCUMENT]]);
+  } finally {
+    view.unmount();
+    getReferences.mockRestore();
+    answers.restore();
     getIssue.mockRestore();
   }
 });
@@ -1703,25 +2213,27 @@ function commentRead(overrides: Partial<CommentRead["comment"]> = {}): CommentRe
 test("a comment or message card marks an edited post after its author, and a standing one not at all", async () => {
   const message = "33333333-3333-4333-8333-333333333333";
   const getIssue = mockIssues();
-  const getComment = spyOn(api, "getComment").mockResolvedValue(
-    commentRead({ edited_at: "2026-09-09T01:00:00Z" })
+  // Every message is the comment with its id, so the message's card reads the comment.
+  const getComment = spyOn(api, "getComment").mockImplementation(async (id) =>
+    id === message
+      ? {
+          comment: movedMessage({
+            author: { id: "bob", kind: "user" },
+            body: "Ship it.",
+            broadcast_id: null,
+            created_at: "2026-09-09T00:00:00Z",
+            deliveries: [],
+            ...messageCorrectionFields(),
+            id: message,
+            in_reply_to: null,
+            issue_key: "CORE-1",
+            reply_block: null,
+            target: "session:planner-session",
+          }),
+          replies: [],
+        }
+      : commentRead({ edited_at: "2026-09-09T01:00:00Z" })
   );
-  const getMessage = spyOn(api, "getMessage").mockResolvedValue({
-    message: {
-      author: { id: "bob", kind: "user" },
-      body: "Ship it.",
-      broadcast_id: null,
-      created_at: "2026-09-09T00:00:00Z",
-      deliveries: [],
-      ...messageCorrectionFields(),
-      id: message,
-      in_reply_to: null,
-      issue_key: "CORE-1",
-      reply_block: null,
-      target: "session:planner-session",
-    },
-    replies: [],
-  });
   const view = render(
     <Harness>
       <Link to="/" {...referenceTriggerProps({ id: "comment-1", key: "CORE-1", kind: "comment" })}>
@@ -1746,7 +2258,6 @@ test("a comment or message card marks an edited post after its author, and a sta
     expect(screen.getByRole("tooltip")).not.toHaveTextContent("edited");
   } finally {
     view.unmount();
-    getMessage.mockRestore();
     getComment.mockRestore();
     getIssue.mockRestore();
   }
@@ -1948,5 +2459,276 @@ test("a reference to a block a standing post never held reads as the words writt
     expect(drawn.view.container.textContent).toContain("See the second step first.");
   } finally {
     drawn.restore();
+  }
+});
+
+test("the hover card of an issue the page holds whole draws its title at once, in that shape", async () => {
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const whole = issueQuery("CORE-1", true);
+  client.setQueryData(whole.queryKey, issues["CORE-1"]);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    const card = screen.getByRole("tooltip");
+    expect(card, "the card drew its title from the read the page holds").toHaveTextContent(
+      "Design decision"
+    );
+    await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
+    expect(client.getQueryState(whole.queryKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryState(issueQuery("CORE-1").queryKey)).toBeUndefined();
+  } finally {
+    view.unmount();
+    answered.resolve(issues["CORE-1"] as IssueDetails);
+    getIssue.mockRestore();
+  }
+});
+
+test("the hover card draws the newer answer when the page's shape is the older one", async () => {
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const older = issues["CORE-1"] as IssueDetails;
+  client.setQueryData(["issue", "CORE-1", "full"], older, { updatedAt: Date.now() - 60_000 });
+  client.setQueryData(
+    ["issue", "CORE-1"],
+    { ...older, title: "Renamed since" },
+    { updatedAt: Date.now() }
+  );
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    const card = screen.getByRole("tooltip");
+    expect(card, "the card drew the older of the two answers it holds").toHaveTextContent(
+      "Renamed since"
+    );
+  } finally {
+    answered.resolve(older);
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("the hover card keeps the newer answer after an act writes both cached shapes", async () => {
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const older = { ...(issues["CORE-1"] as IssueDetails), updated_at: "2026-09-09T00:00:00Z" };
+  const newer = { ...older, title: "Renamed since", updated_at: "2026-09-09T00:05:00Z" };
+  client.setQueryData(["issue", "CORE-1", "full"], older, { updatedAt: Date.now() - 60_000 });
+  client.setQueryData(["issue", "CORE-1"], newer, { updatedAt: Date.now() - 30_000 });
+  for (const key of [
+    ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
+  ]) {
+    client.setQueryData<IssueDetails>(key, (current) =>
+      current === undefined ? undefined : { ...current, components: older.components }
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    expect(
+      screen.getByRole("tooltip"),
+      "an act that touched both entries handed the reader the older answer"
+    ).toHaveTextContent("Renamed since");
+  } finally {
+    answered.resolve(older);
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("the hover card takes the later of two answers whose moments differ only in their fraction", async () => {
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const base = issues["CORE-1"] as IssueDetails;
+  const whole = { ...base, title: "Renamed since", updated_at: "2026-09-09T00:00:00.12Z" };
+  const narrow = { ...base, updated_at: "2026-09-09T00:00:00.1Z" };
+  client.setQueryData(["issue", "CORE-1", "full"], whole, { updatedAt: Date.now() - 60_000 });
+  client.setQueryData(["issue", "CORE-1"], narrow, { updatedAt: Date.now() });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    expect(
+      screen.getByRole("tooltip"),
+      "the card took the earlier answer, ordering the moments as text"
+    ).toHaveTextContent("Renamed since");
+  } finally {
+    answered.resolve(narrow);
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("the hover card of an issue whose whole read is still in flight sends no second read", async () => {
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const pending = client.fetchQuery({
+    queryFn: () => answered.promise,
+    queryKey: ["issue", "CORE-1", "full"],
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    await act(async () => {});
+    expect(
+      getIssue.mock.calls.map(([, query]) => query),
+      "the card asked for the other shape beside a read already on its way"
+    ).toStrictEqual([]);
+    answered.resolve(issues["CORE-1"] as IssueDetails);
+    await act(async () => {
+      await pending;
+    });
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("the hover card draws the newer held title while joining the whole issue refresh", async () => {
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const whole = issueQuery("CORE-1", true);
+  const older = issues["CORE-1"] as IssueDetails;
+  client.setQueryData(whole.queryKey, older);
+  client.setQueryData(issueQuery("CORE-1").queryKey, {
+    ...older,
+    title: "Renamed since",
+    updated_at: "2026-09-09T00:05:00Z",
+  });
+  const pending = client.fetchQuery(whole);
+  const newest = { ...older, title: "Newest title", updated_at: "2026-09-09T00:10:00Z" };
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    expect(client.getQueryState(whole.queryKey)?.fetchStatus).toBe("fetching");
+    expect(getIssue).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Renamed since");
+    expect(getIssue).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      answered.resolve(newest);
+      await pending;
+    });
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("Newest title"));
+    expect(getIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    answered.resolve(newest);
+    await pending;
+    getIssue.mockRestore();
+  }
+});
+
+test("the hover card reuses a pending narrow issue read while drawing the held title", async () => {
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const held = issues["CORE-1"] as IssueDetails;
+  const whole = issueQuery("CORE-1", true);
+  client.setQueryData(whole.queryKey, held, { updatedAt: Date.now() - 60_000 });
+  const pending = client.fetchQuery(issueQuery("CORE-1"));
+  const newest = { ...held, title: "Renamed in Inbox", updated_at: "2026-09-09T00:05:00Z" };
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    expect(getIssue).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Design decision");
+    expect(getIssue).toHaveBeenCalledTimes(1);
+    expect(client.getQueryState(whole.queryKey)?.fetchStatus).toBe("idle");
+
+    await act(async () => {
+      answered.resolve(newest);
+      await pending;
+    });
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("Renamed in Inbox"));
+    expect(getIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    answered.resolve(newest);
+    await pending;
+    getIssue.mockRestore();
   }
 });

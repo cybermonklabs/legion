@@ -1,8 +1,11 @@
 package admit
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -24,8 +27,8 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 		claims := claimStore(t, pool)
 		putClaim := func(key string, state supervise.ClaimState, start, end time.Time) {
 			t.Helper()
-			if err := claims.PutClaim(context.Background(), supervise.Claim{Token: acmeToken(t, key, claim.RoleImplementer),
-				Project: acmeProjectToken(t), Tree: "ACME-1", Issue: key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
+			if _, err := claims.PutClaim(context.Background(), supervise.Claim{Token: acmeToken(t, key, claim.RoleImplementer),
+				Project: acmeProjectToken(t), Tree: "ACME-1", Issue: key, Role: claim.RoleImplementer, Generation: 1,
 				State: state, Session: "ses_implementer_" + key, LastTurnStart: start, LastTurnEnd: end}); err != nil {
 				t.Fatalf("record the implementer's claim of %s: %v", key, err)
 			}
@@ -55,19 +58,26 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 		seedGate(t, pool, record.DesignGate{Issue: "ACME-6", ArtifactID: "spec-ACME-6", LatestVersion: 1})
 		takeSlotAt(t, pool, "ACME-6", gateSince.Add(-time.Hour))
 
-		tickThrough(t, pool, ruledAdmission(t, 5, rule, silent()), "tick")
+		var logged bytes.Buffer
+		tickThrough(t, pool, ruledAdmission(t, 5, rule, slog.New(slog.NewJSONHandler(&logged, nil))), "tick")
 
-		notice, payload := tickNoticeOf(t, pool, acmeProject)
-		if notice.Slots == nil {
-			t.Fatalf("the tick notice carries no slots reading: %s", payload)
+		lines := loggedLines(t, &logged, "admission: slots reading")
+		if len(lines) != 1 {
+			t.Fatalf("the tick logged %d slots readings, want 1:\n%s", len(lines), logged.String())
+		}
+		var line struct {
+			Slots *record.SlotsReading `json:"slots"`
+		}
+		if err := json.Unmarshal(lines[0], &line); err != nil || line.Slots == nil {
+			t.Fatalf("the slots reading's log line carries no reading (%v): %s", err, lines[0])
 		}
 		oldestTurn := turnStarts["ACME-2"]
 		working, person := record.StateCount{Count: 2, Oldest: &oldestTurn}, record.StateCount{Count: 2, Oldest: &askSince}
 		waitingParent := record.StateCount{Count: 1, Oldest: &fixedNow}
 		want := record.SlotsReading{InUse: 4, Cap: 5, Working: working, Person: person, StartedWithoutSlot: waitingParent}
 		want.Line = record.SlotsLine(want)
-		if got, wanted := slotsReadingSaid(t, *notice.Slots), slotsReadingSaid(t, want); got != wanted {
-			t.Fatalf("the tick notice's slots = %s, want %s", got, wanted)
+		if got, wanted := slotsReadingSaid(t, *line.Slots), slotsReadingSaid(t, want); got != wanted {
+			t.Fatalf("the tick's slots reading = %s, want %s", got, wanted)
 		}
 	})
 }

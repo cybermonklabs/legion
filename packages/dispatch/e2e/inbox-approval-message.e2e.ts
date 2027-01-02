@@ -14,8 +14,14 @@ import {
 import { holdFirstRequest } from "./editor";
 import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import {
+  inboxPane,
+  openFootConversation,
+  paneScroller,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
+import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -32,6 +38,11 @@ const INBOX = "/?assignee=everyone";
 function inboxAt(askId: string): string {
   return `/?item=${askId}&assignee=everyone`;
 }
+
+const QUESTION = "[data-ask-question]";
+
+const FOOT = "[data-held-foot]";
+const NOTE = { name: "Note (optional)" } as const;
 
 function documentRead(artifactId: string): RegExp {
   return new RegExp(`/api/v1/artifacts/${artifactId}$`, "u");
@@ -170,7 +181,7 @@ test("the reading pane draws the request's whole question as markdown above the 
     await page.goto(INBOX);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.askId);
 
-    const question = pane.getByTestId("pane-approval-question");
+    const question = pane.locator(QUESTION);
     await expect(question).toContainText(`Approve ${seed.specName} (version 1)? ${RICH_OPENING}`);
     await expect(question.getByRole("listitem")).toHaveText(RICH_STEPS);
     await expect(question.getByRole("link", { name: RICH_LINK_TEXT })).toHaveAttribute(
@@ -179,16 +190,16 @@ test("the reading pane draws the request's whole question as markdown above the 
     );
     await expect(question).toContainText(RICH_CLOSING);
 
-    await expect(paneScroller(page).getByTestId("pane-approval-question")).toHaveCount(1);
+    await expect(paneScroller(page).locator(QUESTION)).toHaveCount(1);
     const drawn = pane.getByRole("region", { name: "Document version 1" });
     await expect(drawn).toBeVisible();
-    const questionFirst = await drawn.evaluate((version) => {
-      const block = document.querySelector('[data-testid="pane-approval-question"]');
+    const questionFirst = await drawn.evaluate((version, selector) => {
+      const block = document.querySelector(`[data-testid="inbox-pane"] ${selector}`);
       if (block === null) {
         throw new Error("the pane drew no approval question beside the document it drew");
       }
       return (block.compareDocumentPosition(version) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-    });
+    }, QUESTION);
     expect(questionFirst).toBe(true);
   } finally {
     await alice.close();
@@ -207,9 +218,9 @@ test("the approval question stands while the document's skeleton does", async ({
 
     const opening = pane.getByRole("status", { name: `Opening ${seed.specName}` });
     await expect(opening).toBeVisible();
-    const question = pane.getByTestId("pane-approval-question");
+    const question = pane.locator(QUESTION);
     await expect(question).toHaveText(seed.question);
-    await expect(paneScroller(page).getByTestId("pane-approval-question")).toHaveCount(1);
+    await expect(paneScroller(page).locator(QUESTION)).toHaveCount(1);
     await expect(opening).toBeVisible();
     await expect(pane.getByRole("region", { name: /^Document version/u })).toHaveCount(0);
 
@@ -247,10 +258,54 @@ test("an approval whose document cannot be read falls back to the card, which dr
 
     const card = pane.getByTestId(`ask-${seed.askId}`);
     await expect(card).toBeVisible();
-    await expect(pane.getByTestId("pane-approval-question")).toHaveCount(0);
+    await expect(pane.locator(QUESTION)).toHaveCount(1);
     await expect(card.getByText(FALLBACK_MARK)).toHaveCount(1);
     await expect(pane.getByText(FALLBACK_MARK)).toHaveCount(1);
     await expect(page.getByText(FALLBACK_MARK)).toHaveCount(2);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the document read is refused through the client's own retries before the failure is drawn.
+test("an approval whose document cannot be read says so with Retry, keeps no room for the unread document, and Retry draws it", async ({
+  browser,
+}) => {
+  const seed = await seedApproval(FALLBACK_SUMMARY);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const pane = inboxPane(page);
+    const refusedRead = `**/api/v1/artifacts/${seed.artifactId}`;
+    await page.route(refusedRead, (route) =>
+      route.fulfill({
+        body: JSON.stringify({
+          code: "DOC_SERVICE_UNAVAILABLE",
+          error: "document service is unavailable",
+        }),
+        contentType: "application/json",
+        status: 500,
+      })
+    );
+    await page.goto(inboxAt(seed.askId));
+
+    const card = pane.getByTestId(`ask-${seed.askId}`);
+    const failure = card.getByRole("alert").filter({ hasText: "Could not open spec.md." });
+    const retry = failure.getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible();
+    const held = await card.locator("[data-approval-held]").boundingBox();
+    const failed = await failure.boundingBox();
+    expect(held, "the card draws the box the document stands in").not.toBeNull();
+    expect(failed, "the card draws the failure").not.toBeNull();
+    expect(
+      (held?.height ?? 0) - (failed?.height ?? 0),
+      "the box under the question keeps no room for the document it could not read"
+    ).toBeLessThan(40);
+
+    await page.unroute(refusedRead);
+    await retry.click();
+    await expect(pane.getByRole("region", { name: "Document version 1" })).toBeVisible();
+    await expect(failure).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -267,7 +322,7 @@ test("a request naming the spec and the Verification document names both above t
     await page.goto(inboxAt(seed.askId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.askId);
 
-    const question = pane.getByTestId("pane-approval-question");
+    const question = pane.locator(QUESTION);
     await expect(question).toHaveText(seed.question);
     await expect(question).toContainText("verification.md (version 1)");
 
@@ -314,10 +369,12 @@ test("the reading-pane row for an approval request with replies on its ask: each
     await page.goto(inboxAt(seed.askId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.askId);
 
-    const question = pane.getByTestId("pane-approval-question");
+    const question = pane.locator(QUESTION);
     await expect(question).toHaveText(seed.question);
 
-    const thread = paneScroller(page).getByTestId(`thread-${seed.askId}`);
+    const foot = pane.locator(FOOT);
+    await openFootConversation(foot);
+    const thread = foot.getByTestId(`thread-${seed.askId}`).locator("[data-foot-replies]");
     await expect(thread.getByText(PERSON_REPLY, { exact: true })).toBeVisible();
     await expect(thread.getByText(AGENT_REPLY, { exact: true })).toBeVisible();
 
@@ -325,25 +382,24 @@ test("the reading-pane row for an approval request with replies on its ask: each
     await expect(drawn).toBeVisible();
     expect(
       await drawnInOrder(page, [
-        '[data-testid="pane-approval-question"]',
-        `[data-testid="thread-${seed.askId}"]`,
+        QUESTION,
         '[aria-label="Document version 1"]',
+        `${FOOT} [data-testid="thread-${seed.askId}"] [data-foot-replies]`,
+        `${FOOT} [data-held-foot-box]`,
       ])
     ).toBe(true);
 
-    const box = thread.getByRole("textbox", { name: "Reply" });
+    const box = foot.getByRole("textbox", NOTE);
     await expect(box).toBeVisible();
     await box.fill(READER_REPLY);
-    await thread.getByRole("button", { exact: true, name: "Reply" }).click();
+    await foot.getByRole("button", { exact: true, name: "Reply" }).click();
     await expect(thread.getByText(READER_REPLY, { exact: true })).toBeVisible();
     await expect(box).toHaveValue("");
     await expect
       .poll(async () => ((await getAsk(seed.askId)).replies ?? []).map((reply) => reply.body))
       .toEqual([PERSON_REPLY, AGENT_REPLY, READER_REPLY]);
 
-    await expect(
-      pane.locator("header").getByRole("button", { exact: true, name: "Approve" })
-    ).toBeVisible();
+    await expect(foot.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(drawn).toBeVisible();
   } finally {
     await alice.close();
@@ -358,13 +414,15 @@ test("a reply typed in the approval pane and not sent is not read as a reply to 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await page.goto(inboxAt(seed.askId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.askId);
-    const thread = paneScroller(page).getByTestId(`thread-${seed.askId}`);
+    const foot = inboxPane(page).locator(FOOT);
+    await openFootConversation(foot);
+    const thread = foot.getByTestId(`thread-${seed.askId}`).locator("[data-foot-replies]");
     await expect(thread.getByText(PERSON_REPLY, { exact: true })).toBeVisible();
     const draft = "A reply I have not sent yet.";
-    const box = thread.getByRole("textbox", { name: "Reply" });
+    const box = foot.getByRole("textbox", NOTE);
     await box.fill(draft);
     await expect(box).toHaveValue(draft);
     const unsent = async () => {
@@ -373,12 +431,12 @@ test("a reply typed in the approval pane and not sent is not read as a reply to 
       await expect(page.getByText(/opened again before you sent your reply/)).toHaveCount(0);
     };
 
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH - 1 });
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await selectRow(page, seed.askId);
     await expect(box, "the reading view's reply box holds the draft").toHaveValue(draft);
     await unsent();
 
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await navigateInApp(page, `/issues/${seed.issueKey}`);
     await peekTrigger(page).click();
     const card = drawer(page).getByTestId(`ask-${seed.askId}`);

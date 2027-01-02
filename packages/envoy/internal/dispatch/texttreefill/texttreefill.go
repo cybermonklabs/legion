@@ -1,6 +1,7 @@
 package texttreefill
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -34,6 +35,8 @@ const (
 var fillWorkers = min(2, max(1, runtime.GOMAXPROCS(0)-1))
 
 const fillChunk = 50
+
+const fillWindow = "30 days"
 
 var fillBatch = 1000
 
@@ -56,10 +59,8 @@ func newPacer(c clock.Clock, logger *slog.Logger) pacer {
 
 const (
 	kindComment     = "comment"
-	kindMessage     = "message"
 	kindBroadcast   = "broadcast"
 	kindAsk         = "ask"
-	kindVersion     = "version"
 	kindReview      = "review"
 	kindResult      = "result"
 	kindComponent   = "component"
@@ -71,9 +72,15 @@ const (
 	kindFinding     = graphstore.KindLensBlock
 )
 
+const kindMessage = "message"
+
+const versionKindOfOlderBuilds = "version"
+
 type treeSource struct {
 	kind                                                     string
-	columns, from, filter                                    string
+	row                                                      string
+	texts                                                    []string
+	from, walk, written, take                                string
 	key, after                                               string
 	pair                                                     bool
 	scan                                                     func(rows pgx.Rows) (owner, id string, texts []string, err error)
@@ -96,22 +103,24 @@ func nodeSource(kind string) treeSource {
 	}
 	keys := `array[` + strings.Join(quoted, ",") + `]::text[]`
 	texts := `array(select held.value from jsonb_each_text(stored.attributes) held where held.key = any(` + keys + `) and held.value <> '')`
-	return treeSource{kind: kind, columns: `'', stored.id, ` + texts, from: `graph_nodes stored`,
-		filter: `stored.kind = '` + kind + `' and stored.made_at < $1 and cardinality(` + texts + `) > 0`,
-		key:    `stored.id`, after: `stored.id > $2::text`, scan: scanNodeTexts}
+	return treeSource{kind: kind, row: `'', stored.id`, texts: []string{texts}, from: `graph_nodes stored`,
+		walk:    `stored.kind = '` + kind + `'`,
+		written: `stored.made_at`, take: `cardinality(` + texts + `) > 0`,
+		key: `stored.id`, after: `stored.id > $2::text`, scan: scanNodeTexts}
 }
 
 func findingSource() treeSource {
 	text := refs.FindingTextSQL("stored")
-	filter := `stored.kind = '` + refs.BlockNodeKind + `' and stored.id in (
+	walk := `stored.kind = '` + refs.BlockNodeKind + `' and stored.id in (
 		select placed.from_id from graph_nodes lens
 		join graph_tuples placed on placed.to_kind = '` + graphstore.KindLens + `' and placed.to_id = lens.id
 		 and placed.kind = '` + graphstore.TuplePartOf + `' and placed.from_kind = '` + refs.BlockNodeKind + `'
 		 and placed.to_kind <> '` + graphstore.KindValue + `'
 		where lens.kind = '` + graphstore.KindLens + `'
-	) and ` + graphstore.FindingIDSQL("stored.id") + ` and ` + text + ` <> '' and stored.made_at < $1`
-	return treeSource{kind: kindFinding, columns: `'', stored.id, ` + text, from: `graph_nodes stored`,
-		filter: filter, key: `stored.id`, after: `stored.id > $2::text`, scan: scanText}
+	) and ` + graphstore.FindingIDSQL("stored.id") + ` and ` + text + ` <> ''`
+	return treeSource{kind: kindFinding, row: `'', stored.id`, texts: []string{text}, from: `graph_nodes stored`,
+		walk: walk, written: `stored.made_at`, take: `true`,
+		key: `stored.id`, after: `stored.id > $2::text`, scan: scanText}
 }
 
 func scanNodeTexts(rows pgx.Rows) (owner, id string, texts []string, err error) {
@@ -121,18 +130,18 @@ func scanNodeTexts(rows pgx.Rows) (owner, id string, texts []string, err error) 
 
 var treeSources = withTreeStatements([]treeSource{
 	textSource(kindComment, "comments", "body"),
-	textSource(kindMessage, "messages", "body"),
 	textSource(kindBroadcast, "broadcasts", "body"),
-	{kind: kindAsk, columns: `'', stored.id::text, stored.question, stored.options, stored.answer, stored.resolution`,
-		from: `asks stored`, filter: `stored.created_at < $1`,
+	{kind: kindAsk, row: `'', stored.id::text`,
+		texts: []string{`stored.question`, `stored.options`, `stored.row_answer`, `stored.row_resolution`},
+		from:  askrows.Unchecked(askrows.ID, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.RowResolution, askrows.CreatedAt) + ` stored`,
+		walk:  `true`, written: `stored.created_at`, take: `true`,
 		key: `stored.id`, after: `stored.id > $2::uuid`, scan: scanAsk},
-	versionSource(),
 	textSource(kindReview, "artifact_reviews", "reason"),
 	textSource(kindResult, "check_results", "observed"),
-	{kind: kindComponent, columns: `stored.project_key, stored.id, stored.prose`,
-		from:   `components stored join architecture_snapshots snapshot on snapshot.id = stored.snapshot_id`,
-		filter: `stored.prose <> '' and snapshot.imported_at < $1`,
-		key:    `stored.project_key, stored.id`, after: `(stored.project_key, stored.id) > ($2, $3)`,
+	{kind: kindComponent, row: `stored.project_key, stored.id`, texts: []string{`stored.prose`},
+		from: `components stored join architecture_snapshots snapshot on snapshot.id = stored.snapshot_id`,
+		walk: `true`, written: `snapshot.imported_at`, take: `stored.prose <> ''`,
+		key: `stored.project_key, stored.id`, after: `(stored.project_key, stored.id) > ($2, $3)`,
 		pair: true, scan: scanText},
 	nodeSource(kindRisk),
 	nodeSource(kindConstraint),
@@ -143,15 +152,9 @@ var treeSources = withTreeStatements([]treeSource{
 })
 
 func textSource(kind, table, column string) treeSource {
-	return treeSource{kind: kind, columns: `'', stored.id::text, stored.` + column, from: table + ` stored`,
-		filter: `stored.` + column + ` <> '' and stored.created_at < $1`,
-		key:    `stored.id`, after: `stored.id > $2::uuid`, scan: scanText}
-}
-
-func versionSource() treeSource {
-	return treeSource{kind: kindVersion, columns: `'', stored.id::text, ` + versions.TextOf("stored"), from: `artifact_versions stored`,
-		filter: versions.IsDocument("stored") + ` and ` + versions.DocumentSizeOf("stored") + ` > 0 and stored.created_at < $1`,
-		key:    `stored.id`, after: `stored.id > $2::uuid`, scan: scanText}
+	return treeSource{kind: kind, row: `'', stored.id::text`, texts: []string{`stored.` + column}, from: table + ` stored`,
+		walk: `true`, written: `stored.created_at`, take: `stored.` + column + ` <> ''`,
+		key: `stored.id`, after: `stored.id > $2::uuid`, scan: scanText}
 }
 
 func withTreeStatements(sources []treeSource) []treeSource {
@@ -161,10 +164,15 @@ func withTreeStatements(sources []treeSource) []treeSource {
 		if source.pair {
 			limit = "$4"
 		}
-		read := `select ` + source.columns + ` from ` + source.from + ` where ` + source.filter
+		taken := source.written + ` < $1 and ` + source.written + ` >= $1 - interval '` + fillWindow + `' and ` + source.take
+		read := `select ` + source.row
+		for _, text := range source.texts {
+			read += `, case when ` + taken + ` then ` + text + ` end`
+		}
+		read += ` from ` + source.from + ` where ` + source.walk
 		source.firstQuery = read + ` order by ` + source.key + ` limit $2`
 		source.afterQuery = read + ` and ` + source.after + ` order by ` + source.key + ` limit ` + limit
-		count := `select count(*) from ` + source.from + ` where ` + source.filter
+		count := `select count(*) from ` + source.from + ` where ` + source.walk + ` and ` + taken
 		source.countFirstQuery = count
 		source.countAfterQuery = count + ` and ` + source.after
 	}
@@ -211,10 +219,11 @@ func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
 	return nil
 }
 
-func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, commit string) {
+func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, commit string, interval time.Duration) {
+	interval = cmp.Or(interval, fillPeriod)
 	ctx = poolguard.WithTransactionTracking(ctx)
 	pace := newPacer(clock.Real(), slog.Default())
-	duty.RunLeased(ctx, leases, fillLease, fillPeriod, duty.TickAtStart, func(ctx context.Context) {
+	duty.RunLeased(ctx, leases, fillLease, interval, duty.TickAtStart, func(ctx context.Context) {
 		pass(ctx, pool, pace, commit)
 	})
 }
@@ -395,6 +404,12 @@ func openCursor(ctx context.Context, fill *store.Pool, version int) (cursor, err
 	`, version).Scan(&at.through, &at.kind, &at.owner, &at.id, &at.done); err != nil {
 		return cursor{}, fmt.Errorf("read the display tree fill's cursor at version %d: %w", version, err)
 	}
+	if at.kind == kindMessage {
+		at.kind = kindComment
+	}
+	if at.kind == versionKindOfOlderBuilds {
+		at.kind, at.owner, at.id = kindReview, "", ""
+	}
 	return at, nil
 }
 
@@ -433,16 +448,16 @@ func nextBatch(ctx context.Context, fill *store.Pool, at cursor) (texts []texttr
 	}
 	next = at
 	next.kind = treeSources[index].kind
-	for rows < fillBatch {
-		source := treeSources[index]
-		limit := fillBatch - rows
-		var read int
-		texts, read, next, err = readSource(ctx, fill, source, next, limit, texts)
+	for walked := 0; walked < fillBatch; {
+		limit := fillBatch - walked
+		read, err := readSource(ctx, fill, treeSources[index], next, limit)
 		if err != nil {
 			return nil, 0, at, err
 		}
-		rows += read
-		if read == limit {
+		texts, next = append(texts, read.texts...), read.last
+		rows += read.taken
+		walked += read.walked
+		if read.walked == limit {
 			break
 		}
 		if index++; index == len(treeSources) {
@@ -454,48 +469,57 @@ func nextBatch(ctx context.Context, fill *store.Pool, at cursor) (texts []texttr
 	return texts, rows, next, nil
 }
 
-func readSource(ctx context.Context, fill *store.Pool, source treeSource, at cursor, limit int, texts []texttrees.ModeText) ([]texttrees.ModeText, int, cursor, error) {
+type sourceRead struct {
+	texts         []texttrees.ModeText
+	walked, taken int
+	last          cursor
+}
+
+func readSource(ctx context.Context, fill *store.Pool, source treeSource, at cursor, limit int) (sourceRead, error) {
 	query, args := source.firstQuery, []any{at.through, limit}
 	if at.id != "" {
 		query, args = source.afterQuery, append(source.afterArgs(at), limit)
 	}
 	rows, err := fill.Query(ctx, query, args...)
 	if err != nil {
-		return nil, 0, at, fmt.Errorf("read the stored texts of %q: %w", source.kind, err)
+		return sourceRead{}, fmt.Errorf("read the stored texts of %q: %w", source.kind, err)
 	}
 	defer rows.Close()
 	mode := texttrees.ModeOfKind(source.kind)
-	read := 0
+	read := sourceRead{last: at}
 	for rows.Next() {
 		owner, id, held, err := source.scan(rows)
 		if err != nil {
-			return nil, 0, at, fmt.Errorf("read the stored texts of %q: %w", source.kind, err)
+			return sourceRead{}, fmt.Errorf("read the stored texts of %q: %w", source.kind, err)
 		}
 		for _, text := range held {
-			texts = append(texts, texttrees.ModeText{Mode: mode, Text: text})
+			read.texts = append(read.texts, texttrees.ModeText{Mode: mode, Text: text})
 		}
-		at.owner, at.id = owner, id
-		read++
+		if held != nil {
+			read.taken++
+		}
+		read.last.owner, read.last.id = owner, id
+		read.walked++
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, at, fmt.Errorf("read the stored texts of %q: %w", source.kind, err)
+		return sourceRead{}, fmt.Errorf("read the stored texts of %q: %w", source.kind, err)
 	}
-	return texts, read, at, nil
+	return read, nil
 }
 
 func scanText(rows pgx.Rows) (owner, id string, texts []string, err error) {
-	var text string
-	if err := rows.Scan(&owner, &id, &text); err != nil {
-		return "", "", nil, err
+	var text *string
+	if err := rows.Scan(&owner, &id, &text); err != nil || text == nil {
+		return owner, id, nil, err
 	}
-	return owner, id, []string{text}, nil
+	return owner, id, []string{*text}, nil
 }
 
 func scanAsk(rows pgx.Rows) (owner, id string, texts []string, err error) {
-	var question string
+	var question *string
 	var options, answer, resolution []byte
-	if err := rows.Scan(&owner, &id, &question, &options, &answer, &resolution); err != nil {
-		return "", "", nil, err
+	if err := rows.Scan(&owner, &id, &question, &options, &answer, &resolution); err != nil || question == nil {
+		return owner, id, nil, err
 	}
 	var carried []model.AskOption
 	if _, err := decodeAskPart(options, &carried); err != nil {
@@ -517,7 +541,7 @@ func scanAsk(rows pgx.Rows) (owner, id string, texts []string, err error) {
 		carriedResolution = &resolved
 	}
 	return owner, id, texttrees.AppendAskTexts(nil, texttrees.AskContent{
-		Question:   question,
+		Question:   *question,
 		Options:    carried,
 		Answer:     carriedAnswer,
 		Resolution: carriedResolution,

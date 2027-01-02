@@ -1,0 +1,14 @@
+# nats-program-reaches-the-role-service: a program that follows topics has the whole role half of a session too.
+# package: ./natsgrant/
+# must fail: TestAProgramHasTheReadingHalfOfASession
+--- a/packages/envoy/natsgrant/program.go
++++ b/packages/envoy/natsgrant/program.go
+@@ -21,5 +21,7 @@
+ 		return Permissions{}, err
+ 	}
+ 	grant.Subscribe = append(grant.Subscribe, live)
+-	return built(grant), nil
++	roles, err := RoleSession(name, contextID)
++	grant.Publish = append(grant.Publish, roles.Publish...)
++	return built(grant), err
+ }

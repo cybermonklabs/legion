@@ -1,7 +1,9 @@
-import type { Artifact, DocumentRole, IssueDetails } from "../../api/types";
+import type { Artifact, DocumentRole, IssueDetails } from "@legion/contracts";
 import { addressPath } from "../../lib/page-address";
+import { ROUTES } from "../../route-data";
 import { issueDocuments } from "../issue/issue-documents";
 import {
+  buildIssuePath,
   buildProjectPath,
   ISSUE_DOCUMENT_SEGMENTS,
   ISSUE_TABS,
@@ -45,6 +47,7 @@ const issue = {
 >;
 
 function drawnDocument(route: IssueRoute): Artifact | undefined {
+  if (route.kind === "steps") return undefined;
   const { activeTab, drawn } = issueDocuments(route, issue);
   const byTab: Partial<Record<IssueTab, Artifact | undefined>> = drawn;
   return byTab[activeTab];
@@ -57,6 +60,27 @@ const issuePages = [
     documents.map(({ slug }) => `/issues/${key}/${segment}/${slug}`)
   ),
 ];
+
+const issueItems: readonly IssueRoute[] = [
+  { id: "{id}", key, kind: "ask" },
+  { id: "{id}", key, kind: "comment" },
+  { id: "{id}", key, kind: "message" },
+  { handoffId: "{id}", key, kind: "handoff" },
+  { key, kind: "threads" },
+  { key, kind: "threads", record: "{id}" },
+];
+
+function pagePatterns(): string[] {
+  const routed = ROUTES.flatMap(({ paths }): readonly string[] => paths)
+    .filter((path) => path !== "*")
+    .map((path) => path.replace(/\/\*$/, "").replace(/:([a-z]+)(?:Id)?/g, "{$1}"));
+  const issues = [
+    ...ISSUE_TABS.map((tab) => `/issues/${key}/${tab}`),
+    ...ISSUE_DOCUMENT_SEGMENTS.map((segment) => `/issues/${key}/${segment}/{slug}`),
+    ...issueItems.map((route) => decodeURIComponent(buildIssuePath(route))),
+  ].map((page) => page.replace(`/issues/${key}`, "/issues/{key}"));
+  return [...new Set([...routed, ...issues])].sort();
+}
 
 function template(page: string, slug: string): string {
   const pattern = page.replace(`/issues/${key}`, "/issues/{key}");
@@ -121,6 +145,7 @@ export function renderDashboardPages(): string {
   const file = {
     about:
       "Generated from the dashboard's route table by packages/dispatch/web/src/features/refs/dashboard-pages-file.ts; do not edit.",
+    pages: pagePatterns(),
     tabs,
     document_segments: [...ISSUE_DOCUMENT_SEGMENTS],
     document_pages: documentPages,

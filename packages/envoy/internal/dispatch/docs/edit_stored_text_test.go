@@ -4,15 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const misreadSpelled = "*(***&#120;*y***"
@@ -28,7 +27,7 @@ func TestAnEditOfARunTheWriterOnceMisspelledIsStoredAsAnUploadOfItIs(t *testing.
 		t.Fatalf("the edit was refused: %v", err)
 	}
 	stored := documentText(t, service, artifactID)
-	if _, err := pmdoc.ParseForWrite(stored, nil); err != nil {
+	if _, _, _, err := pmdoc.ParseWritten(stored, nil); err != nil {
 		t.Fatalf("an upload of the stored text %q is refused: %v", stored, err)
 	}
 	if !strings.Contains(stored, misreadSpelled) {
@@ -52,7 +51,7 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 				service.settle = time.Hour
 				seedServiceText(t, service, artifactID, test.markdown)
 				before := documentText(t, service, artifactID)
-				if _, err := pmdoc.ParseForWrite(before, nil); err != nil {
+				if _, _, _, err := pmdoc.ParseWritten(before, nil); err != nil {
 					t.Fatalf("the initial text %q is refused as an upload: %v", before, err)
 				}
 				storedBefore := latestVersionMarkdown(t, service, artifactID)
@@ -177,7 +176,7 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 					editLiveTree(t, service, artifactID, damage)
 				}
 				before := documentText(t, service, artifactID)
-				if _, err := pmdoc.ParseForWrite(before, nil); err == nil {
+				if _, _, _, err := pmdoc.ParseWritten(before, nil); err == nil {
 					t.Fatalf("the browser's text %q has no refused block", before)
 				}
 				tree := liveTree(t, service, artifactID)
@@ -263,60 +262,135 @@ func browserSpreadsSecondItem(t *testing.T, service *Service, artifactID string)
 	return id
 }
 
-func countBlockReadBacks(t *testing.T) *atomic.Int64 {
+func parsedWithIDs(t *testing.T, markdown string) *pmdoc.Node {
 	t.Helper()
-	count := &atomic.Int64{}
-	if !blockReadBacksCounted.CompareAndSwap(nil, count) {
-		t.Fatal("another test is counting block read-backs")
+	tree, err := parseInput(markdown)
+	if err != nil {
+		t.Fatal(err)
 	}
-	testcleanup.Add(t, func() { blockReadBacksCounted.Store(nil) })
-	return count
+	pmdoc.EnsureBlockIDs(tree)
+	return tree
 }
 
-//nolint:paralleltest // it installs process-wide render and block read-back counters.
-func TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce(t *testing.T) {
-	const replaces = 4
-	words := make([]string, 2000)
-	for index := range words {
-		words[index] = fmt.Sprintf("w%04d", index)
+func TestABatchBehindParagraphsWithNothingToWriteStoresWhatTheReadOfTheWholeTextDoes(t *testing.T) {
+	t.Parallel()
+	lineBreak := func() *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "hardbreak"}}}
 	}
-	large := strings.Join(words, " ") + "."
-	ops := make([]model.EditOp, replaces)
-	for index := range ops {
-		word := words[100*(index+1)]
-		ops[index] = model.EditOp{Op: "replace", Find: word, With: "v" + word[1:]}
+	emptyText := func() *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text"}, {Type: "hardbreak"}}}
 	}
-	for _, conditional := range []bool{false, true} {
-		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, "Intro.\n\n"+large+"\n")
-			settleCurrentGeneration(t, service, artifactID)
-			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Intro.", With: "Intro, warmed."}}, editingSession, nil); err != nil {
+	type blockNamed func(kind, text string) string
+	move := func(block, after string) model.EditOp {
+		return model.EditOp{Op: "move", Block: block, After: "block:" + after}
+	}
+	insertAfterOne := func(blockNamed) []model.EditOp {
+		return []model.EditOp{{Op: "insert", After: "one", Markdown: "Added."}}
+	}
+	outOfAListAndBack := func(named blockNamed) []model.EditOp {
+		return []model.EditOp{move(named("list_item", "b"), named("list_item", "c")), move(named("list_item", "b"), named("list_item", "a"))}
+	}
+	const between, spaced = "Before.\n\nBetween.\n\n- one\n- two\n\n", "Before.\n\nBetween.\n\n- a\n\n- b\n\nMid.\n\n- c\n- d\n\n"
+	for _, test := range []struct {
+		name, markdown string
+		count          int
+		unwritten      func() *pmdoc.Node
+		ops            func(blockNamed) []model.EditOp
+		want           string
+	}{
+		{"an insert into an item", between, 0, lineBreak, insertAfterOne, "\n- one\n\n  Added.\n"},
+		{"the same behind one", between, 1, lineBreak, insertAfterOne, "\n- one\n\n  Added.\n"},
+		{"the same behind nine", between, 9, lineBreak, insertAfterOne, ""},
+		{"the same behind nine of an empty text and a line break", between, 9, emptyText, insertAfterOne, ""},
+		{"the same with nothing between them and the list", "Before.\n\n- one\n- two\n\n", 9, lineBreak, insertAfterOne, ""},
+		{"an item moved out of a list and back", spaced, 0, lineBreak, outOfAListAndBack, "\n- a\n- b\n"},
+		{"the same behind nine", spaced, 9, lineBreak, outOfAListAndBack, "\n- a\n\n- b\n"},
+		{"the same behind nine of an empty text and a line break", spaced, 9, emptyText, outOfAListAndBack, "\n- a\n\n- b\n"},
+		{
+			"an item moved out of a list, then an insert into another", "Before.\n\n- x\n- y\n\nBetween.\n\n- a\n\n- b\n\nMid.\n\n- c\n\n", 9, lineBreak,
+			func(named blockNamed) []model.EditOp {
+				return []model.EditOp{move(named("list_item", "b"), named("list_item", "c")), {Op: "insert", After: "x", Markdown: "Added."}}
+			},
+			"\n- x\n\n  Added.\n",
+		},
+		{
+			"a paragraph moved into an item and out, then a list into it", "Before.\n\nM\n\n- a\n\nX\n\nMid.\n\n- s\n\n", 9, lineBreak,
+			func(named blockNamed) []model.EditOp {
+				x, item := named("paragraph", "X"), named("paragraph", "a")
+				return []model.EditOp{move(x, item), {Op: "move", Block: x, Before: "block:" + named("paragraph", "M")}, move(named("bullet_list", "s"), item)}
+			},
+			"\n- a\n  - s\n",
+		},
+		{
+			"a paragraph moved into an item that holds a list and out", "Before.\n\nM\n\n- a\n  - s\n\nX\n\nMid.\n\n", 9, lineBreak,
+			func(named blockNamed) []model.EditOp {
+				x := named("paragraph", "X")
+				return []model.EditOp{move(x, named("paragraph", "a")), {Op: "move", Block: x, Before: "block:" + named("paragraph", "Mid.")}}
+			},
+			"\n- a\n  - s\n\nX\n",
+		},
+		{
+			"a paragraph added to an item after another item has lost one", "Before.\n\n- One.\n\n  Two.\n- Three.\n\n", 0, lineBreak,
+			func(named blockNamed) []model.EditOp {
+				return []model.EditOp{{Op: "delete", Block: named("paragraph", "Two.")}, {Op: "insert", After: "Three.", Markdown: "Added."}}
+			},
+			"\n- Three.\n\n  Added.\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tree := parsedWithIDs(t, test.markdown+strings.Repeat("A paragraph that no operation names.\n\n", 20))
+			for range test.count {
+				tree.Children = slices.Insert(tree.Children, 1, test.unwritten())
+			}
+			pmdoc.EnsureBlockIDs(tree)
+			valid, err := pmdoc.ValidateDocument(tree, "test")
+			if err != nil {
 				t.Fatal(err)
 			}
-			var precondition *model.EditPrecondition
-			if conditional {
-				block := liveTree(t, service, artifactID).Children[1]
-				token, err := nodeToken(block)
+			start := validatedBatchTree(valid)
+			if start.rendered = renderingThatReadsBack(t, valid); start.rendered == nil || !start.rendered.Layout.Reading().Known() {
+				t.Fatal("the document does not read back as itself")
+			}
+			ops := test.ops(func(kind, text string) string {
+				id := ""
+				pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+					if node.Type == kind && pmdoc.TextContent(node) == text {
+						id = node.ID()
+					}
+					return true
+				})
+				if id == "" {
+					t.Fatalf("the document has no %s %q", kind, text)
+				}
+				return id
+			})
+			stored := func(start *batchTree) (string, error) {
+				batch, err := runBatch(start, ops, nil, blockReadBacks{}, notInTransaction)
+				if err != nil {
+					return "", err
+				}
+				if batch, err = settleBatchTree(batch); err != nil {
+					t.Fatal(err)
+				}
+				text, err := pmdoc.Render(batch.tree)
 				if err != nil {
 					t.Fatal(err)
 				}
-				precondition = &model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: block.ID(), Token: token}}}
+				return text, nil
 			}
-			readBacks := countBlockReadBacks(t)
-			renders := countRenders(t)
-			outcome, err := joinedApplyOps(service, artifactID, ops, editingSession, precondition)
-			rendered := renders()
-			if err != nil || !outcome.Changed {
-				t.Fatalf("apply replaces: outcome=%+v error=%v", outcome, err)
+
+			byBlocks, blocksErr := stored(start)
+			whole, wholeErr := stored(validatedBatchTree(valid))
+
+			if fmt.Sprint(blocksErr) != fmt.Sprint(wholeErr) || byBlocks != whole {
+				t.Errorf("read by its blocks, the batch answers %v and stores\n%s\nread whole, it answers %v and stores\n%s", blocksErr, byBlocks, wholeErr, whole)
 			}
-			if got := readBacks.Load(); got > replaces+1 {
-				t.Errorf("%d replaces read the block back %d times, want at most %d", replaces, got, replaces+1)
+			if test.want == "" && (wholeErr == nil || !strings.Contains(wholeErr.Error(), pmdoc.ErrMisreadRendering.Error())) {
+				t.Errorf("the batch answers %v, want that the text reads back otherwise", wholeErr)
 			}
-			stored := documentText(t, service, artifactID)
-			if len(rendered) != 1 || rendersOf(rendered, stored) != 1 {
-				t.Errorf("rendered %d documents, %d the stored text, want only that one", len(rendered), rendersOf(rendered, stored))
+			if test.want != "" && (wholeErr != nil || !strings.Contains(whole, test.want)) {
+				t.Errorf("the batch answers %v and stores\n%s\nwant in it\n%s", wholeErr, whole, test.want)
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { ServerResponse } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
 import { dirname, join, posix } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -14,9 +15,10 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential } from "../bearer";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
-import { commandName } from "../dispatch-command";
+import { commandName, commandNamePattern, retiredCommand } from "../dispatch-command";
 import { DispatchClient } from "../dispatch-http";
 import { brokerStandIns } from "./broker-stand-ins";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
@@ -29,6 +31,7 @@ interface ProxyRun {
 }
 
 const running = new Set<ProxyRun>();
+let spies: { mockRestore(): void }[] = [];
 
 afterEach(async () => {
   setSystemTime();
@@ -37,11 +40,12 @@ afterEach(async () => {
   for (const run of runs) {
     if (run.done !== "") writeFileSync(run.done, "");
   }
-  await within(
-    Promise.allSettled(runs.map((run) => run.exited)),
-    4_000,
-    "every proxy run this row started exited"
+  await settled(
+    "every proxy run this row started exited",
+    Promise.allSettled(runs.map((run) => run.exited))
   ).catch(() => undefined);
+  for (const spy of spies) spy.mockRestore();
+  spies = [];
 });
 
 const makeDirectory = temporaryDirectories("dp");
@@ -56,12 +60,21 @@ const DEAD = {
   code: "BROKER_TOKEN_NOT_ACTIVE",
   error: "the secrets broker does not hold this access token as live",
 };
+const AMBIGUOUS_401 = '{"code":"NO_IDENTITY","code":"BROKER_TOKEN_NOT_ACTIVE"}';
 
 const BROKER_REFUSAL = "no entry lists the account this token names";
 
 const COMMANDS = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name)));
+const ISSUE_PATCH_COMMANDS = [
+  "issue-update",
+  "issue blocker add",
+  "issue blocker remove",
+  "milestone",
+];
 
-const COMMENTS = "/api/v1/issues/DSP-1/comments";
+const COMMENTS = "/api/v2/issues/DSP-1/comments";
+const COMMENTS_V1 = "/api/v1/issues/DSP-1/comments";
+const SOURCE_MAP = "/assets/index-DLtac49P.js.map";
 const BLOB_PATH = "/api/v1/artifacts/a-1/versions/1";
 const DEAD_FIRST = "/api/v1/dead-first";
 const BLOB_BYTES = 1024 * 1024 + 7;
@@ -82,13 +95,32 @@ beforeEach(() => {
   stateDir = makeDirectory("state");
   toolRead.bytes = Buffer.alloc(0);
   toolRead.watchers.clear();
+  queued.headed.clear();
+  queued.destroyed.clear();
+  const { writeHead, destroy } = ServerResponse.prototype;
+  spies = [
+    spyOn(ServerResponse.prototype, "writeHead").mockImplementation(function (
+      this: ServerResponse,
+      ...args: unknown[]
+    ) {
+      noteQueued(this, queued.headed);
+      return Reflect.apply(writeHead, this, args);
+    }),
+    spyOn(ServerResponse.prototype, "destroy").mockImplementation(function (
+      this: ServerResponse,
+      error?: Error
+    ) {
+      noteQueued(this, queued.destroyed);
+      return destroy.call(this, error);
+    }),
+  ];
 });
 
 type Environment = Record<string, string | undefined>;
 
 function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environment {
   return {
-    PATH: process.env.PATH,
+    PATH: process.env["PATH"],
     ...podEnvironment(brokerUrl, dispatchUrl),
     ...bunCacheOff,
     DISPATCH_HOST: "omp",
@@ -96,16 +128,6 @@ function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environmen
     DISPATCH_TOKEN_BROKER: "1",
     DISPATCH_STATE_DIR: stateDir,
   };
-}
-
-async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  const late = Promise.withResolvers<never>();
-  const timer = setTimeout(() => late.reject(new Error(`not done within ${ms} ms: ${what}`)), ms);
-  try {
-    return await Promise.race([promise, late.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function socketPath(): string {
@@ -142,7 +164,7 @@ async function ran(
   env: Environment
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const run = launch(argv, env);
-  const code = await within(run.exited, 10_000, `dispatch ${argv.join(" ")} exited`);
+  const code = await settled(`dispatch ${argv.join(" ")} exited`, run.exited);
   return { code, ...run.printed };
 }
 
@@ -343,6 +365,14 @@ interface ToolSide {
 
 const toolRead = { bytes: Buffer.alloc(0), watchers: new Set<() => void>() };
 
+const queued = { headed: new Set<string>(), destroyed: new Set<string>() };
+
+function noteQueued(response: ServerResponse, into: Set<string>): void {
+  if (response.socket) return;
+  into.add(response.req?.url ?? "");
+  for (const watcher of [...toolRead.watchers]) watcher();
+}
+
 function untilClosed(
   socket: string,
   what: string,
@@ -425,7 +455,7 @@ function refusalOf(answer: Answer): { readonly code: string; readonly error: str
 }
 
 function namedCommands(text: string): string[] {
-  return [...text.matchAll(/\bdispatch ([a-z][a-z-]*)/g)]
+  return [...text.matchAll(new RegExp(`\\bdispatch (${commandNamePattern(" ")})`, "g"))]
     .map((match) => match[1] ?? "")
     .filter((word) => COMMANDS.has(word));
 }
@@ -466,7 +496,7 @@ function standInBroker(first: BrokerAnswer) {
     hostname: "127.0.0.1",
     fetch: async (request) => {
       const form = new URLSearchParams(await request.text());
-      const jwk = jwtPart(request.headers.get("DPoP") ?? "", 0).jwk;
+      const jwk = jwtPart(request.headers.get("DPoP") ?? "", 0)["jwk"];
       const answer = broker.answer;
       if (answer.kind === "unavailable") {
         broker.trades.push({ form, jwk, status: 503, token: undefined, at: Date.now() });
@@ -540,14 +570,20 @@ function standInDispatch() {
   let url = "";
   const answerTo = (method: string, path: string, headers: Record<string, string>): Response => {
     if (path === DEAD_FIRST) {
-      const token = (headers.authorization ?? "").replace(/^DPoP /, "");
+      const token = (headers["authorization"] ?? "").replace(/^DPoP /, "");
       deadPresented.push(token);
       if (deadPresented.length === 1 || token === deadPresented[0]) {
         return Response.json(DEAD, { status: 401 });
       }
       return jsonAnswer({ served: true });
     }
-    if (method === "POST" && path === COMMENTS) {
+    if (path === "/api/v1/ambiguous-401") {
+      return new Response(AMBIGUOUS_401, {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (method === "POST" && (path === COMMENTS || path === COMMENTS_V1)) {
       return jsonAnswer({ comment: { id: "c-1", issue_key: "DSP-1" } }, 201, {
         "Idempotency-Key": headers["idempotency-key"] ?? "",
       });
@@ -621,6 +657,8 @@ type Gate =
   | { readonly toolRead: Buffer | string }
   | { readonly asked: string }
   | { readonly ended: string }
+  | { readonly headedQueued: string }
+  | { readonly destroyedQueued: string }
   | { readonly hungUp: true };
 
 type Step = Buffer | string | number | Gate;
@@ -641,7 +679,11 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
           ? toolRead.bytes.includes(gate.toolRead)
           : "asked" in gate
             ? targets.includes(gate.asked)
-            : "ended" in gate && closedTargets.has(gate.ended));
+            : "ended" in gate
+              ? closedTargets.has(gate.ended)
+              : "headedQueued" in gate
+                ? queued.headed.has(gate.headedQueued)
+                : "destroyedQueued" in gate && queued.destroyed.has(gate.destroyedQueued));
       if (!holds) return;
       toolRead.watchers.delete(check);
       resolve();
@@ -878,10 +920,10 @@ test("trades once for 500 requests under a token that lives an hour, for the ses
   expect(broker.trades[0]?.form.get("session")).toBe(SESSION);
   expect(dispatch.received).toHaveLength(500);
   const token = broker.trades[0]?.token ?? "no trade";
-  expect(new Set(dispatch.received.map((asked) => asked.headers.authorization))).toEqual(
+  expect(new Set(dispatch.received.map((asked) => asked.headers["authorization"]))).toEqual(
     new Set([`DPoP ${token}`])
   );
-  const jtis = dispatch.received.map((asked) => jwtPart(asked.headers.dpop ?? "", 1).jti);
+  const jtis = dispatch.received.map((asked) => jwtPart(asked.headers["dpop"] ?? "", 1)["jti"]);
   expect(new Set(jtis).size).toBe(500);
 
   const { code, stderr } = await finish(run);
@@ -934,22 +976,22 @@ test("sends a GET under /api/ with its method, path, query and end-to-end header
   expect(asked?.path).toBe("/api/v1/issues");
   expect(asked?.query).toBe("?project=DSP&limit=2");
   const headers = asked?.headers ?? {};
-  expect(headers.accept).toBe("application/json");
+  expect(headers["accept"]).toBe("application/json");
   expect(headers["user-agent"]).toBe("work-cost/1");
   expect(headers["x-tool-header"]).toBe("kept");
   expect(headers["if-none-match"]).toBe('"v0"');
   expect(headers["accept-encoding"]).toBe("identity");
-  expect(headers.authorization).toBe(`DPoP ${token}`);
-  const proof = headers.dpop ?? "";
+  expect(headers["authorization"]).toBe(`DPoP ${token}`);
+  const proof = headers["dpop"] ?? "";
   expect(proof).not.toBe(toolProof);
-  expect(jwtPart(proof, 0).jwk).toEqual(broker.trades[0]?.jwk);
+  expect(jwtPart(proof, 0)["jwk"]).toEqual(broker.trades[0]?.jwk);
   const claims = jwtPart(proof, 1);
-  expect(claims.htm).toBe("GET");
-  expect(claims.htu).toBe(`${dispatch.url}/api/v1/issues`);
-  expect(claims.ath).toBe(accessTokenHash(token));
-  expect(typeof claims.jti).toBe("string");
-  expect(jwtPart(second?.headers.dpop ?? "", 1).jti).not.toBe(claims.jti);
-  expect(headers.host).toBe(`127.0.0.1:${dispatch.port}`);
+  expect(claims["htm"]).toBe("GET");
+  expect(claims["htu"]).toBe(`${dispatch.url}/api/v1/issues`);
+  expect(claims["ath"]).toBe(accessTokenHash(token));
+  expect(typeof claims["jti"]).toBe("string");
+  expect(jwtPart(second?.headers["dpop"] ?? "", 1)["jti"]).not.toBe(claims["jti"]);
+  expect(headers["host"]).toBe(`127.0.0.1:${dispatch.port}`);
   for (const name of [
     "x-hop",
     "keep-alive",
@@ -960,7 +1002,7 @@ test("sends a GET under /api/ with its method, path, query and end-to-end header
   ]) {
     expect(headers[name], name).toBeUndefined();
   }
-  expect((headers.connection ?? "").toLowerCase()).not.toContain("x-hop");
+  expect((headers["connection"] ?? "").toLowerCase()).not.toContain("x-hop");
   const sent = JSON.stringify(dispatch.received.map((request) => request.headers));
   for (const secret of [toolBearer, toolProof, proxyBasic]) expect(sent).not.toContain(secret);
   expect(broker.trades[0]?.form.get("session")).toBe(SESSION);
@@ -988,13 +1030,13 @@ test("sends GET /metrics, with and without a query, with the broker token and a 
   ]);
   const token = broker.tokens()[0] ?? "no trade";
   const jtis = dispatch.received.map((asked) => {
-    expect(asked.headers.authorization).toBe(`DPoP ${token}`);
-    const claims = jwtPart(asked.headers.dpop ?? "", 1);
-    expect(claims.htm).toBe("GET");
-    expect(claims.htu).toBe(`${dispatch.url}/metrics`);
-    expect(claims.ath).toBe(accessTokenHash(token));
-    expect(typeof claims.jti).toBe("string");
-    return claims.jti;
+    expect(asked.headers["authorization"]).toBe(`DPoP ${token}`);
+    const claims = jwtPart(asked.headers["dpop"] ?? "", 1);
+    expect(claims["htm"]).toBe("GET");
+    expect(claims["htu"]).toBe(`${dispatch.url}/metrics`);
+    expect(claims["ath"]).toBe(accessTokenHash(token));
+    expect(typeof claims["jti"]).toBe("string");
+    return claims["jti"];
   });
   expect(jtis[0]).not.toBe(jtis[1]);
   expect((await finish(run)).code).toBe(0);
@@ -1042,15 +1084,16 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
   const keys = [randomUUID(), randomUUID()];
+  const paths = [COMMENTS, COMMENTS_V1];
   const body = JSON.stringify({
     body: "Shipped, café 😀.",
     actor: { kind: "session", id: SESSION },
   });
 
   const answers: Answer[] = [];
-  for (const key of keys) {
+  for (const [index, key] of keys.entries()) {
     answers.push(
-      await viaSocket(run.socket, COMMENTS, {
+      await viaSocket(run.socket, paths[index] ?? "", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1070,19 +1113,19 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
   const token = broker.tokens()[0] ?? "no trade";
   expect(dispatch.received.map((asked) => [asked.method, asked.path])).toEqual([
     ["POST", COMMENTS],
-    ["POST", COMMENTS],
+    ["POST", COMMENTS_V1],
   ]);
   for (const [index, asked] of dispatch.received.entries()) {
     expect(asked.body.equals(Buffer.from(body))).toBe(true);
     expect(asked.headers["idempotency-key"]).toBe(keys[index] ?? "");
     expect(asked.headers["content-type"]).toBe("application/json");
-    expect(asked.headers.authorization).toBe(`DPoP ${token}`);
-    const claims = jwtPart(asked.headers.dpop ?? "", 1);
-    expect(claims.htm).toBe("POST");
-    expect(claims.htu).toBe(`${dispatch.url}${COMMENTS}`);
-    expect(claims.ath).toBe(accessTokenHash(token));
+    expect(asked.headers["authorization"]).toBe(`DPoP ${token}`);
+    const claims = jwtPart(asked.headers["dpop"] ?? "", 1);
+    expect(claims["htm"]).toBe("POST");
+    expect(claims["htu"]).toBe(`${dispatch.url}${paths[index]}`);
+    expect(claims["ath"]).toBe(accessTokenHash(token));
   }
-  const jtis = dispatch.received.map((asked) => jwtPart(asked.headers.dpop ?? "", 1).jti);
+  const jtis = dispatch.received.map((asked) => jwtPart(asked.headers["dpop"] ?? "", 1)["jti"]);
   expect(new Set(jtis).size).toBe(2);
 
   expect((await finish(run)).code).toBe(0);
@@ -1173,7 +1216,7 @@ test("sends no request whose target names a route its raw form does not: a # and
   const outside = dispatch.received
     .filter((asked) =>
       asked.method === "POST"
-        ? !/^\/api\/v1\/issues\/[^/]+\/comments$/.test(asked.path)
+        ? !/^\/api\/v[12]\/issues\/[^/]+\/comments$/.test(asked.path)
         : !routedPath(asked.path).startsWith("/api/")
     )
     .map((asked) => `${asked.method} ${asked.path} (served at ${routedPath(asked.path)})`);
@@ -1204,7 +1247,9 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     rawGet("/api/v1/issues?project=DSP&q=a%2Fb"),
     rawGet("/api/@evil.example/v1?next=//evil.example/x&at=user@evil.example"),
     rawGet("/metrics"),
+    rawGet(SOURCE_MAP),
     keyedComment(COMMENTS),
+    keyedComment(COMMENTS_V1),
   ];
   for (const request of sent) {
     expect(refusalOf(await rawRequest(run.socket, request)).code).toBe("NOT_FOUND");
@@ -1213,11 +1258,13 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     ["GET", "/dispatch/api/v1/issues", "?project=DSP&q=a%2Fb"],
     ["GET", "/dispatch/api/@evil.example/v1", "?next=//evil.example/x&at=user@evil.example"],
     ["GET", "/dispatch/metrics", ""],
+    ["GET", `/dispatch${SOURCE_MAP}`, ""],
     ["POST", `/dispatch${COMMENTS}`, ""],
+    ["POST", `/dispatch${COMMENTS_V1}`, ""],
   ]);
   for (const asked of dispatch.received) {
-    expect(asked.headers.host).toBe(`127.0.0.1:${dispatch.port}`);
-    expect(jwtPart(asked.headers.dpop ?? "", 1).htu).toBe(`${dispatch.url}${asked.path}`);
+    expect(asked.headers["host"]).toBe(`127.0.0.1:${dispatch.port}`);
+    expect(jwtPart(asked.headers["dpop"] ?? "", 1)["htu"]).toBe(`${dispatch.url}${asked.path}`);
   }
 
   const refused = [
@@ -1226,6 +1273,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     rawGet("/api/v1/issues%5CDSP-1"),
     rawGet("/api/v1/issues%5cDSP-1"),
     keyedComment("/api/v1/issues/DSP-1%2Fx/comments"),
+    keyedComment("/api/v2/issues/DSP-1%2Fx/comments"),
     rawGet("/api/v1/is\tsues"),
     rawGet("/api/v1/issues\x7f"),
     rawGet("/api/v1/issues?project=DSP\x7f"),
@@ -1253,9 +1301,9 @@ test("gives back a 302 as it is and follows no redirect", async () => {
   const here = await viaSocket(run.socket, "/api/v1/moved-here");
 
   expect(away.status).toBe(302);
-  expect(away.headers.location).toBe("http://elsewhere.invalid/x");
+  expect(away.headers["location"]).toBe("http://elsewhere.invalid/x");
   expect(here.status).toBe(302);
-  expect(here.headers.location).toBe(`${dispatch.url}/api/v1/issues`);
+  expect(here.headers["location"]).toBe(`${dispatch.url}/api/v1/issues`);
   expect(dispatch.received.map((asked) => asked.path)).toEqual([
     "/api/v1/moved",
     "/api/v1/moved-here",
@@ -1273,7 +1321,7 @@ test("gives back the status, the end-to-end headers and a binary body of 1 MiB a
   expect(blob.status).toBe(200);
   expect(blob.headers["content-type"]).toBe("application/octet-stream");
   expect(blob.headers["content-disposition"]).toBe('attachment; filename="blob.bin"');
-  expect(blob.headers.etag).toBe('"v1"');
+  expect(blob.headers["etag"]).toBe('"v1"');
   expect(blob.headers["x-dispatch-test"]).toBe("kept");
   expect(blob.body.length).toBe(BLOB_BYTES);
   expect(blob.body.equals(dispatch.blob)).toBe(true);
@@ -1379,16 +1427,30 @@ const SLOW_STEPS: readonly Step[] = [
   "bbb",
   { toolRead: "aaabbb" },
   "ccc",
+  { destroyedQueued: FRAMED },
+  "ddd",
+  "eee",
+];
+
+const SLOW_STEPS_TO_CLOSE: readonly Step[] = [
+  onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 15"]),
+  { asked: FRAMED },
+  "aaa",
+  { toolRead: "aaa" },
+  "bbb",
+  { toolRead: "aaabbb" },
+  "ccc",
   { ended: FRAMED },
   "ddd",
   "eee",
 ];
 
-function longSteps(fill: string): readonly Step[] {
+function longSteps(fill: string, hold?: Gate): readonly Step[] {
   return [
     onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 100000"]),
     fill.repeat(100),
     { toolRead: fill.repeat(100) },
+    ...(hold === undefined ? [] : [hold]),
     fill.repeat(100),
     { hungUp: true },
   ];
@@ -1697,7 +1759,7 @@ function framingRows(): readonly FramingRow[] {
     },
     {
       name: "a tool that hangs up mid-body of the first of two requests pipelined on one connection",
-      dispatch: { [FRAMED]: longSteps("x"), [NEXT]: longSteps("y") },
+      dispatch: { [FRAMED]: longSteps("x", { headedQueued: NEXT }), [NEXT]: longSteps("y") },
       requests: [keptGet(FRAMED), keptGet(NEXT)],
       side: { pipelined: true, hangUpAfter: 150 },
       answers: [
@@ -1826,13 +1888,30 @@ test("drops a token Dispatch answers 401 BROKER_TOKEN_NOT_ACTIVE for, trades onc
   expect(JSON.parse(answer.body.toString("utf8"))).toEqual({ served: true });
   const tokens = broker.tokens();
   expect(tokens).toHaveLength(2);
-  expect(dispatch.received.map((asked) => [asked.path, asked.headers.authorization])).toEqual([
+  expect(dispatch.received.map((asked) => [asked.path, asked.headers["authorization"]])).toEqual([
     [DEAD_FIRST, `DPoP ${tokens[0]}`],
     [DEAD_FIRST, `DPoP ${tokens[1]}`],
   ]);
   const { code, stderr } = await finish(run);
   expect(code).toBe(0);
   expect(lastLine(stderr)).toBe(exitLine(2, 2, 1));
+}, 15_000);
+
+test("forwards an ambiguous 401 as received without trading a fresh token", async () => {
+  useRowGuard(15_000);
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  const answer = await viaSocket(run.socket, "/api/v1/ambiguous-401");
+
+  expect(answer.status).toBe(401);
+  expect(answer.body.toString("utf8")).toBe(
+    '{"code":"NO_IDENTITY","code":"BROKER_TOKEN_NOT_ACTIVE"}'
+  );
+  expect(dispatch.received).toHaveLength(1);
+  expect(broker.tokens()).toHaveLength(1);
+  expect((await finish(run)).code).toBe(0);
 }, 15_000);
 
 test("starts its command only once the socket accepts and its first trade is made, with DISPATCH_PROXY_SOCKET set", async () => {
@@ -1872,7 +1951,7 @@ test("starts its command only once the socket accepts and its first trade is mad
       podProxyEnvironment(broker.url, dispatch.url),
       socket
     );
-    const code = await within(run.exited, 10_000, "dispatch proxy exited once its command ended");
+    const code = await settled("dispatch proxy exited once its command ended", run.exited);
     expect({ code, stderr: run.printed.stderr }).toMatchObject({ code: 0 });
     expect(lastLine(run.printed.stderr)).toBe(exitLine(1, 1, 0));
   } finally {
@@ -1959,7 +2038,7 @@ test("goes on with the live token when its renewal fails", async () => {
   expect(broker.trades.some((trade) => trade.status === 503)).toBe(true);
   const tokens = broker.tokens();
   expect(tokens).toHaveLength(1);
-  expect(dispatch.received.map((asked) => asked.headers.authorization)).toEqual(
+  expect(dispatch.received.map((asked) => asked.headers["authorization"])).toEqual(
     Array.from({ length: 5 }, () => `DPoP ${tokens[0]}`)
   );
   const { code, stderr } = await finish(run);
@@ -1992,11 +2071,32 @@ test("answers 502 PROXY_DISPATCH_UNREACHABLE when Dispatch does not answer", asy
   expect((await finish(run)).code).toBe(0);
 }, 15_000);
 
+test("answers 502 PROXY_DISPATCH_UNREACHABLE, and not a 401, for a GET whose kept connection to Dispatch breaks", async () => {
+  useRowGuard(15_000);
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = await spendsEachProof(2, ISSUES);
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  expect((await viaSocket(run.socket, "/api/v1/issues")).status).toBe(200);
+  const broken = await viaSocket(run.socket, "/api/v1/issues?page=2");
+
+  expect({ status: broken.status, code: refusalOf(broken).code }).toEqual({
+    status: 502,
+    code: "PROXY_DISPATCH_UNREACHABLE",
+  });
+  expect(dispatch.taken).toMatchObject([
+    { request: "GET /api/v1/issues", outcome: "answered" },
+    { request: "GET /api/v1/issues?page=2", outcome: "cut" },
+  ]);
+  expect((await finish(run)).code).toBe(0);
+}, 15_000);
+
 interface RefusedRequest {
   readonly what: string;
   readonly send: (socket: string) => Promise<Answer>;
-  readonly names?: string;
+  readonly names?: string | readonly string[];
   readonly bodiless?: boolean;
+  readonly says?: string;
 }
 
 function refusedRequests(): readonly RefusedRequest[] {
@@ -2014,8 +2114,13 @@ function refusedRequests(): readonly RefusedRequest[] {
   const written = (request: string) => (socket: string) => rawRequest(socket, request);
   return [
     {
-      what: "POST /api/v1/issues/DSP-1/comments with no Idempotency-Key",
+      what: "POST /api/v2/issues/DSP-1/comments with no Idempotency-Key",
       send: sent("POST", COMMENTS, json, body),
+      names: "comment",
+    },
+    {
+      what: "POST /api/v1/issues/DSP-1/comments with no Idempotency-Key",
+      send: sent("POST", COMMENTS_V1, json, body),
       names: "comment",
     },
     {
@@ -2025,8 +2130,17 @@ function refusedRequests(): readonly RefusedRequest[] {
     },
     {
       what: "POST /api/v1/issues/DSP-1/comments/x with an Idempotency-Key",
+      send: sent("POST", `${COMMENTS_V1}/x`, keyed(), body),
+      names: "api",
+    },
+    {
+      what: "POST /api/v2/issues/DSP-1/comments/x with an Idempotency-Key",
       send: sent("POST", `${COMMENTS}/x`, keyed(), body),
       names: "api",
+    },
+    {
+      what: "POST /api/v3/issues/DSP-1/comments with an Idempotency-Key",
+      send: sent("POST", "/api/v3/issues/DSP-1/comments", keyed(), body),
     },
     {
       what: "POST /api/v1/issues/DSP-1/artifacts/spec/edits with an Idempotency-Key",
@@ -2041,6 +2155,29 @@ function refusedRequests(): readonly RefusedRequest[] {
     { what: "GET /healthz", send: sent("GET", "/healthz"), names: "api" },
     { what: "GET /", send: sent("GET", "/"), names: "api" },
     { what: "GET /apix", send: sent("GET", "/apix"), names: "api" },
+    ...[
+      "/assets/index-DLtac49P.js",
+      "/assets/index-DLtac49P.css.map",
+      "/assets/index-DLtac49P.map",
+      "/assets/index-DLtac49P.js.map/",
+      "/assets/index-DLtac49P.js.map.gz",
+      "/assets/.js.map",
+      "/assets/x/index-DLtac49P.js.map",
+      "/assets//index-DLtac49P.js.map",
+      "/assets/x%2Findex-DLtac49P.js.map",
+      "/assets/x%2findex-DLtac49P.js.map",
+      "/assets/..%2Findex-DLtac49P.js.map",
+      "/assets/../index-DLtac49P.js.map",
+      "/assets/../assets/index-DLtac49P.js.map",
+      "/assets/%2e%2e/assets/index-DLtac49P.js.map",
+      "/source-maps/index-DLtac49P.js.map",
+      "/x/assets/index-DLtac49P.js.map",
+    ].map((path) => ({ what: `GET ${path}`, send: written(rawGet(path)), names: "api" })),
+    ...["POST", "PUT", "PATCH", "DELETE"].map((method) => ({
+      what: `${method} ${SOURCE_MAP} with an Idempotency-Key`,
+      send: sent(method, SOURCE_MAP, keyed(), body),
+    })),
+    { what: `HEAD ${SOURCE_MAP}`, send: sent("HEAD", SOURCE_MAP), bodiless: true },
     { what: "HEAD /api/v1/issues", send: sent("HEAD", "/api/v1/issues"), bodiless: true },
     {
       what: "PUT /api/v1/issues/DSP-1",
@@ -2051,6 +2188,21 @@ function refusedRequests(): readonly RefusedRequest[] {
       what: "PATCH /api/v1/issues/DSP-1",
       send: sent("PATCH", "/api/v1/issues/DSP-1", json, JSON.stringify({ title: "Renamed" })),
       names: "issue-update",
+    },
+    {
+      what: "PATCH /api/v2/issues/DSP-1 with a title",
+      send: sent("PATCH", "/api/v2/issues/DSP-1", json, JSON.stringify({ title: "Renamed" })),
+      names: ISSUE_PATCH_COMMANDS,
+    },
+    {
+      what: "PATCH /api/v2/issues/DSP-1 with a milestone",
+      send: sent(
+        "PATCH",
+        "/api/v2/issues/DSP-1",
+        keyed(),
+        JSON.stringify({ milestones: { "first-eval": { name: "First evaluation" } } })
+      ),
+      names: ISSUE_PATCH_COMMANDS,
     },
     {
       what: "DELETE /api/v1/issues/DSP-1",
@@ -2076,6 +2228,17 @@ function refusedRequests(): readonly RefusedRequest[] {
       what: "DELETE /api/v1/messages/m-1",
       send: sent("DELETE", "/api/v1/messages/m-1"),
       names: "delete-message",
+    },
+    {
+      what: "PUT /api/v1/projects/CORE/default-assignee",
+      send: sent("PUT", "/api/v1/projects/CORE/default-assignee", json, body),
+      names: "config",
+    },
+    {
+      what: "PATCH /api/v2/projects/CORE",
+      send: sent("PATCH", "/api/v2/projects/CORE", json, body),
+      names: "config",
+      says: "does not write gated_steps",
     },
     {
       what: "OPTIONS /api/v1/issues",
@@ -2152,7 +2315,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
 
-  for (const { what, send, names, bodiless } of refusedRequests()) {
+  for (const { what, send, names, bodiless, says } of refusedRequests()) {
     const answer = await send(run.socket);
     expect({ what, status: answer.status }).toEqual({ what, status: 405 });
     if (bodiless === true) continue;
@@ -2161,10 +2324,12 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect({ what, code }).toEqual({ what, code: "PROXY_METHOD_REFUSED" });
     expect(error, what).toContain("/api/");
     expect(error, what).toContain("/metrics");
+    expect(error, what).toContain("/assets/<name>.js.map");
+    if (says !== undefined) expect(error, what).toContain(says);
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
       error,
-      commands: names === undefined ? [] : [names],
+      commands: names === undefined ? [] : [names].flat(),
     });
   }
 
@@ -2215,18 +2380,22 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
+const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   issue: "issue",
-  updateIssue: "issue-update",
-  changeIssueStatus: "issue-update",
-  dryRunStatusChange: "issue-update",
+  updateIssue: ISSUE_PATCH_COMMANDS,
+  closeIssue: "issue-update",
+  changeIssueStatus: ISSUE_PATCH_COMMANDS,
+  dryRunStatusChange: ISSUE_PATCH_COMMANDS,
   claimIssue: "claim",
   releaseIssueClaim: "claim",
+  compareAsk: "ask",
+  putMilestone: ISSUE_PATCH_COMMANDS,
+  removeMilestone: ISSUE_PATCH_COMMANDS,
   ask: "ask",
   artifactAsk: "ask",
   editAsk: "edit-ask",
-  resolveAsk: "resolve-ask",
-  answerAsk: "answer",
+  resolveAsk: ["answer", "resolve-ask"],
+  answerAsk: ["answer", "resolve-ask"],
   followAsk: "follow",
   unfollowAsk: "unfollow",
   followCommentThread: "follow",
@@ -2247,6 +2416,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   editMessage: "edit-message",
   deleteMessage: "delete-message",
   agentMessage: "send-to-agent",
+  agentComment: "comment",
+  directReply: "comment",
   artifact: "artifact",
   projectArtifact: "artifact",
   deleteArtifact: "artifact-delete",
@@ -2260,28 +2431,27 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   reviewArtifact: "review",
   recordResult: "result",
   dryRunResult: "result",
+  carryResult: "result",
+  dryRunCarryResult: "result",
   retractResult: "result",
   recordSpecCheckResult: "result",
   recordDeploy: "deploy",
   writeHandoff: "handoff-write",
-  invokeLens: "lens",
-  addLensFinding: "finding",
-  writeRisk: "risk",
-  writeConstraint: "constraint",
-  writePointer: "pointer",
-  writeNodeState: "state",
-  settleNode: "settle",
-  convertPremortem: "premortem-convert",
+  applyConversationNodes: ["requirement", "check"],
   createProject: "project",
   related: "related",
   deliveryRankAcross: "delivery-rank",
   deliveryRank: "delivery-rank",
   syncArchitectureSources: "architecture-sync",
-  syncArchitectureSource: "architecture-sync",
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
-  nameArtifactVersion: "api",
+  acceptCommentDelivery: "api",
+  reportWorkflowRun: "api",
+  reportUnsubscribeRequest: "api",
+  reportHeldMessages: "api",
+  writePersonWait: "api",
+  recordCheckInReminder: "api",
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
@@ -2294,7 +2464,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
   const calls = [...new Set<string>(writes.map(({ call }) => call))].sort();
   expect(calls).toEqual(Object.keys(COMMAND_OF).sort());
   const shapes = writes.map(({ method, target }) => `${method} ${target}`);
-  expect(shapes).toContain("POST /api/v1/projects/DSP/architecture-source/sync");
+  expect(shapes).toContain("POST /api/v2/projects/DSP/architecture-syncs");
 
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
@@ -2304,7 +2474,8 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
     if (key !== null && SENT_WITH_A_KEY[call] !== true) headers[IDEMPOTENCY_KEY_HEADER] = key;
     const answer = await viaSocket(run.socket, target, { method, headers });
     const { code, error } = refusalOf(answer);
-    const command = COMMAND_OF[call] ?? "";
+    const command = COMMAND_OF[call];
+    if (command === undefined) throw new Error(`No refusal expectation for ${call}`);
     const methodNamed = command !== "api" || error.includes(`dispatch api --method ${method} `);
     const seen = { status: answer.status, code, commands: namedCommands(error), methodNamed };
     expect({ call, method, target, ...seen }).toEqual({
@@ -2313,7 +2484,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: [command],
+      commands: [command].flat(),
       methodNamed: true,
     });
   }
@@ -2323,6 +2494,85 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
   expect(exit.code).toBe(0);
   expect(lastLine(exit.stderr)).toBe(exitLine(0, 1, 0));
 }, 20_000);
+
+test("the refusal of a write at an old address of a dispatch command sends the reader to the commands first", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  const answer = await viaSocket(run.socket, "/api/v1/issues/DSP-1/results", { method: "POST" });
+
+  const { code, error } = refusalOf(answer);
+  expect({ status: answer.status, code }).toEqual({ status: 405, code: "PROXY_METHOD_REFUSED" });
+  expect(error).toContain("If a dispatch command does it (dispatch --help lists them), use that");
+  expect(dispatch.received).toEqual([]);
+  await finish(run);
+});
+
+test("the refusal of a session move's reservation names the whole call of dispatch api that sends it, and no other internal write gets one", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+  const own = "/api/internal/session-moves/01a2bc51-bd73-7543-b1ba-33a9a14a88c2";
+  const writes: readonly (readonly [string, string, boolean])[] = [
+    ["POST", "/api/v2/session-moves", true],
+    ["PUT", own, true],
+    ["PATCH", own, false],
+    ["POST", own, false],
+    ["POST", "/api/v2/session-moves/assign", false],
+    ["PUT", "/api/internal/session-moves", false],
+  ];
+  for (const [method, target, sent] of writes) {
+    const answer = await viaSocket(run.socket, target, { method });
+    const { code, error } = refusalOf(answer);
+    expect({ status: answer.status, code }).toEqual({ status: 405, code: "PROXY_METHOD_REFUSED" });
+    expect(error, `${method} ${target}`).toContain(
+      sent
+        ? `dispatch api --method ${method} --path ${target} --body-file -`
+        : "no dispatch command sends it"
+    );
+  }
+  expect(dispatch.received).toEqual([]);
+  expect((await finish(run)).code).toBe(0);
+}, 20_000);
+
+test("the refusal of a write whose own command went sends the reader to dispatch api and names no such command", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+  const nodes = "/issues/DSP-1/nodes/lens%2F1";
+  const writes: readonly (readonly [string, string])[] = [
+    ...["/api/v1", "/api/v2"].flatMap((version) => [
+      ["POST", `${version}/issues/DSP-1/lenses`] as const,
+      ["POST", `${version}/issues/DSP-1/risks`] as const,
+      ["POST", `${version}/issues/DSP-1/constraints`] as const,
+      ["POST", `${version}${nodes}/findings`] as const,
+      ["POST", `${version}${nodes}/pointers`] as const,
+    ]),
+    ["POST", `/api/v1${nodes}/state`],
+    ["POST", `/api/v1${nodes}/settle`],
+    ["PUT", `/api/v2${nodes}/state`],
+    ["POST", "/api/v1/issues/DSP-1/artifacts/premortem-md/premortem-convert"],
+  ];
+
+  for (const [method, target] of writes) {
+    const answer = await viaSocket(run.socket, target, { method });
+    const { code, error } = refusalOf(answer);
+    const named = [...error.matchAll(/\bdispatch ([a-z][a-z-]*)/g)].map((match) => match[1] ?? "");
+    expect({ target, status: answer.status, code }).toEqual({
+      target,
+      status: 405,
+      code: "PROXY_METHOD_REFUSED",
+    });
+    expect(error, target).toContain(`dispatch api --method ${method} `);
+    expect({ target, gone: named.filter((name) => retiredCommand(name) !== undefined) }).toEqual({
+      target,
+      gone: [],
+    });
+  }
+  expect(dispatch.received).toEqual([]);
+  await finish(run);
+});
 
 test("dispatch --help lists proxy, and the refusal of an unknown command names it", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -2522,7 +2772,7 @@ test("gives back at most a start of a 1 MiB answer cut after 128 KiB, queued beh
   const sent = Buffer.concat([FIRST_64_KIB, FIRST_64_KIB]);
   const dispatch = await rawDispatch({
     [SECOND]: SECOND_STEPS,
-    [SLOW]: SLOW_STEPS,
+    [SLOW]: SLOW_STEPS_TO_CLOSE,
     [FRAMED]: [
       onTheWire("HTTP/1.1 200 OK", [
         "Content-Type: application/octet-stream",

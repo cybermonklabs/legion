@@ -2,6 +2,7 @@ package stream
 
 import (
 	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -18,6 +19,7 @@ type Hello struct {
 	Claim        claim.Token
 	Generation   uint64
 	AgentSecrets *AgentSecretsIdentity
+	TurnEnds     bool
 }
 
 type TurnStart struct {
@@ -26,7 +28,9 @@ type TurnStart struct {
 }
 
 type TurnEnd struct {
-	Claim claim.Token
+	Claim      claim.Token
+	Number     uint64
+	Generation uint64
 }
 
 type ToolStep struct {
@@ -71,12 +75,15 @@ type Answered struct {
 	Claim           claim.Token
 	Provider, Model string
 	Generation      uint64
+	ConnSequence    uint64
 }
 
 type FinalTotals struct {
-	Claim      claim.Token
-	Generation uint64
-	Totals     shimwire.Totals
+	Claim       claim.Token
+	Generation  uint64
+	Totals      shimwire.Totals
+	StableSince time.Time
+	ObservedAt  time.Time
 }
 
 type Closed struct {

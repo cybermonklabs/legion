@@ -17,11 +17,12 @@ import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { decisionTextSource } from "../issue/decision-entries";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { EMPTY_CUT } from "../refs/task-comments";
-import { type TextSource, textSourceOf } from "../refs/text-references";
+import type { TextSource } from "../refs/text-references";
 import { useCardStack } from "./card-stack";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
@@ -74,12 +75,13 @@ export function DecisionCard({
   const href = route === undefined ? undefined : referenceHref(route);
   const active = selected || hovered;
   const unsure = decision.uncertainty === "high";
-  const source = textSourceOf(
-    "artifact",
+  const source = decisionTextSource(
+    decision,
     item.documentId,
     route !== undefined && "key" in route ? route.key : undefined
   );
   const {
+    content: headingContent,
     reads,
     taskComments,
     tree: headingTree,
@@ -87,21 +89,20 @@ export function DecisionCard({
   } = useDecisionHeadingWords(decision, source);
   const props: DecisionCardProps = {
     authorLine: false,
+    children: (
+      <MarkdownBody
+        taskComments={taskComments}
+        markdown={decisionHeading(decision)}
+        source={source}
+        surface="margin-decision-passage"
+        tree={headingTree}
+        variant="inline"
+        wholeText={decision.question !== null}
+      />
+    ),
     decision: shown,
-    heading: {
-      node: (
-        <MarkdownBody
-          taskComments={taskComments}
-          markdown={decisionHeading(decision)}
-          source={source}
-          surface="margin-decision-passage"
-          tree={headingTree}
-          variant="inline"
-          wholeText={decision.question !== null}
-        />
-      ),
-      words: heading,
-    },
+    heading,
+    headingContent,
     paths: { ...cardPaths(issueKey, undefined), decision: href },
     renderText: (text) => (
       <MarginDecisionText
@@ -115,7 +116,7 @@ export function DecisionCard({
     <article
       aria-current={selected ? "true" : undefined}
       aria-label={`Decision: ${heading}`}
-      className={`rounded-xl border p-3 text-sm shadow-sm ${
+      className={`rounded-lg border p-3 text-sm shadow-sm ${
         active ? `${selectedCardBorder} ${selectedCardBg}` : card
       } ${unsure ? `border-l-4 ${decisionUnsureBorder}` : ""}`}
       data-decision-unsure={unsure ? "true" : undefined}

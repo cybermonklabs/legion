@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -36,6 +38,8 @@ type StubBroker struct {
 	bearers             []string
 	repositories        map[string][]string
 	repositoriesRefusal repositoriesRefusal
+	forms               map[string][]url.Values
+	refusesServes       bool
 
 	introspections atomic.Int64
 }
@@ -53,7 +57,7 @@ const ProjectRepositoriesPath = "/v1/project-repositories"
 func NewStubBroker(t testing.TB) *StubBroker {
 	t.Helper()
 	broker := &StubBroker{answers: map[string]ciphertoken.Introspection{}, raw: map[string]string{}, written: map[string]func(http.ResponseWriter){},
-		repositories: map[string][]string{}}
+		repositories: map[string][]string{}, forms: map[string][]url.Values{}}
 	broker.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == ProjectRepositoriesPath {
 			broker.answerRepositories(w, r)
@@ -70,6 +74,8 @@ func NewStubBroker(t testing.TB) *StubBroker {
 		broker.introspections.Add(1)
 		broker.mu.Lock()
 		broker.bearers = append(broker.bearers, r.Header.Get("Authorization"))
+		broker.forms[r.PostForm.Get("token")] = append(broker.forms[r.PostForm.Get("token")], r.PostForm)
+		lacksPower := broker.refusesServes && r.PostForm.Has(oauthwire.FormServes)
 		answer := broker.answers[r.PostForm.Get("token")]
 		raw, isRaw := broker.raw[r.PostForm.Get("token")]
 		write := broker.written[r.PostForm.Get("token")]
@@ -79,6 +85,11 @@ func NewStubBroker(t testing.TB) *StubBroker {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if lacksPower {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": oauthwire.AccountLacksPower, "error": "the stub broker lets no account say that it serves a session"})
+			return
+		}
 		if isRaw {
 			_, _ = w.Write([]byte(raw))
 			return
@@ -144,6 +155,21 @@ func (b *StubBroker) Answers(token string, write func(http.ResponseWriter)) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.written[token] = write
+}
+
+// Forms is the form of every introspection of token so far, in the order in which they came.
+func (b *StubBroker) Forms(token string) []url.Values {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.forms[token])
+}
+
+// RefusesServes makes the broker refuse every later introspection that says that its caller serves the
+// token's session, as it refuses an account without that right.
+func (b *StubBroker) RefusesServes() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refusesServes = true
 }
 
 func (b *StubBroker) Count() int64 { return b.introspections.Load() }

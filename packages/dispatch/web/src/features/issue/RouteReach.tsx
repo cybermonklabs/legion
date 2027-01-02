@@ -1,6 +1,6 @@
+import type { IssueDetails } from "@legion/contracts";
+import { Icon } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { IssueDetails } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { pageStateText, pageWaitingChip } from "../../theme/classes";
 import {
@@ -105,14 +105,12 @@ function UnreachableRoute({
   const verdict = sessionId === undefined ? "Nobody holds it right now" : "Not running right now";
   return (
     <span
-      className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold ${tooltips ? `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}` : pageWaitingChip}`}
+      className={`inline-flex min-h-5 min-w-0 max-w-full items-center gap-1 rounded-full border px-2 text-xs font-semibold ${tooltips ? `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}` : pageWaitingChip}`}
       data-testid={testId}
       style={{ flexShrink: showRoute ? 1 : 0 }}
       title={tooltips ? explanation : undefined}
     >
-      <span aria-hidden="true" className="shrink-0">
-        ⚠
-      </span>
+      <Icon name="warning" />
       {showRoute ? (
         <span className={tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"}>
           {sessionId === undefined ? (

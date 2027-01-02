@@ -1,0 +1,5 @@
+kind: Changed
+body: 'A new, empty Dispatch database starts from a newer baseline, so its first migration takes about a quarter less time. The baseline carries the rights and role settings of the migrations that it replaces. A database that already holds Dispatch keeps its data and only records the baseline.'
+time: 2026-12-29T09:06:18Z
+custom:
+    Issue: INFRA-9109

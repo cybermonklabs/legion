@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -21,7 +24,13 @@ func windowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
 	for _, set := range []map[string]string{view.Passed, view.Failed, view.Running, view.NotPassed} {
 		maps.DeleteFunc(set, func(name, _ string) bool { return mergewindow.IsMergeOutputCheck(name) })
 	}
-	view.AppRuns = slices.DeleteFunc(view.AppRuns, func(run cievents.RunRef) bool { return mergewindow.IsMergeOutputCheck(run.Name) })
+	view.AppRuns = slices.DeleteFunc(view.AppRuns, func(run cievents.RunRef) bool {
+		if run.Name == checknames.MergeBotCheck && run.AppID != mergewindow.MergeBotApp {
+			_, unread := head.Touched(run.Name)
+			return unread
+		}
+		return mergewindow.IsMergeOutputCheck(run.Name)
+	})
 	return view
 }
 
@@ -32,7 +41,7 @@ func readWindowEvidence(ctx context.Context, q store.Queryer, repo, sha string) 
 }
 
 func readWindowRecord(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha, verdictAppID string) (cievents.Head, cievents.WindowChecks, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return cievents.Head{}, cievents.WindowChecks{}, err
 	}
@@ -80,9 +89,20 @@ func windowPullRequestCheckRuns(view cievents.WindowChecks) []mergewindow.CheckR
 		}
 		class := cievidence.Conclusion(conclusion).Class()
 		runs = append(runs, mergewindow.CheckRun{Name: ref.Name, Conclusion: conclusion, App: ref.AppID,
-			Failed: class == cievidence.ClassFail || class == cievidence.ClassCancelled})
+			Failed:  class == cievidence.ClassFail || class == cievidence.ClassCancelled,
+			Running: ref.Status == "queued" || ref.Status == "in_progress"})
 	}
 	return runs
+}
+
+func windowEventStatuses(view cievents.WindowChecks) []mergewindow.CommitStatus {
+	var statuses []mergewindow.CommitStatus
+	for _, status := range view.Statuses {
+		if _, unread := view.NotPassed[status.Context]; !unread {
+			statuses = append(statuses, mergewindow.CommitStatus{Context: status.Context, State: status.State})
+		}
+	}
+	return statuses
 }
 
 func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (bool, error) {
@@ -94,11 +114,22 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	failed, _, _, _ := windowCheckLists(in)
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	stamp := mergewindow.CheckReads{}.Add(windowPullRequestCheckRuns(in), windowEventStatuses(in), windowObservedAt(ctx))
+	keepDelayedRead := func() (bool, error) {
+		if _, observed := ctx.Value(windowReadAtKey{}).(time.Time); !observed {
+			return false, nil
+		}
+		advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
+		if err != nil {
+			return false, err
+		}
+		return advanced, tx.Commit(ctx)
+	}
 	tag, err := tx.Exec(ctx, `
 		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
 		select $1, $2, $3, $4, $5 where ci_window_evidence_current($1, $3, $4)
@@ -107,6 +138,9 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	if tag.RowsAffected() == 1 {
+		if _, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp); err != nil {
+			return false, err
+		}
 		return true, commitWindowObservation(ctx, tx, then)
 	}
 	var replace, unread bool
@@ -114,7 +148,7 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		select settlement is distinct from $4::jsonb, unread from pull_request_event_window_checks
 		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head, encoded).Scan(&replace, &unread); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
+			return keepDelayedRead()
 		}
 		return false, err
 	}
@@ -123,7 +157,11 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)
 	}
 	if !current {
-		return false, nil
+		return keepDelayedRead()
+	}
+	advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
+	if err != nil {
+		return false, err
 	}
 	switch {
 	case replace:
@@ -138,5 +176,5 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	if err != nil {
 		return false, err
 	}
-	return replace || unread, commitWindowObservation(ctx, tx, then)
+	return replace || unread || advanced, commitWindowObservation(ctx, tx, then)
 }

@@ -1,5 +1,9 @@
 {
   "properties": {
+    "addressed_to": {
+      "description": "The one session or role that the comment was sent to as a message is: one a message route wrote or carried, or a person's comment on an issue, with no ask and no anchor, whose request gave one entry in mentions and a delivery. A reply that names nobody goes there. Left out where there is none.",
+      "type": "string"
+    },
     "anchor": {
       "anyOf": [
         {
@@ -53,6 +57,12 @@
       ],
       "type": "object"
     },
+    "broadcast_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"
@@ -83,6 +93,12 @@
         "null"
       ]
     },
+    "direct_session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "edited_at": {
       "type": [
         "null",
@@ -106,10 +122,24 @@
     },
     "mentions": {
       "items": {
-        "$ref": "#/components/schemas/CommentMention"
+        "$ref": "#/components/schemas/CommentMentionRead"
       },
       "type": [
         "array",
+        "null"
+      ]
+    },
+    "moved": {
+      "description": "True on a comment that was a message: a reply in its thread goes to the mentions it was written with, those with no added_at.",
+      "type": "boolean"
+    },
+    "note": {
+      "description": "True where an agent wrote this root for the issue's people. The server sets it, and no request can.",
+      "type": "boolean"
+    },
+    "question_document": {
+      "type": [
+        "string",
         "null"
       ]
     },
@@ -151,7 +181,7 @@
     "suggestion": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/Suggestion"
+          "$ref": "#/components/schemas/SuggestionWithTrees"
         },
         {
           "type": "null"
@@ -172,6 +202,8 @@
     "id",
     "issue_key",
     "artifact_id",
+    "direct_session_id",
+    "broadcast_id",
     "author",
     "body",
     "anchor",

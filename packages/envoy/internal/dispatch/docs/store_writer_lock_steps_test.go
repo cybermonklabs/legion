@@ -14,21 +14,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const storeStepWait = 30 * time.Second
 
 // If this test fails because it is brittle, delete it.
 func TestEveryDocsStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newDocsWriterRig(t)
-	for _, writer := range []docsWriter{rig.tick(), rig.settledVersion(), rig.settledAsk(), rig.settledAskAndVersion(), rig.tickEvents()} {
+	facts.LetRowsDiffer(t, rig.database.Pool)
+	for _, writer := range []docsWriter{rig.tick(), rig.settledVersion(), rig.settledAsk(), rig.settledAskAndVersion(), rig.tickEvents(), rig.anchorSpelling()} {
 		t.Run(writer.name, func(t *testing.T) {
 			requireTheDocsOrderAdmits(t, writer)
 			requireEachDocsStepIsWaitedAtInTurn(t, ctx, rig, writer)
@@ -98,10 +97,12 @@ var (
 )
 
 const (
-	docsStandStatement           = "insert into document_block_versions (artifact_id, version, store_version, windows_owed_at)"
 	docsSettlementFenceStatement = "select 1 from document_block_versions where artifact_id = $1 for no key update"
 	docsNodeStatement            = "insert into graph_nodes ("
 	docsBlockRowStatement        = "insert into document_blocks ("
+	docsTieRowStatement          = "insert into block_refs ("
+	docsTieRowDropStatement      = "with p as materialized ( select $1::uuid as owner_id, named.*"
+	docsLinkDropStatement        = "with p as materialized ( select $1::text as from_kind, $2::text as from_id, named.*"
 	docsAskRowStatement          = "insert into asks ("
 	docsEventStatement           = "with appended as ( insert into events ("
 	docsTupleStatement           = "with written as ("
@@ -109,6 +110,7 @@ const (
 	docsCursorStatement          = "insert into block_index_event_cursors (build_commit,"
 	docsMarkingStatement         = "with held as ( select b.artifact_id from document_block_versions b"
 	docsCommentRowStatement      = "update comments c set node_kind"
+	docsCommentAnchorStatement   = "update comments set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))"
 )
 
 func (r *docsWriterRig) tick() docsWriter {
@@ -116,16 +118,12 @@ func (r *docsWriterRig) tick() docsWriter {
 		name: "indexOwedDocument",
 		steps: []docsStep{
 			r.ownerStep(),
-			{
-				name: "the revision fence", order: docsFenceStep,
-				hold: holdFenceRow, at: docsStandStatement,
-				takes: []docsTableLock{{"document_block_versions", docsRowExclusiveMode}},
-			},
-			docsBlockNodesStep(),
-			docsBlockRowsStep("the block nodes"),
+			settlementFenceStep(),
+			r.docsBlockNodesStep(),
+			r.docsBlockRowsStep("the block nodes"),
 			{
 				name: "the block index's tuple append", order: docsTupleStep, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -150,11 +148,9 @@ func (r *docsWriterRig) tick() docsWriter {
 }
 
 func (r *docsWriterRig) tickEvents() docsWriter {
-	awaitHorizon := func(t *testing.T, ctx context.Context) {
+	awaitHorizon := func(t *testing.T) {
 		t.Helper()
-		awaited, cancel := context.WithTimeout(ctx, storeStepWait)
-		defer cancel()
-		if _, err := r.service.blockIndexHorizon().Await(awaited); err != nil {
+		if _, err := r.service.blockIndexHorizon().Await(testwait.Context(t)); err != nil {
 			t.Fatalf("await the event log's safe horizon: %v", err)
 		}
 	}
@@ -183,18 +179,18 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 			},
 			{
 				name: "the comment's tuples", order: docsTupleStep, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 			{
 				name: "the comment's row", order: docsProjectionStep, names: "the comment's node", fenced: true,
-				hold: holdDocsTableWrites("comments"), at: docsCommentRowStatement,
+				hold: holdDocsTableWrites(r, "comments"), at: docsCommentRowStatement,
 				takes: []docsTableLock{{"comments", docsRowExclusiveMode}},
 			},
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
-			awaitHorizon(t, ctx)
-			if _, _, err := r.service.readEventsAfterCursor(ctx, &BlockIndexTick{}); err != nil {
+			awaitHorizon(t)
+			if _, err := r.service.readEventsAfterCursor(ctx, &BlockIndexTick{}); err != nil {
 				t.Fatalf("read the events before the run's: %v", err)
 			}
 			slug := r.fresh("lock-steps-unseen")
@@ -216,17 +212,17 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 			}
 			r.recordEvent(t, ctx, "comment.created", map[string]any{"id": comment, "issue_key": "CORE-1", "author": author})
 			r.awaitDurable(t, document)
-			awaitHorizon(t, ctx)
+			awaitHorizon(t)
 			return docsRun{
 				document: document,
 				made: graphstore.Node{
-					Kind: graphstore.KindComment, ID: comment, Supertag: graphstore.KindComment,
+					Type: graphstore.TypeComment, ID: comment,
 					Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 					MadeAt: createdAt, MadeBy: author, SourceEvent: graphstore.NoEvent,
 				},
 				write: func() error {
 					var tick BlockIndexTick
-					if _, _, err := r.service.readEventsAfterCursor(ctx, &tick); err != nil {
+					if _, err := r.service.readEventsAfterCursor(ctx, &tick); err != nil {
 						return err
 					}
 					if tick.Marked != 1 || tick.Comments != 1 {
@@ -245,12 +241,12 @@ func (r *docsWriterRig) settledVersion() docsWriter {
 		steps: []docsStep{
 			r.ownerStep(),
 			settlementFenceStep(),
-			docsBlockNodesStep(),
-			docsBlockRowsStep("the block nodes"),
-			docsEventAppendStep(),
+			r.docsBlockNodesStep(),
+			r.docsBlockRowsStep("the block nodes"),
+			r.docsEventAppendStep(),
 			{
 				name: "the block index's tuple append", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -281,13 +277,13 @@ func (r *docsWriterRig) settledAsk() docsWriter {
 		steps: []docsStep{
 			r.ownerStep(),
 			settlementFenceStep(),
-			askNodeStep(),
+			r.askNodeStep(),
 			askerNodeStep(),
-			askRowStep(),
-			docsEventAppendStep(),
+			r.askRowStep(),
+			r.docsEventAppendStep(),
 			{
 				name: "the tuple append", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -321,19 +317,19 @@ func (r *docsWriterRig) settledAskAndVersion() docsWriter {
 		steps: []docsStep{
 			r.ownerStep(),
 			settlementFenceStep(),
-			askNodeStep(),
+			r.askNodeStep(),
 			askerNodeStep(),
-			askRowStep(),
+			r.askRowStep(),
 			{
 				name: "the ask block's node", order: docsNodeStep, fenced: true,
 				hold: holdDocsBlockNode, at: docsNodeStatement,
 				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
 			},
-			docsBlockRowsStep("the ask block's node"),
-			docsEventAppendStep(),
+			r.docsBlockRowsStep("the ask block's node"),
+			r.docsEventAppendStep(),
 			{
 				name: "the block index's tuple append", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -352,7 +348,7 @@ func (r *docsWriterRig) settledAskAndVersion() docsWriter {
 				document: r.askedLive,
 				made:     graphstore.SessionNode(session, asker, at, graphstore.NoEvent),
 				block: graphstore.Node{
-					Kind: refs.BlockNodeKind, ID: r.askedLiveRefKey + "#" + block, Supertag: refs.BlockSupertag,
+					Type: graphstore.TypeBlock, ID: r.askedLiveRefKey + "#" + block,
 					Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 					MadeAt: at, MadeBy: asker, SourceEvent: graphstore.NoEvent,
 				},
@@ -367,6 +363,61 @@ func (r *docsWriterRig) settledAskAndVersion() docsWriter {
 				},
 			}
 		},
+	}
+}
+
+func (r *docsWriterRig) anchorSpelling() docsWriter {
+	return docsWriter{
+		name: "respellAnchorArtifact",
+		steps: []docsStep{
+			r.ownerStep(),
+			{
+				name: "the tuple append", order: docsTupleStep,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsPlainTupleStatement,
+				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
+			},
+			{
+				name: "the comment's row", order: docsProjectionStep,
+				hold: holdDocsTableWrites(r, "comments"), at: docsCommentAnchorStatement,
+				takes: []docsTableLock{{"comments", docsRowExclusiveMode}},
+			},
+		},
+		ready: func(t *testing.T, ctx context.Context) docsRun {
+			r.seedLegacySpelledComment(t, ctx)
+			return docsRun{
+				document: r.versioned,
+				write: func() error {
+					rewritten, err := r.service.FillAnchorArtifactSpellings(ctx)
+					if err != nil {
+						return err
+					}
+					if rewritten != 1 {
+						return fmt.Errorf("the rewrite wrote %d row(s), want the one this run seeded", rewritten)
+					}
+					return nil
+				},
+			}
+		},
+	}
+}
+
+func (r *docsWriterRig) seedLegacySpelledComment(t *testing.T, ctx context.Context) {
+	t.Helper()
+	anchor := fmt.Sprintf(`{"artifact_id":%q,"mark_id":%q,"version":1,"quote":"The first paragraph."}`,
+		strings.ToUpper(r.versioned), r.fresh("lock-steps-spelling"))
+	var comment string
+	if err := r.database.Pool.QueryRow(ctx, `
+		insert into comments (issue_key, author, body, anchor)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'A comment spelled as an older release spelled one', $1::jsonb)
+		returning id::text
+	`, anchor).Scan(&comment); err != nil {
+		t.Fatalf("seed the comment spelled in a legacy form: %v", err)
+	}
+	giveTheCommentItsNode(t, r.database, comment, graphstore.NoEvent)
+	if _, err := r.database.Pool.Exec(ctx, `
+		update anchor_artifact_spelling_fill set done = false, comments = 0, asks = 0, started_at = null
+	`); err != nil {
+		t.Fatalf("put the rewrite's record back to not done: %v", err)
 	}
 }
 
@@ -411,18 +462,18 @@ func settlementFenceStep() docsStep {
 	}
 }
 
-func askNodeStep() docsStep {
+func (r *docsWriterRig) askNodeStep() docsStep {
 	return docsStep{
 		name: "the ask's node", order: docsNodeStep, fenced: true,
-		hold: holdDocsTableWrites("graph_nodes"), at: docsNodeStatement,
+		hold: holdDocsTableWrites(r, "graph_nodes"), at: docsNodeStatement,
 		takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
 	}
 }
 
-func askRowStep() docsStep {
+func (r *docsWriterRig) askRowStep() docsStep {
 	return docsStep{
 		name: "the ask's row", order: docsProjectionStep, names: "the ask's node", fenced: true,
-		hold: holdDocsTableWrites("asks"), at: docsAskRowStatement,
+		hold: holdDocsTableWrites(r, "asks"), at: docsAskRowStatement,
 		takes: []docsTableLock{{"asks", docsRowExclusiveMode}},
 	}
 }
@@ -435,26 +486,26 @@ func askerNodeStep() docsStep {
 	}
 }
 
-func docsBlockNodesStep() docsStep {
+func (r *docsWriterRig) docsBlockNodesStep() docsStep {
 	return docsStep{
 		name: "the block nodes", order: docsNodeStep, fenced: true,
-		hold: holdDocsTableWrites("graph_nodes"), at: docsNodeStatement,
+		hold: holdDocsTableWrites(r, "graph_nodes"), at: docsNodeStatement,
 		takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
 	}
 }
 
-func docsBlockRowsStep(names string) docsStep {
+func (r *docsWriterRig) docsBlockRowsStep(names string) docsStep {
 	return docsStep{
 		name: "the block rows", order: docsProjectionStep, names: names, fenced: true,
-		hold: holdDocsTableWrites("document_blocks"), at: docsBlockRowStatement,
+		hold: holdDocsTableWrites(r, "document_blocks"), at: docsBlockRowStatement,
 		takes: []docsTableLock{{"document_blocks", docsRowExclusiveMode}},
 	}
 }
 
-func docsEventAppendStep() docsStep {
+func (r *docsWriterRig) docsEventAppendStep() docsStep {
 	return docsStep{
 		name: "the event", order: docsEventStep,
-		hold: holdDocsTableWrites("events"), at: docsEventStatement,
+		hold: holdDocsTableWrites(r, "events"), at: docsEventStatement,
 		takes: []docsTableLock{{"events", docsRowExclusiveMode}},
 	}
 }
@@ -475,26 +526,24 @@ func holdFenceRow(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun)
 	holdDocsRow(t, ctx, holder, `select 1 from document_block_versions where artifact_id = $1::uuid for no key update`, run.document)
 }
 
-func holdDocsTableWrites(table string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
+func holdDocsTableWrites(r *docsWriterRig, table string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
 	return func(t *testing.T, ctx context.Context, holder pgx.Tx, _ docsRun) {
 		t.Helper()
-		if _, err := holder.Exec(ctx, "lock table "+table+" in share mode"); err != nil {
-			t.Fatalf("hold the writes of %s: %v", table, err)
-		}
+		makeDocsGate(t, ctx, r, holder, "insert or update or delete", table, "for each statement")
 	}
 }
 
 func holdDocsNewNode(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
 	t.Helper()
 	if err := graphstore.Write(ctx, holder, []graphstore.Node{run.made}, nil); err != nil {
-		t.Fatalf("hold the row of node %s/%s: %v", run.made.Kind, run.made.ID, err)
+		t.Fatalf("hold the row of node %s/%s: %v", run.made.Type.Kind(), run.made.ID, err)
 	}
 }
 
 func holdDocsBlockNode(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
 	t.Helper()
 	if err := graphstore.Write(ctx, holder, []graphstore.Node{run.block}, nil); err != nil {
-		t.Fatalf("hold the row of node %s/%s: %v", run.block.Kind, run.block.ID, err)
+		t.Fatalf("hold the row of node %s/%s: %v", run.block.Type.Kind(), run.block.ID, err)
 	}
 }
 
@@ -563,9 +612,12 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 		step.hold(t, ctx, holder, run)
 		done := make(chan error, 1)
 		go func() { done <- run.write() }()
-		backend := rig.queuedBackend(t, ctx, holder, done, writer.name+" held at "+step.name)
+		backend := rig.queuedBackend(t, holder, done, writer.name+" held at "+step.name)
 
-		running := rig.runningStatement(t, ctx, backend)
+		running, err := rig.runningStatement(ctx, backend)
+		if err != nil {
+			t.Fatal(err)
+		}
 		held := rig.locksHeld(t, ctx, backend)
 		t.Logf("held at %s, %s waits at: %s", step.name, writer.name, running)
 		t.Logf("held at %s, %s holds: %v", step.name, writer.name, held)
@@ -678,7 +730,7 @@ func newDocsWriterRig(t *testing.T) *docsWriterRig {
 	t.Helper()
 	database, service := blockIndexService(t)
 	rig := &docsWriterRig{database: database, service: service}
-	rig.versioned = writeDocumentThroughTheRequestPath(t, service, database, "lock-steps-versioned", "# Versioned\n\nThe first paragraph.\n")
+	rig.versioned = writeDocumentThroughTheRequestPathAs(t, service, database, letteredDocumentID, "lock-steps-versioned", "# Versioned\n\nThe first paragraph.\n")
 	rig.asked = writeDocumentThroughTheRequestPath(t, service, database, "lock-steps-asked", "# Asked\n\nThe first paragraph.\n")
 	rig.askedLive = writeDocumentThroughTheRequestPath(t, service, database, "lock-steps-asked-live", "# Asked live\n\nThe first paragraph.\n")
 	ctx := context.Background()
@@ -706,11 +758,7 @@ func (r *docsWriterRig) awaitDurable(t *testing.T, document string) {
 }
 
 func (r *docsWriterRig) settle(ctx context.Context, document string) error {
-	state := r.service.room(document)
-	state.mu.Lock()
-	generation := state.roomGeneration
-	state.mu.Unlock()
-	return r.service.settleRoomWithin(ctx, document, generation, false).err
+	return settleAtOnce(ctx, r.service, document).err
 }
 
 func (r *docsWriterRig) recordEvent(t *testing.T, ctx context.Context, kind string, payload map[string]any) int64 {
@@ -793,37 +841,34 @@ func (r *docsWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx, 
 	return holder, release
 }
 
-func (r *docsWriterRig) queuedBackend(t *testing.T, ctx context.Context, holder pgx.Tx, done <-chan error, what string) uint32 {
+func (r *docsWriterRig) queuedBackend(t *testing.T, holder pgx.Tx, done <-chan error, what string) uint32 {
 	t.Helper()
-	return testwait.Until(t, what+" to queue behind the holder", func() (uint32, bool) {
-		select {
-		case err := <-done:
-			t.Fatalf("%s finished without waiting there: %v", what, err)
-		default:
-		}
-		rows, err := holder.Query(ctx, `
+	reading := testwait.ReadingContext(t)
+	waiting := testwait.UntilBeforeAnswer(t, what+" to queue behind the hold", what, done, func() (readOrError[[]uint32], bool) {
+		var waiting readOrError[[]uint32]
+		rows, err := holder.Query(reading, `
 			select distinct pid from pg_locks
 			where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`)
+		if err == nil {
+			waiting.Read, err = pgx.CollectRows(rows, pgx.RowTo[uint32])
+		}
 		if err != nil {
-			t.Fatalf("%s: read who waits on the holder: %v", what, err)
+			waiting.Err = fmt.Errorf("read who waits on the holder: %w", err)
 		}
-		waiting, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-		if err != nil {
-			t.Fatalf("%s: read who waits on the holder: %v", what, err)
-		}
-		switch len(waiting) {
-		case 0:
-			return 0, false
-		case 1:
-			return waiting[0], true
-		}
-		statements := make([]string, len(waiting))
-		for index, pid := range waiting {
-			statements[index] = fmt.Sprintf("%d: %s", pid, r.runningStatement(t, ctx, pid))
-		}
-		t.Fatalf("%s: %d backends wait on the holder, want the write's alone: %v", what, len(waiting), statements)
-		return 0, false
+		return waiting, waiting.Err == nil && len(waiting.Read) > 0
 	})
+	if len(waiting.Read) > 1 {
+		statements := make([]string, len(waiting.Read))
+		for index, pid := range waiting.Read {
+			running, err := r.runningStatement(reading, pid)
+			if err != nil {
+				running = err.Error()
+			}
+			statements[index] = fmt.Sprintf("%d: %s", pid, running)
+		}
+		t.Fatalf("%s: %d backends wait on the holder, want the write's alone: %v", what, len(waiting.Read), statements)
+	}
+	return waiting.Read[0]
 }
 
 var docsStatementSpace = regexp.MustCompile(`\s+`)
@@ -832,14 +877,13 @@ func docsNormalizedStatement(statement string) string {
 	return strings.TrimSpace(docsStatementSpace.ReplaceAllString(strings.ToLower(statement), " "))
 }
 
-func (r *docsWriterRig) runningStatement(t *testing.T, ctx context.Context, backend uint32) string {
-	t.Helper()
+func (r *docsWriterRig) runningStatement(ctx context.Context, backend uint32) (string, error) {
 	var query string
 	if err := r.database.Pool.QueryRow(ctx,
 		`select query from pg_stat_activity where pid = $1`, backend).Scan(&query); err != nil {
-		t.Fatalf("read the statement backend %d runs: %v", backend, err)
+		return "", fmt.Errorf("read the statement backend %d runs: %w", backend, err)
 	}
-	return docsNormalizedStatement(query)
+	return docsNormalizedStatement(query), nil
 }
 
 func (r *docsWriterRig) locksHeld(t *testing.T, ctx context.Context, backend uint32) []docsTableLock {

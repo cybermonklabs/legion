@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Dispatch's architecture import keeps in the database, not in process memory, the architecture
+  tree whose notes the latest sync refused: a note that does not parse, or a note or the set over
+  its size limit. A later sync of the unchanged tree by any process of the same release, a
+  restarted one included, records the same failure without reading the notes; a process of another
+  release reads them once again. A push the delivery intake hands to the import marks each of its
+  sources owed a read in the database before the intake acknowledges it, and the read that answers
+  it clears the mark, so a push a process received and did not read, because the process stopped
+  or was killed, is read by the next claim of any process, which reads the head and listing and
+  none of the unchanged notes. A push whose mark
+  the database refuses is handed back to NATS, as a failed read of the sources was. `last_error`,
+  the `architecture.sync_failed` event and the warning log show the failure as before.
+time: 2026-12-24T23:00:06Z
+custom:
+  Issue: INFRA-3663

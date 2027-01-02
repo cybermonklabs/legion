@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -584,7 +585,14 @@ func (r *Runtime) readRepositoryCache(repo ghrepo.Repository) (CacheStatus, *san
 }
 
 func (r *Runtime) usesRepositoryCache(issue string, repo ghrepo.Repository) bool {
-	return !repo.IsZero() && !r.sandboxConfig.VirtualWorkspace(issue, repo.String())
+	if repo.IsZero() {
+		return false
+	}
+	if !r.sandboxConfig.VirtualWorkspace(issue, repo.String()) {
+		return true
+	}
+	name, err := r.issueSandbox(issue)
+	return err == nil && r.storedScopedVolume(name)
 }
 
 func (r *Runtime) reusesCheckout(issue string, repo ghrepo.Repository) bool {
@@ -634,6 +642,31 @@ func (r *Runtime) CheckIssueRepositoryCache(ctx context.Context, issue string, r
 	ctx, cancel := call(ctx)
 	defer cancel()
 	return r.recordCacheWait(repo, r.readCurrentCache(ctx, repo, !r.reusesCheckout(issue, repo)))
+}
+
+func (r *Runtime) checkScopedDisplacementCache(ctx context.Context, l launch, s *sandbox, pod *corev1.Pod) error {
+	if !ownsScopedVolume(s) || pod == nil || pod.DeletionTimestamp != nil ||
+		pod.Labels[labelWorkspace] == workspaceVirtual || beforeLaunchers(pod) {
+		return nil
+	}
+	liveness := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, true)
+	if !liveness.live || liveness.stuck {
+		return nil
+	}
+	from, named := fetchRepository(pod)
+	repo := l.spec.Repository
+	if !named || from == repo {
+		return nil
+	}
+	ctx, cancel := call(ctx)
+	defer cancel()
+	if err := r.recordCacheWait(repo, r.readCurrentCache(ctx, repo, true)); err != nil {
+		return &runtime.AwaitingPodRound{
+			Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+			Reason: fmt.Sprintf("pod %s keeps its checkout of %s while its replacement needs a new clone: %v", pod.Name, from, err),
+		}
+	}
+	return nil
 }
 
 func (r *Runtime) readCurrentCache(ctx context.Context, repo ghrepo.Repository, requireReady bool) error {
@@ -827,6 +860,52 @@ func cacheHealthOf(ctx context.Context, client *http.Client, address string, rep
 
 func (r *Runtime) cacheHealthClient() *http.Client {
 	return &http.Client{Transport: &http.Transport{Proxy: nil, DialContext: r.cacheDial, DisableKeepAlives: true}}
+}
+
+// NoteRepositoryChange tells the repository's cache pod that GitHub moved the branch, or
+// changed the repository when the branch is empty, so the cache fetches without waiting
+// for its backstop. The cache, which knows its default branch as of its last fetch, owes
+// nothing for a push to another branch; a branch read here could be older than a rename.
+// It sends no credential: the pod is reached by its IP, which a stranger may hold, and
+// the notice says only that the repository moved. Each ask ends within the API timeout.
+func (r *Runtime) NoteRepositoryChange(repo ghrepo.Repository, branch string) {
+	status, found := r.RepositoryCache(repo)
+	if !found || !status.Ready {
+		return
+	}
+	pod := r.storedPod(status.Sandbox)
+	if pod == nil || pod.Status.PodIP == "" {
+		return
+	}
+	address := "http://" + net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(repocache.Port))
+	go r.askCacheFetch(address, repo, branch)
+}
+
+func (r *Runtime) askCacheFetch(address string, repo ghrepo.Repository, branch string) {
+	bounded, cancel := call(context.Background())
+	defer cancel()
+	target := address + "/fetch"
+	if branch != "" {
+		target += "?branch=" + url.QueryEscape(branch)
+	}
+	request, err := http.NewRequestWithContext(bounded, http.MethodPost, target, nil)
+	if err != nil {
+		r.log.Warn("sandbox runtime: the repository cache could not be asked to fetch", "repo", repo.String(), "error", err)
+		return
+	}
+	response, err := r.cacheHealthClient().Do(request)
+	if err != nil {
+		r.log.Warn("sandbox runtime: the repository cache could not be asked to fetch", "repo", repo.String(), "address", address, "error", err)
+		return
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusAccepted, http.StatusNoContent:
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		// A cache image older than push notices fetches on its own timer.
+	default:
+		r.log.Warn("sandbox runtime: the repository cache refused to fetch", "repo", repo.String(), "address", address, "status", response.Status)
+	}
 }
 
 func (r *Runtime) storedCaches() []*unstructured.Unstructured {

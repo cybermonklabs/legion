@@ -40,11 +40,11 @@ two_builds_setup() {
 
   work=''
   fake_envoy_pid=''
+  nats_pid=''
   base_pid=''
   head_pid=''
   target_url=''
   agent_token=''
-  cleanup_hook=${cleanup_hook:-}
   declare -gA two_builds_kept=()
   base_port_keeper_pid=''
   head_port_keeper_pid=''
@@ -58,10 +58,10 @@ cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
-  [ -z "$cleanup_hook" ] || "$cleanup_hook"
   stop_pid "$head_pid"
   stop_pid "$base_pid"
   stop_pid "$fake_envoy_pid"
+  stop_pid "$nats_pid"
   stop_pid "$base_port_keeper_pid"
   stop_pid "$head_port_keeper_pid"
   if [ -n "$work" ]; then
@@ -76,23 +76,13 @@ cleanup() {
     "$run_label: FAIL at $check after $((SECONDS - started))s${work:+ (logs: $work)}"
 }
 
-call() { call_as bearer "$@"; }
-
-call_person() { call_as person "$@"; }
-
-call_as() {
-  local as=$1 method=$2 path=$3 body=${4:-} out status header=''
-  local -a credential data=()
-  if [ "$as" = person ]; then
-    credential=(-b "$work/person-cookies" -H "Origin: $target_url")
-  else
-    credential=(-H @-)
-    header="Authorization: Bearer $agent_token"
-  fi
+call() {
+  local method=$1 path=$2 body=${3:-} out status
+  local -a data=()
   [ -z "$body" ] || data=(-H 'Content-Type: application/json' -d "$body")
   out=$(mktemp "$work/call.XXXXXX")
-  status=$(printf '%s' "$header" | curl -sS -o "$out" -w '%{http_code}' --max-time "$call_seconds" -X "$method" \
-    "${credential[@]}" "${data[@]}" "$target_url$path") || status=000
+  status=$(printf 'Authorization: Bearer %s' "$agent_token" | curl -sS -o "$out" -w '%{http_code}' --max-time "$call_seconds" -X "$method" \
+    -H @- "${data[@]}" "$target_url$path") || status=000
   case "$status" in
     2??)
       cat "$out"
@@ -142,35 +132,51 @@ two_builds_prerequisites() {
   local port_problem
   port_problem=$(given_ports_problem "$run_label" "$base_port" "$head_port" "$envoy_port") ||
     fail "$port_problem; leave a port unset so the run holds one"
-  [ "$(psql "$database_url" -X -tAc "select count(*) from pg_extension where extname = 'vector'" 2>/dev/null)" = 1 ] ||
+  [ "$(psql_env database_url -X -tAc "select count(*) from pg_extension where extname = 'vector'" 2>/dev/null)" = 1 ] ||
     fail "DATABASE_URL must name a database that already holds the vector extension, which only the cluster's master role can install"
   [ $# -eq 0 ] || "$@"
   note "database host $db_host (URL not printed)"
   note "base commit $base_sha"
 }
 
+two_builds_head_commit() {
+  local changed untracked
+  head_sha=$(git -C "$root" rev-parse --verify 'HEAD^{commit}') || fail "this checkout has no HEAD commit"
+  changed=$(git -C "$root" status --porcelain --untracked-files=no) ||
+    fail "git could not say whether this checkout has uncommitted changes"
+  [ -z "$changed" ] ||
+    fail "this checkout has uncommitted changes, so a build stamped $head_sha would not be that commit's"
+  untracked=$(git -C "$root" ls-files --others --exclude-standard -- packages/envoy) ||
+    fail "git could not say whether packages/envoy holds untracked files"
+  [ -z "$untracked" ] ||
+    fail "packages/envoy holds untracked files, which the head build would compile beside $head_sha"
+}
+
 two_builds_build() {
-  local head_source=${2-} head_tree=$root base_flags=() head_flags=()
+  local head_source=$2 head_tree=$root
   work=$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXXXX")
   evidence=$work
   note "work directory $work"
   mkdir -p "$work/bin" "$work/base" "$work/web-dist" "$work/logs"
   git -C "$root" archive "$base_sha" | tar -x -C "$work/base" ||
     fail "could not take the tree of $base_sha"
-  if [ -n "$head_source" ]; then
-    base_flags=(-ldflags "-X main.buildCommit=$base_sha")
-    head_flags=(-ldflags "-X main.buildCommit=$head_source")
-    [ "$head_source" != "$base_sha" ] || head_tree=$work/base
-  fi
-  go -C "$work/base/packages/envoy" build -tags testhooks "${base_flags[@]}" -o "$work/bin/dispatch-base" ./cmd/dispatch ||
+  [ "$head_source" != "$base_sha" ] || head_tree=$work/base
+  go -C "$work/base/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$base_sha" -o "$work/bin/dispatch-base" ./cmd/dispatch ||
     fail "the base build's ./cmd/dispatch did not build"
-  go -C "$head_tree/packages/envoy" build -tags testhooks "${head_flags[@]}" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
+  go -C "$head_tree/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$head_source" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
     fail "the head build's ./cmd/dispatch, from $head_tree, did not build"
-  note "built the base build from $base_sha and the head build from $head_tree${head_source:+, stamped $base_sha and $head_source}"
+  note "built the base build from $base_sha and the head build from $head_tree, stamped $base_sha and $head_source"
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+    fail "./internal/testnats/cmd/natsd did not build"
 }
 
 two_builds_reset_database() {
   empty_public_schema "$database_url" || fail "could not empty the database's public schema"
+}
+
+two_builds_nats() {
+  start_event_bus "$work/bin/natsd" "$work/nats-store"
+  note "the bus of both builds on $nats_url"
 }
 
 two_builds_fake_envoy() {
@@ -215,12 +221,13 @@ start_server() {
     DISPATCH_IDENTITY=cookie
     DISPATCH_INSECURE_COOKIE=1
     DISPATCH_LISTEN_HOST=127.0.0.1
-    DISPATCH_NATS_DISABLED=1
     DISPATCH_PORT="$port"
     DISPATCH_SERVER_URL="http://127.0.0.1:$port"
     DISPATCH_WEB_DIST="$work/web-dist"
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
+    ENVOY_MACHINE_ID=dispatch-local
     ENVOY_URL="http://127.0.0.1:$envoy_port"
+    NATS_URLS="$nats_url"
   )
   if [ -n "${two_builds_kept[$port]:-}" ]; then
     setting_flags "${settings[@]}" "$@"

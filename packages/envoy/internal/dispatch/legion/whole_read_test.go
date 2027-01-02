@@ -1,14 +1,18 @@
+//go:build testhooks
+
 package legion
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,17 +20,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestMain(m *testing.M) {
-	storetest.SetDefaultParallel()
-	os.Exit(storetest.RunEager(func() int { return testnats.Main(m) }))
-}
 
 type fakeDaemon struct {
 	*httptest.Server
@@ -169,23 +167,6 @@ func configured(t *testing.T, daemonURL string) (*store.Store, Settings) {
 	return database, Settings{Project: "INFRA", StateURL: daemonURL}
 }
 
-func seedProject(t *testing.T, database *store.Store, project string) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(),
-		`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project); err != nil {
-		t.Fatalf("seed project %s: %v", project, err)
-	}
-}
-
-func seedLegionProject(t *testing.T, database *store.Store, project, daemonURL string) {
-	t.Helper()
-	seedProject(t, database, project)
-	if _, err := PutSettings(context.Background(), database.Pool, project, daemonURL,
-		model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
-		t.Fatalf("set the Legion setting of %s: %v", project, err)
-	}
-}
-
 func announcements(t *testing.T, database *store.Store, project string) func(what string) {
 	t.Helper()
 	listener, err := database.Pool.Acquire(t.Context())
@@ -196,6 +177,7 @@ func announcements(t *testing.T, database *store.Store, project string) func(wha
 	if _, err := listener.Exec(t.Context(), "listen "+StateChannel); err != nil {
 		t.Fatalf("listen on %s: %v", StateChannel, err)
 	}
+	var last int64
 	return func(what string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -204,8 +186,13 @@ func announcements(t *testing.T, database *store.Store, project string) func(wha
 		if err != nil {
 			t.Fatalf("%s: no announcement on %s within 10s (%v): an open board would never hear it", what, StateChannel, err)
 		}
-		if notification.Payload != project {
-			t.Errorf("%s: announced %q, want the project %s", what, notification.Payload, project)
+		number, err := strconv.ParseInt(notification.Payload, 10, 64)
+		if err != nil || number <= last {
+			t.Errorf("%s: announced %q, want the number of a new row, above %d", what, notification.Payload, last)
+		}
+		last = number
+		if projects, every, err := ProjectsOfSignals(ctx, database.Pool, []string{notification.Payload}); err != nil || every || !slices.Equal(projects, []string{project}) {
+			t.Errorf("%s: the announced number %q stands for %v, every project %t (%v), want the project %s alone", what, notification.Payload, projects, every, err, project)
 		}
 	}
 }
@@ -436,6 +423,320 @@ func TestAReadOfADaemonNoSettingNamesRecordsNothing(t *testing.T) {
 	}
 }
 
+func underTheIntakesHold(t *testing.T, pool *store.Pool) context.Context {
+	t.Helper()
+	fence, err := duty.AdvanceGeneration(t.Context(), pool, "delivery-intake-legion-state-events")
+	if err != nil {
+		t.Fatalf("advance the intake's hold: %v", err)
+	}
+	handling, end := duty.WithFence(t.Context(), fence)
+	t.Cleanup(end)
+	return handling
+}
+
+// The start of a whole read that a former holder of the intake's hold records late leaves the
+// sequences its successor's cursor skipped, and the successor's start empties them.
+func TestAReadStartOfAnIntakeThatLostItsHoldWritesNothing(t *testing.T) {
+	t.Parallel()
+	database, setting := configured(t, newFakeDaemon(t, stateOf("planning", "planner")).URL)
+	pool := database.Pool
+	former, successor := underTheIntakesHold(t, pool), underTheIntakesHold(t, pool)
+	if _, err := pool.Exec(t.Context(), `
+		insert into legion_event_cursors (project, state_url, skipped_state_ids, skipped_seqs) values ($1, '', '{skipped}', '{4}')
+		on conflict (project) do update set skipped_state_ids = excluded.skipped_state_ids, skipped_seqs = excluded.skipped_seqs`, setting.Project); err != nil {
+		t.Fatal(err)
+	}
+	skipped := func() int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(t.Context(), `select cardinality(skipped_seqs) from legion_event_cursors where project = $1`, setting.Project).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := writeReadStart(former, pool, setting.Project, time.Now()); !errors.Is(err, duty.ErrFenced) {
+		t.Errorf("the former holder's read start answered %v, want %v", err, duty.ErrFenced)
+	}
+	if n := skipped(); n != 1 {
+		t.Errorf("the cursor holds %d skipped sequences after the former holder's read start, want 1", n)
+	}
+	if err := writeReadStart(successor, pool, setting.Project, time.Now()); err != nil {
+		t.Fatalf("the successor's read start: %v", err)
+	}
+	if n := skipped(); n != 0 {
+		t.Errorf("the cursor holds %d skipped sequences after the successor's read start, want none", n)
+	}
+}
+
+func TestAWholeReadOfAnIntakeThatLostItsHoldRecordsNothing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	daemon := newFakeDaemon(t, stateOf("planning", "planner"))
+	database, setting := configured(t, daemon.URL)
+	pool := database.Pool
+	previous, previousHandling := NewIntake(nil, pool, nil, nil, StateReaders{}), underTheIntakesHold(t, pool)
+	oldRead := fetchWhole(ctx, setting, StateReaders{}, time.Now(), time.Now)
+	if oldRead.failure != nil {
+		t.Fatalf("fetch the former holder's read: %v", oldRead.failure)
+	}
+	successor, successorHandling := NewIntake(nil, pool, nil, nil, StateReaders{}), underTheIntakesHold(t, pool)
+	daemon.serves(daemonState("INFRA", 10, planning("INFRA")))
+	newRead := fetchWhole(ctx, setting, StateReaders{}, time.Now(), time.Now)
+	owed := readOf(setting, ReadReasonStart)
+	if recorded, err := successor.finishWhole(successorHandling, owed, newRead); err != nil || recorded == nil || recorded.failure != nil {
+		t.Fatalf("record the successor's read: %+v, %v", recorded, err)
+	}
+	requireLastSeq(t, database, "INFRA", 10)
+	before := observations(t, database, "INFRA")
+
+	if recorded, err := previous.finishWhole(previousHandling, owed, oldRead); recorded != nil || !errors.Is(err, duty.ErrFenced) {
+		t.Errorf("record the former holder's read: %+v, %v; want %v", recorded, err, duty.ErrFenced)
+	}
+	if cause := context.Cause(previousHandling); !errors.Is(cause, duty.ErrFenced) {
+		t.Errorf("the former holder's handling goes on after its refused record (cause %v), want it ended by %v", cause, duty.ErrFenced)
+	}
+	if after := observations(t, database, "INFRA"); !slices.Equal(after, before) {
+		t.Errorf("observations after the former holder wrote = %v, want %v", after, before)
+	}
+	if rows := readRecords(t, database, "INFRA"); len(rows) != 1 {
+		t.Errorf("legion_reads = %v, want only the successor's read", rows)
+	}
+	requireLastSeq(t, database, "INFRA", 10)
+}
+
+func TestAnIntakeThatLostItsHoldRecordsNoOwedRead(t *testing.T) {
+	t.Parallel()
+	const handedBack = "legion intake: the intake stopped before a state message was applied; handing it back"
+	const (
+		batchWrite = iota
+		crowdedWrite
+		refusedWrite
+	)
+	type owed struct {
+		reasons string
+		holder  int64
+		holds   int
+	}
+	for _, tc := range []struct {
+		name  string
+		write int
+		holds int
+	}{
+		{"the batch of a message its successor holds", batchWrite, 2},
+		{"the batch of a holder at its hand-back limit", batchWrite, stateMaxHolds},
+		{"the first message past the cap during a whole read", crowdedWrite, 2},
+		{"the read a refused message owes", refusedWrite, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newIntakeRig(t)
+			pool := rig.database.Pool
+			daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+			seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+			gate := storetest.NewStatementGate()
+			traced := storetest.Traced(t, pool, gate, nil)
+			rig.startWith(func(in *Intake) { in.pool = traced })
+			rig.awaitWholeReads(1)
+			rig.drained("INFRA")
+
+			messageSeq := 11
+			var finishRead func()
+			if tc.write == crowdedWrite {
+				rig.clock.advance(ReadRetryAfter + time.Second)
+				finishRead = daemon.holds(t)
+				daemon.serves(daemonState("INFRA", 30, inPhase("implementing")))
+				rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
+				daemon.awaitServed(t, "the former holder's whole read to be in flight", 2)
+				letCrowdedRun := rig.holdRunner(crowdedKey("INFRA"))
+				for seq := 13; seq <= 27; seq++ {
+					rig.publish("INFRA", change(seq, "INFRA-1", moved("phase", "implementing")))
+				}
+				awaitWaiting(t, rig, "INFRA", stateMaxWaiting)
+				letCrowdedRun()
+				messageSeq = 31
+			}
+			streamSeq := int64(rig.lastStreamSeq() + 1)
+
+			type pausedWrite struct {
+				handling context.Context
+				txStatus byte
+			}
+			paused := make(chan pausedWrite, 1)
+			released := make(chan struct{})
+			letWriteRun := sync.OnceFunc(func() { close(released) })
+			t.Cleanup(letWriteRun)
+			pause := func(ctx context.Context, conn *pgx.Conn) {
+				paused <- pausedWrite{ctx, conn.PgConn().TxStatus()}
+				select {
+				case <-released:
+				case <-ctx.Done():
+				}
+			}
+			beforeBegin := func(query pgx.TraceQueryStartData) bool { return query.SQL == "begin" }
+			if tc.write == refusedWrite {
+				gate.Arm(beforeBegin, func(context.Context, *pgx.Conn) {
+					gate.Arm(beforeBegin, pause)
+				})
+			} else {
+				gate.Arm(beforeBegin, pause)
+			}
+			changes := moved("phase", "implementing")
+			if tc.write == refusedWrite {
+				changes = moved("waitingOn", json.RawMessage(`{"kind":"ask","detail":"\ud800"}`))
+			}
+			rig.publish("INFRA", change(messageSeq, "INFRA-1", changes))
+			stopped := testwait.Receive(t, "the former holder to reach the write's boundary", paused)
+			if stopped.txStatus != 'I' {
+				t.Fatalf("the write's boundary has transaction status %q, want idle with no generation share lock", stopped.txStatus)
+			}
+			if tc.write == refusedWrite {
+				if err := testwait.Receive(t, "the message's batch to finish rolling back", gate.RolledBack()); err != nil {
+					t.Fatalf("roll the message's batch back before the standalone write: %v", err)
+				}
+			}
+			if tc.write == crowdedWrite && !rig.intake.readsNow("INFRA") {
+				t.Fatal("the first message past the cap reached its boundary with no whole read in flight")
+			}
+
+			if _, err := duty.AdvanceGeneration(ctx, pool, "delivery-intake-legion-state-events"); err != nil {
+				t.Fatalf("advance the intake's generation before the late write: %v", err)
+			}
+			successor, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = successor.Rollback(context.Background()) })
+			var generation int64
+			if err := successor.QueryRow(ctx, `
+				select generation from duty_lease_generations
+				where name = 'delivery-intake-legion-state-events' for share`).Scan(&generation); err != nil {
+				t.Fatalf("hold the successor's generation: %v", err)
+			}
+			kept := owed{ReadReasonGap, streamSeq, tc.holds}
+			if tc.write == crowdedWrite {
+				kept.reasons, kept.holder = ReadReasonRetry, streamSeq-1
+			}
+			if _, err := pool.Exec(ctx, `
+				update legion_event_cursors
+				set read_reasons = $1, read_holder = $2, read_holds = $3, last_read_started_at = $4
+				where project = 'INFRA'`,
+				[]string{kept.reasons}, kept.holder, kept.holds, rig.clock.Now()); err != nil {
+				t.Fatalf("write the successor's cursor: %v", err)
+			}
+			standing := func() owed {
+				t.Helper()
+				row := cursorOf(t, rig.database, "INFRA")
+				var holder int64
+				if row.readHolder != nil {
+					holder = *row.readHolder
+				}
+				return owed{strings.Join(row.readReasons, ","), holder, row.readHolds}
+			}
+			cursorState := func() string {
+				t.Helper()
+				var state string
+				if err := pool.QueryRow(ctx, `
+					select to_jsonb(c)::text from legion_event_cursors c where project = 'INFRA'`).Scan(&state); err != nil {
+					t.Fatalf("read every column of the successor's cursor: %v", err)
+				}
+				return state
+			}
+			before := cursorState()
+			values := currentValues(t, rig.database, "INFRA")
+			observed := observations(t, rig.database, "INFRA")
+			reads := readRecords(t, rig.database, "INFRA")
+			handedMessageBack := func() bool {
+				return slices.ContainsFunc(rig.logRecords(handedBack), func(line map[string]any) bool {
+					return line["project"] == "INFRA" && line["seq"] == float64(messageSeq)
+				})
+			}
+
+			letWriteRun()
+			testwait.Eventually(t, "the former holder to hand the message back or change its successor's cursor", func() bool {
+				return handedMessageBack() || cursorState() != before
+			})
+			if got := standing(); got != kept {
+				t.Errorf("INFRA's owed read after the former holder's late write = %+v, want the successor's %+v", got, kept)
+			}
+			if after := cursorState(); after != before {
+				t.Errorf("the former holder changed its successor's cursor:\n got %s\nwant %s", after, before)
+			}
+			if after := currentValues(t, rig.database, "INFRA"); !maps.Equal(after, values) {
+				t.Errorf("the former holder changed current values to %v, want %v", after, values)
+			}
+			if after := observations(t, rig.database, "INFRA"); !slices.Equal(after, observed) {
+				t.Errorf("the former holder wrote observations %v, want %v", after, observed)
+			}
+			if after := readRecords(t, rig.database, "INFRA"); len(after) != len(reads) {
+				t.Errorf("the former holder left %d read records, want %d", len(after), len(reads))
+			}
+			if cause := context.Cause(stopped.handling); !errors.Is(cause, duty.ErrFenced) {
+				t.Errorf("the former holder's handling ended with %v, want %v", cause, duty.ErrFenced)
+			}
+			if !handedMessageBack() {
+				t.Error("the former holder did not hand the actual state message back to NATS")
+			}
+			if t.Failed() {
+				return
+			}
+
+			if tc.write == crowdedWrite {
+				daemon.serves(daemonState("INFRA", messageSeq, inPhase("reviewing")))
+				finishRead()
+				rig.clock.advance(ReadRetryAfter + time.Second)
+			}
+			if err := successor.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			then := owed{ReadReasonGap, streamSeq, tc.holds + 1}
+			switch tc.write {
+			case crowdedWrite:
+				if !rig.runUntil(func() bool {
+					info := rig.consumerInfo()
+					return info.AckFloor.Stream >= uint64(streamSeq) && info.NumAckPending == 0 && info.NumPending == 0
+				}, 2*ReadRetryAfter) {
+					t.Fatalf("the messages returned to NATS were not handled by the later generation: %+v", rig.consumerInfo())
+				}
+				then = owed{}
+				requireLastSeq(t, rig.database, "INFRA", int64(messageSeq))
+				if phase := currentValues(t, rig.database, "INFRA")["INFRA-1/phase"]; phase != `"reviewing"` {
+					t.Errorf("the later generation left INFRA-1's phase at %s, want reviewing", phase)
+				}
+			case refusedWrite:
+				rig.settledHolding(1)
+				then.reasons += "," + ReadReasonRefused
+				if holds := rig.heldValues(uint64(streamSeq), "handBack"); !slices.Equal(holds, []any{float64(3)}) {
+					t.Errorf("the returned message's hand-backs = %v, want its successor's third hand-back", holds)
+				}
+			case batchWrite:
+				if tc.holds == stateMaxHolds {
+					rig.settled()
+					then.holder, then.holds = 0, 0
+				} else {
+					rig.settledHolding(1)
+				}
+				requireLastSeq(t, rig.database, "INFRA", int64(messageSeq))
+				if phase := currentValues(t, rig.database, "INFRA")["INFRA-1/phase"]; phase != `"implementing"` {
+					t.Errorf("the later generation left INFRA-1's phase at %s, want implementing", phase)
+				}
+			}
+			if got := standing(); got != then {
+				t.Errorf("INFRA's owed read once the message came back under a new generation = %+v, want %+v", got, then)
+			}
+			var later int64
+			if err := pool.QueryRow(ctx, `
+				select generation from duty_lease_generations
+				where name = 'delivery-intake-legion-state-events'`).Scan(&later); err != nil {
+				t.Fatal(err)
+			}
+			if later <= generation {
+				t.Errorf("the returned message was handled at generation %d, want one after the successor's %d", later, generation)
+			}
+		})
+	}
+}
+
 func TestPruneReadsDropsTheReadsPastTheirRetention(t *testing.T) {
 	t.Parallel()
 	daemon := newFakeDaemon(t, stateOf("planning", "planner"))
@@ -468,6 +769,46 @@ func TestPruneReadsDropsTheReadsPastTheirRetention(t *testing.T) {
 
 	if pruned, err := PruneReads(t.Context(), database.Pool); err != nil || pruned != 0 {
 		t.Errorf("a second prune deleted %d (err %v), want none", pruned, err)
+	}
+}
+
+// TestPruneReadsKeepsTheNewestReadOfEachReader ages a whole read and batches about different projects. What a newer read already
+// tells everyone who sees them goes. The rest stays: the whole read, since no newer read is seen by all, and each batch that is the
+// newest for whoever sees its projects alone.
+func TestPruneReadsKeepsTheNewestReadOfEachReader(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedProject(t, database, "LINUX")
+	var kept []time.Time
+	for index, read := range []struct {
+		kind     string
+		projects []string
+		stays    bool
+	}{
+		{kind: readKindEvents, projects: []string{"LINUX"}},
+		{kind: readKindRead},
+		{kind: readKindRead, stays: true},
+		{kind: readKindEvents, projects: []string{"LINUX"}},
+		{kind: readKindEvents, projects: []string{"INFRA", "LINUX"}},
+		{kind: readKindEvents, projects: nil},
+		{kind: readKindEvents, projects: []string{"LINUX"}, stays: true},
+		{kind: readKindEvents, projects: []string{"INFRA", "LINUX", "VAULT"}},
+		{kind: readKindEvents, projects: []string{"INFRA", "VAULT"}, stays: true},
+	} {
+		at := time.Now().UTC().Add(-ReadRetention - time.Duration(20-index)*time.Hour).Truncate(time.Microsecond)
+		if _, err := database.Pool.Exec(t.Context(), insertRead, "LINUX", at, true, nil, 512, read.kind, nil, read.projects, StateChannel); err != nil {
+			t.Fatalf("record read %d: %v", index, err)
+		}
+		if read.stays {
+			kept = append(kept, at)
+		}
+	}
+	if _, err := PruneReads(t.Context(), database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	rows := readRecords(t, database, "LINUX")
+	if !slices.EqualFunc(rows, kept, func(row readRecord, at time.Time) bool { return row.readAt.Equal(at) }) {
+		t.Errorf("the prune left %v, want the reads at %v", rows, kept)
 	}
 }
 

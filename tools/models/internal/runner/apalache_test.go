@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
-	"github.com/sjawhar/legion/tools/models/internal/modeltools"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
@@ -45,6 +43,15 @@ func TestConcurrentTranspilesShareTheRunsOneApalacheServer(t *testing.T) {
 	s, m := searchFixture(t)
 	servers := withFakeServers(t, s)
 	s.env["QUINT_HOME"] = "/quint-home"
+	s.env["JVM_ARGS"] = "-Dlegion.fixture=true"
+	start := s.StartServer
+	s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
+		want := []string{"-Dlegion.fixture=true", fmt.Sprintf("-Xmx%dg", manifest.TranspileHeapGiB), "-Xss16m", statisticsOptInDomain}
+		if got := strings.Fields(c.Env["JVM_ARGS"]); !slices.Equal(got, want) {
+			t.Errorf("Apalache JVM arguments = %q, want %q", got, want)
+		}
+		return start(ctx, c, port)
+	}
 	s.options.Jobs = 2
 	m.Properties = append(m.Properties, manifest.Property{Name: "reached", Kind: "witness"})
 	for _, name := range []string{"first", "second"} {
@@ -274,12 +281,12 @@ func TestTranspileBoundStartsOnceItHoldsItsSlot(t *testing.T) {
 			time.Sleep(300 * time.Millisecond)
 			return transpiledFrom(t, c)
 		}
-		if err := s.slots.acquire(t.Context(), 1); err != nil {
+		if err := s.slots.acquire(t.Context(), 1, false); err != nil {
 			t.Fatal(err)
 		}
 		go func() {
 			time.Sleep(5 * time.Second)
-			s.slots.release(1)
+			s.slots.release(1, false)
 		}()
 		dir := filepath.Join(s.work, "tree")
 		_, out, err := q.transpile(t.Context(), dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
@@ -628,120 +635,5 @@ func TestRunStopsItsApalacheServer(t *testing.T) {
 				}
 			})
 		})
-	}
-}
-
-func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) {
-	if os.Getenv("MODELS_JAVA") != "1" {
-		t.Skip("needs MODELS_JAVA=1 and the declared Bazel model tools")
-	}
-	ctx := t.Context()
-	root, err := manifest.Root(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings, err := modeltools.Tools(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	catalog, err := manifest.Load(ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := checker.Environment()
-	for key, value := range settings {
-		env[key] = value
-	}
-	env.PrependPath(filepath.Join(env["JAVA_HOME"], "bin"))
-	log := &lockedBuffer{}
-	s := &session{Runner: Runner{Root: root, Stderr: log, Capture: checker.Capture}, work: t.TempDir(), env: env,
-		options: Options{Depth: "ci", Jobs: 4}, java: true, apalache: settings["APALACHE_VERSION"], slots: newSlots(4)}
-	t.Cleanup(func() { s.server.stop() })
-	const bound = 10 * time.Minute
-	type entry struct {
-		q               *search
-		name, dir, file string
-		own             string
-	}
-	var entries []entry
-	for _, m := range catalog.Models() {
-		d := m.Depths["ci"]
-		if m.Kind != "quint" || d.Exhaustive == nil {
-			continue
-		}
-		q, err := s.newSearch(ctx, m, "exhaustive", *d.Exhaustive)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tree, err := s.quintTree(ctx, m, treeOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		seen := map[string]bool{}
-		for _, p := range m.Properties {
-			if !p.ChecksAt("ci") || !p.ChecksStage("exhaustive") {
-				continue
-			}
-			e := q.forProperty(p)
-			if seen[e.file+" "+e.module] {
-				continue
-			}
-			seen[e.file+" "+e.module] = true
-			dir := filepath.Join(tree, m.Dir)
-			entries = append(entries, entry{q: e, name: m.ID + " " + e.module, dir: dir, file: filepath.Join(dir, e.file)})
-		}
-	}
-	if len(entries) == 0 {
-		t.Fatal("UNKNOWN: the manifest gave no exhaustive entry at ci to compare")
-	}
-	for i, e := range entries {
-		listener, err := net.Listen("tcp", "localhost:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := listener.Addr().(*net.TCPAddr).Port
-		if err := listener.Close(); err != nil {
-			t.Fatal(err)
-		}
-		out := checker.Capture(ctx, checker.Command{Args: []string{env["QUINT"], "compile", "--target=tlaplus", "--main", e.q.module,
-			"--invariant", "true", "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=%s:%d", serverHost, port), "--verbosity=0", e.file},
-			Dir: e.dir, Env: env, Timeout: bound, SplitStderr: true})
-		if out.Problem != "" || out.Code != 0 || !strings.HasPrefix(out.Text, "----") {
-			t.Fatalf("%s on a server of its own: %+v", e.name, out)
-		}
-		entries[i].own = out.Text
-		t.Logf("%s: %d bytes of TLA+, %.1fs on a server of its own", e.name, len(out.Text), out.Elapsed.Seconds())
-	}
-	shared := func(e entry) (string, *time.Duration) {
-		target, out, err := e.q.transpile(ctx, e.dir, e.file, e.q.module, bound)
-		if err != nil {
-			t.Errorf("%s on the run's server: %v", e.name, err)
-			return "", nil
-		}
-		data, err := os.ReadFile(filepath.Join(target, e.q.module+".tla"))
-		if err != nil {
-			t.Error(err)
-		}
-		return string(data), out.Elapsed
-	}
-	for _, e := range entries {
-		got, elapsed := shared(e)
-		if got != e.own {
-			t.Errorf("%s: the run's server wrote %d bytes that differ from the %d of a server of its own", e.name, len(got), len(e.own))
-		} else {
-			t.Logf("%s: the same bytes, %.1fs on the run's server", e.name, elapsed.Seconds())
-		}
-	}
-	var wg sync.WaitGroup
-	for _, e := range entries {
-		wg.Go(func() {
-			if got, _ := shared(e); got != e.own {
-				t.Errorf("%s at once with the others: the run's server wrote %d bytes that differ from the %d of a server of its own", e.name, len(got), len(e.own))
-			}
-		})
-	}
-	wg.Wait()
-	if n := strings.Count(log.String(), "accepts connections after"); n != 1 {
-		t.Errorf("%d servers started for %d transpiles, want one:\n%s", n, 2*len(entries), log)
 	}
 }

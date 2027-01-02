@@ -1,9 +1,9 @@
 import { jest } from "bun:test";
+import type { IssueSummary, UserState } from "@legion/contracts";
+import { act } from "@testing-library/react";
 import { http } from "msw";
-
 import { ApiError } from "../api/client";
-import type { IssueSummary, UserState } from "../api/types";
-import { installIntersectionObserver } from "./intersection-observer";
+import { type IntersectionControl, installIntersectionObserver } from "./intersection-observer";
 import { answerRequests } from "./network";
 
 interface ListOptions {
@@ -11,10 +11,30 @@ interface ListOptions {
   readonly label?: readonly string[];
 }
 
-export function installBoardViewport(): () => void {
-  return installIntersectionObserver((target) =>
+const EVERY_CARD_PX = 100_000;
+
+export function installBoardViewport(): IntersectionControl {
+  const { innerHeight } = window;
+  window.innerHeight = EVERY_CARD_PX;
+  const control = installIntersectionObserver((target) =>
     target.hasAttribute("data-board-column") ? {} : undefined
-  ).restore;
+  );
+  return {
+    ...control,
+    restore: () => {
+      control.restore();
+      window.innerHeight = innerHeight;
+    },
+  };
+}
+
+export function showColumnEnd(column: HTMLElement): void {
+  const last = [...column.querySelectorAll<HTMLElement>("[data-window-row]")].at(-1);
+  if (last === undefined) throw new Error("the column drew no card");
+  last.getBoundingClientRect = () => new DOMRect(0, 0, 288, 96);
+  act(() => {
+    window.dispatchEvent(new Event("scroll"));
+  });
 }
 
 export type BoardFixtureIssue = IssueSummary & { readonly holder_state?: "gone" | "live" };
@@ -26,6 +46,7 @@ export function answerBoardReads(initial: BoardFixtureIssue[], state: UserState 
   });
   const requests: URLSearchParams[] = [];
   answerRequests(
+    http.get("/api/v2/issues", () => Response.json({ items: [], limit: 1, offset: 0, total: 0 })),
     http.get("/api/v2/projects/:key/labels", () =>
       Response.json({ labels: [...new Set(initial.flatMap((issue) => issue.labels ?? []))].sort() })
     ),

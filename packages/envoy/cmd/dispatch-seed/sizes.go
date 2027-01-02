@@ -9,7 +9,10 @@ import (
 type sizes struct {
 	Scale float64
 
-	inboxReader string
+	reader inboxReaderSizes
+
+	answered answeredQuestions
+	embedder string
 
 	expertPress       bool
 	TotalEvents       int
@@ -133,12 +136,13 @@ func newSizes(scale float64) sizes {
 	if most := s.Issues * min(s.Priorities, contracts.MaxIssueAdvances); s.Advances > most {
 		s.Advances = most
 	}
-	if s.OldSessionWindowDeliveries < len(deliveryTypes) {
-		s.OldSessionWindowDeliveries = len(deliveryTypes)
+	if s.OldSessionWindowDeliveries < len(deliveryTurns) {
+		s.OldSessionWindowDeliveries = len(deliveryTurns)
 	}
 	if s.WindowDeliveries < s.OldSessionWindowDeliveries {
 		s.WindowDeliveries = s.OldSessionWindowDeliveries
 	}
+	s.Sessions = max(s.Sessions, 3)
 	if s.WindowSessions < 2 {
 		s.WindowSessions = 2
 	}
@@ -241,15 +245,6 @@ type admissionPageCounts struct {
 	Issues, Observations, Runs, PlanNodes int
 }
 
-func (s sizes) admissionPage() admissionPageCounts {
-	return admissionPageCounts{
-		Issues:       s.LegionPageIssues,
-		Observations: s.LegionPageIssues * observationsPerPageIssue,
-		Runs:         s.LegionPageIssues * runsPerLegionIssue,
-		PlanNodes:    plannedIssues(s.LegionPageIssues),
-	}
-}
-
 func (s sizes) legionObservations() int {
 	return s.LegionPageIssues*observationsPerPageIssue +
 		(s.LegionIssues-s.LegionPageIssues)*observationsPerClosedIssue +
@@ -261,10 +256,6 @@ func (s sizes) legionPageTrees() int {
 		return 0
 	}
 	return 1 + ceilDiv(s.LegionPageIssues-s.LegionLargeTree, legionPageTreeIssues)
-}
-
-func plannedIssues(n int) int {
-	return n - n/3
 }
 
 func ceilDiv(a, b int) int {

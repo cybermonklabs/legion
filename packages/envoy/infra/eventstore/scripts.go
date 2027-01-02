@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"text/template"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 const AccessSyncSeconds = 30
@@ -45,7 +45,7 @@ func AccessSync() string {
 		RoleReader, RoleDispatchReader, RoleBusWriter string
 	}{
 		AccessSyncSeconds, NativePort, Database, ReaderUser, DispatchReaderUser,
-		telemetry.RoleReader, telemetry.RoleDispatchReader, telemetry.RoleBusWriter,
+		eventstoreaccess.RoleReader, eventstoreaccess.RoleDispatchReader, eventstoreaccess.RoleBusWriter,
 	}); err != nil {
 		panic(err)
 	}

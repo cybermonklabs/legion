@@ -12,7 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-const rereadDelay = 5 * time.Second
+// RereadDelay is a watcher's re-read wait unless WithRereadDelay set another; rereadDelay says which
+// re-reads wait it and which wait longer. It is exported for the tests of other packages that count
+// the re-reads a watcher arms through WithAfterFunc, so they follow a change of it.
+const RereadDelay = 5 * time.Second
 
 const (
 	timedOutCause     = "a timed-out scan"
@@ -20,19 +23,50 @@ const (
 	unconfirmedCause  = "a read whose stream could not be confirmed"
 	unsettledCause    = "a read that did not reach the records stored while it scanned"
 	newestUnreadCause = "a read that could not read the newest record of its keys"
+	heldUnreadCause   = "a read that could not list the keys its bucket holds"
+	lostFencesCause   = "a read of a recreated bucket that missed a record"
 	scheduledCause    = "a scheduled read"
+	missedCause       = "a copy that did not get a later record of its bucket"
 )
 
 const unrepairedDelay = bus.RepairGrace
 
-func (w *Watcher) readAgainLater(generation uint64, cause string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+func (w *Watcher) readAgainLater(generation uint64, delay time.Duration, cause string) {
 	if generation != w.generation || w.stopped {
 		return
 	}
 	w.reading = false
-	w.armReread(generation, w.rereadWait, cause)
+	w.armReread(generation, delay, cause)
+}
+
+func (w *Watcher) rereadDelay(counted bool) time.Duration {
+	if !counted {
+		return w.rereadWait
+	}
+	return Backoff{First: w.rereadWait, Max: incompleteRetryMax}.Wait(w.incompleteRuns - 1)
+}
+
+const incompleteRetryMax = time.Minute
+
+func (w *Watcher) readIncomplete(generation uint64, cause string, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	counted := w.completes(generation)
+	if counted {
+		if w.incompleteRuns == 0 {
+			w.incompleteSince = w.waitSince
+			if w.incompleteSince.IsZero() {
+				w.incompleteSince = w.now()
+			}
+		}
+		w.incompleteRuns++
+		w.incompleteErr = err
+	}
+	if generation == w.generation {
+		w.clearIdleArm()
+		w.waitSince = time.Time{}
+	}
+	w.readAgainLater(generation, w.rereadDelay(counted), cause)
 }
 
 func (w *Watcher) armReread(generation uint64, delay time.Duration, cause string) {
@@ -56,6 +90,7 @@ func (w *Watcher) retire() {
 	}
 	w.watcher = nil
 	w.clearIdleArm()
+	w.waitSince = time.Time{}
 	done := make(chan error, 1)
 	if w.stopping == nil {
 		w.stopping = map[*subscription]chan error{}
@@ -105,7 +140,7 @@ func (w *Watcher) reread(generation uint64, cause string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if generation == w.generation && !w.stopped {
-		w.armReread(generation, w.rereadWait, cause)
+		w.armReread(generation, w.rereadDelay(false), cause)
 	}
 }
 

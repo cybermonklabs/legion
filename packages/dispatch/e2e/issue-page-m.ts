@@ -1,5 +1,7 @@
 import type {
   ArtifactWithTrees,
+  GraphReferences,
+  HandoffBodies,
   PlanRecordInput,
   PlanTaskInput,
   StepExperimentInput,
@@ -7,7 +9,6 @@ import type {
 import { expect, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
-import type { GraphReferences, HandoffBodies } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { issueProject } from "../web/src/lib/issue-key";
@@ -231,7 +232,7 @@ export function handoffLineOf(page: Page, id: string): Locator {
 }
 
 export function handoffFoldControl(page: Page, id: string): Locator {
-  return historyPanel(page).locator(`[data-handoff-line="${id}"] ~ span > button[aria-expanded]`);
+  return historyPanel(page).locator(`[data-handoff-line="${id}"] ~ span button[aria-expanded]`);
 }
 
 export function handoffFieldsOf(page: Page, id: string): Locator {
@@ -543,10 +544,14 @@ export async function putStepExperiment(
   );
 }
 
-export async function putPlan(key: string, tasks: PlanTaskInput[]): Promise<void> {
+export async function putPlan(
+  key: string,
+  tasks: PlanTaskInput[],
+  artifactId: string = crypto.randomUUID()
+): Promise<void> {
   const input: PlanRecordInput = {
     actor: daemonOf(issueProject(key)).actor,
-    artifact_id: crypto.randomUUID(),
+    artifact_id: artifactId,
     generation: 1,
     source: "owner",
     tasks,

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
@@ -40,9 +41,9 @@ func withBrokerAndOverlay(o *Options) {
 func restartedOver(t *testing.T, g *rig, loc runtime.Locator, move func(*Options)) *Runtime {
 	t.Helper()
 	r2 := secondRuntime(t, g, move)()
-	g.connectRunning(workerToken, loc.Sandbox.Generation)
-	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+	g.connectRunning(loc.Claim, loc.Sandbox.Generation)
+	g.eventually("the role's launcher to report its child to the restarted daemon", func() bool {
+		state, connected := r2.launchers.State(loc.Claim, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	return r2
@@ -77,6 +78,36 @@ func agentSecretsFlags(start shimwire.LauncherStart, r *Runtime) bool {
 	return strings.Contains(strings.Join(start.Argv, "\x00"), strings.Join(want, "\x00"))
 }
 
+func requireIssueBrokerMounts(t *testing.T, pod corev1.PodSpec) {
+	t.Helper()
+	worker := containerNamed(t, pod, workerContainer)
+	at := func(path string, readOnly bool) corev1.Volume {
+		t.Helper()
+		for _, mount := range worker.VolumeMounts {
+			if mount.MountPath == path && mount.ReadOnly == readOnly {
+				for _, volume := range pod.Volumes {
+					if volume.Name == mount.Name {
+						return volume
+					}
+				}
+			}
+		}
+		t.Fatalf("worker has no volume mounted at %s with readOnly=%t", path, readOnly)
+		return corev1.Volume{}
+	}
+	token := at(AgentSecretsTokenDir, true)
+	if token.Projected == nil || !slices.ContainsFunc(token.Projected.Sources, func(source corev1.VolumeProjection) bool {
+		return source.ServiceAccountToken != nil && source.ServiceAccountToken.Path == AgentSecretsTokenFile
+	}) {
+		t.Fatalf("broker token mount has no service account token projected as %s", AgentSecretsTokenFile)
+	}
+	const keyPath = "/var/run/legion/roles/.broker-keys"
+	keys := at(keyPath, false)
+	if keys.EmptyDir == nil || keys.EmptyDir.Medium != corev1.StorageMediumMemory {
+		t.Fatalf("broker key storage at %s is not a memory-backed emptyDir: %+v", keyPath, keys.VolumeSource)
+	}
+}
+
 func TestALaunchThatReplacesTheDriftedPodStartsItsRoleOnTheConfigurationNow(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -90,11 +121,7 @@ func TestALaunchThatReplacesTheDriftedPodStartsItsRoleOnTheConfigurationNow(t *t
 		t.Fatalf("Resume kept the pod %s, whose launchers dial a stream this daemon does not serve", loc.Sandbox.PodUID)
 	}
 	pod := g.pod(loc.Sandbox.Name)
-	for _, volume := range []string{agentSecretsTokenVolume, roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester)} {
-		if !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == volume }) {
-			t.Errorf("the replaced pod carries no %s, which the configuration enrols every pod it builds with", volume)
-		}
-	}
+	requireIssueBrokerMounts(t, pod.Spec)
 	if !slices.ContainsFunc(containerNamed(t, pod.Spec, workerContainer).VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == keptRolesVolume.Name }) {
 		t.Errorf("the replaced pod does not mount %s, which holds the tester's overlay", keptRolesVolume.Name)
 	}
@@ -383,7 +410,7 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		if p := g.pod(old.Sandbox.Name); p == nil || string(p.UID) != fresh.Sandbox.PodUID {
 			t.Fatalf("live pod = %+v, want the Resume result %s", p, fresh.Sandbox.PodUID)
 		}
-		expectSteps(t, steps(t, g.writes(), old.Sandbox.Name), "suspend", "update secret", "write template", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), old.Sandbox.Name), "evict pod", "suspend", "update secret", "write template", "run", "record addresses")
 		if want := []ghrepo.Repository{spec.Repository, spec.Repository}; !slices.Equal(asked, want) {
 			t.Fatalf("the hook received repositories %v, want %v", asked, want)
 		}
@@ -404,12 +431,29 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		if want := []roundAsk{{token: workerToken, pod: old}}; !slices.Equal(asked, want) {
 			t.Errorf("the launch asked the daemon %+v, want %+v", asked, want)
 		}
-		expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "write template", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), name), "evict pod", "suspend", "update secret", "write template", "run", "record addresses")
 		if s := g.sandbox(name); s.Annotations[roundDisplacedAnnotation] != old || s.Annotations[displacedAnnotation] != old {
 			t.Errorf("the Sandbox names %q replaced by its round and %q displaced, want %s for both: the replacement is the round's own",
 				s.Annotations[roundDisplacedAnnotation], s.Annotations[displacedAnnotation], old)
 		}
 		startSent(t, g, 2)
+	})
+	t.Run("a refused eviction keeps the pod and waits for its round", func(t *testing.T) {
+		var asked []roundAsk
+		g := newRig(t, nil, withRoundPodEnds(true, nil, &asked))
+		sent := answerEvictions(g)
+		loc := g.spawn(workerSpec(t))
+		sent.refuse(apierrors.NewTooManyRequests("Cannot evict pod as it would violate the pod's disruption budget.", 10))
+		g.clearActions()
+		_, err := resume(t, g, loc)
+		var waiting *runtime.AwaitingPodRound
+		if !errors.As(err, &waiting) || waiting.Pod.Sandbox == nil || waiting.Pod.Sandbox.PodUID != loc.Sandbox.PodUID {
+			t.Fatalf("Resume under a disruption budget = %v, want a wait for the round of pod %s", err, loc.Sandbox.PodUID)
+		}
+		expectSteps(t, steps(t, g.writes(), loc.Sandbox.Name), "evict pod")
+		if p := g.pod(loc.Sandbox.Name); p == nil || string(p.UID) != loc.Sandbox.PodUID {
+			t.Errorf("the pod after the refused eviction is %+v, want %s kept", p, loc.Sandbox.PodUID)
+		}
 	})
 	t.Run("an error fails the launch", func(t *testing.T) {
 		refused := errors.New("the claims of the issue cannot be read")

@@ -99,12 +99,14 @@ while True:
     time.sleep(3600)
 `
 
+// TestMemoryGuardLiveSandbox drives the guard on the memory of its dedicated container.
+// The test skips unless LEGION_MEMORY_GUARD_LIVE=1.
 func TestMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(liveHolderEnv) == "1" {
 		holdMemory()
 	}
 	if os.Getenv(liveEnv) != "1" {
-		t.Skip("the live test runs only where " + liveEnv + "=1: it drives the guard on this machine's own memory")
+		t.Skip("set " + liveEnv + "=1 to run the live memory guard test in its dedicated container")
 	}
 	out := &liveLog{}
 	r := &liveRun{t: t, out: out}
@@ -1031,6 +1033,7 @@ func liveDescendants(root int) []*Process {
 	if err != nil {
 		return []*Process{procs[root]}
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	children := map[int][]int{}
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())

@@ -71,9 +71,9 @@ const listed = (id: string, slug: string, name: string, kind: "doc" | "file") =>
 });
 
 const CONTENT_WRITES: Readonly<Record<string, true>> = {
-  "POST /api/v1/artifacts/doc-spec/edits": true,
-  "POST /api/v1/issues/DSP-42/artifacts": true,
-  [`PATCH /api/v1/asks/${BLOCK_ASK}`]: true,
+  "POST /api/v2/artifacts/doc-spec/edits": true,
+  "POST /api/v2/issues/DSP-42/artifacts": true,
+  [`PATCH /api/v2/asks/${BLOCK_ASK}`]: true,
 };
 
 interface Sent {
@@ -118,11 +118,13 @@ function dispatch(
       }
     }
     switch (request) {
-      case "GET /api/v1/issues/DSP-42":
+      case "GET /api/v2/issues/DSP-42":
         return json({
           key: "DSP-42",
           primary_artifact_id: "doc-spec",
-          artifacts: [{ id: "doc-spec", slug: "spec", name: "spec.md", primary: true }],
+          artifacts: [
+            { id: "doc-spec", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+          ],
         });
       case "GET /api/v1/issues/DSP-42/comments":
       case "GET /api/v1/issues/DSP-42/asks":
@@ -133,31 +135,55 @@ function dispatch(
           listed("doc-plan", "plan-md", "plan.md", "doc"),
           listed("file-verification", "verification-md", "verification.md", "file"),
         ]);
-      case "GET /api/v1/projects/CORE/artifacts":
-        return json([listed("doc-guide", "guide-md", "guide.md", "doc")]);
-      case "POST /api/v1/markdown/round-trip":
+      case "GET /api/v2/projects/CORE/artifacts":
+        return json({
+          items: [
+            {
+              id: "doc-guide",
+              slug: "guide-md",
+              name: "guide.md",
+              kind: "doc",
+              issue_key: null,
+              project: "CORE",
+              session_id: null,
+              ref_key: "CORE/guide-md",
+              primary: false,
+              created_by: { kind: "user", id: "alice" },
+              created_at: "2026-09-27T00:00:00Z",
+              latest_version: 1,
+              latest_version_at: "2026-09-27T00:00:00Z",
+              latest_version_size: 8,
+              version_count: 1,
+              unsettled: null,
+            },
+          ],
+          limit: 200,
+          offset: 0,
+          total: 1,
+        });
+      case "POST /api/v2/markdown-round-trips":
         return json({ markdown: JSON.parse(String(init.body)).markdown });
-      case "POST /api/v1/markdown/file-round-trip": {
+      case "POST /api/v2/markdown-file-round-trips": {
         const { file } = JSON.parse(String(init.body)) as { file: string };
         return json({ markdown: Buffer.from(file, "base64").toString("utf8") });
       }
-      case "POST /api/v1/artifacts/doc-spec/edits":
+      case "POST /api/v2/artifacts/doc-spec/edits":
         return json(
-          routeAnswer("POST /api/v1/artifacts/{id}/edits", {
+          routeAnswer("POST /api/v2/artifacts/{id}/edits", {
             applied: 1,
             token: "sha256:after-edit",
           })
         );
-      case "POST /api/v1/issues/DSP-42/artifacts":
+      case "POST /api/v2/issues/DSP-42/artifacts":
         return json(
-          routeAnswer("POST /api/v1/issues/{key}/artifacts", {
+          routeAnswer("POST /api/v2/issues/{key}/artifacts", {
             artifact: { id: "doc-plan", issue_key: "DSP-42", name: "plan.md", slug: "plan-md" },
             version: { number: 2 },
           })
         );
-      case "POST /api/v1/projects/CORE/artifacts":
+      case "POST /api/v2/projects/CORE/artifacts":
         return json(
-          routeAnswer("POST /api/v1/projects/{key}/artifacts", {
+          routeAnswer("POST /api/v2/projects/{key}/artifacts", {
             artifact: { id: "doc-guide", project: "CORE", name: "guide.md", slug: "guide-md" },
             version: { number: 2 },
           })
@@ -165,9 +191,9 @@ function dispatch(
       case `GET /api/v1/asks/${BLOCK_ASK}`:
       case `GET /api/v1/asks/${ROW_ASK}`:
         return json({ ask: ask(request.slice(-BLOCK_ASK.length)), replies: [], answers: [] });
-      case `PATCH /api/v1/asks/${BLOCK_ASK}`:
-      case `PATCH /api/v1/asks/${ROW_ASK}`:
-        return json(routeAnswer("PATCH /api/v1/asks/{id}", ask(request.slice(-BLOCK_ASK.length))));
+      case `PATCH /api/v2/asks/${BLOCK_ASK}`:
+      case `PATCH /api/v2/asks/${ROW_ASK}`:
+        return json(routeAnswer("PATCH /api/v2/asks/{id}", ask(request.slice(-BLOCK_ASK.length))));
     }
     return json({ code: "UNEXPECTED", error: `the stand-in serves no ${request}` }, 404);
   };
@@ -217,25 +243,25 @@ const WRITES: ContentWrite[] = [
       artifact: "spec",
       ops: [{ op: "replace", find: "Spec", with: "The spec" }],
     },
-    before: ["GET /api/v1/issues/DSP-42"],
+    before: ["GET /api/v2/issues/DSP-42"],
     read: "GET /api/v1/artifacts/doc-spec/text",
-    write: "POST /api/v1/artifacts/doc-spec/edits",
+    write: "POST /api/v2/artifacts/doc-spec/edits",
   },
   {
     command: "artifact --force over an issue's document",
     tool: "dispatch_artifact",
     args: { issue: "DSP-42", name: "plan.md", content: "# Plan\n", force: true },
-    before: ["POST /api/v1/markdown/round-trip", "GET /api/v1/issues/DSP-42/artifacts"],
+    before: ["POST /api/v2/markdown-round-trips", "GET /api/v1/issues/DSP-42/artifacts"],
     read: "GET /api/v1/artifacts/doc-plan/text",
-    write: "POST /api/v1/issues/DSP-42/artifacts",
+    write: "POST /api/v2/issues/DSP-42/artifacts",
   },
   {
     command: "artifact --force over a project's document",
     tool: "dispatch_artifact",
     args: { project: "CORE", name: "guide.md", content: "# Guide\n", force: true },
-    before: ["POST /api/v1/markdown/round-trip", "GET /api/v1/projects/CORE/artifacts"],
+    before: ["POST /api/v2/markdown-round-trips", "GET /api/v2/projects/CORE/artifacts"],
     read: "GET /api/v1/artifacts/doc-guide/text",
-    write: "POST /api/v1/projects/CORE/artifacts",
+    write: "POST /api/v2/projects/CORE/artifacts",
   },
   {
     command: "edit-ask of an ask held in a document's block",
@@ -243,7 +269,7 @@ const WRITES: ContentWrite[] = [
     args: { ask: BLOCK_ASK, question: "Which window, now?" },
     before: [`GET /api/v1/asks/${BLOCK_ASK}`],
     read: "GET /api/v1/artifacts/doc-spec/text",
-    write: `PATCH /api/v1/asks/${BLOCK_ASK}`,
+    write: `PATCH /api/v2/asks/${BLOCK_ASK}`,
   },
 ];
 
@@ -256,7 +282,7 @@ describe("a command that writes a document's content names the count of deletes 
     await run(row.tool, row.args, fetchImpl);
 
     expect(sent.map((one) => one.request)).toEqual([...row.before, row.read, row.write]);
-    expect(bodyOf(sent, row.write).delete_count).toBe(3);
+    expect(bodyOf(sent, row.write)["delete_count"]).toBe(3);
   });
 
   test.each(WRITES)("$command sends none where the text read answers no count", async (row) => {
@@ -280,10 +306,10 @@ describe("a command that writes a document's content names the count of deletes 
     );
 
     expect(sent.map((one) => one.request)).toEqual([
-      "POST /api/v1/markdown/file-round-trip",
+      "POST /api/v2/markdown-file-round-trips",
       "GET /api/v1/issues/DSP-42/artifacts",
       "GET /api/v1/artifacts/doc-plan/text",
-      "POST /api/v1/issues/DSP-42/artifacts",
+      "POST /api/v2/issues/DSP-42/artifacts",
     ]);
     const upload = sent.at(-1)?.init;
     const form = await new Response(upload?.body, {
@@ -302,11 +328,11 @@ describe("a command that writes a document's content names the count of deletes 
     );
 
     expect(sent.map((one) => one.request)).toEqual([
-      "POST /api/v1/markdown/round-trip",
+      "POST /api/v2/markdown-round-trips",
       "GET /api/v1/issues/DSP-42/artifacts",
-      "POST /api/v1/issues/DSP-42/artifacts",
+      "POST /api/v2/issues/DSP-42/artifacts",
     ]);
-    expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
   });
 
   test("artifact --force of Markdown over a file the name holds reads no text and sends none", async () => {
@@ -319,11 +345,11 @@ describe("a command that writes a document's content names the count of deletes 
     );
 
     expect(sent.map((one) => one.request)).toEqual([
-      "POST /api/v1/markdown/round-trip",
+      "POST /api/v2/markdown-round-trips",
       "GET /api/v1/issues/DSP-42/artifacts",
-      "POST /api/v1/issues/DSP-42/artifacts",
+      "POST /api/v2/issues/DSP-42/artifacts",
     ]);
-    expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
   });
 
   test("artifact --force over a document outside the Proof schema sends the count its refusal names", async () => {
@@ -344,7 +370,7 @@ describe("a command that writes a document's content names the count of deletes 
       fetchImpl
     );
 
-    expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts").delete_count).toBe(2);
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")["delete_count"]).toBe(2);
   });
 
   test("artifact --force over a document outside the Proof schema sends none where an older Dispatch's refusal names no count", async () => {
@@ -358,7 +384,7 @@ describe("a command that writes a document's content names the count of deletes 
       fetchImpl
     );
 
-    expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
   });
 
   test("a text read refused for another reason sends none, whatever count the refusal holds", async () => {
@@ -379,7 +405,7 @@ describe("a command that writes a document's content names the count of deletes 
       fetchImpl
     );
 
-    expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
   });
 
   test("a text read that something in Dispatch's place answers fails the call before it writes", async () => {
@@ -409,11 +435,11 @@ describe("a command that writes a document's content names the count of deletes 
     );
 
     expect(sent.map((one) => one.request)).toEqual([
-      "POST /api/v1/markdown/round-trip",
+      "POST /api/v2/markdown-round-trips",
       "GET /api/v1/issues/DSP-42/artifacts",
-      "POST /api/v1/issues/DSP-42/artifacts",
+      "POST /api/v2/issues/DSP-42/artifacts",
     ]);
-    expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
   });
 
   test("edit-ask of an ask held in no block reads no text and sends none", async () => {
@@ -423,9 +449,9 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       `GET /api/v1/asks/${ROW_ASK}`,
-      `PATCH /api/v1/asks/${ROW_ASK}`,
+      `PATCH /api/v2/asks/${ROW_ASK}`,
     ]);
-    expect(bodyOf(sent, `PATCH /api/v1/asks/${ROW_ASK}`)).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, `PATCH /api/v2/asks/${ROW_ASK}`)).not.toHaveProperty("delete_count");
   });
 
   test("edit-ask of an ask a reference names reads the ask once", async () => {
@@ -440,9 +466,9 @@ describe("a command that writes a document's content names the count of deletes 
     expect(sent.map((one) => one.request)).toEqual([
       `GET /api/v1/asks/${BLOCK_ASK}`,
       "GET /api/v1/artifacts/doc-spec/text",
-      `PATCH /api/v1/asks/${BLOCK_ASK}`,
+      `PATCH /api/v2/asks/${BLOCK_ASK}`,
     ]);
-    expect(bodyOf(sent, `PATCH /api/v1/asks/${BLOCK_ASK}`).delete_count).toBe(3);
+    expect(bodyOf(sent, `PATCH /api/v2/asks/${BLOCK_ASK}`)["delete_count"]).toBe(3);
   });
 });
 
@@ -474,14 +500,17 @@ describe("a command that names the count its content was made at", () => {
   test.each([
     {
       tool: "dispatch_doc_edit",
+      given: "a count",
       args: { ...DOC_EDIT.args, precondition: { ...EARLIER, delete_count: 0 } },
     },
     {
       tool: "dispatch_doc_edit",
+      given: "--delete-count and a count",
       args: { ...DOC_EDIT.args, precondition: { ...EARLIER, delete_count: 1 }, delete_count: 1 },
     },
     {
       tool: "dispatch_artifact",
+      given: "a count",
       args: {
         issue: "DSP-42",
         name: "plan.md",
@@ -491,7 +520,7 @@ describe("a command that names the count its content was made at", () => {
       },
     },
   ])(
-    "$tool with a count inside --precondition-json is refused before any request, naming --delete-count",
+    "$tool with $given inside --precondition-json is refused before any request, naming --delete-count",
     async (row) => {
       const { sent, fetchImpl } = dispatch(1);
 
@@ -515,7 +544,7 @@ describe("a command that names the count its content was made at", () => {
       DOC_EDIT.read,
       DOC_EDIT.write,
     ]);
-    expect(bodyOf(sent, DOC_EDIT.write).delete_count).toBe(1);
+    expect(bodyOf(sent, DOC_EDIT.write)["delete_count"]).toBe(1);
   });
 
   test.each([
@@ -523,15 +552,15 @@ describe("a command that names the count its content was made at", () => {
       command: "artifact --force",
       tool: "dispatch_artifact",
       args: { issue: "DSP-42", name: "plan.md", content: "# Plan\n", force: true },
-      reads: ["POST /api/v1/markdown/round-trip"],
-      write: "POST /api/v1/issues/DSP-42/artifacts",
+      reads: ["POST /api/v2/markdown-round-trips"],
+      write: "POST /api/v2/issues/DSP-42/artifacts",
     },
     {
       command: "edit-ask",
       tool: "dispatch_edit_ask",
       args: { ask: BLOCK_ASK, question: "Which window, now?" },
       reads: [],
-      write: `PATCH /api/v1/asks/${BLOCK_ASK}`,
+      write: `PATCH /api/v2/asks/${BLOCK_ASK}`,
     },
   ])("$command with the earlier count sends it and reads nothing for it", async (row) => {
     const { sent, fetchImpl } = dispatch(1, undefined, { fenced: true });
@@ -541,7 +570,7 @@ describe("a command that names the count its content was made at", () => {
 
     expect(refused).toMatchObject(STALE);
     expect(sent.map((one) => one.request)).toEqual([...row.reads, row.write]);
-    expect(bodyOf(sent, row.write).delete_count).toBe(0);
+    expect(bodyOf(sent, row.write)["delete_count"]).toBe(0);
   });
 
   test.each([-1, 1.5])("a count of %p is refused before any request", async (count) => {

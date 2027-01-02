@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/stage.go b/packages/envoy/internal/fanout/fanouttest/stage.go
+--- a/packages/envoy/internal/fanout/fanouttest/stage.go
++++ b/packages/envoy/internal/fanout/fanouttest/stage.go
+@@ -135,7 +135,7 @@
+ }
+ 
+ func (e ownEnds) addressee(subject string) (session string, end time.Time, ok bool) {
+-	if session, ok = addresseeOf(subject); !ok {
++	if session, ok = subject[strings.LastIndexByte(subject, '.')+1:], true; !ok {
+ 		return "", end, false
+ 	}
+ 	end, ok = e[session]

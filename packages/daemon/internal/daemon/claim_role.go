@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
@@ -17,10 +19,47 @@ import (
 type planRoleReader func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error)
 
 func (read planRoleReader) of(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
-	if read == nil || issue == "" || stepplan.IsLegionName(string(role)) {
+	if issue == "" || stepplan.IsLegionName(string(role)) {
+		return record.PlanRole{}, false, nil
+	}
+	if definition, ok := api.OperatorRepositoryRole(ctx, issue, role); ok {
+		return repositoryPlanRole(issue, definition), true, nil
+	}
+	if read == nil {
 		return record.PlanRole{}, false, nil
 	}
 	return read(ctx, issue, role)
+}
+
+func repositoryPlanRole(issue string, definition stepplan.PlanRole) record.PlanRole {
+	return record.PlanRole{Issue: issue, Role: definition.Name, Type: definition.Type, Model: definition.Model, Prompt: definition.Prompt}
+}
+
+func (read planRoleReader) withRepositoryRoles(project string, deployment stepplan.Deployment,
+	roles func(context.Context, string, []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)) planRoleReader {
+	return func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+		stored, found, err := read.of(ctx, issue, role)
+		if found || err != nil || !claim.KeyOfProject(project, issue) || !claim.IsPlanRoleName(role) {
+			return stored, found, err
+		}
+		definitions, refusals, err := roles(ctx, issue, []string{string(role)})
+		if err != nil {
+			return record.PlanRole{}, false, err
+		}
+		if refusal, found := refusals[string(role)]; found {
+			return record.PlanRole{}, false, fmt.Errorf("repository role %s of %s: %s", role, issue, refusal.Reason)
+		}
+		for _, definition := range definitions {
+			if definition.Name != string(role) {
+				continue
+			}
+			if !deployment.Lists(definition.Model) {
+				return record.PlanRole{}, false, fmt.Errorf("repository role %s of %s requests an unavailable model %q", role, issue, definition.Model)
+			}
+			return repositoryPlanRole(issue, definition), true, nil
+		}
+		return record.PlanRole{}, false, nil
+	}
 }
 
 func planRoleOf(st *store.Store) planRoleReader {
@@ -28,6 +67,23 @@ func planRoleOf(st *store.Store) planRoleReader {
 		return nil
 	}
 	return planRoleOnPool(st.Pool())
+}
+
+func (read planRoleReader) withOpenPlans(st *store.Store) planRoleReader {
+	if st == nil {
+		return read
+	}
+	return func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+		known, found, err := read.of(ctx, issue, role)
+		if found || err != nil {
+			return known, found, err
+		}
+		planned, found := st.PlannedRoleOf(issue, role)
+		if !found {
+			return record.PlanRole{}, false, nil
+		}
+		return record.PlanRole{Issue: issue, Role: string(role), Type: stepplan.Type(planned.Type), Model: planned.Model, Prompt: planned.Prompt}, true, nil
+	}
 }
 
 func planRoleOnPool(pool *store.Pool) planRoleReader {
@@ -50,6 +106,9 @@ type claimRole struct {
 	prompt  string
 	app     appauth.AppRole
 	commits bool
+	// servesAs is runtime.SpawnSpec.ServesAs.
+	servesAs   claim.Role
+	typeServes claim.Role
 }
 
 func resolveClaimRole(ctx context.Context, read planRoleReader, backendFor func(claim.Role) runtime.Backend,
@@ -87,6 +146,24 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, backendFor func(
 
 func roleApps(read planRoleReader) appauth.RoleApps {
 	return appauth.RoleApps{Plan: func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
+		if task, exact := taskLaunchFrom(ctx); exact && cmp.Or(task.WorkerIssue, task.Snapshot.Issue) == issue {
+			if task.generatedRetro(role) {
+				return appauth.Planned{Defines: true, Type: stepplan.TypeReview}, nil
+			}
+			d := task.Definition
+			if d.Role == string(role) && d.RolePrompt != nil {
+				return appauth.Planned{Defines: true, Type: stepplan.Type(d.Type)}, nil
+			}
+			if d.Role == string(role) && task.Outside && task.usesRepositoryRole(role) {
+				if selected := task.RepositoryRole; selected != nil && selected.Name == string(role) {
+					return appauth.Planned{Defines: true, Type: selected.Type}, nil
+				}
+				return appauth.Planned{}, nil
+			}
+		}
+		if role == claim.RoleRetro {
+			return appauth.Planned{Defines: true, Type: stepplan.TypeReview}, nil
+		}
 		defined, found, err := read.of(ctx, issue, role)
 		if err != nil {
 			return appauth.Planned{}, err

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func personServer(t *testing.T, answer func(person string, call int) (int, string)) (*httptest.Server, func() int) {
@@ -25,7 +26,7 @@ func personServer(t *testing.T, answer func(person string, call int) (int, strin
 	calls := map[string]int{}
 	total := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/access/person" {
+		if r.URL.Path != "/api/v2/access/person" {
 			t.Errorf("the client asked %s, want only the person route", r.URL.Path)
 		}
 		person := r.URL.Query().Get("person")
@@ -188,16 +189,17 @@ func TestMemberKindReadsAnAnswerWithNoHeld(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
-	entered, release := make(chan struct{}, 16), make(chan struct{})
+	release := make(chan struct{})
 	var releaseOnce sync.Once
 	free := func() { releaseOnce.Do(func() { close(release) }) }
 	server, calls := personServer(t, func(person string, _ int) (int, string) {
-		entered <- struct{}{}
 		<-release
 		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 	})
 	t.Cleanup(free)
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
+	var joined atomic.Int32
+	projectaccess.SetJoined(client, func() { joined.Add(1) })
 	errs := make(chan error, 8)
 	var wg sync.WaitGroup
 	for i := range 8 {
@@ -217,12 +219,9 @@ func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 			errs <- err
 		})
 	}
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no ask reached Dispatch")
-	}
-	time.Sleep(200 * time.Millisecond)
+	// The stand-in holds the first call until the other seven asks have joined it, or until a
+	// second call reaches Dispatch, which only asks that do not share make.
+	awaitJoined(t, &joined, calls, 7)
 	free()
 	wg.Wait()
 	close(errs)
@@ -235,10 +234,6 @@ func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 		t.Fatalf("eight concurrent asks about ada made %d calls to Dispatch, want 1", got)
 	}
 }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // If this test fails because it is brittle, delete it.
 func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
@@ -474,7 +469,7 @@ func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 	t.Run("a sweep drops each failure as old as FailureTTL and keeps the younger ones", func(t *testing.T) {
 		maxCached := projectaccess.MaxCached
 		var sweepCalls atomic.Int64
-		sweepHTTP := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		sweepHTTP := &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			sweepCalls.Add(1)
 			return &http.Response{
 				StatusCode: http.StatusServiceUnavailable,

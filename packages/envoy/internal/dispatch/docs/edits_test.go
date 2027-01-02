@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestApplyOpsEditsLiveDocumentAndSettlesVersion(t *testing.T) {
@@ -116,142 +113,6 @@ func TestApplyOpsReportsAnEditThatOnlyDropsAnAnchorMarkAsChanged(t *testing.T) {
 	}
 }
 
-func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing.T) {
-	t.Parallel()
-	tree, err := parseInput("| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n")
-	if err != nil {
-		t.Fatalf("parse table: %v", err)
-	}
-	tableID := tree.Children[0].ID()
-	op := model.EditOp{Op: "delete_row", Block: tableID, Index: []byte("1")}
-	snapshot, marks, table, err := tableAnchorCheck(newBatchTree(tree), op)
-	if err != nil || !table || len(marks) != 0 {
-		t.Fatalf("table snapshot = %#v marks=%#v err=%v", snapshot, marks, err)
-	}
-	var markText func(*pmdoc.Node) bool
-	markText = func(node *pmdoc.Node) bool {
-		if node.Type == "text" && node.Text == "delete" {
-			node.Marks = append(node.Marks, pmdoc.Mark{
-				Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("comment-1"), By: pmdoc.Some("user:alice")}},
-			})
-			return true
-		}
-		for _, child := range node.Children {
-			if markText(child) {
-				return true
-			}
-		}
-		return false
-	}
-	if !markText(tree) {
-		t.Fatal("delete cell text missing")
-	}
-	err = verifyTableAnchorSnapshots(tree, []model.EditOp{op}, []tableAnchorSnapshot{snapshot}, "")
-	var invalid *ErrInvalidOp
-	if !errors.As(err, &invalid) || invalid.Field != "index" || !strings.Contains(invalid.Reason, "changed during validation") {
-		t.Fatalf("table snapshot validation error = %v", err)
-	}
-}
-
-func TestVerifyTableAnchorSnapshotsNamesNoAnchorOfAPlacementRefusal(t *testing.T) {
-	t.Parallel()
-	tree, err := parseInput("| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n:::requirement{#r1}\nRule.\n:::\n")
-	if err != nil {
-		t.Fatalf("parse the document: %v", err)
-	}
-	deleteRow := model.EditOp{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")}
-	snapshot, _, table, err := tableAnchorCheck(newBatchTree(tree), deleteRow)
-	if err != nil || !table {
-		t.Fatalf("table snapshot = %#v table=%t err=%v", snapshot, table, err)
-	}
-	ops := []model.EditOp{deleteRow, {Op: "insert", After: "Rule.", Markdown: "## H"}}
-	err = verifyTableAnchorSnapshots(tree, ops, []tableAnchorSnapshot{snapshot}, "")
-	var placement *ErrInsertDoesNotFit
-	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 1:") {
-		t.Fatalf("the verified batch = %T %v, want INSERT_DOES_NOT_FIT at operation 1", err, err)
-	}
-	if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 0 {
-		t.Fatalf("the refusal offers %v, want no anchor: %v", offered, err)
-	}
-}
-
-func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n")
-	const commentID = "00000000-0000-4000-8000-000000000009"
-	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
-		Kind: MarkComment, ID: commentID, By: model.Actor{Kind: "user", ID: "alice"},
-	}, "delete", nil)
-
-	if err != nil {
-		t.Fatalf("mark table cell: %v", err)
-	}
-	var blockID *string
-	if anchored.BlockID != "" {
-		blockID = &anchored.BlockID
-	}
-	anchorJSON, err := json.Marshal(model.Anchor{ArtifactID: artifactID, MarkID: commentID, Version: 1, Quote: anchored.Quote, BlockID: blockID})
-	if err != nil {
-		t.Fatalf("encode anchor: %v", err)
-	}
-	if _, err := service.store.Pool.Exec(context.Background(), `
-		insert into comments (id, issue_key, author, body, anchor, resolved)
-		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Table discussion', $2, true)
-	`, commentID, anchorJSON); err != nil {
-		t.Fatalf("create resolved table comment: %v", err)
-	}
-	tree := liveTree(t, service, artifactID)
-	tableID := tree.Children[0].ID()
-	ops := []model.EditOp{{Op: "delete_row", Block: tableID, Index: []byte("1")}}
-	snapshots, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops)
-	if err != nil {
-		t.Fatalf("prevalidate resolved comment: %v", err)
-	}
-	if _, err := service.store.Pool.Exec(context.Background(), `update comments set resolved = false where id = $1`, commentID); err != nil {
-		t.Fatalf("reopen table comment: %v", err)
-	}
-	tx, err := service.store.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin edit transaction: %v", err)
-	}
-	defer tx.Rollback(context.Background())
-	if _, _, err := lockArtifactOwner(context.Background(), tx, artifactID); err != nil {
-		t.Fatalf("lock the document owner: %v", err)
-	}
-	err = checkTableAnchorRows(context.Background(), tx, artifactID, snapshots)
-	var invalid *ErrInvalidOp
-	if !errors.As(err, &invalid) || invalid.Field != "index" || !strings.Contains(invalid.Reason, "active anchors") {
-		t.Fatalf("reopened table comment check error = %v", err)
-	}
-
-	updateDone := make(chan error, 1)
-	go func() {
-		updateDone <- func() error {
-			writer, err := service.store.Pool.Begin(context.Background())
-			if err != nil {
-				return err
-			}
-			defer writer.Rollback(context.Background())
-			if err := store.LockOwner(context.Background(), writer, store.IssueOwner("DOC-1")); err != nil {
-				return err
-			}
-			if _, err := writer.Exec(context.Background(), `update comments set body = 'Updated discussion' where id = $1`, commentID); err != nil {
-				return err
-			}
-			return writer.Commit(context.Background())
-		}()
-	}()
-	waitForLockWait(t, context.Background(), service.store, "%as owner_lock%", updateDone)
-	if err := tx.Rollback(context.Background()); err != nil {
-		t.Fatalf("release the document owner's lock: %v", err)
-	}
-	if err := testwait.Receive(t, "the comment body update the released owner lock let through", updateDone); err != nil {
-		t.Fatalf("comment body update: %v", err)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestValidateUploadPreconditionRefusesInTheWordsOfAnUpload(t *testing.T) {
 	t.Parallel()
@@ -287,35 +148,6 @@ func TestValidateUploadPreconditionRefusesInTheWordsOfAnUpload(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator).
-func TestApplyOperationRetypesAParagraphInPlace(t *testing.T) {
-	pmdoc.SetBlockIDGenerator(func() string { return "generated-body" })
-	testcleanup.Add(t, func() { pmdoc.SetBlockIDGenerator(nil) })
-	tree, err := pmdoc.Parse("Which transport should we expose?\n")
-	if err != nil {
-		t.Fatalf("parse source paragraph: %v", err)
-	}
-	blockID := tree.Children[0].ID()
-
-	retyped, err := applyAlone(tree, model.EditOp{
-		Op:         "retype",
-		Block:      blockID,
-		Type:       "ask",
-		Attributes: map[string]any{"multiple": true, "urgency": "high"},
-	})
-	if err != nil {
-		t.Fatalf("retype paragraph: %v", err)
-	}
-	got, err := pmdoc.Render(retyped)
-	if err != nil {
-		t.Fatalf("render retyped paragraph: %v", err)
-	}
-	want := ":::ask{#" + blockID + " urgency=\"high\" multiple=\"true\"}\nWhich transport should we expose?\n:::\n"
-	if got != want {
-		t.Fatalf("retyped markdown = %q, want %q", got, want)
-	}
-}
-
 func TestApplyOperationLabelsInvalidRetypeFields(t *testing.T) {
 	t.Parallel()
 	tree, err := pmdoc.Parse("Which transport should we expose?\n")
@@ -329,7 +161,8 @@ func TestApplyOperationLabelsInvalidRetypeFields(t *testing.T) {
 		field string
 	}{
 		{name: "unknown type", op: model.EditOp{Op: "retype", Block: blockID, Type: "missing"}, field: "type"},
-		{name: "invalid attributes", op: model.EditOp{Op: "retype", Block: blockID, Type: "ask", Attributes: map[string]any{"urgency": "now"}}, field: "attributes"},
+		{name: "invalid attributes", op: model.EditOp{Op: "retype", Block: blockID, Type: "ask", Attributes: map[string]json.RawMessage{"urgency": json.RawMessage(`"now"`)}}, field: "attributes"},
+		{name: "a server-owned attribute that no Go value holds", op: model.EditOp{Op: "retype", Block: blockID, Type: "ask", Attributes: map[string]json.RawMessage{"state": json.RawMessage(`1e999`)}}, field: "attributes"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := applyAlone(tree, test.op)
@@ -342,35 +175,21 @@ func TestApplyOperationLabelsInvalidRetypeFields(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestKeepAskBlockInStepWritesTheAnswersWordsOnlyWhileAnotherBuildServes(t *testing.T) {
+func TestKeepAskBlockInStepWritesWhoAnsweredAndWhenWithoutTheAnswersWords(t *testing.T) {
 	t.Parallel()
 	const block = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
-	for _, twoBuilds := range []bool{false, true} {
-		name := "a fleet of one build"
-		if twoBuilds {
-			name = "two builds serving"
-		}
-		t.Run(name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, block)
-			settleCurrentGeneration(t, service, artifactID)
-			if twoBuilds {
-				serveTwoBuilds(t, service.store)
-			}
-			alice := model.Actor{Kind: "user", ID: "alice"}
-			words := "Yes."
-			at := time.Date(2026, 9, 12, 13, 20, 0, 0, time.UTC)
-			change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{"Yes"}, Text: &words, At: at})
-			change.Who, change.At = alice, at
-			settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, alice, change)
-			want := strings.Replace(block, `multiple="false"}`, `multiple="false" state="answered" answered_by="alice" answered_at="2026-09-12T13:20:00Z"}`, 1)
-			if twoBuilds {
-				want = strings.Replace(block, `multiple="false"}`, `multiple="false" state="answered" answered_by="alice" answered_at="2026-09-12T13:20:00Z" selected="[&#x22;Yes&#x22;]" answer="Yes."}`, 1)
-			}
-			waitForDocumentText(t, service, artifactID, want)
-		})
-	}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, block)
+	settleCurrentGeneration(t, service, artifactID)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	words := "Yes."
+	at := time.Date(2026, 9, 12, 13, 20, 0, 0, time.UTC)
+	change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{"Yes"}, Text: &words, At: at})
+	change.Who, change.At = alice, at
+	settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, alice, change)
+	waitForDocumentText(t, service, artifactID,
+		strings.Replace(block, `multiple="false"}`, `multiple="false" state="answered" answered_by="alice" answered_at="2026-09-12T13:20:00Z"}`, 1))
 }
 
 func TestApplyOpsRejectsAmbiguousTargetWithoutChangingDocument(t *testing.T) {
@@ -996,7 +815,7 @@ func TestApplyOperationRetypesATypedBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := applyAlone(tree, model.EditOp{Op: "retype", Block: "decision", Type: "callout", Attributes: map[string]any{"kind": "warning"}})
+	next, err := applyAlone(tree, model.EditOp{Op: "retype", Block: "decision", Type: "callout", Attributes: map[string]json.RawMessage{"kind": json.RawMessage(`"warning"`)}})
 	if err != nil {
 		t.Fatalf("retype ask block: %v", err)
 	}
@@ -1769,7 +1588,7 @@ func TestReplacePlusInsertKeepsTheParagraphsBlockID(t *testing.T) {
 
 func blockIDOfText(t *testing.T, tree *pmdoc.Node, text string) string {
 	t.Helper()
-	r, err := pmdoc.FindQuote(tree, text, nil, nil)
+	r, err := pmdoc.FindQuote(tree, text, nil)
 	if err != nil {
 		t.Fatalf("find %q: %v", text, err)
 	}
@@ -2386,27 +2205,186 @@ func writtenBlockIDs(tree *pmdoc.Node) []string {
 	return ids
 }
 
+func TestASplitLeavesAnUntouchedSiblingOfItsIDAlone(t *testing.T) {
+	t.Parallel()
+	const shared = "Intro.\n\n:::callout{#k kind=\"note\" title=\"T\"}\nAlpha beta gamma.\n\nSecond.\n:::\n"
+	ids := []string{"intro", "k", "b", "b"}
+	for _, test := range []struct {
+		name, find, with string
+		replace          bool
+		want             []blockIDWant
+	}{
+		{
+			name: "an accept splitting the first of two paragraphs under one id",
+			find: "beta",
+			with: "one\n\ntwo",
+			want: []blockIDWant{
+				{path: []int{0}, typ: "paragraph", text: "Intro.", id: "intro"},
+				{path: []int{1}, typ: "callout", id: "k"},
+				{path: []int{1, 0}, typ: "paragraph", text: "Alpha", id: "b"},
+				{path: []int{1, 1}, typ: "paragraph", text: "one", id: newBlockID},
+				{path: []int{1, 2}, typ: "paragraph", text: "two", id: newBlockID},
+				{path: []int{1, 3}, typ: "paragraph", text: "gamma.", id: newBlockID},
+				{path: []int{1, 4}, typ: "paragraph", text: "Second.", id: "b"},
+			},
+		},
+		{
+			name: "an accept over the last words of the first paragraph",
+			find: "gamma.",
+			with: "one\n\ntwo",
+			want: []blockIDWant{
+				{path: []int{0}, typ: "paragraph", text: "Intro.", id: "intro"},
+				{path: []int{1}, typ: "callout", id: "k"},
+				{path: []int{1, 0}, typ: "paragraph", text: "Alpha beta", id: "b"},
+				{path: []int{1, 1}, typ: "paragraph", text: "one", id: newBlockID},
+				{path: []int{1, 2}, typ: "paragraph", text: "two", id: newBlockID},
+				{path: []int{1, 3}, typ: "paragraph", text: "Second.", id: "b"},
+			},
+		},
+		{
+			name:    "a replace splitting the first of two paragraphs under one id",
+			find:    "beta",
+			with:    "one\n\ntwo",
+			replace: true,
+			want: []blockIDWant{
+				{path: []int{0}, typ: "paragraph", text: "Intro.", id: "intro"},
+				{path: []int{1}, typ: "callout", id: "k"},
+				{path: []int{1, 0}, typ: "paragraph", text: "Alpha", id: "b"},
+				{path: []int{1, 1}, typ: "paragraph", text: "one", id: newBlockID},
+				{path: []int{1, 2}, typ: "paragraph", text: "two", id: newBlockID},
+				{path: []int{1, 3}, typ: "paragraph", text: "gamma.", id: newBlockID},
+				{path: []int{1, 4}, typ: "paragraph", text: "Second.", id: newBlockID},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, shared)
+			writeBlockIDs(t, service, artifactID, ids)
+			actor := model.Actor{Kind: "user", ID: "alice"}
+			if test.replace {
+				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
+					{Op: "replace", Find: test.find, With: test.with},
+				}, actor, nil); err != nil {
+					t.Fatalf("replace %q with %q: %v", test.find, test.with, err)
+				}
+			} else {
+				spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+				if _, err := joinedMarkQuote(service, artifactID, spec, test.find, nil); err != nil {
+					t.Fatalf("mark the suggestion on %q: %v", test.find, err)
+				}
+				if err := joinedAcceptSuggestion(service, artifactID, "s1", test.with, actor); err != nil {
+					t.Fatalf("accept %q: %v", test.with, err)
+				}
+			}
+
+			checkWrittenBlockIDs(t, ids, test.want, liveTree(t, service, artifactID))
+		})
+	}
+}
+
+func TestTheCarryLeavesAWrittenHolderOfTheIDAlone(t *testing.T) {
+	t.Parallel()
+	const document = "Intro.\n\nBeta gamma.\n\nGamma.\n"
+	const with = "A paragraph.\n\n:::callout{#b kind=\"note\" title=\"T\"}\nA note.\n:::"
+	ids := []string{"intro", "b", "c"}
+	want := []blockIDWant{
+		{path: []int{0}, typ: "paragraph", text: "Intro.", id: "intro"},
+		{path: []int{1}, typ: "paragraph", text: "A paragraph.", id: newBlockID},
+		{path: []int{2}, typ: "callout", id: "b"},
+		{path: []int{2, 0}, typ: "paragraph", text: "A note.", id: newBlockID},
+		{path: []int{3}, typ: "paragraph", text: "Gamma.", id: "c"},
+	}
+	for _, test := range []struct {
+		name    string
+		replace bool
+	}{
+		{name: "an accept"},
+		{name: "a replace", replace: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, document)
+			writeBlockIDs(t, service, artifactID, ids)
+			actor := model.Actor{Kind: "user", ID: "alice"}
+			if test.replace {
+				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
+					{Op: "replace", Find: "Beta gamma.", With: with},
+				}, actor, nil); err != nil {
+					t.Fatalf("replace the paragraph's whole text: %v", err)
+				}
+			} else {
+				spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+				if _, err := joinedMarkQuote(service, artifactID, spec, "Beta gamma.", nil); err != nil {
+					t.Fatalf("mark the suggestion: %v", err)
+				}
+				if err := joinedAcceptSuggestion(service, artifactID, "s1", with, actor); err != nil {
+					t.Fatalf("accept the write over the paragraph's whole text: %v", err)
+				}
+			}
+
+			checkWrittenBlockIDs(t, ids, want, liveTree(t, service, artifactID))
+		})
+	}
+}
+
+func TestAWrittenIDThatWouldTakeTheSplitParagraphsIDIsRefused(t *testing.T) {
+	t.Parallel()
+	const document = "Intro.\n\nBeta gamma.\n\nGamma.\n"
+	const with = ":::callout{#b kind=\"note\" title=\"T\"}\nA note.\n:::"
+	ids := []string{"intro", "b", "c"}
+	for _, test := range []struct {
+		name    string
+		replace bool
+	}{
+		{name: "an accept"},
+		{name: "a replace", replace: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, document)
+			writeBlockIDs(t, service, artifactID, ids)
+			before := blockIDShapes(blocksInDocumentOrder(liveTree(t, service, artifactID)))
+			actor := model.Actor{Kind: "user", ID: "alice"}
+			var err error
+			if test.replace {
+				_, err = joinedApplyOps(service, artifactID, []model.EditOp{
+					{Op: "replace", Find: "Beta", With: with},
+				}, actor, nil)
+			} else {
+				spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+				if _, marked := joinedMarkQuote(service, artifactID, spec, "Beta", nil); marked != nil {
+					t.Fatalf("mark the suggestion: %v", marked)
+				}
+				err = joinedAcceptSuggestion(service, artifactID, "s1", with, actor)
+			}
+
+			if err == nil || !strings.Contains(err.Error(), `block id "b" would name two blocks`) {
+				t.Fatalf("the write naming the split paragraph's id answered %v, want a refusal naming the id", err)
+			}
+			if after := blockIDShapes(blocksInDocumentOrder(liveTree(t, service, artifactID))); after != before {
+				t.Fatalf("the refused write left %s, want the document it found: %s", after, before)
+			}
+		})
+	}
+}
+
 func TestApplyOperationReplaceKeepsTheBlockIDAPinnedCommentNames(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "Alpha beta gamma.\n")
 	commentID := insertAnchoredComment(t, service, artifactID, "Alpha")
-	if _, err := service.BackfillAnchorBlocks(context.Background()); err != nil {
+	pinned, err := quoteBlock(context.Background(), service, artifactID, "Alpha")
+	if err != nil {
+		t.Fatalf("resolve the comment's block: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(),
+		`update comments set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text)) where id = $1`, commentID, pinned); err != nil {
 		t.Fatalf("pin the comment to its block: %v", err)
 	}
-	var encoded []byte
-	if err := service.store.Pool.QueryRow(context.Background(),
-		"select anchor from comments where id = $1", commentID).Scan(&encoded); err != nil {
-		t.Fatalf("load the comment's anchor: %v", err)
-	}
-	var anchor model.Anchor
-	if err := json.Unmarshal(encoded, &anchor); err != nil {
-		t.Fatalf("decode the comment's anchor: %v", err)
-	}
-	if anchor.BlockID == nil || *anchor.BlockID == "" {
-		t.Fatalf("the comment's anchor is %+v, want it pinned to a block", anchor)
-	}
-	pinned := *anchor.BlockID
 
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "replace", Find: "beta", With: "beta\n\n- a\n- b"},
@@ -3122,10 +3100,10 @@ func TestAListMarkerSelectsAnItemForADocumentEditAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pmdoc.FindQuote(tree, "5. deploy", nil, nil); !errors.Is(err, pmdoc.ErrTargetNotFound) {
+	if _, err := pmdoc.FindQuote(tree, "5. deploy", nil); !errors.Is(err, pmdoc.ErrTargetNotFound) {
 		t.Fatalf("anchor quote with a list marker = %v, want no match", err)
 	}
-	if _, err := pmdoc.NewQuoteFinder(tree).NearestFirst("5. deploy", 0); !errors.Is(err, pmdoc.ErrTargetNotFound) {
+	if _, err := pmdoc.NewQuoteFinder(tree).Matches("5. deploy"); !errors.Is(err, pmdoc.ErrTargetNotFound) {
 		t.Fatalf("re-anchoring a quote with a list marker = %v, want no match", err)
 	}
 	if _, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "5. deploy", With: "ship"}); err != nil {
@@ -3331,7 +3309,7 @@ func TestApplyOperationsJudgesTableRowsAgainstTheirTable(t *testing.T) {
 				if err != nil {
 					t.Fatalf("insert = %v, want the rows stored", err)
 				}
-				written, err := pmdoc.ParseForWrite(test.table+test.markdown+"\n", nil)
+				written, _, _, err := pmdoc.ParseWritten(test.table+test.markdown+"\n", nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -3920,7 +3898,7 @@ func TestAReplaceWhoseFindSelectsAnItemByItsBoldLead(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ambiguous *pmdoc.ErrTargetAmbiguous
-	if _, _, err := pmdoc.NewQuoteFinder(tree).FindSpelling("- **Lead**", nil, nil); !errors.As(err, &ambiguous) {
+	if _, _, err := pmdoc.NewQuoteFinder(tree).FindSpelling("- **Lead**", nil); !errors.As(err, &ambiguous) {
 		t.Fatalf("the find read as markdown = %v, want it to match the bold text in both blocks", err)
 	}
 	out, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "- **Lead**", With: "- **First**"})

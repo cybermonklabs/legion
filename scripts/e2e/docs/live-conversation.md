@@ -146,8 +146,8 @@ The consumed fixture commands do not become their own conversation rows.
 The Claude foreground Bash prompt enters through the native bridge and appears under `Legion`.
 The real Claude composer Send remains a separate person row with its stored Dispatch ID.
 For the followed-issue case, the driver asks Claude Code to call its native Envoy subscribe tool and confirms the follow in the listener.
-The fixture person posts an issue message with no target or delivery mode.
-The driver finds its `message.created` card in Claude's journal by the message ID that Dispatch returned.
+The fixture person posts an issue comment that mentions nobody.
+The driver finds its `comment.created` card in Claude's journal by the comment ID that Dispatch returned.
 On head, the wire and the rendered row must show the exact source heading, live and after reload.
 Both must match the journal card's author, issue, kind, and exact body.
 The Claude picture case sends a synthetic image through the fresh bridge's private Unix socket.
@@ -223,7 +223,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments normal             # expect exit 0
 ```
 
-Both sides use the CI pin, Claude Code **2.1.311**, and the same scripted loopback model responses.
+Both sides use the pinned version of Claude Code (`.claude-code-pin`) and the same scripted loopback model responses.
 The scripts return text and native tool requests to Claude Code; they write no journal rows or conversation frames.
 On exit from either profile, the stack stops its client sessions, then stops the loopback Claude model provider and waits for it to exit.
 The baseline builds both plugins and the web app from `ea1a15a6dd7ff40fe98228008d979e5071fe235e`.

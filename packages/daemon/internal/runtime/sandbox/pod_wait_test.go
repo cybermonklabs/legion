@@ -10,6 +10,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -45,11 +47,40 @@ func refusalContext(t *testing.T, g *rig) context.Context {
 func podBuiltBeforeCoder(t *testing.T, g *rig) runtime.Locator {
 	t.Helper()
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 	g.store.plan(testTree, map[claim.Agent]claim.Role{"coder": "coder"})
 	return loc
+}
+
+func TestNoTaskProcessIsFoundInAPodBuiltWithoutItsSlot(t *testing.T) {
+	t.Parallel()
+	g := planRig(t, withOptions(brokered), withMeasuredBootTimeout(frozenTestBoot))
+	g.suspendDelay.Store(int64(time.Hour))
+	loc := podBuiltBeforeCoder(t, g)
+	if found, ok, err := g.r.FindTaskProcess(g.ctx, coderSpec(t).Claim, 1); err != nil || ok {
+		t.Errorf("the search for coder's process in a pod without coder = %+v, %t, %v; want none and no error", found, ok, err)
+	}
+	unreported, err := claim.NewToken("legion", testTree, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, ok, err := g.r.FindTaskProcess(g.ctx, unreported, 1); err == nil || ok {
+		t.Errorf("the search for the reviewer's process before its launcher in pod %s reported = %+v, %t, %v; want an error", loc.Sandbox.PodUID, found, ok, err)
+	}
+	if mode := g.sandbox(loc.Sandbox.Name).mode(); mode != modeRunning {
+		t.Errorf("after both searches the Sandbox is %s, want the pod to stay", mode)
+	}
+
+	g.neverAnswered(loc.Sandbox.Name, frozenTestBoot)
+	if found, ok, err := g.r.FindTaskProcess(g.ctx, coderSpec(t).Claim, 1); ok || err == nil || !strings.Contains(err.Error(), "the daemon is ending the pod") {
+		t.Errorf("the search for coder's process in a pod without coder that never answered = %+v, %t, %v; want an error that says the daemon ends the pod", found, ok, err)
+	}
+	g.eventually("the pod without coder that never answered to be ended", func() bool {
+		_, _, _ = g.r.FindTaskProcess(g.ctx, coderSpec(t).Claim, 1)
+		return g.endedAsFrozen(loc.Sandbox.Name)
+	})
 }
 
 func TestALaunchOfARoleItsPodWasBuiltWithoutWritesNothingAndWaits(t *testing.T) {
@@ -120,6 +151,79 @@ func TestALaunchOfASecondImplementerIntoAPodWithoutItsSlotWaits(t *testing.T) {
 	}
 	if uid, lack := g.r.PodLacks(testTree, claim.Agent(claim.RoleImplementer), claim.RoleImplementer); lack.Role {
 		t.Errorf("PodLacks(implementer).Role = %q, true; want false: the pod holds the role implementer", uid)
+	}
+}
+
+func TestNativeTaskWaitsForItsMissingSlotAfterTheWorkerStreamMoves(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(brokered))
+	original := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	r := secondRuntime(t, g, moveStream)()
+	if got := readopt(t, g.ctx, r, original)[0]; got.Kind != runtime.StaleAddress || got.Locator != original {
+		t.Fatalf("the original live Pod must be kept with a moved stream: %+v", got)
+	}
+	g.clearActions()
+	displacement := errors.New("the native task tried to replace its original Pod before an update round ended")
+	g.dyn.PrependReactor("patch", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return true, nil, displacement
+	})
+
+	spec := testSpec(t, secondImplementer, claim.RoleImplementer, testTree)
+	var prepared bool
+	spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+		prepared = true
+		return nil
+	}
+	got, err := r.Spawn(refusalContext(t, g), spec)
+	if errors.Is(err, displacement) {
+		t.Fatalf("the moved stream reached unauthorized Pod replacement before task preparation: %v", err)
+	}
+	var wait *runtime.AwaitingPodRound
+	if !errors.As(err, &wait) || wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != original.Sandbox.PodUID ||
+		wait.Pod.Claim != secondImplementer || got.Sandbox != nil || prepared {
+		t.Fatalf("the native task must wait on its original Pod before preparation: locator=%+v wait=%+v err=%v prepared=%t", got, wait, err, prepared)
+	}
+	if writes := g.writes(); len(writes) != 0 {
+		t.Fatalf("the native task must wait for the update round without changing the Pod: %v", writes)
+	}
+}
+
+func TestNativeTaskWaitsForItsMissingSlotWhenTheInformerMissesItsPod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(brokered))
+	first := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	pod := g.r.storedPod(first.Sandbox.Name)
+	if pod == nil || string(pod.UID) != first.Sandbox.PodUID {
+		t.Fatalf("the initial native Pod is not in the informer: %+v", pod)
+	}
+	if err := g.r.pods.GetStore().Delete(pod); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := g.r.apiPod(g.ctx, pod.Name); err != nil || current == nil ||
+		current.UID != pod.UID || current.Status.Phase != corev1.PodRunning || g.r.storedPod(pod.Name) != nil {
+		t.Fatalf("the API must name one live Pod missing from the informer: %+v, %v", current, err)
+	}
+
+	g.clearActions()
+	displacement := errors.New("the native start attempted to replace the live Pod missing from its informer")
+	g.dyn.PrependReactor("patch", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return true, nil, displacement
+	})
+	spec := testSpec(t, secondImplementer, claim.RoleImplementer, testTree)
+	spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+		t.Error("the native start prepared a task for a missing slot")
+		return nil
+	}
+	_, err := g.r.Spawn(refusalContext(t, g), spec)
+	if errors.Is(err, displacement) {
+		t.Fatal(err)
+	}
+	var wait *runtime.AwaitingPodRound
+	if !errors.As(err, &wait) || wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != string(pod.UID) {
+		t.Fatalf("the native wait must name the live API Pod %s: %v", pod.UID, err)
+	}
+	if writes := g.writes(); len(writes) != 0 {
+		t.Fatalf("a missing slot must wait for the authorized round without writing: %v", writes)
 	}
 }
 

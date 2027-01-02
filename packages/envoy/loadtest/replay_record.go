@@ -309,7 +309,7 @@ func (rr *replayRun) record(ss []sample, windowS float64) *replayRecord {
 			rec.DrainCPUS = &drain
 		}
 	}
-	rec.SaturationCores, rec.SaturationCoresFrom = saturationCores(rec.Inputs.GOMAXPROCS, runtime.NumCPU(), rr.meta.CgroupCPUQuota)
+	rec.SaturationCores, rec.SaturationCoresFrom = saturationCores(rec.Inputs.GOMAXPROCS, processCPUs(rr.pid), rr.meta.CgroupCPUQuota)
 	rec.Saturated, rec.SaturatedReasons = replaySaturation(dispatchCoreSamples(ss), rec.SaturationCores, rec.Timeouts, rec.InflightAtEnd)
 	return rec
 }
@@ -420,15 +420,15 @@ func readEndStateBlocks(ctx context.Context, a *api, docs []replayEndDoc, local 
 		if !ok {
 			return fmt.Errorf("artifact %s blocks: no local id", d.ArtifactID)
 		}
-		res := a.callRetry(ctx, "GET", "/api/v1/artifacts/"+url.PathEscape(id)+"/blocks", who{}, nil)
+		res := a.callRetry(ctx, "GET", "/api/v2/artifacts/"+url.PathEscape(id)+"?include=blocks", who{}, nil)
 		if !res.ok() {
 			return fmt.Errorf("artifact %s blocks: status %d %s: %v", d.ArtifactID, res.status, res.errorCode(), res.err)
 		}
-		var served []servedBlock
-		if err := json.Unmarshal(res.body, &served); err != nil {
+		served, err := readServedDocument(res.body)
+		if err != nil {
 			return fmt.Errorf("artifact %s blocks: %w", d.ArtifactID, err)
 		}
-		ix := endStateBlockIndexes(served)
+		ix := endStateBlockIndexes(served.Blocks)
 		for j := range d.Anchors {
 			bi, ok := ix[d.Anchors[j].BlockID]
 			if !ok {
@@ -454,7 +454,7 @@ func (rr *replayRun) queryEndState(ctx context.Context, logged []string) ([]repl
 		return nil, nil, fmt.Errorf("artifact_versions: %w", err)
 	}
 	latestVersion := `select coalesce(max(number), 0),
-				coalesce((select coalesce(` + form.SizeOf("") + `, octet_length(content), 0) from public.artifact_versions
+				coalesce((select coalesce(` + sizeOf(form) + `, octet_length(content), 0) from public.artifact_versions
 					where artifact_id = $1 order by number desc limit 1), 0)
 				from public.artifact_versions where artifact_id = $1`
 	docs := make([]replayEndDoc, 0, len(logged))

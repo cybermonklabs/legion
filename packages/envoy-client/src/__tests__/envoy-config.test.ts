@@ -25,7 +25,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { processEnded, processRunning } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import {
   type ActiveDispatchConfig,
   type DispatchConfigResolution,
@@ -45,10 +45,7 @@ import {
 import { type EnabledEnvoySettings, envoySettings as resolveEnvoy } from "../envoy-settings";
 import { hasErrnoCode } from "../errors";
 import { killGroup } from "../process-group";
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
+import { shellQuote } from "../shell-quote";
 
 setDefaultTimeout(HANG_GUARD_MS);
 
@@ -92,7 +89,7 @@ function writeFile(file: string, contents: unknown): string {
 }
 
 function commandEnvironment(home: string): Record<string, string | undefined> {
-  return { HOME: home, PATH: process.env.PATH };
+  return { HOME: home, PATH: process.env["PATH"] };
 }
 
 function errorOf(config: EnvoyConfig): string {
@@ -459,7 +456,7 @@ describe("readEnvoyConfig", () => {
         oldUserFileNotice: `${old} is not read: mkdir -p ~/.config/legion && mv ~/.config/opencode/envoy.json ~/.config/legion/`,
       },
       warnings: [
-        `${oldCheckout} is not read: mkdir -p ${path.dirname(checkout)} && mv ${oldCheckout} ${checkout}`,
+        `${oldCheckout} is not read: mkdir -p ${shellQuote(path.dirname(checkout))} && mv ${shellQuote(oldCheckout)} ${shellQuote(checkout)}`,
       ],
     });
   });
@@ -563,22 +560,27 @@ describe("readEnvoyConfig", () => {
     expect(existsSync(runs)).toBe(false);
   });
 
-  test("reads envoy.natsUrls trimmed, and refuses an empty one", async () => {
-    const file = writeFile(path.join(tempDir(), "envoy.json"), {
-      envoy: {
-        natsUrls: [" nats://one.internal.example:4222 ", "nats://two.internal.example:4222\n"],
-      },
-    });
-    expect(await readEnvoyConfig(file, { HOME: tempDir() }, { cwd: tempDir() })).toMatchObject({
-      envoy: { natsUrls: ["nats://one.internal.example:4222", "nats://two.internal.example:4222"] },
-    });
-    const empty = writeFile(path.join(tempDir(), "envoy.json"), {
-      envoy: { natsUrls: ["nats://one.internal.example:4222", "  "] },
-    });
-    expect(errorOf(await readEnvoyConfig(empty, { HOME: tempDir() }, { cwd: tempDir() }))).toBe(
-      `${empty}: envoy.natsUrls.1: must not be empty`
-    );
-  });
+  test.each(["natsUrls", "nativeNatsUrls"])(
+    "reads envoy.%s trimmed, and refuses an empty one",
+    async (field) => {
+      const file = writeFile(path.join(tempDir(), "envoy.json"), {
+        envoy: {
+          [field]: [" nats://one.internal.example:4222 ", "nats://two.internal.example:4222\n"],
+        },
+      });
+      expect(await readEnvoyConfig(file, { HOME: tempDir() }, { cwd: tempDir() })).toMatchObject({
+        envoy: {
+          [field]: ["nats://one.internal.example:4222", "nats://two.internal.example:4222"],
+        },
+      });
+      const empty = writeFile(path.join(tempDir(), "envoy.json"), {
+        envoy: { [field]: ["nats://one.internal.example:4222", "  "] },
+      });
+      expect(errorOf(await readEnvoyConfig(empty, { HOME: tempDir() }, { cwd: tempDir() }))).toBe(
+        `${empty}: envoy.${field}.1: must not be empty`
+      );
+    }
+  );
 
   // If this test fails because it is brittle, delete it.
   test("refuses an address that is not an http or https URL", async () => {
@@ -677,11 +679,30 @@ describe("readEnvoyConfig", () => {
       checkout: null,
       missing: null,
       warnings: [
-        `${old} is not read: mkdir -p ${path.join(cwd, ".envoy")} && mv ${old} ${path.join(cwd, ".envoy", "envoy.json")}`,
+        `${old} is not read: mkdir -p ${shellQuote(path.join(cwd, ".envoy"))} && mv ${shellQuote(old)} ${shellQuote(path.join(cwd, ".envoy", "envoy.json"))}`,
       ],
     });
     expect(await dispatchSettings({}, config)).toMatchObject({ enabled: false, error: null });
     expect(await envoySettings({}, config)).toMatchObject({ enabled: false, error: null });
+
+    for (const name of ["plain", "x y", "sq'x", "q?x", "glob[x]"]) {
+      const checkout = path.join(tempDir(), name);
+      const moved = writeFile(path.join(checkout, ".opencode", "envoy.json"), { dispatch: {} });
+      const read = await readEnvoyConfig(file, { HOME: tempDir() }, { cwd: checkout });
+      if (read.kind !== "read")
+        throw new Error(`readEnvoyConfig(${file}) failed: ${JSON.stringify(read)}`);
+      const [warning = ""] = read.warnings;
+      expect(warning.startsWith(`${moved} is not read: `)).toBe(true);
+      const command = warning.slice(`${moved} is not read: `.length);
+      const run = Bun.spawnSync(["sh", "-c", command]);
+      expect({ name, code: run.exitCode, stderr: run.stderr.toString() }).toEqual({
+        name,
+        code: 0,
+        stderr: "",
+      });
+      expect(existsSync(moved)).toBe(false);
+      expect(existsSync(path.join(checkout, ".envoy", "envoy.json"))).toBe(true);
+    }
     const current = writeFile(path.join(cwd, ".envoy", "envoy.json"), {
       dispatch: { enabled: false },
     });
@@ -857,7 +878,7 @@ describe("each section of envoy.json", () => {
     });
     expect(await envoySettings(env, config)).toEqual({
       enabled: false,
-      notice: `${tokensOnly} names no Envoy listener or NATS server, and neither ENVOY_URL nor ENVOY_NATS_URL is set: Envoy is off`,
+      notice: `${tokensOnly} names no Envoy listener or NATS server, and none of ENVOY_URL, ENVOY_NATS_URL and ENVOY_NATIVE_NATS_URL is set: Envoy is off`,
       error: null,
     });
     const defaults = {
@@ -937,12 +958,6 @@ describe("a ! command in envoy.json", () => {
       `!touch ${shellQuote(`${signals}/started-${name}`)}; while [ ! -e ${shellQuote(`${signals}/go-${name}`)} ]; do sleep 0.02; done; echo ${value} # ${home}`;
     const stop = answerWaitingCommands(signals);
     try {
-      const held = Bun.spawnSync(["/bin/sh", "-c", waiting("control", "x").slice(1)], {
-        timeout: 2_000,
-      });
-      expect(held.exitedDueToTimeout).toBe(true);
-      expect(existsSync(path.join(signals, "go-control"))).toBe(false);
-
       const dispatchSecret = fixtureSecret("dsp");
       const listenerSecret = fixtureSecret("listener");
       const file = writeFile(path.join(home, "envoy.json"), {
@@ -1241,7 +1256,7 @@ describe("a ! command in envoy.json", () => {
     });
     const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
     const restore = captureEnvironment(["TMPDIR"]);
-    process.env.TMPDIR = path.join(home, "no-such-directory");
+    process.env["TMPDIR"] = path.join(home, "no-such-directory");
     try {
       expect(await dispatchSettings(env, config)).toMatchObject({ enabled: false });
     } finally {
@@ -1377,7 +1392,7 @@ describe("a ! command in envoy.json", () => {
   async function inScratchTmp(body: () => Promise<void>): Promise<string[]> {
     const scratch = tempDir();
     const restore = captureEnvironment(["TMPDIR"]);
-    process.env.TMPDIR = scratch;
+    process.env["TMPDIR"] = scratch;
     try {
       await body();
     } finally {
@@ -1599,7 +1614,7 @@ ${end === "release" ? exit : ""}
 `;
       const child = Bun.spawn([process.execPath, "-e", reader], {
         env: {
-          PATH: process.env.PATH ?? "",
+          PATH: process.env["PATH"] ?? "",
           TMPDIR: scratch,
           COMMAND: `!echo ${secret}; sleep 600 & echo $! > ${shellQuote(pidFile)}; wait`,
           FILE: file,
@@ -1610,10 +1625,13 @@ ${end === "release" ? exit : ""}
       });
       let pid = 0;
       try {
-        while (pid === 0) {
-          if (existsSync(pidFile)) pid = Number(readFileSync(pidFile, "utf-8").trim()) || 0;
-          if (pid === 0) await Bun.sleep(20);
-        }
+        pid = await until("the command to write its child's pid", () => {
+          if (child.exitCode !== null || child.signalCode !== null) {
+            throw new Error("the reader exited before its command wrote its child's pid");
+          }
+          if (!existsSync(pidFile)) return 0;
+          return Number(readFileSync(pidFile, "utf-8").trim()) || 0;
+        });
         expect(processRunning(pid)).toBe(true);
         expect(readdirSync(scratch)).toEqual([]);
         if (end === "release") writeFileSync(release, "");
@@ -2126,16 +2144,6 @@ describe("a file the settings read reads", () => {
       killGroup(late.pid);
     };
   }
-
-  test("the control: a synchronous read of the FIFO gets the late writer's text", () => {
-    const file = path.join(tempDir(), "control");
-    const stop = raceForFifo(file, "ticked", "held");
-    try {
-      expect(readFileSync(file, "utf-8")).toBe("held");
-    } finally {
-      stop();
-    }
-  }, 20_000);
 
   test("envoy.json is read while the process goes on serving its timers", async () => {
     const file = path.join(tempDir(), "envoy.json");

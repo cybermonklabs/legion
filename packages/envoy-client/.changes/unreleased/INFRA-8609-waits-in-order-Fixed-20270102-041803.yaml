@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The key of a report or a wait that `dispatch` saves is a UUID of version 7, so Dispatch knows in which order an agent made two waits.
+time: 2027-01-02T04:18:03Z
+custom:
+  Issue: INFRA-8609

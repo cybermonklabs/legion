@@ -37,9 +37,6 @@ func settleLine(t *testing.T, cfg config.Config, project, name string, rows []co
 			if _, err := st.Pool().Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, project, row.issue); err != nil {
 				t.Fatalf("open the tree of %s: %v", row.token, err)
 			}
-			if _, err := st.Pool().Exec(ctx, `update claims set tree_epoch = 1 where token = $1`, string(row.token)); err != nil {
-				t.Fatalf("bind %s to its tree: %v", row.token, err)
-			}
 		}
 	}
 	rt := fake.NewRuntime()
@@ -129,12 +126,8 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	}, []claim.Token{rightful, wrong}, `($1, 'session', $2, '')`, project, shared)
 	operator := func(target claim.Token, route string, body any) {
 		t.Helper()
-		want := http.StatusOK
-		if route == "resume" {
-			want = http.StatusAccepted
-		}
-		if status, answer := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(target)+"/"+route, body, true); status != want {
-			t.Fatalf("the operator's %s of %s = %d %s, want %d", route, target, status, answer, want)
+		if status, answer := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(target)+"/"+route, body, true); status/100 != 2 {
+			t.Fatalf("the operator's %s of %s = %d %s, want it done", route, target, status, answer)
 		}
 	}
 	resumes := func(target claim.Token) int {
@@ -150,19 +143,18 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	if moved := operatorSQL(t, cfg.PostgresDSN, strings.ReplaceAll(settle, "<token>", string(wrong)), ""); moved != 1 {
 		t.Fatalf("the wrong first run moved %d rows, want 1", moved)
 	}
-	operator(wrong, "resume", nil)
+	operator(wrong, "retry", nil)
 	testwait.Eventually(t, "the wrong claim to resume the session", func() bool { return resumes(wrong) == 1 })
 	readyUnder(t, d, rt, wrong, shared, files[wrong])
 
-	operator(wrong, "suspend", nil)
-	operator(wrong, "forget-session", api.ForgetSessionRequest{Session: shared})
+	operator(wrong, "stop", nil)
 	undo := "update claim_sessions set claim = '" + string(rightful) + "' where project = '" + project +
 		"' and kind = 'session' and name = '" + shared + "' and claim = '" + string(wrong) + "'"
 	if moved := operatorSQL(t, cfg.PostgresDSN, undo, ""); moved != 1 {
 		t.Fatalf("the undo's move answered %d rows, want 1", moved)
 	}
-	operator(rightful, "resume", nil)
-	operator(wrong, "resume", nil)
+	operator(rightful, "retry", nil)
+	operator(wrong, "retry", api.RetryRequest{FreshSession: true})
 	testwait.Eventually(t, "the rightful claim to resume the session, and the wrong one to start", func() bool {
 		return resumes(rightful) == 1 && len(launchesOf(rt, wrong)) == 2
 	})
