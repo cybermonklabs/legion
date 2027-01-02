@@ -13,7 +13,7 @@ func AskersSQL(ask, before string) string {
 
 // AskersOfSQL is AskersSQL of the ask whose id, a text, the expression askID gives.
 func AskersOfSQL(askID, before string) string {
-	return `(select ` + AskersSQL(`k`, before) + ` from ` + store.RowByKey(Unchecked(ID, Author, EditedAt), `k`, `id`, store.CastableUUID(`(`+askID+`)`)) + `)`
+	return `(select ` + AskersSQL(`k`, before) + ` from ` + store.RowByKey(Unchecked(ID, Author, EditedAt), `k`, `id`, store.CanonicalUUID(`(`+askID+`)`)) + `)`
 }
 
 // QuotedSQL is access.WordsSQL of the block of a comment or of an ask whose node id the expression node gives. It hides the

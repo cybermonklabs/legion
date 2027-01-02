@@ -4,6 +4,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ownsAsk is the SQL predicate, on the ask that the alias a names, that holds when the session $1
@@ -104,15 +105,20 @@ func readableComment(viewer string, atCut bool) string {
 	  and not_for_login.hides is null)`
 }
 
-// commentOf joins to each item the comment c whose id is the text expression id. The offset makes that one lookup of
-// comments_id_text for each item: as a plain join the planner reads the whole index where it prices the table as small or the
+// askOfItem joins to each item x the ask a of its id, with columns.
+func askOfItem(columns ...askrows.Column) string {
+	return `cross join lateral ` + store.RowByKey(askrows.Judged(columns...), `a`, `id`, store.CanonicalUUID(`x.id`))
+}
+
+// commentOf joins to each item the comment c whose id is the text expression id. The offset makes that one lookup by
+// comments' primary key for each item: as a plain join the planner reads the whole table where it prices it as small or the
 // items as many, and every session asks for its answers all the time. At a cut comments is the shadow of that moment, which
 // has no index to look an id up in.
 func commentOf(id string, atCut bool) string {
 	if atCut {
-		return `join comments c on c.id::text = ` + id
+		return `cross join lateral ` + store.RowByKey(`comments`, `c`, `id`, store.CanonicalUUID(id))
 	}
-	return `cross join lateral (select * from comments where comments.id::text = ` + id + ` offset 0) c`
+	return `cross join lateral (select comments.* from ` + store.RowByKey(`comments`, `comments`, `id`, store.CanonicalUUID(id)) + ` offset 0) c`
 }
 
 func deliveredAsMessage(bound string) string {
@@ -174,7 +180,7 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	       false as direct,
 	       false as targeted
 	from answer_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` +
+	` + askOfItem(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt, askrows.Question, askrows.Answer, askrows.RowAnswer) +
 		postOwnerJoins("a", access.WriterLoginsSQL(answeredBy("a.answer->>'user'"), asked), viewer, atCut) + `
 	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut) + `
@@ -283,7 +289,7 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	       false,
 	       false
 	from decline_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt, askrows.Question) + ` a on a.id::text = x.id` +
+	` + askOfItem(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt, askrows.Question) +
 		postOwnerJoins("a", access.WriterLoginsSQL("x.resolution->'actor'", asked), viewer, atCut) + `
 	where (x.resolution->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut)

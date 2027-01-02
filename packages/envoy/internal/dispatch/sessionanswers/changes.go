@@ -308,7 +308,7 @@ var touchedQuery = `
 		where type in ('message.delivery', 'message.accepted', 'message.withdrawn')
 		union all
 		select 'comment', p.answers::text
-		from own o cross join lateral ` + store.RowByKey(`comments`, `p`, `id`, store.CastableUUID(`coalesce(o.payload->>'answers', o.payload->>'in_reply_to')`)) + `
+		from own o cross join lateral ` + store.RowByKey(`comments`, `p`, `id`, store.CanonicalUUID(`coalesce(o.payload->>'answers', o.payload->>'in_reply_to')`)) + `
 		where o.type in ('message.created', 'message.answered', 'comment.created', 'comment.answered') and p.answers is not null
 		union all
 		select k.kind, o.payload->>'ask_id'
@@ -336,27 +336,20 @@ func readableDirectEvent(viewerParam string) string {
 }
 
 // touchedEvents reads the events that name the items an after read touched, by those ids alone: $3
-// the touched asks and $4 the touched comments, each through the index of its events' payload ids,
-// by the types of that index's predicate: events_ask_payload_id (migration 0030),
-// events_comment_created_id, and events_message_state for the events of a message, whose id is its
-// comment's. reached says whether the event is one of the queries' S1 for the session as of the
-// position $7: a row of event_recipients addresses the session $1 as a session, of a person's words,
-// from an hour before the window's start $2, of an answer's or a decline's event only at or below $7
+// the touched asks and $4 the touched comments, whose ids a message's events name too (eventsFound).
+// reached says whether the event is one of the queries' S1 for the session as of the position $7: a
+// row of event_recipients addresses the session $1 as a session, of a person's words, from an hour
+// before the window's start $2, of an answer's or a decline's event only at or below $7
 // (recipientsArm, answerBound), read by event_recipients_key, whose md5(addressee) the test names.
 // The offset keeps that read a probe of each touched event's rows: without it Postgres can read the
 // session's rows from that hour once, hashed by event, which from the reach's start, -infinity, is every
-// row the session holds. The test sits in the select list, and touchedSources materializes these
-// rows before it reads it, so none of it reaches the scan, whose where clause then implies the
-// predicate of no partial index of events that it could AND in and read whole: a where clause that
-// held the person's actor implies that of events_person_words_with_declines, which holds the words of
-// every person, and one that held the asks' types to ask.answered and ask.resolved implies that of
-// events_issue_ask_turns, which holds every ask turn of every issue.
-var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$3") + `
-		union all` + touchedEventsOf(`('comment.created')`, "$4") + `
-		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$4")
+// row the session holds.
+var touchedEvents = touchedEventsOf("dispatch_ask_event_keys", "$3") + `
+		union all` + touchedEventsOf("dispatch_comment_created_event_keys", "$4") + `
+		union all` + touchedEventsOf("dispatch_message_state_event_keys", "$4")
 
-// touchedEventsOf is touchedEvents' read of the events of types whose payload id is one of ids.
-func touchedEventsOf(types, ids string) string {
+// touchedEventsOf is touchedEvents' read of the events that the key function finds by one of ids.
+func touchedEventsOf(function, ids string) string {
 	return `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
 		       exists (select from event_recipients r
@@ -364,14 +357,12 @@ func touchedEventsOf(types, ids string) string {
 		                 and md5(r.addressee) = md5($1) and r.addressee = $1
 		                 and r.person_words and r.event_at >= ` + deliveredSince + `
 		               offset 0) and ` + answerBound("e", "$7") + ` as reached
-		from events e
-		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
+		from ` + eventsFound("e", ids+"::text[]", function)
 }
 
 // touchedFilter holds the delivery and intent arms of itemSources to the touched comments: the
 // attempts to $5, read by comment_deliveries' primary key, the attempts that receipts after the
-// position name to those of $4, read by their posts through events_delivery_receipts
-// (movedAttempts), the posts whose failed attempts itemRows judges to $4, and the pending intents
+// position name to those of $4, read by their posts (movedAttempts), the posts whose failed attempts itemRows judges to $4, and the pending intents
 // to $5, read by delivery_intents_attempt.
 var touchedFilter = sourceFilter{
 	taken:       ` and cd.comment_id = any($5::uuid[])`,
@@ -407,8 +398,7 @@ func renderStatement(reader readerFlags) string {
 // at the position falls in the window (answer_ids' answer_at), a decline where its resolution
 // does, a comment where it was written in the window, and a comment that only a failed attempt
 // names where the session's accepted attempt of the command had failed with an outcome or stopped
-// at the position (failedCommandAt), as itemRows lists it. A comment is read by its id through
-// comments_id_text for its author, and the ask whose thread it is in only while a limited member
+// at the position (failedCommandAt), as itemRows lists it. A comment is read by its id for its author, and the ask whose thread it is in only while a limited member
 // exists, and its kind is the one the list gave it at the position, so a
 // post that the list gives in another kind since is one it no longer holds in the first. A reached
 // item the caller may read, but the list as of the next position does not hold, is one it no
@@ -418,12 +408,12 @@ func reachStatement(reader readerFlags) string {
 	askedAbove := `(select ` + asked + ` from ` + askrows.Judged(askrows.ID, askrows.Author, askrows.EditedAt) + ` a where a.id = c.ask_id)`
 	return touchedSources(reader) + `
 	select 'answer' as kind, x.id
-	from answer_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt) + ` a on a.id::text = x.id` +
+	from answer_ids x ` + askOfItem(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt) +
 		postOwnerJoins("a", access.WriterLoginsSQL(answeredBy("x.answer_by"), asked), "$6", false) + `
 	where x.answer_at::timestamptz >= $2 and ` + readablePost("$6", false) + `
 	union all
 	select 'declined', x.id
-	from decline_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt) + ` a on a.id::text = x.id` +
+	from decline_ids x ` + askOfItem(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt) +
 		postOwnerJoins("a", access.WriterLoginsSQL("x.resolution->'actor'", asked), "$6", false) + `
 	where (x.resolution->>'at')::timestamptz >= $2 and ` + readablePost("$6", false) + `
 	union all

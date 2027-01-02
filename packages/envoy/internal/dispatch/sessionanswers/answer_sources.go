@@ -1,6 +1,8 @@
 package sessionanswers
 
 import (
+	"strings"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -78,7 +80,7 @@ const deliveredSince = `$2::timestamptz - interval '1 hour'`
 // read through comment_deliveries_session, and a post one of whose attempts one names counts by each
 // attempt's own state at bound (takenAtBound).
 // An answer counts where the ask's latest answer or resolution by then is an answer (answer_ids),
-// read through events_ask_payload_id, whose time answer_at the after read's reach holds to the
+// read by the ask's id, whose time answer_at the after read's reach holds to the
 // window; a decline where its event is at or below bound; and a failed attempt where it had failed
 // at bound, which itemRows decides of the session's failed attempts and of the posts that receipts
 // after bound name (failedPosts), whose state now is not the one they had then. Rows of
@@ -119,9 +121,8 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 			select (array_agg(state_event.type order by state_event.id desc))[1] as type,
 			       (array_agg(state_event.payload->'answer'->>'at' order by state_event.id desc))[1] as answer_at,
 			       (array_agg(state_event.payload->'answer'->>'user' order by state_event.id desc))[1] as answer_by
-			from events state_event
-			where state_event.type in ('ask.answered', 'ask.resolved') and state_event.payload->>'id' = x.id
-			  and state_event.id <= ` + bound + `
+			from ` + eventsFound("state_event", "array[x.id]", "dispatch_ask_event_keys") + `
+			where state_event.type in ('ask.answered', 'ask.resolved') and state_event.id <= ` + bound + `
 		) latest
 		where latest.type = 'ask.answered'
 	)`
@@ -176,26 +177,36 @@ func failedPosts(filter sourceFilter, bound string) string {
 	return ids
 }
 
+// eventsFound is the from item alias of the events whose ids the store's key functions find for
+// ids, a text[] expression (row_security_event_keys.go). A row policy keeps a condition on a payload
+// out of the indexes, so each function searches its index as the tables' owner, and each event is
+// then looked up by its id alone: PostgreSQL takes an array that it does not know to hold ten ids.
+// The offset keeps the caller's tests out of that lookup, where they would name the predicate of a
+// partial index that the planner then reads whole.
+func eventsFound(alias, ids string, functions ...string) string {
+	keys := make([]string, len(functions))
+	for index, function := range functions {
+		keys[index] = `select found.id from public.` + function + `(` + ids + `) found`
+	}
+	return `(
+			select one.id, one.type, one.actor, one.created_at, one.payload from events one
+			where one.id = any(array(` + strings.Join(keys, ` union all `) + `)) offset 0) ` + alias
+}
+
 // movedAttempts is the CTE moved_attempts: each delivery attempt of a post the text[] expression
 // posts names that a receipt after the event id bound names, by the post, the target and the
 // attempt that attemptReceipts reads. A full read as of a position passes the posts that receipts
 // after it name (movedPostsQuery), and an after read the posts it touched. It reads each post's
-// receipts after bound through events_delivery_receipts, from the post and bound on, so its cost
-// follows the posts whatever the log holds above bound, as it does while an open event writer holds
-// an after read's horizon below the events its snapshot sees, and a cached generic plan prices the
-// posts as an array's few, not as the events above a position it does not know, which it prices at
-// a third of the log. The bound is a comparison of the index's whole key, which events_pkey cannot
-// answer, and the offset keeps the read one lookup for each post: as a join, the planner reads the
-// whole index where it holds few receipts, or the events above bound along events_pkey where it
-// prices them few.
+// receipts (postReceipts) and tests the bound on them, so its cost follows the posts whatever the
+// log holds above bound, as it does while an open event writer holds an after read's horizon below
+// the events its snapshot sees. The offset keeps the read one for each post: as a join, the planner
+// reads the events above bound along events_pkey where it prices them few.
 func movedAttempts(posts, bound string) string {
 	return `moved_attempts as (
 		select distinct moved_post.id as post, ` + receiptTarget("r") + ` as target, r.payload->>'attempt' as attempt
 		from unnest(` + posts + `) moved_post(id)
 		cross join lateral (
-			select r.payload from events r
-			where r.type in ` + receiptTypes + ` and ` + receiptPost("r") + ` is not null
-			  and ` + receiptPost("r") + ` = moved_post.id and (` + receiptPost("r") + `, r.id) > (moved_post.id, ` + bound + `)
+			select receipt.payload from ` + postReceipts("receipt", "moved_post.id") + ` and receipt.id > ` + bound + `
 			offset 0
 		) r
 	), `
