@@ -241,9 +241,16 @@ rpc_start_controller() {
 }
 
 rpc_answers() {
-  local status=0
-  rpc_state >/dev/null || status=$?
-  case $status in 0 | 1) return "$status" ;; *) return 2 ;; esac
+  local id=state-${EPOCHREALTIME/./}
+  rpc_send "$(jq -cn --arg id "$id" '{type: "get_state", id: $id}')" || return 2
+  rpc_session=$(rpc_answer "$id" data.sessionId) || {
+    [ "$?" = 1 ] || return 2
+    return 1
+  }
+  [[ $rpc_session =~ ^[0-9A-Za-z-]{8,}$ ]] ||
+    rpc_error "Oh My Pi answered get_state with no session id, but '$rpc_session'" || return
+  printf '%s\n' "$rpc_session" >"$R/session-id" ||
+    rpc_error "could not write $R/session-id"
 }
 
 rpc_ready() {
@@ -504,7 +511,7 @@ rpc_network() {
 }
 
 launch_rpc() {
-  local bound=$1 starts=() thens=() omp file since launched session=() end_ms ended status launcher=()
+  local bound=$1 starts=() thens=() omp file since launched end_ms ended status launcher=()
   local -x TZ=UTC
   shift
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -515,7 +522,6 @@ launch_rpc() {
   thens=("$@")
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   rpc_network
-  [ -z "${rpc_session:-}" ] || session=(--session-id "$rpc_session")
   : >"$R/rpc-events.jsonl"
   : >"$R/rpc-sent.jsonl"
   : >"$R/out.txt"
@@ -534,7 +540,7 @@ launch_rpc() {
   fi
   start_process omp bash "$rpc_dir/launch-rpc.sh" \
     "$rpc_fd" "$rpc_wake" "$rpc_answered" "$rpc_ended" "$R" "${rpc_cwd:-$R/cwd}" "${rpc_sessions:-$R/sessions}" \
-    "${#launcher[@]}" "${launcher[@]}" "$omp" "${session[@]}"
+    "${#launcher[@]}" "${launcher[@]}" "$omp"
   exec {ended}<"$R/rpc.ended" {rpc_ended}>&-
   rpc_ended=$ended
   rpc_ready || exit 1
