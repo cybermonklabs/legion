@@ -31,6 +31,7 @@ const (
 	roleKeyReadWait    = 2 * time.Second
 	roleAwayRetry      = 5 * time.Second
 	roleHolderAskWait  = time.Second
+	cutoffUnreadHolds  = 5 * time.Minute
 )
 
 type roleAway string
@@ -168,6 +169,7 @@ type roleSides struct {
 	ends   func(error)
 
 	tryAgain  *metrics.Counter
+	elsewhere *metrics.Counter
 	connected map[string]chan struct{}
 
 	mu      sync.Mutex
@@ -175,9 +177,12 @@ type roleSides struct {
 	looks   map[string]*roleLooks
 	changed chan struct{}
 	kept    map[*time.Time]struct{}
+	unread  map[string]unreadCutoff
 
 	stores roleStores
 }
+
+type unreadCutoff struct{ since, last time.Time }
 
 var roleKeys = []string{bus.RoleGroupSmall, bus.RoleGroupRest}
 
@@ -533,12 +538,12 @@ func newRoleSides(client *bus.Client, machineID string, projects []string, met *
 		}
 		return nil
 	})
-	s.tryAgain = s.registerSeries(met)
+	s.tryAgain, s.elsewhere = s.registerSeries(met)
 	return s, nil
 }
 
 // registerSeries is called on a nil s too: a listener that reads no records serves the same series, with no sample.
-func (s *roleSides) registerSeries(met *metrics.Registry) (tryAgain *metrics.Counter) {
+func (s *roleSides) registerSeries(met *metrics.Registry) (tryAgain, elsewhere *metrics.Counter) {
 	groups := func(value func(key roleKey, now time.Time) int64) func() []metrics.GaugeSample {
 		return func() []metrics.GaugeSample {
 			if s == nil {
@@ -599,8 +604,12 @@ func (s *roleSides) registerSeries(met *metrics.Registry) (tryAgain *metrics.Cou
 		func() int64 { calls, _ := s.keptNow(); return int64(calls) })
 	met.NewGaugeFunc("envoy_listener_role_call_longest_wait_seconds", "How long the call that has waited longest for the end of its role's stop waits by now, 0 while none waits",
 		func() int64 { _, longest := s.keptNow(); return int64(longest / time.Second) })
+	met.NewGaugeFunc("envoy_listener_role_cutoff_unread_seconds", "For how long the cutoff of a move that fails longest has not been readable for this listener, from its first failed read to its last one, 0 where the last read of each succeeded or is more than 5 minutes old",
+		func() int64 { return int64(s.cutoffUnread() / time.Second) })
+	elsewhere = met.NewCounter("envoy_listener_role_calls_elsewhere_total",
+		"Calls for a role that reached this listener while the role service served the role, by act: claim, release, message or read_holder")
 	return met.NewCounter("envoy_listener_role_try_again_total",
-		"Answers that a role is served by nobody for a moment, so that the caller tries again, by cause: its group moves, no record says who serves it, the record cannot be read, every store of the records is lost, the role service gave no answer, or Dispatch asked the listener for a role that it has to ask the role service for")
+		"Answers that a role is served by nobody for a moment, so that the caller tries again, by cause: its group moves, no record says who serves it, the record cannot be read, every store of the records is lost, the role service gave no answer, or Dispatch asked the listener for a role that it has to ask the role service for"), elsewhere
 }
 
 func saidOf(store rolestore.GroupStoreRead, counts uint64) string {

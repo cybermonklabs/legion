@@ -187,6 +187,7 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 	}
 	return func(ctx context.Context, role string, epoch uint64, handsBack bool) (store.ReleaseElsewhere, error) {
 		side, err := d.sides.route(ctx, rolelease.ActRelease, role, false)
+		d.sides.reached(rolelease.ActRelease, side)
 		if err != nil || side.listener() {
 			return nil, err
 		}

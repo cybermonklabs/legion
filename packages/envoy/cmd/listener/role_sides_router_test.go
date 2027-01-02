@@ -544,3 +544,49 @@ func TestAValueThatOnlyALaterReleaseCanReadCountsAsAMoveAtOnce(t *testing.T) {
 	rig.lookAll(t)
 	rig.require(t, "right after it", sidesRole, roles.GroupMoving, roleKeyNewer)
 }
+
+func TestACutoffThatStaysUnreadIsMeasuredFromItsFirstFailedReadToItsLast(t *testing.T) {
+	t.Parallel()
+	rig, served := newRouterRig(t, onSide(roles.GroupListener, 1), onSide(roles.GroupListener, 1)), metrics.New()
+	rig.registerSeries(served)
+	const broken, whole = "a cutoff that fails", "a cutoff that can be read"
+	var answer error
+	rig.last = func(_ context.Context, _, subject string) (bus.StreamValue, error) {
+		if subject == whole {
+			return bus.StreamValue{}, nil
+		}
+		return bus.StreamValue{}, answer
+	}
+	for _, step := range []struct {
+		when  string
+		later time.Duration
+		err   error
+		reads bool
+		want  int
+	}{
+		{"at its first failed read", 0, natsgo.ErrTimeout, true, 0},
+		{"a minute later", time.Minute, natsgo.ErrTimeout, true, 60},
+		{"after a caller that did not wait for the answer", time.Minute, context.Canceled, true, 60},
+		{"just before the 5 minutes without a read end", 4*time.Minute - time.Second, nil, false, 60},
+		{"5 minutes after its last failed read", time.Second, nil, false, 0},
+		{"where it fails again after that", 0, natsgo.ErrTimeout, true, 0},
+		{"10 seconds later", 10 * time.Second, natsgo.ErrTimeout, true, 10},
+		{"once a read succeeds", time.Second, nil, true, 0},
+		{"where its header is none of ours", time.Second, bus.ErrBrokenHeader, true, 0},
+	} {
+		rig.clock.Advance(step.later)
+		if answer = step.err; step.reads {
+			for _, subject := range []string{broken, whole} {
+				if _, err := rig.cutoff(t.Context(), bus.Stream, subject); (err != nil) != (subject == broken && step.err != nil && step.err != bus.ErrBrokenHeader) {
+					t.Errorf("%s the read of %s ends with %v", step.when, subject, err)
+				}
+			}
+		}
+		if got, want := string(served.Text("envoy_listener_role_cutoff_unread_seconds")), fmt.Sprintf("envoy_listener_role_cutoff_unread_seconds %d\n", step.want); !strings.Contains(got, want) {
+			t.Errorf("%s the metrics say %q, want %q", step.when, got, want)
+		}
+	}
+	if lines := strings.Count(rig.logs.String(), "listener cannot read a cutoff"); lines != 2 || !strings.Contains(rig.logs.String(), broken) || strings.Contains(rig.logs.String(), whole) {
+		t.Errorf("the log has %d lines, want one for each time that %s began to fail:\n%s", lines, broken, rig.logs)
+	}
+}

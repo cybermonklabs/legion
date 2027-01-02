@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -299,4 +300,34 @@ func (r *sidesRig) mailOf(t *testing.T, role string) int {
 		copies += int(count)
 	}
 	return copies
+}
+
+func TestAListenerCountsTheCallsForARoleThatTheServiceServes(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	holder, sender := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.register(t, sidesOther, "epoch-1", "INFRA")
+	calls := func(role string) {
+		t.Helper()
+		rig.takes(t, holder, sidesHolder, role)
+		requireStatus(t, rig.publish(t, sender, sidesOther, role, "for-"+role), http.StatusOK, "a send to "+role)
+		requireStatus(t, rig.call(t, http.MethodGet, holder, "/v1/roles/"+role, ""), http.StatusOK, "the lookup of "+role)
+		requireStatus(t, rig.release(t, holder, sidesHolder, "epoch-1", role), http.StatusOK, "the release of "+role)
+	}
+	counted := func() []string {
+		return metricSamples(rig.metrics(), "envoy_listener_role_calls_elsewhere_total{")
+	}
+	calls(sidesSmall)
+	if got := counted(); len(got) != 0 {
+		t.Errorf("calls for a role of the listener count as %q", got)
+	}
+	calls(sidesRole)
+	got, want := counted(), []string{}
+	for _, act := range []rolelease.Act{rolelease.ActClaim, rolelease.ActMessage, rolelease.ActReadHolder, rolelease.ActRelease} {
+		want = append(want, fmt.Sprintf("envoy_listener_role_calls_elsewhere_total{act=%q} 1", act))
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("one call of each act for a role of the service counts as %q, want %q", got, want)
+	}
 }

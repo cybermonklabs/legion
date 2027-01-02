@@ -60,6 +60,7 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_role_group_stores_differ` | `max(envoy_role_service_group_stores_differ) > ${differ}` | `5m` | `differ`: 0 | The minute pass writes the record that counts into the other store, and the next scrape comes within a minute, so a difference that still stands after 5 minutes needs a person; the roles go on with one store meanwhile, and only the loss of both stops them |
 | `envoy_role_group_listeners_differ` | `max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > ${differ}` | `1m` | `differ`: 0 | Each listener reads the record about every two seconds, so within a scrape or two all of them show one number; one that stays behind follows an old value |
 | `envoy_role_group_stopped` | `max by (group) (envoy_listener_role_group_stopped) > ${stopped}` | `1m` | `stopped`: 0 | The gauge is 1 while no record of the group counts for the listener; one scrape can meet a listener before its first read, and the minute passes over it |
+| `envoy_role_cutoff_unread` | `max(envoy_listener_role_cutoff_unread_seconds) > ${seconds}` | `0s` | `seconds`: 60 | The gauge is the time between the first and the last failed read with no successful one between them, so one read that fails is 0, and a store whose leader moves answers again within seconds |
 | `envoy_catchup_away` | `time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}` | `0s` | `seconds`: 90; `replicas`: 0 | A record that is older than 90 seconds counts as a break (`presence.ServiceRecord`), and each replica writes one every 15 seconds; with a scrape every 30 seconds it looks at most about 60 seconds old in good times, that is 15 until the next write, 30 until the scrape that shows it, and the rest for a slow write and the next evaluation; after a restart of the NATS server that all replicas are on it looks at most about 90 seconds old, since a replica attends for 41 seconds before it writes again; the 10-minute range keeps the samples from before a failed scrape, and without any sample in it, a Deployment that is meant to run counts as one whose last record is from the epoch, so the rule fires for as long as the service is away; a Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_catchup_lists_uncompared` | `max(envoy_catchup_lists_uncompared) > ${sessions}` | `10m` | `sessions`: 0 | The service tries such a list again every 5 seconds, so a store that was away for a moment does not show for 10 minutes, and what is left then is a value that this build cannot read; only the replica that holds the duty counts, so the 10 minutes can begin anew where another one takes it over |
 | `envoy_catchup_renewal_late` | `time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}` | `10m` | `seconds`: 3600; `replicas`: 0 | A pass comes every 5 minutes, and it has to come within the hour for which a presence stands, since after that nobody can tell when a session left; the newest pass of all replicas counts, since one of them renews for all; the 10-minute range keeps the samples from before a failed scrape; without any sample in it, a Deployment that asks for a replica counts as one whose last pass is from the epoch; after a start of all replicas each one shows 0 until the first pass has ended, so the condition has to hold for 10 minutes |
@@ -223,6 +224,23 @@ What ends it depends on the cause, and `cmd/role-service/README.md`, "The two bu
 - `key_unreadable` and `stores_lost` end once a bucket answers with a record again, and on a hub without a role service once NATS's meta leader answers.
 
 While a group is on the service and its stores are gone, restart no listener.
+
+### envoy_role_cutoff_unread
+
+`envoy_role_cutoff_unread` fires when a listener has failed for more than a minute to read a cutoff, the value that ends its writing for a group of roles that moves.
+Until it can read the cutoff, it answers each call for a role of the group with "try again", since it can't know whether it still may write.
+A sender hears "try again" as well, so no message is lost without a word to its sender.
+
+The listener's log line `listener cannot read a cutoff of a group's move` names the cutoff in `cutoff` and the store's answer in `error`:
+
+- A cutoff that begins with `$KV.` is in the bucket of role claims, and any other one is in the stream `ENVOY_NOTIFICATIONS`.
+
+- An error about permissions says that the listener's sign-in lacks the right to read it, which a release of the auth service brings.
+
+- An error about time says that the store's leader doesn't answer: look at the NATS servers.
+
+The gauge falls to 0 at the next read that succeeds.
+It falls to 0 too when no call has needed that cutoff for 5 minutes, so read the log line `listener can read the cutoff of a group's move again` before you take the fault as over.
 
 ### envoy_catchup_away
 

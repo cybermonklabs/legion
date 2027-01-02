@@ -35,6 +35,7 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 	ctx, cancel := clock.WithShownDeadline(budget)
 	defer cancel()
 	side, err := d.sides.route(ctx, rolelease.ActMessage, role, false)
+	d.sides.reached(rolelease.ActMessage, side)
 	if side.service() {
 		err = d.sides.away(role, roleDispatchLate)
 	}
