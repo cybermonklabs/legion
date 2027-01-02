@@ -8,7 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 const beneathRoot = "LEGION-561"
@@ -80,6 +82,71 @@ func TestAListedTodoOfARootLeavesAnIssueBeneathItAtItsOwnLaterTodo(t *testing.T)
 				t.Errorf("%s stands stopped by %q in generation %d; want it to go on in its first run", xpRoot, got.StoppedBy, got.Generation)
 			}
 		})
+	}
+}
+
+func TestAListedTodoThatReadmitsARootLeavesAnIssueBeneathItAtItsOwnLaterTodo(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []struct {
+		name, cause   string
+		before, after []rootStep
+	}{
+		{name: "a missed park", cause: "backlog", before: []rootStep{parkRoot}, after: []rootStep{todoRoot}},
+		{name: "a missed removal of its label", cause: "label_removed", before: []rootStep{unlabelled}, after: []rootStep{relabelled, todoRoot}},
+	} {
+		for _, place := range []struct {
+			name           string
+			edit           rootEdit
+			closed, member bool
+		}{
+			{name: "a root at its check", edit: renameOfAFreeRoot},
+			{name: "a root at its check with an issue in its tree", edit: renameOfAFreeRoot, member: true},
+			{name: "a linked root at its check", edit: renameOfALinkedRoot},
+			{name: "a linked root at its check with an issue in its tree", edit: renameOfALinkedRoot, member: true},
+			{name: "a closed root", edit: renameOfAFreeRoot, closed: true},
+			{name: "a closed linked root", edit: renameOfALinkedRoot, closed: true},
+		} {
+			for _, listed := range []bool{false, true} {
+				name := place.name + ", " + stop.name
+				if listed {
+					name += ", which only a listing shows beneath it too"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					h := newHistoryRig(t, place.edit)
+					r := h.asTree()
+					if place.closed {
+						h.deliver(h.store(otherClose))
+						h.store(todoRoot)
+					} else {
+						recordtest.Seed(t, h.pool, h.issue(), phase.Verifying)
+					}
+					if place.member {
+						r.runningMember(beneathRoot, xpRoot, "Y9")
+						r.handOver(beneathRoot)
+					} else {
+						r.runningRoot(beneathRoot, xpRoot, "Y9")
+					}
+					h.storeAll(stop.before)
+					r.notices(gcPerson, stop.cause, h.board.revision(xpRoot), beneathRoot)
+					own := r.moveBeneath("todo")
+					if !listed {
+						r.read(own)
+						r.requireStoppedBy("premise: at its own todo", beneathRoot, "")
+					}
+					h.storeAll(stop.after)
+					todo := h.board.revision(xpRoot)
+					h.list(false)
+					h.list(false)
+					r.requireStoppedBy("after the listing that shows its parent at todo", beneathRoot, "")
+					if got := h.issue(); got.Generation != 2 || got.StoppedBy != "" || got.ReadmittedSeq != todo {
+						t.Errorf("%s stands as %+v; want a new run at its todo %d", xpRoot, got, todo)
+					}
+					h.deliver(h.store(editRoot))
+					r.requireStoppedBy("after an edit of its parent", beneathRoot, "")
+				})
+			}
+		}
 	}
 }
 

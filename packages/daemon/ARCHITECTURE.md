@@ -586,6 +586,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where the daemon records an issue beneath the root, the listing offers the root's own park or removed label only together with a stop from above.
   Taken that late it would also stop an issue beneath that a person has set to `todo` since, whose record is already past that `todo`; so the root goes on without it.
   The listing leaves a missed close on passed checks of a root with a parent for the same reason, where such a park or removed label was missed with it, since the issue worker would take both (`ownStopReachesBeneath` in the same file).
+  A listing that readmits such a root at its production check or after its close takes the root's `todo` alone for the same reason, and replays no earlier move of the root (`listedTodoPassesOwnStop` in the same file).
   In that case the next event of the root takes the two and the `todo` after them in their order, and a root that no task of its parent names starts a new run.
   It reads that log once for each newer revision (`rootLogReadOnce`), because a queue can hold many roots and each comment raises a revision.
   Of a running root it reads the log only at `todo`, so a park that another actor moves on to `in_progress` before the daemon reads either stops nothing.

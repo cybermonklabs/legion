@@ -129,7 +129,13 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 			if err != nil || todo.move != 0 {
 				return change, todo, err
 			}
-			return nil, todoProof{replay: moves, orderedReplay: true}, nil
+			passes, err := w.listedTodoPassesOwnStop(ctx, *recorded, listed, events)
+			if err != nil {
+				return nil, todoProof{}, err
+			}
+			if !passes {
+				return nil, todoProof{replay: moves, orderedReplay: true}, nil
+			}
 		}
 	}
 	todo, err := w.authorizedTodoMove(ctx, *recorded, events, listed.Seq)
@@ -636,6 +642,19 @@ func (w *workflowRuntime) ownStopReachesBeneath(ctx context.Context, root record
 		return recordedBeneath(ctx, tx, w.dispatchProject, root.Key)
 	})
 	return len(beneath) > 0, err
+}
+
+func (w *workflowRuntime) listedTodoPassesOwnStop(ctx context.Context, root record.Issue, listed intake.DispatchIssue, events []json.RawMessage) (bool, error) {
+	if !claim.IsTreeRoot(root.Key, root.Tree) {
+		return false, nil
+	}
+	missed, _, err := intake.ReadTaskMissedStops(ctx, func(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
+		return eventsOfPageAfter(dispatch.EventPage{Events: events}, after)
+	}, root.Key, root.LastDispatchSeq, listed.Seq, intake.IssueHint{})
+	if err != nil {
+		return false, err
+	}
+	return w.ownStopReachesBeneath(ctx, root, listed, missed)
 }
 
 func (w *workflowRuntime) missedStopReachesBeneath(ctx context.Context, read eventPageRead, root record.Issue, listed intake.DispatchIssue) (bool, error) {
