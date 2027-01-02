@@ -27,6 +27,7 @@ type answeredProject struct {
 	asked, waiting, declined      string
 	session                       string
 	marks                         []string
+	shortAnswer                   string
 }
 
 func answerEveryWay(t *testing.T, rig *testserver.BrokerTokenRig, of apitest.ProjectFixture, word string) answeredProject {
