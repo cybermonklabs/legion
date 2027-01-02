@@ -176,15 +176,17 @@ func TestTheNextPagesOfNamedSessionsHoldEachOfThemOnce(t *testing.T) {
 	} {
 		first := "/api/v2/agents?limit=1&role=" + listRole + "&ids=" + strings.Join([]string{b, listEnded, a}, ",") + sort
 		var held []string
-		for target := &first; target != nil && len(held) <= len(want); {
+		target := &first
+		for pages := 0; target != nil && pages < len(want); pages++ {
 			answer := agentsListOf(t, "GET "+*target, rig.Read(t, *target, ""))
-			if answer.Total != len(want) {
-				t.Errorf("GET %s says %d sessions in all, want %d", *target, answer.Total, len(want))
+			ids := answer.sessionIDs()
+			if len(ids) != 1 || answer.Total != len(want) {
+				t.Errorf("GET %s holds %v of %d, want one session of %d", *target, ids, answer.Total, len(want))
 			}
-			held, target = append(held, answer.sessionIDs()...), answer.Next
+			held, target = append(held, ids...), answer.Next
 		}
-		if !slices.Equal(held, want) {
-			t.Errorf("the pages from %s hold %v, want %v", first, held, want)
+		if !slices.Equal(held, want) || target != nil {
+			t.Errorf("the pages from %s hold %v and then a next page %t, want %v and none", first, held, target != nil, want)
 		}
 	}
 }
@@ -970,6 +972,8 @@ func TestTheAgentsListCutsTheRowsOfTheV1ListInEachOrder(t *testing.T) {
 		"limit=2&offset=2&sort=-last_seen":   `{"items":[` + c + `],"total":3,"limit":2,"offset":2,"next":null}`,
 		"limit=200&offset=0":                 `{"items":[` + a + `,` + b + `,` + c + `],"total":3,"limit":200,"offset":0,"next":null}`,
 		"limit=2&offset=2":                   `{"items":[` + c + `],"total":3,"limit":2,"offset":2,"next":null}`,
+		"limit=1&offset=9223372036854775806": `{"items":[],"total":3,"limit":1,"offset":9223372036854775806,"next":null}`,
+		"limit=1&offset=9223372036854775807": `{"items":[],"total":3,"limit":1,"offset":9223372036854775807,"next":null}`,
 	} {
 		if response := rig.Read(t, "/api/v2/agents?"+query, ""); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
 			t.Errorf("GET /api/v2/agents?%s: %d %s, want 200 %s", query, response.Code, response.Body, want)

@@ -125,8 +125,12 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, read to its end in pages of %d", resource, limit), func(t *testing.T) {
 				var held []string
 				first := fmt.Sprintf("/api/v2%s?sort=session_id&limit=%d", path, limit)
-				for target, more := first, true; more && len(held) <= len(byID); {
+				target, more := first, true
+				for pages := 0; more && pages <= len(byID); pages++ {
 					page, ids := lists.page(t, target)
+					if rows := min(limit, len(byID)-len(held)); len(ids) != rows {
+						t.Errorf("GET %s holds %v behind %v, want %d rows", target, ids, held, rows)
+					}
 					held = append(held, ids...)
 					if resource == "agents" {
 						if more = page.Next != nil; more {
@@ -136,8 +140,8 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 					}
 					target, more = first+"&after="+held[len(held)-1], len(ids) == limit
 				}
-				if !slices.Equal(held, byID) {
-					t.Errorf("the pages hold %v, want %v", held, byID)
+				if !slices.Equal(held, byID) || more {
+					t.Errorf("the pages hold %v and another one follows %t, want %v and none", held, more, byID)
 				}
 			})
 		}
