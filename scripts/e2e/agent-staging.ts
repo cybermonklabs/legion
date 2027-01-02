@@ -1971,7 +1971,8 @@ async function kill(issue: string, who: string, role: string): Promise<unknown> 
 const writes = ["turn", "message", "start", "wait", "report", "end"];
 type Watched = { target: Target; dirs: string[]; step: string; seconds: number; later: number };
 async function killAfterWrite({ target, dirs, step, seconds, later }: Watched) {
-  const { readdirSync, readFileSync, writeSync } = require("node:fs") as typeof import("node:fs");
+  const { readdirSync, readFileSync, statSync, writeSync } =
+    require("node:fs") as typeof import("node:fs");
   // Whoever asked for the kill holds the standard input open, so a watch that nobody waits for kills nobody.
   for (const gone of ["end", "close"]) process.stdin.on(gone, () => process.exit(3));
   process.stdin.resume();
@@ -1983,8 +1984,12 @@ async function killAfterWrite({ target, dirs, step, seconds, later }: Watched) {
   const requests = new Map<string, string>();
   const marksIn = (dir: string): string[] => {
     if (step === "start") {
-      const task = json(`${dir}/saved/task.json`);
-      return task?.state === "started" ? [`${task.attempt} ${task.launch} ${task.at}`] : [];
+      const path = `${dir}/saved/task.json`;
+      const task = json(path);
+      // A second start of one launch writes the same words again, so only the file's own time is new.
+      return task?.state === "started"
+        ? [`${task.attempt} ${task.launch} ${statSync(path).mtimeMs}`]
+        : [];
     }
     if (step === "wait" || step === "report") {
       let names: string[] = [];
@@ -3120,7 +3125,7 @@ async function selfTest() {
         () => write("journal/state.json", { ...state, open: null, ends: [{ turn: "t1" }] }),
         "t1",
       ],
-      ["start", () => write("saved/task.json", { ...started, at: "2" }), "a 1 2"],
+      ["start", () => write("saved/task.json", started), "a 1"],
       ["wait", () => write("saved/w2.json", { kind: "wait" }), "w2.json"],
       ["report", () => write("saved/r2.json", { kind: "report" }), "r2.json"],
     ];
@@ -3142,10 +3147,11 @@ async function selfTest() {
       happens();
       const { write: seen, pids, late } = JSON.parse(await said);
       await replaced.exited;
+      const time = statSync(join(watchedDisk, "saved/task.json")).mtimeMs;
       same(
         `after the ${step}`,
         [seen, pids, late, replaced.signalCode, before.exitCode],
-        [`${watchedDisk} ${want}`, [replaced.pid], undefined, "SIGKILL", null]
+        [`${watchedDisk} ${want}${step === "start" ? ` ${time}` : ""}`, [replaced.pid], undefined, "SIGKILL", null]
       );
       same(`soon after the ${step}`, performance.now() - ended < 2000, true);
       await watch.exited;
