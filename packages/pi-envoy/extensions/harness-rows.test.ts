@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_HEARTBEAT_MS } from "@legion/envoy-client/envoy-settings";
 import { relayPosition } from "@legion/envoy-client/host/saved-follows";
@@ -17,6 +17,7 @@ import {
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { BORROWED_FOLLOWS_ENTRY } from "../src/borrowed-follows";
 import { RecordLoopSlice } from "../src/host-records";
 import type { EnvoyModule } from "../test/envoy-module";
 import { rowLogSink, useExtensionHarness } from "../test/extension-harness";
@@ -43,7 +44,7 @@ mockScheduledTimers();
 const entry: EnvoyModule = await import("./envoy.ts?harness-rows");
 
 useExtensionHarness();
-restoreEnvironment(["ENVOY_ROLE_TOPICS"]);
+restoreEnvironment(["ENVOY_ROLE_TOPICS", "ENVOY_ASKED_FILE"]);
 
 const scratch = temporaryDirectories("harness-rows");
 
@@ -3827,7 +3828,7 @@ describe("the saved time of a follow", () => {
 describe("a topic that is asked for again after a person asked to remove it", () => {
   const topic = "notifications.dispatch.issue.INFRA-99";
 
-  test("the removal ends it where it arrives only after a restart, and the agent is shown the removal", async () => {
+  test("the topic stays where the removal arrives only after a restart, and the agent is shown the removal", async () => {
     const sessionID = "ses_rows_asked_again";
     const label = "rows-asked-again-removal";
     const listener = createListenerModel();
@@ -3867,7 +3868,7 @@ describe("a topic that is asked for again after a person asked to remove it", ()
         shown: second.fixture.deliveries.filter((delivery) =>
           JSON.stringify(delivery).includes(label)
         ).length,
-      }).toEqual({ restored: true, followed: false, row: false, shown: 1 });
+      }).toEqual({ restored: true, followed: true, row: true, shown: 1 });
     } finally {
       await scheduler.settled("p2's shutdown", second.shutdown());
     }
@@ -4206,4 +4207,200 @@ describe("a late call of a session that the process left", () => {
       }
     }
   );
+});
+
+describe("a session whose messages envoy-agent brought before, and whose plugin brings them again", () => {
+  const KEPT = "notifications.team.rows-way-kept";
+  const LEFT = "notifications.team.rows-way-left";
+  const NEW = "notifications.team.rows-way-new";
+  const ALL = [KEPT, LEFT, NEW];
+  const STAYS = [true, true, true];
+  const GONE = [false, false, false];
+
+  const returning = (
+    sessionID: string,
+    seed: number,
+    asked: Record<string, unknown> | string,
+    row: readonly string[]
+  ) => {
+    const inbox = `notifications.agent.${sessionID}`;
+    const file = join(scratch(), "envoy-asked.json");
+    writeFileSync(file, typeof asked === "string" ? asked : JSON.stringify(asked));
+    process.env.ENVOY_ASKED_FILE = file;
+    const listener = createListenerModel();
+    listener.seedRow(sessionID, [inbox, ...row]);
+    const entries: unknown[] = [
+      recordEntry(sessionID, "follow-change", {
+        operation: "replace",
+        topics: [inbox, KEPT, LEFT],
+        asked: [KEPT, LEFT],
+        rowTaken: true,
+      }),
+    ];
+    const processes = useSimProcesses(listener, entry, { seed });
+    return {
+      listener,
+      entries,
+      processes,
+      scheduler: processes.scheduler,
+      file,
+      fileNow: () => JSON.parse(readFileSync(file, "utf8")) as unknown,
+      start: (name: string, offset: number) =>
+        booted(processes, processes.start(name, { offset }), { sessionID, entries }),
+    };
+  };
+
+  test("a topic that the agent left there does not come back, one that it followed there stays and its mail shows, and a later start keeps what the agent did since", async () => {
+    const sessionID = "ses_rows_way_back";
+    const { listener, entries, processes, scheduler, fileNow, start } = returning(
+      sessionID,
+      141,
+      { topics: [NEW], role: "reviewer", instance: "instance-1" },
+      [KEPT, NEW]
+    );
+    const { host: first, started } = await start("p1", 1_000);
+    await scheduler.settled("p1's session start", started);
+    const atFirst = await seenOf(processes, listener, first, entries, ALL);
+    mail(first, "rows-way-mail", 7, first.process.now(), NEW);
+    await takeEveryFrame(scheduler, first);
+    const shown = first.fixture.deliveries.filter((delivery) =>
+      JSON.stringify(delivery).includes("rows-way-mail")
+    ).length;
+    const marked = fileNow();
+    await acted(scheduler, first, "unfollow", () =>
+      first.tool("envoy_unsubscribe", { topics: [NEW] })
+    );
+    await acted(scheduler, first, "follow", () =>
+      first.tool("envoy_subscribe", { topics: [LEFT] })
+    );
+    processes.kill(first.process);
+
+    const { host: second, started: again } = await start("p2", 2_000);
+    await scheduler.settled("p2's session start", again);
+    try {
+      const atSecond = await seenOf(processes, listener, second, entries, ALL);
+
+      expect({ atFirst, shown, marked, atSecond }).toEqual({
+        atFirst: { [KEPT]: STAYS, [LEFT]: GONE, [NEW]: STAYS },
+        shown: 1,
+        marked: { role: "reviewer", instance: "instance-1", taken_over: true },
+        atSecond: { [KEPT]: STAYS, [LEFT]: STAYS, [NEW]: GONE },
+      });
+    } finally {
+      await scheduler.settled("p2's shutdown", second.shutdown());
+    }
+  });
+
+  test("a topic that the agent was leaving there, and that the listener still has, is taken off the listener's row", async () => {
+    const sessionID = "ses_rows_way_leaving";
+    const { listener, entries, processes, scheduler, start } = returning(
+      sessionID,
+      142,
+      { topics: [NEW], leaving: [LEFT] },
+      ALL
+    );
+    const { host, started } = await start("p1", 1_000);
+    await scheduler.settled("p1's session start", started);
+    try {
+      expect(await seenOf(processes, listener, host, entries, ALL)).toEqual({
+        [KEPT]: STAYS,
+        [LEFT]: GONE,
+        [NEW]: STAYS,
+      });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
+  test.each([
+    ["ses_rows_way_borrowed", "", { topics: [NEW] }],
+    ["ses_rows_way_damaged", ", also where the words of the file are damaged", '{"topics":["'],
+  ])(
+    "%s: a topic that was there only for a role, and that the agent followed by itself there, stays at the next start and in the row after the stop%s",
+    async (sessionID, _, asked) => {
+      const { listener, entries, processes, scheduler, start } = returning(sessionID, 144, asked, [
+        KEPT,
+        NEW,
+      ]);
+      entries.push({
+        type: "custom",
+        customType: BORROWED_FOLLOWS_ENTRY,
+        data: { sessionID, bySubagents: [], byRole: [NEW] },
+      });
+      const { host, started } = await start("p1", 1_000);
+      await scheduler.settled("p1's session start", started);
+      const seen = await seenOf(processes, listener, host, entries, ALL).finally(() =>
+        scheduler.settled("p1's shutdown", host.shutdown())
+      );
+
+      expect({ seen, row: listener.row(sessionID)?.topics.includes(NEW) }).toEqual({
+        seen: { [KEPT]: STAYS, [LEFT]: GONE, [NEW]: STAYS },
+        row: true,
+      });
+    }
+  );
+
+  test("where the listener does not answer, the saved list and the file stay as they are, and a later try does it", async () => {
+    const sessionID = "ses_rows_way_no_answer";
+    const asked = { topics: [NEW] };
+    const { listener, entries, processes, scheduler, fileNow, start } = returning(
+      sessionID,
+      143,
+      asked,
+      [KEPT, NEW]
+    );
+    let isDown = true;
+    listener.holdEvery(
+      ({ op }) => op === "read" && isDown,
+      "before-apply",
+      (hold) => hold.fail(503)
+    );
+    const { host, started } = await start("p1", 1_000);
+    await scheduler.settled("p1's session start", started);
+    await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+    await takeDueTimers(scheduler, "p1");
+    const saved = savedIn(entries).state?.topics ?? [];
+    const meanwhile = { saved: ALL.map((topic) => saved.includes(topic)), file: fileNow() };
+    const tooEarly = await acted(scheduler, host, "early unfollow", () =>
+      host.tool("envoy_unsubscribe", { topics: [NEW] }).then(JSON.stringify, String)
+    );
+    isDown = false;
+    try {
+      const seen = await seenOf(processes, listener, host, entries, ALL);
+
+      expect(tooEarly).toContain("nothing changed; try again in a minute");
+      expect({ meanwhile, seen, file: fileNow() }).toEqual({
+        meanwhile: { saved: [true, true, false], file: asked },
+        seen: { [KEPT]: STAYS, [LEFT]: GONE, [NEW]: STAYS },
+        file: { taken_over: true },
+      });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
+  test("where the file cannot be read, an unfollow is refused until a later try has made the list", async () => {
+    const sessionID = "ses_rows_way_unreadable";
+    const { listener, entries, processes, scheduler, file, start } = returning(
+      sessionID,
+      146,
+      { topics: [NEW] },
+      [KEPT, NEW]
+    );
+    renameSync(file, `${file}.aside`);
+    mkdirSync(file);
+    const { host, started } = await start("p1", 1_000);
+    await scheduler.settled("p1's session start", started);
+    const tooEarly = await acted(scheduler, host, "early unfollow", () =>
+      host.tool("envoy_unsubscribe", { topics: [NEW] }).then(JSON.stringify, String)
+    );
+    rmdirSync(file);
+    renameSync(`${file}.aside`, file);
+    const seen = await seenOf(processes, listener, host, entries, ALL).finally(() =>
+      scheduler.settled("p1's shutdown", host.shutdown())
+    );
+
+    expect(tooEarly).toContain("nothing changed; try again in a minute");
+    expect(seen).toEqual({ [KEPT]: STAYS, [LEFT]: GONE, [NEW]: STAYS });
+  });
 });

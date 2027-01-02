@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -189,15 +188,19 @@ func (r *childArchitectRig) restart() {
 	r.sup, r.runner.supervisor = sup, sup
 }
 
-// receiptTakesWork asks the check that an agent's first-work receipt passes (workHeld, as StartTask
-// asks it, on the claim the supervisor holds and the issue's stop in the store) whether the child's
-// architect may take work now.
+// receiptTakesWork says whether the child's architect may take work now: on the claim the supervisor holds and the
+// issue's stop in the store.
 func (r *childArchitectRig) receiptTakesWork(token claim.Token) bool {
 	r.t.Helper()
-	work := &workflowRuntime{bootStore: r.st, projectID: "legion", dispatchProject: "LEGION"}
-	answer, held := (&taskwayRuns{}).workHeld(r.ctx, r.sup.claimView, work.taskWorkHold, token, doorChild, "receipt")
-	if held && answer.State != shimwire.StartTaskNone {
-		r.t.Fatalf("the receipt of the child's architect = %s (%s), want it refused or free", answer.State, answer.Reason)
+	m, held := r.sup.supervisedMachine(token)
+	if !held {
+		r.t.Fatalf("the supervisor holds no claim of %s", token)
 	}
-	return !held
+	work := &workflowRuntime{bootStore: r.st, projectID: "legion", dispatchProject: "LEGION"}
+	hold, err := work.taskWorkHold(r.ctx, doorChild)
+	if err != nil {
+		r.t.Fatalf("read what holds the work of %s: %v", doorChild, err)
+	}
+	c := m.View().Claim
+	return !c.StopHolds() && !supervise.ClaimOver(&c) && hold == taskWorkFree
 }

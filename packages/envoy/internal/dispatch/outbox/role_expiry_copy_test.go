@@ -150,8 +150,8 @@ func TestAnExpiredCopyOfAnEventWithAnUnreadablePayloadIsKeptAgain(t *testing.T) 
 		t.Run(written.name, func(t *testing.T) {
 			ctx := context.Background()
 			rig := newRoleRig(t)
-			if written.marked {
-				rig.broker.RecordRecipients()
+			if !written.marked {
+				rig.broker.LeaveRecipients()
 			}
 			const role = "expiry-copy-unreadable"
 			rig.silent(t, contracts.RoleTopicPrefix+role)
@@ -440,7 +440,7 @@ func TestALookupOfAnExpiredCopyNeverSearchesTheStream(t *testing.T) {
 		}
 		return ack.Sequence
 	}
-	const elsewhere = "notifications.dispatch.issue.T-1.message.created"
+	const elsewhere = "notifications.dispatch.issue.TT.T-1.message.created"
 	aged := publish(elsewhere)
 	other := publish(elsewhere)
 	hole := publish(elsewhere)

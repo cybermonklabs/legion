@@ -1,6 +1,6 @@
-import type { AskApproval } from "../../api/types";
+import type { AskApproval } from "@legion/contracts";
 import { approvalDocuments } from "../doc/approval-documents";
-import type { HeldPress } from "./second-press";
+import type { HeldPress } from "../writes/second-press";
 
 export interface HeldItem {
   readonly changes: boolean;

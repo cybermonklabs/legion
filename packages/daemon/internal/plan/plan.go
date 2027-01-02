@@ -34,6 +34,24 @@ func BuiltinTypes() []Type {
 	return []Type{TypeDesign, TypePlanning, TypeImplementation, TypeTesting, TypeReview}
 }
 
+// ServesAs is the built-in role whose program, way to get a task and skills an agent of this type takes.
+// It is empty for a type that the deployment defines.
+func (t Type) ServesAs() claim.Role {
+	switch t {
+	case TypeDesign:
+		return claim.RoleArchitect
+	case TypePlanning:
+		return claim.RolePlanner
+	case TypeImplementation:
+		return claim.RoleImplementer
+	case TypeTesting:
+		return claim.RoleTester
+	case TypeReview:
+		return claim.RoleReviewer
+	}
+	return ""
+}
+
 type Step struct {
 	Role, Key string
 	Together  bool

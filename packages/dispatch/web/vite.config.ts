@@ -13,6 +13,7 @@ import {
   viteRuntimeGeneratedCode,
 } from "../../../scripts/third-party-notices";
 import { dispatchApiOrigin, dispatchProxy } from "./dev-proxy";
+import { contributionsIndex } from "./scripts/contributions/vite";
 import { precompressAssets } from "./src/precompressed-assets";
 
 const proofEditor = createRequire(
@@ -209,6 +210,7 @@ export const ${load} = () => import(/* @vite-ignore */ url);`,
 export default defineConfig({
   root: "web",
   plugins: [
+    contributionsIndex(),
     react(),
     tailwindcss(),
     notices.page,

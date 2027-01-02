@@ -9,7 +9,7 @@ import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloade
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { type HeldSend, type HeldSends, heldSends, useHeldSendsTo } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, verdict } from "./held-sends-fixture";
 import { requestFor, SendMovedError, type SentRequest } from "./send-request";
@@ -40,8 +40,8 @@ function watchAddresses(): { reached: string[]; restore: () => void } {
     return {} as never;
   };
   const spies = [
-    spyOn(api, "createAgentMessage").mockImplementation((session, input) =>
-      reach(`session ${session}`, input.in_reply_to)
+    spyOn(api, "createDirectPost").mockImplementation((session, input) =>
+      reach(`session ${session}`, input.reply_to)
     ),
     spyOn(api, "createComment").mockImplementation((issue, input) =>
       reach(`issue ${issue}`, input.reply_to)
@@ -218,7 +218,7 @@ const STOPPED_AS_DIRECT_MESSAGE =
 test("a stopped send carried away goes on under a new key, and carried back is its own again", async () => {
   const tab = keptTab();
   await onFakeClock(async () => {
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
+    const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(
       new ApiError(503, { code: "UNAVAILABLE", error: "down" })
     );
     const { held } = heldOf(tab);
@@ -256,7 +256,7 @@ test("a stopped send carried away goes on under a new key, and carried back is i
         new SendStoppedError().message
       );
     } finally {
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
       tab.close();
     }
   });

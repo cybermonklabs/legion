@@ -12,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/broadcasts/{id}", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
-		Read:  s.DeclaredRead("GET /api/v1/broadcasts/{id}"),
+		Read:  core.ReadNoHistory,
 		Description: "One broadcast, which needs the person scope, with every recipient whose copy the caller may read: " +
 			"the copy it was sent with its delivery attempts, and the replies threaded under it, recipients in the order " +
 			"the send named them (a broadcast from before that order was stored falls back to created_at, id). 404 " +

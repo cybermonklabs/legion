@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { DISPATCH_AS_OF_ABSENT_HEADER, parseAsOfAbsent } from "@legion/contracts";
+import { onlyAsked } from "../issue-answers";
 
 const PRODUCER_COMMIT = "0d1dbd8b19ef7fbd0911654cf2b0534aa8dabaa3";
 export const BASE_COMMIT = "ad514705991b18e8d0997ff5c80fca92e62a7c39";
@@ -179,6 +180,34 @@ function routeKey(method: string, route: string): string {
   return `${method} ${url.pathname}${url.search}`;
 }
 
+const ISSUE_READ = /^\/api\/v2(\/issues\/[^/]+)$/;
+
+function asIssueReadV2(exchange: Exchange, url: URL): Exchange {
+  const read = issueReadV2(jsonBody<RecordedIssue>(exchange), url.searchParams);
+  return {
+    ...exchange,
+    route: `${url.pathname}${url.search}`,
+    body_base64: Buffer.from(JSON.stringify(read)).toString("base64"),
+  };
+}
+
+interface RecordedIssue {
+  readonly artifacts: readonly { readonly versions?: unknown }[];
+  readonly approval_gate?: unknown;
+  readonly children?: unknown;
+  readonly open_asks?: unknown;
+  readonly progress?: unknown;
+}
+
+function issueReadV2(issue: RecordedIssue, query: URLSearchParams) {
+  const artifacts = issue.artifacts.map(({ versions: _versions, ...artifact }) => artifact);
+  return onlyAsked(
+    { ...issue, artifacts },
+    ["approval_gate", "artifacts", "children", "open_asks", "progress"],
+    query
+  );
+}
+
 function responseOf(exchange: Exchange): Response {
   const headers = new Headers();
   for (let index = 0; index < exchange.headers.length; index += 2) {
@@ -218,6 +247,14 @@ export function replay(
     if (!recorded.has(key)) recorded.set(key, exchange);
   }
   const lookup = (method: string, route: string): Exchange => {
+    const url = new URL(route, "http://dispatch.test");
+    const issueRead = ISSUE_READ.exec(url.pathname)?.[1];
+    if (issueRead !== undefined && !recorded.has(routeKey(method, route))) {
+      const query = new URLSearchParams(url.searchParams);
+      query.delete("include");
+      query.delete("exclude");
+      return asIssueReadV2(lookup(method, `/api/v1${issueRead}?${query}`), url);
+    }
     const key = routeKey(method, route);
     const exchange = recorded.get(key);
     if (exchange === undefined) {

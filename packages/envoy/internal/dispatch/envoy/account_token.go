@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 )
 

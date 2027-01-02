@@ -276,6 +276,23 @@ test("every file-backed role sends its report and the head it names", async () =
   }
 });
 
+test("an implementation role assigned a check reports its exact revision without pushing", async () => {
+  const { jj, calls } = fakeJj();
+  const phase = "reviewing";
+  await expect(
+    findHandoffReport({
+      phase,
+      completionPhase: phase,
+      role: "implementer",
+      env,
+      step: taskReportStepCopy(env, phase, undefined, undefined),
+      jj,
+      report: REPORT,
+    })
+  ).resolves.toEqual({ commit: HEAD, report: REPORT });
+  expect(calls).toEqual([]);
+});
+
 test("a report naming no head, or one of another shape, leaves those three without a commit", async () => {
   const unreadable = [
     body(),
@@ -1205,6 +1222,60 @@ test.skipIf(withoutJj)(
         jj: pathJj,
       })
     ).resolves.toEqual({ commit: fix });
+  },
+  60_000
+);
+
+// If this test fails because it is brittle, delete it.
+test.skipIf(withoutJj)(
+  "against a real jj workspace, a joiner whose working copy is the merge of its inputs reports that merge, and is told to push it, not its inputs",
+  async () => {
+    const root = jjScratchDir("join");
+    const workspace = path.join(root, "workspace");
+    const childEnv = await isolatedHome(root);
+    const paneEnv = { ...versionControlIdentity, LEGION_WORKSPACE: workspace, LEGION_ISSUE: ISSUE };
+    const bookmark = `legion/${ISSUE}`;
+    await git(root, childEnv, "init", "--bare", "--quiet", path.join(root, "origin.git"));
+    await jj(root, childEnv, "git", "init", workspace);
+    await jj(workspace, childEnv, "git", "remote", "add", "origin", path.join(root, "origin.git"));
+    const commit = (revision: string) =>
+      jj(workspace, childEnv, "log", "-r", revision, "--no-graph", "-T", "commit_id");
+    async function input(name: string, parent: string) {
+      await jj(workspace, childEnv, "new", parent);
+      await writeFile(path.join(workspace, `${name}.txt`), `${name}\n`);
+      await jj(workspace, childEnv, "describe", "-m", `implement: ${name}`);
+      return commit("@");
+    }
+    await writeFile(path.join(workspace, "README.md"), "base\n");
+    await jj(workspace, childEnv, "describe", "-m", "the base");
+    const base = await commit("@");
+    const left = await input("left", base);
+    const right = await input("right", base);
+    await jj(workspace, childEnv, "new", left, right, "-m", "join: left and right");
+    const merge = await commit("@");
+    expect(new Set([base, left, right, merge]).size).toBe(4);
+    const report = () =>
+      findHandoffReport({ ...IMPLEMENTING, env: paneEnv, jj: pathJj, report: body(merge) });
+
+    await expect(report()).rejects.toThrow(
+      `the commit this workspace stands on, ${merge}, is not on ${bookmark}@origin: push it with \`jj bookmark set ${bookmark} -r @ && jj git push --bookmark ${bookmark}\``
+    );
+    await jj(workspace, childEnv, "bookmark", "set", bookmark, "-r", "@");
+    await jj(workspace, childEnv, "git", "push", "--bookmark", bookmark);
+    expect(await commit("@")).toBe(merge);
+    await expect(report()).resolves.toEqual({ commit: merge, report: body(merge) });
+    await expect(
+      findHandoffReport({
+        phase: "retro",
+        completionPhase: "retro",
+        role: "implementer",
+        env: paneEnv,
+        jj: pathJj,
+      })
+    ).resolves.toEqual({ commit: merge });
+
+    await jj(workspace, childEnv, "new");
+    await expect(report()).resolves.toEqual({ commit: merge, report: body(merge) });
   },
   60_000
 );

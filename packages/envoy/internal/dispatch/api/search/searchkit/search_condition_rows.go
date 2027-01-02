@@ -52,8 +52,13 @@ func searchReadsConditionRows(parts SearchQueryParts, path searchBM25Path, missi
 }
 
 func searchConditionOf(projects searchProjectScope, p searchBM25Params) string {
-	return searchBM25CountLabel(projects, SearchOneKeywordList) + ` and s.search @@ ` + searchParam(p.must) + `::tsquery
-   and (s.search @@ ` + searchBM25AnyWord("$1") + `) is true`
+	must := searchParam(p.must) + `::tsquery`
+	return searchBM25CountLabel(projects, SearchOneKeywordList) + ` and s.search @@ ` + must + `
+   and (` + searchConditionRanksEveryWord(must) + ` or s.search @@ ` + searchBM25AnyWord("$1") + `) is true`
+}
+
+func searchConditionRanksEveryWord(must string) string {
+	return `plainto_tsquery('english', $1) @> querytree(` + must + `)::tsquery`
 }
 
 func searchConditionMetSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds) string {
@@ -84,7 +89,7 @@ func (p SearchParameters) conditionMet(engine searchEngine, asked SearchKinds, m
 func searchConditionReadableSQL(projects searchProjectScope, p searchBM25Params, kinds SearchKinds) string {
 	met, most := "s.ctid = any($"+strconv.Itoa(p.viewer+1)+"::text[]::tid[])", "$"+strconv.Itoa(p.viewer+2)+"::bigint"
 	filters, projected := searchBM25FiltersOn(projects, kinds, p, ""), "0"
-	if kinds&(1<<searchCommentKind) == 0 {
+	if kinds&(1<<SearchCommentKind) == 0 {
 		filters += "\n     and not " + searchBM25StatusItem(p)
 		projected = `(select count(*) from (select 1 ` + searchBM25ProjectedComments(projects, p, "true", searchBM25FiltersOn(projects, 0, p, "")) + `
    where ` + searchBM25MatchesOn(p, "projected.search") + searchBM25ProjectedCondition(p) + `

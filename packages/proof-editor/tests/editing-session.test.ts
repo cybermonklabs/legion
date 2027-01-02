@@ -89,6 +89,7 @@ async function withUnreadInput(
         })),
     });
     session.mount({
+      closeLinkBox: () => {},
       destroy: () => handle.destroy(),
       saveInputBeforeTeardown: (saved) => saveInputBeforeTeardown(view, saved),
     });
@@ -448,6 +449,46 @@ test("on pagehide the input a closed connection left as not saved is kept in loc
     },
     store.wrap
   );
+});
+
+test("a held session closes its Link box at once, and itself once its last hold is let go", () => {
+  const connection = heldConnection();
+  const session = createEditingSession(artifactId());
+  session.open(connection);
+  const ended: string[] = [];
+  session.mount({
+    closeLinkBox: () => ended.push("the Link box"),
+    destroy: () => ended.push("the view"),
+    saveInputBeforeTeardown: (saved) => saved(),
+  });
+  const letGo = [session.hold(), session.hold()];
+
+  session.close();
+  expect(ended).toEqual(["the Link box"]);
+  letGo[0]();
+  letGo[0]();
+  expect(ended).toEqual(["the Link box"]);
+  expect(connection.destroyed).toBe(false);
+  letGo[1]();
+  expect(ended).toEqual(["the Link box", "the view"]);
+  expect(connection.destroyed).toBe(true);
+});
+
+test("a new connection ends a close that waits, and the hold let go later leaves it open", () => {
+  const refused = heldConnection();
+  const next = heldConnection();
+  const session = createEditingSession(artifactId());
+  session.open(refused);
+  const letGo = session.hold();
+  session.close();
+  expect(refused.destroyed).toBe(false);
+
+  session.open(next);
+  expect(refused.destroyed).toBe(true);
+  letGo();
+  expect(next.destroyed).toBe(false);
+  session.close();
+  expect(next.destroyed).toBe(true);
 });
 
 test("an entry stops showing once the connection reports the edit was acknowledged", async () => {

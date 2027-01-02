@@ -799,7 +799,7 @@ func TestServedAnchorsOnAStoredMarkThatAFailedSaveChangedKeepWhatIsStored(t *tes
 	}
 }
 
-func TestServedAnchorsOnAnUnsavedMarkBehindTheStoredHeadSucceedOnceTheRoomCatchesUp(t *testing.T) {
+func TestServedAnchorsOnAnUnsavedMarkBehindTheStoredHeadAreStoredWithTheMarksText(t *testing.T) {
 	t.Parallel()
 	const written = "Written through another process."
 	for _, kind := range []string{"comment", "ask"} {
@@ -830,22 +830,38 @@ func TestServedAnchorsOnAnUnsavedMarkBehindTheStoredHeadSucceedOnceTheRoomCatche
 				return rig.Serve(request)
 			}
 
-			early := send()
-			if early.Code != http.StatusServiceUnavailable {
-				t.Errorf("%s on a mark that no save stored yet: status=%d body=%s", kind, early.Code, early.Body.String())
+			first := send()
+			if first.Code != http.StatusCreated {
+				t.Fatalf("%s on a mark that no save stored yet: status=%d body=%s", kind, first.Code, first.Body.String())
 			}
-			requireGapRecords(t, rig, issue, artifact, kind, early)
+			requireGapRecords(t, rig, issue, artifact, kind, first)
+			storedText := func() string {
+				return apitest.RenderDocument(t, apitest.LoadStoredDocument(t, rig.Database, artifact))
+			}
+			if text := storedText(); !strings.Contains(text, gapParagraph) {
+				t.Errorf("the stored document lacks the paragraph that the %s is on: %q", kind, text)
+			}
 
 			apitest.RunDocumentRoomSync(t, rig.Database, rig.documents)
 			if err := rig.documents.ReleaseRoomPersistenceHold(artifact); err != nil {
 				t.Fatal(err)
 			}
-			testwait.Eventually(t, "the room to save the browser's paragraph and to take the other process's edit", func() bool {
-				return rig.documents.RoomFigures().DurableAppends == 0 && strings.Contains(rig.liveText(t, artifact), written)
+			testwait.Eventually(t, "the room to end the browser's held save", func() bool {
+				return rig.documents.RoomFigures().DurableAppends == 0
 			})
+			for place, text := range map[string]string{
+				"open":   rig.liveText(t, artifact),
+				"stored": storedText(),
+			} {
+				for _, paragraph := range []string{gapParagraph, written} {
+					if count := strings.Count(text, paragraph); count != 1 {
+						t.Errorf("the %s document holds %q %d times, want once: %q", place, paragraph, count, text)
+					}
+				}
+			}
 			repeat := send()
-			if repeat.Code != http.StatusCreated {
-				t.Errorf("the same %s under the same key once the room has caught up: status=%d body=%s", kind, repeat.Code, repeat.Body.String())
+			if repeat.Code != http.StatusCreated || !apitest.SameJSON(t, repeat.Body.Bytes(), first.Body.Bytes()) {
+				t.Errorf("the same %s under the same key: status=%d body=%s, want the first answer %s", kind, repeat.Code, repeat.Body.String(), first.Body.String())
 			}
 			requireGapRecords(t, rig, issue, artifact, kind, repeat)
 			rig.requireNoRoomFailed(t, "after both requests")

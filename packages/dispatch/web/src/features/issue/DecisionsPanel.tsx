@@ -1,7 +1,7 @@
+import type { Artifact, DecisionEntry, DisplayTree } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
-import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { decisionUnsureAccent } from "../../theme/classes";
@@ -371,6 +371,7 @@ export function DecisionsPanel({
   if (view.isError) {
     return (
       <QueryError
+        error={view.error}
         message="Could not load the decisions."
         onRetry={() => view.refetch()}
         retrying={view.isFetching}

@@ -45,15 +45,14 @@ func TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes(t *testin
 		removeAsThePreviousRelease(t, database, fmt.Sprintf("CORE-1/orphan-%02d-md", n))
 	}
 	joined := awaitedBlockIndexTick(t, first)
-	if joined.OrphansGone != orphanedNodesSwept || !joined.Full || objectNodesOwed(t, database) == nil {
-		t.Fatalf("the first tick stated %d orphan(s) gone, full %t, owed %v; want the bound of %d, a full tick and the debt kept",
-			joined.OrphansGone, joined.Full, objectNodesOwed(t, database), orphanedNodesSwept)
+	if joined.OrphansGone != orphanedNodesSwept || !joined.More || !objectPassOwed(t, first) {
+		t.Fatalf("the first pass stated %d orphan(s) gone, more %t, owed %t; want the bound of %d, more left and the debt kept",
+			joined.OrphansGone, joined.More, objectPassOwed(t, first), orphanedNodesSwept)
 	}
 	second := blockIndexProcess(t, database, "")
-	second.objectPassFinished.Store(time.Now().UnixNano())
-	if tick := awaitedBlockIndexTick(t, second); tick.OrphansGone != 5 || objectNodesOwed(t, database) != nil {
-		t.Errorf("the other process's tick stated %d orphan(s) gone and left the debt at %v, want the 5 left and the debt cleared",
-			tick.OrphansGone, objectNodesOwed(t, database))
+	if tick := awaitedBlockIndexTick(t, second); tick.OrphansGone != 5 || objectPassOwed(t, first) {
+		t.Errorf("the other process's pass stated %d orphan(s) gone and left the first owing one %t, want the 5 left and no pass owed",
+			tick.OrphansGone, objectPassOwed(t, first))
 	}
 	writeDocumentWithItsNode(t, database, "later-md")
 	removeAsThePreviousRelease(t, database, "CORE-1/later-md")
@@ -72,7 +71,7 @@ func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHori
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
 	ref := uploadAsThePreviousRelease(t, database, "rolled-md", "Rolled.md")
 
-	early := reconcileBlockIndex(t, service, "")
+	early := tickWithObjectPass(t, service)
 	if !early.AnotherBuild || early.ObjectNodes != 3 {
 		t.Fatalf("the tick before any horizon is proven wrote %d object node(s) and found another build %t, want the nodes of CORE-1, CORE-2 and the document and another build",
 			early.ObjectNodes, early.AnotherBuild)
@@ -167,13 +166,11 @@ func removeAsThePreviousRelease(t *testing.T, database *store.Store, ref string)
 	}
 }
 
-func objectNodesOwed(t *testing.T, database *store.Store) *time.Time {
+func objectPassOwed(t *testing.T, service *Service) bool {
 	t.Helper()
-	var owed *time.Time
-	if err := database.Pool.QueryRow(context.Background(), `
-		select (select object_nodes_owed_at from block_index_event_cursors where build_commit = '')
-	`).Scan(&owed); err != nil {
+	debt, err := service.readObjectPassDebt(context.Background())
+	if err != nil {
 		t.Fatalf("read the build's debt of the object pass: %v", err)
 	}
-	return owed
+	return debt.owed
 }

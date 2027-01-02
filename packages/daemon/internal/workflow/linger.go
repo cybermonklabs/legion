@@ -103,6 +103,9 @@ func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue recor
 	if err := e.store.DropStatusWrites(ctx, tx, left.Key); err != nil {
 		return err
 	}
+	if err := record.ForgetPodFailures(ctx, tx, left.Key); err != nil {
+		return err
+	}
 	if err := e.store.EndFlowRun(ctx, tx, left, e.now(), "cancelled"); err != nil {
 		return err
 	}
@@ -157,6 +160,9 @@ func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue recor
 
 func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn, holding bool, fenced map[string]bool, nativeWorkers []claim.Token) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
+	if err := record.ForgetPodFailures(ctx, tx, issue.Key); err != nil {
+		return err
+	}
 	// A root's leave other than done ends its tree's runs. Every other leave ends the issue's own
 	// run: ApplyStop ends the runs of the members beneath a named issue, never the named issue's.
 	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != "done" {
@@ -730,6 +736,14 @@ func taskCloseWorkerClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		if worker.Issue != issue.Key {
 			continue
 		}
+		if worker.Session == "" {
+			token, err := queuedCloseRetroClaim(ctx, tx, worker)
+			if err != nil {
+				return nil, err
+			}
+			kept = spareClaim(kept, token)
+			continue
+		}
 		var token claim.Token
 		err := tx.QueryRow(ctx, `
 			select c.token
@@ -738,7 +752,7 @@ func taskCloseWorkerClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 			join issues i on i.key = team.issue
 			join claims c on c.token = l.claim_token and c.issue = i.key
 			left join pending_task_deliveries d on d.claim_token = c.token
-			where l.issue = $1 and c.tree = $8 and c.project = $2
+			where l.issue = $1 and c.project = $2
 			  and l.task_key = $3 and l.attempt = $4::uuid and l.launch = $5 and l.team_run = $6::uuid
 			  and l.session = $7 and c.session = l.session and l.session <> '' and l.ended_at is null
 			  and i.stopped_by = '' and not c.over and c.state in ('ready', 'idle', 'working')
@@ -747,7 +761,7 @@ func taskCloseWorkerClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 			  and (d.claim_token is null or (d.delivery_id = l.binding_id::text and
 			       d.task_launch @> jsonb_build_object('delivery_id', d.delivery_id, 'issue', l.issue, 'task', l.task_key,
 			           'attempt', l.attempt, 'launch', l.launch, 'team_run', l.team_run, 'binding_id', l.binding_id)))`,
-			issue.Key, project, worker.Task, worker.Attempt, worker.Launch, worker.TeamRun, worker.Session, issue.Tree).Scan(&token)
+			issue.Key, project, worker.Task, worker.Attempt, worker.Launch, worker.TeamRun, worker.Session).Scan(&token)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
@@ -757,6 +771,23 @@ func taskCloseWorkerClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		kept = spareClaim(kept, token)
 	}
 	return kept, nil
+}
+
+func queuedCloseRetroClaim(ctx context.Context, tx pgx.Tx, retro intake.TaskCloseWorker) (claim.Token, error) {
+	var token claim.Token
+	err := tx.QueryRow(ctx, `
+		select coalesce(open.claim_token, $4)
+		from task_issue_custody team
+		join issues i on i.key = team.issue
+		left join lateral (select l.claim_token, l.launch from task_agent_launches l
+			where l.issue = team.issue and l.team_run = team.team_run and l.task_key = $2 and l.attempt = $3::uuid and l.ended_at is null
+			order by l.launch desc limit 1) open on true
+		where team.issue = $1 and team.team_run = $5::uuid and i.stopped_by = '' and (open.launch is null or open.launch >= $6)`,
+		retro.Issue, retro.Task, retro.Attempt, retro.Claim, retro.TeamRun, retro.Launch).Scan(&token)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return token, err
 }
 
 // stopsWork says whether a leave with this status stops the issue's work rather than closing it. It
@@ -804,6 +835,9 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		}
 	}
 	for _, member := range members {
+		if member.Key != root.Key && member.Closed() {
+			continue
+		}
 		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) || fenced[member.Key] {
 			continue
 		}

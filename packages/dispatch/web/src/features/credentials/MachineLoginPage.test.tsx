@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { DecisionResponse, RecordResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -8,15 +9,14 @@ import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { lateEndings } from "../../__tests__/late-endings";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { DecisionResponse, RecordResponse } from "../../api/types";
 import { pressIsArmedOwn } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { MachineLoginPage } from "./MachineLoginPage";
 
 beforeAll(async () => {
@@ -834,81 +834,95 @@ async function stoppedPage(
   return user;
 }
 
-test("a lookup the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const lookup = spyOn(api, "lookupMachineCredential").mockRejectedValue(dropped());
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    await stoppedPage(queryClient);
-    await stopTheLateWrite(queryClient);
-    expect(
-      screen.getByText(
-        stoppedWriteNote("the lookup of that code", "made", {
-          anew: "Look up sends the code in the field as a new lookup.",
-        })
-      )
-    ).toBeDefined();
-  } finally {
-    realClock();
-    cleanup();
-    queryClient.clear();
-    lookup.mockRestore();
-    getMachineLogins.mockRestore();
+test.each(lateEndings)(
+  "a lookup %s says it may have been made, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const lookup = spyOn(api, "lookupMachineCredential").mockRejectedValue(dropped());
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      await stoppedPage(queryClient);
+      await end(queryClient, lookup);
+      expect(
+        screen.getByText(
+          stoppedWriteNote("the lookup of that code", "made", {
+            anew: "Look up sends the code in the field as a new lookup.",
+            stopped,
+          })
+        )
+      ).toBeDefined();
+    } finally {
+      realClock();
+      cleanup();
+      queryClient.clear();
+      lookup.mockRestore();
+      getMachineLogins.mockRestore();
+    }
   }
-});
+);
 
-test("an approval the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const lookedUp = Promise.withResolvers<RecordResponse>();
-  const lookup = spyOn(api, "lookupMachineCredential").mockReturnValue(lookedUp.promise);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
-  const approve = spyOn(api, "approveCredentialRecord").mockRejectedValue(dropped());
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    const user = await stoppedPage(queryClient, lookedUp.resolve);
-    await user.click(screen.getByRole("button", { name: "Approve" }));
-    await stopTheLateWrite(queryClient);
-    expect(
-      screen.getByText(
-        stoppedWriteNote("the approval", "made", {
-          anew: "Pressing Approve again sends a new approval.",
-        })
-      )
-    ).toBeDefined();
-  } finally {
-    realClock();
-    cleanup();
-    queryClient.clear();
-    lookup.mockRestore();
-    getMachineLogins.mockRestore();
-    approve.mockRestore();
+test.each(lateEndings)(
+  "an approval %s says it may have been made, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const lookedUp = Promise.withResolvers<RecordResponse>();
+    const lookup = spyOn(api, "lookupMachineCredential").mockReturnValue(lookedUp.promise);
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
+    const approve = spyOn(api, "approveCredentialRecord").mockRejectedValue(dropped());
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const user = await stoppedPage(queryClient, lookedUp.resolve);
+      await user.click(screen.getByRole("button", { name: "Approve" }));
+      await end(queryClient, approve);
+      expect(
+        screen.getByText(
+          stoppedWriteNote("the approval", "made", {
+            anew: "Pressing Approve again sends a new approval.",
+            stopped,
+          })
+        )
+      ).toBeDefined();
+    } finally {
+      realClock();
+      cleanup();
+      queryClient.clear();
+      lookup.mockRestore();
+      getMachineLogins.mockRestore();
+      approve.mockRestore();
+    }
   }
-});
+);
 
-test("a denial the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const lookedUp = Promise.withResolvers<RecordResponse>();
-  const lookup = spyOn(api, "lookupMachineCredential").mockReturnValue(lookedUp.promise);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
-  const deny = spyOn(api, "denyCredentialRecord").mockRejectedValue(dropped());
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    const user = await stoppedPage(queryClient, lookedUp.resolve);
-    await user.click(screen.getByRole("button", { name: "Deny" }));
-    expect(writesOf(queryClient).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
-    await stopTheLateWrite(queryClient);
-    expect(
-      screen.getByText(
-        stoppedWriteNote("the denial", "made", { anew: "Pressing Deny again sends a new denial." })
-      )
-    ).toBeDefined();
-  } finally {
-    realClock();
-    cleanup();
-    queryClient.clear();
-    lookup.mockRestore();
-    getMachineLogins.mockRestore();
-    deny.mockRestore();
+test.each(lateEndings)(
+  "a denial %s says it may have been made, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const lookedUp = Promise.withResolvers<RecordResponse>();
+    const lookup = spyOn(api, "lookupMachineCredential").mockReturnValue(lookedUp.promise);
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
+    const deny = spyOn(api, "denyCredentialRecord").mockRejectedValue(dropped());
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const user = await stoppedPage(queryClient, lookedUp.resolve);
+      await user.click(screen.getByRole("button", { name: "Deny" }));
+      expect(writesOf(queryClient).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
+      await end(queryClient, deny);
+      expect(
+        screen.getByText(
+          stoppedWriteNote("the denial", "made", {
+            anew: "Pressing Deny again sends a new denial.",
+            stopped,
+          })
+        )
+      ).toBeDefined();
+    } finally {
+      realClock();
+      cleanup();
+      queryClient.clear();
+      lookup.mockRestore();
+      getMachineLogins.mockRestore();
+      deny.mockRestore();
+    }
   }
-});
+);

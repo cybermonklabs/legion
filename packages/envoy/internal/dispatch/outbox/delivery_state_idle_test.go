@@ -26,7 +26,6 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
-	activateStateOnly(t, database)
 	history := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "idle-fixture"},
 		Payload: model.IssueEventPayload{},
@@ -49,7 +48,8 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
-	outbox := New(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener})
+	log := make(chan struct{}, 1)
+	outbox := New(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener, Events: log})
 	timers := clocktest.New(time.Time{})
 	outbox.holdClock, outbox.clock = holdClock, timers
 	type armedWait struct {
@@ -107,6 +107,7 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 		"queries": counts, "before": before, "after": after,
 		"expiry_period_ns": keptExpiryReadEvery.Nanoseconds(), "intent_pass": "not wired by this fixture; production adoption remains periodic"})
 	fresh, original := stateOnlyIdleAppend(t, other, 0)
+	log <- struct{}{}
 	waitFor(t, "the event another process committed claimed", func() bool { return outbox.claims.Load() != idleFrom })
 	waitFor(t, "the other process's event published", func() bool { return stateOnlyPublishedAt(t, database, fresh.ID) != nil })
 	atRest("the outbox resting after the other process's event")
@@ -114,10 +115,11 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 	if writes := stateOnlyDeliveryChanges(after, active); writes <= 0 {
 		t.Fatalf("the positive commit and settlement changed %d delivery rows, want above zero to establish the idle counter", writes)
 	}
-	deliveryWriteAssertEvents(t, database, "state-only", original, []model.Event{fresh})
+	deliveryWriteAssertEvents(t, database, original, []model.Event{fresh})
 	armedBefore := len(armedWaits())
 	waitsSince := func() []armedWait { return armedWaits()[armedBefore:] }
 	backedOff, backedOriginal := stateOnlyIdleAppend(t, other, stagedAhead)
+	log <- struct{}{}
 	waitFor(t, "the retry timer armed for the inserted back-off", func() bool { return len(waitsSince()) > 0 })
 	atRest("the holder resting with its retry armed")
 	since := waitsSince()
@@ -165,7 +167,7 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 	if published.Before(due) {
 		t.Fatalf("publication %s preceded the database due time %s", published, due)
 	}
-	deliveryWriteAssertEvents(t, database, "state-only", backedOriginal, []model.Event{backedOff})
+	deliveryWriteAssertEvents(t, database, backedOriginal, []model.Event{backedOff})
 }
 
 func stateOnlyDeliveryChanges(before, after deliveryWriteSnapshot) int64 {

@@ -27,7 +27,7 @@ func (p *pass) started(ctx context.Context) result {
 	start := p.clock.Now()
 	bound := p.ev.ReceivedAt.Add(askingBound)
 	if start.After(bound.Add(passGap)) {
-		return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "the asking run's three-minute bound passed before this pass could read; CI's own act cancels the older groups"}
+		return result{disposition: dispositionDecide, outcome: OutcomeFailed, why: "the asking run's three-minute bound passed before this pass could read; CI's own act cancels the older groups, and a repeat of the delivery tries again"}
 	}
 	stored, err := readStoredRuns(ctx, p.w.DB, askingRows, p.ev.Repo, p.ev.Workflow, branch, p.ev.HeadSHA)
 	if err != nil {
@@ -269,9 +269,11 @@ func (p *pass) removed(ctx context.Context) result {
 	}
 	decision := mergegroupcancel.DecideRemoval(mergegroupcancel.Removed{Ref: branch, HeadSha: p.ev.HeadSHA, Reason: p.ev.Reason}, runs, reads, merged)
 	if decision.Unknown {
+		// readBase reads a failed base read as no base, as it reads a 404, so the event is decided
+		// failed: a repeat of the delivery, at its own issuance too, reads the snapshots again.
 		p.logDecision(decision)
-		p.log.Warn("dispatch: merge group cancel: a snapshot read no base, so no ref change is established and no run is cancelled; the event is handed to CI's own act")
-		r.disposition, r.outcome, r.why = dispositionDecide, OutcomeHandedOff, "a snapshot read no base, so the decision is unknown and no run is cancelled"
+		p.log.Warn("dispatch: merge group cancel: a snapshot read no base, so no ref change is established and no run is cancelled; the event is left to CI's own act, and a repeat of the delivery tries again")
+		r.disposition, r.outcome, r.why = dispositionDecide, OutcomeFailed, "a snapshot read no base, so the decision is unknown and no run is cancelled"
 		return r
 	}
 	return p.act(ctx, decision, r)
@@ -498,6 +500,11 @@ func (p *pass) takeToken(ctx context.Context, permissions string, take func(cont
 	return nil
 }
 
+// failed ends a pass that an error stopped before it decided the event or before it made every
+// force-cancel its decision gives. A rate limit that ends before the event's deadline leaves the
+// event waiting. Any other error, the process stopping and the claim lost aside, decides the
+// event failed and not handed off, so a repeat of its delivery, at its own issuance too, reopens
+// it and tries again (RecordEvent).
 func (p *pass) failed(err error, r result) result {
 	limited, isLimit := githubapp.AsRateLimit(err)
 	switch {
@@ -508,15 +515,15 @@ func (p *pass) failed(err error, r result) result {
 	case isLimit:
 		until := p.clock.Now().Add(limited.Wait)
 		if until.After(p.deadline) {
-			p.log.Warn("dispatch: merge group cancel: a GitHub rate limit holds the cancel's requests past the event's deadline; the event is handed to CI's own act",
+			p.log.Warn("dispatch: merge group cancel: a GitHub rate limit holds the cancel's requests past the event's deadline; the event is left to CI's own act, and a repeat of the delivery tries again",
 				"scope", limited.Scope, "wait", limited.Wait, "deadline", p.deadline, "error", err)
-			r.disposition, r.outcome, r.why = dispositionDecide, OutcomeHandedOff, "a GitHub rate limit holds the cancel's requests past the event's deadline"
+			r.disposition, r.outcome, r.why = dispositionDecide, OutcomeFailed, "a GitHub rate limit holds the cancel's requests past the event's deadline"
 			return r
 		}
 		r.disposition, r.next, r.why = dispositionWait, until, "a GitHub rate limit holds the cancel's requests"
 	default:
-		p.log.Warn("dispatch: merge group cancel: the event could not be decided on complete reads; it is handed to CI's own act", "error", err)
-		r.disposition, r.outcome, r.why = dispositionDecide, OutcomeHandedOff, err.Error()
+		p.log.Warn("dispatch: merge group cancel: the event could not be decided on complete reads, or its force-cancels could not all be made; the event is left to CI's own act, and a repeat of the delivery tries again", "error", err)
+		r.disposition, r.outcome, r.why = dispositionDecide, OutcomeFailed, err.Error()
 	}
 	return r
 }

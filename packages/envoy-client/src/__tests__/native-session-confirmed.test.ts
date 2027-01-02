@@ -308,8 +308,8 @@ test("confirmed H24: a copy of a mailbox that was left holds nothingMissingAt of
   comes(rig, copy(1, { message_id: "way" }), "m2");
   rig.advance(rig.now + 5_000).answer("mail", page([], 1n, other));
   expect(rig.state.mailbox).toMatchObject({ store: "m2", dropped: [{ id: "m3", store: "m1" }] });
-  beat(rig, 30, 40, { ...known(1n), ...other });
-  expect(times(rig)).toEqual([30, 30]);
+  beat(rig, 5_030, 5_040, { ...known(1n), ...other });
+  expect(times(rig)).toEqual([5_030, 5_030]);
 });
 
 test("confirmed H25: a live gap entry above the library's number holds nothingMissingAt until a page has reached it, also where a heartbeat names an older newest", () => {

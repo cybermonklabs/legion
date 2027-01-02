@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `GET /api/v2/issues/{key}` with `include=check_in` or `include=check_in_reminders` reads both parts through the store's snapshot reader, as the other reads of one snapshot do. The answer does not change.
+time: 2027-01-01T20:40:54Z
+custom:
+  Issue: INFRA-10248

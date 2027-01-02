@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
@@ -32,9 +33,9 @@ func TestOnlyTheIssueArchitectMovesAChildToADisplayStage(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			unrelatedTree := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, unrelatedTree, testserver.ArchitectOf(unrelated))
-			for _, route := range []childStatusRoute{childStatusRouteNamed(t, "v1 patch"), childStatusRouteNamed(t, "v2 patch")} {
+			for _, route := range []issuestatetest.ChildStatusRoute{childStatusRouteNamed(t, "v1 patch"), childStatusRouteNamed(t, "v2 patch")} {
 				for _, stage := range []string{"testing", "needs_review"} {
-					t.Run(route.name+"/"+stage, func(t *testing.T) {
+					t.Run(route.Name+"/"+stage, func(t *testing.T) {
 						parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 						rig.PublishRoles(t, parent, testserver.ArchitectOf(managing))
 						child := rig.Issue(t, nil, parent, "in_progress")
@@ -47,25 +48,25 @@ func TestOnlyTheIssueArchitectMovesAChildToADisplayStage(t *testing.T) {
 							{"the managing parent's architect", managing},
 							{"an unrelated tree's architect", unrelated},
 						} {
-							before := childStatusSnapshotOf(t, rig, child, parent)
+							before := issuestatetest.ChildStatusSnapshotOf(t, rig, child, parent)
 							response := route.Write(t, rig, rig.ProvenSession(t, caller.session), child, stage, false)
 							if response.Code != http.StatusForbidden {
 								t.Errorf("%s moved %s to %s: status=%d body=%.300s, want 403 STATUS_WRITE_NOT_PERMITTED", caller.name, child, stage, response.Code, response.Body.String())
 								continue
 							}
-							requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "only the issue architect")
-							requireChildStatusUnchanged(t, rig, before, child, parent)
+							issuestatetest.RequireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "only the issue architect")
+							issuestatetest.RequireChildStatusUnchanged(t, rig, before, child, parent)
 						}
 
 						loose := rig.Issue(t, nil, "", "in_progress")
-						before := childStatusSnapshotOf(t, rig, loose, parent)
-						attach := rig.ProvenSession(t, unrelated).Send(t, route.method, "/api/"+route.version+"/issues/"+loose,
+						before := issuestatetest.ChildStatusSnapshotOf(t, rig, loose, parent)
+						attach := rig.ProvenSession(t, unrelated).Send(t, route.Method, "/api/"+route.Version+"/issues/"+loose,
 							map[string]any{"status": stage, "parent": parent})
 						if attach.Code != http.StatusForbidden {
 							t.Errorf("an unrelated tree's architect put %s under %s at %s in one write: status=%d body=%.300s, want 403 STATUS_WRITE_NOT_PERMITTED", loose, parent, stage, attach.Code, attach.Body.String())
 						} else {
-							requireChildStatusRefusal(t, attach, "STATUS_WRITE_NOT_PERMITTED", "only the issue architect")
-							requireChildStatusUnchanged(t, rig, before, loose, parent)
+							issuestatetest.RequireChildStatusRefusal(t, attach, "STATUS_WRITE_NOT_PERMITTED", "only the issue architect")
+							issuestatetest.RequireChildStatusUnchanged(t, rig, before, loose, parent)
 						}
 
 						for _, writer := range []struct {

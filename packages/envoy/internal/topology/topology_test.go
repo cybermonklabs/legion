@@ -1106,6 +1106,16 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			h.cluster.CreateStream(t, made)
 			return 0
 		}, []changeKey{{measure, "", "republish"}}},
+		{"a declared republish to another place", func(t *testing.T) topology.Store {
+			return withStream(rowNamed(t, measure), func(c *nats.StreamConfig) {
+				c.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "measure-copy.>"}
+			})
+		}, false, func(t *testing.T, h *hub) uint64 {
+			made := rowNamed(t, measure).Config()
+			made.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "elsewhere.>"}
+			h.cluster.CreateStream(t, made)
+			return 0
+		}, []changeKey{{measure, "", "republish"}}},
 		{"a mirror", func(t *testing.T) topology.Store { return rowNamed(t, measure) }, false, func(t *testing.T, h *hub) uint64 {
 			h.measureMirror(t, 3)
 			return 3
@@ -1511,9 +1521,10 @@ func TestAConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 	}
 }
 
-// Topology must leave an existing ENVOY_CI_REVISIONS stream alone. Apply makes the declared
-// stores beside it. Check reports no difference, and a second apply sends no writes. The old
-// stream keeps its configuration, messages and durable.
+// Apply and Check must leave an existing ENVOY_CI_REVISIONS stream alone; ClearLeftover alone
+// deletes one that was never used. Apply makes the declared stores beside it. Check reports no
+// difference, and a second apply sends no writes. The old stream keeps its configuration, messages
+// and durable.
 func TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares(t *testing.T) {
 	t.Parallel()
 	const stored = 3

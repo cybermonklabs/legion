@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The goal check's report gives each hold's start time from Dispatch's record, in RFC 3339 to the second. For an issue another issue blocks, the start is the time of the last event that added the blocker to its `blocked_by`, its creation included. A hold is `unknown` only when no record gives the time.
+time: 2026-12-31T13:14:26Z
+custom:
+  Issue: INFRA-9410

@@ -1,7 +1,9 @@
 /** @stack none: one reading of "the row stood still" over the frames a page paints, for the tree's
  *  cases that press, answer or refuse and must move no row below. It fails on too few frames, on a
  *  frame without the row and on any frame that draws the row 1 px or more from its place. Its step
- *  form reads "the row moved once, by this much, in this frame, and stood still before and after". */
+ *  form reads "the row moved once, by this much, in this frame, and stood still before and after".
+ *  Its first-paint form reads every row of the tree from the page's first frame on: each row stands
+ *  where the first frame that drew a row drew it, and is as tall. */
 
 import type { Page } from "@playwright/test";
 
@@ -30,10 +32,21 @@ export interface RowStep {
 /** Fewer frames than this say nothing about the row, so a reading over them is a fault. */
 export const FEWEST_STILL_FRAMES = 5;
 
+export interface TreeRowBox {
+  readonly top: number;
+  readonly height: number;
+}
+
+export interface TreeFrame {
+  readonly at: number;
+  readonly rows: Readonly<Record<string, TreeRowBox>>;
+}
+
 declare global {
   interface Window {
     stillFrames?: Record<string, StillFrame[]>;
     stillWatch?: Record<string, number>;
+    treeFrames?: TreeFrame[];
   }
 }
 
@@ -154,4 +167,73 @@ export async function watchRow(
 /** The frames a watch read since it began or since the last call; the reading goes on. */
 export function takeFrames(page: Page, name = "row"): Promise<StillFrame[]> {
   return page.evaluate((name) => window.stillFrames?.[name]?.splice(0) ?? [], name);
+}
+
+const SEEN_PX = 1;
+
+function sizeOf(change: number): number {
+  return Math.round(change * 10) / 10;
+}
+
+export function firstPaintFaults(
+  frames: readonly TreeFrame[],
+  fewest = FEWEST_STILL_FRAMES
+): string[] {
+  const start = frames.findIndex((frame) => Object.keys(frame.rows).length > 0);
+  const first = frames[start]?.rows;
+  if (first === undefined) return [`no frame of the ${frames.length} read drew a row of the tree`];
+  const painted = frames.length - start;
+  const faults =
+    painted < fewest
+      ? [`${painted} frames were read from the first paint on, fewer than ${fewest}`]
+      : [];
+  for (const [index, { at, rows }] of frames.entries()) {
+    if (index <= start) continue;
+    const when = `frame ${index} at ${Math.round(at)} ms`;
+    for (const [id, was] of Object.entries(first)) {
+      const now = rows[id];
+      if (now === undefined) {
+        faults.push(`${when}: the row ${id} is not drawn`);
+        continue;
+      }
+      const grown = sizeOf(now.height - was.height);
+      if (Math.abs(grown) >= SEEN_PX) {
+        const way = grown > 0 ? "taller" : "shorter";
+        faults.push(
+          `${when}: the row ${id} is ${Math.abs(grown)} px ${way} than in the first paint`
+        );
+      }
+      const moved = sizeOf(now.top - was.top);
+      if (Math.abs(moved) >= SEEN_PX) {
+        faults.push(`${when}: the row ${id} stands ${moved} px from its place in the first paint`);
+      }
+    }
+    for (const id of Object.keys(rows)) {
+      if (!(id in first)) faults.push(`${when}: the row ${id} was not in the first paint`);
+    }
+  }
+  return faults;
+}
+
+export async function watchTreeFromLoad(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const frames: TreeFrame[] = [];
+    window.treeFrames = frames;
+    const read = () => {
+      const tree = document.querySelector('[role="tree"][aria-label="Conversation tree"]');
+      const rows: Record<string, TreeRowBox> = {};
+      const top = tree?.getBoundingClientRect().top ?? 0;
+      for (const row of tree?.querySelectorAll("[data-tree-row]") ?? []) {
+        const box = row.getBoundingClientRect();
+        rows[row.getAttribute("data-tree-row") ?? ""] = { height: box.height, top: box.top - top };
+      }
+      frames.push({ at: performance.now(), rows });
+      requestAnimationFrame(() => setTimeout(read, 0));
+    };
+    requestAnimationFrame(() => setTimeout(read, 0));
+  });
+}
+
+export function takeTreeFrames(page: Page): Promise<TreeFrame[]> {
+  return page.evaluate(() => window.treeFrames?.splice(0) ?? []);
 }

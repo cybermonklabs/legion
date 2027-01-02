@@ -71,7 +71,7 @@ const listed = (id: string, slug: string, name: string, kind: "doc" | "file") =>
 });
 
 const CONTENT_WRITES: Readonly<Record<string, true>> = {
-  "POST /api/v1/artifacts/doc-spec/edits": true,
+  "POST /api/v2/artifacts/doc-spec/edits": true,
   "POST /api/v2/issues/DSP-42/artifacts": true,
   [`PATCH /api/v2/asks/${BLOCK_ASK}`]: true,
 };
@@ -107,15 +107,6 @@ function dispatch(
       const body: unknown = JSON.parse(String(init.body));
       const named =
         typeof body === "object" && body !== null && "delete_count" in body ? body.delete_count : 0;
-      if (typeof named === "number" && count !== undefined && named > count) {
-        return json(
-          {
-            code: "DELETE_COUNT_NOT_READ",
-            error: `This change names delete_count ${named}, but the document's count of deletes is ${count}`,
-          },
-          400
-        );
-      }
       if (named !== count) {
         return json(
           {
@@ -127,11 +118,13 @@ function dispatch(
       }
     }
     switch (request) {
-      case "GET /api/v1/issues/DSP-42":
+      case "GET /api/v2/issues/DSP-42":
         return json({
           key: "DSP-42",
           primary_artifact_id: "doc-spec",
-          artifacts: [{ id: "doc-spec", slug: "spec", name: "spec.md", primary: true }],
+          artifacts: [
+            { id: "doc-spec", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+          ],
         });
       case "GET /api/v1/issues/DSP-42/comments":
       case "GET /api/v1/issues/DSP-42/asks":
@@ -174,9 +167,9 @@ function dispatch(
         const { file } = JSON.parse(String(init.body)) as { file: string };
         return json({ markdown: Buffer.from(file, "base64").toString("utf8") });
       }
-      case "POST /api/v1/artifacts/doc-spec/edits":
+      case "POST /api/v2/artifacts/doc-spec/edits":
         return json(
-          routeAnswer("POST /api/v1/artifacts/{id}/edits", {
+          routeAnswer("POST /api/v2/artifacts/{id}/edits", {
             applied: 1,
             token: "sha256:after-edit",
           })
@@ -250,9 +243,9 @@ const WRITES: ContentWrite[] = [
       artifact: "spec",
       ops: [{ op: "replace", find: "Spec", with: "The spec" }],
     },
-    before: ["GET /api/v1/issues/DSP-42"],
+    before: ["GET /api/v2/issues/DSP-42"],
     read: "GET /api/v1/artifacts/doc-spec/text",
-    write: "POST /api/v1/artifacts/doc-spec/edits",
+    write: "POST /api/v2/artifacts/doc-spec/edits",
   },
   {
     command: "artifact --force over an issue's document",
@@ -502,22 +495,6 @@ describe("a command that names the count its content was made at", () => {
     expect(refused).toMatchObject(STALE);
     expect(sent.map((one) => one.request)).toEqual([...DOC_EDIT.before, DOC_EDIT.write]);
     expect(bodyOf(sent, DOC_EDIT.write)).toMatchObject({ precondition: EARLIER, delete_count: 0 });
-  });
-
-  test("doc-edit naming the deletes of its own change as its count reports DELETE_COUNT_NOT_READ, not a delete since the read", async () => {
-    const { sent, fetchImpl } = dispatch(0, undefined, { fenced: true });
-
-    const refused = await refusal(
-      run(
-        "dispatch_doc_edit",
-        { ...DOC_EDIT.args, precondition: EARLIER, delete_count: 1 },
-        fetchImpl
-      )
-    );
-
-    expect(refused).toMatchObject({ code: "DELETE_COUNT_NOT_READ", status: 400 });
-    expect(sent.map((one) => one.request)).toEqual([...DOC_EDIT.before, DOC_EDIT.write]);
-    expect(bodyOf(sent, DOC_EDIT.write)).toMatchObject({ precondition: EARLIER, delete_count: 1 });
   });
 
   test.each([

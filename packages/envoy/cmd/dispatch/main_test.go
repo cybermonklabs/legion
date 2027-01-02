@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
@@ -90,7 +91,7 @@ func TestResolveBootConfigRunsAllWithNoRolesAndRefusesAnUnknownWord(t *testing.T
 	if unset.Roles != roles.All || !reflect.DeepEqual(unset, all) {
 		t.Errorf("unset roles = %v, explicit all = %v, want identical boot configs with all roles", unset.Roles, all.Roles)
 	}
-	if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "api,rooms"}); boot.Roles != roles.Of(roles.API, roles.Rooms) {
+	if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "api,rooms"}); boot.Roles != rolestest.Of(roles.API, roles.Rooms) {
 		t.Errorf("DISPATCH_ROLES=api,rooms: roles = %v", boot.Roles)
 	}
 	refusedWith(t, map[string]string{"DISPATCH_ROLES": "web"}, `DISPATCH_ROLES: unknown role "web"`)
@@ -1744,8 +1745,6 @@ const lazyTemplatesEnv = "DISPATCH_TEST_LAZY_TEMPLATES"
 
 var dispatchTestParallelism = 8
 
-var stopFailoverBroker func() error
-
 var twoBuildCLIDir string
 
 const serverTag = "testhooks"
@@ -1783,21 +1782,17 @@ func TestMain(m *testing.M) {
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
-				return testwait.Run(m)
+				templatesFailed := makeReleaseOneTemplates(m)
+				if code := testwait.Run(m); code != 0 || !templatesFailed {
+					return code
+				}
+				return 1
 			}, !lazy, filled...)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {
 				fmt.Fprintf(os.Stderr, "remove the newer build's overlay: %v\n", err)
-				if code == 0 {
-					code = 1
-				}
-			}
-		}
-		if stopFailoverBroker != nil {
-			if err := stopFailoverBroker(); err != nil {
-				fmt.Fprintf(os.Stderr, "stop the failover drill's broker server and remove its directory: %v\n", err)
 				if code == 0 {
 					code = 1
 				}
@@ -1906,21 +1901,21 @@ func TestVersionsSubcommandExitCodes(t *testing.T) {
 	if code := versions(ctx, url, &out, &errOut); code != 0 || !strings.HasSuffix(strings.TrimSpace(out.String()), "versions: ok") {
 		t.Fatalf("control, a migrated database: exit %d, stderr %q, stdout:\n%s", code, errOut.String(), out.String())
 	}
-	if _, err := database.Pool.Exec(ctx, "update schema_migrations set name = '0001_another_branch.up.sql' where version = 1"); err != nil {
-		t.Fatalf("record another file under version 1: %v", err)
+	if _, err := database.Pool.Exec(ctx, "update schema_migrations set name = '20261223213700_another_branch.up.sql' where version = 20261223213700"); err != nil {
+		t.Fatalf("record another file under version 20261223213700: %v", err)
 	}
 	out.Reset()
-	if code := versions(ctx, url, &out, &errOut); code != 1 || !strings.Contains(out.String(), "versions: REFUSED version 1 is recorded as 0001_another_branch.up.sql") {
-		t.Errorf("another file under version 1: exit %d, stdout:\n%s", code, out.String())
+	if code := versions(ctx, url, &out, &errOut); code != 1 || !strings.Contains(out.String(), "versions: REFUSED version 20261223213700 is recorded as 20261223213700_another_branch.up.sql") {
+		t.Errorf("another file under version 20261223213700: exit %d, stdout:\n%s", code, out.String())
 	}
 }
 
 func TestWriteRebuildRefsReport(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	writeRebuildRefsReport(&output, refs.Rebuild{Documents: 4, Asks: 3, Comments: 2, Messages: 1, Orphans: 5, Edges: 9, BlocksOwed: 4, ItemsOwed: 6})
+	writeRebuildRefsReport(&output, refs.Rebuild{Documents: 4, Asks: 3, Comments: 2, Orphans: 5, Edges: 9, BlocksOwed: 4, ItemsOwed: 6})
 	requireReportCounts(t, output.String(), map[string]int{
-		"documents": 4, "asks": 3, "comments": 2, "messages": 1, "orphans": 5, "edges": 9,
+		"documents": 4, "asks": 3, "comments": 2, "orphans": 5, "edges": 9,
 		"blocks_owed": 4, "items_owed": 6,
 	})
 }

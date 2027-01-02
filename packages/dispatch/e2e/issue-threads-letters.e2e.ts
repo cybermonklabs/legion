@@ -2,8 +2,10 @@
  *  The reply box of a comment thread, a message thread or an agent conversation that a reader
  *  opens with r while its read is still on its way, on the Inbox and on an issue's Threads tab:
  *  the box stands at once and takes the letters typed at once, Send waits for the read, and the
- *  box keeps its element, words and caret when the read lands. A question's thread still draws its
- *  box with the question's card, after the read. */
+ *  box keeps its element, words and caret when the read lands. On the Threads tab a question's card
+ *  comes at once from the tab's list, so its reply box takes the letters at once and its Reply
+ *  waits for the read; on the Inbox a question's thread still draws its box with the card, after
+ *  the read. */
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
@@ -36,7 +38,9 @@ const REPLY_BOX = ":is([data-inbox-thread-body], [data-held-foot]) textarea";
 
 const COMMENT_READS = /\/api\/v1\/comments\//;
 
-const SENT = /\/(?:comments|messages)$/;
+const AGENT_LIST_READS = /\/api\/v2\/agents\/[^/]+\/comments/;
+
+const SENT = /\/comments$/;
 
 const SEND_WAITS = "Send waits until the thread loads.";
 
@@ -718,7 +722,7 @@ const KINDS: readonly Kind[] = [
     failure: "Could not load this thread.",
     inboxOnly: false,
     name: "a message thread",
-    reads: /\/api\/v1\/issues\/[^/]+\/messages\//,
+    reads: COMMENT_READS,
     seed: async (key) => {
       const words = "Kinds: where is the nightly build?";
       const id = await seedMessageThread(key, words, "On the mirror.");
@@ -729,7 +733,7 @@ const KINDS: readonly Kind[] = [
     failure: "Could not load this conversation.",
     inboxOnly: true,
     name: "an agent conversation",
-    reads: /\/api\/v1\/agents\/[^/]+\/messages/,
+    reads: AGENT_LIST_READS,
     seed: async () => {
       const words = "Kinds: what is the rollout status?";
       const id = await seedAgentThread({ body: words, replies: ["Green and steady."] });
@@ -870,8 +874,6 @@ for (const surface of SURFACES) {
   }
 }
 
-const AGENT_LIST_READS = /\/api\/v1\/agents\/[^/]+\/messages/;
-
 type ListAnswer = "whole" | "without" | 403 | 500;
 
 interface HeldList {
@@ -880,8 +882,7 @@ interface HeldList {
 }
 
 function leaveOut(body: unknown, id: string): unknown {
-  const keep = (entry: unknown) =>
-    (entry as { readonly message?: { readonly id?: string } }).message?.id !== id;
+  const keep = (entry: unknown) => (entry as { readonly id?: string }).id !== id;
   if (Array.isArray(body)) return body.filter(keep);
   if (typeof body !== "object" || body === null) return body;
   return Object.fromEntries(
@@ -1019,8 +1020,9 @@ for (const answer of LIST_ANSWERS) {
 }
 
 for (const surface of SURFACES) {
+  const atOnce = surface.name === "the Threads tab";
   // SLOW(>=2s): one question with a reply seeded, its read held past r.
-  test(`on ${surface.name}, a question's thread still draws no reply box while its read is held: this change leaves the box in the question's card`, async ({
+  test(`on ${surface.name}, ${atOnce ? "a question's card comes from the list with its reply box while its read is held, the box takes letters at once, and Reply waits for the read and says why" : "a question's thread still draws no reply box while its read is held, and draws it with the question's card"}`, async ({
     page,
   }) => {
     await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
@@ -1029,6 +1031,7 @@ for (const surface of SURFACES) {
     await patchIssue(issue.key, { assignee: "alice", priority: PRIORITY });
     const words = "Kinds: which window does the mirror replay?";
     const askId = await seedAskThread(issue.key, words, "Noted and filed.");
+    const sent = watchSends(page);
     await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
     const reads = await holdThreadReads(page, /\/api\/v1\/asks\//);
@@ -1036,11 +1039,44 @@ for (const surface of SURFACES) {
     await clickRow(page, surface, surface.questionRow(askId));
     await reads.asked;
     await page.keyboard.press("r");
+    if (!atOnce) {
+      await page.waitForTimeout(300);
+      await expect(replyBox(page, surface)).toHaveCount(0);
+      reads.release();
+      await expect(inThread(page.locator(surface.pane), "Noted and filed.").first()).toBeVisible();
+      await expect(replyBox(page, surface).first()).toBeVisible();
+      return;
+    }
+    const region = page.getByRole("tabpanel", { name: /^Threads\b/ });
+    const box = region.getByRole("textbox", { exact: true, name: "Reply" });
+    const reply = region.getByRole("button", { exact: true, name: "Reply" });
+    const waits = region.locator("p").filter({ hasText: SEND_WAITS });
+    await expect(box, "the box is there while the read is held").toBeVisible();
+    await box.click();
+    await page.keyboard.type("half a reply", { delay: 60 });
+    await expect(box).toHaveValue("half a reply");
+    await expect(box).toBeFocused();
+    await expect(reply).toHaveAttribute("aria-disabled", "true");
+    await expect(reply).toHaveAccessibleDescription(SEND_WAITS);
+    await page.keyboard.press("Control+Enter");
+    await reply.click({ force: true });
     await page.waitForTimeout(300);
-    await expect(replyBox(page, surface)).toHaveCount(0);
+    expect(sent(), "nothing is sent while the read is held").toBe(0);
+    await expect(waits, "the held Reply says why").toBeVisible();
+    const held = await box.elementHandle();
     reads.release();
-    await expect(inThread(page.locator(surface.pane), "Noted and filed.").first()).toBeVisible();
-    await expect(replyBox(page, surface).first()).toBeVisible();
+    await expect(inThread(region, "Noted and filed.").first()).toBeVisible();
+    await expect(waits, "the reason goes when the read lands").toHaveCount(0);
+    expect(
+      await box.evaluate((element, before) => element === before, held),
+      "the box is the same element"
+    ).toBe(true);
+    await expect(box).toHaveValue("half a reply");
+    await expect(reply).not.toHaveAttribute("aria-disabled", "true");
+    await page.waitForTimeout(1_000);
+    expect(sent(), "the landing read sends nothing by itself").toBe(0);
+    await box.press("Control+Enter");
+    await expect.poll(sent, "Control+Enter sends once the thread is read").toBe(1);
   });
 }
 

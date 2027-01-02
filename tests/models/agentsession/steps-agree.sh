@@ -55,7 +55,7 @@ if (( $# != 1 )); then
     local name=$1 source=$2 prefix=$3 block i line
     local -a rows
     local ordinary="^      ${prefix}([A-Za-z_][A-Za-z0-9_]*)\\(d\\),?$"
-    local calls="      any { ${prefix}sendRun(d, c), ${prefix}sendKill(d, c) }"
+    local calls="      any { ${prefix}sendRun(d, c), ${prefix}sendKill(d, c), ${prefix}settleLostRun(d, c) }"
     block=$(awk -v name="$name" '$0 == "  action " name " =" { found=1; next } found { print } found && /^    }$/ { exit }' <<<"$source")
     mapfile -t rows <<<"$block"
     [[ ${#rows[@]} -ge 4 && ${rows[0]} == '    nondet d = DRIVERS.oneOf()' && ${rows[1]} == '    any {' && ${rows[-1]} == '    }' ]] ||
@@ -65,7 +65,7 @@ if (( $# != 1 )); then
       if [[ $line =~ $ordinary ]]; then
         printf '%s\n' "${BASH_REMATCH[1]}"
       elif [[ $line == '      nondet c = CALLS.oneOf()' && ( ${rows[i+1]} == "$calls" || ${rows[i+1]} == "$calls," ) ]]; then
-        printf '%s\n' sendRun sendKill
+        printf '%s\n' sendRun sendKill settleLostRun
         i=$((i + 1))
       else
         malformed_proof "$name has an unrecognized driver branch: '$line'"

@@ -55,6 +55,11 @@ func endedKeptRoleLoop() <-chan struct{} {
 	return done
 }
 
+func keptSweepConfig(cfg listenerDeliveryHandlerConfig, relays *sessionRelays) listenerDeliveryHandlerConfig {
+	cfg.takeoverTerm = relays.termContext
+	return cfg
+}
+
 type keptRoleSweep struct {
 	slots  chan struct{}
 	from   uint64
@@ -478,7 +483,7 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		wakes = wakes || laneWakes
 	}
 	if wakes {
-		cfg.wakeStore.publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now)
+		cfg.wakeStore().publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now)
 	}
 }
 

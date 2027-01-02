@@ -1,11 +1,11 @@
+//go:build testhooks
+
 package store
 
 import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // TestTheIssueNamesMigrationJudgesFinishedRowsAgain: the key fill passes over a finished row, so the migration that brings
@@ -38,20 +38,9 @@ func TestTheIssueNamesMigrationJudgesFinishedRowsAgain(t *testing.T) {
 		('ALPHA', 'SEEDA-9002', now(), 'implementer', 'out_of_tree', 'SEEDA-9001', 'GONE-1'),
 		('ALPHA', 'SEEDA-9003', now(), 'implementer', 'out_of_tree', '', 'SEEDA-9003'),
 		('ALPHA', 'SEEDA-9004', now(), 'implementer', 'out_of_tree', 'GONE-1', 'SEEDA-9004')`)
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range []string{
-			`set local session_replication_role = replica`,
-			`update issue_facts set target_project_keys = null where issue_key = 'SEEDA-9004'`,
-			`update issue_filings set target_project_keys = null where issue_key = 'SEEDA-9004'`,
-		} {
-			if _, err := tx.Exec(t.Context(), statement); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("take the keys of a row away: %v", err)
-	}
+	withoutTriggers(t, t.Context(), database,
+		`update issue_facts set target_project_keys = null where issue_key = 'SEEDA-9004'`,
+		`update issue_filings set target_project_keys = null where issue_key = 'SEEDA-9004'`)
 
 	// The place of a row in its table tells whether it was stored again.
 	rows := func() []string {

@@ -9,11 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 )
 
-func PersonMentionRefusal(unknown *string) error {
-	if unknown != nil {
-		return Errorf(apicode.MentionInput, "person %q has not signed in", *unknown)
-	}
-	return nil
+type IssueMessageResponse struct {
+	ShapedMessage `dispatch:"private"`
+	People        []string `json:"people,omitempty"`
 }
 
 func VisiblePersonMentions(ctx context.Context, q Queryer, write threads.Write, people, explicit []string) ([]string, error) {

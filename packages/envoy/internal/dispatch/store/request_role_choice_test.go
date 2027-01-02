@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -828,3 +830,7 @@ func TestTheServerChecksEachRoleThatARequestCanGet(t *testing.T) {
 		t.Errorf("a role that owns a table: %v, want a refusal", err)
 	}
 }
+
+// IsRequestRole reports whether role, the current_user of a statement, is one that a request works as, and so neither the
+// tables' owner nor another login.
+func IsRequestRole(role string) bool { return slices.Contains(requestRoles, role) }

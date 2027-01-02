@@ -7,14 +7,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+const (
+	windowEmbeddedIndex   = "embeddings_window_embedded_since"
+	windowUnembeddedIndex = "embeddings_window_unembedded_since"
 )
 
 func TestCoverageReadsNoWindowsTextWhileFewPagesOfEmbeddingsAreAllVisible(t *testing.T) {
 	t.Parallel()
-	database := openSmallCoverageCorpus(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
-	recordOnce(t, database)
-	recountCounts(t, database)
+	seedRowsCorpus(t, database, "ROWS", 1, 400)
 
 	url := database.Pool.Config().ConnString()
 	config, err := store.PoolConfig(url)

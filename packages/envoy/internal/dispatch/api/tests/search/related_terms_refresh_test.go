@@ -81,8 +81,8 @@ func assertCountsEqualAFullRebuild(t *testing.T, database *store.Store, project 
 		`update search_term_totals set snapshot = null where project_key = $1`, project); err != nil {
 		t.Fatalf("clear %s's snapshot: %v", project, err)
 	}
-	if rebuilt := testserver.RefreshTermStatsPass(t, database, project); rebuilt.Mode != search.SearchTermModeFullForTest {
-		t.Fatalf("the rebuild ran in mode %q, want %q", rebuilt.Mode, search.SearchTermModeFullForTest)
+	if rebuilt := testserver.RefreshTermStatsPass(t, database, project); rebuilt.Mode != search.SearchTermModeFull {
+		t.Fatalf("the rebuild ran in mode %q, want %q", rebuilt.Mode, search.SearchTermModeFull)
 	}
 	rebuilt := readStoredTermCounts(t, database, project)
 	if applied.items != rebuilt.items {
@@ -141,8 +141,11 @@ func newTermFixture(t *testing.T, project string) termFixture {
 			t.Fatalf("seed %s: %v", seed.what, err)
 		}
 	}
-	if first := testserver.RefreshTermStatsPass(t, database, project); first.Mode != search.SearchTermModeFullForTest {
-		t.Fatalf("the first pass ran in mode %q, want %q", first.Mode, search.SearchTermModeFullForTest)
+	if first := testserver.RefreshTermStatsPass(t, database, project); first.Mode != search.SearchTermModeFull {
+		t.Fatalf("the first pass ran in mode %q, want %q", first.Mode, search.SearchTermModeFull)
+	}
+	if items := readStoredTermCounts(t, database, project).items; items != 5 {
+		t.Fatalf("the first pass counted %d items, want the issue, the document, the comment, the ask and the message, each once", items)
 	}
 	return fixture
 }
@@ -231,7 +234,7 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 			}
 		}},
 		{"the message deleted", func(t *testing.T) {
-			if _, err := database.Pool.Exec(context.Background(), `delete from messages where id = $1`, message); err != nil {
+			if _, err := database.Pool.Exec(context.Background(), `delete from comments where id = $1`, message); err != nil {
 				t.Fatalf("delete the message: %v", err)
 			}
 		}},
@@ -259,8 +262,8 @@ func TestRefreshRebuildsInFullAfterTheOldReleaseWroteTheRow(t *testing.T) {
 	fixture.addTermComment(t, "The alidade needs a new pin.")
 
 	next := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project)
-	if next.Mode != search.SearchTermModeFullForTest {
-		t.Fatalf("the pass after the old release's rebuild ran in mode %q, want %q", next.Mode, search.SearchTermModeFullForTest)
+	if next.Mode != search.SearchTermModeFull {
+		t.Fatalf("the pass after the old release's rebuild ran in mode %q, want %q", next.Mode, search.SearchTermModeFull)
 	}
 	if queued := queuedChanges(t, fixture.database); queued != 0 {
 		t.Fatalf("%d changes are still queued, want the full build to have dropped the ones it counted", queued)
@@ -287,8 +290,8 @@ func TestRefreshCountsAWriterThatCommitsAfterAPass(t *testing.T) {
 		`update search_term_totals set snapshot = null where project_key = $1`, fixture.project); err != nil {
 		t.Fatalf("clear the snapshot: %v", err)
 	}
-	if rebuilt := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); rebuilt.Mode != search.SearchTermModeFullForTest {
-		t.Fatalf("the pass ran in mode %q, want %q", rebuilt.Mode, search.SearchTermModeFullForTest)
+	if rebuilt := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); rebuilt.Mode != search.SearchTermModeFull {
+		t.Fatalf("the pass ran in mode %q, want %q", rebuilt.Mode, search.SearchTermModeFull)
 	}
 	counted := readStoredTermCounts(t, fixture.database, fixture.project)
 	if counted.ndoc["vernier"] != 0 {
@@ -414,11 +417,11 @@ func TestARefreshWithNoChangeReadsNoItem(t *testing.T) {
 	testcleanup.Add(t, raw.Close)
 	alone := store.NewPool(raw)
 
-	if _, err := search.RefreshSearchTermStatsForTest(context.Background(), alone, fixture.project); err != nil {
+	if _, err := search.RefreshSearchTermStats(context.Background(), alone, fixture.project); err != nil {
 		t.Fatalf("refresh before the reading: %v", err)
 	}
 	before := itemRowsRead(t, alone)
-	measured, err := search.RefreshSearchTermStatsForTest(context.Background(), alone, fixture.project)
+	measured, err := search.RefreshSearchTermStats(context.Background(), alone, fixture.project)
 	if err != nil {
 		t.Fatalf("refresh with nothing queued: %v", err)
 	}

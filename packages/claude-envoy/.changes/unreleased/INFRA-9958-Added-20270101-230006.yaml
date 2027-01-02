@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  In Claude Code and Codex terminal sessions, send a direct message starting with `!` to run a shell command in the session directory. You get the result when the command ends. The report waits for the agent's next turn.
+time: 2027-01-01T23:00:06Z
+custom:
+    Issue: INFRA-9958

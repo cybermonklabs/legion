@@ -29,7 +29,7 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 	}
 }
 
-func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
+func TestGithubEnvelopesWorkflowRunWithPullRequestsHasNoWorkflowEnvelope(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{
 		".github/workflows/checks.yml",
@@ -49,8 +49,8 @@ func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
 				},
 			},
 		}, "@envoy")
-		if len(items) != 0 {
-			t.Errorf("%s: got %d envelopes, want none for a pull-request workflow run", path, len(items))
+		if len(items) != 1 || !strings.HasPrefix(items[0].Topic, "notifications.github.example-org.example-repo.pr_workflow.30.") {
+			t.Errorf("%s: published on %q, want the pull request workflow envelope alone", path, envelopeTopics(items))
 		}
 	}
 }

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/visible/visible.go b/packages/envoy/internal/visible/visible.go
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -140,7 +140,7 @@
+@@ -148,7 +148,7 @@
  }
  
  func (p PrivateList) sightOf(origin OriginFamily) sight {

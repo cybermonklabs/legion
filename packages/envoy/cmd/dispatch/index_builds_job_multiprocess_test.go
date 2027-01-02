@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const giveWayLine = "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it"
+const giveWayLine = "pgmigrate: cancelled a background index build or vacuum that blocked the migration, which gives way to it"
 
 // On a database migrated up to the marked build of ib_things_kind on
 // ib_things, a table of 1,000 rows, while H, a session of the test's own, holds an older snapshot

@@ -136,6 +136,11 @@ type heldConfig struct {
 	Config  rawConfig              `json:"config"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	Now     time.Time              `json:"ts"`
+	State   struct {
+		LastSeq   uint64 `json:"last_seq"`
+		Consumers int    `json:"consumer_count"`
+	} `json:"state"`
+	NumWaiting int `json:"num_waiting"`
 }
 
 func (h heldConfig) fromSettledLeader() bool {

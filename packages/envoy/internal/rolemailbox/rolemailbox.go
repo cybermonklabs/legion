@@ -1,6 +1,7 @@
 // Package rolemailbox keeps the messages of each role until a receipt, a refusal or their age ends
 // them. A copy that is in the store is unread, so nothing records how far a reader got. The package
-// knows no lease and no project: it asks a Reader and an Ender what only the role service can say.
+// knows no lease and no project: it asks a Reader and an Ender what only the role service can say. The
+// Ender also decides which end of a copy stands, so a receipt and the age of one copy never both end it.
 package rolemailbox
 
 import (
@@ -118,11 +119,17 @@ type Mailbox struct {
 	Foreign    int
 }
 
-// End is how a copy ended without a receipt: by its age, or refused for the reason of its reader.
+// End is how a copy ended: by its receipt, by its age, or refused for the reason of its reader. Sequence is
+// the copy that the end was decided for, and At is when it was decided.
 type End struct {
-	Expired bool
-	Reason  string
+	Confirmed bool
+	Expired   bool
+	Reason    string
+	Sequence  uint64
+	At        time.Time
 }
+
+func (e End) sameAs(o End) bool { return e.Confirmed == o.Confirmed && e.Expired == o.Expired }
 
 // Answer is an owner's word. The zero value refuses nothing and ends nothing.
 type Answer uint8
@@ -143,14 +150,26 @@ type Reader interface {
 	MaySee(ctx context.Context, c Copy) Answer
 }
 
-// Ender does what has to happen before a copy without a receipt is deleted. An error keeps the
+// Ender decides how a copy ends and does what has to happen before the copy is deleted. An error keeps the
 // copy. An error that is ErrUnreadable says that the owner cannot read its own record of the copy.
-// Each method can be called more than once for one copy. Neither writes into the stream
+//
+// Decide records an end for a copy unless an end stands for it already, and returns the end that stands.
+// It is the one place where a receipt, a refusal and the copy's age meet, so the first of them to record
+// its end decides, and the sender is told only the end that stands. It records an end only for a copy
+// that is stored at its sequence when the end is recorded, and it is ErrGone for a copy that is not. An
+// end that stands for a copy with a lower sequence stands for this one too: this copy was stored again
+// after that end, by a send that had started before it. Stands returns the end that stands for a copy,
+// and records none. Tell tells the sender of a copy that ended without a receipt, and NoteGap notes at
+// the time of the end that a copy expired.
+//
+// Each method can be called more than once for one copy. None writes into the stream
 // whose copies it ends: once that stream is full, nothing could end there any more, and only an
 // end makes room.
 type Ender interface {
+	Decide(ctx context.Context, c Copy, e End) (End, error)
+	Stands(ctx context.Context, c Ref) (End, bool, error)
 	Tell(ctx context.Context, c Copy, e End) error
-	NoteGap(ctx context.Context, c Copy) error
+	NoteGap(ctx context.Context, c Copy, e End) error
 }
 
 // Store is the stream that holds the copies. Every answer comes from its leader, and a call ends within five
@@ -178,14 +197,21 @@ type Store interface {
 // that waits, and copies with the same note share it in memory. A copy whose Note is an error counts as
 // unreadable, and one whose error is ErrForeign is deleted, since it stands in the way of the copy with its
 // id. So is each message under a subject of no copy, which would never end, but for the one under Barrier.
+// Skew is how far the clock of each caller of Expire and Page may be from the store's. Lead is how long
+// before MaxAge Expire looks for an end that was decided for a copy and not finished: the Ender may keep
+// an end for no longer than MaxAge after it decided it. Ended, if it is set, hears the end of each copy
+// that a call deleted, once for each copy that its end was decided for.
 type Box struct {
 	Store     Store
 	Barrier   string
 	Now       func() time.Time
 	MaxAge    time.Duration
+	Skew      time.Duration
+	Lead      time.Duration
 	PageBytes int
 	Fits      func(c Copy) int
 	Note      func(c Copy) (string, error)
+	Ended     func(e End)
 
 	mu    sync.Mutex
 	known map[Name]map[ID]memo
@@ -195,6 +221,7 @@ type memo struct {
 	sequence uint64
 	first    int64
 	note     unique.Handle[string]
+	checked  bool
 }
 
 const (
@@ -248,8 +275,12 @@ func (b *Box) Find(ctx context.Context, of Name, id ID) (Copy, error) {
 // Page reads the copies after a sequence, in stored order. It looks at no more than 100 and hands
 // out those that the reader may see, so it can be empty with More set. The order comes from what the
 // box remembers, and only those 100 are read. A copy that ended and was stored again keeps its old
-// place until a page reads it, so a page that starts after that place leaves it out.
-func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, error) {
+// place until a page reads it, so a page that starts after that place leaves it out. A page passes over
+// each copy that Expire may end now by another clock, MaxAge less twice Skew after it was stored: the age
+// decides that copy, and a reader that took it would take a copy whose sender is told that it expired. It
+// judges that age again as it answers, and it passes over each copy for which the Ender says that an end
+// stands, and each copy whose end the Ender cannot read (ErrUnreadable): nobody knows how that copy ended.
+func (b *Box) Page(ctx context.Context, of Name, r Reader, e Ender, after uint64) (Page, error) {
 	if err := r.MayAct(ctx); err != nil {
 		return Page{}, err
 	}
@@ -285,26 +316,40 @@ func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, 
 		}
 	}
 	page, bytes := Page{Next: after, More: len(rest) > len(chosen)}, 0
+	late := b.Now().Add(2 * b.Skew)
+judge:
 	for i, c := range copies {
 		answer := No
-		if c.Sequence > 0 {
+		if c.Sequence > 0 && !b.due(c.First, late) {
 			answer = r.MaySee(ctx, c)
+		}
+		if answer == Yes {
+			switch _, ended, err := e.Stands(ctx, c.Ref); {
+			case errors.Is(err, ErrUnreadable):
+				answer = No
+			case err != nil:
+				return Page{}, fmt.Errorf("%w: the end of copy %s: %w", ErrTryAgain, c.ID, err)
+			case ended:
+				answer = No
+			}
 		}
 		switch answer {
 		case Yes:
 			bytes += b.Fits(c)
 			if bytes > b.PageBytes && len(page.Copies) > 0 {
 				page.More = true
-				return page, nil
+				break judge
 			}
 			page.Copies = append(page.Copies, c)
 		case No:
 		default:
 			page.More = false
-			return page, nil
+			break judge
 		}
 		page.Next = chosen[i].Sequence
 	}
+	late = b.Now().Add(2 * b.Skew)
+	page.Copies = slices.DeleteFunc(page.Copies, func(c Copy) bool { return b.due(c.First, late) })
 	return page, nil
 }
 
@@ -383,7 +428,7 @@ func (b *Box) look(ctx context.Context, of Name, cleans bool) ([]Mailbox, error)
 		}
 		first := time.Unix(0, m.first).UTC()
 		box.Copies = append(box.Copies, Waits{Ref{id, m.sequence}, first, m.note.Value()})
-		box.Due = box.Due || b.due(first, now)
+		box.Due = box.Due || !m.checked || b.due(first, now.Add(b.Lead))
 	}
 	for _, box := range boxes {
 		slices.SortFunc(box.Copies, inStoredOrder)
@@ -472,27 +517,45 @@ func (b *Box) remember(subject string, c Copy, note string, unread error) memo {
 	if b.known[of] == nil {
 		b.known[Name(strings.Clone(string(of)))] = map[ID]memo{}
 	}
-	m := memo{c.Sequence, c.First.UnixNano(), unique.Make(note)}
+	m := memo{sequence: c.Sequence, first: c.First.UnixNano(), note: unique.Make(note)}
+	if old, known := b.known[of][id]; known && old.sequence == c.Sequence {
+		m.checked = old.checked
+	}
 	b.known[of][ID(strings.Clone(string(id)))] = m
 	return m
 }
 
-// Confirm ends a copy by its receipt. It is false without an error for a copy that is gone, and for
-// one that the reader may not see, which stays.
-func (b *Box) Confirm(ctx context.Context, of Name, r Reader, c Ref) (ended bool, err error) {
-	return b.settle(ctx, of, r, c, func(subject string, c Copy) error {
-		return b.Store.End(ctx, subject, c.Sequence)
-	})
+func (b *Box) memoOf(subject string) (memo, bool) {
+	of, id, _ := Parse(subject)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	m, known := b.known[of][id]
+	return m, known
 }
 
-// Refuse ends a copy that its reader can never take. It tells the sender first, and answers as Confirm.
+func (b *Box) check(subject string, sequence uint64) {
+	of, id, _ := Parse(subject)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if m, known := b.known[of][id]; known && m.sequence == sequence {
+		m.checked = true
+		b.known[of][id] = m
+	}
+}
+
+// Confirm ends a copy by its receipt. It is true only where the receipt decides the end: where an end of
+// its age or a refusal stands already, it finishes that end instead. It is false without an error for a
+// copy that is gone, and for one that the reader may not see, which stays.
+func (b *Box) Confirm(ctx context.Context, of Name, r Reader, e Ender, c Ref) (ended bool, err error) {
+	return b.settle(ctx, of, r, e, c, End{Confirmed: true})
+}
+
+// Refuse ends a copy that its reader can never take, and tells its sender. It answers as Confirm.
 func (b *Box) Refuse(ctx context.Context, of Name, r Reader, e Ender, c Ref, why string) (ended bool, err error) {
-	return b.settle(ctx, of, r, c, func(subject string, c Copy) error {
-		return b.end(ctx, e, subject, c, End{Reason: why})
-	})
+	return b.settle(ctx, of, r, e, c, End{Reason: why})
 }
 
-func (b *Box) settle(ctx context.Context, of Name, r Reader, c Ref, end func(subject string, c Copy) error) (bool, error) {
+func (b *Box) settle(ctx context.Context, of Name, r Reader, e Ender, c Ref, how End) (bool, error) {
 	if err := r.MayAct(ctx); err != nil {
 		return false, err
 	}
@@ -504,9 +567,9 @@ func (b *Box) settle(ctx context.Context, of Name, r Reader, c Ref, end func(sub
 	if err == nil && stored.Sequence == c.Sequence {
 		switch r.MaySee(ctx, stored) {
 		case Yes:
-			err = end(subject, stored)
-			if err == nil {
-				return true, nil
+			var stands End
+			if stands, err = b.end(ctx, e, subject, stored, how); err == nil {
+				return stands.sameAs(how) && stands.Sequence == stored.Sequence, nil
 			}
 		case No:
 		default:
@@ -519,35 +582,80 @@ func (b *Box) settle(ctx context.Context, of Name, r Reader, c Ref, end func(sub
 	return false, err
 }
 
-func (b *Box) end(ctx context.Context, e Ender, subject string, c Copy, how End) error {
-	if err := e.Tell(ctx, c, how); err != nil {
-		return fmt.Errorf("%w: the sender of copy %s was not told: %w", ErrTryAgain, c.ID, err)
+func (b *Box) end(ctx context.Context, e Ender, subject string, c Copy, how End) (End, error) {
+	stands, err := e.Decide(ctx, c, how)
+	switch {
+	case errors.Is(err, ErrGone):
+		return End{}, err
+	case err != nil:
+		return End{}, fmt.Errorf("%w: the end of copy %s was not recorded: %w", ErrTryAgain, c.ID, err)
 	}
-	if how.Expired {
-		if err := e.NoteGap(ctx, c); err != nil {
+	return stands, b.finish(ctx, e, subject, c, stands)
+}
+
+func (b *Box) finish(ctx context.Context, e Ender, subject string, c Copy, stands End) error {
+	decided := stands.Sequence == c.Sequence
+	if decided && !stands.Confirmed {
+		if err := e.Tell(ctx, c, stands); err != nil {
+			return fmt.Errorf("%w: the sender of copy %s was not told: %w", ErrTryAgain, c.ID, err)
+		}
+	}
+	if decided && stands.Expired {
+		if err := e.NoteGap(ctx, c, stands); err != nil {
 			return fmt.Errorf("%w: the gap of copy %s was not noted: %w", ErrTryAgain, c.ID, err)
 		}
 	}
-	return b.Store.End(ctx, subject, c.Sequence)
+	err := b.Store.End(ctx, subject, c.Sequence)
+	switch {
+	case err == nil && decided && b.Ended != nil:
+		b.Ended(stands)
+	case errors.Is(err, ErrGone):
+		return nil
+	}
+	return err
 }
 
-// Expire ends each copy of a mailbox that has reached MaxAge: it tells the sender, notes the gap,
-// then deletes. It goes on after a copy that fails, and returns the first error at the end. A copy
-// that the store or its owner cannot read stays and counts as unreadable: nobody knows whom to tell.
-func (b *Box) Expire(ctx context.Context, of Name, e Ender) (ended, unreadable int, err error) {
+// Finish finishes the end that stands for the copy with this id, if the copy is still stored. A send that
+// finds its message ended asks for it: the call that decided the end may have stopped before it deleted the
+// copy, and a send that started before that end may have stored the copy again.
+func (b *Box) Finish(ctx context.Context, of Name, e Ender, id ID) error {
+	subject, err := subjectOf(of, id)
+	if err != nil {
+		return err
+	}
+	c, err := b.Store.Read(ctx, subject)
+	if err == nil {
+		err = b.finishStanding(ctx, e, subject, c)
+	}
+	if errors.Is(err, ErrGone) {
+		return nil
+	}
+	return err
+}
+
+func (b *Box) finishStanding(ctx context.Context, e Ender, subject string, c Copy) error {
+	stands, ended, err := e.Stands(ctx, c.Ref)
+	if err != nil || !ended {
+		return err
+	}
+	return b.finish(ctx, e, subject, c, stands)
+}
+
+// Expire ends each copy of a mailbox that has reached MaxAge: it records the end, tells the sender,
+// notes the gap, then deletes. A copy whose receipt or refusal was recorded first ends as that one did.
+// It also finishes the end that stands for a copy that this box has not asked about since it started,
+// and for each copy within Lead of MaxAge: the call that decided that end may have stopped before it
+// deleted the copy, and the Ender keeps the end for no longer than MaxAge. It goes on after a copy that
+// fails, and returns the first error at the end. A copy that the store or its owner cannot read stays and
+// counts as unreadable: nobody knows whom to tell.
+func (b *Box) Expire(ctx context.Context, of Name, e Ender) (unreadable int, err error) {
 	subjects, _, err := b.list(ctx, of)
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	now := b.Now()
 	for _, subject := range subjects {
-		c, failed := b.Store.Read(ctx, subject)
-		if failed == nil && b.due(c.First, now) {
-			if failed = b.end(ctx, e, subject, c, End{Expired: true}); failed == nil {
-				ended++
-			}
-		}
-		switch {
+		switch failed := b.expire(ctx, e, subject, now); {
 		case failed == nil || errors.Is(failed, ErrGone):
 		case errors.Is(failed, ErrUnreadable):
 			unreadable++
@@ -555,7 +663,31 @@ func (b *Box) Expire(ctx context.Context, of Name, e Ender) (ended, unreadable i
 			err = failed
 		}
 	}
-	return ended, unreadable, err
+	return unreadable, err
+}
+
+func (b *Box) expire(ctx context.Context, e Ender, subject string, now time.Time) error {
+	if m, known := b.memoOf(subject); known && !b.due(time.Unix(0, m.first), now) {
+		if m.checked && !b.due(time.Unix(0, m.first), now.Add(b.Lead)) {
+			return nil
+		}
+		_, id, _ := Parse(subject)
+		if _, ended, err := e.Stands(ctx, Ref{id, m.sequence}); err != nil || !ended {
+			if err == nil {
+				b.check(subject, m.sequence)
+			}
+			return err
+		}
+	}
+	c, err := b.Store.Read(ctx, subject)
+	switch {
+	case err != nil:
+		return err
+	case !b.due(c.First, now):
+		return b.finishStanding(ctx, e, subject, c)
+	}
+	_, err = b.end(ctx, e, subject, c, End{Expired: true})
+	return err
 }
 
 func (b *Box) due(first, now time.Time) bool { return !now.Before(first.Add(b.MaxAge)) }

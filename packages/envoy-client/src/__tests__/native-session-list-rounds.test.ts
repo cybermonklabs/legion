@@ -141,15 +141,15 @@ describe("rule 11: a list that goes only for newer removals waits longer each ti
     {
       what: "a new removal and ended come in turn",
       answer: (_, nth) => (nth % 2 === 0 ? { status: "ended" } : stored(nth + 1, off(`T${nth}`))),
-      goesAt: [5, 10, 15, 25, 30, 50, 55, 85, 90],
-      afterBeat: [5, 10, 20, 25, 45, 50, 80, 85],
+      goesAt: [10, 15, 25, 35, 45, 65, 75],
+      afterBeat: [5, 15, 25, 35, 55, 65, 95],
     },
     {
       what: "a new removal and list_too_large come in turn",
       answer: (_, nth) =>
         nth % 2 === 0 ? { code: "list_too_large" } : stored(nth + 1, off(`T${nth}`)),
-      goesAt: [5, 10, 15, 25, 30, 50, 55, 85, 90],
-      afterBeat: [5, 10, 20, 25, 45, 50, 80, 85],
+      goesAt: [10, 15, 25, 35, 45, 65, 75],
+      afterBeat: [5, 15, 25, 35, 55, 65, 95],
     },
   ];
   for (const { start, begin } of STARTS)
@@ -331,7 +331,7 @@ test("a part that is too long together with saved goes alone, and no list goes w
 test.each(STARTS)(
   "FO35 and rule 11: ended to each list, after $start, lets the next one wait longer each time",
   ({ begin }) => {
-    expect(rounds(begin(), () => ({ status: "ended" }))).toEqual([0, 5, 15, 35, 65, 95]);
+    expect(rounds(begin(), () => ({ status: "ended" }))).toEqual([0, 10, 30, 60, 90]);
   }
 );
 

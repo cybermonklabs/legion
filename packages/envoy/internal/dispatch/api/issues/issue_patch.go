@@ -21,13 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func (s *Server) patchIssue(w http.ResponseWriter, r *http.Request) {
+func (s *Server) patchIssue(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.IssueAdmissionRecovery]) {
 	var input core.UpdateIssueInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: input})
+	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: input, Admission: recovery})
 }
 
 func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call core.IssueWriteCall) {
@@ -35,6 +35,13 @@ func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if call.Gates != nil {
+		if err := refuseDesignGateWriter(r.Context(), s.Deps.Store.Pool, writer, r.PathValue("key")); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		core.MarkReadCheckPassed(r.Context())
 	}
 	if call.Fields.Labels != nil {
 		apiform.WarnLoneCR(r.Context(), "labels", (*call.Fields.Labels)...)

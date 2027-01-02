@@ -191,7 +191,7 @@ legion_test w1capture_<run>_<epoch>), each NATS server one of the capture's own
             (delivery/pull_request_heads.go, UpsertPullRequestHead), and each writer of a head row
             reads GitHub: the `pull_request` envelope's intake, idle with no App key
             (delivery/intakes.go, startIntakes), the reconcile's read of a pull request, and the
-            read-through a recorded result makes for its commit (api/issues/results.go,
+            read-through a recorded result makes for its commit (api/issues/results/results.go,
             readThroughPullRequests), the one write 83 makes. A later release added a second
             writer, the reconcile's walk of the stored merged pull requests
             (delivery/stored_attribution.go, AttributePullRequests), which reads no GitHub but moves
@@ -457,7 +457,7 @@ The writes, with ACTOR {"kind":"session","id":"00000000-0000-7000-8000-000000000
   5 agent PATCH /api/v2/projects/ACME {"gated_steps":["spec"],"actor":ACTOR}
       -> 200, project.updated of ACME, event 5, project sequence 2. The event carries rank_order
       priority_first. rank_order is read-only; this patch changes gated_steps, not that setting
-      (api/tests/routes/v2_project_rank_order_test.go).
+      (api/tests/requests/v2_project_rank_order_test.go).
 
 The reads and the four files:
   project-updated.log.json      GET /api/v1/events/log?after=4&limit=1 -> 200, event 5

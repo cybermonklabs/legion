@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -98,7 +97,7 @@ func aNodeTakenGoneTakesItsWholePartOfSubtreeOn(t *testing.T, routes apitest.Nod
 		"lens": premortem.Address, "heading": "A job runs twice.", "early_warning": "Two drainers.", "prevention": "One drainer.",
 	})
 	ownConstraint := asAgent(http.MethodPost, routes.Under(rig.Issue, "/constraints"), map[string]any{"standard": "RFC 9111", "reference": "section 4"})
-	ownLens := asAgent(http.MethodPost, routes.Under(rig.Issue, "/lenses"), map[string]any{"on": rig.Spec, "kind": "trade-off", "findings": []string{"The agent's own finding."}})
+	ownLens := asAgent(http.MethodPost, routes.Lenses(rig.Issue), map[string]any{"on": rig.Spec, "kind": "trade-off", "findings": []string{"The agent's own finding."}})
 	if ownLens.Code != http.StatusCreated {
 		t.Fatalf("the agent invokes its own lens: status=%d body=%s", ownLens.Code, ownLens.Body.String())
 	}
@@ -213,7 +212,7 @@ func aNodeTakenGoneTakesItsWholePartOfSubtreeOn(t *testing.T, routes apitest.Nod
 	alicePremortem := settle.Invoke(t, "alice's pre-mortem", settle.AsAlice, map[string]any{"on": settle.Spec, "kind": graphstore.LensKindPreMortem})
 	r := settle.Risk(t, "R, alice's risk", settle.AsAlice, alicePremortem.Address)
 	l6 := settle.Invoke(t, "the first agent's lens L6 on R", settle.AsFirst, map[string]any{"on": r.Address, "kind": "trade-off"})
-	aliceConstraint := apitest.DecodeBody[issues.RiskWrittenForTest](t, settle.Posted(t, "alice's constraint", "/constraints", settle.AsAlice,
+	aliceConstraint := apitest.DecodeBody[issues.RiskWrittenForTest](t, settle.Posted(t, "alice's constraint", "/api/v1/issues/"+settle.Issue.Key+"/constraints", settle.AsAlice,
 		map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"})).Address
 	onAliceConstraint := settle.Invoke(t, "the first agent's lens on alice's constraint", settle.AsFirst, map[string]any{"on": aliceConstraint, "kind": "trade-off"})
 	takeGone("R", r.Address)
@@ -256,7 +255,7 @@ func aNodeTakenGoneTakesItsWholePartOfSubtreeOn(t *testing.T, routes apitest.Nod
 		t.Errorf("the first agent's gone on its risk %s with nothing under it answers %s, and on its risk %s under which alice keeps a lens %s: want the two alike",
 			bare.Address, bareRefusal, covered.Address, coveredRefusal)
 	}
-	agentConstraint := apitest.DecodeBody[issues.RiskWrittenForTest](t, settle.Posted(t, "the first agent's constraint", "/constraints", settle.AsFirst,
+	agentConstraint := apitest.DecodeBody[issues.RiskWrittenForTest](t, settle.Posted(t, "the first agent's constraint", "/api/v1/issues/"+settle.Issue.Key+"/constraints", settle.AsFirst,
 		map[string]any{"standard": "RFC 9111", "reference": "section 4"}))
 	refusedGone("the first agent's gone on its own constraint "+agentConstraint.Address, agentConstraint.Address, agentConstraint.ID)
 	if marked := settle.AsFirst(routes.State(settle.Issue.Key, bare.Address, graphstore.StateOvertaken)); marked.Code != http.StatusOK {
@@ -321,10 +320,7 @@ func aWriteOnALensOnARemovedDocumentIsRefusedAsGoneOn(t *testing.T, routes apite
 	}
 	requireGoneNamed := func(name string, response *httptest.ResponseRecorder, address string) {
 		t.Helper()
-		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-		if response.Code != http.StatusConflict || refusal.Code != apicode.NodeGone.V1Name() || !graphstoretest.NamesAsAWord(refusal.Error, address) {
-			t.Errorf("%s answers %d %s, want 409 %s naming %s", name, response.Code, response.Body.String(), apicode.NodeGone.V1Name(), address)
-		}
+		t.Run(name, func(t *testing.T) { apitest.RequireGoneRefused(t, response, address) })
 	}
 	nobodysID := uuid.NewString()
 	nobodys := refs.StoreRef(graphstore.KindLens, nobodysID)
@@ -360,7 +356,7 @@ func aWriteOnALensOnARemovedDocumentIsRefusedAsGoneOn(t *testing.T, routes apite
 	states := apitest.StateTupleCount(t, rig.Database)
 	requireRefusedAsGone("after D's removal", d)
 	requireGoneNamed("after D's removal, a lens alice invokes on D",
-		rig.Post("/lenses", map[string]any{"on": d.address, "kind": "trade-off"}, "alice"), d.address)
+		rig.PostLens(map[string]any{"on": d.address, "kind": "trade-off"}, "alice"), d.address)
 	requireRefusedAsGone("after E's removal as the release before this one removes it", e)
 	if nodes, tuples := rig.Counts(graphstore.KindLens, graphstore.TuplePartOf); nodes != lenses || tuples != partOfs {
 		t.Errorf("the refused writes moved the lenses from %d to %d and the part_of tuples from %d to %d", lenses, nodes, partOfs, tuples)
@@ -442,7 +438,7 @@ func aFindingAskedForProjectUnderAnAuthorOnlyLensIsRefusedOn(t *testing.T, route
 	lens := rig.Invoke(rig.Spec, "trade-off", "alice", map[string]any{"visibility": graphstore.VisibilityAuthor})
 	nodes, tuples := rig.Counts(refs.BlockNodeKind, graphstore.TuplePartOf)
 	asked := "a finding asked for project under alice's author-only lens " + lens.Address
-	answer := apitest.RequireRefusedNaming(t, asked, rig.Post(apitest.NodePath(lens.Address, "findings"), map[string]any{
+	answer := apitest.RequireRefused(t, rig.Post(apitest.NodePath(lens.Address, "findings"), map[string]any{
 		"text": "Every reader would see this.", "visibility": graphstore.VisibilityProject}, "alice"),
 		http.StatusBadRequest, apicode.VisibilityWiderThanParent.V1Name(), lens.Address)
 	if !strings.HasPrefix(answer.Error, lens.Address+"#b-") {
@@ -463,5 +459,5 @@ func aFindingAskedForProjectUnderAnAuthorOnlyLensIsRefusedOn(t *testing.T, route
 func stateHistoryOf(t *testing.T, database *store.Store, address string) []graphstore.Tuple {
 	t.Helper()
 	node := testserver.StoredNodeOf(t, database, address)
-	return apitest.StateHistoryOfNode(t, database, node.Kind, node.ID)
+	return apitest.StateHistoryOfNode(t, database, node.Type.Kind(), node.ID)
 }

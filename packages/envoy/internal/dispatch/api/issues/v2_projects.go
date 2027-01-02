@@ -43,6 +43,7 @@ const (
 select ` + graphkit.NearCopyCheckColumns + `, null::text
   from near_copy_checks
  where project_key = $1
+   and kind = 'issue'
    and ($2::timestamptz is null or created_at >= $2)
    and ($3::timestamptz is null or created_at < $3)
  order by created_at, id
@@ -51,6 +52,7 @@ select ` + graphkit.NearCopyCheckColumns + `, null::text
 select count(*)
   from near_copy_checks
  where project_key = $1
+   and kind = 'issue'
    and ($2::timestamptz is null or created_at >= $2)
    and ($3::timestamptz is null or created_at < $3)`
 )
@@ -162,10 +164,6 @@ func (s *Server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *Server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
-	s.createPriorityFrom(w, r, core.V2Body[createPriorityInput](r))
-}
-
 // refused with the same code by the store itself (refusePriorityWrite).
 func (s *Server) requirePriorityV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	_, held, err := prioritystore.Read(r.Context(), s.Deps.Store.Pool, id)
@@ -180,14 +178,35 @@ func (s *Server) requirePriorityV2(w http.ResponseWriter, r *http.Request, id st
 }
 
 func (s *Server) deletePriorityV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePriorityV2(w, r, r.PathValue("id")) {
+	id := r.PathValue("id")
+	if !s.requirePriorityV2(w, r, id) {
 		return
 	}
 	actor, ok := s.RequireActor(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok {
 		return
 	}
-	s.deletePriorityAs(w, r, actor)
+	tx, err := s.Begin(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	if err := prioritystore.SetState(r.Context(), tx, id, prioritystore.StateGone, actor, s.Clock().Now().UTC()); err != nil {
+		s.RefusePriorityWrite(w, r, id, err)
+		return
+	}
+	event, err := s.AppendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityDeleted))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.Publish(r.Context(), event)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {

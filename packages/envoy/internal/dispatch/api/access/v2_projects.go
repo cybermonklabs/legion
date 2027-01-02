@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 
-	"fmt"
 	"net/http"
 	"slices"
 
@@ -23,10 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var (
-	projectKeyHeldRefusal    = apicode.Refusal{Condition: apicode.ProjectKeyHeld, Code: apicode.ProjectExists}
-	keptProjectUnseenRefusal = apicode.Refusal{Condition: apicode.KeptProjectUnseen, Code: apicode.ProjectNotFound}
-)
+var projectKeyHeldRefusal = apicode.Refusal{Condition: apicode.ProjectKeyHeld, Code: apicode.ProjectExists}
 
 const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created without " +
 	"unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, " +
@@ -150,17 +146,6 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := core.V2Body[PatchProjectV2Input](r)
-	covers, err := s.CallerProject(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if covers.Tied() && len(body.DefaultRepository) > 0 {
-		core.WriteError(w, r, apicode.ProjectScopeDeployment, fmt.Sprintf(
-			"this request's credential names %s, and a project's default_repository belongs to the deployment rather than to a project",
-			covers.Named()))
-		return
-	}
 	repo, repoNamed, err := core.ParseIssueRepo(body.DefaultRepository, "default_repository", apicode.InvalidProject)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

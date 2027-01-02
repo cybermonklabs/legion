@@ -84,6 +84,7 @@ func TestAFinishedRolesFailedClaimTellsNobodyAndHoldsNothing(t *testing.T) {
 			ctx := context.Background()
 			seedAt(t, pool, tc.root, tc.root.Phase)
 			seedAt(t, pool, tc.child, tc.child.Phase)
+			wantNotices := append(noticeRows(t, pool), tc.want...)
 
 			var log bytes.Buffer
 			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&log, nil)))
@@ -99,8 +100,8 @@ func TestAFinishedRolesFailedClaimTellsNobodyAndHoldsNothing(t *testing.T) {
 			if wantHeld := tc.child.Hold != nil; gotPhase != tc.wantPhase || (heldFrom != nil) != wantHeld {
 				t.Fatalf("after the %s's failure the child is in %s held from %v, want %s held %t", tc.role, gotPhase, heldFrom, tc.wantPhase, wantHeld)
 			}
-			if got := noticeRows(t, pool); !sameNotices(got, tc.want) {
-				t.Fatalf("notice rows = %+v, want %+v", got, tc.want)
+			if got := noticeRows(t, pool); !sameNotices(got, wantNotices) {
+				t.Fatalf("notice rows after the failed claim = %+v, want %+v", got, wantNotices)
 			}
 			line := failedClaimHeldNothing + `" issue=LEGION-209 tree=LEGION-208 role=` + string(tc.role)
 			if got := strings.Contains(log.String(), line); got != tc.logged {

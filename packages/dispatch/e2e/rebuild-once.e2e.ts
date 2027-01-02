@@ -92,7 +92,7 @@ async function breakHistory(id: string, broken: Broken): Promise<void> {
 
 async function rebuild(page: Page, id: string): Promise<void> {
   const origin = new URL(page.url()).origin;
-  const rebuilt = await page.request.post(`${origin}/api/v1/artifacts/${id}/rebuild`, {
+  const rebuilt = await page.request.post(`${origin}/api/v2/artifacts/${id}/rebuilds`, {
     data: {},
     headers: { "Content-Type": "application/json", Origin: origin },
   });

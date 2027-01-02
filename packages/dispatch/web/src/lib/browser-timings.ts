@@ -13,6 +13,7 @@ import {
   type DrawVisibility,
   type ElementPaint,
   elementDraw,
+  MARGIN_OR_PHONE_THREAD,
   untilBound,
   visible,
 } from "./browser-timing-draws";
@@ -23,6 +24,7 @@ import {
   type SendTiming,
 } from "./browser-timing-live";
 import { DISPATCH_TURN_PREFIX, dispatchId } from "./dispatch-turn-id";
+import { isPlainClick } from "./plain-click";
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 import {
   type AnsweredRequest,
@@ -118,12 +120,7 @@ function acceptPresses(entries: PerformanceEntry[]): void {
 
 function trackRoutePress(event: Event): void {
   if (!rumTracking() || !event.isTrusted) return;
-  if (
-    event instanceof MouseEvent &&
-    (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)
-  ) {
-    return;
-  }
+  if (event instanceof MouseEvent && !isPlainClick(event)) return;
   holdRoutePress({ at: event.timeStamp, path: location.pathname });
 }
 
@@ -695,7 +692,7 @@ function describeSavedRow(press: NamedWritePress, main: Element): SavedRowTarget
     }
     case TIMING_MARK.issueComment: {
       const margin =
-        press.target instanceof Element ? press.target.closest("[data-margin-sheet]") : null;
+        press.target instanceof Element ? press.target.closest(MARGIN_OR_PHONE_THREAD) : null;
       return {
         narrowedResults: (key) => `[data-issue-comment-result="${key}"]`,
         results: COMMENT_ROW,

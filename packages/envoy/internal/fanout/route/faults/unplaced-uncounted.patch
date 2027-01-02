@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
 --- a/packages/envoy/internal/fanout/route/apply.go
 +++ b/packages/envoy/internal/fanout/route/apply.go
-@@ -41,12 +41,9 @@
+@@ -42,12 +42,9 @@
  		s.addTopics(m)
  	}
  	slices.Sort(s.order)
@@ -12,16 +12,16 @@ diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/inte
 -		if i == 0 && untold(asked) {
 -			s.held.Untold++
 -		}
- 		answer, text, err := s.visible.Judge(asked)
- 		if err != nil && answer != Withheld {
- 			return Verdict{}, fmt.Errorf("route: visible judged no copy of %s at %d for %s: %w", m.Subject, m.Seq, id, err)
-@@ -59,6 +56,9 @@
+ 		judged := s.visible.Judge(asked)
+ 		switch judged.Answer {
+ 		case NotNow:
+@@ -57,6 +54,9 @@
  		case AnotherSession:
  			verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropAnotherSession})
  		case Whole, Cut:
 +			if s.held.Untold == 0 && untold(asked) {
 +				s.held.Untold++
 +			}
- 			c, err := msg.copyFor(id, r, answer == Cut, text)
+ 			c, err := msg.copyFor(id, r, judged)
  			if err != nil {
  				verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropUnreadable, Err: err})

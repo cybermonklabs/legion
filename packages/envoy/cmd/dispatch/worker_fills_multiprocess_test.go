@@ -40,7 +40,7 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 	dispatchSlots.reserve(t, 3)
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
-	options := keywordFillFailoverOptions()
+	options := keywordFillFailoverOptions(t)
 	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	a := startTaggedRole(t, database, "past-a", "api,rooms", options)
 	c := startTaggedRole(t, database, "past-c", "worker", options)
@@ -447,6 +447,9 @@ const slowAnswersRead = 800 * time.Millisecond
 func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
 	dispatchSlots.reserve(t, 1)
 	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil {
+		t.Fatalf("pause the key fill, whose batches read comment_deliveries too: %v", err)
+	}
 	textversionstest.SeedIssue(t, database)
 	before := writeKeywordFillComments(t, database, 1)
 	owesBM25Counts(t, database)
@@ -471,7 +474,7 @@ func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = answerGate.Rollback(context.Background()) }()
-	if _, err := answerGate.Exec(t.Context(), `lock table message_deliveries in access exclusive mode`); err != nil {
+	if _, err := answerGate.Exec(t.Context(), `lock table comment_deliveries in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
 	var blocker int32
@@ -483,7 +486,7 @@ func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
 		_, err := p.tryCall(http.MethodGet, "/api/v1/agents/fill-slow-answers/answers", "", http.StatusOK)
 		answer <- err
 	}()
-	pid := testwait.UntilBeforeAnswer(t, "the answers backend to queue on message_deliveries", "answers read", answer, func() (int32, bool) {
+	pid := testwait.UntilBeforeAnswer(t, "the answers backend to queue on comment_deliveries", "answers read", answer, func() (int32, bool) {
 		var pid int32
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce((select pid from pg_stat_activity
 			where datname = current_database() and split_part(application_name, ' ', 1) = 'fill-slow-answers'
@@ -526,10 +529,15 @@ func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
 //nolint:paralleltest // the SIGKILL takeover is held to keywordFillTakeOverWithin.
 func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
-	options := keywordFillFailoverOptions()
-	options.Env["DISPATCH_TEST_LEASE_INTERVAL"] = "1s"
-	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "8"
+	takeoverOptions := func(t *testing.T) dispatchOptions {
+		t.Helper()
+		options := keywordFillFailoverOptions(t)
+		options.Env["DISPATCH_TEST_LEASE_INTERVAL"] = "1s"
+		options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "8"
+		return options
+	}
 	t.Run("keyword", func(t *testing.T) {
+		options := takeoverOptions(t)
 		database := storetest.Open(t)
 		textversionstest.SeedIssue(t, database)
 		ids := writeKeywordFillComments(t, database, 4000)
@@ -556,6 +564,7 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		stopRepairBoot(t, d)
 	})
 	t.Run("BM25 counts", func(t *testing.T) {
+		options := takeoverOptions(t)
 		database := storetest.Open(t)
 		seedWorkerFills(t, database)
 		if _, err := database.Pool.Exec(t.Context(), `

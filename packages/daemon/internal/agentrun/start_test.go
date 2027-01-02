@@ -37,7 +37,7 @@ func TestSocketSaysNotOpenUntilTheConversationIsOpen(t *testing.T) {
 		if !ok || open.Conversation == "" || open.Conversation != r.daemon.last().Conversation || open.Cwd != r.settings.Directory {
 			t.Fatalf("got the line %+v, want the open conversation %+v", open, r.daemon.last())
 		}
-		if identity := r.identity(); identity.Session != open.Conversation || identity.Issue != "LEG-7" || identity.Role != "leg-7-implementer" || identity.Saved != r.settings.Saved {
+		if identity := r.identity(); identity.Session != open.Conversation || identity.Issue != "LEG-7" || identity.Role != "architect" || identity.Saved != r.settings.Saved {
 			t.Fatalf("got the identity %+v", identity)
 		}
 	})
@@ -50,6 +50,21 @@ func TestSkillsComeBeforeTheProgram(t *testing.T) {
 		want := []string{"/opt/legion/bin/activate-role", "--role", "implementer", "--host", "claude", "--target", r.agent.ConfigDir + "/skills"}
 		if got := r.host.commands[0].Argv; !slices.Equal(got, want) {
 			t.Fatalf("the first command is %q, want %q", got, want)
+		}
+	})
+}
+
+func TestAProgramThatHasTheSkillsOfItsRoleStartsWithoutAnInstaller(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.settings.SkillInstaller = ""
+		r.launch()
+		if r.daemon.last().Conversation == "" {
+			t.Fatal("the program opened no conversation")
+		}
+		if first := r.host.commands[0].Argv; !slices.Equal(first, []string{"claude-agent-acp"}) {
+			t.Fatalf("the first command is %q, want the program", first)
 		}
 	})
 }
@@ -263,7 +278,6 @@ func TestChangeWithoutTheSyncOfItsDirectoryIsDoneOnce(t *testing.T) {
 		r := newRig(t)
 		var log logged
 		r.settings.Log = slog.New(slog.NewTextHandler(&log, nil))
-		r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
 			if turn.Text() == "m1" {
@@ -280,9 +294,6 @@ func TestChangeWithoutTheSyncOfItsDirectoryIsDoneOnce(t *testing.T) {
 		}
 		if r.opened == "" {
 			t.Fatalf("the runner took a change that is on the disk for a failed one, and the agent does not start: %v", r.over())
-		}
-		if answer, may := r.startTask().(launcherwire.MayStart); !may {
-			t.Fatalf("the launch is on the disk, and the agent got the answer %+v", answer)
 		}
 		r.turn("m1", "m1").next()
 		if answer, busy := r.turn("m2", "m2").next().(launcherwire.TurnBusy); !busy {

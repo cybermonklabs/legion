@@ -1,0 +1,22 @@
+{"program":"Claude Code 2.1.355","adapter":"claude-agent-acp 0.120.1 with Legion's changes","model":"claude-haiku-5-5","recorded":"2026-12-31"}
+{"ms":0.0,"launcher":"prompt","id":"p1"}
+{"ms":87.4,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":87.7,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p1"}}
+{"ms":87.7,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p1"}}
+{"ms":88.7,"launcher":"steer","id":"p2"}
+{"ms":89.8,"adapter":"answers","id":"p2","result":"injected"}
+{"ms":90.4,"launcher":"cancel"}
+{"ms":91.3,"adapter":"answers","id":"p1","result":"cancelled"}
+{"ms":91.6,"launcher":"prompt","id":"p3"}
+{"ms":95.9,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":103.2,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p2"}}
+{"ms":103.4,"claude":{"type":"command_lifecycle","state":"cancelled","command_uuid":"p2"}}
+{"ms":103.4,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p3"}}
+{"ms":110.5,"claude":{"type":"result","subtype":"error_during_execution","terminal_reason":"aborted_streaming","is_error":true,"origin":{"kind":"human"},"total_cost_usd":0.001927,"num_turns":2,"user_message_uuids":["p1"]}}
+{"ms":111.1,"claude":{"type":"command_lifecycle","state":"cancelled","command_uuid":"p1"}}
+{"ms":112.7,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p3"}}
+{"ms":117.7,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p3"]}}
+{"ms":578.1,"claude":{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"origin":{"kind":"human"},"total_cost_usd":0.002154,"stop_reason":"end_turn","num_turns":1,"user_message_uuids":["p3"]}}
+{"ms":578.7,"adapter":"answers","id":"p3","result":"end_turn"}
+{"ms":578.9,"claude":{"type":"command_lifecycle","state":"completed","command_uuid":"p3"}}
+{"ms":579.0,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}

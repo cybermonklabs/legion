@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
@@ -20,7 +21,7 @@ import (
 // the project's proven controller make each of those administrative writes.
 func TestAWorkerNeitherClosesNorReopensLegionWorkThatAPersonOrTheControllerDoes(t *testing.T) {
 	t.Parallel()
-	closed := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ childStatusRoute) {
+	closed := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ issuestatetest.ChildStatusRoute) {
 		t.Helper()
 		read.RequireIssue(t, tree.Child, "done", tree.Root)
 	}

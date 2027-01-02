@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/meaningwork"
 )
 
 type askComparisonSite struct {
@@ -35,7 +36,9 @@ func openAskComparisonDB(ctx context.Context, pg string) (askComparisonDB, error
 			return false, errors.New("open the database -pg-file names as Dispatch does: the URL or the server refused it")
 		}
 		defer database.Pool.Close()
-		return database.MeaningVectorWorkSettled(ctx)
+		return meaningwork.Settled(ctx, database.Pool, meaningwork.Conditions{
+			PartitionOwed: store.MeaningPartitionOwedSQL, PartitionMustGo: store.MeaningPartitionMustGoSQL, AwaitsGraph: store.MeaningPartitionAwaitsGraphSQL,
+		})
 	}}, nil
 }
 

@@ -58,7 +58,7 @@ func (m *ownMail) nextForHost() func() {
 }
 
 func (m *ownMail) gives(g boxGive, now time.Time) {
-	i := m.core.box.items[slices.IndexFunc(m.core.box.items, func(i *boxItem) bool { return i.key == g.key })]
+	i := m.core.box.itemAt(g.key)
 	item, isMail := Item{Mail: itemOf(i), RecordOnly: i.recordOnly, PutOffs: m.taken}, i.gap == nil && i.fault == nil
 	m.watched.opens(g.key, now)
 	m.tellHost(hostCall{give: &g, change: m.signed, do: func() { m.givesItem(g, item, isMail) }})
@@ -70,15 +70,15 @@ func itemOf(i *boxItem) *SessionItem {
 		return &SessionItem{Gap: &SessionGap{Gap: *i.gap, FollowsSlept: i.slept}}
 	case i.fault != nil:
 		return &SessionItem{Unreadable: &UnreadableSessionMessage{
-			MessageID: i.key, NewerFormat: i.fault.reason.Kind == native.RefuseKindNewerFormat, Format: i.fault.format,
+			MessageID: i.key, NewerFormat: i.fault.reason.Kind == native.RefuseKindNewerFormat, Format: i.fault.format, Mail: *i.copy,
 		}}
 	}
 	envelope, _ := listenerwire.DecodeEnvelope([]byte(i.copy.Body))
-	return &SessionItem{Message: &SessionMessage{Mail: *i.copy, Envelope: envelope}}
+	return &SessionItem{Message: &SessionMessage{Mail: *i.copy, Envelope: envelope, GivenAt: i.givenAt, CIEvent: i.event}}
 }
 
 func (m *ownMail) givesItem(g boxGive, item Item, isMail bool) {
-	said := false
+	said, isOrdinary := false, item.Mail.Message == nil || item.Mail.Message.GivenAt == 0
 	answers := func(a Answer, take func(isPutOff bool)) uint64 {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -87,7 +87,7 @@ func (m *ownMail) givesItem(g boxGive, item Item, isMail bool) {
 		}
 		said = true
 		isPutOff := a == NotNow || !isMail && !a.handled
-		if isPutOff {
+		if isPutOff && isOrdinary {
 			m.putOffs++
 		}
 		m.inbox = append(m.inbox, func() { take(isPutOff) })
@@ -97,27 +97,32 @@ func (m *ownMail) givesItem(g boxGive, item Item, isMail bool) {
 	var err error
 	m.s.callsHost("Give", func() {
 		err = m.host.Give(m.s.ctx, item, func(a Answer) uint64 {
-			return answers(a, func(isPutOff bool) { m.isAnswered(g, a, isPutOff) })
+			return answers(a, func(isPutOff bool) { m.isAnswered(g, a, isPutOff, isOrdinary) })
 		})
 	})
 	failed := false
 	if err != nil {
 		answers(NotNow, func(bool) {
 			failed = true
-			m.watched.putsOff(g.key, m.now())
-			m.taken++
+			m.putsOff(g, isOrdinary, m.now())
 		})
 	}
 	m.post(func() { m.core.box.gave(g.key, g.given, failed, m.now()) })
 }
 
-func (m *ownMail) isAnswered(g boxGive, a Answer, isPutOff bool) {
+func (m *ownMail) putsOff(g boxGive, isOrdinary bool, now time.Time) {
+	m.watched.putsOff(g.key, now)
+	if isOrdinary {
+		m.taken++
+	}
+}
+
+func (m *ownMail) isAnswered(g boxGive, a Answer, isPutOff, isOrdinary bool) {
 	word, now := boxNever, m.now()
 	switch {
 	case isPutOff:
 		word = boxNotNow
-		m.taken++
-		m.watched.putsOff(g.key, now)
+		m.putsOff(g, isOrdinary, now)
 	case a.handled:
 		word = boxHandled
 	}
