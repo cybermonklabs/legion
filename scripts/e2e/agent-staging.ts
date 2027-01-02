@@ -25,6 +25,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts read ISSUE starts|reports|daemon
   agent-staging.ts read ISSUE records CLAIM
   agent-staging.ts project roles [set [ROLE...] [--lose ISSUE]|immovable ROLE...]
+  agent-staging.ts project backend [ROLE PROGRAM]
   agent-staging.ts --self-test
 
 scripts/e2e/docs/agent-staging.md says what each word does and what it prints.`;
@@ -503,7 +504,10 @@ type PodItem = {
     labels?: Record<string, string>;
     deletionTimestamp?: string;
   };
-  spec?: { nodeName?: string };
+  spec?: {
+    nodeName?: string;
+    containers?: { name: string; command?: string[]; args?: string[] }[];
+  };
   status?: {
     podIP?: string;
     phase?: string;
@@ -779,6 +783,9 @@ function processesIn(text: string): Process[] {
   });
 }
 
+// Processes that serve an agent program and are no program: they are not counted as one.
+const helpers = ["envoy-agent", "legion-toolwrap", "legion-toolreap"];
+
 function programsIn(processes: Process[]) {
   const agents = new Map<string, Process[]>();
   for (const each of processes)
@@ -786,7 +793,7 @@ function programsIn(processes: Process[]) {
   return [...agents].map(([agent, own]) => {
     const below = (parent: number): Process[] => own.filter((each) => each.parent === parent);
     const tops = own.filter(
-      (each) => each.name !== "envoy-agent" && !own.some(({ pid }) => pid === each.parent)
+      (each) => !helpers.includes(each.name) && !own.some(({ pid }) => pid === each.parent)
     );
     const claude = own.some((each) => each.claude);
     const leadsToOmp = (each: Process): boolean =>
@@ -820,12 +827,16 @@ function programsIn(processes: Process[]) {
 }
 
 const adapter = "/claude-agent-acp/dist/index.js";
+// The program of a role on the backend legion (INFRA-9156 contract C4): the role's container runs
+// `legion-harness executor`, which runs the tools, and the central harness runs the model.
+const harnessProgram = "legion-harness";
 type Program = {
   agent: string;
   role: string;
   generation: number | null;
   way: "v1" | "v2";
   claude: boolean;
+  harness: boolean;
   pids: number[];
 };
 function startedIn(processes: Process[]): Program[] {
@@ -835,17 +846,20 @@ function startedIn(processes: Process[]): Program[] {
       .flatMap((each) => (["claude", "omp"].includes(each.name) ? [each] : below(each)));
   return processes.flatMap((top) => {
     const relayed = top.word.endsWith(adapter);
-    if (top.agent === "" || (!relayed && top.word !== "worker-shim")) return [];
-    const found = below(top);
-    if (!relayed && found.length === 0) return [];
+    const harness = top.name === harnessProgram && top.word === "executor";
+    const own = relayed || harness;
+    if (top.agent === "" || (!own && top.word !== "worker-shim")) return [];
+    const found = harness ? [] : below(top);
+    if (!own && found.length === 0) return [];
     const { agent, role, generation } = top;
     return {
       agent,
       role,
       generation,
-      way: relayed ? "v2" : "v1",
+      way: own ? "v2" : "v1",
       claude: relayed || found.some(({ name }) => name === "claude"),
-      pids: [...(relayed ? [top.pid] : []), ...found.map(({ pid }) => pid)],
+      harness,
+      pids: [...(own ? [top.pid] : []), ...found.map(({ pid }) => pid)],
     };
   });
 }
@@ -976,10 +990,11 @@ async function readTalks(wanted: Wanted[]) {
 
 async function startsOf(issue: string) {
   const { claims, pods } = await agentsOf(issue);
+  const harness = historyReader();
   const startsAt = async (pod: Pod) => {
     const starts = startsIn(pod.uid, issue, claims, await programsOf(pod));
     const wanted = starts.map(({ claim: { session, sessionFile = "" }, program }): Wanted => {
-      if (session === "") return { glob: "", file: "" };
+      if (session === "" || program.harness) return { glob: "", file: "" };
       if (!program.claude) return { glob: "", file: sessionFile };
       const home = `${stateDir.slice(1)}/${program.agent}/claude/projects`;
       return { glob: `${home}/*/${session}.jsonl`, file: "" };
@@ -988,6 +1003,14 @@ async function startsOf(issue: string) {
     const talks: ({ first: string; entries: number } | null)[] = JSON.parse(
       await inPod(pod, "bun", "-e", read)
     );
+    // The harness's log of a session has no IDs: first is the time of its first event.
+    for (const [at, { claim, program }] of starts.entries())
+      if (program.harness && claim.session !== "") {
+        if (!harness)
+          throw new Error(`LEGION_HARNESS_BIN names no central harness to read ${claim.token}`);
+        const events = await harness(claim.session);
+        talks[at] = events?.[0] ? { first: events[0].at, entries: events.length } : null;
+      }
     return starts.map(({ start, claim }, at) => ({
       ...start,
       conversation: talks[at] && { id: claim.session, ...talks[at] },
@@ -1156,6 +1179,222 @@ function conversationIn(files: [string, string][]): Line[] {
   return lines;
 }
 
+// The conversation of a role on the backend legion is the log of its session in the central harness
+// (INFRA-9156), not a file of the pod. AGENT_STAGING_HARNESS selects the harness's pods by label in
+// the namespace. Their container roles runs `legion-harness roles`, and the reading starts a gateway
+// on the same log there, as an operator, which answers `_dev.theorem.legion/history` page by page.
+type HarnessItem = {
+  type?: string;
+  role?: string;
+  content?: string | { text?: string }[];
+  call_id?: string;
+  name?: string;
+  arguments?: string;
+};
+type HarnessEvent = {
+  seq: number;
+  kind: string;
+  at: string;
+  body?: {
+    items?: HarnessItem[];
+    call_id?: string;
+    result?: { content?: { text?: string }[] };
+  };
+};
+type HarnessPage = { events: HarnessEvent[]; next: number };
+type History = (session: string) => Promise<HarnessEvent[] | null>;
+const harnessReader = "agent-staging@staging.invalid";
+const sessionPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+
+// The inputs of a session are messages, its model's replies answers and calls, and its tools'
+// results results. A call's text is its arguments as JSON, as Claude Code's is its input.
+function harnessLines(events: HarnessEvent[]): Line[] {
+  const tools = new Map<string, string>();
+  const lines: Line[] = [];
+  for (const { seq, kind, at: written, body } of events) {
+    const ms = Date.parse(written.replace(/(\.\d{3})\d+/, "$1"));
+    const at = Number.isNaN(ms) ? null : ms / 1000;
+    if (kind === "tool_result") {
+      const id = body?.call_id ?? "";
+      const text = (body?.result?.content ?? []).map((piece) => piece.text ?? "").join("\n");
+      lines.push({ at, id, kind: "result", name: tools.get(id) ?? "", text });
+      continue;
+    }
+    if (kind !== "input" && kind !== "model_reply") continue;
+    for (const item of body?.items ?? [])
+      if (kind === "model_reply" && item.type === "function_call") {
+        const id = item.call_id ?? "";
+        const name = item.name ?? "";
+        tools.set(id, name);
+        let text = JSON.stringify(item.arguments ?? "");
+        try {
+          text = JSON.stringify(JSON.parse(item.arguments ?? ""));
+        } catch {}
+        lines.push({ at, id, kind: "call", name, text });
+      } else if (item.type === "message" && (kind === "input" || item.role === "assistant")) {
+        const parts =
+          typeof item.content === "string" ? [{ text: item.content }] : (item.content ?? []);
+        const said = kind === "input" ? "message" : "answer";
+        for (const { text } of parts)
+          if (text !== undefined) lines.push({ at, id: String(seq), kind: said, name: "", text });
+      }
+  }
+  return lines;
+}
+
+// Every event of one session: a page holds at most 500 from `from` on, and `next` is where the next
+// page starts, or 0 at the head of the log. null: the harness holds no such session.
+async function historyOf(
+  page: (from: number) => Promise<HarnessPage | null>
+): Promise<HarnessEvent[] | null> {
+  const events: HarnessEvent[] = [];
+  for (let from = 1; from !== 0; ) {
+    const got = await page(from);
+    if (!got) {
+      if (from === 1) return null;
+      throw new Error(`the harness lost the session after page ${from}`);
+    }
+    const { events: more, next } = got;
+    if (next !== 0 && next <= from)
+      throw new Error(`the harness names page ${next} after page ${from}`);
+    events.push(...more);
+    from = next;
+  }
+  return events;
+}
+
+// The answer to the history request among the messages that `legion-harness client` prints: a
+// page, or null when the harness refuses it as a session that it does not hold. Any other answer,
+// such as another refusal or none, is an error.
+function pageIn(printed: string): HarnessPage | null {
+  const lines = printed.split("\n");
+  for (const line of lines.toReversed()) {
+    let message: { result?: unknown; error?: { data?: { code?: unknown } } } | null = null;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (message?.error?.data?.code === "session_not_found") return null;
+    const page = (message?.result ?? message) as Partial<HarnessPage> | null;
+    if (Array.isArray(page?.events) && Number.isSafeInteger(page.next) && (page.next ?? -1) >= 0)
+      return page as HarnessPage;
+  }
+  const said = lines.filter((line) => line.trim() !== "").slice(-3);
+  throw new Error(
+    `the harness did not answer the reading of the history: ${said.join(" | ").slice(0, 600)}`
+  );
+}
+
+// The central harness on the machine of this run, as agent-system.ts names it to its command: the
+// harness's program, and the files of its log, its models and its agents.
+const harnessSettings = [
+  "LEGION_HARNESS_BIN",
+  "LEGION_HARNESS_DSN_FILE",
+  "LEGION_HARNESS_MODELS_FILE",
+  "LEGION_HARNESS_AGENTS_DIR",
+];
+
+// The command that reads the harness's log: the harness's own program as the client of a gateway on
+// the client's standard input, on the same log, as an operator. The client prints each message that
+// it reads and ends with 1 on a refusal; the shell keeps what it printed. null: no harness is named.
+function gatewayOf(env: Record<string, string | undefined>): string[] | null {
+  const [program, dsn, models, agents] = harnessSettings.map((name) => env[name] ?? "");
+  if ([program, dsn, models, agents].every((value) => value === "")) return null;
+  const unset = harnessSettings.filter((name) => !env[name]);
+  if (unset.length > 0) throw new Error(`the central harness is named without ${unset.join(", ")}`);
+  const actor = ["--stdio-actor", `person:${harnessReader}`, "--operator", harnessReader];
+  const log = ["--postgres-dsn-file", dsn, "--models-file", models, "--agents-dir", agents];
+  const reader = [program, "gateway", "--stdio", ...actor, ...log];
+  const agent = reader.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ");
+  const client = [program, "client", "--legion", "--agent", agent];
+  return ["sh", "-c", '"$@" 2>&1; echo "exit $?"', "sh", ...client];
+}
+
+function historyReader(env: Record<string, string | undefined> = process.env): History | null {
+  const gateway = gatewayOf(env);
+  if (!gateway) return null;
+  return async (session) => {
+    if (!sessionPattern.test(session)) throw new Error(`${session} is no session of the harness`);
+    return historyOf(async (from) => {
+      const asked = JSON.stringify({ sessionId: session, from, to: Number.MAX_SAFE_INTEGER });
+      return pageIn(await run([...gateway, `_dev.theorem.legion/history ${asked}`]));
+    });
+  };
+}
+
+// The sessions of a role: those of its launches, and while none of them runs, those of its claims
+// too. While the daemon cannot answer, Dispatch's sessions alone, if it has any.
+async function roleSessions(
+  work: Workflow,
+  agents: string[],
+  claimed: () => Promise<string[]>
+): Promise<string[]> {
+  const { all, runs } = sessionsOf(work, agents);
+  const more = runs
+    ? []
+    : await claimed().catch((error) => {
+        if (all.length === 0) throw error;
+        return [];
+      });
+  return [...new Set([...all, ...more])];
+}
+
+// A store of conversations: for each session that it is asked for, the session's lines, or null
+// when the store does not hold it.
+type Store = (sessions: string[]) => Promise<(Line[] | null)[]>;
+
+// Each session of a role is read where it is: Claude Code's files of the role's agents on the pod's
+// disk, then Oh My Pi's stored sessions, then the central harness's log. Each store is asked only
+// for the role's sessions that no store before it holds. The role's backend is not asked, so a role
+// that moved to another backend is read on both, also while the daemon is down.
+async function conversationFrom(disk: [string, string][], sessions: string[], stores: Store[]) {
+  let rest = sessions.filter(
+    (session) => !disk.some(([path]) => path.endsWith(`/${session}.jsonl`))
+  );
+  const parts = disk.length > 0 ? [conversationIn(disk)] : [];
+  for (const store of stores) {
+    if (rest.length === 0) break;
+    const asked = rest;
+    const found = await store(asked);
+    parts.push(...found.filter((lines): lines is Line[] => lines !== null));
+    rest = asked.filter((_, at) => found[at] === null);
+  }
+  return {
+    lines: parts.length === 1 ? parts[0] : inOrder(parts),
+    read: parts.length,
+    missing: rest,
+  };
+}
+
+async function storedOf(pod: Pod, sessions: string[], why: string[]): Promise<(Line[] | null)[]> {
+  const read = `${sessionsDatabase}\nawait (${readStored})(${JSON.stringify(sessions)})`;
+  const texts: (string | null)[] | null = await inPod(pod, "bun", "-e", read).then(
+    JSON.parse,
+    (error) => {
+      if (!`${error}`.includes("no process names the database")) throw error;
+      why.push("no process of the pod names the database of Oh My Pi");
+      return null;
+    }
+  );
+  return sessions.map((_, at) => {
+    const text = texts?.[at];
+    return text ? storedIn(text) : null;
+  });
+}
+
+async function loggedOf(sessions: string[], why: string[]): Promise<(Line[] | null)[]> {
+  const history = historyReader();
+  if (!history) {
+    why.push("LEGION_HARNESS_BIN does not name a central harness, so nobody asked one");
+    return sessions.map(() => null);
+  }
+  const logs = await Promise.all(
+    sessions.map((session) => (sessionPattern.test(session) ? history(session) : null))
+  );
+  return logs.map((events) => events && harnessLines(events));
+}
+
 async function readStored(sessions: string[]) {
   let sql: InstanceType<typeof Bun.SQL> | undefined;
   const named = (text: string) => {
@@ -1195,7 +1434,7 @@ async function readStored(sessions: string[]) {
           await sql`select path from public.omp_session_files
             where right(path, ${name.length}) = ${name} order by mtime_ms desc, path`
         ));
-      if (text) texts.push(text);
+      texts.push(text ?? null);
     }
     console.log(JSON.stringify(texts));
   } catch (error) {
@@ -1411,7 +1650,11 @@ async function configOfDaemon(): Promise<ConfigMap> {
   return JSON.parse(await kubectl("get", "configmap", name, ...shown));
 }
 
-type Config = { acp_roles?: string[] | null; worker_backends?: Record<string, string> };
+type Config = {
+  acp_roles?: string[] | null;
+  worker_backends?: Record<string, string>;
+  harness?: unknown;
+};
 function rolesIn(text: string): string[] {
   return (Bun.YAML.parse(text) as Config).acp_roles ?? [];
 }
@@ -1421,13 +1664,27 @@ function immovable(text: string, roles: string[]): string[] {
   return roles.filter((role) => !["claude", "omp"].includes(programs[role] ?? "omp"));
 }
 
+// The backends on which the daemon starts a role of acp_roles: Claude Code and Oh My Pi
+// (checkACPRoles, packages/daemon/internal/config/acproles.go), and the Go harness, legion, which
+// also needs the setting harness: (INFRA-9156 contract C1). The daemon runs a role on legion only
+// this way, through the central harness and never through Legion's launcher.
+const acpBackends = ["claude", "omp", "legion"];
+
 const ownLine = " # agent-staging";
+// A role comes into the list only when immovable lets it move, and a role on legion stays in it.
 function withRoles(text: string, roles: string[]): string {
-  const other = immovable(text, roles);
+  const { acp_roles: now, worker_backends: programs = {} } = Bun.YAML.parse(text) as Config;
+  const other = immovable(
+    text,
+    roles.filter((role) => !(now ?? []).includes(role))
+  );
   if (other.length > 0)
     throw new Error(
       `the launcher cannot run the program of ${other.join(", ")}, so it cannot move`
     );
+  const kept = (now ?? []).filter((role) => programs[role] === "legion" && !roles.includes(role));
+  if (kept.length > 0)
+    throw new Error(`${kept.join(", ")} runs on legion, which the daemon runs only in acp_roles`);
   const line = `acp_roles: [${roles.join(", ")}]`;
   const [there] = /^acp_roles:.*\n/m.exec(text) ?? [];
   const added = there === undefined || there.endsWith(`${ownLine}\n`);
@@ -1439,14 +1696,52 @@ function withRoles(text: string, roles: string[]): string {
   return next;
 }
 
-function changed(map: ConfigMap, roles: string[]): { manager: string; map: ConfigMap } {
+// The one line `  ROLE: PROGRAM` of the block worker_backends, as the deployment writes it (one
+// line for each role). Every other byte stays, so writing the old program back gives the old text.
+function withBackend(text: string, role: string, program: string): string {
+  if (!/^[a-z][a-z0-9-]*$/.test(role) || !/^[a-z][a-z0-9-]*$/.test(program))
+    throw new Error(
+      `the role ${role} or the program ${program} is not lowercase letters, digits and dashes`
+    );
+  const before = Bun.YAML.parse(text) as Config;
+  if (program === "legion" && before.harness == null)
+    throw new Error(`${configKey} has no harness setting, so the daemon refuses a role on legion`);
+  const block = /^worker_backends:\n((?:[ \t]+.*\n)*)/m.exec(text);
+  const lines = block?.[1].split("\n").slice(0, -1) ?? [];
+  const at = lines.findIndex((line) => new RegExp(`^  ${role}: *[a-z][a-z0-9-]*$`).test(line));
+  if (!block || at < 0)
+    throw new Error(
+      `worker_backends in ${configKey} has no line of its own for ${role}; only such a line is changed`
+    );
+  const acp = (before.acp_roles ?? []).includes(role);
+  if (acp && !acpBackends.includes(program))
+    throw new Error(
+      `${role} is in acp_roles, and the daemon starts such a role only on ${acpBackends.join(", ")}`
+    );
+  if (!acp && program === "legion")
+    throw new Error(`${role} is not in acp_roles, and the daemon runs a role on legion only there`);
+  lines[at] = `  ${role}: ${program}`;
+  const written = lines.map((line) => `${line}\n`).join("");
+  const next = text.replace(block[0], () => `worker_backends:\n${written}`);
+  const after = Bun.YAML.parse(next) as Config;
+  const rest = (config: Config) =>
+    JSON.stringify({ ...config, worker_backends: { ...config.worker_backends, [role]: null } });
+  if (after.worker_backends?.[role] !== program || rest(after) !== rest(before))
+    throw new Error(`the backend of ${role} cannot be written into ${configKey}`);
+  return next;
+}
+
+function changed(
+  map: ConfigMap,
+  edit: (text: string) => string
+): { manager: string; map: ConfigMap } {
   const { managedFields = [], ...metadata } = map.metadata;
   const [manager, ...others] = managedFields
     .filter((each) => each.operation === "Apply" && each.fieldsV1?.["f:data"]?.[`f:${configKey}`])
     .map((each) => each.manager);
   if (!manager || others.length > 0)
     throw new Error(`${metadata.name} has no single owner that applies ${configKey}`);
-  const data = { ...map.data, [configKey]: withRoles(map.data[configKey], roles) };
+  const data = { ...map.data, [configKey]: edit(map.data[configKey]) };
   return { manager, map: { ...map, metadata, data } };
 }
 
@@ -1460,14 +1755,19 @@ async function loseTasks(issue: string, database: string) {
   }
 }
 
-async function setRoles(roles: string[], lose?: string) {
-  const database = lose && readFileSync(required("AGENT_STAGING_DATABASE"), "utf8").trim();
-  if (database === "") throw new Error("AGENT_STAGING_DATABASE names an empty file");
-  const { manager, map } = changed(await configOfDaemon(), roles);
+// Writes the edit of legion.yaml with the field manager that applied it, and checks what is there.
+async function writeConfig(edit: (text: string) => string) {
+  const { manager, map } = changed(await configOfDaemon(), edit);
   const how = ["--server-side", "--force-conflicts", "--field-manager", manager];
   await kubectlWith(JSON.stringify(map), "apply", ...how, "--filename", "-");
   if ((await configOfDaemon()).data[configKey] !== map.data[configKey])
     throw new Error(`${map.metadata.name} does not have what was written`);
+}
+
+async function setRoles(roles: string[], lose?: string) {
+  const database = lose && readFileSync(required("AGENT_STAGING_DATABASE"), "utf8").trim();
+  if (database === "") throw new Error("AGENT_STAGING_DATABASE names an empty file");
+  await writeConfig((text) => withRoles(text, roles));
   if (!lose || !database) return turnDaemon("restart");
   try {
     await turnDaemon("stop");
@@ -1500,36 +1800,29 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       }));
     }
     case "conversation": {
-      const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
+      const [pod, work] = await Promise.all([podOf(issue), workOf(issue)]);
       const agents = agentsIn(work, role);
       const paths = agents.map((key) => `-path './${key}/claude/projects/*.jsonl'`);
-      const files = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
-      const { all, runs } = sessionsOf(work, agents);
-      const claimed = runs
-        ? []
-        : await claimsOf("--issue", issue).then(
-            (claims) => claimedBy(claims, issue, role),
-            (error) => {
-              if (all.length === 0) throw error;
-              return [];
-            }
-          );
-      const missing = [...new Set([...all, ...claimed])].filter(
-        (session) => !files.some(([path]) => path.endsWith(`/${session}.jsonl`))
-      );
-      const read = `${sessionsDatabase}\nawait (${readStored})(${JSON.stringify(missing)})`;
-      const stored: string[] =
-        missing.length === 0
-          ? []
-          : await inPod(pod, "bun", "-e", read).then(JSON.parse, (error) => {
-              if (files.length > 0 && `${error}`.includes("no process names the database"))
-                return [];
-              throw error;
-            });
-      if (files.length + stored.length === 0)
-        throw new Error(`no conversation of the ${role} is on the disk or in the database`);
-      if (stored.length === 0) return conversationIn(files);
-      return inOrder([conversationIn(files), ...stored.map(storedIn)]);
+      const disk = pod ? await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`) : [];
+      const claimed = () =>
+        claimsOf("--issue", issue).then((claims) => claimedBy(claims, issue, role));
+      const sessions = await roleSessions(work, agents, claimed);
+      const why: string[] = pod ? [] : [`${issue} has no pod`];
+      const stores: Store[] = [
+        ...(pod ? [(rest: string[]) => storedOf(pod, rest, why)] : []),
+        (rest: string[]) => loggedOf(rest, why),
+      ];
+      const { lines, read, missing } = await conversationFrom(disk, sessions, stores);
+      const because = why.length > 0 ? `; ${why.join("; ")}` : "";
+      if (read === 0)
+        throw new Error(
+          `no conversation of the ${role} is on the disk, in the database or in the central harness${because}`
+        );
+      for (const session of missing)
+        console.error(
+          `agent-staging.ts: the conversation of the ${role} leaves out session ${session}, which no store holds${because}`
+        );
+      return lines;
     }
     case "saved": {
       const pod = await podOf(issue);
@@ -1663,6 +1956,17 @@ async function call(argv: string[]): Promise<unknown> {
   if (!issue) throw new Error(usage);
   if (verb === "project") {
     const [order, ...roles] = words;
+    if (issue === "backend") {
+      if (values.lose !== undefined || ![0, 2].includes(words.length)) throw new Error(usage);
+      await ask({ verb: "about", issue: nobody });
+      if (words.length === 0) {
+        const text = (await configOfDaemon()).data[configKey];
+        return (Bun.YAML.parse(text) as Config).worker_backends ?? {};
+      }
+      const [role, program] = words;
+      await writeConfig((text) => withBackend(text, role, program));
+      return turnDaemon("restart");
+    }
     const orders = [undefined, "set", "immovable"];
     if (issue !== "roles" || !orders.includes(order)) throw new Error(usage);
     if (values.lose !== undefined) {
@@ -2165,6 +2469,21 @@ async function selfTest() {
     ],
     [[[5, 6]], [[6]], [[8, 9]], "omp", "claude-code"]
   );
+  // The executor of the Go harness runs its helpers, legion-toolreap for each generation of tools
+  // and legion-toolwrap for each call; a helper whose parent is not the agent's is no program.
+  const executor = { word: "executor", claude: false, agent: "task-2f" };
+  const helper = { ...executor, word: "" };
+  const onHarness = [
+    tree(15, 1, "legion-harness", executor),
+    tree(16, 1, "legion-toolreap", helper),
+    tree(17, 16, "legion-toolwrap", helper),
+    tree(18, 17, "bash", { ...helper, word: "-c" }),
+  ];
+  same(
+    "the Go harness's executor is the program, not its helpers",
+    programsIn(onHarness).map(({ program, pids }) => [program, pids]),
+    [["legion-harness", [15]]]
+  );
 
   const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({
     attempts: [{ definition: { role: "implementer" }, launches }],
@@ -2411,6 +2730,96 @@ async function selfTest() {
     { at: 9.5, id: "t", kind: "result", name: "Bash", text: "a" },
     { at: null, id: "5", kind: "message", name: "", text: "more" },
   ]);
+  const event = (seq: number, kind: string, body: HarnessEvent["body"]): HarnessEvent => ({
+    seq,
+    kind,
+    at: "2027-01-02T03:04:05.123456789Z",
+    body,
+  });
+  const said = (role: string, content: HarnessItem["content"]) => ({
+    type: "message",
+    role,
+    content,
+  });
+  const bashCall = (id: string, args: string) => ({
+    type: "function_call",
+    call_id: id,
+    name: "bash",
+    arguments: args,
+  });
+  const prompt = "Your turn ended, and your task is not done.";
+  const logged = [
+    event(1, "input", { items: [said("user", [{ text: "do it" }])] }),
+    event(2, "turn_started", {}),
+    event(3, "model_reply", {
+      items: [
+        { type: "reasoning" },
+        said("assistant", [{ text: "I do." }]),
+        bashCall("c1", '{"command": "ls"}'),
+        bashCall("c2", "{"),
+      ],
+    }),
+    event(4, "tool_result", {
+      call_id: "c1",
+      result: { content: [{ text: prompt }, { text: "b" }] },
+    }),
+    event(5, "input", { items: [said("developer", "more")] }),
+  ];
+  const loggedAt = Date.parse("2027-01-02T03:04:05.123Z") / 1000;
+  same("a conversation of the Go harness", harnessLines(logged), [
+    { at: loggedAt, id: "1", kind: "message", name: "", text: "do it" },
+    { at: loggedAt, id: "3", kind: "answer", name: "", text: "I do." },
+    { at: loggedAt, id: "c1", kind: "call", name: "bash", text: '{"command":"ls"}' },
+    { at: loggedAt, id: "c2", kind: "call", name: "bash", text: '"{"' },
+    { at: loggedAt, id: "c1", kind: "result", name: "bash", text: `${prompt}\nb` },
+    { at: loggedAt, id: "5", kind: "message", name: "", text: "more" },
+  ]);
+  const froms: number[] = [];
+  const pages: Record<number, HarnessPage> = {
+    1: { events: logged.slice(0, 2), next: 3 },
+    3: { events: logged.slice(2), next: 0 },
+  };
+  const history = await historyOf(async (from) => {
+    froms.push(from);
+    return pages[from];
+  });
+  same(
+    "every page of a history",
+    [froms, history.map(({ seq }) => seq)],
+    [
+      [1, 3],
+      [1, 2, 3, 4, 5],
+    ]
+  );
+  const back = await historyOf(async () => ({ events: [], next: 1 })).then(
+    () => "taken",
+    () => "refused"
+  );
+  same("a history that names a page again", back, "refused");
+  const printedPage = (result: unknown) =>
+    [
+      '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}',
+      JSON.stringify({ jsonrpc: "2.0", id: 1, result }),
+      "",
+    ].join("\n");
+  same("the page that the client prints", pageIn(printedPage(pages[1])), pages[1]);
+  same("a page alone", pageIn(JSON.stringify(pages[3])), pages[3]);
+  const pageOf = (text: string) => {
+    try {
+      return pageIn(text);
+    } catch {
+      return "refused";
+    }
+  };
+  same(
+    "a client that printed no page",
+    [
+      pageOf(printedPage({ events: [] })),
+      pageOf(printedPage({ events: [], next: -1 })),
+      pageOf(""),
+    ],
+    ["refused", "refused", "refused"]
+  );
   same(
     "the agents of a role",
     agentsIn(
@@ -2459,11 +2868,14 @@ async function selfTest() {
       tree(12, 1, "legion", { ...shim, ...other }),
       tree(13, 12, "omp", other),
       tree(14, 1, "legion", { ...shim, agent: "tester" }),
-    ]).map(({ agent, way, claude, pids }) => [agent, way, claude, pids]),
+      ...onHarness,
+      tree(19, 1, "legion-harness", { ...executor, word: "roles", agent: "tester" }),
+    ]).map(({ agent, way, claude, harness, pids }) => [agent, way, claude, harness, pids]),
     [
-      ["task-1f", "v1", true, [7]],
-      ["task-1f", "v2", true, [9, 10]],
-      ["architect", "v1", false, [13]],
+      ["task-1f", "v1", true, false, [7]],
+      ["task-1f", "v2", true, false, [9, 10]],
+      ["architect", "v1", false, false, [13]],
+      ["task-2f", "v2", false, true, [15]],
     ]
   );
 
@@ -2481,6 +2893,144 @@ async function selfTest() {
     claim("legion-t-t-1-task-1f", "implementer"),
     claim("legion-t-controller", "controller", { locator: { sandbox: { podUid: "v" } } }),
   ];
+  // The harness answers a session that it does not hold with session_not_found; another refusal,
+  // or a session that goes away between pages, is an error.
+  const refusal = (code: string) =>
+    JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32002, data: { code } } });
+  same(
+    "a session that the harness does not hold",
+    pageIn(printedPage(null) + refusal("session_not_found")),
+    null
+  );
+  same("another refusal", pageOf(`${refusal("forbidden")}\nexit 1`), "refused");
+  const gone = await historyOf(async () => null);
+  const lost = await historyOf(async (from) => (from === 1 ? pages[1] : null)).then(
+    () => "taken",
+    () => "refused"
+  );
+  same("a history of no session, and one that goes away", [gone, lost], [null, "refused"]);
+
+  const harnessBin = mkdtempSync(join(tmpdir(), "agent-staging-harness-"));
+  const program = (name: string, text: string) => {
+    writeFileSync(join(harnessBin, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+    return join(harnessBin, name);
+  };
+  const fakeHarness = program(
+    harnessProgram,
+    '[ "$1" != client ] || exec sh -c "$4"\nprintf "%s\\n" "$@"'
+  );
+  const named = (bin: string) => ({
+    LEGION_HARNESS_BIN: bin,
+    LEGION_HARNESS_DSN_FILE: "/run/it's the dsn",
+    LEGION_HARNESS_MODELS_FILE: "/run/models.yaml",
+    LEGION_HARNESS_AGENTS_DIR: "/run/agents",
+  });
+  const printedByGateway = await run([...(gatewayOf(named(fakeHarness)) ?? []), "x/y {}"]);
+  same(
+    "the gateway that reads the harness's log, through the shell",
+    printedByGateway.split("\n"),
+    [
+      ...["gateway", "--stdio", "--stdio-actor", `person:${harnessReader}`],
+      ...["--operator", harnessReader, "--postgres-dsn-file", "/run/it's the dsn"],
+      ...["--models-file", "/run/models.yaml", "--agents-dir", "/run/agents", "exit 0", ""],
+    ]
+  );
+  const oldSession = "11111111-1111-4111-8111-111111111111";
+  const newSession = "22222222-2222-4222-8222-222222222222";
+  const otherSession = "33333333-3333-4333-8333-333333333333";
+  const answering = (code: string) => program(code, `echo '${refusal(code)}'\nexit 1`);
+  const readBy = async (bin: string) => {
+    const history = historyReader(named(bin));
+    return history ? history(newSession).catch(() => "refused") : "no reader";
+  };
+  same(
+    "what the harness's client says when it ends with 1",
+    [await readBy(answering("session_not_found")), await readBy(answering("forbidden"))],
+    [null, "refused"]
+  );
+  rmSync(harnessBin, { recursive: true });
+  same("no harness is named", historyReader({}), null);
+  refused("a harness named in part", () => gatewayOf({ LEGION_HARNESS_BIN: fakeHarness }));
+
+  // A role that moved from Claude Code to the Go harness: its old session is on the disk, its new
+  // one in the central harness, and each store is asked only for the role's sessions that the stores
+  // before it do not hold. A session of another role is never asked for or read.
+  const storesAsked: string[][] = [];
+  const heldBy =
+    (held: Record<string, Line[]>): Store =>
+    async (sessions) => {
+      storesAsked.push(sessions);
+      return sessions.map((session) => held[session] ?? null);
+    };
+  const oldTalk = JSON.stringify({
+    uuid: "u1",
+    type: "user",
+    timestamp: "2027-01-02T03:00:00Z",
+    message: { content: "the old task" },
+  });
+  const oldDisk: [string, string][] = [
+    [`./task-1f/claude/projects/p/${oldSession}.jsonl`, oldTalk],
+  ];
+  const otherLine: Line = { at: 1, id: "x", kind: "message", name: "", text: "another role" };
+  const harnessHeld = heldBy({ [newSession]: harnessLines(logged), [otherSession]: [otherLine] });
+  const movedRole = await conversationFrom(
+    oldDisk,
+    [oldSession, newSession],
+    [heldBy({}), harnessHeld]
+  );
+  same(
+    "a role that moved to the Go harness is read on both, and only its own sessions",
+    [movedRole.lines.map(({ text }) => text), movedRole.missing, storesAsked],
+    [
+      ["the old task", "do it", "I do.", '{"command":"ls"}', '"{"', `${prompt}\nb`, "more"],
+      [],
+      [[newSession], [newSession]],
+    ]
+  );
+  const movedBack = await conversationFrom(oldDisk, [newSession, oldSession], [harnessHeld]);
+  same(
+    "in the order of time, whatever the order of the sessions",
+    movedBack.lines.map(({ text }) => text),
+    movedRole.lines.map(({ text }) => text)
+  );
+  const leftOut = await conversationFrom(oldDisk, [oldSession, newSession], [heldBy({})]);
+  same(
+    "a session that no store holds is named",
+    [leftOut.missing, leftOut.read],
+    [[newSession], 1]
+  );
+  const none = await conversationFrom([], [newSession], [heldBy({}), heldBy({})]);
+  same("and nothing read", [none.missing, none.read], [[newSession], 0]);
+
+  // While the daemon is down, its claims cannot be read: Dispatch's sessions are read alone, and with
+  // none of them the reading fails; a launch that runs asks no claim.
+  const down = () => Promise.reject(new Error("the daemon is down"));
+  const endedWork = launched({ agent_key: "a", session: oldSession, ended_at: "x" });
+  let claimsAsked = 0;
+  const claimsUp = async () => {
+    claimsAsked += 1;
+    return [newSession];
+  };
+  const unnamed = await roleSessions(launched({ agent_key: "a" }), ["a"], down).then(
+    () => "taken",
+    () => "refused"
+  );
+  same(
+    "the sessions of a role while the daemon is down and up",
+    [
+      await roleSessions(endedWork, ["a"], down),
+      unnamed,
+      await roleSessions(endedWork, ["a"], claimsUp),
+      await roleSessions(endedWork, ["b"], claimsUp),
+      await roleSessions(
+        launched({ agent_key: "a", session: oldSession, ended_at: null }),
+        ["a"],
+        claimsUp
+      ),
+      claimsAsked,
+    ],
+    [[oldSession], "refused", [oldSession, newSession], [newSession], [oldSession], 2]
+  );
   same(
     "the starts in a pod",
     startsIn("u", "T-1", claims, startedIn(older)).map(({ start }) => start),
@@ -2577,6 +3127,34 @@ async function selfTest() {
   same("no program is named", immovable("a: 1\n", asked), []);
   const commented = given.replace("]", "] # by hand");
   same("a comment is lost", withRoles(withRoles(commented, []), ["implementer"]), given);
+  const setting = "harness:\n  issuer: https://issuer.test\n  service_account: legion/harness\n";
+  const onLegion = given.replace("implementer: claude", "implementer: legion") + setting;
+  refused("a role on legion that leaves acp_roles", () => withRoles(onLegion, []));
+  same("a role on legion that stays", withRoles(onLegion, ["implementer"]), onLegion);
+  same(
+    "while another comes in",
+    withRoles(onLegion, ["implementer", "planner"]),
+    onLegion.replace("[implementer]", "[implementer, planner]")
+  );
+  same("is still no role that moves", immovable(onLegion, ["implementer"]), ["implementer"]);
+  same(
+    "the backend that is changed",
+    withBackend(given + setting, "implementer", "legion"),
+    onLegion
+  );
+  same("and put back", withBackend(onLegion, "implementer", "claude"), given + setting);
+  const onOmp = given.replace("implementer: claude", "implementer: omp");
+  same("an acp role on Oh My Pi", withBackend(given, "implementer", "omp"), onOmp);
+  refused("legion without a harness setting", () => withBackend(given, "implementer", "legion"));
+  refused("a role with no line of its own", () => withBackend(given + setting, "tester", "legion"));
+  refused("an acp role on a backend the daemon does not start", () =>
+    withBackend(given, "implementer", "codex")
+  );
+  const outside = `a: 1\nacp_roles: []\n${programs}${setting}`;
+  refused("legion for a role outside acp_roles", () =>
+    withBackend(outside, "implementer", "legion")
+  );
+  refused("a program that is no name", () => withBackend(given, "implementer", "a b"));
   refused("a list on more lines", () => withRoles(`acp_roles:\n  - implementer\n${programs}`, []));
 
   const field = (manager: string, operation: string, key = configKey) => ({
@@ -2589,12 +3167,13 @@ async function selfTest() {
     data: { [configKey]: given, other: "x" },
   });
   const owners = [field("x", "Update"), field("y", "Apply", "other"), field("z", "Apply")];
-  same("the write of the owner", changed(map(...owners), []), {
+  const asRoles = (roles: string[]) => (text: string) => withRoles(text, roles);
+  same("the write of the owner", changed(map(...owners), asRoles([])), {
     manager: "z",
     map: { metadata: { name: "c" }, data: { [configKey]: taken, other: "x" } },
   });
-  refused("a setting without an owner", () => changed(map(owners[0]), []));
-  refused("a setting with two", () => changed(map(...owners, field("w", "Apply")), []));
+  refused("a setting without an owner", () => changed(map(owners[0]), asRoles([])));
+  refused("a setting with two", () => changed(map(...owners, field("w", "Apply")), asRoles([])));
   if (faults > 0) process.exit(1);
   console.log("ok self-test");
   process.exit(0);

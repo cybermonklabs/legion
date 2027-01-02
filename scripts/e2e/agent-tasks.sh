@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # One case of "a message and a task reach a real agent once" on staging.
 #
-#   agent-tasks.sh --program claude-code --case CASE --spec-file FILE --run-dir DIR
+#   agent-tasks.sh --program claude-code|legion-harness --case CASE --spec-file FILE --run-dir DIR
 #   agent-tasks.sh --self-test
 #
 # CASE is killed-before, killed-after, launcher-killed, one-message, ten-pods, no-report, task-start, busy, busy-held,
 # next-task, told-by-others, cancelled, pause or pause-kept; the guide scripts/e2e/docs/agent-tasks.md says what each
 # does. task-start stops the daemon of the project, and pause and pause-kept pause the project, so each of them must be
-# the only run there. Only the conversations of Claude Code can be read.
+# the only run there. Only the conversations of Claude Code and of the Go harness (legion-harness) can be read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -306,6 +306,10 @@ end_case() {
   exit "$status"
 }
 
+# readable PROGRAM: the judges read the conversations of Claude Code and of the Go harness, whose calls of dispatch have the
+# same shape: a call with the argument command, and its result.
+readable() { case $1 in claude-code | legion-harness) ;; *) return 1 ;; esac; }
+
 self_test() {
   local work faults=0 one
   work=$(mktemp -d)
@@ -563,6 +567,9 @@ self_test() {
     'the second task was launched in the pause|UNKNOWN the end of the pause was ignored, and the judge did not say that the task did not start: the second task was launched in the pause' 'UNKNOWN x|UNKNOWN x'; do
     [ "$(judged_kept "${other%%|*}")" = "${other#*|}" ] || { printf 'FAIL self-test judged_kept of "%s"\n' "${other%%|*}" >&2; faults=1; }
   done
+  local readings
+  readings=$(for each in claude-code legion-harness omp codex legion-harness-x '' 'claude-code, legion-harness'; do readable "$each" && printf y || printf n; done)
+  [ "$readings" = yynnnnn ] || { printf 'FAIL self-test the programs whose conversations can be read: want yynnnnn, got %s\n' "$readings" >&2; faults=1; }
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -585,7 +592,7 @@ case $case in
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
-[ "$program" = claude-code ] || unknown "only the conversations of claude-code can be read, not those of $program"
+readable "$program" || unknown "only the conversations of claude-code and legion-harness can be read, not those of $program"
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
 self_test >/dev/null || unknown "the judges do not see their own faults"
 

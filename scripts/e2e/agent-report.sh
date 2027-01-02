@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # One case of "a report arrives once" on staging, with a real agent.
 #
-#   agent-report.sh --program claude-code|omp --case CASE [--control CONTROL] --spec-file FILE --run-dir DIR
+#   agent-report.sh --program claude-code|omp|legion-harness --case CASE [--control CONTROL] --spec-file FILE --run-dir DIR
 #   agent-report.sh --self-test
 #
-# The name after --program must be the program that the implementer runs: only the conversations of Claude Code and Oh My
-# Pi can be read. CASE is through or other, the two controls, or lost-answer, killed, killed-daemon-down,
-# killed-launcher, refused, replaced, lost-disk-counted, lost-disk, lost-disk-unread, no-answer or no-answer-pull; the
-# guide scripts/e2e/docs/agent-report.md says what each does. With CONTROL the run plants the fault of that name in the
-# case, and passes when the judge sees it. AGENT_REPORT_HOLD is the seconds of the fault, of the watch after a lost pod, or
-# of the watch after a save that gets no final answer.
+# The name after --program must be the program that the implementer runs: only the conversations of Claude Code, of Oh
+# My Pi and of the Go harness (legion-harness) can be read. CASE is through or other, the two controls, or lost-answer,
+# killed, killed-daemon-down, killed-launcher, refused, replaced, lost-disk-counted, lost-disk, lost-disk-unread,
+# no-answer or no-answer-pull; the guide scripts/e2e/docs/agent-report.md says what each does. With CONTROL the run
+# plants the fault of that name in the case, and passes when the judge sees it. AGENT_REPORT_HOLD is the seconds of the
+# fault, of the watch after a lost pod, or of the watch after a save that gets no final answer.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -293,6 +293,9 @@ judge_planted() {
   esac
 }
 
+# readable PROGRAM: agent-staging.ts reads the conversations of Claude Code, of Oh My Pi and of the Go harness.
+readable() { case $1 in claude-code | omp | legion-harness) ;; *) return 1 ;; esac; }
+
 self_test() {
   local faults=0 each
   work=$(mktemp -d)
@@ -480,6 +483,7 @@ self_test() {
   same "Claude Code" "$(program_in 'b a' <<<"[$codex,$claude,$other]")" claude-code
   same "another program" "$(program_in 'b' <<<"[$codex,$claude]")" codex
   same "no program" "$(program_in 'b' <<<"[$claude]")" ''
+  same "the programs whose conversations can be read" "$(for each in claude-code omp legion-harness codex legion-harness-x '' 'claude-code, omp'; do readable "$each" && printf y || printf n; done)" yyynnnn
   said() { jq -cn --arg kind "$1" --arg id "$2" --arg text "$3" '{$kind, $id, $text}'; }
   local ask refusal='A report that you saved was refused. The answer has the status 400: {"code":"X"}'
   ask=$(said call 1 '{"command":"dispatch task start"}')
@@ -702,10 +706,7 @@ case "$case $planted" in
   *) unknown "control '$planted' of the case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
-case $program in
-  claude-code | omp) ;;
-  *) unknown "only the conversations of claude-code and omp can be read, not those of $program" ;;
-esac
+readable "$program" || unknown "only the conversations of claude-code, omp and legion-harness can be read, not those of $program"
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
 hold=${AGENT_REPORT_HOLD:-$hold}
 
