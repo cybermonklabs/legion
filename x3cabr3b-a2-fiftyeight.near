@@ -5,7 +5,7 @@ file made-level.py 4b3710213f12a575523e0793b71ea0dc94623def134143304d7622b8f7c80
 file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
 file words2.py 340168ee7799fdb75af549f9920f7eec604847ec1d3b484df7d6f1b288266bca
 file docs-8651.sql d6cdb89639146f5a42e8e5beba2c882c59a14d857111767e68a093780190b0c6
-file words-hits17.py cb99fc7de766272995882f927972899752e702b98213528bfe3ae0633a152b8b
+file words-hits18.py b16634344cdf5f2cf57dde64fd8521bb5c68c590a44253966d3602e454a27ce9
 file made-words.json cf6eb2fcf109276df84a4c8257e148dc0f34f51f85bc5fd3735188d06abfc9f6
 file a543-new-words-documents.sql 83d6841c0371ad78012dab67cdcd6d222d87f2124ef97c07017bcc439e79d7dc
 file a543-new-documents-list.sql 74f0c9284ff4366406282d0bb8c2ac2e134f69191753940c82ee873ec59074f8
@@ -18,4 +18,4 @@ step script prepare-a.py prepare db=z_own_ends
 step script made-level.py level db=z_own_ends
 step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
 step script server187.py is is=18.7 db=z_own_ends
-step script words2.py group db=z_own_ends places=yes table=z_places.documents rule=three final=b more=VFHGP forms=BF skip=lists,made aims=1 five=1 early=words-hits17.py head=a543- part=grouprule limit=300 load=F passes=1 opens=2:40,10:120,30:248,60:344,180:568,360:760,720:920,1080:1104,1440:1328
+step script words2.py fiftyeight db=z_own_ends places=yes table=z_places.documents rule=three final=b more=VFHGP forms=BF skip=lists,made aims=1 five=1 early=words-hits18.py head=a543- part=speed limit=300 load=F passes=3 opens=2:40,10:120,30:248,60:344,180:568,360:760,720:920,1080:1104,1440:1328 sides=SB sets=none
