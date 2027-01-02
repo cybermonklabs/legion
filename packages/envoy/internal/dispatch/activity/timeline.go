@@ -95,7 +95,9 @@ type TimelineBucket struct {
 // TimelineMark is one event of an issue in the window: its identity, when it happened, the bucket
 // it falls in, its kind, the words beside it and the address a reader opens. Href is null for an
 // event that Dispatch draws without a link. Label holds at most TimelineMarkLabelRunes characters,
-// and Truncated says that the words were longer and were cut.
+// and Truncated says that the words were longer and were cut. Author is who did it, read from
+// Dispatch's own record under the issue page's access rule: a person's name, or an agent's role;
+// never an address. It is null when the record names nobody the viewer may see.
 type TimelineMark struct {
 	ID        string    `json:"id"`
 	At        time.Time `json:"at"`
@@ -104,6 +106,7 @@ type TimelineMark struct {
 	Label     string    `json:"label"`
 	Href      *string   `json:"href"`
 	Truncated bool      `json:"truncated"`
+	Author    *string   `json:"author"`
 }
 
 // TimelineMarkLabelRunes is the most characters the label of a mark holds, as the prototype's
