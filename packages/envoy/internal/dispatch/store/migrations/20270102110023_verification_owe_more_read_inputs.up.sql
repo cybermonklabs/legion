@@ -116,7 +116,7 @@ begin
       select h.repo, h.number from heads e join pull_request_heads h on lower(h.repo) = e.repo and h.head_sha = e.head_sha
       union
       select h.repo, h.number from heads e join pull_request_heads h on h.head_sha = e.head_sha
-      where lower(h.read_via) = e.repo or e.repo like 'id:%' and e.repo = 'id:' || ci_evidence_repository_id(h.repo)
+      where lower(h.read_via) = e.repo
       union
       select f.repo, f.number from heads e join pull_request_former_heads f on f.head_sha = e.head_sha
       left join pull_request_heads h on h.repo = f.repo and h.number = f.number
