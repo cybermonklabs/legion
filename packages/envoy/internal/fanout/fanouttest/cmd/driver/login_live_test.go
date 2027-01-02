@@ -68,6 +68,7 @@ func (s *servers) startsAuth(keys testnats.CalloutKeys) {
 		"BROKER_SIGNIN_CLIENT_ID=example-client",
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE="+file("sign-in", "example"),
 		"BROKER_SIGNIN_DOMAIN=example.com",
+		"BROKER_TRUSTED_PROXY_HEADER=X-Forwarded-For",
 		"BROKER_K8S_OIDC_ISSUER="+cluster.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE="+registerAudience,
 		"BROKER_EXCHANGE_K8S_AUDIENCE="+exchangeAudience,
@@ -109,7 +110,7 @@ func (s *servers) startsAuth(keys testnats.CalloutKeys) {
 	}
 	address := says("broker listening").Addr
 	says("broker: the NATS auth service is answering")
-	s.login = []string{"-auth=http://" + address,
+	s.login = []string{"-auth=http://" + address, "-auth-proxy-header=X-Forwarded-For",
 		"-pod-token=" + file("pod", token(podAccount, "0b3c9f0e-5d0a-4a1e-9a55-3f0f4b5f8c11", registerAudience, exchangeAudience)),
 		"-registrar-token=" + file("registrar", token(registrarAccount, "c4d2e7a8-1b6f-4c3d-a7e9-5f8b0a2c6d14", registerAudience))}
 }

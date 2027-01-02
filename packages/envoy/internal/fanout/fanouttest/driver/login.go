@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -26,8 +28,32 @@ import (
 // Login is how the sessions sign in at the real auth service. Auth is its address. Pod is the file with the token of
 // one pod, which each session shows for its own. Registrar is the file with the token of an account that may register
 // sessions for that pod. Where it is empty, the sessions are registered already.
+//
+// The auth service gives the tokens of one address out slowly. ProxyHeader is the header in which it reads the address
+// of a caller behind a proxy. With it, each session names an address of its own, as if each had its own machine.
 type Login struct {
-	Auth, Pod, Registrar string
+	Auth, Pod, Registrar, ProxyHeader string
+}
+
+type ownAddress struct {
+	header, address string
+	to              http.RoundTripper
+}
+
+func (o ownAddress) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set(o.header, o.address)
+	return o.to.RoundTrip(r)
+}
+
+func (l *Login) http(session string) *http.Client {
+	client := cipherclient.HTTPClient()
+	if l.ProxyHeader != "" {
+		name := sha256.Sum256([]byte(session))
+		address := netip.AddrFrom16([16]byte(append([]byte{0xfd}, name[:15]...)))
+		client.Transport = ownAddress{l.ProxyHeader, address.String(), cmp.Or(client.Transport, http.DefaultTransport)}
+	}
+	return client
 }
 
 const (
@@ -80,7 +106,7 @@ func (l *Login) register(ctx context.Context, session string) error {
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(registrar)))
-	response, err := cipherclient.HTTPClient().Do(request)
+	response, err := l.http(session).Do(request)
 	if err != nil {
 		return err
 	}
@@ -108,7 +134,7 @@ func (s *session) signsIn(ctx context.Context) (*signIn, error) {
 	}
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(s.d.cfg.Login.Auth), Key: key, Subject: cipherclient.NewProjectedToken(s.d.cfg.Login.Pod),
-		Session: s.name, Paths: []string{"legacy", nativePath}, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: s.d.log,
+		Session: s.name, Paths: []string{"legacy", nativePath}, NoLauncherCredential: true, HTTP: s.d.cfg.Login.http(s.name), Log: s.d.log,
 	})
 	if err != nil {
 		return nil, err

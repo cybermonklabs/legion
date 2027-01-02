@@ -1,14 +1,20 @@
 package driver
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
@@ -63,54 +69,189 @@ func TestTheRecordIsWholeOnceEndHasAnswered(t *testing.T) {
 	}
 }
 
-func TestTheRecordSaysWhichGapCameWhichWayAndEachNumberOfAMessage(t *testing.T) {
+func TestASessionThatEndsAndComesAgainInOneMomentIsHere(t *testing.T) {
+	d, err := New(Config{Servers: []string{"nats://127.0.0.1:1"}, Sessions: 20, Out: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Come(0); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range d.sessions {
+		s.changes = []change{{list: fanouttest.ReplayList{Kind: fanouttest.OwnEndKind}}, {list: fanouttest.ReplayList{Topics: []string{"notifications.ci.failure"}}}}
+	}
+	if err := d.Play(time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.UntilPolling(t, time.Millisecond, "each session to be here again after its end", func() (here int, all bool) {
+		for _, s := range d.sessions {
+			s.turn.Lock()
+			if s.isHere() && len(s.day) == 1 {
+				here++
+			}
+			s.turn.Unlock()
+		}
+		return here, here == len(d.sessions)
+	})
+	if err := d.End(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type played struct {
+	*Driver
+	*session
+	t   *testing.T
+	out string
+}
+
+func returned(t *testing.T) *played {
+	t.Helper()
 	out := t.TempDir()
 	d, err := New(Config{Servers: []string{"nats://127.0.0.1:1"}, Sessions: 1, Out: out})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := d.sessions[0]
+	for range 2 {
+		if err := errors.Join(d.Leave(), d.Come(0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &played{d, d.sessions[0], t, out}
+}
+
+func (p *played) reads(mailbox string, more uint64, seqs ...uint64) {
+	p.t.Helper()
+	page := native.SessionMailPage{MailboxID: mailbox, RetryAfterMs: more}
+	for _, seq := range seqs {
+		page.Copies = append(page.Copies, native.SessionMailCopy{Session: p.name, Seq: seq, LogSeq: seq, MessageID: fmt.Sprint(mailbox, seq)})
+	}
+	p.paged(page, time.Now())
+	for _, c := range page.Copies {
+		item := nativeclient.Item{Mail: &nativeclient.SessionItem{Message: &nativeclient.SessionMessage{Mail: c}}}
+		if err := p.Give(p.t.Context(), item, func(nativeclient.Answer) uint64 { return 0 }); err != nil {
+			p.t.Fatal(err)
+		}
+	}
+}
+
+func (p *played) confirms(mailbox string, seq uint64) {
+	p.receipted(native.SessionPlaces{MailboxID: mailbox, Places: map[string]native.SessionPlace{p.name: {Seq: seq}}}, nil, time.Now())
+}
+
+func (p *played) rows(name string) (all []map[string]string) {
+	p.t.Helper()
+	if err := p.End(); err != nil {
+		p.t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(p.out, name))
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	names := strings.Split(lines[0], "\t")
+	for _, line := range lines[1:] {
+		row := map[string]string{}
+		for i, value := range strings.Split(line, "\t") {
+			row[names[i]] = value
+		}
+		all = append(all, row)
+	}
+	return all
+}
+
+func TestAReceiptClosesTheMessagesOfItsOwnMailboxAlone(t *testing.T) {
+	p := returned(t)
+	p.reads("a", 0, 1, 500)
+	p.confirms("a", 1)
+	p.reads("b", 0, 1, 2, 3)
+	p.confirms("b", 1)
+	if open := p.State().Returning; open != 1 {
+		t.Errorf("%d sessions are returning, and one waits for the receipts of 2 and 3", open)
+	}
+	p.confirms("b", 2)
+	p.confirms("a", 500)
+	if len(p.open) != 1 || p.open[0].id != "b3" {
+		t.Errorf("the messages without a receipt are %v, want b3 alone", p.open)
+	}
+	p.confirms("b", 3)
+	if open := p.State().Returning; open != 0 {
+		t.Errorf("%d sessions are returning, and all mail of the new mailbox has its receipt", open)
+	}
+}
+
+func TestAReturnEndsWithItsLastReceiptAlsoWhereThePageAfterItIsEmpty(t *testing.T) {
+	p := returned(t)
+	p.reads("a", 1000, 7)
+	p.confirms("a", 7)
+	if open := p.State().Returning; open != 1 {
+		t.Errorf("%d sessions are returning, and the service has named more mail for one", open)
+	}
+	p.reads("a", 0)
+	if open := p.State().Returning; open != 0 {
+		t.Errorf("%d sessions are returning, and all mail has its receipt", open)
+	}
+	rows := p.rows(ReturnsFile)
+	if len(rows) != 1 || rows[0]["all_ns"] == "" || rows[0]["receipt_ns"] == "" || rows[0]["all_ns"] > rows[0]["receipt_ns"] {
+		t.Errorf("the returns are %v, want one that has all its mail no later than its receipt", rows)
+	}
+}
+
+func TestTheRecordSaysWhichGapCameWhichWayAndEachNumberOfAMessage(t *testing.T) {
+	p := returned(t)
 	gap := nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "the-gap", Kind: "lost", Since: 1_798_000_000_123, LastLost: 7}}
 	copied := native.SessionMailCopy{MessageID: "the-message", LogSeq: 40, Seq: 8}
 	for _, item := range []nativeclient.SessionItem{{Gap: &gap}, {Message: &nativeclient.SessionMessage{Mail: copied}}} {
-		if err := s.Give(t.Context(), nativeclient.Item{Mail: &item}, func(nativeclient.Answer) uint64 { return 0 }); err != nil {
+		if err := p.Give(t.Context(), nativeclient.Item{Mail: &item}, func(nativeclient.Answer) uint64 { return 0 }); err != nil {
 			t.Fatal(err)
 		}
 	}
-	s.Save(t.Context(), nativeclient.SessionNews{Gap: &gap}, func(error) {})
-	for _, m := range s.open {
-		s.writes(m, time.Time{})
-	}
-	if err := d.End(); err != nil {
-		t.Fatal(err)
-	}
-	rows := func(name string) (all []map[string]string) {
-		t.Helper()
-		raw, err := os.ReadFile(filepath.Join(out, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-		names := strings.Split(lines[0], "\t")
-		for _, line := range lines[1:] {
-			row := map[string]string{}
-			for i, value := range strings.Split(line, "\t") {
-				row[names[i]] = value
-			}
-			all = append(all, row)
-		}
-		return all
-	}
+	p.Save(t.Context(), nativeclient.SessionNews{Gap: &gap}, func(error) {})
 	words := map[string]string{}
-	for _, row := range rows(WordsFile) {
-		words[row["word"]] = row["about"]
+	for _, row := range p.rows(WordsFile) {
+		if strings.HasPrefix(row["word"], "gap") {
+			words[row["word"]] = row["about"]
+		}
 	}
 	const about = "the-gap kind=lost since=1798000000123 last_lost=7"
 	if want := map[string]string{"gap in the mail": about, "gap with the list": about}; !maps.Equal(words, want) {
 		t.Errorf("the words are %v, want %v", words, want)
 	}
-	messages := rows(MessagesFile)
+	messages := p.rows(MessagesFile)
 	if len(messages) != 1 || messages[0]["log_seq"] != "40" || messages[0]["mailbox_seq"] != "8" || messages[0]["message_id"] != "the-message" {
 		t.Errorf("the messages are %v, want one with the numbers 40 in the log and 8 in the mailbox", messages)
+	}
+}
+
+func TestEachSessionShowsTheAuthServiceAnAddressOfItsOwn(t *testing.T) {
+	var mu sync.Mutex
+	asked := map[string]string{}
+	auth := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var body struct{ Session string }
+		err := json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		defer mu.Unlock()
+		if asked[r.Header.Get("X-Forwarded-For")] = body.Session; err != nil {
+			t.Error(err)
+		}
+	}))
+	defer auth.Close()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("a-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(Config{
+		Servers: []string{"nats://127.0.0.1:1"}, Sessions: 3, Out: t.TempDir(),
+		Login: &Login{Auth: auth.URL, Pod: token, Registrar: token, ProxyHeader: "X-Forwarded-For"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(d.Register(t.Context()), d.End()); err != nil {
+		t.Fatal(err)
+	}
+	delete(asked, "")
+	if len(asked) != 3 {
+		t.Errorf("the auth service sees the addresses %v, want one for each of 3 sessions", asked)
 	}
 }

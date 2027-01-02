@@ -54,6 +54,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	flags.StringVar(&servers, "servers", "", "the URLs of the servers that the sessions sign in to, with a comma between them (required)")
 	flags.StringVar(&login.Auth, "auth", "", "the address of the auth service at which each session signs in, such as https://auth.example. Without it none signs in, and the servers let each in as it is")
 	flags.StringVar(&login.Pod, "pod-token", "", "the file with the pod's token that each session shows to the auth service (required with -auth)")
+	flags.StringVar(&login.ProxyHeader, "auth-proxy-header", "", "the header in which the auth service reads a caller's address, its BROKER_TRUSTED_PROXY_HEADER: each session then names an address of its own. Without it all share the limit of one address, 60 tokens at once and then 2 a second")
 	flags.StringVar(&login.Registrar, "registrar-token", "", "the file with the token of an account that may register sessions for that pod: the driver then registers each one before it takes commands")
 	flags.StringVar(&logServers, "log-servers", "", "the URLs of the log's servers, where these are others: \"send\" writes there")
 	flags.StringVar(&clocks, "clocks", "", "the addresses of each \"pace server\" of the run, with a comma between them, whose clocks it reads every ten seconds")
@@ -74,8 +75,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return refuse("-listen, -out, -servers and a word in %s are required, and nothing else beside the flags", wordVariable)
 	case (replay == "") != (arrangement == ""):
 		return refuse("-replay and -arrangement go together")
-	case (login.Auth == "") != (login.Pod == "") || login.Registrar != "" && login.Auth == "":
-		return refuse("-auth and -pod-token go together, and -registrar-token only with them")
+	case (login.Auth == "") != (login.Pod == "") || login.Registrar+login.ProxyHeader != "" && login.Auth == "":
+		return refuse("-auth and -pod-token go together, and -registrar-token and -auth-proxy-header only with them")
 	case cfg.Sessions < 0:
 		return refuse("-sessions is %d, want 0 or more", cfg.Sessions)
 	}

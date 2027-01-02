@@ -86,13 +86,14 @@ One driver with 21,700 sessions has one connection for each, so allow it 1,000 o
 With these flags each session gets a token from the auth service, `cipherd`, and signs in to NATS with it, as an agent's session does:
 
 ```bash
-./driver run … -auth=https://auth.example -pod-token=<file> -registrar-token=<file>
+./driver run … -auth=https://auth.example -auth-proxy-header=X-Forwarded-For -pod-token=<file> -registrar-token=<file>
 ```
 
 - `-pod-token` is a file with the token of one Kubernetes pod. Every session shows this one token. It must name two audiences: that of `BROKER_K8S_OIDC_AUDIENCE`, or of `BROKER_POD_REGISTRATION_AUDIENCE` where that is set, and that of `BROKER_EXCHANGE_K8S_AUDIENCE`.
 - `-registrar-token` is a file with the token of another account, the registrar. It needs only the first of the two audiences. It must belong to another pod than `-pod-token`, since the auth service lets no pod register itself.
 - With `-registrar-token` the driver registers each of its sessions before it prints `commands at`. So start the clock of your run after that line. A registration lasts 24 hours.
 - Without `-registrar-token`, register the sessions yourself before the clock starts, with `POST /v1/oauth/exchange/pod-sessions`.
+- `-auth-proxy-header` names the header in which the auth service reads the address of a caller behind a proxy. The driver puts an address of its own there for each session, as if each had its own machine. Each replica of the auth service gives one address 60 tokens at once and then 2 a second, and 200 registrations at once and then 50 a second. So without the header, 21,700 sessions of one driver would need hours to sign in, and their registration would be refused.
 - The driver reads each file again whenever it needs the token, so a token may be renewed there. It asks Kubernetes for nothing: any issuer that the auth service trusts may sign both.
 - Each start of a session makes a new key and gets a new token, as the start of an agent's program does.
 
@@ -102,6 +103,7 @@ The auth service needs these settings:
 | --- | --- |
 | `BROKER_K8S_OIDC_ISSUER` | The issuer of both tokens |
 | `BROKER_EXCHANGE_ACCOUNTS` | An entry for the pod's account |
+| `BROKER_TRUSTED_PROXY_HEADER` | The header of `-auth-proxy-header`, such as `X-Forwarded-For`. No proxy may stand between the driver and the auth service then, since a proxy writes its own entry |
 | `BROKER_SERVICE_LOGINS` | An entry for the registrar's account |
 | `BROKER_POD_REGISTRARS` | `<registrar's account>=<pod's account>` |
 | `BROKER_NATS_SESSION_PROFILES` | `legacy,native` |
@@ -133,7 +135,7 @@ The answer has these numbers:
 | --- | --- |
 | `sessions` | The driver's sessions |
 | `here` | Those that are signed in or trying to be |
-| `signed_in` | Those whose list the read service has stored at least once. It never falls, so it tells you about the first `come` only |
+| `signed_in` | How often the read service has stored the first list of a session. One that ends on the day and comes again counts once more. It falls only with `forget`, so it tells you about the first `come` only |
 | `returning` | Those that came back and do not have all their waiting mail with its receipt yet |
 | `got` | How often a session got a message |
 
@@ -163,8 +165,8 @@ Three servers, fan-out, the read service and one driver on a machine of 30 proce
 | 21,700 new | 49 a second | 3 | all signed in when the last had started |
 | 21,700 new | 98 a second | 3 | 3,484 signed in, then no more |
 | 6,000 new | 200 a second | 1 | 264 signed in after 50 seconds |
-| 21,700 back | over 200 seconds | 3 | each had its mail within 2 seconds |
-| 21,700 back | at once | 3 | 1,516 had their mail after five minutes in one run, and 294 after ten in another |
+| 21,700 back | over 200 seconds | 3 | each had its mail within 2 seconds in one run, and within 5 in another |
+| 21,700 back | at once | 3 | 1,516 had their mail after five minutes in one run, and 6 in another. In a third, 294 had it after ten minutes |
 
 The limit is one NATS server: the one that leads the stream `KV_envoy_session_records`.
 Where the read service finds no record of a session, it asks that server to confirm that there is none.
@@ -208,6 +210,7 @@ It goes by what the read service said was waiting. So it does not show mail that
 After a recovery of the log a message can have another number there. So compare the ids, which stay the same.
 It is right only where the session left and came back between the two, and the receipt of the earlier line never came.
 A session that leaves before its receipt is answered gets the message again after its return, unless the receipt had reached the read service and only its answer was lost.
+Where a mailbox is made anew, a message that the session got from the old one, and whose receipt was not answered yet, stays without a receipt in the record.
 
 After the loss of a mailbox's last messages, new mail can get numbers there that earlier mail had, while the numbers in the log go on. `mailbox_seq` shows it.
 

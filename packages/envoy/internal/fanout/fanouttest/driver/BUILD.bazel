@@ -38,6 +38,7 @@ go_test(
     srcs = ["driver_test.go"],
     embed = [":driver"],
     deps = [
+        "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/nativeclient",
