@@ -177,8 +177,8 @@
 # LOADTEST_PROXY_PORT, LOADTEST_PROXY_STATS_PORT (the proxy's wire counts), LOADTEST_NATS_PORT,
 # LOADTEST_NATS_MONITOR_PORT, LOADTEST_LISTENER_PORT, LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT
 # and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
-# into stack.json (`stack.sh status` prints them); LOADTEST_METRICS_PORT and DISPATCH_METRICS_ADDR,
-# which named the retired metrics listener, set nothing and draw a warning
+# into stack.json (`stack.sh status` prints them); LOADTEST_METRICS_PORT and DISPATCH_METRICS_ADDR
+# set nothing and draw a warning
 # (warn_retired_metrics_variables); a stack.json that records ports.metrics keeps that key, unused,
 # and draws a warning (warn_retired_metrics_port); LOADTEST_PROXY_RTT (1ms);
 # LOADTEST_PG_BINDIR selects a native PostgreSQL 18 bin directory (default /usr/lib/postgresql/18/bin).

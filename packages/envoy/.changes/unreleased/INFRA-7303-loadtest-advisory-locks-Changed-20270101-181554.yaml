@@ -5,7 +5,9 @@ body: |-
   `envoy_dispatch_advisory_lock_hold_seconds{lock}`, from the server's own `/metrics`, and sums
   each bucket's increase from one in-window scrape to the next. A step's `summary.json` records
   each lock whose waits or holds moved under `advisory_locks`, by its registry row's name, and
-  `TABLES.md` gives a row per step and lock in its Advisory locks table.
+  `TABLES.md` gives a row per step and lock in its Advisory locks table. The timers cover each
+  lock that Dispatch's Go code takes through the registry; a lock taken in SQL, or by a Go caller
+  that still sends `pg_advisory_*` itself, has no series.
   A step with `-restart-at` counts the waits the old Dispatch timed up to its last scrape before
   the restart and those the new one timed from its start, even where the restart ends
   before the window's second scrape that worked or its stack metadata records no PID.
@@ -14,7 +16,8 @@ body: |-
   A direct `loadgen run -restart-at` resolves the inherited command root once with
   read-only Bash (`cd` then `pwd -P`), uses it for omitted `-stack` and default root inputs,
   and refuses a selected stack file that does not identify that root's `stack.json` before
-  reading the seed or creating output. It never retargets `LOADTEST_ROOT`.
+  reading the seed or creating output. It never retargets `LOADTEST_ROOT`. It refuses
+  `-preflight-mix` beside `-restart-at`.
   Histogram percentiles take the upper nearest rank, so the p99 of two observations is
   the slower one's bucket. The commit-order lock probe is gone.
   A `summary.json` that still holds the probe's `commit_order_lock` is read with a warning

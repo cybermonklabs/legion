@@ -257,8 +257,8 @@ func runLoad(args []string) error {
 		return err
 	}
 	if *preflightMix != "" {
-		if !validSubscriberMode(*preflightMix) || *routeFlag == "" || *loopSeedPath != "" || replay {
-			return errors.New("-preflight-mix needs judged or reported, an explicit -route-mix and a single seed.json population")
+		if !validSubscriberMode(*preflightMix) || *routeFlag == "" || *loopSeedPath != "" || replay || *restartAt > 0 {
+			return errors.New("-preflight-mix needs judged or reported, an explicit -route-mix, a single seed.json population and no -restart-at")
 		}
 		return preflightRouteMix(ep, routes, *seedPath, *readersPath, *preflightMix, *rngSeed)
 	}

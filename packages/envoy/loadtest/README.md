@@ -238,7 +238,7 @@ The step itself fails by design, since its listener exits; the script accepts th
 
 `run-step.sh` can also restart Dispatch at a moment of the window, with dashboard sockets that reconnect as the dashboard does (some an hour behind, after `seed --min-events`) and can refetch, and comments that mention live sessions through a slow listener.
 A direct `loadgen run -restart-at` takes its default `-stack` and its default inputs from the root that the restart command resolves, Bash's `cd` and `pwd -P` of `${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}`.
-It refuses a `-stack` that is not that root's `stack.json` before it reads its seed or writes its step directory.
+It refuses a `-stack` that is not that root's `stack.json` before it reads its seed or writes its step directory, and it refuses `-preflight-mix`, which restarts nothing.
 
 ### The series
 
@@ -350,7 +350,7 @@ Each table of `TABLES.md` has a row per step; "cores" are CPU-seconds a second; 
 | Resources | Each process's cores and memory, connections, pool waiters and the pod's throttling. |
 | Pools and admission | Dispatch's pool and admission metrics from its `/metrics` on the API port; this tree's Dispatch serves `dispatch_db_pool_in_use_conns` and `envoy_dispatch_db_pool_acquire_seconds` of them, so the other metric columns read `-`. |
 | Session delivery, listener and NATS | Consumers, relay frames and duplicates. |
-| Advisory locks | The waits and holds of each advisory lock that Dispatch's Go code takes, by registry row, from the lock timers of its `/metrics`; a row per step and lock. |
+| Advisory locks | The waits and holds of each advisory lock that Dispatch's Go code takes through the registry, by registry row, from the lock timers of its `/metrics`; a row per step and lock. A lock taken in SQL, or by a Go caller that still sends `pg_advisory_*` itself, has no series. |
 | Delivery from sending, and live socket frames | Delivery from the client's send, and the dashboard streams' frames. |
 | Ungranted locks, Transaction ids, Transaction-id holds | Postgres lock waits, transaction ids a second, and how long Dispatch holds one. |
 | Live reconnects, Restart, Comment mentions | The restart scenario. |

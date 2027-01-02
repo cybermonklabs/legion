@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +53,56 @@ func TestAForeignRunCannotRestartTheLocalStack(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("the refused foreign run reached the local restart command: %v", err)
+	}
+}
+
+//nolint:paralleltest // isolatePG sets the PG environment and HOME with t.Setenv, which panics in a parallel test.
+func TestARestartRunRefusesThePreflightBeforeItReadsItsSeed(t *testing.T) {
+	isolatePG(t)
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	_, portText, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	root, other := filepath.Join(dir, "root"), filepath.Join(dir, "other")
+	stack := testStack()
+	stack.PIDs = stackPIDs{}
+	stack.Ports.Dispatch, stack.Ports.Listener, stack.Ports.NATSMonitor = port, port, port
+	data, err := json.Marshal(stack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{root, other} {
+		writeRunRootFixture(t, path, "stack.json", string(data))
+	}
+	writeRunRootFixture(t, root, "seed.json", `{"projects":["FIXTURE"],"issues":[{"key":"FIXTURE-1","project":"FIXTURE"}]}`)
+	writeRunRootFixture(t, dir, "routes.txt", "1 cli agent GET /api/v2/projects\n")
+	marker := filepath.Join(dir, "restarted")
+	writeRunRootFixture(t, dir, "restart.sh", "touch -- '"+strings.ReplaceAll(marker, "'", `'\''`)+"'\n")
+	t.Setenv("LOADTEST_ROOT", root)
+	t.Setenv("LOADTEST_STACK_SH", filepath.Join(dir, "restart.sh"))
+	err = runLoad([]string{
+		"-restart-at", "1s", "-preflight-mix", "judged", "-route-mix", filepath.Join(dir, "routes.txt"),
+		"-stack", filepath.Join(other, "stack.json"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "-preflight-mix") || !strings.Contains(err.Error(), "-restart-at") {
+		t.Fatalf("a preflight with -restart-at and another root's stack answered %v, want a refusal of -restart-at beside -preflight-mix", err)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("the refused preflight sent %d requests to the selected stack's Dispatch", n)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("the refused preflight reached the restart command: %v", err)
 	}
 }
 

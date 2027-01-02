@@ -66,8 +66,6 @@ func takeLockSeries(m map[string]float64) map[string]float64 {
 	return locks
 }
 
-// summarizeAdvisoryLocks is each lock whose waits or holds moved over the in-window scrapes of l,
-// by its row's name.
 func summarizeAdvisoryLocks(l lockScrapes) map[string]advisoryLockTimes {
 	type histograms struct{ wait, hold []histBucket }
 	byLock := map[string]*histograms{}
@@ -136,7 +134,7 @@ func summarizeLockTimer(buckets []histBucket) lockTimer {
 
 func advisoryLocksTable(md *markdown, steps []stepData) {
 	md.line("\n## Advisory locks\n")
-	md.line("From Dispatch's /metrics (summary.json `advisory_locks`): each advisory lock whose waits or holds moved over the in-window scrapes that worked, which the sampler keeps apart from its samples, by its registry row: each bucket's increase from one scrape to the next, summed, with a restarted Dispatch's histograms counted from 0. A wait is the time of the lock statement; a hold runs from the grant to the end of its transaction, to the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of its connection. ms are the upper bounds of the buckets that hold each percentile. A step whose Dispatch serves no lock timers has one empty row.\n")
+	md.line("From Dispatch's /metrics (summary.json `advisory_locks`): each advisory lock whose waits or holds moved over the in-window scrapes that worked, which the sampler keeps apart from its samples, by its registry row: each bucket's increase from one scrape to the next, summed, with a restarted Dispatch's histograms counted from 0. A wait runs from the take's start to its grant, as the registry times it (see internal/dispatch/store/advisorystore/README.md); a hold runs from the grant to the end of its transaction, to the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of its connection. ms are the upper bounds of the buckets that hold each percentile. A step whose Dispatch serves no lock timers has one empty row.\n")
 	columns := []string{"step", "lock", "waits", "wait ms p50 / p99", "holds", "hold ms p50 / p99"}
 	md.header(columns...)
 	for _, s := range steps {

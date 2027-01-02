@@ -158,7 +158,7 @@ func scrapeMetrics(base string) (map[string]float64, error) {
 		return nil, fmt.Errorf("GET %s: %w", redactURL(url), err)
 	}
 	if len(m) == 0 {
-		return nil, fmt.Errorf("GET %s: no series of %s*", redactURL(url), strings.Join(metricsPrefixes, "* or "))
+		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), strings.Join(metricsPrefixes, "* or "))
 	}
 	return m, nil
 }
