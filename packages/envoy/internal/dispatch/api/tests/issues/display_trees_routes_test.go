@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/dispatchops/basemerges"
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -298,6 +299,7 @@ var plainTextFields = []plainTextField{
 	{issues.IssueReadV2{}, "StartHoldReason", plainProgramWords},
 	{access.AgentStateRowForTest{}, "MachineLabel", plainProgramWords},
 	{delivery.ForwardMergesResponseForTest{}, "Reason", plainProgramWords},
+	{basemerges.BaseMergeRecord{}, "Reason", plainProgramWords},
 	{core.HeldMessages{}, "Reason", plainFixedWord},
 	{core.GoingActionV2{}, "Description", plainProgramWords},
 	{envoy.Session{}, "MachineLabel", plainProgramWords},
