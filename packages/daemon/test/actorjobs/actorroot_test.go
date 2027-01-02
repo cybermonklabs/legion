@@ -22,6 +22,7 @@ import (
 const (
 	actorRootEnv  = "ACTORJOBS_ACTOR_ROOT"
 	actorImageEnv = "ACTORJOBS_ACTOR_IMAGE"
+	imageProbeEnv = "ACTORJOBS_IMAGE_PROBE"
 )
 
 type imageBind struct {
@@ -88,16 +89,8 @@ func actorRootMain() int {
 	if err := os.WriteFile(planFile, body, 0o600); err != nil {
 		return fail("%v", err)
 	}
-	uid, gid := os.Getuid(), os.Getgid()
-	child := exec.Command(os.Args[0])
-	child.Env = []string{actorImageEnv + "=" + planFile, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+	child := imageCommand(planFile)
 	child.Stdin, child.Stdout, child.Stderr = nil, os.Stdout, os.Stderr
-	child.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID,
-		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: uid, Size: 1}},
-		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: gid, Size: 1}},
-		GidMappingsEnableSetgroups: false,
-	}
 	signals := make(chan os.Signal, 8)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2)
 	if err := child.Start(); err != nil {
@@ -128,6 +121,96 @@ func actorRootMain() int {
 			}
 		}
 	}
+}
+
+func imageCommand(planFile string) *exec.Cmd {
+	child := exec.Command(os.Args[0])
+	child.Env = []string{actorImageEnv + "=" + planFile, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+	child.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID,
+		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
+		GidMappingsEnableSetgroups: false,
+	}
+	return child
+}
+
+func imageProbeMain() int {
+	say := func(key, value string) { fmt.Printf("%s=%s\n", key, value) }
+	result := func(err error) string {
+		if err != nil {
+			return err.Error()
+		}
+		return "ok"
+	}
+	stage := os.Getenv(imageProbeEnv)
+	if status, err := os.ReadFile("/proc/self/status"); err != nil {
+		say(stage+"-status", err.Error())
+	} else {
+		for _, line := range strings.Split(string(status), "\n") {
+			if key, value, ok := strings.Cut(line, ":"); ok && (key == "NSpid" || key == "Uid") {
+				say(stage+"-"+strings.ToLower(key), strings.Join(strings.Fields(value), " "))
+			}
+		}
+	}
+	if stage == "role" {
+		say("role-proc", result(syscall.Mount("proc", "/proc", "proc", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "")))
+		say("role-overlay", result(probeOverlay("/legion/.probe")))
+		return 0
+	}
+	file, err := os.ReadFile("/opt/actorjobs/probe")
+	say("pid1-file", cmpOr(strings.TrimSpace(string(file)), result(err)))
+	hosts, err := os.ReadFile("/etc/hosts")
+	say("pid1-hosts", cmpOr(strings.TrimSpace(string(hosts)), result(err)))
+	say("pid1-volume-write", result(os.WriteFile("/legion/written", []byte("pid1\n"), 0o644)))
+	if _, err := os.Stat("/.oldroot"); errors.Is(err, os.ErrNotExist) {
+		say("pid1-oldroot", "absent")
+	} else {
+		say("pid1-oldroot", result(err))
+	}
+	role := exec.Command("/proc/self/exe")
+	role.Env = []string{imageProbeEnv + "=role"}
+	role.Stdout, role.Stderr = os.Stdout, os.Stderr
+	role.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWIPC,
+		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
+		GidMappingsEnableSetgroups: false,
+	}
+	say("role-run", result(role.Run()))
+	return 0
+}
+
+func probeOverlay(dir string) error {
+	layer, lower, merged := filepath.Join(dir, "layer"), filepath.Join(dir, "lower"), filepath.Join(dir, "merged")
+	for _, path := range []string{layer, lower, merged} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(lower, "kept"), []byte("lower\n"), 0o644); err != nil {
+		return err
+	}
+	if err := syscall.Mount("tmpfs", layer, "tmpfs", 0, "size=1m,mode=0755"); err != nil {
+		return fmt.Errorf("mount the layer's tmpfs: %w", err)
+	}
+	upper, work := filepath.Join(layer, "upper"), filepath.Join(layer, "work")
+	for _, path := range []string{upper, work} {
+		if err := os.Mkdir(path, 0o755); err != nil {
+			return err
+		}
+	}
+	options := "lowerdir=" + lower + ",upperdir=" + upper + ",workdir=" + work + ",userxattr"
+	if err := syscall.Mount("overlay", merged, "overlay", 0, options); err != nil {
+		return fmt.Errorf("mount an overlay with %s: %w", options, err)
+	}
+	if err := os.WriteFile(filepath.Join(merged, "kept"), []byte("upper\n"), 0o644); err != nil {
+		return fmt.Errorf("write through the overlay: %w", err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(lower, "kept")); err != nil || string(raw) != "lower\n" {
+		return fmt.Errorf("a write through the overlay reached its lower directory: %q, %v", raw, err)
+	}
+	return nil
 }
 
 func actorImageMain() int {

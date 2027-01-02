@@ -4,10 +4,12 @@ package actorjobs
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -65,6 +67,72 @@ func TestTheHarnessStartsEveryProcessAndAControllerRoleRegisters(t *testing.T) {
 	}
 	t.Logf("SIGCONT to legiond (PID %d): /healthz answers again", d.pid())
 }
+
+func TestAnActorImageRunsItsCommandAsPIDOneOfItsOwnNamespaces(t *testing.T) {
+	dir := t.TempDir()
+	volume := filepath.Join(dir, "volume")
+	if err := os.MkdirAll(volume, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hosts := "127.0.0.1 localhost\n127.0.0.9 probe.actorjobs.test"
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := json.Marshal(imagePlan{
+		Root:  filepath.Join(dir, "root"),
+		Dirs:  []string{imageRolesDir},
+		Files: []imageFile{{Target: "/opt/actorjobs/probe", Body: "laid\n"}},
+		Binds: []imageBind{{Source: volume, Target: "/legion"}, {Source: writeFile(t, filepath.Join(dir, "hosts"), hosts+"\n"), Target: "/etc/hosts"}},
+		Argv:  []string{exe},
+		Env:   []string{imageProbeEnv + "=pid1"},
+		Dir:   "/legion",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := imageCommand(writeFile(t, filepath.Join(dir, "plan.json"), string(plan))).CombinedOutput()
+	t.Logf("the probe image's PID 1 said:\n%s", out)
+	if err != nil {
+		t.Fatalf("the probe image's PID 1: %v", err)
+	}
+	said := map[string]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if key, value, ok := strings.Cut(line, "="); ok {
+			said[key] = value
+		}
+	}
+	for _, row := range []struct {
+		key  string
+		ok   func(string) bool
+		want string
+	}{
+		{"pid1-nspid", endsInOne, "PID 1 of its own PID namespace"},
+		{"pid1-uid", is("0 0 0 0"), "uid 0 of its own user namespace"},
+		{"pid1-file", is("laid"), "the image's file at /opt/actorjobs/probe"},
+		{"pid1-hosts", is(hosts), "the actor's own /etc/hosts"},
+		{"pid1-volume-write", is("ok"), "a write to the volume at /legion"},
+		{"pid1-oldroot", is("absent"), "no way back to the host's root"},
+		{"role-nspid", endsInOne, "a role one user and PID namespace deeper is its PID 1"},
+		{"role-proc", is("ok"), "the role mounts its own /proc, as role-init does"},
+		{"role-overlay", is("ok"), "the role mounts a userxattr overlay on a tmpfs layer, as role-init does for its home"},
+		{"role-run", is("ok"), "the role exits 0"},
+	} {
+		if value, ok := said[row.key]; !ok || !row.ok(value) {
+			t.Errorf("%s: %s=%q (reported %t), want %s", row.key, row.key, value, ok, row.want)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(volume, "written")); err != nil || string(raw) != "pid1\n" {
+		t.Errorf("the host's copy of the volume holds %q (%v), want PID 1's write", raw, err)
+	}
+}
+
+func endsInOne(value string) bool {
+	fields := strings.Fields(value)
+	return len(fields) >= 2 && fields[len(fields)-1] == "1"
+}
+
+func is(want string) func(string) bool { return func(got string) bool { return got == want } }
 
 func (w *world) requireReachable(t *testing.T) {
 	t.Helper()

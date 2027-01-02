@@ -16,6 +16,8 @@ import (
 
 func TestMain(m *testing.M) {
 	switch {
+	case os.Getenv(imageProbeEnv) != "":
+		os.Exit(imageProbeMain())
 	case os.Getenv(actorRootEnv) != "":
 		os.Exit(actorRootMain())
 	case os.Getenv(actorImageEnv) != "":

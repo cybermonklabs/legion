@@ -156,6 +156,14 @@ func newWorld(t *testing.T, opts worldOptions) *world {
 	if !opts.noDaemon {
 		w.daemon = w.startDaemon()
 	}
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, a := range w.actorsOf("") {
+			t.Logf("actor %s (template %s, %d image starts), PID 1 log:\n%s", a.key, a.template, a.images.Load(), a.pid1Log())
+		}
+	})
 	return w
 }
 
