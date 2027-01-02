@@ -11,7 +11,7 @@ func dispatchResults() Declaration {
 			{
 				Name: "list-project-result", Role: Main,
 				Route:     Route{Method: "GET", Path: "/api/v2/projects/{key}/spec-check-results", Document: Public, QueryKeys: []string{"commit", "check", "limit", "offset"}},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/results", Document: Public, QueryKeys: []string{"project", "commit", "check", "limit", "next"}}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/results", Document: Public, QueryKeys: []string{"project", "commit", "check", "limit", "page_token"}}},
 				Condition: "For each page of results when --project is given.",
 			},
 			{
@@ -24,7 +24,7 @@ func dispatchResults() Declaration {
 				Route: Route{Method: "GET", Path: "/api/v2/issues/{key}/checks", Document: Public, QueryKeys: []string{"at", "limit", "offset"}},
 				Final: []Route{
 					{Method: "GET", Path: "/api/v2/issues/{key}", Document: Public, QueryKeys: []string{"include"}},
-					{Method: "GET", Path: "/api/v2/results", Document: Public, QueryKeys: []string{"issue", "at", "limit", "next"}},
+					{Method: "GET", Path: "/api/v2/results", Document: Public, QueryKeys: []string{"issue", "at", "limit", "page_token"}},
 				},
 				Condition: "For each page of checks when --issue is given without --as-of.",
 			},

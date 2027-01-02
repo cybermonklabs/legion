@@ -58,14 +58,14 @@ func dispatchDocEdit() Declaration {
 			},
 			{
 				Name: "list-issue-ask", Role: Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/asks", Document: Public, QueryKeys: []string{"state"}},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/asks", Document: Public, QueryKeys: []string{"issue", "state"}}},
+				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/asks", Document: Public, QueryKeys: []string{"state", "limit", "offset"}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/asks", Document: Public, QueryKeys: []string{"issue", "state", "limit", "page_token"}}},
 				Condition: "when an issue document edit targets one or more ask blocks",
 			},
 			{
 				Name: "list-artifact-ask", Role: Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/artifacts/{id}/asks", Document: Public, QueryKeys: []string{"state"}},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/asks", Document: Public, QueryKeys: []string{"document", "state"}}},
+				Route:     Route{Method: "GET", Path: "/api/v2/artifacts/{id}/asks", Document: Public, QueryKeys: []string{"state", "limit", "offset"}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/asks", Document: Public, QueryKeys: []string{"document", "state", "limit", "page_token"}}},
 				Condition: "when a project document edit targets one or more ask blocks",
 			},
 			{
