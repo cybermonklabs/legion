@@ -25,8 +25,8 @@ import (
 // TestAReadWithoutAStatementAsksTheRequestPoolNothing sends the reads that answer from the caller's credential, from the
 // secrets broker or from the process's memory, as a full member and as one who is limited in two of the three states. The
 // broker answers here, which it doesn't for the drives of TestAllPublicDeploymentUnchanged. No handler asks the request pool,
-// none asks any pool after the broker's answer, and each caller's answer changes with their member kind alone. These reads are
-// the routes that set RunsNoStatement, each of them and no other.
+// none asks any pool after the broker's answer, and each caller's answer changes with their member kind alone. These are all
+// the reads that set RunsNoStatement, and no other.
 func TestAReadWithoutAStatementAsksTheRequestPoolNothing(t *testing.T) {
 	t.Parallel()
 	const full, limited = "alice", "carol@example.com"
@@ -63,22 +63,12 @@ func TestAReadWithoutAStatementAsksTheRequestPoolNothing(t *testing.T) {
 		{"/api/v2/machine-logins", http.StatusOK, true},
 		{"/api/v2/credential-grants", http.StatusOK, true},
 		{"/api/v2/request-keys/{key}/received", http.StatusNotFound, false},
-		{"/api/v1/request-keys/{key}/received", http.StatusNotFound, false},
 	}
-	var declared, sent []string
-	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
-		if route.RunsNoStatement {
-			declared = append(declared, route.Method+" "+route.Pattern)
-		}
-	}
+	var sent []string
 	for _, read := range reads {
 		sent = append(sent, http.MethodGet+" "+read.pattern)
 	}
-	slices.Sort(declared)
-	slices.Sort(sent)
-	if !slices.Equal(declared, sent) {
-		t.Errorf("the routes that set RunsNoStatement are %q, and this test sends %q", declared, sent)
-	}
+	requireEachRouteWithoutStatement(t, true, sent)
 	first := map[string]string{}
 	limit := func() { testserver.SeedMember(t, database, deps, limited, "restricted", "") }
 	testserver.InEachRowSecurityState(t, database, &roles, limit, func(state testserver.RowSecurityState) {
@@ -175,4 +165,19 @@ func TestAgentTokensAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 			}
 		})
 	})
+}
+
+func requireEachRouteWithoutStatement(t *testing.T, reads bool, sent []string) {
+	t.Helper()
+	var declared []string
+	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
+		if route.RunsNoStatement && (route.Method == http.MethodGet) == reads {
+			declared = append(declared, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(declared)
+	slices.Sort(sent)
+	if !slices.Equal(declared, sent) {
+		t.Errorf("the routes that set RunsNoStatement are %q, and this test sends %q", declared, sent)
+	}
 }

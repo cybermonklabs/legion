@@ -303,7 +303,7 @@ func TestAnExactCloseWhoseReadsTookLongStillWaitsForAConnection(t *testing.T) {
 		if asked.Add(1) != askedByAnAttempt {
 			return
 		}
-		timers.Advance(core.CloseSampleAge + time.Second)
+		timers.Advance(issuekit.CloseSampleAge + time.Second)
 		only, err := (*api.ServerDepsForTest(served)).Store.Pool.Acquire(t.Context())
 		if err != nil {
 			t.Errorf("take the server's only connection: %v", err)
@@ -315,7 +315,7 @@ func TestAnExactCloseWhoseReadsTookLongStillWaitsForAConnection(t *testing.T) {
 	rig.Github.Mu.Unlock()
 	answered := rig.startClose(t, t.Context(), handler)
 	testwait.Receive(t, "the close to wait for a connection", waits)
-	timers.Advance(core.CloseSampleAge)
+	timers.Advance(issuekit.CloseSampleAge)
 	release()
 	var response *httptest.ResponseRecorder
 	testwait.Eventually(t, "the close to pause before its next try, or to answer", func() bool {
@@ -325,7 +325,7 @@ func TestAnExactCloseWhoseReadsTookLongStillWaitsForAConnection(t *testing.T) {
 		default:
 		}
 		_, paused := timers.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			next := now.Add(core.CloseConnectionRetryDelay)
+			next := now.Add(issuekit.CloseConnectionRetryDelay)
 			return next, slices.ContainsFunc(armed, next.Equal)
 		})
 		return paused
@@ -379,7 +379,7 @@ func (c starvedClose) outwaitSample(t *testing.T) (release func()) {
 	t.Helper()
 	release = testwait.Receive(t, "a transaction of the close to wait for a connection", c.waits)
 	t.Cleanup(release)
-	c.timers.Advance(core.CloseSampleAge)
+	c.timers.Advance(issuekit.CloseSampleAge)
 	return release
 }
 
@@ -387,7 +387,7 @@ func (c starvedClose) tryAgain(t *testing.T, release func()) {
 	t.Helper()
 	testwait.Eventually(t, "the close to pause before its next try", func() bool {
 		_, paused := c.timers.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			next := now.Add(core.CloseConnectionRetryDelay)
+			next := now.Add(issuekit.CloseConnectionRetryDelay)
 			if !slices.ContainsFunc(armed, next.Equal) {
 				return next, false
 			}
@@ -423,6 +423,30 @@ func TestAnExactCloseThatNoCallerWaitsForTriesUntilItHasAConnection(t *testing.T
 	if response := testwait.Receive(t, "the close once the server's connection is free", answered); response.Code != http.StatusOK {
 		t.Errorf("the close that no caller waits for: status %d %s, want it closed", response.Code, response.Body)
 	}
+}
+
+func TestAnExactCloseKeepsAConnectionThatItWaitedFor(t *testing.T) {
+	t.Parallel()
+	const others = 4
+	rig := newCloseDeployRig(t, "", true, true)
+	served, handler, _ := testserver.OneConnectionServerOn(t, rig.Served.Deps, rig.Database.Pool.Config())
+	pool := (*api.ServerDepsForTest(served)).Store.Pool
+	var done atomic.Bool
+	var running sync.WaitGroup
+	defer running.Wait()
+	defer done.Store(true)
+	for range others {
+		running.Go(func() {
+			for !done.Load() {
+				if _, err := pool.Exec(context.WithoutCancel(t.Context()), `select pg_sleep(0.002)`); err != nil {
+					t.Errorf("keep the server's only connection in use: %v", err)
+					return
+				}
+			}
+		})
+	}
+	response := testwait.Receive(t, "the close while others always wait for the server's only connection", rig.startClose(t, t.Context(), handler))
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 }
 
 func TestAnExactCloseWaitsForEachOfItsLocksPastTheAgeOfItsBranches(t *testing.T) {
@@ -510,14 +534,7 @@ func TestAnExactCloseWhoseBranchLosesItsCommitDuringTheWaitIsRefused(t *testing.
 func TestACloseThatWaitedReadsTheDeployThatWasRecordedMeanwhile(t *testing.T) {
 	t.Parallel()
 	rig := newCloseDeployRig(t, "", true, false)
-	held, err := rig.Database.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, store.IssueOwner(rig.Key))
-	})
-	if err != nil {
-		t.Fatalf("hold the issue: %v", err)
-	}
-	release := sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
-	testcleanup.Add(t, release)
+	release := storetest.HoldInTurn(t, rig.Database, store.IssueOwner(rig.Key))
 	answered := rig.startClose(t, t.Context(), rig.Handler)
 	if response, early := storetest.AwaitWriterInMemory(t, rig.Database, "the close", answered); early {
 		t.Fatalf("the close answered while its issue was busy: %d %s", response.Code, response.Body)

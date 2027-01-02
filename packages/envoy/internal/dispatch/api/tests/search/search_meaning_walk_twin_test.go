@@ -99,14 +99,14 @@ func walkTwinServerOptions(t testing.TB, database *store.Store, tracer pgx.Query
 	t.Helper()
 	options := hiddenRowsServerOptions(t, database)
 	options.Embedder, options.Tracer = walkTwinEmbedder{}, tracer
-	options.MeaningVectorArms = true
+	options.MeaningVectorArms = core.MeaningVectorArmsAll
 	options.MeaningVectorExactWindows = 1
 	return options
 }
 
 func walkTwinBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
-	requireEagerUser(t, walkTwinBaseUsers)
+	testserver.RequireEagerUser(t, walkTwinBaseUsers)
 	return storetest.Filled{
 		Key: "four readable kinds with prefix-near decoys for the walk-twin fixture and its twin",
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -166,8 +166,11 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string) {
 	t.Helper()
 	ctx := context.Background()
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
+	}
 	apitest.MarkMeaningVectorsFillDone(t, database)
-	graphs(t, database)
+	buildAwaitedGraphs(t, database)
 	for _, project := range projects {
 		for _, kind := range store.MeaningGraphKinds {
 			var valid bool
@@ -355,7 +358,7 @@ var walkTwinHiddenItems atomic.Pointer[[]string]
 
 func walkTwinHiddenFilled(t testing.TB, base storetest.Filled) storetest.Filled {
 	t.Helper()
-	requireEagerUser(t, walkTwinHiddenUsers)
+	testserver.RequireEagerUser(t, walkTwinHiddenUsers)
 	return storetest.Filled{
 		Key:  "the walk-twin fixture: carol on HOME, and rows of PRIV nearer the query than every readable row",
 		From: &base,

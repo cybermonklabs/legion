@@ -67,6 +67,7 @@ A request waits a limited time for a database connection, so that a full server 
 It takes a connection for each read or transaction, and can wait several times.
 
 - Until the request has had a connection of its own, all its waits together last at most `DISPATCH_CONNECTION_WAIT_FIRST`, half a second by default.
+  A request that is let in late, as described below, can wait up to half as long again.
   Dispatch then answers `429 OVERLOADED`: nothing of the request ran.
   Where the request has called another service, such as GitHub, the answer is `503 DATABASE_BUSY`.
 

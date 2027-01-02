@@ -100,11 +100,11 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	}{
 		{rolestest.Of(roles.API), 76, 0},
 		{rolestest.Of(roles.Rooms), 70, 0},
-		{rolestest.Of(roles.Worker), 141, 51},
+		{rolestest.Of(roles.Worker), 142, 52},
 		{rolestest.Of(roles.API, roles.Rooms), 76, 0},
-		{rolestest.Of(roles.API, roles.Worker), 141, 51},
-		{rolestest.Of(roles.Rooms, roles.Worker), 141, 51},
-		{roles.All, 141, 51},
+		{rolestest.Of(roles.API, roles.Worker), 142, 52},
+		{rolestest.Of(roles.Rooms, roles.Worker), 142, 52},
+		{roles.All, 142, 52},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -155,8 +155,8 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 // DISPATCH_POOL_SIZE_SHARED counts the live pages' pool where the roles include api or rooms, and the
 // background index builds' pool where they include worker, whether it is set or left at its default of
 // sharedPoolSize in every role set: the shared pool and those pools hold together the size the setting
-// gives, so a worker process that sets 20 opens 113 connections. The control is a rule that keeps a set
-// size as set, under which that process opens the six of its index builds beside it, 119.
+// gives, so a worker process that sets 20 opens 114 connections. The control is a rule that keeps a set
+// size as set, under which that process opens the six of its index builds beside it, 120.
 func TestTheSharedSizeHoldsTheLivePagesAndTheIndexBuildsPools(t *testing.T) {
 	t.Parallel()
 	for set := roles.Set(1); set <= roles.All; set++ {
@@ -186,8 +186,8 @@ func TestTheSharedSizeHoldsTheLivePagesAndTheIndexBuildsPools(t *testing.T) {
 			})
 		}
 	}
-	if got := ConnectionsFor(rolestest.Of(roles.Worker), PoolSizes{Shared: new(20)}); got != 113 {
-		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=20 opens %d connections, want 113", got)
+	if got := ConnectionsFor(rolestest.Of(roles.Worker), PoolSizes{Shared: new(20)}); got != 114 {
+		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=20 opens %d connections, want 114", got)
 	}
 }
 
