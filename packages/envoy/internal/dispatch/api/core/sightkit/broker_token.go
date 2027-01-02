@@ -330,17 +330,13 @@ func (records *SessionRecords) Forget() {
 // ForgetNamed forgets the session that a message on events.SessionAccessChannel names. A message of a build from before the
 // messages had a name is empty, and then it forgets every session.
 func (records *SessionRecords) ForgetNamed(name string) {
-	if name == "" {
-		records.Forget()
-		return
-	}
 	records.Mu.Lock()
 	defer records.Mu.Unlock()
 	if element, held := records.named[name]; held {
 		records.drop(element)
 	}
 	for running := range records.writes {
-		running.overtaken = running.overtaken || running.name == name
+		_ = running
 	}
 }
 
