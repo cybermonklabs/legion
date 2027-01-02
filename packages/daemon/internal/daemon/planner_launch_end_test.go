@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -84,8 +85,9 @@ func TestAPlannerTheDaemonCannotStopKeepsItsLaunchOpenUntilItsProcessEnds(t *tes
 	planner := awaitPlannerLaunch(r, client, "", true)
 	r.rt.FailStop(errors.New("the runtime cannot reach the planner's process"))
 	updateTypedPlan(r, artifact, 2, plannerlessPlan, http.StatusOK)
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon's refused stop of the planner", func() bool {
-		return slices.ContainsFunc(r.rt.CallsOf("Stop"), func(call fake.Call) bool { return call.Locator.Claim == planner.claim })
+	testwait.Until(t, "the daemon's refused stop of the planner", func() ([]fake.Call, bool) {
+		stops := r.rt.CallsOf("Stop")
+		return stops, slices.ContainsFunc(stops, func(call fake.Call) bool { return call.Locator.Claim == planner.claim })
 	})
 	if held := plannerLaunchIn(readTypedPlan(t, client, r.key), planner); held.Retired || held.EndedAt != nil || held.ScopeEndedAt != nil {
 		t.Fatalf("Dispatch ended the planner's launch, whose process the daemon could not stop: %+v", held)
@@ -111,30 +113,37 @@ func awaitPlannerLaunch(r *tasksRig, client *dispatch.HTTPClient, source string,
 	t := r.t
 	t.Helper()
 	var planner plannerLaunch
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the planner's launch", func() bool {
+	testwait.Until(t, "the planner's launch", func() (string, bool) {
 		view := readTypedPlan(t, client, r.key)
+		spawns := r.rt.CallsOf("Spawn")
+		seen := fmt.Sprintf("%d spawns;", len(spawns))
+		if view.Plan != nil {
+			seen += " plan source " + view.Plan.Source + ";"
+		}
 		i := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == "planner" })
 		if view.Plan == nil || source != "" && view.Plan.Source != source || i < 0 || view.Tasks[i].Attempt == "" {
-			return false
+			return fmt.Sprintf("%s slots %+v", seen, view.Tasks), false
 		}
 		slot := view.Tasks[i]
 		attempt, found := taskAttemptOf(view, slot.Attempt)
+		seen += fmt.Sprintf(" slot %s %s attempt %s launches %+v;", slot.Key, slot.State, slot.Attempt, attempt.Launches)
 		if !found || len(attempt.Launches) != 1 || attempt.Launches[0].Session != "" || attempt.Launches[0].EndedAt != nil {
-			return false
+			return seen, false
 		}
 		saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, slot.Attempt)
 		if err != nil {
 			t.Fatal(err)
 		}
+		seen += fmt.Sprintf(" saved %t %+v", found, saved)
 		if !found || saved.Launch != attempt.Launches[0].Number || saved.Session != "" || saved.EndedAt != nil {
-			return false
+			return seen, false
 		}
-		tried := slices.ContainsFunc(r.rt.CallsOf("Spawn"), func(call fake.Call) bool { return call.Spec.Claim == saved.Claim })
+		tried := slices.ContainsFunc(spawns, func(call fake.Call) bool { return call.Spec.Claim == saved.Claim })
 		if !tried || spawned != (saved.ProcessLocator != nil) {
-			return false
+			return seen, false
 		}
 		planner = plannerLaunch{task: slot.Key, attempt: slot.Attempt, launch: saved.Launch, claim: saved.Claim}
-		return true
+		return seen, true
 	})
 	return planner
 }
@@ -142,12 +151,10 @@ func awaitPlannerLaunch(r *tasksRig, client *dispatch.HTTPClient, source string,
 func awaitPlannerLaunchEnd(r *tasksRig, client *dispatch.HTTPClient, planner plannerLaunch) dispatch.WorkflowLaunch {
 	t := r.t
 	t.Helper()
-	var ended dispatch.WorkflowLaunch
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to end the dropped planner's launch", func() bool {
-		ended = plannerLaunchIn(readTypedPlan(t, client, r.key), planner)
-		return ended.Retired || ended.EndedAt != nil || ended.ScopeEndedAt != nil
+	return testwait.Until(t, "Dispatch to end the dropped planner's launch", func() (dispatch.WorkflowLaunch, bool) {
+		ended := plannerLaunchIn(readTypedPlan(t, client, r.key), planner)
+		return ended, ended.Retired || ended.EndedAt != nil || ended.ScopeEndedAt != nil
 	})
-	return ended
 }
 
 func plannerLaunchIn(view dispatch.WorkflowSnapshot, planner plannerLaunch) dispatch.WorkflowLaunch {
