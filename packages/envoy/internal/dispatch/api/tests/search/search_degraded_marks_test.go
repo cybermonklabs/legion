@@ -35,7 +35,7 @@ import (
 func searchDegradedCounts(t *testing.T, registry *metrics.Registry) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
-	for _, line := range strings.Split(apitest.Scrape(t, registry), "\n") {
+	for _, line := range strings.Split(string(registry.Text(search.SearchDegradedMetricForTest)), "\n") {
 		if !strings.HasPrefix(line, search.SearchDegradedMetricForTest+"{") {
 			continue
 		}
