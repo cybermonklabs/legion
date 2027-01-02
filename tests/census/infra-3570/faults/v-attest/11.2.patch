@@ -1,5 +1,31 @@
-Fault: A running dependent with one unchecked input keeps the pass of its old output after that input is returned, so its old report completes the current work.
+Fault: Dispatch accepts the old output of a running dependent with one unchecked input as current: after that input returns, the dependent's report is neither marked stale nor kept from standing.
 Expect: D's old report cannot complete the current work: attempt [0-9a-f-]+ holds the report .*standing true
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index 2b7737d24730..7154349c867c 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -316,7 +316,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
+ 	} else if facts.Verdict == "fail" {
+ 		result.Decision = report.TaskFail
+ 	}
+-	if !historical && result.Decision == report.TaskPass && !workflow.ReportInputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
++	if !historical && result.Decision == report.TaskPass && !workflow.ReportInputsCurrent(a) && !(len(a.Inputs) == 1 && !a.Inputs[0].Attests) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
+ 		return slices.Contains(r.Members, a.ID)
+ 	}) {
+ 		result.Decision = report.TaskStale
+diff --git a/packages/envoy/internal/dispatch/workflowstore/reports.go b/packages/envoy/internal/dispatch/workflowstore/reports.go
+index fa32c1c6ab90..35b027bd6fbd 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/reports.go
++++ b/packages/envoy/internal/dispatch/workflowstore/reports.go
+@@ -196,7 +196,7 @@ func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision
+ 	outcome := taskOutcome{decision: decision, serial: serial}
+ 	switch decision {
+ 	case report.TaskPass:
+-		if !w.InputsCurrent(a) && !slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {
++		if !w.InputsCurrent(a) && !(len(a.Inputs) == 1 && !a.Inputs[0].Attests) && !slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {
+ 			return slices.Contains(r.Members, a.ID)
+ 		}) {
+ 			outcome.decision = report.TaskStale
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
 index 426c680b647c..02361e12f9ce 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
