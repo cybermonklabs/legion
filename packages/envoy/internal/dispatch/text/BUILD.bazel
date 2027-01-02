@@ -94,6 +94,7 @@ exports_files(
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/delivery:__pkg__",
+        "//packages/envoy/internal/dispatch/doctext:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
         "//packages/envoy/internal/dispatch/model:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",

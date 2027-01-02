@@ -318,6 +318,11 @@ func TestAPieceWithoutSourceOrPlaceIsRefused(t *testing.T) {
 			t.Errorf("piece %+v: refused %v", pieces[index], reading.Refused)
 		}
 	}
+	for index, piece := range pieces {
+		if _, err := doctext.Go().Places(t.Context(), []doctext.Piece{piece}); errors.Is(err, doctext.ErrRequest) != (index > 0) {
+			t.Errorf("the places of piece %+v: %v", piece, err)
+		}
+	}
 	runs := []doctext.Run{
 		{Blocks: paragraph, Place: doctext.Inside, Before: paragraph},
 		{Blocks: paragraph},

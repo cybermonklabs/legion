@@ -18,6 +18,7 @@ type Codec struct {
 	WriterNumber int
 	ReadFunc     func(ctx context.Context, pieces []doctext.Piece) ([]doctext.Reading, error)
 	WriteFunc    func(ctx context.Context, runs []doctext.Run) ([]doctext.Writing, error)
+	PlacesFunc   func(ctx context.Context, pieces []doctext.Piece) ([]doctext.Places, error)
 	EditFunc     func(ctx context.Context, request []byte) ([]byte, error)
 }
 
@@ -47,6 +48,14 @@ func (c Codec) Write(ctx context.Context, runs []doctext.Run) ([]doctext.Writing
 	return c.WriteFunc(ctx, runs)
 }
 
+// Places calls PlacesFunc.
+func (c Codec) Places(ctx context.Context, pieces []doctext.Piece) ([]doctext.Places, error) {
+	if c.PlacesFunc == nil {
+		return doctext.Go().Places(ctx, pieces)
+	}
+	return c.PlacesFunc(ctx, pieces)
+}
+
 // Editor is an Editor that calls EditFunc, or none.
 func (c Codec) Editor() (doctext.Editor, bool) {
 	if c.EditFunc == nil {
@@ -69,6 +78,7 @@ func Failing(err error) Codec {
 		WriterNumber: doctext.EditorWriter,
 		ReadFunc:     func(context.Context, []doctext.Piece) ([]doctext.Reading, error) { return nil, err },
 		WriteFunc:    func(context.Context, []doctext.Run) ([]doctext.Writing, error) { return nil, err },
+		PlacesFunc:   func(context.Context, []doctext.Piece) ([]doctext.Places, error) { return nil, err },
 		EditFunc:     func(context.Context, []byte) ([]byte, error) { return nil, err },
 	}
 }

@@ -32,6 +32,9 @@ var ErrRequest = errors.New("doctext: the caller's request cannot be read")
 // belongs to piece or run i. A refusal of one text stands in the Refused of its answer, and the other
 // answers stay good. The error of a method is ErrLimit, ErrUnavailable or the error of ctx.
 //
+// Answer i of Places belongs to piece i. It takes no WriteBack and refuses no text, so a piece that a
+// caller put together wrongly ends the call in ErrRequest.
+//
 // Writer is the number that a stored version keeps of the code that wrote it. Two copies never share
 // one: compare it by equality alone. Editor answers false for a copy that has no rules for an
 // agent's edit.
@@ -39,6 +42,7 @@ type Codec interface {
 	Writer() int
 	Read(ctx context.Context, pieces []Piece) ([]Reading, error)
 	Write(ctx context.Context, runs []Run) ([]Writing, error)
+	Places(ctx context.Context, pieces []Piece) ([]Places, error)
 	Editor() (Editor, bool)
 }
 
