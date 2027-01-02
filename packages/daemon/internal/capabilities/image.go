@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
+// Image is a worker image to check. ClaudeRoot is empty for an image that holds no claude-envoy plugin.
 type Image struct {
 	Launch        string
 	Shown         string
@@ -207,12 +208,12 @@ func lsp(_ context.Context, img Image) (string, bool) {
 
 func claudeCode(_ context.Context, img Image) (string, bool) {
 	var evidence, why []string
-	if img.ClaudeRoot == "" {
-		why = append(why, "no claude-envoy root was given to check")
-	} else if err := CheckClaudePlugin(img.ClaudeRoot); err != nil {
-		why = append(why, err.Error())
-	} else {
-		evidence = append(evidence, img.ClaudeRoot+" holds "+claudePluginEvidence)
+	if img.ClaudeRoot != "" {
+		if err := CheckClaudePlugin(img.ClaudeRoot); err != nil {
+			why = append(why, err.Error())
+		} else {
+			evidence = append(evidence, img.ClaudeRoot+" holds "+claudePluginEvidence)
+		}
 	}
 	if img.ClaudeCodePin == "" {
 		why = append(why, "no Claude Code pin was given to check")

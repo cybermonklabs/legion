@@ -3,6 +3,8 @@ package prompts
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,5 +60,28 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	}
 	if info, err := os.Stat(snapshot("tester.md")); err != nil || !info.ModTime().Equal(written) {
 		t.Errorf("tester.md, already holding the running daemon's content, was written again: %v", err)
+	}
+}
+
+func TestEachRoleHoldsThePromptFilesOfItsOwnPromptsAlone(t *testing.T) {
+	t.Parallel()
+	files := RolePromptFiles()
+	for role, want := range map[claim.Role][]string{
+		claim.RoleArchitect:  {architectPart, "architect-root.md", "architect-child.md", architectOperationsPart, podPart, commonPart},
+		claim.RoleTester:     {"tester.md", podPart, commonPart},
+		claim.RoleController: {controllerPart, commonPart, controllerLaunchPart(false), controllerLaunchPart(true)},
+	} {
+		var got []string
+		for _, file := range files[role] {
+			got = append(got, strings.TrimPrefix(file, partsDir+"/"))
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("the prompt files of the %s = %v, want %v", role, got, want)
+		}
+	}
+	if len(files) != len(ComposedRoles())+1 {
+		t.Errorf("RolePromptFiles names %d roles, want each composed role and the controller", len(files))
 	}
 }

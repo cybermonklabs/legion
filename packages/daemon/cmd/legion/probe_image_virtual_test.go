@@ -178,7 +178,7 @@ func TestProbeImageRequiresVwsdForVirtualWorkspaces(t *testing.T) {
 				args = append(args, "--probe-budget", tc.budget)
 			}
 			var stdout, stderr bytes.Buffer
-			cmd := newProbeImageCommand(&stdout, &stderr, path, "")
+			cmd := newProbeImageCommand(&stdout, &stderr, imageFiles{vwsd: path})
 			cmd.SilenceErrors, cmd.SilenceUsage = true, true
 			code := clicmd.Execute(t.Context(), cmd, args)
 			if code != tc.wantCode {
