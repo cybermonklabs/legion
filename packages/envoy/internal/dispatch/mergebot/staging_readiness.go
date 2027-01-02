@@ -225,7 +225,7 @@ func conflictOnlyAdmission(e mergewindow.Evaluation, s mergewindow.Snapshot, pr,
 			continue
 		}
 		if slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
-			return v.Number != member.Number && (v.Kind == mergewindow.Held || v.Kind == mergewindow.NotJudged)
+			return v.Number != member.Number && (v.Kind == mergewindow.Held || v.Kind == mergewindow.NotJudged) && (!v.OwnRun || s.QueueCap > 0)
 		}) {
 			return mergewindow.Admission{}, false
 		}

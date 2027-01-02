@@ -261,6 +261,7 @@ A pull request whose trunk is another branch takes no place, since it does not e
 A passing verdict for another pull request at the same head does not show that a pull request's own stack is current, or that its queue place was read under strict head checks.
 A pull request missing either can keep its own verdict.
 While that verdict fails the head's check, the cap usually gives the head no place, since the cap cannot free a head that its own check holds.
+Where such a pull request is none of the head's top subjects and no fact of its own subject holds it, its verdict says so (`OwnRun`): with no queue cap, the head's admissions read its top subjects' verdict in its place, and the merge bot reads that verdict, as the admissions do, as holding no other pull request at the head.
 A queue cap alone does not make a pull request wait whose queue move waits for a read and that the queue record does not name: a failure would stand on a pull request that GitHub may already have queued.
 When the last queue read names a pull request whose move still awaits a read, the cap counts it as settled for the stack above it only if its head has a confirmed `success` and no unresolved check write.
 GitHub answers the queue in pages, so a queue that moves between two of them can be read torn: an order that disagrees with GitHub's positions counts as unread.

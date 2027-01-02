@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  With no queue cap, a staged member whose head merges clean on its base in the merge bot's own
+  merge now stands as a `MERGEABLE` member would at a head it shares with a pull request that the
+  merge window holds or has not judged only for a fact of that pull request's own run. The window
+  marks such a verdict `OwnRun`, and its admissions at the head read the verdict of the head's top
+  subjects in its place. Under a queue cap the bot still refuses the member there, since the cap
+  gives that head no place.
+time: 2027-01-02T11:05:15Z
+custom:
+    Issue: INFRA-7964
