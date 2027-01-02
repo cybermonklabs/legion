@@ -3438,8 +3438,8 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 });
 
-describe("an /api/v2 refusal typed application/problem+json", () => {
-  const route = "/api/v2/merge-bot/shadow";
+describe("a refusal typed application/problem+json", () => {
+  const route = "/api/internal/merge-bot/shadow";
   const problemOf = (
     members: { readonly code: string; readonly error: string },
     status: number,
