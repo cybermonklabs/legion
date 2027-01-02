@@ -57,7 +57,8 @@ func AskProject(ctx context.Context, q core.Queryer, id string) (string, bool, e
 	return core.ScanProjectKey(q.QueryRow(ctx, `
 		select coalesce(a.project_key, ''), coalesce(p.visibility = 'private', false)
 		from `+askrows.Judged(askrows.ID, askrows.ProjectKey)+` a
-		left join projects p on p.key = a.project_key
+		cross join lateral (select a.project_key as key offset 0) owner_project
+		left join projects p on p.key = owner_project.key
 		where a.id = $1
 	`, id))
 }

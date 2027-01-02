@@ -39,6 +39,8 @@ const FileTextRollRetryForTest = fileTextRollRetry
 
 const MaxApprovalVersionForTest = maxApprovalVersion
 
+var MovedApprovalArtifactsForTest = movedApprovalArtifacts
+
 func NewFileTextExtractorForTest(database *store.Store, commit string, c clock.Clock) *fileTextExtractor {
 	return &fileTextExtractor{database: database, commit: commit, clock: c}
 }

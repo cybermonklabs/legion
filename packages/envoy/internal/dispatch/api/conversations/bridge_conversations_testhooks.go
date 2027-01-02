@@ -3,9 +3,12 @@
 package conversations
 
 import (
+	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -64,6 +67,8 @@ var IntentMayRetryForTest = intentMayRetry
 const LateStopAnswerWindowForTest = lateStopAnswerWindow
 
 const ListenerUnreachablePrefixForTest = listenerUnreachablePrefix
+
+var LoadMessageFirstEventForTest = loadMessageFirstEvent
 
 var LoadPendingIntentForTest = loadPendingIntent
 
@@ -125,6 +130,8 @@ func ResolvedMentionRedirectForTest(v *ResolvedMention) *handoffRedirect[Resolve
 	return v.redirect
 }
 
+var ReadSuggestionDecisionForTest = readSuggestionDecision
+
 var SeenBroadcastCountQueryForTest = seenBroadcastCountQuery
 
 var SeenBroadcastSummariesQueryForTest = seenBroadcastSummariesQuery
@@ -138,6 +145,10 @@ var SendOutcomeObserveDeliveredForTest = SendOutcome.observeDelivered
 func SendOutcomeReachedForTest(v *SendOutcome) string { return v.reached }
 
 func SendOutcomeRefusedForTest(v *SendOutcome) *ResolvedMention { return v.refused }
+
+var ServerLoadCommentCreatedEventForTest = func(s *core.Server, ctx context.Context, q core.Queryer, comment model.Comment) (model.Event, error) {
+	return (&Server{Server: s}).loadCommentCreatedEvent(ctx, q, comment)
+}
 
 const StopAnswerWaitForTest = stopAnswerWait
 

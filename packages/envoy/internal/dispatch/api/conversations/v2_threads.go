@@ -237,7 +237,7 @@ func queueSuggestionDecision(batch *pgx.Batch, ctx context.Context, comment mode
 	batch.Queue(`
 		select actor, created_at from (
 			select id, actor, created_at, type, issue_key, artifact_id from public.events
-			where payload->>'id' = $1 and type in ('suggestion.accepted', 'suggestion.rejected')
+			where id = any(array(select found.id from public.dispatch_comment_state_event_keys(array[$1::text]) found))
 			offset 0
 		) as decisions
 		where type = $2 and issue_key is not distinct from $3::text

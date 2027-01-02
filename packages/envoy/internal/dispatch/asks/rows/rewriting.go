@@ -34,15 +34,22 @@ func Interval(d time.Duration) string {
 	return fmt.Sprintf("interval '%d milliseconds'", d.Milliseconds())
 }
 
+// EventsOf is the condition that the event e opened, answered, resolved or reworded one of the asks whose ids
+// the expression ids holds (text[]). A row policy keeps a condition on the payload from its index, so
+// dispatch_ask_event_keys searches it, and gives the events alone that the policy lets the reader see.
+func EventsOf(ids string) string {
+	return `e.id = any(array(select found.id from public.dispatch_ask_event_keys(` + ids + `) found))`
+}
+
 // RewordingsUnchecked selects the newest rewording of each ask whose id $1 holds (text[]), with the run that
 // reworded it or tried to, $2 being how long a run without a heartbeat counts as running. The edits
-// are read by the ids in a step of their own, so the read seeks events_ask_payload_id rather than
+// are read by the ids in a step of their own, so the read finds them through EventsOf rather than
 // scan the events in the order of their ids for each ask.
 var RewordingsUnchecked = `
 	with edits as materialized (
 		select e.id, e.created_at, e.payload
 		from events e
-		where e.type = 'ask.edited' and e.payload->>'id' = any($1::uuid[]::text[])
+		where e.type = 'ask.edited' and ` + EventsOf(`$1::uuid[]::text[]`) + `
 	),
 	newest as (
 		select distinct on (payload->>'id') payload->>'id' as ask_id, created_at, payload

@@ -473,6 +473,7 @@ go_library(
         "reply_blocks.go",
         "reply_quote.go",
         "request_keys.go",
+        "request_role_reads.go",
         "request_trace.go",
         "response_compression.go",
         "results.go",

@@ -99,10 +99,12 @@ func (s *Server) loadRetryOrigin(ctx context.Context, q core.Queryer, comment mo
 func loadMessageFirstEvent(ctx context.Context, q core.Queryer, messageID string) (*int64, int64, error) {
 	var id, seq int64
 	err := q.QueryRow(ctx, `
-		select id, seq
-		from events
+		select id, seq from (
+			select id, seq, type from events
+			where id = any(array(select found.id from public.dispatch_message_state_event_keys(array[$1::text]) found))
+			offset 0
+		) as told
 		where type in ('message.created', 'message.answered')
-		  and payload ->> 'id' = $1
 		order by id
 		limit 1
 	`, messageID).Scan(&id, &seq)

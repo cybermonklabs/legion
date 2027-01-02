@@ -78,7 +78,7 @@ func ThreadDelivery(ctx context.Context, q core.Queryer, key, id string, recipie
 	}
 	var target, delivery *string
 	err := q.QueryRow(ctx, `
-		with head as (select coalesce(c.reply_to, c.id) as id from comments c where c.id = $1 and c.issue_key = $2),
+		with head as materialized (select coalesce(c.reply_to, c.id) as id from comments c where c.id = $1 and c.issue_key = $2),
 		thread as (
 			select head.id,
 			       `+recipientSQL("head.id")+` as target

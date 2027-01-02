@@ -120,7 +120,8 @@ func (s *Server) loadCommentCreatedEvent(ctx context.Context, q core.Queryer, co
 	var event model.Event
 	var actor, payload []byte
 	if err := q.QueryRow(ctx, core.EventSelect+`
-		where e.`+ownerColumn+` = $1 and e.type = 'comment.created' and e.payload ->> 'id' = $2
+		where e.`+ownerColumn+` = $1
+			and e.id = any(array(select found.id from public.dispatch_comment_created_event_keys(array[$2::text]) found))
 		order by e.seq desc
 		limit 1
 	`, ownerID, comment.ID).Scan(
@@ -144,7 +145,7 @@ func (s *Server) loadDirectPostCreatedEvent(ctx context.Context, q core.Queryer,
 	var event model.Event
 	var actor, payload []byte
 	if err := q.QueryRow(ctx, core.EventSelect+`
-		where e.type = 'comment.created' and e.payload ->> 'id' = $1
+		where e.id = any(array(select found.id from public.dispatch_comment_created_event_keys(array[$1::text]) found))
 		order by e.id
 		limit 1
 	`, id).Scan(

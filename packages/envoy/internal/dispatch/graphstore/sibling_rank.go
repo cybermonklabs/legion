@@ -31,8 +31,8 @@ func IsTreeUnderKind(kind string) bool {
 }
 
 func treeReplied(kind, id string) string {
-	return `exists (select from comments c where c.id = ` + treePost(kind, id, KindComment) + `
-			and (c.answers is not null or c.reply_to is not null or c.ask_id is not null))`
+	return `exists (select from ` + store.RowByKey("comments", "c", "id", treePost(kind, id, KindComment)) + `
+			where c.answers is not null or c.reply_to is not null or c.ask_id is not null)`
 }
 
 func treePlacedUnder(kind, id string) string {
@@ -65,8 +65,8 @@ var siblingsSQL = `with below(kind, id, made_at) as (
 		and ` + treePlacedUnder(`'`+KindComment+`'`, `r.id::text`) + ` is null
 	union all
 	select placed.from_kind, placed.from_id, coalesce(
-		(select c.created_at from comments c where c.id = ` + treePost("placed.from_kind", "placed.from_id", KindComment) + `),
-		(select a.created_at from asks a where a.id = ` + treePost("placed.from_kind", "placed.from_id", KindAsk) + `),
+		(select c.created_at from ` + store.RowByKey("comments", "c", "id", treePost("placed.from_kind", "placed.from_id", KindComment)) + `),
+		(select a.created_at from ` + store.RowByKey("asks", "a", "id", treePost("placed.from_kind", "placed.from_id", KindAsk)) + `),
 		(select n.made_at from graph_nodes n where n.kind = placed.from_kind and n.id = placed.from_id))
 	from (
 		select distinct named.from_kind, named.from_id from (

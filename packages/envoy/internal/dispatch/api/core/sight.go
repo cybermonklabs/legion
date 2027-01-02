@@ -67,7 +67,7 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 	}
 	defer AuthTimeOf(ctx).Span()()
 	viewer, _ := ViewerFrom(ctx)
-	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and `+access.DocumentClause("a", "$2"),
+	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id = any($1::uuid[]) and `+access.DocumentClause("a", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, nil, SpecFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)

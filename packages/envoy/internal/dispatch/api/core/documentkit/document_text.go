@@ -217,11 +217,13 @@ var blockReferencesStatement = `
 		from (
 			select anchor->>'block_id' as anchor_block_id, 'comment' as kind
 			from comments
-			where anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null and anchor->>'block_id' <> ''
+			where id = any(array(select found.id from public.dispatch_comment_anchor_keys(array[$1::uuid]) found))
+				and anchor->>'block_id' <> ''
 			union all
 			select anchor->>'block_id' as anchor_block_id, 'ask' as kind
-			from ` + askrows.Judged(askrows.Anchor) + ` a
-			where anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null and anchor->>'block_id' <> ''
+			from ` + askrows.Judged(askrows.ID, askrows.Anchor) + ` a
+			where id = any(array(select found.id from public.dispatch_ask_anchor_keys(array[$1::uuid]) found))
+				and anchor->>'block_id' <> ''
 		) anchored
 		group by anchor_block_id
 	`

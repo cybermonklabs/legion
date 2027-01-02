@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Reads of conversations, asks and documents keep their index searches when the row policies of
+  the database apply to them.
+time: 2027-01-02T09:20:00Z
+custom:
+  Issue: INFRA-10019

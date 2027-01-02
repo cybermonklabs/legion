@@ -1252,7 +1252,8 @@ const blockEmbeddingStatesStatement = `
 			       e.embedded_hash is not distinct from coalesce(q.content_hash, e.content_hash) as current
 			from (
 				select id, covers, content_hash, embedded_hash from embeddings
-				where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
+				where kind = $1::text
+				  and id = any(array(select found.id from public.dispatch_embedding_window_keys($1::text, array[$2::text]) found))
 			) e full join (
 				select id, covers, content_hash from public.embedding_queue_windows($1, $2)
 				where not public.search_upkeep_kept_triggers_stand()
@@ -1266,9 +1267,8 @@ const blockEmbeddingStatesStatement = `
 // a vector of its current text for, model.BlockEmbeddingPending while one of them waits for its
 // vector. A block no window covers is in no entry of the map, which a reader of one block reads
 // as model.BlockNotEmbedded - a block the indexer puts in no window, and every block of an owner
-// whose windows are not written yet. The read names the window kinds as literals beside the
-// parameter, as every read and write of a window does (writeWindows), so the planner can prove
-// embeddings_window_owner's partial predicate and reach the owner's rows through that index.
+// whose windows are not written yet. The keys of the owner's windows come from a function that
+// searches embeddings_window_owner as the owner of the tables and gives a request those it may read.
 //
 // It lives here, with the writes of the rows it reads, so the list of window kinds is held in
 // one place: this package's WindowKinds, migration 20261102233630's index predicate and the

@@ -42,7 +42,8 @@ func WaitsOn(login string) string {
 // its document as ar. Both AskedOfPersonJoins and projectOfComment (api/conversations/project_scope.go) append
 // it so the join has one spelling across the module.
 const OwnerProjectJoin = `
-	left join projects p on p.key = coalesce(i.project_key, ar.project_key)`
+	cross join lateral (select coalesce(i.project_key, ar.project_key) as key offset 0) owner_project
+	left join projects p on p.key = owner_project.key`
 
 // AskedOfPersonJoins keeps the aliases required by AskedOfPersonExpression in one SQL fragment.
 //

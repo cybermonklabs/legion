@@ -19,7 +19,7 @@ func eventsSource(ctx context.Context) (from, filter string) {
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		return asof.AskEventsAtCut("$1::text[]", cut.Literal()), `true`
 	}
-	return `events e`, `e.payload->>'id' = any($1::text[])`
+	return `events e`, rows.EventsOf(`$1::text[]`)
 }
 
 // EditsStatementUnchecked selects each rewording of the asks whose ids $1 holds (text[]), the oldest of an

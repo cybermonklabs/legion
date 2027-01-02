@@ -283,30 +283,35 @@ func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, st
 	documents, ownerKey := ownerDocuments(owner)
 	asks := askrows.Unchecked(append(slices.Clone(askrows.Bare), askrows.Named)...)
 	_, atCut := asof.CutFrom(ctx)
-	source := `artifacts d
-		join ` + asks + ` a on a.block_artifact_id = d.id
-			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
-			and a.block_id = any($1)`
+	source := asks + ` a
+		cross join lateral (select * from artifacts d where d.id = a.block_artifact_id offset 0) d`
 	other := documents + ` and d.id <> $2`
 	switch {
 	case owner.IssueKey != nil:
-		source = asks + ` a
-		cross join lateral (select * from artifacts d where d.id = a.block_artifact_id offset 0) d`
 		other = `a.issue_key = $3 and a.block_id = any($1) and ` + other
 	case atCut:
-		source += ` and a.artifact_id = any(array(select d.id from artifacts d where ` + documents + `))`
+		source = `artifacts d
+		join ` + asks + ` a on a.block_artifact_id = d.id
+			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
+			and a.block_id = any($1)
+			and a.artifact_id = any(array(select d.id from artifacts d where ` + documents + `))`
+	default:
+		other = `a.id = any(array(select found.id from public.dispatch_ask_block_keys(
+			array(select d.id from artifacts d where ` + documents + ` and d.id <> $2), $1::text[]) found)) and ` + other
 	}
 	place := `d`
 	joinPlace := ""
 	if !atCut {
 		place = `place`
 		joinPlace = `
-		left join artifacts place on place.id = case when not a.named then d.id else (
+		cross join lateral (select case when not a.named then d.id else (
 			select part_of.id from artifacts part_of
 			where part_of.ref_key = (
-				select part.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted, t.seq`,
-			`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = a.id::text and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
-				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end`
+				select part.to_id from ` + askrows.NodeAddress("a") + ` cross join lateral (` +
+			graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted, t.seq`,
+				`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = address.id and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
+				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end as id offset 0) held
+		left join artifacts place on place.id = held.id`
 	}
 	return `
 		select ` + askrows.BareOf("a") + `, ` + place + `.issue_key, coalesce(` + place + `.project_key, ''), coalesce(` + place + `.slug, ''),
@@ -530,7 +535,8 @@ const copiedAskHistoryTypes = `('ask.opened', 'ask.edited', 'ask.answered', 'ask
 const copiedAskHistoryQuery = `
 	select id, payload->>'id', type, payload
 	from events
-	where type in ` + copiedAskHistoryTypes + ` and payload->>'id' = any($1)
+	where type in ` + copiedAskHistoryTypes + `
+	  and id = any(array(select found.id from public.dispatch_ask_event_keys($1::text[]) found))
 `
 
 func copiedAskHistoryStatement(ctx context.Context) string {

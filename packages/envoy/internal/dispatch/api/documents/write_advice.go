@@ -191,7 +191,7 @@ func movedApprovalArtifacts(
 	}
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts`+docs.ArtifactDeletionJoin+` where id::text = any($1::text[])
+		from artifacts`+docs.ArtifactDeletionJoin+` where id = any($1::uuid[])
 	`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the documents an approval request names: %w", err)

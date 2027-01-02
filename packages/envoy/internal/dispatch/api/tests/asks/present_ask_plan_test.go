@@ -122,7 +122,11 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 			if scansEvents {
 				readEvents[s.read.route]++
 				if payloadKeys != nil && s.read.route == singleAskRoute {
-					payloadKeys.RequireIndexKeyed(t, plan, apitest.AskPayloadIndex, s.read.route+": "+s.sql, explaintest.CondRequired)
+					keyed := apitest.AskPayloadIndex
+					if strings.Contains(s.sql, "public.dispatch_ask_event_keys(") {
+						keyed = "events_pkey"
+					}
+					payloadKeys.RequireIndexKeyed(t, plan, keyed, s.read.route+": "+s.sql, explaintest.CondRequired)
 				}
 			}
 		}

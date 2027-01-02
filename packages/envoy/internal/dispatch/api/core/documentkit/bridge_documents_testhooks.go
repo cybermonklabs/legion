@@ -18,6 +18,8 @@ var ArtifactUploadMediaTypeForTest = ArtifactUploadMediaType
 
 var BlockDigestsAtTheCutStatementForTest = blockDigestsAtTheCutStatement
 
+var BlockReferencesStatementForTest = blockReferencesStatement
+
 var CheckTextsAtTheCutStatementForTest = CheckTextsAtTheCutStatement
 
 var DocumentsNearestForTest = documentsNearest
