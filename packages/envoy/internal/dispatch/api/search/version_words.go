@@ -28,8 +28,8 @@ const versionWordsWarnEvery = time.Minute
 //
 // A version whose words cannot be made is logged and left out for a time that doubles with each further failure, up to
 // searchkit.SearchItemsWorkerRetryMax, while the others go on. Until its words are made, a search at a past time makes
-// them from its text. While a save would make its own words because too much text waits or waits for too long, one
-// builder logs that each minute.
+// them from its text. While a save would make its own words because too many versions or too much text waits, or one waits
+// for too long, one builder logs that each minute.
 func RunVersionWords(ctx context.Context, database *store.Store, wakes [VersionWordsBuilders]<-chan struct{}) {
 	var builders sync.WaitGroup
 	for index, wake := range wakes {

@@ -232,7 +232,9 @@ function joinParts(parts: readonly GeneratedPart[]): string {
     for (const line of part.imports) if (!imports.includes(line)) imports.push(line);
   const sections = [HEADER];
   if (imports.length > 0) sections.push(`${imports.join("\n")}\n`);
-  for (const part of parts) sections.push(part.body.endsWith("\n") ? part.body : `${part.body}\n`);
+  for (const { body } of parts) {
+    if (body !== "") sections.push(body.endsWith("\n") ? body : `${body}\n`);
+  }
   return sections.join("\n");
 }
 

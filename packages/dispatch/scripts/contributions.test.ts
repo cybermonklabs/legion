@@ -15,6 +15,7 @@ import { setImmediate } from "node:timers/promises";
 import { type ContributionKind, stringField } from "../web/scripts/contributions/kind";
 import { kind as reviewKind } from "../web/scripts/contributions/kinds/review";
 import { kind as writeKind } from "../web/scripts/contributions/kinds/write";
+import { kind as watchKind } from "../web/scripts/contributions/kinds/write-watch";
 import {
   ContributionErrors,
   cleanGenerated,
@@ -184,14 +185,16 @@ describe("the write kind, found by its call", () => {
       "web/src/features/a/kinds.ts":
         'export const sendIt = defineWriteKind({ name: "send" });\n' +
         'export const pinIt = defineWriteKind({ name: "pin" } as const);\n',
+      "web/src/features/b/landed.ts":
+        'export const landed = watchWriteStores({ name: "landed", opened: (store) => heard(store) });\n',
     });
     expect(await printSets({ kinds: [writeKind], packageDir: found })).toEqual([
       "write-kind pin",
       "write-kind send",
     ]);
-    const { modules } = await renderIndex({ kinds: [writeKind], packageDir: found });
+    const { modules } = await renderIndex({ kinds: [watchKind, writeKind], packageDir: found });
     expect(modules.get("web/src/writes.generated.ts")).toBe(
-      `${HEADER}\nimport "./features/a/kinds";\n`
+      `${HEADER}\nimport "./features/b/landed";\nimport "./features/a/kinds";\n`
     );
     const hidden = tree({
       "web/src/features/a/kinds.ts":
