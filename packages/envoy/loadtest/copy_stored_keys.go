@@ -88,11 +88,12 @@ func setWriteCountTriggers(ctx context.Context, tx pgx.Tx, on bool) error {
 // the pause also holds its worker that repairs a session's keys. A try of the fill that was refused leaves
 // its reason in stopped_because, which holds the pause and says nothing more once every step has ended.
 func openServerKeyFill(ctx context.Context, pool *store.Pool) error {
-	if _, err := pool.Exec(ctx, `do $$ begin
-		if to_regclass('public.key_fill_control') is not null then
-			update key_fill_control set paused = false, stopped_because = null where exists (select from key_fills) and not exists (select from key_fills where done_at is null);
-		end if;
-	end $$`); err != nil {
+	var has bool
+	err := pool.QueryRow(ctx, `select to_regclass('public.key_fill_control') is not null`).Scan(&has)
+	if err == nil && has {
+		_, err = pool.Exec(ctx, `update key_fill_control set paused = false, stopped_because = null where exists (select from key_fills) and not exists (select from key_fills where done_at is null)`)
+	}
+	if err != nil {
 		return fmt.Errorf("end the pause of the server's key fill: %w", err)
 	}
 	amiss, err := keyFillAmiss(ctx, pool, true)

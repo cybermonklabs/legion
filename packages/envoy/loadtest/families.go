@@ -196,6 +196,7 @@ var familyTable = []struct {
 		"GET /api/v2/block-links",
 		"GET /api/v1/issues/{key}/references",
 		"GET /api/v2/issues/{key}/references",
+		"GET /api/v2/issues/{key}/reference-summary",
 		"GET /api/v1/reference-reads",
 		"GET /api/v2/reference-reads",
 		"GET /api/v1/reference-row-count",

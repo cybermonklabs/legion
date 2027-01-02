@@ -454,6 +454,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/issues/{key}/events":                                    {},
 	"GET /api/v2/issues/{key}/handoffs":                                  {},
 	"GET /api/v2/issues/{key}/references":                                {},
+	"GET /api/v2/issues/{key}/reference-summary":                         {},
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}":              {Subject: []string{"task"}},
 	"GET /api/v2/issues/{key}/tree":                                      {},
 	"GET /api/v2/known-sessions":                                         {Subject: []string{"id"}},

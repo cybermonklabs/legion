@@ -420,6 +420,14 @@ func TestARedrawChangeIsParsedOrRefused(t *testing.T) {
 	}
 }
 
+func TestAMoveTakesTheShortFormOfAnIssuesReferences(t *testing.T) {
+	t.Parallel()
+	got, err := parseMixChange("move 0.88 GET /api/v1/issues/{key}/references -> GET /api/v2/issues/{key}/reference-summary")
+	if err != nil || got.Op != "move" || got.Share != 0.88 || got.Target != "GET /api/v2/issues/{key}/reference-summary" {
+		t.Errorf("the move parsed as %+v (%v), want 0.88 of the old list moved to the short form", got, err)
+	}
+}
+
 // TestARedrawDrawsEachListProjectAtMostItsBound: under max-issues=N, a list whose project's span
 // times the multiple is above N draws again among the projects at most N, by span. So no list
 // names a larger project, the smaller ones keep their weights to each other, and the route keeps

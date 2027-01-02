@@ -263,6 +263,10 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		if err != nil {
 			return nil, err
 		}
+		if source.Kind == copySourceSeed && opts.Multiple == 1 && len(failures) > 0 {
+			logger.Printf("the copy has no rule for %d tables and columns of this schema; a seed at one times keeps its made-up rows as they are", len(failures))
+			failures = nil
+		}
 		names, err := copyTriggerNameFailures(ctx, database.Pool)
 		if err != nil {
 			return nil, err
@@ -645,13 +649,15 @@ func (p copyProgress) requireOnlyCopy(ctx context.Context) error {
 }
 
 func setServerRoleLimit(ctx context.Context, pool *store.Pool) error {
-	_, err := pool.Exec(ctx, fmt.Sprintf(`do $$
-	begin
-		if exists (select from public.schema_migrations where version = 20261224031500) then
-			execute format('alter role %%I in database %%I set statement_timeout = %%L', current_user, current_database(), '%dms');
-		end if;
-	end
-	$$`, store.RoleStatementTimeout.Milliseconds()))
+	var alter string
+	err := pool.QueryRow(ctx, `select format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), $1::text)
+		from public.schema_migrations where version = 20261224031500`, fmt.Sprintf("%dms", store.RoleStatementTimeout.Milliseconds())).Scan(&alter)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err == nil {
+		_, err = pool.Exec(ctx, alter)
+	}
 	if err != nil {
 		return fmt.Errorf("give the server's role its statement_timeout: %w", err)
 	}
