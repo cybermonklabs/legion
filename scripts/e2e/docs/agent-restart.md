@@ -33,7 +33,7 @@ Where `tool_call_limit_seconds` is below 960, the daemon cancels such a call, so
 
 The script looks at the pod about every 5 seconds until the end of its watch, and in `no-daemon` also at the pods of the daemon.
 It says UNKNOWN when it saw nothing for more than a minute, when no message about the issue came through the door of Envoy, when a message has no answer of Envoy yet, or when somebody else started the daemon.
-It also says UNKNOWN, as does the case `hung-call`, where the project has `role_service: true`: there the daemon sends its notices over NATS, past that door.
+On staging it always says UNKNOWN, as does the case `hung-call`: the daemon sends its notices over NATS, past that door.
 The case does not show the other groups of the check `c-frozen-pod`: a sandbox that is frozen from outside, a launcher that never releases its lock, a pod or an agent that cannot start, a node that does not report, and a suspended pod.
 
 The case `hung-call` has one run for each call that never ends and one for each call that only takes long.

@@ -47,11 +47,11 @@ type Needs struct {
 	stops []func()
 }
 
-// Options is what the caller serves itself. The zero value leaves everything to Start.
+// Options is what the caller serves itself. NATS is the URL of the caller's own server, which holds Envoy's stream.
+// Roles decides about the roles in the role service's place. The zero value leaves everything to Start, and then nobody
+// holds a role.
 type Options struct {
-	// NATS is the URL of the caller's own server, which holds Envoy's stream.
-	NATS string
-	// Roles decides about the roles in the role service's place. Without it, nobody holds a role.
+	NATS  string
 	Roles rolestandin.Roles
 }
 

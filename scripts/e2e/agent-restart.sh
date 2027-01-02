@@ -1552,8 +1552,8 @@ if [ -n "$on_staging" ]; then
     printf 'skipped %s %s: acp_roles of the project has no %s\n' "$program" "$what" "$role" >&2
     exit 3
   fi
-  if [[ $case =~ ^(frozen-pod|hung-call)$ ]] && jq -e '.role_service == true' "$dir/setting.json" >/dev/null; then
-    unknown "$program $what: role_service is true, so the daemon sends its notices over NATS, where nobody sees them"
+  if [[ $case =~ ^(frozen-pod|hung-call)$ ]]; then
+    unknown "$program $what: the daemon sends its notices over NATS, where this script does not see them"
   fi
   limits=$(jq -c '[.tool_call_limit_seconds, .model_call_limit_seconds, .wait_call_limit_seconds]' "$dir/setting.json")
   [ "$case" != hung-call ] || [ "$limits" = '[120,240,480]' ] ||
