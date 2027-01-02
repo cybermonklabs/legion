@@ -345,13 +345,23 @@ func (r *runner) holdsBack(key string) bool {
 func (r *runner) forwardSaved(ctx context.Context, waits bool) (left bool) {
 	requests, all := r.savedRequests()
 	left = !all
-	for _, request := range requests {
+	var held []savedRequest
+	for _, request := range slices.Backward(requests) {
 		if request.wait() != waits || request.kept || request.earlier || request.over != "" {
+			continue
+		}
+		if slices.ContainsFunc(held, func(newer savedRequest) bool {
+			return newer.issue == request.issue && newer.attempt == request.attempt && newer.launch == request.launch
+		}) {
+			left = true
 			continue
 		}
 		if _, err := r.forward(ctx, request); err != nil {
 			r.log.Warn("a saved request has no final answer yet", "key", request.key, "error", err)
 			left = true
+			if request.report() && r.holdsBack(request.key) {
+				held = append(held, request)
+			}
 		}
 	}
 	return left
@@ -469,10 +479,10 @@ func (r *runner) dropSaved() {
 		launch = r.left
 	}
 	requests, _ := r.savedRequests()
-	counts := counted(requests)
-	counts[""] = len(counts) > 0
-	for _, request := range requests {
-		stays := (request.wait() || request.countsNot()) && !counts[request.attempt] &&
+	anyCounts := slices.ContainsFunc(requests, savedRequest.counting)
+	for i, request := range requests {
+		covered := corrected(requests, i) || request.attempt == "" && anyCounts
+		stays := (request.wait() || request.countsNot()) && !covered &&
 			(launch.Attempt == "" || request.attempt == "" || launch.Attempt == request.attempt)
 		settled := request.answered || request.over != ""
 		if stays || request.of(launch) || !request.earlier && (!settled || !r.journal.Given(request.key)) {

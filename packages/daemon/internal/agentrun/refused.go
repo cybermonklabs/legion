@@ -11,22 +11,28 @@ import (
 
 func refusalMessage(key string) string { return "saved-report-refused/" + key }
 
-func counted(requests []savedRequest) map[string]bool {
-	counts := map[string]bool{}
-	for _, request := range requests {
-		if request.report() && request.receipt != "" && request.receipt != lateReceipt {
-			counts[request.attempt] = true
-		}
+func (s savedRequest) counting() bool {
+	return s.report() && s.receipt != "" && s.receipt != lateReceipt
+}
+
+func corrected(requests []savedRequest, i int) bool {
+	others := requests
+	if requests[i].report() {
+		others = requests[i+1:]
 	}
-	return counts
+	return slices.ContainsFunc(others, func(other savedRequest) bool {
+		return other.counting() && other.attempt == requests[i].attempt
+	})
 }
 
 // refusals gives the refused requests of which the agent hears, each in a turn of its own.
-func refusals(requests []savedRequest) []savedRequest {
-	counts := counted(requests)
-	return slices.DeleteFunc(slices.Clone(requests), func(request savedRequest) bool {
-		return !request.refused || request.over != "" || counts[request.attempt]
-	})
+func refusals(requests []savedRequest) (told []savedRequest) {
+	for i, request := range requests {
+		if request.refused && request.over == "" && !corrected(requests, i) {
+			told = append(told, request)
+		}
+	}
+	return told
 }
 
 // tells says that the launcher owes this refusal to the agent. It owes none that the agent's own command got.

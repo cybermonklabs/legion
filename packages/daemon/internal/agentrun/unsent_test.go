@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -394,23 +395,94 @@ func TestTheReportsGoOutWithoutTheJournalAndTheAgentStillHearsOfARefusal(t *test
 	})
 }
 
-func TestTheReportsGoOutInTheOrderInWhichTheyWereSaved(t *testing.T) {
+func TestAfterAnOutageTheNewestReportOfALaunchGoesOutFirst(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
-		var want []string
+		var saved, sent []string
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
-			for _, clock := range []time.Duration{5, 2, 4, 1, 3} {
-				want = append(want, r.save(reportOf("a1", 1, clock*time.Millisecond)))
-			}
+			r.daemon.set(func(*daemon) {
+				for i, clock := range []time.Duration{5, 2, 4, 1, 3} {
+					saved = append(saved, r.save(reportOf("a1", 1, clock*time.Millisecond)))
+					if i == 0 {
+						saved = append(saved, r.save(reportOf("a1", 2, 0)))
+					}
+				}
+			})
 			return agentruntest.Outcome{}
 		}
+		r.daemon.answerReport = func(report launcherwire.SavedReport) (int, string, error) {
+			sent = append(sent, report.Key)
+			return 200, receipt, nil
+		}
+		r.daemon.dispatchAway(true)
 		r.launch()
 		r.turn("m1", "Do it.").next()
-		pass(time.Minute)
-		if !slices.Equal(r.daemon.reports, want) {
-			t.Errorf("the reports went out in the order %q, want %q", r.daemon.reports, want)
+		pass(time.Hour)
+		r.daemon.dispatchAway(false)
+		pass(time.Hour)
+		want := slices.Clone(saved)
+		slices.Reverse(want)
+		r.daemon.set(func(*daemon) {
+			if !slices.Equal(sent, want) {
+				t.Errorf("the reports went out in the order %q, want %q: the newest first, and the report of launch 2 in its place", sent, want)
+			}
+		})
+	})
+}
+
+func TestAReportWithoutAFinalAnswerHoldsNoOlderReportBackAndIsTriedBeforeIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var older, newer, taken string
+		var final bool
+		var sent []string
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			r.daemon.set(func(*daemon) { older, newer = r.save(report()), r.save(report()) })
+			return agentruntest.Outcome{}
 		}
+		r.daemon.answerReport = func(saved launcherwire.SavedReport) (int, string, error) {
+			switch {
+			case !final:
+				sent = append(sent, saved.Key)
+				return 0, "", fmt.Errorf("%w: 503", agentrun.ErrNotYet)
+			case taken == "" || taken == saved.Key:
+				taken = saved.Key
+				return http.StatusOK, accepted, nil
+			}
+			return http.StatusConflict, lost, nil
+		}
+		r.daemon.dispatchAway(true)
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(time.Hour)
+		if ends := len(r.daemon.ends()); ends != 0 {
+			t.Fatalf("while nobody answers, the daemon heard of %d ends of a turn, want none", ends)
+		}
+		r.daemon.dispatchAway(false)
+		pass(time.Hour)
+		if ends := len(r.daemon.ends()); ends != 1 {
+			t.Errorf("after Dispatch answered each report with not yet, the daemon heard of %d ends of a turn, want one", ends)
+		}
+		r.daemon.set(func(*daemon) {
+			if len(sent) < 4 {
+				t.Errorf("the two reports were sent %d times in an hour, want each again and again", len(sent))
+			}
+			for i, key := range sent {
+				if want := []string{newer, older}[i%2]; key != want {
+					t.Errorf("try %d sent the report %s, want %s: the newer one first at each look", i+1, key, want)
+				}
+			}
+			final = true
+		})
+		pass(time.Hour)
+		r.daemon.set(func(*daemon) {
+			if taken != newer {
+				t.Errorf("Dispatch took the report %q, want the newer one %s", taken, newer)
+			}
+		})
 	})
 }
