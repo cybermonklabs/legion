@@ -98,6 +98,7 @@ function issueFromOlderServer(key: string, overrides: Partial<IssueSummary> = {}
 function savedIssue(key: string): Issue {
   return {
     ...issue(key),
+    blocked_by: [],
     labels: [],
     project: "CORE",
     number: Number(key.split("-")[1]),

@@ -198,11 +198,12 @@ function eventOf(card: IssueSummary, id: number) {
 
 function issueChange(card: IssueSummary, id: number, field: string): DispatchEvent {
   const priority = issuePriority(card);
+  const { needs, ...fields } = card;
   return {
     ...eventOf(card, id),
     type: "issue.updated",
     payload: {
-      ...card,
+      ...fields,
       project: "CORE",
       number: Number(card.key.split("-")[1]),
       priority: priority.own,
@@ -211,7 +212,7 @@ function issueChange(card: IssueSummary, id: number, field: string): DispatchEve
       components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
       created_by: person,
       labels: [...(card.labels ?? [])],
-      blocked_by: [...(card.needs ?? [])],
+      blocked_by: [...(needs ?? [])],
       advances: card.advances === null ? null : [...card.advances],
       external_links: [],
       changed: [field],
