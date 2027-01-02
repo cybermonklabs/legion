@@ -1,14 +1,21 @@
-import type { ColumnDef, ColumnFiltersState, VisibilityState } from "@tanstack/react-table";
-import type { LayoutColumns } from "../../components/table-layout";
+import type {
+  ColumnDef,
+  ColumnFiltersState,
+  SortingState,
+  VisibilityState,
+} from "@tanstack/react-table";
+import { type TableAddressGrammar, tableAddressGrammar } from "../lib/page-address";
+import { PAGE_SIZES } from "./page-sizes";
+import type { LayoutColumns } from "./table-layout";
 
 export interface TableColumn<Row> {
   readonly id: string;
   readonly header: string;
   readonly size: number;
   readonly min: number;
+  readonly leaves?: number;
   readonly pinned?: boolean;
   readonly hidden?: boolean;
-  readonly sortable?: boolean;
   readonly numeric?: boolean;
   readonly wrap?: boolean;
   readonly text?: (row: Row) => string;
@@ -19,11 +26,16 @@ export interface TableColumn<Row> {
   readonly always?: readonly string[];
 }
 
+export interface DrawnColumn<Row> extends TableColumn<Row> {
+  readonly by?: (row: Row) => string | number;
+  readonly cell: NonNullable<ColumnDef<Row>["cell"]>;
+}
+
 export const columnsById = <Row>(
   columns: readonly TableColumn<Row>[]
 ): ReadonlyMap<string, TableColumn<Row>> => new Map(columns.map((column) => [column.id, column]));
 
-export const hasFilter = <Row>(column: TableColumn<Row>): boolean =>
+const hasFilter = <Row>(column: TableColumn<Row>): boolean =>
   column.text !== undefined || column.values !== undefined;
 
 function matchesFilters<Row>(
@@ -103,6 +115,9 @@ export function tableLayout<Row>(
     ),
     sizes: Object.fromEntries(columns.map((column) => [column.id, column.size])),
     minimums,
+    yields: Object.fromEntries(
+      columns.flatMap(({ id, leaves }) => (leaves === undefined ? [] : [[id, leaves]]))
+    ),
     pins: {
       wide: { columns: pinned, share: 0.6 },
       phone: { columns: pinned, share: 1, widths: {}, flexibleMin: minimums[flexible] ?? 0 },
@@ -118,17 +133,17 @@ export function phoneHidden<Row>(columns: readonly TableColumn<Row>[]): Visibili
 }
 
 export function columnDefs<Row>(
-  columns: readonly TableColumn<Row>[],
-  rendering: Record<string, Partial<ColumnDef<Row>>>,
+  columns: readonly DrawnColumn<Row>[],
   byId: ReadonlyMap<string, TableColumn<Row>>
 ): ColumnDef<Row>[] {
   return columns.map((column) => ({
-    ...rendering[column.id],
+    accessorFn: (row) => column.by?.(row) ?? "",
+    cell: column.cell,
     id: column.id,
     header: column.header,
     size: column.size,
     enableResizing: true,
-    enableSorting: column.sortable !== false,
+    enableSorting: column.by !== undefined,
     enableColumnFilter: hasFilter(column),
     enableGrouping: column.group !== undefined,
     ...(column.group === undefined ? {} : { getGroupingValue: column.group }),
@@ -143,4 +158,28 @@ export function columnDefs<Row>(
       ...(column.always === undefined ? {} : { always: column.always }),
     },
   }));
+}
+
+export interface ColumnsAddress {
+  readonly pageSize?: number;
+  readonly pageSizes?: readonly number[];
+  readonly prefix?: string;
+  readonly sorting: SortingState;
+}
+
+export function columnsAddress<Row>(
+  columns: readonly TableColumn<Row>[],
+  { pageSize = 50, pageSizes = PAGE_SIZES, prefix, sorting }: ColumnsAddress
+): TableAddressGrammar {
+  return tableAddressGrammar({
+    columns: columns.map((column) => ({
+      filter: column.text !== undefined ? "text" : hasFilter(column) ? "values" : "none",
+      groups: column.group !== undefined,
+      id: column.id,
+    })),
+    defaultSorting: sorting,
+    pageSize,
+    pageSizes,
+    prefix,
+  });
 }

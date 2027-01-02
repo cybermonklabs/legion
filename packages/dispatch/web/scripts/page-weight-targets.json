@@ -25,6 +25,7 @@
   { "id": "issue:threads", "route": "issue", "path": "/issues/{issue}/threads?threads=1" },
   { "id": "priorities", "route": "priorities", "path": "/priorities" },
   { "id": "priority", "route": "priority", "path": "/priorities/{priority}" },
+  { "id": "projects", "route": "projects", "path": "/projects" },
   { "id": "project", "route": "project", "path": "/projects/{project}" },
   { "id": "project:issues", "route": "project", "path": "/projects/{project}/issues" },
   {

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Dispatch has a page for all projects. The word Projects in the sidebar opens it, and the arrow beside
+  the word folds the list. The page is one table with the key, the name, the default assignee and the
+  repository of each project, with a search field, a filter on each column and 50 rows per page. New
+  project on that page opens a dialog for the key, the name and the default assignee.
+time: 2027-01-02T08:02:44Z
+custom:
+  Issue: INFRA-10549

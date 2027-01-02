@@ -6,7 +6,7 @@ export {
   type InlineButtonProps,
 } from "./Button";
 export { ButtonLink, type ButtonLinkProps } from "./ButtonLink";
-export { CARD_HEAD_LOOK, LINK_ROW_LOOK } from "./button-look";
+export { CARD_HEAD_LOOK, HEADING_LINK_LOOK, LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
 export {

@@ -125,6 +125,13 @@ export const ROUTES = [
     load: "lazy",
   },
   {
+    id: "projects",
+    paths: ["/projects"],
+    module: "features/projects/ProjectsPage.tsx",
+    component: "ProjectsPage",
+    load: "lazy",
+  },
+  {
     id: "project",
     paths: [
       "/projects/:key",

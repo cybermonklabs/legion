@@ -158,7 +158,7 @@ export function CreateIssueDialog({
       />
       {projects.isSuccess && available.length === 0 ? (
         <p className={`text-sm ${textMutedOnSurface}`}>
-          No projects yet — create one under Settings first.
+          No projects yet — create one on the page Projects first.
         </p>
       ) : null}
       {projects.isError ? (

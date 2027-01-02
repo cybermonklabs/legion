@@ -1,8 +1,10 @@
-import { Collapsible } from "@legion/design/ui";
+import { Collapsible, HEADING_LINK_LOOK } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { QueryError } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useRetriedRead } from "../../hooks/useRetriedRead";
 import { useUserPreference } from "../../hooks/userPreference";
 import { NAV_ROWS } from "./nav-look";
 
@@ -27,6 +29,7 @@ export function NavSection({
   empty,
   region,
   next,
+  page,
 }: {
   children: ReactNode;
   name: "agents" | "projects" | "pinned";
@@ -36,6 +39,11 @@ export function NavSection({
   empty?: boolean;
   region?: RefObject<HTMLElement | null>;
   next?: RefObject<HTMLElement | null>;
+  page?: {
+    readonly current: boolean;
+    readonly onNavigate: (() => void) | undefined;
+    readonly to: string;
+  };
 }) {
   const [stored, store] = useUserPreference(`sidebar.fold.${name}`, asStored, toStore);
   const [unstored, setUnstored] = useState<{ closed: boolean; over: string }>();
@@ -43,7 +51,7 @@ export function NavSection({
   const closed = unstored?.closed ?? stored === "true";
   const local = useRef<HTMLElement>(null);
   const section = region ?? local;
-  const [retrying, setRetrying] = useState(false);
+  const { retry, retrying } = useRetriedRead(read);
   const handOn = useFocusHandOff(() =>
     (section.current ?? next?.current)?.querySelector<HTMLButtonElement>("button[aria-expanded]")
   );
@@ -58,15 +66,6 @@ export function NavSection({
     }
   }
 
-  async function retryRead() {
-    setRetrying(true);
-    try {
-      await read.refetch();
-    } finally {
-      setRetrying(false);
-    }
-  }
-
   const words = label.toLowerCase();
   const replaces = read.isLoadingError || (retrying && read.isPending);
   const notice =
@@ -76,7 +75,7 @@ export function NavSection({
           error={read.error}
           failure={read.errorUpdateCount}
           message={`${replaces ? "Could not load" : "Could not refresh"} ${words}.`}
-          onRetry={retryRead}
+          onRetry={retry}
           retryName={`Retry ${name}`}
           retryRef={handOn}
           retrying={retrying}
@@ -86,9 +85,24 @@ export function NavSection({
 
   return (
     <section aria-label={label} ref={section}>
-      <h2 className="sr-only">{label}</h2>
+      {page === undefined ? <h2 className="sr-only">{label}</h2> : null}
       <Collapsible
         controls={controls}
+        heading={
+          page === undefined ? undefined : (
+            <h2 className="flex min-w-0">
+              <Link
+                aria-current={page.current ? "page" : undefined}
+                className={HEADING_LINK_LOOK}
+                data-design-focus=""
+                onClick={page.onNavigate}
+                to={page.to}
+              >
+                {label}
+              </Link>
+            </h2>
+          )
+        }
         label={label}
         onOpenChange={(open) => fold(!open)}
         open={!closed}

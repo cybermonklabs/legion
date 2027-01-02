@@ -929,6 +929,14 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       url: `/priorities/${seed.priority}`,
     },
     {
+      route: "/projects",
+      shows: (page) =>
+        hasChunk(dist, "ProjectsPage")
+          ? [heading(page, "Projects"), page.getByRole("table", { name: "Projects table" })]
+          : [heading(page, "Page not found")],
+      url: "/projects",
+    },
+    {
       route: "/projects/:key",
       shows: (page) => [
         heading(page, "Core"),

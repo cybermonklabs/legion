@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
-import { ALL_ROWS, defaultView } from "./issues-table-model";
+import { ALL_ROWS } from "../../components/page-sizes";
+import { defaultView } from "./issues-table-model";
 import { DONE_SORT, issuesGrammar, issuesViewOf } from "./issues-table-view";
 
 const done = issuesGrammar({ view: "done" });

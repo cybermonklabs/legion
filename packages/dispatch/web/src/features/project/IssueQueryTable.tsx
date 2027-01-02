@@ -16,6 +16,7 @@ import {
 import { IssueRow } from "../../components/list/IssueRow";
 import { StatusGlyph } from "../../components/list/status";
 import { Pill } from "../../components/Pill";
+import { ALL_ROWS, PAGE_SIZES_AND_ALL } from "../../components/page-sizes";
 import { QueryError } from "../../components/QueryError";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
@@ -25,7 +26,6 @@ import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
 import { useIssueTableColumns } from "./issues-table-columns";
 import {
-  ALL_ROWS,
   buildItems,
   facetCounts,
   ISSUE_GROUP_ATTRIBUTE,
@@ -34,7 +34,6 @@ import {
   ISSUE_ROW_ATTRIBUTE,
   type Item,
   issueQueryStart,
-  PAGE_SIZES,
   priorityName,
   SERVER_ORDER,
 } from "./issues-table-model";
@@ -295,7 +294,7 @@ export function IssueQueryTable({
         openFilter={openFilter}
         pager={
           isSuccess
-            ? { allRows: ALL_ROWS, pageSizes: PAGE_SIZES, testId: `${stateKey}-pager` }
+            ? { allRows: ALL_ROWS, pageSizes: PAGE_SIZES_AND_ALL, testId: `${stateKey}-pager` }
             : undefined
         }
         renderFilter={
