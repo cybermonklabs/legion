@@ -240,7 +240,6 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	if answerErr == nil {
 		select {
 		case <-exited:
-		case <-ctx.Done():
 		}
 	}
 	wait := delay
