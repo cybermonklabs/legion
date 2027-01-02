@@ -277,6 +277,7 @@ merge_bot_runner_event_failures duty | how often the merge bot's first runner fa
 merge_bot_runner_event_positions duty | how far the merge bot's first runner was in Envoy's stream | until no running build names it, then INFRA-10507 deletes it
 merge_bot_runner_events event | the events of CI runs that the merge bot's first runner applied, so that none is applied twice | until no running build names it, then INFRA-10507 deletes it
 merge_bot_runner_events_parked duty | the events that the merge bot's first runner could not apply | until no running build names it, then INFRA-10507 deletes it
+merge_bot_silent_heads observation | each open pull request head that left a landing because GitHub gave no answer for one of its facts while it answered for the other pull requests, so that later groups leave it out until GitHub answers for it | nearest merge_bot_staging_left: a departure stands for good, and this row ends once GitHub answers for the head
 merge_bot_staging_cancels observation | each job of a test commit's CI run that was cancelled or gave no result, kept to count how often that happened
 merge_bot_staging_claims duty | the merge bot's place in building test commits, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_bot_staging_left event | each pull request that left a test commit, or that a group left out because it comes from a fork, and why

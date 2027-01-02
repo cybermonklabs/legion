@@ -28,6 +28,7 @@ const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  coalesce(s.half_of, '00000000-0000-0000-0000-000000000000'::uuid), s.base_sha, s.members,
  coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried,
  coalesce(s.verdict,''), s.halves, s.started_at, coalesce(s.started_mode,''), s.ended_at, coalesce(s.ended_mode,''), ` + stagingPassedAtSQL + `, s.tested_at, s.refs_deleted_at, s.consumed_halves, s.tester,
+ s.landing_failure, coalesce(s.discard_reason,''), case when s.ended_at is null then s.landing_wait end,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
  'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'BuildReadAt',p.build_read_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
  'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
@@ -60,7 +61,7 @@ func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	var ended, tested, recorded, deleted *time.Time
 	var members []memberRow
 	s := &r.staging
-	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &s.Verdict, &s.Halves, &s.StartedAt, &s.StartedMode, &ended, &s.EndedMode, &tested, &recorded, &deleted, &s.ConsumedHalves, &s.Tester, &s.Pushes, &s.Cancels)
+	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &s.Verdict, &s.Halves, &s.StartedAt, &s.StartedMode, &ended, &s.EndedMode, &tested, &recorded, &deleted, &s.ConsumedHalves, &s.Tester, &s.LandingFailure, &s.DiscardReason, &s.LandingWait, &s.Pushes, &s.Cancels)
 	s.Members = membersOf(members)
 	if ended != nil {
 		s.EndedAt = *ended
@@ -478,6 +479,30 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 	_, err := s.pool.Exec(ctx, `update merge_bot_stagings set refs_deleted_at=now() where repo=$1 and id=$2 and ended_at is not null and refs_deleted_at is null`, repo, id)
 	return err
 }
-func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
-	return s.claimStep(ctx, repo, "staging", interval)
+
+// ClaimStagingStep claims repo's staging step where the claim that stands is at least interval old.
+// It locks the claim row before it writes, so the claim it answers as Prior is the one that its write
+// replaced or that refused it.
+func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (mergebot.StagingClaim, error) {
+	var claim mergebot.StagingClaim
+	err := inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
+		var prior *time.Time
+		err := tx.QueryRow(ctx, `select claimed_at from merge_bot_marks where repo=$1 and kind='staging' for update`, repo).Scan(&prior)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if prior != nil {
+			claim.Prior = *prior
+		}
+		err = tx.QueryRow(ctx, `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now()) on conflict(repo,kind) do update set claimed_at=excluded.claimed_at where merge_bot_marks.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond' returning claimed_at`, repo, interval.Microseconds()).Scan(&claim.At)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		claim.Won = err == nil
+		return err
+	})
+	if err != nil {
+		return mergebot.StagingClaim{}, err
+	}
+	return claim, nil
 }
