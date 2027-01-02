@@ -132,6 +132,7 @@ export interface VerificationParts {
   readonly Unreadable?: ComponentType<UnreadableProps>;
   readonly When?: ComponentType<WhenProps>;
   readonly useLanding?: (place: ChecksPlace) => void;
+  readonly placed?: (check: CheckBlock) => boolean;
 }
 
 function PlainRun({ run }: RunProps): ReactNode {
@@ -521,6 +522,7 @@ function Checks({
   documentSettled,
   issueKey,
   markEmpty,
+  placed,
   useLanding,
 }: {
   Run: ComponentType<RunProps>;
@@ -530,6 +532,7 @@ function Checks({
   documentSettled: boolean;
   issueKey: string;
   markEmpty: boolean;
+  placed: VerificationParts["placed"];
   useLanding: (place: ChecksPlace) => void;
 }): ReactNode {
   const results = useQuery({
@@ -568,16 +571,19 @@ function Checks({
         </div>
       ) : (
         <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks" ref={rows}>
-          {checks.map((check) => (
-            <Check
-              Run={Run}
-              When={When}
-              active={active}
-              check={check}
-              issueKey={issueKey}
-              key={check.block_id}
-            />
-          ))}
+          {checks.map(
+            (check) =>
+              !placed?.(check) && (
+                <Check
+                  Run={Run}
+                  When={When}
+                  active={active}
+                  check={check}
+                  issueKey={issueKey}
+                  key={check.block_id}
+                />
+              )
+          )}
         </ul>
       )}
     </>
@@ -594,6 +600,7 @@ export function VerificationTab({
   documentHasWords,
   documentSettled,
   issueKey,
+  placed,
   useLanding = useNoLanding,
 }: RoleDocumentTabProps & VerificationParts): ReactNode {
   if (artifact === undefined) {
@@ -622,6 +629,7 @@ export function VerificationTab({
         documentSettled={documentSettled}
         issueKey={issueKey}
         markEmpty={documentHasWords === false}
+        placed={placed}
         useLanding={useLanding}
       />
     </section>

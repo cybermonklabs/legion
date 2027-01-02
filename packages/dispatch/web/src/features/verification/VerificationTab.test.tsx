@@ -135,6 +135,14 @@ function renderTab(
     })
   );
   if (firstRefusal !== undefined) getIssueResults.mockRejectedValueOnce(firstRefusal);
+  const getIssueCoverage = spyOn(api, "getIssueCoverage").mockImplementation(async () => ({
+    gaps: null,
+    has_plan: false,
+    issue: "CORE-1",
+    requirements: [],
+    spec_artifact_id: "",
+  }));
+  coverageReads.push(getIssueCoverage);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let documentSettled = settled;
   const tab = (active: boolean) => (
@@ -162,10 +170,12 @@ function renderTab(
   };
 }
 
+const coverageReads: { mockRestore: () => void }[] = [];
 let restore: (() => void) | undefined;
 afterEach(() => {
   restore?.();
   restore = undefined;
+  for (const read of coverageReads.splice(0)) read.mockRestore();
 });
 
 test("the checks wait below a document that has not settled, and show read when it does", async () => {
