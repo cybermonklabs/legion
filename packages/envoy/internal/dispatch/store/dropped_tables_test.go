@@ -65,3 +65,57 @@ func TestNoFunctionNamesATableThatAMigrationDropped(t *testing.T) {
 		t.Errorf("control: with a function that names ask_followers the test finds %q, want that one", naming)
 	}
 }
+
+func TestSearchFindsANewQuestion(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedStateQuestion(t, database)
+	finds := func(word string) (found bool) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select search @@ to_tsquery('english', $2) from asks where id = $1`, stateRivalAsk, word).Scan(&found); err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	if err := commitOf(t.Context(), database, stateNodeSQL(stateRivalAsk)+stateRowSQL(stateRivalAsk, "open")); err != nil {
+		t.Fatal(err)
+	}
+	if !finds("animal") || finds(stateSearchWords) {
+		t.Errorf("search finds a new question by its word: %t, and by the word of an answer that nobody gave: %t, want the first alone", finds("animal"), finds(stateSearchWords))
+	}
+	if err := commitOf(t.Context(), database, askEndings[0].factsSQL(stateRivalAsk, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if !finds("animal") || !finds(stateSearchWords) {
+		t.Errorf("search finds the answered question by its word: %t, and by a word of its answer: %t, want both", finds("animal"), finds(stateSearchWords))
+	}
+}
+
+func TestAShortAnswerIsAskedForMovedWithItsItemAndCancelled(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedCommandBar(t, database)
+	execFixture(t, t.Context(), database, "give the short answer an item", `
+		insert into issues (key, project_key, number, title, created_by, rank) values ('BAR-1', 'BAR', 1, 'One', '{"kind":"user","id":"alice@example.com"}', 'U');
+		insert into going_request_sources (request_id, kind, item_id) values ('`+factsRequest+`', 'issue', 'BAR-1');`)
+	requireSource := func(when, project string) {
+		t.Helper()
+		var projects []string
+		if err := database.Pool.QueryRow(t.Context(), `select target_project_keys from going_request_sources where request_id = $1`, factsRequest).Scan(&projects); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(projects, []string{project}) {
+			t.Errorf("%s the item of the short answer is in %q, want %s alone", when, projects, project)
+		}
+	}
+	requireSource("before the move", "BAR")
+	for _, change := range []struct{ name, write string }{
+		{"move the item", `update issues set project_key = 'ELSE' where key = 'BAR-1'`},
+		{"cancel the short answer", `update going_requests set cancelled_at = now() where id = '` + factsRequest + `'`},
+	} {
+		if err := commitOf(t.Context(), database, change.write); err != nil {
+			t.Fatalf("%s: %v", change.name, err)
+		}
+	}
+	requireSource("after the move", "ELSE")
+}

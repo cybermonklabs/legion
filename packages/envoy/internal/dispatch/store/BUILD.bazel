@@ -54,10 +54,13 @@ _TABLE_CLASSES = [
 
 # keep
 _LEAVING_TABLES = [
+    "TestAShortAnswerIsAskedForMovedWithItsItemAndCancelled",
     "TestAStepOfADroppedTableKeepsNoKeyFillOpen",
     "TestCopiesAreDeletedOnceTheGraphHoldsThem",
     "TestNoCopyIsDeletedThatTheGraphLacks",
+    "TestNoFunctionNamesATableThatAMigrationDropped",
     "TestNoPropagationWritesATableThatLeaves",
+    "TestSearchFindsANewQuestion",
     "TestTheDownFileGivesTwoTablesBackToTheKeyFill",
     "TestTheKeyFillHasNoStepForATableThatLeaves",
     "TestTheStepsOfTwoTablesAreDoneWhereverTheFillStood",
