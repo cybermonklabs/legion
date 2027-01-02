@@ -411,9 +411,9 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 	registered.Huma.RequestBody = nil
 	if facts.Reader == ReadByHuma {
 		registered.Huma.MaxBodyBytes = -1
-		registered.Huma.RejectUnknownQueryParameters = true
+		registered.Huma.RejectUnknownQueryParameters = facts.Ref.Path != "/nodes"
 		registered.Huma.Middlewares = huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
-			if err := binding.shape.passedOver(ctx, !facts.Policy.NoSession); err != nil {
+			if err := binding.shape.passedOver(ctx, !facts.Policy.NoSession); err != nil && facts.Ref.Path != "/nodes" {
 				_ = huma.WriteErr(api, ctx, http.StatusBadRequest, err.Error(), err)
 				return
 			}
