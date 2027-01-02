@@ -216,7 +216,7 @@ func nativeCorePointReader(t *testing.T, w *workflowRuntime, issue string, unava
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Revision: 9})
+		_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Status: "in_progress", Open: true, Labeled: true, Revision: 9})
 	}))
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
