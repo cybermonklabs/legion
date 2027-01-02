@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
 )
 
-const run = "023771adb2c142bab3afae83557572cc"
+const run = "0123456789abcdef0123456789abcdef"
 
 type fakeServer struct {
 	mu       sync.Mutex
@@ -198,7 +198,7 @@ func TestNoRunTwoRunsASlowServerOrABadAnswerGiveAnError(t *testing.T) {
 func TestNewRefusesAURLOrExperimentItCannotUse(t *testing.T) {
 	t.Parallel()
 	for _, row := range [][2]string{{"http://mlflow.example:5000/api", "347"}, {"http://mlflow.example:5000?x=1", "347"},
-		{"http://u:p@mlflow.example:5000", "347"}, {"file:///tmp/x", "347"}, {"mlflow.example:5000", "347"},
+		{"http://u:p@mlflow.example:5000", "347"}, {"file:///x", "347"}, {"mlflow.example:5000", "347"},
 		{"http://mlflow.example:5000", "linux"}, {"http://mlflow.example:5000", ""}} {
 		if _, err := New(row[0], row[1]); err == nil {
 			t.Errorf("New(%q, %q) answers no error", row[0], row[1])
