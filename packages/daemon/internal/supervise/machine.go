@@ -1388,7 +1388,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	if err := m.checkProcessStart(starting); err != nil {
 		return err
 	}
-	charged := m.claim.Budgets.LaunchFailures != 0
+	charged := m.claim.Budgets.failuresInRow() != 0
 	waited := matches != nil && charged
 	if waited {
 		if err := m.backOff(starting); err != nil {
@@ -3519,8 +3519,9 @@ func (m *Machine) leftPodRoundAt(loc runtime.Locator) {
 }
 
 func (m *Machine) backOff(ctx context.Context) error {
-	wait := backoff.Wait(m.deps.Timeouts.LaunchBackoff, m.claim.Budgets.LaunchFailures)
-	m.log.Info("supervise: waiting before the next launch", "after", wait, "launchFailures", m.claim.Budgets.LaunchFailures)
+	wait := backoff.Wait(m.deps.Timeouts.LaunchBackoff, m.claim.Budgets.failuresInRow())
+	m.log.Info("supervise: waiting before the next launch", "after", wait, "launchFailures", m.claim.Budgets.LaunchFailures,
+		"deaths", m.claim.Budgets.Deaths)
 	if err := m.deps.Clock.Sleep(ctx, wait); err != nil {
 		m.log.Info("supervise: the wait before the next launch was cut short; its context ended", "error", err)
 		return err
@@ -3934,7 +3935,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if Charges(o) {
 		m.sessionEnded(diedEnding(slices.Contains(unready, m.claim.State), m.claim.LastDeathCause))
 	}
-	spent := m.chargeDeath(o)
+	spent := m.chargeDeath(o, false)
 	m.processLost(o)
 	if spent {
 		return m.exhaust(ctx, failureCause(o), "deaths with work outstanding ran out")
@@ -3958,7 +3959,7 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 			m.claim.PendingCause = ""
 			return m.finishTaskLaunchFailure(ctx, o)
 		}
-		spent := m.chargeDeath(o)
+		spent := m.chargeDeath(o, m.claim.LastTurnEnd.Before(m.claim.LastReady))
 		m.processLost(o)
 		if spent {
 			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")

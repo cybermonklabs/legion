@@ -33,6 +33,8 @@ func (b Budgets) Spent(l Limits) bool {
 		spentAt(b.PromptFailures, l.PromptFailures) || spentAt(b.PromptRetires, l.PromptRetires)
 }
 
+func (b Budgets) failuresInRow() int { return max(b.LaunchFailures, b.Deaths) }
+
 func spentAt(count, limit int) bool { return limit > 0 && count >= limit }
 
 func (b Budgets) OneAttemptLeft(l Limits) Budgets {
@@ -666,13 +668,13 @@ func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
 	return m.launchBudgetSpentAt(m.claim.Budgets.LaunchFailures + 1)
 }
 
-func (m *Machine) chargeDeath(o runtime.Outcome) bool {
+func (m *Machine) chargeDeath(o runtime.Outcome, beforeTurn bool) bool {
 	if slices.Contains(unready, m.claim.State) {
 		return false
 	}
 	open := m.turnOpen()
 	task := HoldsTask(m.claim.Pending)
-	if !task && !open {
+	if !task && !open && !beforeTurn {
 		return false
 	}
 	if !Charges(o) {
@@ -681,7 +683,8 @@ func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 	m.claim.Budgets.Deaths++
 	m.closeEndedTurn()
 	m.log.Warn("supervise: the agent died with work outstanding", "outcome", string(o), "deaths", m.claim.Budgets.Deaths,
-		"limit", m.deps.Limits.LaunchFailures, "pending", pendingID(m.claim.Pending), "turnOpen", open)
+		"limit", m.deps.Limits.LaunchFailures, "pending", pendingID(m.claim.Pending), "turnOpen", open,
+		"beforeTurn", beforeTurn)
 	return m.exhausts() && m.claim.Budgets.Deaths >= m.deps.Limits.LaunchFailures
 }
 

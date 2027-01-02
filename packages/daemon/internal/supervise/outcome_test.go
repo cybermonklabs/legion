@@ -97,7 +97,7 @@ func TestTheDeathBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 		h.m.mu.Lock()
 		before := h.m.claim.Budgets.Deaths
 		h.m.claim.Budgets.Deaths = 0
-		spent := h.m.chargeDeath(o)
+		spent := h.m.chargeDeath(o, false)
 		charged := h.m.claim.Budgets.Deaths
 		h.m.claim.Budgets.Deaths = before
 		h.m.mu.Unlock()
