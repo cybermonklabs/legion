@@ -32,7 +32,7 @@ var MeaningGraphKinds = []MeaningGraphKind{
 	{
 		Key: "ask", VectorKind: "ask_part", NodeKinds: []string{"ask", "ask_block"},
 		Column: "embedding_prefix", OpClass: "halfvec_cosine_ops", Predicate: "kind = 'ask_part'",
-		ExactBound: 6590, BytesPerRow: 2769, L: 150, D: 400, OneProjectDepth: 400,
+		ExactBound: 6590, BytesPerRow: 2769, L: 1000, D: 1000, OneProjectDepth: 1000,
 	},
 	{
 		Key: "message", VectorKind: "message_block", NodeKinds: []string{"message", "message_block"},
