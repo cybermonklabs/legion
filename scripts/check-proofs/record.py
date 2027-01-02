@@ -181,13 +181,15 @@ def record(args, scratch):
             require(leg["check_id"] == check, "a receipt names a check other than its file")
             receipts.append(leg)
     require(receipts, "none of the requested checks has a receipt")
-    checks = read_json("dispatch", "results", "--issue", args.issue, "--json")["checks"]
     pending, jobs = {}, {}
     for leg in receipts:
+        check = leg["check_id"]
+        if leg.get("counts") is False or leg.get("job") == f"rows of {check}":
+            print(f"{check}: rows-only proof")
+            continue
         if leg["outcome"] == "absent":
             print(f"{leg['check_id']}: absent ({leg.get('reason')})")
             continue
-        check = leg["check_id"]
         names = {"pull_request": f"infra-3570/{check}", "workflow_dispatch": f"manual: infra-3570/{check}"}
         require(leg["mode"] == "proof" and leg["job"] == names.get(leg["event"]), f"{check}: expected a named proof receipt")
         require(leg["outcome"] in {"passed", "failed"}, f"{check}: invalid proof outcome")
@@ -200,6 +202,9 @@ def record(args, scratch):
             require(previous == leg, f"{check}: conflicting receipts for the same attempt")
         if previous is None or int(leg["attempt"]) > int(previous["attempt"]):
             pending[identity] = leg
+    if not pending:
+        return 0
+    checks = read_json("dispatch", "results", "--issue", args.issue, "--json")["checks"]
     status = 0
     for (repo, run_id, check, head), leg in pending.items():
         try:

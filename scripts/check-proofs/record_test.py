@@ -117,6 +117,15 @@ class RecorderTest(unittest.TestCase):
         self.assertIn("ABSENT", run.stdout)
         self.assertEqual(self.writes(), [])
 
+    def test_rows_only_receipt_writes_no_result(self):
+        self.receipt.update(job="rows of v-example", counts=False)
+        self.job["name"] = self.receipt["job"]
+        self.save()
+        run = self.invoke()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("v-example: rows-only proof", run.stdout)
+        self.assertEqual(self.writes(), [])
+
     def test_dry_run_prints_the_complete_command_without_recording(self):
         self.save()
         run = self.invoke("--dry-run")

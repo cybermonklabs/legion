@@ -1,5 +1,6 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":defs.bzl", "harness_test")
 
 exports_files(
     [
@@ -34,6 +35,18 @@ cc_binary(
     name = "test_path_refuse",
     srcs = ["test-path-refuse.c"],
     visibility = ["//bazel/tools:__pkg__"],
+)
+
+harness_test(
+    name = "python_unittest_test",
+    size = "small",
+    timeout = "short",
+    src = "python-unittest.sh",
+    args = [
+        "bazel/sh",
+        "python_unittest_test",
+    ],
+    data = ["python_unittest_test.py"],
 )
 
 all_files()
