@@ -235,6 +235,31 @@ func (w *TaskWorkflow) ReportedPull(attempt *TaskAttempt) *TaskPull {
 	return w.Pull(pull.Repository, pull.Number)
 }
 
+// HeadReporter returns the attempt of work whose report names pull request number of repo at
+// head: the work that made that head. Where several did, it returns the one that started last. It
+// returns nil where no report of work names that pull request at head.
+func (w *TaskWorkflow) HeadReporter(repo string, number int, head string) *TaskAttempt {
+	var found *TaskAttempt
+	for i := range w.Attempts {
+		attempt := &w.Attempts[i]
+		if attempt.Report == nil || attempt.Report.Commit != head || !w.TaskForAttempt(attempt).ProducesWork() {
+			continue
+		}
+		pull := ResultPullRequest(attempt)
+		if pull == nil || pull.Number != number || !strings.EqualFold(pull.Repository, repo) {
+			continue
+		}
+		if found == nil || startedAfter(attempt, found) {
+			found = attempt
+		}
+	}
+	return found
+}
+
+func startedAfter(a, b *TaskAttempt) bool {
+	return a.StartedAt != nil && (b.StartedAt == nil || a.StartedAt.After(*b.StartedAt))
+}
+
 func (w *TaskWorkflow) ReportedPullObservation(attempt *TaskAttempt) *TaskPull {
 	pull := ResultPullRequest(attempt)
 	if pull == nil {

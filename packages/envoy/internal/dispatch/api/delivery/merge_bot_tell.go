@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type MergeBotTeller struct{ s *core.Server }
@@ -74,18 +76,35 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 			if quiet {
 				return tx.Commit(ctx)
 			}
-			var mode string
+			var mode, commit, session string
 			if left.Reason != mergebot.LeftFromFork {
 				if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
 					return err
 				}
+				if commit, err = mergebotstore.StagingCommitTx(ctx, tx, left); err != nil {
+					return err
+				}
 			}
-			body, err := mergeBotTellBody(left, mode)
+			if mode == mergebot.ModeLand && mergeBotRepairs(left) {
+				if session, err = mergeBotRepairSession(ctx, tx, left); err != nil {
+					return err
+				}
+			}
+			body, err := mergeBotTellBody(left, mode, commit, session)
 			if err != nil {
 				return err
 			}
 			writes := writequeue.New(tx, writequeue.Hooks{})
-			created, stored, err = conversationkit.Of(s).QueueIssueComment(ctx, tx, writes, core.IssueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
+			actor := mergeBotActor
+			comments := conversationkit.Of(s)
+			prepared, err := comments.PrepareIssueComment(writes.ReadContext(ctx), tx, core.IssueOwner(left.IssueKey), actor, body)
+			if err != nil {
+				return err
+			}
+			if session != "" {
+				prepared.DeliverTo("session:"+session, "steer", core.AttemptDelivery{QueuesUnknownSession: true, RequestedBy: &actor})
+			}
+			created, stored, err = comments.QueuePreparedIssueComment(ctx, tx, writes, prepared)
 			if err != nil {
 				return err
 			}
@@ -113,11 +132,52 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 	return told, nil
 }
 
+// mergeBotActor is the author of the merge bot's comments.
+var mergeBotActor = model.Actor{Kind: "system", ID: "merge-bot"}
+
 func mergeBotForkNotice(left mergebot.StagingLeft) bool {
 	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
 }
 
-func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
+// mergeBotHeldUnknown reports whether an unknown ending holds the unit's heads until one of them
+// changes.
+func mergeBotHeldUnknown(left mergebot.StagingLeft) bool {
+	return left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3
+}
+
+// mergeBotRepairs reports whether left is a departure that the agent of its pull request repairs
+// with a new head: the staging failed on its change (a failed test or check, a conflict, or an
+// unknown failure that holds its head), or its stack layer is stale. After any other departure
+// the bot tests the same head again, or the head waits for another pull request.
+func mergeBotRepairs(left mergebot.StagingLeft) bool {
+	switch left.Reason {
+	case mergebot.LeftOwnFailure, mergebot.LeftFailedAlone, mergebot.LeftCheckNotProven, mergebot.LeftConflict, mergebot.LeftStaleStack:
+		return true
+	}
+	return mergeBotHeldUnknown(left)
+}
+
+// mergeBotRepairSession answers the agent session of left's pull request: the live session that
+// holds the merger role on its issue, else the session of the latest launch of the attempt that
+// reported the pull request at left's head. It answers "" where neither is known.
+func mergeBotRepairSession(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (string, error) {
+	merger, err := legionkit.CurrentRoleHolder(ctx, tx, left.IssueKey, "merger")
+	if err != nil || merger != "" {
+		return merger, err
+	}
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, left.IssueKey)
+	if err != nil {
+		return "", fmt.Errorf("read the task workflow of %s for the agent of #%d: %w", left.IssueKey, left.Number, err)
+	}
+	if attempt := workflow.HeadReporter(left.Repo, left.Number, left.Head); attempt != nil {
+		if launch := attempt.LatestLaunch(); launch != nil {
+			return launch.Session, nil
+		}
+	}
+	return "", nil
+}
+
+func mergeBotTellBody(left mergebot.StagingLeft, mode, commit, session string) (string, error) {
 	if left.Reason == mergebot.LeftFromFork {
 		return fmt.Sprintf("#%d at %.12s was left out of merge bot group %s on %s.\n"+
 			"Reason: its head branch is in a fork, and the merge bot takes only pull requests from branches of %s.\n"+
@@ -149,13 +209,16 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
 	body := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\nReason: %s.\n", left.Number, left.Head, left.Staging, left.Repo, reason)
+	if commit != "" && left.Reason != mergebot.LeftConflict {
+		body += "Staging commit: " + commit + "\n"
+	}
 	evidence := left.Test
 	switch left.Reason {
 	case mergebot.LeftConflict:
 		body += "Run: none (no commit was built)\nFiles:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)
-		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
+		if mergeBotHeldUnknown(left) {
 			body += "This unit is held until a new head.\n"
 		}
 		if left.Reason == mergebot.LeftStalled {
@@ -188,11 +251,15 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		body += "Failed test:\n"
 	}
 	suffix := ""
-	if mode == mergebot.ModeStage {
+	switch {
+	case mode == mergebot.ModeStage:
 		suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot."
 		if left.Reason == mergebot.LeftStalled || left.Reason == mergebot.LeftStaleStack {
 			suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests."
 		}
+	case session != "":
+		suffix = "\nSent to session " + session + ", the agent of this pull request. Repair it and push a new head: the merge bot tests that head in a later group. " +
+			"If the change did not cause this, tell the issue's architect. Do not close the pull request or make it a draft."
 	}
 	if left.Reason == mergebot.LeftStaleStack {
 		return body + suffix, nil

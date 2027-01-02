@@ -105,6 +105,28 @@ func ReadIssueActorRole(ctx context.Context, q core.Queryer, issueKey string, ac
 	return held, nil
 }
 
+// CurrentRoleHolder reads the session that the Legion daemon last published as holding role on
+// issueKey, of those the project lets hold it (roleHolderEligibleSQL): the one that works the
+// issue's step first, then the one recorded last. It answers "" where no such session holds role.
+func CurrentRoleHolder(ctx context.Context, q core.Queryer, issueKey, role string) (string, error) {
+	var session string
+	err := q.QueryRow(ctx, `
+		select h.session
+		from issue_role_session_holders h
+		join issues i on i.key = h.issue_key
+		join projects p on p.key = i.project_key
+		where h.issue_key = $1 and h.role = $2 and `+roleHolderEligibleSQL+`
+		order by h.works_step desc, h.recorded_at desc, h.session collate "C" desc
+		limit 1`, issueKey, role).Scan(&session)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the session that holds %s of %s: %w", role, issueKey, err)
+	}
+	return session, nil
+}
+
 const issueRoleHolderSetStatement = `
 	select i.key, coalesce((select r.revision from issue_role_holder_revisions r where r.issue_key = i.key), 0),
 		h.role, h.session, h.claim, h.works_step, h.recorded_at, coalesce(h.daemon_proven, false)

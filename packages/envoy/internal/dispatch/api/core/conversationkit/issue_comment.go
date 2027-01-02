@@ -24,6 +24,14 @@ type PreparedIssueComment struct {
 	index   writequeue.Step
 	changes model.ReferenceChanges
 	people  []string
+	attempt core.AttemptDelivery
+}
+
+// DeliverTo adds a mention of target to the prepared comment: its queue delivers the comment to
+// target in mode, as attempt says. A comment of a system author can carry such a delivery.
+func (prepared *PreparedIssueComment) DeliverTo(target, mode string, attempt core.AttemptDelivery) {
+	prepared.comment.Mentions = append(prepared.comment.Mentions, MentionForTarget(target, mode))
+	prepared.attempt = attempt
 }
 
 func (prepared *PreparedIssueComment) mention() threads.Write {
@@ -117,7 +125,27 @@ func (s *Server) QueuePreparedIssueComment(
 	if err := queue.Queue(prepared.index); err != nil {
 		return nil, "", err
 	}
+	for _, mention := range comment.Mentions {
+		if err := core.QueueExec(queue, `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+			values ($1, $2, $3, $4)`, comment.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
+			return nil, "", err
+		}
+		var attempt model.CommentDelivery
+		if err := QueueMentionAttempt(queue, comment.ID, mention, prepared.attempt, &attempt); err != nil {
+			return nil, "", err
+		}
+	}
 	created, err := s.QueueCommentCreated(ctx, tx, queue, core.OwnerOf(comment.IssueKey, comment.ArtifactID), &comment, "",
-		CommentThreadTarget{}, "", prepared.changes, CommentResolution{}, stored, prepared.reads)
-	return created, comment.Body, err
+		CommentThreadTarget{}, "", prepared.changes, CommentResolution{Mentions: comment.Mentions}, stored, prepared.reads)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(comment.Mentions) > 0 {
+		var intents []string
+		if err := QueueMentionIntents(queue, comment, comment.Mentions, prepared.attempt, &intents); err != nil {
+			return nil, "", err
+		}
+	}
+	return created, comment.Body, nil
 }
