@@ -4,12 +4,15 @@ package routes_test
 
 import (
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -46,6 +49,20 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/definitions":                 {postCall: noObject},
 	"POST /api/v2/markdown-file-round-trips":   {postCall: noObject},
 	"POST /api/v2/markdown-round-trips":        {postCall: postCall{succeeds: true, body: map[string]any{"markdown": "# Plan\n"}}},
+	"POST /api/v2/folders": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *locksteps.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			answer := apitest.DispatchRequest(t, rig.Handler, method, pattern, map[string]any{"issue": fixture.issue, "name": "Folder in the create census"}, "alice")
+			folder := apitest.DecodeBody[model.Folder](t, apitest.WantStatus(t, "create a folder", answer, http.StatusCreated))
+			var project string
+			err := rig.Database.Pool.QueryRow(t.Context(), `select project_key from graph_nodes where kind = 'folder' and id = $1 and state <> 'gone'`, folder.ID).Scan(&project)
+			if err != nil || project != fixture.project {
+				t.Errorf("folder %s has graph project %q, want %q: %v", folder.ID, project, fixture.project, err)
+			}
+			return answer
+		},
+	},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
