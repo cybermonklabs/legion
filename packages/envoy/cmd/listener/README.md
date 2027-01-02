@@ -686,10 +686,14 @@ and, deliberately, the **publish route's confirmation record** (`listenerDeps.co
 Only a forward the route itself made counts.
 The route's confirmation records its stored forward in the delivery ledger above too (`listenerDeps.confirm`), but a ledger record can also come from another pod, or from another lane's forward, refusal or give-up,
 so the ledger cannot show that this route forwarded the key to this holder, and the route reads its own record instead.
-The ledger cannot answer a repeat with the copy it repeats either: its record names neither the request nor the stream sequence of the stored copy, which the answer reads back (`storedCopy`).
-So a repeat of a role send to the same holder is answered from this record's sequence (`dedupe.Cache.Stored`), and an echo, the repeat of a sender that has since taken the role, from the forward recorded under its request (`dedupe.Cache.Forward`, `roleSend.settledBeforeForward`).
-No answer reads another pod's record.
-A send retried against another pod of the machine forwards again, and the stream keeps one copy of that forward under its `Nats-Msg-Id` (`bus.ForwardMsgID`), so that pod answers the duplicate from the copy the stream holds.
+The ledger names no request, so this record alone answers an echo.
+A repeat of a role send to the same holder is answered from this record's sequence (`dedupe.Cache.Stored`), and an echo, the repeat of a sender that has since taken the role, from the forward recorded under its request (`dedupe.Cache.Forward`, `roleSend.settledBeforeForward`).
+A send that this record does not answer asks the delivery ledger for the pair of its key and the holder before it forwards, as the kept lane's hand-over does, and names the forward it is about to store and that forward's message id (`roleSend.deliveredBefore`).
+Where the ledger records a copy that the holder still holds under the key, whichever pod or lane forwarded it, a hand-over's forward of a takeover's copy of the message included (`heldUnderKey`), the send is answered as a repeat of that copy and forwards nothing.
+While another pod or lane holds an attempt at the pair, the send forwards nothing and tries again within its window.
+An attempt of this pod that names the send's own message id, as a send again under the key does, is the exception: the send forwards beside it, and the stream keeps one copy of the two forwards under that `Nats-Msg-Id` (`bus.KeyedMsgID`).
+A message whose publisher names it records no copy in the ledger (`forwardRecord`), so a send of it retried against another pod of the machine forwards again, and the stream keeps one copy of that forward under its `Nats-Msg-Id`, so that pod answers the duplicate from the copy the stream holds.
+A ledger that cannot be read, or that does not answer within 500 ms (`roleSendLedgerWait`), changes nothing.
 An echo that reaches the other pod, after a take-over say, finds no forward recorded there under its request:
 it forwards nothing, as an echo never does, and is answered 200 with its own envelope, whose event id no stored message carries, so it gives no session a second copy.
 The control of `TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward`, a holder's first publish to its own role, shows that answer.
