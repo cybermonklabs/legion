@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -72,9 +73,13 @@ func DecidedPartUnchecked(ids string, decided *[]Decided) Part {
 const AnsweredSight = `sight.bound`
 
 // SightTable is a common table, sight, of one row that holds the visibility argument (access.VisibilityArgument) that
-// parameter binds. Postgres keeps one plan for every caller, since it does not see the argument where it plans.
+// parameter binds, with all set where no row is hidden from the viewer: the clauses look at sees alone, which does not
+// name each project then. Postgres keeps one plan for every caller, since it does not see the argument where it plans.
 func SightTable(parameter string) string {
-	return `sight as materialized (select ` + parameter + `::jsonb as bound)`
+	return `sight as materialized (
+			select viewer.bound || jsonb_build_object('all', ` + access.EveryRowSeen("viewer.bound") + `) as bound
+			from (select ` + parameter + `::jsonb as bound) viewer
+		)`
 }
 
 // Asked is an ask as a list of answers shows it.
