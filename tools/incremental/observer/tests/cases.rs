@@ -152,9 +152,11 @@ impl From<forms::Form> for Case {
         };
         let (ready, change) = (std::sync::Arc::new(form.ready), form.change);
         let again = ready.clone();
-        // What the work left is no input of it, and the files are as they were before it ran.
-        let mut case =
-            case(form.name, &words, want).setup(move |d| ready(d)).put_back(move |d| again(d)).change(change);
+        let mut case = case(form.name, &words, want).setup(move |d| ready(d)).change(change);
+        if !form.is_unread {
+            // What the work left is no input of it, and the files are as they were before it ran.
+            case = case.put_back(move |d| again(d));
+        }
         case.is_root = form.is_root;
         case.during = form.meanwhile.map(|step| -> Step {
             Box::new(move |d| {
