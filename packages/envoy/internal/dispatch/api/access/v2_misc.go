@@ -18,7 +18,7 @@ type agentsV2Query struct {
 
 var agentsBySessionID = keyset.Order{Name: "session_id", Fixed: true, Columns: []keyset.Column{{Type: keyset.Text}}}
 
-var agentsByLastSeen = keyset.Order{Name: "last_seen", Columns: []keyset.Column{{Type: keyset.Integer}, {Type: keyset.Text, Descending: true}}}
+var agentsByLastSeen = keyset.Order{Name: "last_seen", Columns: []keyset.Column{{Type: keyset.Integer}, {Type: keyset.Text}}}
 
 type agentsPage struct {
 	core.Page[core.AgentResponse] `dispatch:"private"`
