@@ -137,6 +137,42 @@ func TestTheCopiesOfOneCommitAddUpTheirTime(t *testing.T) {
 	}
 }
 
+// A transaction that changes the links of many texts in turn queues a call for each row, because a text has left
+// dispatch.text_links_queued by the time of its next row. Each call after the half second finds the mark there.
+func TestATransactionMarksATextOnce(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	comment := w.texts[4]
+	mark := `select ctid || ' ' || why || ' ' || detail || ' ' || (at = now()) from table_copy_open`
+	tx := w.begin(t)
+	w.exec(t, tx, `select set_config('dispatch.table_copies_spent', '501', true)`)
+	var marks []string
+	for _, target := range []string{"LNK-1", "LNK-2"} {
+		w.exec(t, tx, `set constraints all deferred`)
+		w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', $2)`, comment.ID, target)
+		w.exec(t, tx, `set constraints all immediate`)
+		marks = append(marks, linesIn(t, tx, mark)...)
+	}
+	if len(marks) != 2 || marks[0] != marks[1] || !strings.HasSuffix(marks[0], " to_build commit true") {
+		t.Errorf("the two calls of a transaction left the marks %q, want the first one untouched by the second", marks)
+	}
+	w.exec(t, tx, `update table_copy_open set why = 'failed', detail = 'a refusal'`)
+	w.exec(t, tx, `set constraints all deferred`)
+	w.exec(t, tx, `delete from refs where from_id = $1`, comment.ID)
+	w.exec(t, tx, `set constraints all immediate`)
+	if after := linesIn(t, tx, `select why || ' ' || detail from table_copy_open`); !slices.Equal(after, []string{"to_build commit"}) {
+		t.Errorf("a call after a failed one left the marks %q, want to_build commit", after)
+	}
+	w.commit(t, tx)
+	next := w.begin(t)
+	w.exec(t, next, `select set_config('dispatch.table_copies_spent', '501', true)`)
+	w.exec(t, next, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'LNK-1')`, comment.ID)
+	w.exec(t, next, `set constraints all immediate`)
+	if after := linesIn(t, next, `select why || ' ' || detail || ' ' || (at = now()) from table_copy_open`); !slices.Equal(after, []string{"to_build commit true"}) {
+		t.Errorf("a call of the next transaction left the marks %q, want its own time", after)
+	}
+}
+
 // A step deletes 5,000 rows at most, and changes and adds 5,000 at most together. The next one goes on with the
 // same text at once. A save between two steps changes what is left to do.
 //
