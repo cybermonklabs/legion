@@ -108,7 +108,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	kubernetesKeys := keysOf(t, runtimeKeys["kubernetes"])
 	assertKeys(t, "settings.runtime.kubernetes", kubernetesKeys, []string{
 		"namespace", "image", "storage_class", "issue_volume", "scheduling", "resources", "session_store",
-		"capture_session_evidence", "agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk",
+		"agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk",
 		"repository_cache", "memory_guard", "volume_trim", "sandbox",
 	})
 	assertKeys(t, "settings.runtime.kubernetes.volume_trim", keysOf(t, kubernetesKeys["volume_trim"]), []string{

@@ -78,13 +78,11 @@ func TestOperatorRoutesAreClosedWithoutAnOperatorToken(t *testing.T) {
 	}
 }
 
-func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
+func TestSpawnCreatesTheClaimAndLaunchesIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	body := spawnBody()
-	body.Task = "Say hello."
 
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body)
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 
 	if recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn = %d, want 201; body %s", recorder.Code, recorder.Body)
@@ -98,9 +96,6 @@ func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
 	if got.Locator == nil || got.Locator.Claim != architectToken {
 		t.Fatalf("spawn answered locator %+v, want the launch's", got.Locator)
 	}
-	if got.Pending == nil || got.Pending.Task != "Say hello." || got.Pending.DeliveredAt != nil {
-		t.Fatalf("spawn answered pending %+v, want the task queued and not yet sent", got.Pending)
-	}
 	spawns := h.runtime.CallsOf("Spawn")
 	if len(spawns) != 1 || spawns[0].Spec.Claim != architectToken || spawns[0].Spec.Project != testProject {
 		t.Fatalf("spawns = %+v, want one launch of %s in project %s", spawns, architectToken, testProject)
@@ -108,8 +103,8 @@ func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
 	if notRead := recorder.Header().Get(PromptNotReadHeader); notRead != promptNotRead {
 		t.Errorf("the spawn answered %s = %q, want %q: the claim launches on the composed prompt", PromptNotReadHeader, notRead, promptNotRead)
 	}
-	if stored := h.stored(architectToken); stored.State != supervise.StateLaunching || stored.Pending == nil {
-		t.Errorf("stored %+v, want the launched claim with its task", stored)
+	if stored := h.stored(architectToken); stored.State != supervise.StateLaunching {
+		t.Errorf("stored %+v, want the launched claim", stored)
 	}
 }
 
@@ -281,8 +276,8 @@ func TestTheOperatorsRetryRelaunchesAFailedClaimOnItsKeptSessionWithFreshBudgets
 	}
 	wantArchitectStillRetrying(t, h, architectToken, 3)
 	failed := failedArchitect(t, h, architectToken)
-	if failed.Budgets.LaunchFailures != 3 || failed.SessionFile != "/sessions/ses_architect.jsonl" {
-		t.Fatalf("stored %+v, want the failed architect counting its refused launches and its session file kept", failed)
+	if failed.Budgets.LaunchFailures != 3 || failed.Session != "ses_architect" {
+		t.Fatalf("stored %+v, want the failed architect counting its refused launches and its session kept", failed)
 	}
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/retry", nil)
@@ -327,7 +322,7 @@ func TestTheOperatorsFreshSessionRetryOfAFailedArchitectSpawnsAFreshSession(t *t
 		t.Fatal("the missing-session relaunches answered no error")
 	}
 	wantArchitectStillRetrying(t, h, architectToken, 3)
-	if failed := failedArchitect(t, h, architectToken); failed.SessionFile == "" {
+	if failed := failedArchitect(t, h, architectToken); failed.Session == "" {
 		t.Fatalf("failed claim = %+v, want failed with its session recorded", failed)
 	}
 

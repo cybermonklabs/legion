@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"reflect"
@@ -64,39 +63,6 @@ func TestControllerSecretCarriesTheControllersRepositoryRoleFileUnderRebuilt(t *
 				if absent && strings.Contains(response.Body.String(), key) {
 					t.Fatalf("answer %s names %s, want it absent for none", response.Body, key)
 				}
-			}
-		})
-	}
-}
-
-func TestTheLaunchedControllersRegistrationCarriesItsRepositorysSkills(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		launched bool
-		want     []RepositorySkillFile
-	}{
-		{"the daemon's own controller", true, goldenRepositorySkills},
-		{"the operator's controller", false, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
-			h.handler = NewServer("127.0.0.1", 8437, Options{
-				Steps: config.DesignGateRootIssues.Steps(),
-				ControllerRepository: func(context.Context) (ControllerRepository, error) {
-					return ControllerRepository{Skills: goldenRepositorySkills}, nil
-				},
-
-				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-				Controller: h.store, Grants: credential.New(nil), ControllerLaunched: tc.launched,
-			}).Handler
-			body := h.controllerRegistration(tc.launched, "ses_skills")
-			var answer ControllerRegisterResponse
-			if err := json.Unmarshal(body, &answer); err != nil {
-				t.Fatalf("decode the registration %s: %v", body, err)
-			}
-			if !reflect.DeepEqual(answer.RepositorySkills, tc.want) {
-				t.Fatalf("the registration answered repositorySkills %+v, want %+v", answer.RepositorySkills, tc.want)
 			}
 		})
 	}

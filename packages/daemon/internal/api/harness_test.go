@@ -546,7 +546,7 @@ func (h *harness) takesSession(bootToken, session string) (claim.RegisterRespons
 			h.t.Fatalf("no machine for %s", call.Spec.Claim)
 		}
 		c := m.Claim()
-		err := m.Handle(h.ctx, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session, Launcher: true})
+		err := m.Handle(h.ctx, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session, PluginContract: DaemonAPIVersion(), Launcher: true})
 		return claim.RegisterResponse{ClaimToken: c.Token, Tree: c.Tree, Issue: c.Issue, Role: c.Role, Generation: c.Generation}, err
 	}
 	h.t.Fatalf("no launch has the boot token of %s", session)

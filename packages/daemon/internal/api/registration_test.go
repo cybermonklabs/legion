@@ -238,7 +238,7 @@ func TestTheDaemonRegistersTheIdItChose(t *testing.T) {
 
 	inPod(h, token, "pod-uid-second", 2, true)
 	h.relaunch(token)
-	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 || resumes[0].Spec.ResumeSessionID != chosen {
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 || resumes[0].Spec.ResumeSession != chosen {
 		t.Fatalf("resumes = %+v, want one resuming the chosen id %s", resumes, chosen)
 	}
 	h.connected(token, "pod-uid-second")
@@ -260,7 +260,7 @@ func TestARelaunchRegistersTheResumedSession(t *testing.T) {
 
 	inPod(h, token, "pod-uid-second", 2, true)
 	boot := h.relaunch(token)
-	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != "/sessions/ses_reviewer.jsonl" {
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 || resumes[0].Spec.ResumeSession != "ses_reviewer" {
 		t.Fatalf("resumes = %+v, want the recorded session resumed once", resumes)
 	}
 	h.connected(token, "pod-uid-second")

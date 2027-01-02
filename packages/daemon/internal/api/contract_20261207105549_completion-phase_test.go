@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -132,33 +131,4 @@ func completionRecordOptions(at phase.Phase, c supervise.Claim, records *complet
 	opts := stateOptions(state, []supervise.Claim{c})
 	opts.Project, opts.Record = "legion", records
 	return opts
-}
-
-type completionRecordSource struct {
-	fakeSource
-	claims *store.Store
-	key    string
-}
-
-func (s completionRecordSource) Record(ctx context.Context, tx pgx.Tx, _ string) (State, error) {
-	issue, err := record.NewStore().Issue(ctx, tx, s.key)
-	if err != nil {
-		return State{}, err
-	}
-	state := State{Issues: map[string]Issue{}}
-	if issue != nil {
-		state.Issues[s.key] = Issue{Key: issue.Key, Tree: issue.Tree, Generation: issue.Generation, Phase: issue.Phase}
-	}
-	return state, nil
-}
-
-func (s completionRecordSource) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
-	return s.claims.ClaimOfProjectTx(ctx, tx, testProject, token)
-}
-
-func completionMetadataHandler(h *harness, key string) http.Handler {
-	return NewServer("127.0.0.1", 0, Options{
-		Project: testProject, Record: record.NewStore(), StateTransactions: h.store.Pool(),
-		State: completionRecordSource{claims: h.store, key: key}, OperatorToken: testOperatorToken,
-	}).Handler
 }

@@ -567,9 +567,9 @@ func workingController(t *testing.T, h *harness) claim.Token {
 	generation := m.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses_controller",
-			SessionFile: "/sessions/ses_controller.jsonl", CapabilityHash: capabilityHash("secret"), PluginContract: DaemonAPIVersion()},
-		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses_controller"},
-		supervise.StreamTurnStart{Claim: token},
+			CapabilityHash: capabilityHash("secret"), PluginContract: DaemonAPIVersion(), Launcher: true},
+		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses_controller", Launcher: true},
+		supervise.StreamTurnStart{Claim: token, Generation: generation},
 	} {
 		if err := m.Handle(h.ctx, ev); err != nil {
 			t.Fatalf("%T for %s: %v", ev, token, err)

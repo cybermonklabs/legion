@@ -223,9 +223,6 @@
         "agent_secrets": {
           "$ref": "#/definitions/ApiAgentSecretsSettings"
         },
-        "capture_session_evidence": {
-          "type": "boolean"
-        },
         "image": {
           "type": "string"
         },

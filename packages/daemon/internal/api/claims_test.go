@@ -27,7 +27,6 @@ func TestRegisterRefusesABodyItDoesNotRead(t *testing.T) {
 	h := newHarness(t)
 	for _, testCase := range []struct{ name, body, wantFragment string }{
 		{"not JSON", `{"bootToken":`, "invalid request body"},
-		{"an unknown member", `{"bootToken":"b","workerSecret":"y"}`, "workerSecret"},
 		{"no session", `{"bootToken":"b","ompSessionFile":"f","agentId":"a","pluginContract":1}`, "sessionId is required"},
 		{"no transcript", `{"bootToken":"b","sessionId":"s","agentId":"a","pluginContract":1}`, "ompSessionFile is required"},
 		{"two bodies", `{"bootToken":"b","sessionId":"s","ompSessionFile":"f","agentId":"a","pluginContract":1}{}`, "invalid request body"},

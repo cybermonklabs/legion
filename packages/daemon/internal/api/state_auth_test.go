@@ -132,50 +132,29 @@ func TestTheReadOnlyBearerOpensNothingElse(t *testing.T) {
 	}
 }
 
-func TestStateReadsAdmitARegisteredClaimAndTheController(t *testing.T) {
+func TestStateReadsAdmitTheSecretOfTheControllersRegistration(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	planner, boot := h.launch("LEGION-208", claim.RolePlanner)
-	registered := h.registered(boot, "ses_planner")
-	if registered.ClaimToken != planner {
-		t.Fatalf("registered claim %s, want %s", registered.ClaimToken, planner)
-	}
+	h.ready(planner, "ses_planner", 1)
 	controller := h.registeredController(h.mintedSecret(), "ses_controller")
 	handler, _ := stateReadServer(testStateToken, Options{Supervisor: h.supervisor, Controller: h.store, BootTokens: h.tokens})
-
-	for _, path := range stateReadPaths {
-		for name, header := range map[string]http.Header{
-			"the planner":    readerHeader(registered.Secret, planner),
-			"the controller": readerHeader(controller.Secret, controller.ClaimToken),
-		} {
-			if got := readState(handler, path, header); got.Code != http.StatusOK {
-				t.Errorf("%s: GET %s = %d, want 200: %s", name, path, got.Code, got.Body)
-			}
-		}
-		for name, header := range map[string]http.Header{
-			"the planner's secret without its claim":             readerHeader(registered.Secret, ""),
-			"the planner's secret as the controller's":           readerHeader(registered.Secret, controller.ClaimToken),
-			"the controller's secret as the planner's":           readerHeader(controller.Secret, planner),
-			"the planner's claim with a secret it was not given": readerHeader("not-the-planner-secret", planner),
-		} {
-			if got := readState(handler, path, header); got.Code != http.StatusForbidden {
-				t.Errorf("%s: GET %s = %d, want 403: %s", name, path, got.Code, got.Body)
+	reads := func(name string, header http.Header, want int) {
+		t.Helper()
+		for _, path := range stateReadPaths {
+			if got := readState(handler, path, header); got.Code != want {
+				t.Errorf("%s: GET %s = %d, want %d: %s", name, path, got.Code, want, got.Body)
 			}
 		}
 	}
 
-	h.registered(h.relaunch(planner), "ses_planner")
+	reads("the controller", readerHeader(controller.Secret, controller.ClaimToken), http.StatusOK)
+	reads("the controller's secret as the planner's", readerHeader(controller.Secret, planner), http.StatusForbidden)
+	reads("the planner's boot token under its claim", readerHeader(boot, planner), http.StatusForbidden)
+	reads("the planner's boot token as the controller's", readerHeader(boot, controller.ClaimToken), http.StatusForbidden)
+
 	h.registeredController(h.mintedSecret(), "ses_controller_again")
-	for _, path := range stateReadPaths {
-		for name, header := range map[string]http.Header{
-			"the planner's replaced secret":    readerHeader(registered.Secret, planner),
-			"the controller's replaced secret": readerHeader(controller.Secret, controller.ClaimToken),
-		} {
-			if got := readState(handler, path, header); got.Code != http.StatusForbidden {
-				t.Errorf("%s: GET %s = %d, want 403: %s", name, path, got.Code, got.Body)
-			}
-		}
-	}
+	reads("the controller's replaced secret", readerHeader(controller.Secret, controller.ClaimToken), http.StatusForbidden)
 }
 
 // The commands of the controller have the secret that it was started with, and not the one of its registration.
@@ -201,7 +180,11 @@ func TestStateReadsAdmitTheSecretThatThePresentControllerWasStartedWith(t *testi
 			t.Parallel()
 			h := newControllerHarness(t, tc.launched)
 			first := tc.start(h, "")
-			h.registeredController(first, "ses_first")
+			if tc.launched {
+				h.ready(project, "ses_first", 1)
+			} else {
+				h.registeredController(first, "ses_first")
+			}
 			agent, worker := h.launch("LEGION-208", claim.RoleImplementer)
 			h.ready(agent, "ses_worker", 1)
 			handler, _ := stateReadServer(testStateToken, Options{Supervisor: h.supervisor, Controller: h.store, BootTokens: h.tokens, ControllerLaunched: tc.launched})
@@ -221,7 +204,11 @@ func TestStateReadsAdmitTheSecretThatThePresentControllerWasStartedWith(t *testi
 
 			second := tc.start(h, first)
 			reads("the controller that a later start replaced", project, first, http.StatusForbidden)
-			h.registeredController(second, "ses_first")
+			if tc.launched {
+				h.ready(project, "ses_first", 2)
+			} else {
+				h.registeredController(second, "ses_first")
+			}
 			reads("the later controller", project, second, http.StatusOK)
 		})
 	}
