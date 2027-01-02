@@ -503,7 +503,7 @@ func caseG(ctx context.Context, c *caseRun) error {
 	defer cancel()
 	started, err := countedTx(writeCtx, c.pool,
 		`insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment', 'wc-rolled-back', 'a row', 'h')`,
-		`update embeddings set embedding = `+vector("0.03")+` where kind = 'comment' and id = 'wc-vector'`,
+		`update embeddings set embedded_at = now() where kind = 'comment' and id = 'wc-vector'`,
 		`delete from embeddings where kind = 'comment' and id = 'wc-delete'`)
 	if err != nil {
 		c.fail("g/previous_build_writes", "the build rolled back to could not write embeddings under the held lock within 2 s: %v", err)

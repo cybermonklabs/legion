@@ -319,9 +319,6 @@ In the release of that code, do not drop or rename a table or column, change a c
 
 - Drop an index the release before reads no earlier than the release after the one that stops reading it, in the store, in a process whose roles include `worker` once it serves, rather than in a migration ([Retired indexes](#retired-indexes)).
 
-- Keep `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block` valid and maintained in this release, which walks none of them: a server of the release before walks them where its `DISPATCH_MEANING_VECTOR_ARMS` is off or the `meaning_vectors` fill is not done.
-  Retire them no earlier than the release after this one ([Retired indexes](#retired-indexes)).
-
 - Nothing reads or writes `route_roster_session_projects`, and the function `record_project_made_private` with its trigger `projects_made_private_reached` on `projects` does nothing.
   Drop all three in the release after the one with `20270101080200_listed_projects_unused`, when no server of an earlier release still reads the table.
 
@@ -1066,8 +1063,8 @@ The retirement writes `dispatch: another session holds the index retirement's ad
 The retirement's session carries `dispatch-index-build`, so a migration that needs its table cancels the drop and the retirement tries it again at its next pass.
 
 Retirement takes a marked build's index out of the set that can be owed (`Store.OwableIndexes`, [Background index builds](background-index-builds.md)), and so does a newest baseline that covers its migration.
-`store.RetiredIndexes` lists, beside `embeddings_cosine`, four indexes of marked builds that migrations of the newest baseline drop: `issues_in_flight`, `delivery_run_jobs_failed`, `embeddings_window_embedded` and `embeddings_window_unembedded`.
-So the background job builds none of them again.
+`store.RetiredIndexes` lists two indexes of marked builds that migrations of the newest baseline drop: `issues_in_flight` and `delivery_run_jobs_failed`.
+So the background job builds neither of them again.
 It lists four indexes of the older search upkeep too, which no landed migration drops: `embeddings_pending`, `embeddings_window_unembedded_since` (built by `20261124011835`), `embeddings_window_embedded_since` (`20261124011836`) and `embeddings_dead_model` (`20261204071105`).
 `store.RetireIndexes` leaves these four in place, because the coverage report reads two of them until the database has switched; `store.RetireSearchUpkeep` drops them ([Removing the older search upkeep](#removing-the-older-search-upkeep)).
 It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed`, which no marked build makes: each names its covering replacement, and the retirement drops it only once that replacement matches its definition and is valid, ready and live ([Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes)).
@@ -1103,11 +1100,11 @@ A database proxy container, a data source name (DSN) or database variable, or a 
 Their absence does not prove that the pod lacks access. A process can obtain credentials at runtime, for example through workload identity and Secret Manager.
 Keep unresolved cases in scope. Unknown or contradictory state stops the release.
 
-Retire `embeddings_cosine` only after the release that stops its readers has replaced every earlier process.
+Retire an index whose loss changes an answer, such as a graph that a search walks, only after the release that stops its readers has replaced every earlier process.
 
 The release that drops it deploys in this order:
 
-1. The release before it, in which a search at a past time stops reading the graph and which keeps the graph, is the build of every serving process.
+1. The release before it, in which the last statement stops reading the index and which keeps the index, is the build of every serving process.
 
 2. Prove that every process of a build before that release has ended.
    Bind each container's evidence to its pod's unique identifier (UID) and the container's image digest.
@@ -1489,25 +1486,18 @@ An autovacuum against wraparound is not cancelled, nor is the build of a graph: 
 So the key of a project made private while its graph is built stands in names until that build ends.
 While a release rolls out, a server of a release without this rule can make the partition again; the next pass of a newer server takes it away.
 
-`select progress_at from meaning_vectors_fill;` answers when the fill's row last changed, by a batch, a pause or a resume: a resume that measures the database's load over a past hour reads it first, to tell whether that hour can hold the fill's own batches.
-`progress_at` records changes of the row alone, not the graph builds that run once the fill is done, or that a pause lets finish.
-Until the fill first changes after migration `20261221001222`, it holds the time of that migration, which can be later than the last batch.
+A vector stands in `meaning_vectors` alone, under the project of its text's owner, and the row of `embeddings` says with `embedded_hash` that it stands and for which text.
+So `embedded_hash`, `model` and `embedded_at` are all set or all null, and a blank text has none of them (`embeddings_vector_whole`).
+Store a vector through `embeddings_store`, which writes both rows in one transaction, and ask whether a text has one by `meaningVectorSourceHasVector`.
 
-A fill batch planned against the old partition map can meet an attach of its destination partition and fail with SQLSTATE `23514`, naming the default partition's constraint.
-Such a batch rolls back without advancing its cursor and is retried; investigate a recurring `23514` rather than assuming every instance is an attach race.
-
-The fill takes each source owner's advisory key exclusively and locks no row of `embeddings`, because a row lock clears the page's all-frozen mark, and the next aggressive vacuum would have to read the page again.
-The triggers that copy a change of `embeddings` take that key in shared mode before they read, so they wait for an uncommitted copy and then remove or replace it; an exclusive key could deadlock a document rewrite with an embedding commit that holds a window's row.
+`embeddings_store`, and the triggers that delete or clear a vector with its text, take the owner's advisory key in shared mode before they touch `meaning_vectors`, so they wait for a repair of that owner; an exclusive key could deadlock a document rewrite with an embedding commit that holds a window's row.
 The key is one for each owner and not for each window, because each key takes a place in PostgreSQL's shared lock table.
-Write vectors at READ COMMITTED, because a fixed snapshot can miss a copy that the fill committed while the writer waited for the key.
+Write vectors at READ COMMITTED, because a fixed snapshot can miss a vector that a repair moved while the writer waited for the key.
 The key of a comment's window is made from `comment/` and the comment's id, while `owner_id` holds the id alone, so a key made from `owner_id` locks nothing that a writer holds.
 Migrations `20261223070000` and `20270101053000` rewrite the table under ACCESS EXCLUSIVE, which every vector write waits for.
-So where the fill has never run they empty the table first, and the fill then writes every vector; where the fill has begun, they keep every row and rewrite it.
 A rewrite also builds each graph of the table again under that lock, and searches and writes wait for it, so drop large graphs first, by the steps in [The graphs](#the-graphs).
 A search takes its snapshot before it locks the table, and PostgreSQL shows a rewritten table as empty to a snapshot from before the rewrite.
 So a search that waits for the migration can lose its results by meaning, and its answer does not say so.
-A search by meaning at a past time reads it for each kind that the fill has left.
-It waits for the migration too, but its answer stays whole, because it compares a text without a copy by its vector in `embeddings`.
 
 Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`embedqueue/store.go`](../embedqueue/store.go) does.
 A writer of windows takes the owner's search upkeep slot before these rows, because the embedder does.
@@ -1517,10 +1507,11 @@ Two transactions that lock the same rows in different orders can each hold a row
 An insert of several rows takes their keys in the same order, because another insert of the same key waits for it.
 A statement that locks with `skip locked` waits for no row and needs no order.
 
-While a vector stands in a detached partition, the triggers that delete or clear its copy, and the repair of its owner, do not reach it.
+While a vector stands in a detached partition, the triggers that delete or clear it, and the repair of its owner, do not reach it.
+A repair that meets such an owner finds no vector, and puts the text back in the queue.
 So each move compares the vectors with their sources and queues an owner repair where the source or the owner's place in the project is gone.
 On the way out a batch does so for the vectors that it moves, and on the way back the comparison follows the attach.
-The comparison asks for the owner and its kind of author too: an owner can go while its vector is detached and be made again after the attach, and a writer that brings its old vector back leaves the copy as it stands.
+The comparison asks for the owner and its kind of author too: an owner can go while its vector is detached and be made again after the attach.
 A batch out also leaves out a vector whose source is gone or has no vector, because no writer can change that while the batch holds the owner's key.
 Let it leave out a vector for no other reason: a move of an issue to another project and the deletion of a comment take no owner key, so the batch moves those vectors and queues the repair of their owner.
 It first tries the owners' keys, exclusively, and compares in a later statement, because a statement that did both would compare with a snapshot from before the keys.
@@ -1533,10 +1524,12 @@ The table `<partition>_unchecked` keeps the place of the comparison on the way b
 Requests get every right on a new table by default, so the step that makes one closes it: the partition gets the policies of its table before it holds a vector (`protectPartition`), as soon as that table has some, and `<partition>_unchecked` shows its row to every login but the two roles of a request, so that a dump keeps it.
 The last step of an attach queues each owner that it moves under its lock, because a delete planned before the attach can miss the moved copy; those are at most the few vectors that were left.
 Queue one for every owner that changes project too, because the delete and clear triggers read only the owner's project and the project that the row names.
-Keep `force_custom_plan` on the sync and the delete and clear triggers of `embeddings`, because a generic plan locks every partition before it prunes them.
+Keep `force_custom_plan` on `embeddings_store` and on the delete and clear triggers of `embeddings`, because a generic plan locks every partition before it prunes them.
 PostgreSQL allows no column list on a trigger with transition tables, so the clear trigger runs after every update of `embeddings` and must return at once when no vector was cleared.
 
-The owner repair first reads, without the owner's key, which copies of the owner are stale and which are missing or differ from their source, and then repairs those in batches of one transaction each.
+The owner repair first reads, without the owner's key, which vectors of the owner stand under another project or without a text, and which are missing or differ under the owner's own, and then repairs those in batches of one transaction each.
+It writes before it deletes, because after a move of the owner each vector stands only in the row that goes.
+`meaning_vectors_owner_copy` takes a vector from where it stands, and puts a text whose vector stands nowhere back in the queue, which costs a call of the embedder.
 A batch holds the owner's key for about 150 ms and one step more, which is a page of deletes with the question after it or one write, so a write of a vector waits for one batch and not for the whole owner.
 So a read can meet an owner whose vectors are repaired in part: a search that reads this table has to expect that.
 The claim takes only entries that were seen before its bound: the start of the oldest open transaction that can write vectors, of a login that works as the tables' owner, and never later than the claim's own look at those transactions.
@@ -1549,7 +1542,7 @@ A session in the state `idle` does not count, although `pg_stat_activity` can sh
 A client's write is never open in that state; between the statements of a transaction the session is `idle in transaction`.
 Ask with `is distinct from`, because the state is null where the reader may not see it, and such a session has to count.
 A copy that is right at the read needs no second look: a move of the owner queues an entry, and so does a new owner that has a source, a deletion of the owner removes the copies at its own commit, and a writer of a source repairs its copy.
-A copy that is wrong at the read is decided again under the key: a writer compares the model and the vector alone, so a source that comes back with the same vector leaves the copy as an earlier owner had it.
+A copy that is wrong at the read is decided again under the key, because a writer can have changed it since.
 So after each page of deletes the batch asks which of the page's ids have a source now, whatever the read found, and writes those too, each id once.
 It asks for the owner in the same statement, because the sources of a deleted document can outlive it, and each of its windows would otherwise cost a write that does nothing.
 The claim takes the owner's other entries before the bound along, and the end of the repair deletes those by their ids and leaves every other one.
@@ -1582,11 +1575,6 @@ If the read had half of the pass already, the owner goes last and the pass ends 
 How far a pass reads a long owner depends on what the database has in its cache.
 The repair deletes only copies whose own id belongs to the owner that is queued, because `owner_id` alone does not tell: a source with a mistake in its id, such as `comment/<id>/x#1`, queues an owner that names no comment, and the part behind the slash is still the id of one.
 Every writer of `meaning_vectors` gives a copy the id of its source, so an entry still reaches all copies of its owner.
-The function `meaning_vectors_repair_owner` stays for the servers of each release that still calls it.
-It tries no key: its locks on the source rows hold it apart from the product's deletes of posts and removal of documents, which delete those rows, but not from a manual SQL statement that hides an owner.
-So during a rolling release an older server can leave a copy of an owner that such a statement hides at that moment.
-The background sweep passes each owner once and is then done, so it does not delete a copy that an older server leaves behind its cursor.
-No search finds or counts such a copy, because each meaning arm tests the copy's owner and its source row.
 The owner repair relies on the convention that only these logins write owners and vectors, so an operator's manual write of an owner or a vector under another login is not waited for.
 With a second such login the tables' owner needs `pg_read_all_stats`: without it PostgreSQL hides the start of the other login's transaction, and a claim that finds the start of the same transaction hidden twice takes nothing and ends the pass with an error.
 A transaction that is just beginning shows its lock before its start, so a claim that meets a hidden start looks again after 20 ms.
@@ -1597,29 +1585,9 @@ A step of the search index compaction gets such an id only as it publishes its j
 A claim waits for a session of the other login under such a name as for any other session of that login.
 Give such a name to no session that writes vectors.
 
-### The fill of `meaning_vectors`
+### A vector written into a graph
 
-The fill copies each vector that stood in `embeddings` before `meaning_vectors` did; a vector written since has its copy from the write.
-It needs no command: a `worker` process begins it once the migrations have run, goes on from the last batch after a restart, and builds the graphs of each public project once the fill is done.
-Until it is done, a search of the present and the related-item check find items by their words alone.
-A fill that is done stays done, and a database without vectors has nothing to copy.
-
-The fill and the graphs take about 5 KB of disk for each vector, and the write-ahead log grows with the copies.
-So before the first start of a release with this table on a database that holds many vectors, read `select count(*) from embeddings where embedding is not null;` and have that much free.
-A batch holds 200 vectors, and after each one the worker waits three times as long as the batch took, and longer where the batches would write more than 2 MiB of log a second (`DISPATCH_MEANING_FILL_DUTY`, `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`).
-
-To watch it, read `select done, paused, kind, id, progress_at from meaning_vectors_fill;` and the `worker` processes' log lines that hold `meaning vector fill`.
-To stop the fill and the graph builds, for instance while storage is short, run `update meaning_vectors_fill set paused = true;`, and `paused = false` to go on.
-A sent concurrent index build runs on, and can still fail.
-A pause does not stop the partition and owner-repair passes.
-
-The fill takes the kinds in the order of `meaning_vectors_fill_order()`.
-A kind counts as copied from the batch that leaves it (`meaning_vectors_kind_filled`), and every later save writes its own copy.
-A copy can still be missing while a project's table stands apart or its owner waits for a repair, so a read of `item_vector` must take the vector of a text without a copy from `embeddings`.
-
-### A copy written beside its source
-
-Once a partition's graphs exist, a vector copied by a write of its source also inserts into its kind's graph inside that statement, holding the source row's locks until commit.
+Once a partition's graphs exist, a stored vector also inserts into its kind's graph inside that statement, holding the locks of its text's row until commit.
 The queue uses `embedqueue.commitChunkRows` because a 96-row statement took 26.5 s on the loaded random-vector fixture, whose graph was built at `m = 48`, versus 0.85 s for three rows, and without a graph the whole batch in such chunks took only 0.18 s longer than one statement; the production-count prototype measured about 59 ms per vector.
 
 ### The graphs
@@ -1672,9 +1640,8 @@ A private project has no graph, so the repeat pass takes its rows.
 
 To drop a graph, for instance to free its disk or to have it built again:
 
-1. Run `update meaning_vectors_fill set paused = true;` first, also where the fill is done.
+1. Run `update meaning_vectors_fill set paused = true;` first.
    The worker builds a missing graph again by itself, and only this pause holds it off.
-   A search still counts a done fill as done while it is paused.
 
 2. Read `select pid, query from pg_stat_activity where query ilike '%create index concurrently%';` and wait until it names no build of that graph, because the pause does not stop a build that was sent.
 

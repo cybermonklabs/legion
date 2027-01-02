@@ -18,7 +18,7 @@ func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			exec(`insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+			exec(`insert into embeddings_given (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 				values ('issue','LABL-1','first','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'test',now())`)
 			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
@@ -69,8 +69,7 @@ func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
 			if n := countCurrent(); n != 0 {
 				t.Fatalf("stale candidate count=%d, want 0 after source hash check", n)
 			}
-			exec(`update embeddings set embedding=('[' || array_to_string(array_fill(0.02::real,array[1536]),',') || ']')::vector,
-				embedded_hash=content_hash, embedded_at=clock_timestamp() where kind='issue' and id='LABL-1'`)
+			exec(storedVectors("issue", "0.02", "test", "LABL-1"))
 			if n := countCurrent(); n != 1 {
 				t.Fatalf("re-embedded candidate count=%d, want 1", n)
 			}

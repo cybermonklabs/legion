@@ -25,9 +25,8 @@ func seedAVectorOfEachKind(t *testing.T, ctx context.Context, db *Store) map[str
 		{"message_block", "message/" + message + "#b1"},
 		{"ask_part", "ask/" + ask + "#b1"},
 	} {
-		execFixture(t, ctx, db, "embed the "+row.kind, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-			values ($1, $2, 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now())
-			on conflict (kind, id) do update set embedded_hash = excluded.embedded_hash, embedding = excluded.embedding, model = excluded.model, embedded_at = excluded.embedded_at`, row.kind, row.id)
+		execFixture(t, ctx, db, "embed the "+row.kind, `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+			values ($1, $2, 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now())`, row.kind, row.id)
 	}
 	return map[string]string{"issue": "LABL-1", "document_block": artifact, "comment_block": comment, "message_block": message, "ask_part": ask}
 }
@@ -76,17 +75,10 @@ func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 	if n := count(`select count(*) from meaning_vectors where project_key = 'MVTO' and kind in ('document_block', 'comment_block', 'ask_part')`); n != 3 {
 		t.Fatalf("moving the document moved %d of its three kinds", n)
 	}
-	exec(`update embeddings set model = 'second' where kind = 'message_block' and id = $1`, "message/"+message+"#b1")
+	exec(storedVectors("message_block", "0.01", "second", "message/"+message+"#b1"))
 	if n := count(`select count(*) from meaning_vectors where kind = 'message_block' and owner_id = $1 and model = 'second'`, message); n != 1 {
 		t.Fatalf("message model change produced %d updated vectors", n)
 	}
-	exec(`alter table embeddings disable trigger meaning_vectors_update`)
-	exec(`update embeddings set model = 'third' where kind = 'message_block' and id = $1`, "message/"+message+"#b1")
-	if n := count(`select count(*) from meaning_vectors where kind = 'message_block' and owner_id = $1 and model = 'second'`, message); n != 1 {
-		t.Fatalf("control: disabled embedding-update trigger did not leave the old model")
-	}
-	exec(`alter table embeddings enable trigger meaning_vectors_update`)
-	exec(`update embeddings set model = 'second' where kind = 'message_block' and id = $1`, "message/"+message+"#b1")
 	exec(`delete from embeddings where kind = 'ask_part' and id = $1`, "ask/"+ask+"#b1")
 	if n := count(`select count(*) from meaning_vectors where kind = 'ask_part' and owner_id = $1`, ask); n != 0 {
 		t.Fatalf("deleted ask embedding left %d vectors", n)
@@ -121,7 +113,7 @@ func TestMeaningVectorOwnerDeleteRemovesWindows(t *testing.T) {
 				}
 			}
 			exec(`insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, id)
-			exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+			exec(`insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 				values ('comment_block', $1, 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`, "comment/"+id+"#b1")
 			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 				t.Fatal(err)

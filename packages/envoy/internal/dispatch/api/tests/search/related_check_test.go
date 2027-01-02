@@ -101,12 +101,14 @@ func seedRelatedVectors(t *testing.T, database *store.Store, embedder embed.Embe
 	for i, vector := range vectors {
 		literals[i] = embed.Literal(vector)
 	}
+	giveEmbeddings(t, database)
+	apitest.SeedExec(t, database, "the issues embedded", `update embeddings set embedded_hash = content_hash, model = $2, embedded_at = now()
+		where kind = 'issue' and id = any($1)`, keys, embedder.Identity())
 	tag, err := database.Pool.Exec(t.Context(), `
-		update embeddings e
-		   set embedding = v.embedding::vector, model = $3, embedded_hash = e.content_hash, embedded_at = now()
-		  from unnest($1::text[], $2::text[]) as v(key, embedding)
-		 where e.kind = 'issue' and e.id = v.key
-	`, keys, literals, embedder.Identity())
+		insert into embeddings_given
+		select e.*, v.embedding::vector
+		  from embeddings e join unnest($1::text[], $2::text[]) as v(key, embedding) on e.kind = 'issue' and e.id = v.key
+	`, keys, literals)
 	if err != nil || tag.RowsAffected() != int64(len(keys)) {
 		t.Fatalf("seed %d issue vectors: updated %d, error %v", len(keys), tag.RowsAffected(), err)
 	}

@@ -85,10 +85,6 @@ func (r *workerAloneRig) seedSessionTuples() {
 	r.exec(`insert into session_tuple_marks (session_id) values ('alone-session')`)
 }
 
-func (r *workerAloneRig) seedMeaningVectorsFill() {
-	r.exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false`)
-}
-
 func (r *workerAloneRig) seedAnchorArtifactSpellingFill() {
 	r.exec(`update anchor_artifact_spelling_fill set done = false, started_at = null`)
 }

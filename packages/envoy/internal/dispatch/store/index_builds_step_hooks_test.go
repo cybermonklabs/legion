@@ -81,7 +81,7 @@ func TestTheStepRecordsAMarkedBuildOnALargeTableWithoutBuildingIt(t *testing.T) 
 // The owable indexes leave out what retirement names and nothing else: the embedded set's hold
 // issues_project_status, with its table, version and migration, and none of RetiredIndexes; a
 // store that retires issues_project_status (WithRetiredIndexes) and adds a marked build of the
-// retired embeddings_cosine owes neither. A set whose later migration drops a marked build's index
+// retired delivery_run_jobs_failed owes neither. A set whose later migration drops a marked build's index
 // through if exists, without retiring it, still owes it, since the store reads no later
 // migration's SQL. The control is a rule that also leaves out a build a later migration drops,
 // which fails that last case.
@@ -123,12 +123,12 @@ func TestTheOwableIndexesLeaveOutTheRetiredAlone(t *testing.T) {
 	}
 
 	listed, _ := openStepTestStore(t,
-		WithExtraMigrations(fstest.MapFS{"29991231000003_retired_cosine.up.sql": {Data: markedBuildText("embeddings_cosine", "embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null")}}),
+		WithExtraMigrations(fstest.MapFS{"29991231000003_retired_jobs.up.sql": {Data: markedBuildText("delivery_run_jobs_failed", "delivery_run_jobs (repo, run_id) where conclusion = 'failure'")}}),
 		WithRetiredIndexes("public.issues.issues_project_status"))
 	held := names(t, listed)
-	for _, left := range []string{"public.issues_project_status", "public.embeddings_cosine"} {
+	for _, left := range []string{"public.issues_project_status", "public.delivery_run_jobs_failed"} {
 		if slices.Contains(held, left) {
-			t.Errorf("the owable indexes of a store that retires embeddings_cosine and issues_project_status hold %s", left)
+			t.Errorf("the owable indexes of a store that retires delivery_run_jobs_failed and issues_project_status hold %s", left)
 		}
 	}
 	if len(held) != len(embedded)-1 {

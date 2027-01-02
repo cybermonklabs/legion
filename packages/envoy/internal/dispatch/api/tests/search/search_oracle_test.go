@@ -305,26 +305,16 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	if err := errors.Join(err, <-messages); err != nil {
 		t.Fatal(err)
 	}
-	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the windows' write: %v", err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
-			t.Fatalf("turn the windows' write's statement_timeout off: %v", err)
-		}
-		if err := write([]corpusStep{
-			{"the per-row copies off", `alter table embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`, nil, 0},
-			{"the issues' windows", `
-			update embeddings e
-			   set embedded_hash = e.content_hash, model = $1, embedded_at = now(),
-			       embedding = ` + searchResultsVectorSQL("0", "i.number") + `
-			  from issues i
-			 where e.kind = 'issue' and e.id = i.key
+	giveEmbeddings(t, database)
+	if err := write([]corpusStep{
+		{"the issues' windows", `
+			insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, covers, project_key, pending_since, embedding)
+			select e.kind, e.id, e.text_snapshot, e.content_hash, e.content_hash, $1, now(), e.covers, e.project_key, e.pending_since,
+			       ` + searchResultsVectorSQL("0", "i.number") + `
+			  from embeddings e join issues i on e.kind = 'issue' and e.id = i.key
 		`, []any{embedder.Identity()}, searchResultsItems},
-			{"the other kinds' windows", `
-			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		{"the other kinds' windows", `
+			insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 			select w.kind, w.id, 'A window of ' || w.id, md5(w.id), md5(w.id), $1,
 			       ` + searchResultsVectorSQL("w.dimension", "w.n") + `, now(), array['b1']
 			from (
@@ -338,25 +328,16 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			  ) item
 			) w
 		`, []any{embedder.Identity(), searchResultsBase}, 4 * searchResultsItems},
-			{"the per-row copies on", `alter table embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`, nil, 0},
-		}, func(statement string, arguments ...any) (int64, error) {
-			written, err := tx.Exec(ctx, statement, arguments...)
-			return written.RowsAffected(), err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the windows' write: %v", err)
-		}
-	})
+	}, rows); err != nil {
+		t.Fatal(err)
+	}
 	stop()
-	apitest.FillMeaningVectors(t, ctx, database)
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
 		t.Fatalf("count the windows' copies: %v", err)
 	}
 	if copies != 5*searchResultsItems {
-		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d", copies, 5*searchResultsItems)
+		t.Fatalf("meaning_vectors holds the vectors of %d windows, want %d", copies, 5*searchResultsItems)
 	}
 	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
 }

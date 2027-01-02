@@ -120,10 +120,9 @@ func pidOfPool(t *testing.T, oneConnection *Pool) uint32 {
 func seedOtherDocuments(t *testing.T, ctx context.Context, db *Store, windows int) {
 	t.Helper()
 	execFixture(t, ctx, db, "leave both tables without statistics", `alter table embeddings set (autovacuum_enabled = off); alter table meaning_vectors_default set (autovacuum_enabled = off)`)
-	execFixture(t, ctx, db, "make many sources quick to write", `drop index embeddings_cosine, embeddings_cosine_issue, embeddings_cosine_ask_part, embeddings_cosine_message_block`)
 	of := `md5((n / 20)::text)::uuid || '#b' || n from generate_series(1, ` + strconv.Itoa(windows) + `) n`
-	withoutTriggers(t, ctx, db, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-		select 'document_block', id, 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now() from (select `+of+`) other(id)`)
+	withoutTriggers(t, ctx, db, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+		select 'document_block', id, 'test', 'v1', 'v1', 'first', now() from (select `+of+`) other(id)`)
 	withoutTriggers(t, ctx, db, `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		select 'LABL', 'document_block', id, split_part(id, '#', 1), 'user', 'first', array_fill(0.01::real, array[1536])::halfvec(1536) from (select `+of+`) other(id)`)
 }
@@ -131,8 +130,8 @@ func seedOtherDocuments(t *testing.T, ctx context.Context, db *Store, windows in
 func TestAnOwnerOfManyWindowsIsDoneInOneTurn(t *testing.T) {
 	t.Parallel()
 	for name, wrong := range map[string]string{
-		"with nothing to repair":                         "none",
-		"with the copy of its last window alone missing": repairedDocument + "#b" + strconv.Itoa(windowsOfThreeReads),
+		"with nothing to repair":                       "none",
+		"with the copy of its last window alone wrong": repairedDocument + "#b" + strconv.Itoa(windowsOfThreeReads),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -140,8 +139,7 @@ func TestAnOwnerOfManyWindowsIsDoneInOneTurn(t *testing.T) {
 			ctx := testwait.Context(t)
 			seedOtherDocuments(t, ctx, db, 1000)
 			seedOwnerToRepair(t, ctx, db, repairedDocument, windowsOfThreeReads)
-			execFixture(t, ctx, db, "make every copy right but one", `with missing as (delete from meaning_vectors where id = $2)
-				update meaning_vectors set model = 'second' where owner_id = $1 and id <> $2`, repairedDocument, wrong)
+			execFixture(t, ctx, db, "make every copy right but one", `update meaning_vectors set author_kind = 'user' where owner_id = $1 and id <> $2`, repairedDocument, wrong)
 			seedOwnerToRepair(t, ctx, db, documentBehind, 1)
 			repairs := meaningVectorOwnerRepairs{pool: db.Pool, clock: clock.Real(), hold: time.Nanosecond, turn: time.Nanosecond}
 			if done, err := repairs.takeTurn(ctx, claimedRepair(t, ctx, db), time.Now().Add(time.Minute)); err != nil || !done {
@@ -205,7 +203,7 @@ func (*readsOfItsOwn) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEn
 
 func TestTheReadOfAnOwnerReadsNoOtherOwner(t *testing.T) {
 	t.Parallel()
-	const others, versionsOfItsWindows = 2000, 2 * windowsOfThreeReads
+	const others, twoReadsOfItsWindows = 2000, 2 * windowsOfThreeReads
 	for _, plan := range []string{"force_custom_plan", "force_generic_plan"} {
 		for _, analyzed := range []bool{false, true} {
 			t.Run(plan+map[bool]string{false: " without statistics", true: " with statistics"}[analyzed], func(t *testing.T) {
@@ -226,8 +224,8 @@ func TestTheReadOfAnOwnerReadsNoOtherOwner(t *testing.T) {
 				}
 				ofTable := map[string]int{}
 				for relation, read := range reads.total {
-					if ofTable[relation.table] += read; read > versionsOfItsWindows || read != 0 && strings.HasSuffix(relation.name, "one after the other") {
-						t.Errorf("the read of an owner of %d windows in two versions read %d rows of %s, want no other owner's", windowsOfThreeReads, read, relation.name)
+					if ofTable[relation.table] += read; read > twoReadsOfItsWindows || read != 0 && strings.HasSuffix(relation.name, "one after the other") {
+						t.Errorf("the read of an owner of %d windows read %d rows of %s, want no other owner's", windowsOfThreeReads, read, relation.name)
 					}
 				}
 				for _, table := range []string{"embeddings", "meaning_vectors_default"} {
@@ -268,7 +266,7 @@ func TestAnOwnerUnderAnOpenWriteIsNotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
-	readerSQL(t, writer, `update embeddings set model = 'third' where id = '`+repairedDocument+`#b01'`)
+	readerSQL(t, writer, storedVectors("document_block", "0.01", "third", repairedDocument+"#b01"))
 	reads := 0
 	repairs := meaningVectorOwnerRepairs{pool: tracedPool(t, db, func(sql string) {
 		if strings.Contains(sql, readOfTheOwner) {
@@ -332,7 +330,7 @@ func TestManyBusyOwnersLeaveThePassItsTimeForALongOneBehind(t *testing.T) {
 	passClock := clocktest.New(time.Unix(0, 0))
 	began := passClock.Now()
 	pool := tracedPool(t, db, func(string) { passClock.Advance(roundTrip) })
-	execFixture(t, ctx, db, "make the long document right", `update meaning_vectors set model = 'second' where owner_id = $1`, repairedDocument)
+	execFixture(t, ctx, db, "make the long document right", `update meaning_vectors set author_kind = 'user' where owner_id = $1`, repairedDocument)
 	repairs := meaningVectorOwnerRepairs{pool: pool, clock: passClock, hold: 150 * time.Millisecond, turn: time.Second, pass: 50 * roundTrip}
 	if repaired, err := repairs.run(ctx, MeaningVectorOwnerRepairBatch); err != nil || repaired != 0 {
 		t.Errorf("a pass that is too short for the busy owners ended %d owners, %v; want none and no error", repaired, err)
@@ -469,7 +467,7 @@ func TestAnOwnerWithNothingToRepairWaitsForNoWriter(t *testing.T) {
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
-	execFixture(t, ctx, db, "make its copy right", `update meaning_vectors set model = 'second' where owner_id = $1`, repairedDocument)
+	execFixture(t, ctx, db, "make its copy right", `update meaning_vectors set author_kind = 'user' where owner_id = $1`, repairedDocument)
 	repair := claimedRepair(t, ctx, db)
 	if err := (meaningVectorOwnerRepairs{pool: db.Pool, clock: clock.Real()}).find(ctx, repair, time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
@@ -479,7 +477,7 @@ func TestAnOwnerWithNothingToRepairWaitsForNoWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
-	readerSQL(t, writer, `update embeddings set model = 'third' where id = '`+repairedDocument+`#b01'`)
+	readerSQL(t, writer, storedVectors("document_block", "0.01", "third", repairedDocument+"#b01"))
 	repairs := meaningVectorOwnerRepairs{pool: db.Pool, clock: clock.Real(), hold: time.Nanosecond, turn: time.Nanosecond}
 	if done, err := repairs.takeTurn(ctx, repair, time.Now().Add(time.Minute)); err != nil || !done {
 		t.Errorf("the turn beside a writer that came after the read ends with done = %t, %v; want it done", done, err)
@@ -528,6 +526,7 @@ func TestASourceRestoredAfterTheReadKeepsItsCopy(t *testing.T) {
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
 			seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+			execFixture(t, ctx, db, "make its copy right", `update meaning_vectors set author_kind = 'user' where owner_id = $1`, repairedDocument)
 			withoutTriggers(t, ctx, db, `delete from embeddings where split_part(id, '#', 1) = '`+repairedDocument+`'`)
 			repair := foundRepair(t, ctx, db)
 			before := writtenCopy(t, db)
@@ -536,10 +535,7 @@ func TestASourceRestoredAfterTheReadKeepsItsCopy(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
-			if _, err := writer.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-				values ('document_block', $1, 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now())`, repairedDocument+"#b01"); err != nil {
-				t.Fatal(err)
-			}
+			readerSQL(t, writer, storedVectors("document_block", "0.01", "second", repairedDocument+"#b01"))
 			if open {
 				one, pid := singleConnection(t, db)
 				ended := make(chan error, 1)
@@ -574,7 +570,7 @@ func TestAMoveAfterTheReadLeavesEachCopyInItsProject(t *testing.T) {
 			execFixture(t, ctx, db, "create the other project", `insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@example.test')`)
 			seedOwnerToRepair(t, ctx, db, repairedDocument, 3)
 			if back {
-				execFixture(t, ctx, db, "make the copies right", `update meaning_vectors set model = 'second' where owner_id = $1`, repairedDocument)
+				execFixture(t, ctx, db, "make the copies right", `update meaning_vectors set author_kind = 'user' where owner_id = $1`, repairedDocument)
 				execFixture(t, ctx, db, "leave copies in the other project too", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 					select 'MVTO', kind, id, owner_id, author_kind, model, embedding from meaning_vectors where owner_id = $1`, repairedDocument)
 			}
@@ -601,7 +597,7 @@ func TestACopyThatAWriterMadeRightAfterTheReadIsNotWrittenAgain(t *testing.T) {
 	ctx := testwait.Context(t)
 	seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
 	repair := foundRepair(t, ctx, db)
-	execFixture(t, ctx, db, "write the source", `update embeddings set model = 'third' where split_part(id, '#', 1) = $1`, repairedDocument)
+	execFixture(t, ctx, db, "write the source", storedVectors("document_block", "0.01", "third", repairedDocument+"#b01"))
 	before := writtenCopy(t, db)
 	finishTurn(t, ctx, db, repair)
 	if after := writtenCopy(t, db); after != before || !strings.HasPrefix(after, "third ") {

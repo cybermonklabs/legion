@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
@@ -49,6 +50,14 @@ func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 		mustExec(t, database.Pool, later)
 	}
 	return database
+}
+
+// embedRowWithColumn writes embeddings.embedding too: this older schema has the column, and its functions ask it
+// whether a text has a vector.
+func embedRowWithColumn(t *testing.T, q querier, id string) {
+	t.Helper()
+	updateRow(t, q, refs.DocumentWindowKind, id, `embedding = $3::vector, model = $4, embedded_hash = content_hash, embedded_at = now()`,
+		embed.Literal(oneVector()), configuredIdentity)
 }
 
 func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *testing.T) {
@@ -192,10 +201,10 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 			}
 			writeVersion(owner, "old", paragraph, tc.beforeActivation)
 			writeVersion(unchanged, "old", "The current paragraph.", false)
-			embedRowAs(t, database.Pool, refs.DocumentWindowKind, unchanged+"#first", configuredIdentity)
+			embedRowWithColumn(t, database.Pool, unchanged+"#first")
 			mustExec(t, database.Pool, `delete from embedding_queue where kind = 'document_block' and id = $1 || '#first'`, unchanged)
 			if tc.stored || tc.olderVector {
-				embedRowAs(t, database.Pool, refs.DocumentWindowKind, windowID, configuredIdentity)
+				embedRowWithColumn(t, database.Pool, windowID)
 				mustExec(t, database.Pool, `delete from embedding_queue where kind = 'document_block' and id = $1`, windowID)
 			}
 			if tc.olderVector {

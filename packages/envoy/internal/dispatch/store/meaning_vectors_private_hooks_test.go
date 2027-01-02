@@ -119,7 +119,7 @@ func TestTheVectorsOfAPrivateProjectAnswerFromTheDefaultPartition(t *testing.T) 
 	db := openLabelTestStore(t)
 	execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
 	p := seedPartitionedProject(t, db, "MVWHOLE", 3)
-	execFixture(t, t.Context(), db, "tell the vectors apart", `update embeddings e set embedded_hash = content_hash, embedding = (select array_agg(case when g <= 100 * i.number then 1 else 0.1 end::real order by g) from generate_series(1, 1536) g)::vector
+	execFixture(t, t.Context(), db, "tell the vectors apart", `update embeddings_with_vectors e set embedding = (select array_agg(case when g <= 100 * i.number then 1 else 0.1 end::real order by g) from generate_series(1, 1536) g)::vector
 		from issues i where i.key = e.id and e.kind = 'issue' and i.project_key = $1`, p.key)
 	nearest := func(stage, table string) {
 		t.Helper()

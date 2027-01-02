@@ -151,14 +151,12 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 
 func seedWindowVectors(t *testing.T, database *store.Store, identity string, count int) []string {
 	t.Helper()
-	vector := make([]float32, embed.Dimension)
-	vector[0] = 1
 	rows, err := database.Pool.Query(context.Background(), `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, covers)
 		select 'comment_block', 'comment/' || gen_random_uuid()::text || '#b1', 'a window ' || $1 || ' embedded',
-		       md5($1 || n::text), md5($1 || n::text), $1, $2::vector, $3, array['b1']
-		from generate_series(1, $4) n
-		returning id`, identity, embed.Literal(vector), seededEmbeddedAt, count)
+		       md5($1 || n::text), md5($1 || n::text), $1, $2, array['b1']
+		from generate_series(1, $3) n
+		returning id`, identity, seededEmbeddedAt, count)
 	if err != nil {
 		t.Fatalf("seed %d vectors of %s: %v", count, identity, err)
 	}
@@ -177,7 +175,7 @@ func droppedVectors(t *testing.T, database *store.Store, ids []string, identity 
 	rows, err := database.Pool.Query(context.Background(), `
 		select id from embeddings
 		where kind = 'comment_block' and id = any($1)
-		  and (embedding is null or model is distinct from $2 or embedded_at is distinct from $3)
+		  and (embedded_hash is null or model is distinct from $2 or embedded_at is distinct from $3)
 		order by id`, ids, identity, seededEmbeddedAt)
 	if err != nil {
 		t.Fatalf("read the seeded vectors of %s: %v", identity, err)

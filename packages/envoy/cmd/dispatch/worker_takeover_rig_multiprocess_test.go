@@ -437,7 +437,6 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	t.Cleanup(legion.Close)
 	tx := r.begin()
 	r.exec(tx, `insert into legion_settings (project, state_url, created_by) values ('TAKE', $1, '{"kind":"user","id":"alice"}')`, legion.URL)
-	r.exec(tx, `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false`)
 	r.exec(tx, `update anchor_artifact_spelling_fill set done = false, started_at = null`)
 	r.exec(tx, `update key_fill_control set duty = 1, wal_bytes_per_second = $1`, unpacedWALBytesPerSecond)
 	r.exec(tx, `insert into check_states_owed (issue_key) values ('TAKE-1')`)

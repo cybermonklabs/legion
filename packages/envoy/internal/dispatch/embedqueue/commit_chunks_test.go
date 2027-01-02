@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -44,10 +43,10 @@ func TestSettlingAQueuedTextRestoresAtMostAChunkPerTransaction(t *testing.T) {
 	mustExec(t, database.Pool, kepttriggers.DropSQL)
 	activateTestQueue(t, database)
 	rows := 2*commitChunkRows + 1
-	mustExec(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
+	mustExec(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
 		select 'document_block', 'restored-' || n || '#b1', 'The text between', `+contentHash("'The text between'")+`,
-			`+contentHash("'The text of ' || n")+`, $1, $2::vector from generate_series(1, $3::int) n`,
-		configuredIdentity, embed.Literal(oneVector()), rows)
+			`+contentHash("'The text of ' || n")+`, $1, now() from generate_series(1, $2::int) n`,
+		configuredIdentity, rows)
 	mustExec(t, database.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash)
 		select 'document_block', 'restored-' || n || '#b1', 'The text of ' || n, `+contentHash("'The text of ' || n")+`
 		from generate_series(1, $1::int) n`, rows)

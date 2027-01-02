@@ -215,10 +215,11 @@ func TestSearchNeverRanksAVectorOfAnotherIdentity(t *testing.T) {
 	foreign := apitest.CreateInteractionIssue(t, handler, "FRGN", foreignTitle, spec)
 	apitest.ProcessAllPending(t, database, embedder)
 
+	giveEmbeddings(t, database)
 	const otherIdentity = "azure:other.example/embed-v-4-0"
 	setModel := func(identity string) {
 		t.Helper()
-		tag, err := database.Pool.Exec(context.Background(), "update embeddings set model = $1 where kind = 'issue' and id = $2", identity, foreign.Key)
+		tag, err := database.Pool.Exec(context.Background(), "update embeddings_with_vectors set model = $1 where kind = 'issue' and id = $2", identity, foreign.Key)
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("record issue %s's vector under %q: %v (rows %d)", foreign.Key, identity, err, tag.RowsAffected())
 		}
@@ -256,7 +257,8 @@ func TestSearchOnAProcessWhoseEmbedderIsNotActiveAnswersItsTextMatches(t *testin
 	keyword := apitest.CreateInteractionIssue(t, handler, "INAC", "Astrolabe calibration guide", "Routine upkeep notes.")
 	apitest.CreateInteractionIssue(t, handler, "INAM", "Celestial instrument upkeep", "Routine upkeep notes.")
 	apitest.ProcessAllPending(t, database, embedder)
-	if _, err := database.Pool.Exec(context.Background(), `update embeddings set model = 'azure:active.example/embed-v-4-0' where embedding is not null`); err != nil {
+	giveEmbeddings(t, database)
+	if _, err := database.Pool.Exec(context.Background(), `update embeddings_with_vectors set model = 'azure:active.example/embed-v-4-0' where embedded_hash is not null`); err != nil {
 		t.Fatalf("record every vector under the active identity: %v", err)
 	}
 
@@ -328,7 +330,7 @@ func TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole(t *testing.T) 
 	}
 	var notCurrent int
 	if err := database.Pool.QueryRow(context.Background(),
-		"select count(*) from embeddings where kind in ('comment_block', 'message_block') and (embedding is null or embedded_hash is distinct from content_hash)").Scan(&notCurrent); err != nil {
+		"select count(*) from embeddings where kind in ('comment_block', 'message_block') and embedded_hash is distinct from content_hash").Scan(&notCurrent); err != nil {
 		t.Fatalf("count unembedded rows: %v", err)
 	}
 	if notCurrent != 0 {
@@ -422,7 +424,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	apitest.ProcessAllPending(t, database, client)
 	var embeddedDuringOutage, dead bool
 	messageWindow := "select %s from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1"
-	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(messageWindow, "embedding is not null, dead"), messageID).Scan(&embeddedDuringOutage, &dead); err != nil {
+	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(messageWindow, "embedded_hash is not null, dead"), messageID).Scan(&embeddedDuringOutage, &dead); err != nil {
 		t.Fatalf("read the window of the message's blocks: %v", err)
 	}
 	if embeddedDuringOutage || dead {
@@ -437,7 +439,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 
 	var identity string
 	var current bool
-	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(messageWindow, "coalesce(model, ''), embedding is not null and embedded_hash = content_hash"), messageID).Scan(&identity, &current); err != nil {
+	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(messageWindow, "coalesce(model, ''), coalesce(embedded_hash = content_hash, false)"), messageID).Scan(&identity, &current); err != nil {
 		t.Fatalf("read the window of the message's blocks: %v", err)
 	}
 	if !current || identity != client.Identity() {
@@ -891,9 +893,10 @@ func crowdOneItemsWindows(
 	if len(blocks) == 0 {
 		blocks = []string{"b1"}
 	}
+	giveEmbeddings(t, database)
 	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(), `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+		insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
 		select $6, $5 || '#c' || n, 'another window of one item',
 		       md5(n::text), md5(n::text), $1, $2::vector, now(),
 		       array[($7::text[])[1 + n % cardinality($7::text[])]], $3

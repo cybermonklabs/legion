@@ -256,7 +256,6 @@ func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep, list
 	testserver.WithMeaningSearches(t, func(t *testing.T, options testserver.TestServerOptions) {
 		fixture := depthWorldOn(t, "fixture", options.Store, options, lists)
 		twinDatabase := storetest.OpenFilled(t, filled)
-		apitest.FillMeaningVectors(t, t.Context(), twinDatabase)
 		twin := depthWorldOn(t, "twin", twinDatabase, options, lists)
 		compareDepthWalk(t, fixture, twin, steps)
 	}, func(t *testing.T) *store.Store { return storetest.OpenFilled(t, filled) })

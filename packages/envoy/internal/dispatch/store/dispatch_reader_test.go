@@ -532,7 +532,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select ok, error, read_at from public.legion_reads order by read_at desc, id desc limit 1",
 		"select from_kind, from_id, kind, to_kind, to_id from public.graph_edges limit 1",
 		"select count(*) from public.meaning_vectors",
-		"select exists (select from public.embeddings where kind = 'issue' and embedding is not null and model is distinct from 'x')",
+		"select exists (select from public.embeddings where kind = 'issue' and embedded_hash is not null and model is distinct from 'x')",
 		"select repo, number, head_sha, state, merged_at from public.pull_request_heads order by event_at desc limit 5",
 		"select issue_key, verdict, created_at from public.check_results order by created_at desc limit 5",
 		"select pg_total_relation_size('public.events'), pg_relation_size('public.issues')",
