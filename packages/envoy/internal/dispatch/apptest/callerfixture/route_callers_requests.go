@@ -233,9 +233,11 @@ func callerTaskWrite(_ *testing.T, w *CallerWorld, mount CallerMount) func(*test
 			send.Body = apitest.TakeTaskBody(team, uuid.NewString(), rig.Revision(t, task))
 		case "POST /api/v2/issues/{key}/tasks/{task}/take-settlement":
 			created := apitest.WantStatus(t, "create the executing team's issue", apitest.DispatchRequest(t, w.Tour.Handler,
-				http.MethodPost, "/api/v2/issues", map[string]string{"project": project, "title": "Executing team's issue"}, "alice"), http.StatusCreated)
+				http.MethodPost, "/api/v2/issues", map[string]string{
+					"project": project, "title": "Executing team's issue", "spec": "# Spec\n\nA team taking work on another issue.",
+				}, "alice"), http.StatusCreated)
 			taker := testserver.TaskWorkflowRig{RouteTour: w.Tour, Issue: apitest.DecodeBody[apitest.TourIssue](t, created), Daemon: rig.Daemon}
-			testserver.ActivateTaskTeamIssue(t, taker)
+			testserver.ActivateTaskTeamRun(t, taker, team)
 			take := apitest.OutsideTaskTakeBody(taker.Issue.Key, team, rig.Revision(t, task), repo, "implementer")
 			take["current_architect_session"] = take["architect_session"]
 			send.Target += "/tasks/" + task + "/take-settlement"

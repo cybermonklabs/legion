@@ -8,10 +8,31 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
+
+func init() { addTourSteps("outside-take-settlement", outsideTakeSettlementTourSteps) }
+
+func outsideTakeSettlementTourSteps() []TourStep {
+	return []TourStep{{
+		Method: http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/take-settlement", Status: http.StatusOK,
+		Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+			issue := tour.Issue(t)
+			project := core.LegionProjectOfForTest(issue.Key)
+			source := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, project, nil).As}
+			const task = "outside-work"
+			source.SetPlan(t, map[string]any{"id": task, "role": "implementer", "repository": "acme/current"})
+			taker, run := ActiveTaskTeam(t, tour)
+			body := apitest.OutsideTaskTakeBody(taker.Issue.Key, run, source.Revision(t, task), "acme/former", "implementer")
+			body["current_architect_session"] = body["architect_session"]
+			return TourRequest{Path: map[string]string{"key": issue.Key, "task": task}, As: taker.Daemon, Body: body}
+		},
+		Missing: []TourMissing{{Param: "task", Value: "no-such-task", Code: apicode.RunReportMissing}},
+	}}
+}
 
 func ActiveTaskTeam(t *testing.T, tour *RouteTour) (TaskWorkflowRig, string) {
 	t.Helper()
