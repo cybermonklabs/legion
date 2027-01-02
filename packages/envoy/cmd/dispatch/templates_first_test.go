@@ -22,6 +22,9 @@ func makeTemplatesFirst(m *testing.M) {
 			return
 		}
 	}
+	if flag.Lookup("test.failfast").Value.String() == "true" {
+		return
+	}
 	path := os.DevNull
 	if outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); outputs != "" {
 		path = filepath.Join(outputs, "templates-before-the-tests.log")
