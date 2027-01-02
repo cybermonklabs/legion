@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -20,18 +21,19 @@ import (
 // instead of starting its next change, and the daemon could ask Dispatch to close the reopened root
 // before its architect's turn. A newer close that the record missed, such as a person's close after a
 // reopen, is still taken as the ordinary close it is. A read before the daemon takes the close event
-// still takes only the closed status; the automatic close of the reopened root then waits on
-// Dispatch's own record of the verified close and the person's todo.
+// still takes only the closed status. In each case the automatic close of the reopened root waits for
+// its architect, judged on the snapshot the issue worker applies, in progress and after needs_review.
 func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, cause               string
-		missedClose, listingFirst bool
+		name, cause                           string
+		missedClose, listingFirst, controller bool
 	}{
 		{name: "a consumer gap after a comment", cause: issueReconcileOnGap},
 		{name: "a give-up read after a comment", cause: issueReconcileOnGiveUp},
 		{name: "a give-up read after a missed reopen and close by a person", cause: issueReconcileOnGiveUp, missedClose: true},
 		{name: "a consumer gap after a comment, before the close event", cause: issueReconcileOnGap, listingFirst: true},
+		{name: "a consumer gap after a comment, then the controller's todo", cause: issueReconcileOnGap, controller: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -40,7 +42,11 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 			project, issue := before.Project, before.Issue
 			holdSlot(t, w.pool, issue)
 			openTree(t, w.pool, project, issue)
-			queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+			var applied dispatch.WorkflowSnapshot
+			queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
+				applied = snapshot
+				return nil
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -49,16 +55,7 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 			queue.lifecycleHandlers = admit.Handlers(w.records, project, w.engine, w.admission)
 			deliver := func(revision int64) {
 				t.Helper()
-				for _, event := range scratchEventsOf(t, board.base, issue) {
-					if event.Seq == revision {
-						if err := queue.reconcile(ctx, intake.IssueHint{Issue: issue, Event: event.ID, Revision: event.Seq,
-							Kind: event.Type, Lifecycle: true}); err != nil {
-							t.Fatalf("deliver %s at %d: %v", event.Type, revision, err)
-						}
-						return
-					}
-				}
-				t.Fatalf("Dispatch has no event at revision %d", revision)
+				deliverScratchEvent(t, queue, board.base, issue, revision)
 			}
 			closed, err := client.RequestClose(ctx, issue, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: before.Revision})
 			if err != nil || closed.Outcome != closedOutcome {
@@ -101,46 +98,67 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 			} else if !read.VerifiedClosedRoot() || !read.ClosedOnChecksAt.Equal(*took.ClosedOnChecksAt) {
 				t.Fatalf("the %s read erased the verified close the record took: before %v, after %v", tc.cause, took.ClosedOnChecksAt, read.ClosedOnChecksAt)
 			}
-			todo := movedByPerson(t, board.base, issue, "todo")
-			deliver(todo.LastSeq)
+			var reopen int64
+			if tc.controller {
+				setDispatchStatus(t, board.base, issue, "todo")
+				moved, err := client.IssueRow(ctx, issue)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reopen = moved.LastSeq
+				db, err := pgx.Connect(ctx, board.database)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = db.Close(context.Background()) })
+				if tag, err := db.Exec(ctx, `update events
+					set actor = '{"kind":"session","id":"controller"}', payload = payload || '{"status_role":"controller"}'
+					where issue_key = $1 and seq = $2 and type = 'issue.updated'`, issue, reopen); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("attribute the todo at revision %d to the controller: %v, %v", reopen, tag, err)
+				}
+			} else {
+				reopen = movedByPerson(t, board.base, issue, "todo").LastSeq
+			}
+			deliver(reopen)
 			reopened := recordOf(t, w.pool, w.records, issue)
-			if reopened.Generation != 2 || reopened.ReadmittedSeq != todo.LastSeq {
-				t.Fatalf("the person's todo at revision %d did not readmit the root: %+v", todo.LastSeq, reopened)
+			if reopened.Generation != 2 || reopened.ReadmittedSeq != reopen {
+				t.Fatalf("the todo at revision %d did not readmit the root: %+v", reopen, reopened)
 			}
 			if !tc.listingFirst && !tc.missedClose && (!record.OnNextChange(reopened) || reopened.ClosedOnChecksAt == nil ||
 				!reopened.ClosedOnChecksAt.Equal(*took.ClosedOnChecksAt)) {
-				t.Fatalf("the person's todo at revision %d did not start the root's next change: %+v", todo.LastSeq, reopened)
+				t.Fatalf("the todo at revision %d did not start the root's next change: %+v", reopen, reopened)
 			}
-			stored, err := client.IssueRow(ctx, issue)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if stored, err = client.SetStatusAt(ctx, stored, "in_progress"); err != nil {
-				t.Fatalf("promote the readmitted root as the daemon: %v", err)
-			}
-			promoted, err := client.WorkflowSnapshot(ctx, issue)
-			if err != nil || promoted.Status != "in_progress" {
-				t.Fatalf("Dispatch after the promotion = %+v, %v", promoted, err)
-			}
-			held, err := w.reopenedRootCloseWaits(ctx, promoted)
-			if err != nil || held == tc.missedClose {
-				t.Fatalf("the automatic close of the reopened root waits %t, want %t (the newest close verified): error %v", held, !tc.missedClose, err)
-			}
-			if tc.missedClose {
-				return
-			}
-			// A status after in_progress, such as the architect's needs_review, drops the readmission from the
-			// admission proof; the close still waits while the architect has not finished its turn.
-			if _, err := client.SetStatusAt(ctx, stored, "needs_review"); err != nil {
-				t.Fatalf("move the readmitted root to needs_review as the daemon: %v", err)
-			}
-			review, err := client.WorkflowSnapshot(ctx, issue)
-			if err != nil || review.Status != "needs_review" {
-				t.Fatalf("Dispatch after needs_review = %+v, %v", review, err)
-			}
-			if held, err := w.reopenedRootCloseWaits(ctx, review); err != nil || !held {
-				t.Fatalf("the automatic close of the reopened root must wait for its architect after needs_review: hold %t, error %v", held, err)
+			for _, status := range []string{"in_progress", "needs_review"} {
+				stored, err := client.IssueRow(ctx, issue)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stored, err = client.SetStatusAt(ctx, stored, status); err != nil {
+					t.Fatalf("move the readmitted root to %s as the daemon: %v", status, err)
+				}
+				deliver(stored.LastSeq)
+				if applied.Revision != stored.LastSeq || applied.Status != status {
+					t.Fatalf("the issue worker applied revision %d at %q, want %d at %q", applied.Revision, applied.Status, stored.LastSeq, status)
+				}
+				held, err := w.reopenedRootCloseWaits(ctx, applied)
+				if err != nil || held == tc.missedClose {
+					t.Fatalf("at %s the automatic close of the reopened root waits %t, want %t: error %v", status, held, !tc.missedClose, err)
+				}
 			}
 		})
 	}
+}
+
+func deliverScratchEvent(t *testing.T, queue *taskIssueQueue, baseURL, issue string, revision int64) {
+	t.Helper()
+	for _, event := range scratchEventsOf(t, baseURL, issue) {
+		if event.Seq == revision {
+			if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: issue, Event: event.ID, Revision: event.Seq,
+				Kind: event.Type, Lifecycle: true}); err != nil {
+				t.Fatalf("deliver %s at %d: %v", event.Type, revision, err)
+			}
+			return
+		}
+	}
+	t.Fatalf("Dispatch has no event at revision %d", revision)
 }

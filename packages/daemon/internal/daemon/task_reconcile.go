@@ -5045,10 +5045,8 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 	if err != nil || root == nil || root.Parent != nil || !claim.IsTreeRoot(root.Key, root.Tree) {
 		return false, err
 	}
-	// Dispatch's newest verified root close and its readmission, read before the admission filter: the
-	// filter drops the readmission once the status moves on, and the hold below needs only the close and
-	// the todo event, whose read checks the event itself.
-	verifiedClose, readmission := snapshotVerifiedRootClose(snapshot), intake.TaskReadmissionFact(snapshot)
+	read := workflowAsRead(snapshot)
+	verifiedClose, readmission := snapshotVerifiedRootClose(read), intake.TaskReadmissionFact(read)
 	snapshot = workflowReadmissionForIssue(snapshot, root)
 	if snapshot.People != nil && snapshot.People.Status.Value == snapshot.Status &&
 		(snapshot.Status == "todo" || intake.TaskIssueParked(snapshot.Status)) {
@@ -5069,15 +5067,8 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 	if readmitted == nil || readmitted.Seq <= 0 {
 		return false, nil
 	}
-	if root.ClosedOnChecksAt == nil || !record.OnNextChange(*root) {
-		// A listing that took the root's close before its close event records only the closed status,
-		// and the person's todo then readmits the root without its next change. Dispatch still shows
-		// that close as the root's newest, verified close, before the readmission, so the close waits
-		// all the same. The read of the readmission's move below still requires a person's or the
-		// controller's todo.
-		if verifiedClose == nil || verifiedClose.Seq >= readmitted.Seq {
-			return false, nil
-		}
+	if (root.ClosedOnChecksAt == nil || !record.OnNextChange(*root)) && (verifiedClose == nil || verifiedClose.Seq >= readmitted.Seq) {
+		return false, nil
 	}
 	if plan := snapshot.Plan; plan != nil && plan.Source == record.PlanSourceOwner && plan.Generation == int64(root.Generation) {
 		return false, nil

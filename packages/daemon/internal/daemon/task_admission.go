@@ -480,8 +480,7 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 	}
 	fact.Type = "issue.closed"
 	if close := snapshotVerifiedRootClose(snapshot); close != nil {
-		// The engine keeps a verified close the record took when it is still the root's newest close.
-		fact.ListedCloseSeq = close.Seq
+		fact.ListedVerifiedCloseSeq = close.Seq
 	}
 	if fact.TaskCloseWorkers, err = w.heldTaskCloseWorkers(ctx, snapshot, fact.VerifiedCloseAt != nil); err != nil {
 		return err
