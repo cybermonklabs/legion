@@ -9,6 +9,7 @@ export type MdastNode = {
   type: string;
   name?: string;
   value?: string;
+  url?: string;
   attributes?: Record<string, string>;
   data?: { directiveLabel?: boolean };
   children?: MdastNode[];
