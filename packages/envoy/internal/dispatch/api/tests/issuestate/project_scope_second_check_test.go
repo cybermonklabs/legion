@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -142,7 +143,7 @@ func TestAProjectThatTurnsPrivateBeforeAWorkflowRoutesOwnCheckAnswersItsDeclared
 	tour := testserver.NewRouteTourTracing(t, reads)
 	elsewhere := tour.Project(t)
 	steps := map[string]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range routetour.TourSteps() {
 		if _, held := steps[step.Route()]; !held && step.Name == "" {
 			steps[step.Route()] = step
 		}

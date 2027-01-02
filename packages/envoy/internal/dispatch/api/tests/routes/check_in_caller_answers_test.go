@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
@@ -98,7 +99,7 @@ func TestTheIssuePartWritesAnswerEachCallerAsTheAddressesTheyReplaced(t *testing
 	t.Parallel()
 	mount := checkInPatchMount(t)
 	steps := map[string]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range routetour.TourSteps() {
 		steps[step.NameMethod()] = step
 	}
 	step := func(name string) testserver.TourStep {

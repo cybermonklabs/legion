@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
@@ -77,7 +78,7 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 		add(name, request)
 		written[name] = nil
 	}
-	for name, step := range CallerTourWrites(testserver.TourSteps()) {
+	for name, step := range CallerTourWrites(routetour.TourSteps()) {
 		if _, ok := written[name]; !ok && !withCases[name] {
 			add(name, CallerTourWrite(step, name))
 		}

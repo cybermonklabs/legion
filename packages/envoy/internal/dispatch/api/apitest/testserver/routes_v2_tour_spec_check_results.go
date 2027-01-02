@@ -5,54 +5,16 @@ package testserver
 import (
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
-
-func init() { addTourSteps("spec-check-results", specCheckResultsTourSteps) }
-
-func specCheckResultsTourSteps() []TourStep {
-	byAlice := func(*testing.T, *RouteTour, string) TourCaller { return TourPerson("alice") }
-	projectMissing := []TourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound, As: byAlice}}
-	runRead := func(t *testing.T, tour *RouteTour) TourRequest {
-		project := tour.Project(t)
-		apitest.SeedExec(t, tour.Database, "a refused read of a run", `insert into spec_check_run_reads
-			(repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, reason_code, reason, results)
-			values ($1, 7, 1, $2, $3, 'push', $4, 'refused', 'CALLER_NOT_THE_SHAPE', 'The caller holds one job.', 0)`,
-			"tour/spec-"+uuid.NewString()[:8], project, apitest.SpecResultsWorkflowPath, apitest.SpecResultsCommit)
-		return TourRequest{Path: map[string]string{"key": project}, Query: url.Values{"commit": {apitest.SpecResultsCommit}}, As: TourPerson("alice")}
-	}
-	return []TourStep{
-		{
-			Method: http.MethodPost, Pattern: "/projects/{key}/spec-check-results", Status: http.StatusCreated,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return tour.SpecRun(t, apitest.NewSpecGitHub(), apitest.SpecResultsCommit)
-			},
-			Missing: []TourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectScope}},
-		},
-		{
-			Method: http.MethodGet, Pattern: "/projects/{key}/spec-check-results", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				write := tour.SpecRun(t, apitest.NewSpecGitHub(), apitest.SpecResultsCommit)
-				if written := tour.Send(t, tour.RequireMounted(t, http.MethodPost, "/projects/{key}/spec-check-results"), write, ""); written.Code != http.StatusCreated {
-					t.Fatalf("write a result: %d %s", written.Code, written.Body.String())
-				}
-				return TourRequest{Path: write.Path, Query: url.Values{"commit": {apitest.SpecResultsCommit}}, As: TourPerson("alice")}
-			},
-			Missing: projectMissing,
-		},
-		{Method: http.MethodGet, Pattern: "/projects/{key}/spec-check-run-reads", Status: http.StatusOK, Setup: runRead, Missing: projectMissing},
-	}
-}
 
 // SpecRun is a CI run's write of a passing result to a project of its own, whose default repository is the run's
 // and answers as github. The repository is new because the server keeps each read of GitHub that succeeded.

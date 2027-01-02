@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
@@ -18,7 +19,7 @@ func TestEachMemberOfTheSnippetPairReadsThePrivateRepositoryAsItsOwnGitHubTokenA
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	var answers []github.GitHubSnippetAnswerForTest
-	for _, step := range testserver.TourSteps() {
+	for _, step := range routetour.TourSteps() {
 		if !strings.HasPrefix(step.Name, apitest.TourSealedStep) {
 			continue
 		}

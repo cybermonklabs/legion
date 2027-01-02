@@ -5,7 +5,6 @@ package testserver
 import (
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -18,77 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 )
 
-func init() { addTourSteps("snippets", snippetsTourSteps) }
-
-func snippetsTourSteps() []TourStep {
-	alice := TourPerson("alice")
-	return []TourStep{
-		{
-			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Name: "a repository no project names",
-			Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{
-					Path:  map[string]string{"owner": "tour", "repo": "named-by-no-project"},
-					Query: url.Values{"blob": {"main/main.go"}, "from": {"1"}},
-					As:    alice,
-				}
-			},
-		},
-		{
-			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Name: "a project's default repository",
-			Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				owner, repo := tour.snippetRepository(t, "package main\n\nfunc main() {}\n")
-				return TourRequest{
-					Path:  map[string]string{"owner": owner, "repo": repo},
-					Query: url.Values{"blob": {apitest.ShaOne + "/main.go"}, "from": {"1"}, "to": {"3"}},
-					As:    alice,
-				}
-			},
-		},
-		{
-			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Name: apitest.TourSealedStep + " grants it",
-			Status: http.StatusOK, Setup: readSealed(apitest.TourGitHubGranted),
-		},
-		{
-			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Name: apitest.TourSealedStep + " refuses it",
-			Status: http.StatusOK, Setup: readSealed(apitest.TourGitHubRefused),
-		},
-		{
-			Method: http.MethodGet, Pattern: "/snippets", Name: "a repository no project names",
-			Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{Query: url.Values{"repo": {"tour/named-by-no-project"}, "blob": {"main/main.go"}, "from": {"1"}}, As: alice}
-			},
-		},
-		{
-			Method: http.MethodGet, Pattern: "/snippets", Name: "a project's default repository",
-			Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				owner, repo := tour.snippetRepository(t, "package main\n\nfunc main() {}\n")
-				return TourRequest{
-					Query: url.Values{"repo": {owner + "/" + repo}, "blob": {apitest.ShaOne + "/main.go"}, "from": {"1"}, "to": {"3"}},
-					As:    alice,
-				}
-			},
-		},
-	}
-}
-
-func readSealed(login string) func(*testing.T, *RouteTour) TourRequest {
-	return func(t *testing.T, tour *RouteTour) TourRequest {
-		tour.sealedRepository(t)
-		tour.linkGitHubReader(t, login)
-		owner, repo, _ := strings.Cut(apitest.TourSealedRepository, "/")
-		return TourRequest{
-			Path:  map[string]string{"owner": owner, "repo": repo},
-			Query: url.Values{"blob": {apitest.TourSealedCommit + "/" + apitest.TourSealedPath}, "from": {"1"}, "to": {"2"}},
-			As:    TourPerson(login),
-		}
-	}
-}
-
-func (tour *RouteTour) sealedRepository(t *testing.T) {
+func (tour *RouteTour) SealedRepository(t *testing.T) {
 	t.Helper()
 	var named bool
 	if err := tour.Database.Pool.QueryRow(t.Context(), `select exists (select from projects where default_repo = $1)`, apitest.TourSealedRepository).Scan(&named); err != nil {
@@ -125,7 +54,7 @@ func (tour *RouteTour) sealedRepository(t *testing.T) {
 
 // linkGitHubReader links login's GitHub account, once for its server, with a token that outlives
 // the run.
-func (tour *RouteTour) linkGitHubReader(t *testing.T, login string) {
+func (tour *RouteTour) LinkGitHubReader(t *testing.T, login string) {
 	t.Helper()
 	reader := apitest.TourGitHubReaders[login]
 	connections := dispatchgithub.NewConnections(tour.Database.Pool, apitest.TestSigningKey)
@@ -137,7 +66,7 @@ func (tour *RouteTour) linkGitHubReader(t *testing.T, login string) {
 	githubtest.Link(t, connections, reader.Principal, reader.User, githuboauth.Tokens{AccessToken: reader.Token, AccessExpiresIn: apitest.PastTheRun})
 }
 
-func (tour *RouteTour) snippetRepository(t *testing.T, content string) (owner, repo string) {
+func (tour *RouteTour) SnippetRepository(t *testing.T, content string) (owner, repo string) {
 	t.Helper()
 	owner, repo = "tour", "snippet-"+uuid.NewString()[:8]
 	full := owner + "/" + repo

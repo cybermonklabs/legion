@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -180,7 +181,7 @@ func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
 	}
 	var waiting []string
 	steps := map[string][]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range routetour.TourSteps() {
 		if !reads[step.Route()] || step.Route() == refusesAnyBody {
 			continue
 		}
