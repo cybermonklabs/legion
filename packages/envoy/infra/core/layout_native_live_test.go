@@ -296,7 +296,12 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 						filter := ""
 						if untilFilter, filtered := strings.CutSuffix(subject, ".>"); filtered {
 							filter = store.sample
-							subject = untilFilter + "." + filter
+							if _, fixed, narrowed := strings.Cut(untilFilter, "."+consumer+"."); operation == "CONSUMER.CREATE" && narrowed {
+								filter = fixed + ".x"
+								subject = untilFilter + ".x"
+							} else {
+								subject = untilFilter + "." + filter
+							}
 						} else if operation == "CONSUMER.CREATE" {
 							_, afterConsumer, found := strings.Cut(subject, "."+consumer+".")
 							if found {
