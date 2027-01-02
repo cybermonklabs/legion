@@ -352,6 +352,16 @@ func (r *readmitTaskRig) stopByPerson() {
 	if released := r.board.releasedAttempts(); !slices.Contains(released, r.attempt.ID) {
 		r.t.Fatalf("Dispatch released the attempts %v, want %s of the stopped root among them", released, r.attempt.ID)
 	}
+	launches := r.board.confirmedLaunches(r.attempt.ID)
+	if len(launches) == 0 {
+		r.t.Fatalf("Dispatch confirmed no launch of %s before the stop", r.attempt.ID)
+	}
+	for _, launch := range launches {
+		if ends := r.queuedEnds(launch.Number); !slices.Equal(ends, []string{report.TaskScopeNotStarted}) {
+			r.t.Fatalf("the release queued the ends %v for launch %d of %s, whose process never started, want one %s",
+				ends, launch.Number, r.attempt.ID, report.TaskScopeNotStarted)
+		}
+	}
 	r.snapshot.Attempts = nil
 	r.revision++
 	spawns, granted := len(r.rt.CallsOf("Spawn")), len(r.board.granted())
@@ -361,6 +371,21 @@ func (r *readmitTaskRig) stopByPerson() {
 	if len(r.rt.CallsOf("Spawn")) != spawns || len(r.board.granted()) != granted {
 		r.t.Fatalf("the stopped root took or launched its ready task")
 	}
+}
+
+func (r *readmitTaskRig) queuedEnds(launch uint64) []string {
+	r.t.Helper()
+	rows, err := r.w.pool.Query(r.ctx, `select coalesce(payload->'execution'->'scope_end'->>'kind', payload->'execution'->>'ended_at', '')
+		from outbox where kind = $1 and payload->>'attempt' = $2 and (payload->>'launch')::bigint = $3 order by id`,
+		string(record.OutboxKindTaskLaunchExecution), r.attempt.ID, int64(launch))
+	if err != nil {
+		r.t.Fatalf("read the queued ends of launch %d: %v", launch, err)
+	}
+	ends, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("read the queued ends of launch %d: %v", launch, err)
+	}
+	return ends
 }
 
 // todoByPerson is a person's todo of the stopped root, which the lifecycle path resumes.
@@ -401,6 +426,7 @@ type readmitTaskBoard struct {
 	event     int64
 	grants    []string
 	released  []string
+	confirmed map[string][]dispatch.WorkflowLaunch
 }
 
 type readmitTaskBoardIssue struct {
@@ -507,8 +533,32 @@ func (b *readmitTaskBoard) ConfirmTaskLaunch(_ context.Context, issue, attempt s
 	if binding.BindingID == "" || binding.TeamRun == "" {
 		return report.Confirmation{}, fmt.Errorf("unexpected confirmation of %s attempt %s launch %d: %+v", issue, attempt, number, binding)
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.confirmed == nil {
+		b.confirmed = map[string][]dispatch.WorkflowLaunch{}
+	}
+	if !slices.ContainsFunc(b.confirmed[attempt], func(held dispatch.WorkflowLaunch) bool { return held.Number == number }) {
+		b.confirmed[attempt] = append(b.confirmed[attempt], dispatch.WorkflowLaunch{Number: number, BindingID: binding.BindingID, Session: binding.Session})
+	}
 	placement := b.placement
 	return report.Confirmation{Placement: &placement}, nil
+}
+
+func (b *readmitTaskBoard) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	view := dispatch.WorkflowSnapshot{Issue: issue, Project: b.project, Open: true}
+	for _, attempt := range b.grants {
+		view.Attempts = append(view.Attempts, dispatch.WorkflowAttempt{ID: attempt, Launches: slices.Clone(b.confirmed[attempt])})
+	}
+	return view, nil
+}
+
+func (b *readmitTaskBoard) confirmedLaunches(attempt string) []dispatch.WorkflowLaunch {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.confirmed[attempt])
 }
 
 func (b *readmitTaskBoard) CloseTaskRelease(_ context.Context, _, task string, closed dispatch.TaskReleaseClose) (dispatch.TaskRelease, error) {

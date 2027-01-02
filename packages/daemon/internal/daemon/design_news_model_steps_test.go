@@ -616,6 +616,8 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 	}
 	placement := board.placement
 	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: before.Session, Placement: &placement}}
+	board.view = snapshot
+	noStarts := m.noStartsBeside(launch.TaskLaunch)
 	records := m.agentRecords()
 	m.relaunches++
 	slot := dispatch.WorkflowTaskSlot{Key: launch.Task, TeamRun: launch.TeamRun, Attempt: launch.Attempt, LaunchReady: true,
@@ -623,6 +625,10 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 	err = m.taskRuntime(board).launchSelectedTask(m.r.ctx, snapshot, slot)
 	if err != nil && !errors.Is(err, errModelWrite) {
 		m.fail("relaunch %s's %s from the read of its tasks: %v", pathChild, step.Role, err)
+	}
+	if sent := m.noStartsBeside(launch.TaskLaunch) - noStarts; sent != 0 {
+		m.fail("the relaunch of %s's %s queued %d no-starts for launches that Dispatch's view of the task does not hold, want none: such a launch ends only in the daemon",
+			pathChild, step.Role, sent)
 	}
 	m.settle(worker)
 	after := worker.machine.Claim()
@@ -661,11 +667,30 @@ func (m *newsModel) agentRecords() []string {
 	return agents
 }
 
+func (m *newsModel) noStartsBeside(held claim.TaskLaunch) int {
+	m.t.Helper()
+	var count int
+	if err := m.r.pool.QueryRow(m.r.ctx, `select count(*) from outbox where kind = $1 and payload->>'sourceIssue' = $2
+		and payload->'execution'->'scope_end'->>'kind' = $3 and not (payload->>'attempt' = $4 and (payload->>'launch')::bigint = $5)`,
+		string(record.OutboxKindTaskLaunchExecution), held.Issue, report.TaskScopeNotStarted, held.Attempt, int64(held.Launch)).Scan(&count); err != nil {
+		m.fail("count the queued no-starts of %s: %v", held.Issue, err)
+	}
+	return count
+}
+
 type newsModelBoard struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
 	confirmed *atomic.Int32
 	placement report.Placement
+	view      dispatch.WorkflowSnapshot
+}
+
+func (b newsModelBoard) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	if issue != b.view.Issue {
+		return dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true}, nil
+	}
+	return b.view, nil
 }
 
 func (b newsModelBoard) ConfirmTaskLaunch(_ context.Context, _, _ string, _ uint64, _ report.Binding) (report.Confirmation, error) {
