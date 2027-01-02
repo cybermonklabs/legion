@@ -469,6 +469,10 @@ func (s *taskStart) reserve(ctx context.Context) (err error) {
 		}
 	}
 	next := claim.TaskLaunch{Issue: s.snapshot.Issue, Task: s.slot.Key, Attempt: s.attempt.ID, Launch: number}
+	if s.facts.Left.Exists {
+		// The process can have ended while Dispatch took the end of the launch before.
+		s.c = s.m.View().Claim
+	}
 	var launch store.SavedTaskLaunch
 	if c := s.c; s.found && s.facts.Left.Exists && taskSessionLost(c, s.launch) && c.Locator != nil && c.ProcessEndedAt().IsZero() {
 		if launch, err = w.bootStore.ReserveRunningTaskLaunch(ctx, next, s.attempt.TeamRun, s.worker, c.Generation); err == nil {
