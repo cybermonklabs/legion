@@ -33,6 +33,7 @@ export type MarkdownParsedSpec = {
 
 export interface ProofSchemaOptions extends DisplaySchemaOptions {
   wrapSpec?: <Spec extends MarkdownParsedSpec>(spec: Spec) => Spec;
+  placedBlocksAtTop?: boolean;
 }
 
 function upsert<Spec>(list: [string, Spec][], [name, spec]: readonly [string, Spec]): void {
@@ -63,6 +64,13 @@ function proofNodes(options: ProofSchemaOptions): [string, NodeSchema][] {
     if (entry !== undefined) upsert(nodes, [name, withBlockIdSpec(entry[1])]);
   }
   upsert(nodes, ["list_item", sublistOnMarkerLine(taskListItemSpec)]);
+  if (options.placedBlocksAtTop) {
+    const placed = (options.blockSchema?.types ?? []).filter(
+      ({ parents = [] }) => parents.length > 0
+    );
+    const content = `(${["block", ...placed.map(({ name }) => name)].join(" | ")})+`;
+    upsert(nodes, ["doc", { ...specNamed(nodes, "doc"), content }]);
+  }
   return nodes;
 }
 

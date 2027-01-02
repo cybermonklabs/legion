@@ -14,7 +14,11 @@ import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
-import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
+import {
+  createProofSchema,
+  type MarkdownParsedSpec,
+  type ProofSchemaOptions,
+} from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
 import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
 
@@ -31,7 +35,9 @@ export interface HeadlessProofOptions {
   blockSchema?: BlockSchema;
   renderBlock?: HostBlockRenderer;
   readOnly?: boolean;
-  writing?: RemarkStringifyOptions;
+  writing?: (editor: RemarkStringifyOptions) => RemarkStringifyOptions;
+  wrapSpec?: ProofSchemaOptions["wrapSpec"];
+  placedBlocksAtTop?: boolean;
 }
 
 let markOpens = 0;
@@ -72,10 +78,12 @@ function withCountedRunner<Spec extends MarkdownParsedSpec>(spec: Spec): Spec {
 export async function createHeadlessProof(
   options: HeadlessProofOptions = {}
 ): Promise<HeadlessProofEditor> {
+  const { wrapSpec = (spec) => spec } = options;
   const schema = createProofSchema({
     blockSchema: options.blockSchema,
     renderBlock: options.renderBlock,
-    wrapSpec: withCountedRunner,
+    placedBlocksAtTop: options.placedBlocksAtTop,
+    wrapSpec: (spec) => wrapSpec(withCountedRunner(spec)),
   });
 
   const buildParser = (
@@ -117,23 +125,34 @@ export async function createHeadlessProof(
     }
   };
 
+  const { writing = (editor) => editor } = options;
   const serializeProcessor = applySerializerRemarkPlugins(unified())
-    .use(remarkStringify, {
-      ...options.writing,
-      handlers: {
-        proofMark: proofMarkHandler,
-        dispatchMark: dispatchMarkHandler,
-        ...hardBreakHandlers,
-        ...autolinkHandlers,
-        ...options.writing?.handlers,
-      },
-      join: [nonInterruptingSublistJoin],
-    } as RemarkStringifyOptions)
+    .use(
+      remarkStringify,
+      writing({
+        handlers: {
+          proofMark: proofMarkHandler,
+          dispatchMark: dispatchMarkHandler,
+          ...hardBreakHandlers,
+          ...autolinkHandlers,
+        },
+        join: [nonInterruptingSublistJoin],
+      } as RemarkStringifyOptions)
+    )
     .use(remarkWithoutEmptyTexts);
-  const serializeMarkdown = SerializerState.create(
-    schema as never,
-    serializeProcessor as never
-  ) as unknown as (doc: ProseMirrorNode) => string;
+  const buildSerializer = () =>
+    SerializerState.create(schema as never, serializeProcessor as never) as unknown as (
+      doc: ProseMirrorNode
+    ) => string;
+  let serialize = buildSerializer();
+  const serializeMarkdown = (doc: ProseMirrorNode): string => {
+    try {
+      return serialize(doc);
+    } catch (error) {
+      serialize = buildSerializer();
+      throw error;
+    }
+  };
 
   return { schema, parseMarkdown, serializeMarkdown };
 }
