@@ -343,6 +343,11 @@
       "bun": "./src/nats-credential.ts",
       "default": "./dist/nats-credential.js"
     },
+    "./nats-outage": {
+      "types": "./src/nats-outage.ts",
+      "bun": "./src/nats-outage.ts",
+      "default": "./dist/nats-outage.js"
+    },
     "./process-ancestry": {
       "types": "./src/process-ancestry.ts",
       "bun": "./src/process-ancestry.ts",
@@ -508,6 +513,10 @@
     "./test/stall-proxy": {
       "types": "./test/stall-proxy.ts",
       "bun": "./test/stall-proxy.ts"
+    },
+    "./test/stepped-dial-clock": {
+      "types": "./test/stepped-dial-clock.ts",
+      "bun": "./test/stepped-dial-clock.ts"
     },
     "./test/stall-scenario": {
       "types": "./test/stall-scenario.ts",
