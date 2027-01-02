@@ -255,15 +255,18 @@ function OpenedSuggestion({
   sentenceId,
 }: OpenedThread & { readonly comment: CommentWithTrees; readonly issueKey: string }): ReactNode {
   const offer = useOfferedActions(comment, failure, pending, actable);
+  const { box } = refusal;
   const words = useRef<HTMLDivElement>(null);
   const told = useRef(failure);
   useLayoutEffect(() => {
     if (told.current === failure) return;
     told.current = failure;
     const note = words.current?.nextElementSibling;
-    if (words.current === null || note == null) return;
-    if (inSightNow(words.current, new Map())) scrollToNearest(note);
-  }, [failure]);
+    if (note == null) return;
+    const places = [words.current, box.current?.closest("[data-inbox-turn-actions]")];
+    const clips = new Map<Element, boolean>();
+    if (places.some((place) => place != null && inSightNow(place, clips))) scrollToNearest(note);
+  }, [box, failure]);
   if (comment.suggestion === null) return null;
   return (
     <>

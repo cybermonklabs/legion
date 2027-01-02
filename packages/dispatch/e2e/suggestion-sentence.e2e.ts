@@ -351,47 +351,59 @@ for (const [width, height] of [
   });
 }
 
-// SLOW(>=2s): the document opens, and the window takes the height that leaves no room under the sentence.
-test("at 390 px the note of a refused Accept that would lie behind the reply box scrolls into view with the sentence", async ({
-  browser,
-}) => {
-  const { key, suggestion } = await seedSuggestion("The port closes early.\n", [
-    "early",
-    "at noon",
-    PARAGRAPH,
-  ]);
-  const width = 390;
-  const alice = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 844, width },
-  });
-  const page = await alice.newPage();
-  await refuse(page, suggestion.id, "accept", UNSHOWN);
-  await page.goto(`${buildIssuePath({ key, kind: "threads", record: suggestion.id })}?threads=1`);
-  const turn = page.locator(`[data-inbox-thread-turn="${suggestion.id}"]`);
-  const sentence = turn.locator("[data-inbox-thread-suggestion]");
-  const pane = page.getByTestId("inbox-pane-scroller");
-  await expect(turn.getByRole("button", ACCEPT)).toBeVisible();
-  const roomUnder = async () => {
-    await nextFrames(page);
-    const [port, words] = await Promise.all([pane.boundingBox(), sentence.boundingBox()]);
-    if (port === null || words === null) throw new Error("the pane or the sentence is not drawn");
-    return Math.round(port.y + port.height - words.y - words.height);
-  };
-  await page.setViewportSize({ height: 844 - (await roomUnder()) + 4, width });
-  expect(await roomUnder(), "the sentence ends at the reply box").toBe(4);
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): the document opens, and the window takes two heights that leave no room for the note.
+  test(`the note of a refused Accept scrolls into view with the sentence, where the sentence ends just above the reply box and where it starts behind it, at ${width} px`, async ({
+    browser,
+  }) => {
+    const { key, suggestion } = await seedSuggestion("The port closes early.\n", [
+      "early",
+      "at noon",
+      PARAGRAPH,
+    ]);
+    let height = 844;
+    const alice = await asUser(browser, "alice", {
+      hasTouch: width < 600,
+      viewport: { height, width },
+    });
+    const page = await alice.newPage();
+    await refuse(page, suggestion.id, "accept", UNSHOWN);
+    await page.goto(`${buildIssuePath({ key, kind: "threads", record: suggestion.id })}?threads=1`);
+    const turn = page.locator(`[data-inbox-thread-turn="${suggestion.id}"]`);
+    const sentence = turn.locator("[data-inbox-thread-suggestion]");
+    const pane = page.getByTestId("inbox-pane-scroller");
+    const accept = turn.getByRole("button", ACCEPT);
+    await expect(accept).toBeVisible();
+    const shownOf = async (edge: "bottom" | "top") => {
+      await nextFrames(page);
+      const [port, words] = await Promise.all([pane.boundingBox(), sentence.boundingBox()]);
+      if (port === null || words === null) throw new Error("the pane or the sentence is not drawn");
+      return Math.round(port.y + port.height - words.y - (edge === "top" ? 0 : words.height));
+    };
+    for (const [edge, room] of [
+      ["bottom", 4],
+      ["top", -4],
+    ] as const) {
+      await pane.evaluate((scroller) => scroller.scrollTo({ top: 0 }));
+      height -= (await shownOf(edge)) - room;
+      await page.setViewportSize({ height, width });
+      expect(await shownOf(edge), `the ${edge} of the sentence over the reply box`).toBe(room);
+      await expectUncovered(accept, "Accept");
 
-  await turn.getByRole("button", ACCEPT).click();
-  const note = turn.locator("[data-inbox-turn-refusal]");
-  await expect(note.getByRole("alert")).toHaveText(UNSHOWN);
-  await expect(note).toBeInViewport({ ratio: 1 });
-  await expect(sentence).toBeInViewport({ ratio: 1 });
-  await expectUncovered(note.getByRole("button", { exact: true, name: "Discard" }), "Discard");
-  await note.getByRole("button", { exact: true, name: "Discard" }).click();
-  await expect(note).toHaveCount(0);
-  await expect(sentence).toBeInViewport({ ratio: 1 });
-  await alice.close();
-});
+      await accept.click();
+      const note = turn.locator("[data-inbox-turn-refusal]");
+      const discard = note.getByRole("button", { exact: true, name: "Discard" });
+      await expect(note.getByRole("alert")).toHaveText(UNSHOWN);
+      await expect(note).toBeInViewport({ ratio: 1 });
+      await expect(sentence).toBeInViewport({ ratio: 1 });
+      await expectUncovered(discard, "Discard");
+      await discard.click();
+      await expect(note).toHaveCount(0);
+      if (edge === "bottom") await expect(sentence).toBeInViewport({ ratio: 1 });
+    }
+    await alice.close();
+  });
+}
 
 // SLOW(>=2s): the document opens, and its sheet opens at four heights of the window.
 test("at 390 px the sheet opens where its list ends just below the text's own place, and its card stands at the top of the list", async ({
