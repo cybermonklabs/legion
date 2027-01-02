@@ -166,6 +166,7 @@ var (
 // both commits as heads. Current and former heads share one statement because a push can move a
 // commit between them. This stored-only evidence takes no request answers or proposed basis.
 func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis, sharedCommits *[2]string) ([]AttributedHead, error) {
+	q = headsOwner{q}
 	var rows pgx.Rows
 	var err error
 	switch {
@@ -256,6 +257,7 @@ type NewestHead struct {
 // The read uses pull_request_heads_issue_head's leading column, as HeadsAttributedTo's does, and
 // takes the caller's request's answers as HeadsAttributedTo takes them.
 func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) (NewestHead, bool, error) {
+	q = headsOwner{q}
 	var row pgx.Row
 	if answers.empty() {
 		row = q.QueryRow(ctx, newestPullRequestHeadWriterRead, issueKey)
@@ -328,6 +330,7 @@ var newestPullRequestHeadAnsweredRead = "with recursive " + answeredHeadsRelatio
 // (answered_heads and answer_places in answeredHeadsRelation), so one learn of N commits costs N
 // times the request's answers.
 func HeadStoredAt(ctx context.Context, q store.Queryer, repoFull, sha, issueKey string, answers HeadAnswers) (stored, unattributed bool, err error) {
+	q = headsOwner{q}
 	var row pgx.Row
 	if answers.empty() {
 		row = q.QueryRow(ctx, headStoredAtWriterRead, repoFull, sha, issueKey)
