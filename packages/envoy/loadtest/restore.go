@@ -415,6 +415,7 @@ type restoreTarget struct {
 	env       []string
 	outputDir string
 	stdin     io.Reader
+	stdout    io.Writer // nil keeps what a program prints with its errors
 }
 
 func newRestoreTarget(dsn string) (restoreTarget, error) {
@@ -466,6 +467,9 @@ func (t restoreTarget) run(ctx context.Context, logger *log.Logger, program stri
 	}
 	var out bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = t.stdin, &out, &out
+	if t.stdout != nil {
+		cmd.Stdout = t.stdout
+	}
 	err := cmd.Run()
 	if out.Len() > 0 {
 		exit := "exit status 0"
@@ -1053,7 +1057,8 @@ custom-format part that ends early, is not of archive version 1.16 (PostgreSQL 1
 compressed by neither gzip nor zstd, or holds large objects or statistics; and a table with no block
 of rows, with two, or with one that is cut short, naming the table. It then gives pg_restore each
 table's rows on standard input, -jobs tables at a time, the largest first, and streams each .sql and
-.copy part. It asks for each range of 8 MiB at most six times, going on at the byte where a transfer
+.copy part. The rows of a table that holds more than one job's share of the archive's bytes go to the
+server over 6 connections of its own. It asks for each range of 8 MiB at most six times, going on at the byte where a transfer
 broke, and for the generation that it checked, so an object that changes meanwhile ends the restore.
 
 With -seed-manifest it restores a replay manifest's seed in place of a dump: the custom-format

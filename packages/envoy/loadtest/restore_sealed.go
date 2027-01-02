@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -18,6 +19,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,6 +32,8 @@ const (
 	sealedManifestLimit = 16 << 20
 	sealedCheckAhead    = 8
 	sealedLoadAhead     = 2
+	sealedSplitSessions = 6
+	sealedSplitPiece    = 1 << 20
 )
 
 var sealedKeySecretPattern = regexp.MustCompile(`^projects/[a-z0-9][-a-z0-9.:]*/secrets/[A-Za-z0-9_-]{1,255}/versions/[1-9][0-9]*$`)
@@ -237,7 +242,7 @@ func (d *sealedDump) headFile(part string) string {
 
 func (d *sealedDump) load(ctx context.Context, conn *pgx.Conn, target restoreTarget, logger *log.Logger, step dumpLoadStep, list string, jobs int) error {
 	if step.Section == "data" {
-		return d.loadRows(ctx, target, logger, step.Part, list, jobs)
+		return d.loadRows(ctx, conn, target, logger, step.Part, list, jobs)
 	}
 	if step.Section != "" {
 		return target.restoreSection(ctx, logger, step.Section, list, jobs, d.headFile(step.Part))
@@ -252,7 +257,7 @@ func (d *sealedDump) load(ctx context.Context, conn *pgx.Conn, target restoreTar
 	return body.cause(copyRowsInto(ctx, conn, body, step))
 }
 
-func (d *sealedDump) loadRows(ctx context.Context, target restoreTarget, logger *log.Logger, part, list string, jobs int) error {
+func (d *sealedDump) loadRows(ctx context.Context, conn *pgx.Conn, target restoreTarget, logger *log.Logger, part, list string, jobs int) error {
 	index := d.archives[part]
 	blocks := slices.SortedFunc(slices.Values(index.blocks), func(a, b archiveBlock) int {
 		return cmp.Compare(b.end-b.start, a.end-a.start)
@@ -260,6 +265,10 @@ func (d *sealedDump) loadRows(ctx context.Context, target restoreTarget, logger 
 	lists, rest, err := splitRestoreList(list, blocks)
 	if err != nil {
 		return err
+	}
+	var all int64
+	for _, block := range blocks {
+		all += block.end - block.start
 	}
 	loads, running := errgroup.WithContext(ctx)
 	loads.SetLimit(jobs)
@@ -269,7 +278,14 @@ func (d *sealedDump) loadRows(ctx context.Context, target restoreTarget, logger 
 			defer func() { _ = body.Close() }()
 			from := target
 			from.stdin = io.MultiReader(bytes.NewReader(index.head), body)
-			if err := body.cause(from.restoreSection(running, logger, "data", lists[i], 1)); err != nil {
+			var err error
+			// A table that holds more than one job's share of the bytes would load on after all the others have ended.
+			if (block.end-block.start)*int64(jobs) > all {
+				err = from.restoreSplit(running, conn.Config(), logger, lists[i])
+			} else {
+				err = from.restoreSection(running, logger, "data", lists[i], 1)
+			}
+			if err = body.cause(err); err != nil {
 				return fmt.Errorf("%s: %w", block.name, err)
 			}
 			return nil
@@ -279,6 +295,130 @@ func (d *sealedDump) loadRows(ctx context.Context, target restoreTarget, logger 
 		return err
 	}
 	return target.restoreSection(ctx, logger, "data", rest, jobs, d.headFile(part))
+}
+
+// restoreSplit loads one table's rows over several sessions, since a server compresses long values in the one process
+// of the session that brings them. pg_restore writes the rows as text here, in which each line is one row.
+func (t restoreTarget) restoreSplit(ctx context.Context, database *pgx.ConnConfig, logger *log.Logger, list string) error {
+	text, script := io.Pipe()
+	t.stdout = script
+	loads, running := errgroup.WithContext(ctx)
+	loads.Go(func() error {
+		err := t.run(running, logger, "pg_restore", "--section=data", "--use-list="+list, "--no-owner", "--no-privileges", "--exit-on-error", "--file=-")
+		_ = script.CloseWithError(err)
+		return err
+	})
+	loads.Go(func() error {
+		defer func() { _ = text.Close() }()
+		return copySplit(running, database, text)
+	})
+	return loads.Wait()
+}
+
+func copySplit(ctx context.Context, database *pgx.ConnConfig, text io.Reader) error {
+	rows := &splitRows{in: bufio.NewReaderSize(text, sealedSplitPiece)}
+	var settings, statement string
+	for statement == "" {
+		line, err := rows.in.ReadString('\n')
+		switch {
+		case err != nil:
+			return fmt.Errorf("pg_restore's text ends before its rows: %w", err)
+		case strings.HasPrefix(line, "COPY "):
+			statement = line
+		case !strings.HasPrefix(line, `\`): // such a line is a command to psql
+			settings += line
+		}
+	}
+	sessions := make([]*pgx.Conn, sealedSplitSessions)
+	for i := range sessions {
+		conn, err := pgx.ConnectConfig(ctx, database.Copy())
+		if err != nil {
+			return fmt.Errorf("connect to the target: %w", err)
+		}
+		defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+		if err := conn.PgConn().Exec(ctx, settings).Close(); err != nil {
+			return fmt.Errorf("give a session pg_restore's settings: %w", err)
+		}
+		sessions[i] = conn
+	}
+	var taken atomic.Int64
+	loads, running := errgroup.WithContext(ctx)
+	for _, conn := range sessions {
+		loads.Go(func() error {
+			copied, err := conn.PgConn().CopyFrom(running, &splitReader{rows: rows}, statement)
+			if err != nil {
+				return withoutRowText(err)
+			}
+			taken.Add(copied.RowsAffected())
+			return nil
+		})
+	}
+	err := loads.Wait()
+	// A session whose connection is lost can leave its reading behind, so the lock is taken here too.
+	rows.mu.Lock()
+	defer rows.mu.Unlock()
+	switch {
+	case rows.broken != nil:
+		return rows.broken
+	case err != nil:
+		return err
+	case taken.Load() != rows.given:
+		return fmt.Errorf("pg_restore gave %d rows, and the target took %d", rows.given, taken.Load())
+	}
+	return nil
+}
+
+type splitRows struct {
+	mu     sync.Mutex
+	in     *bufio.Reader
+	given  int64
+	ended  bool
+	broken error
+}
+
+// next appends whole rows to piece. Its io.EOF lets a session commit, so that comes only once pg_restore has ended
+// without an error.
+func (r *splitRows) next(piece []byte) ([]byte, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for !r.ended && r.broken == nil && len(piece) < sealedSplitPiece {
+		line, err := r.in.ReadBytes('\n')
+		switch {
+		case err != nil:
+			r.broken = fmt.Errorf("pg_restore's text ends within its rows: %w", err)
+		case string(line) == "\\.\n":
+			_, r.broken = io.Copy(io.Discard, r.in)
+			r.ended = true
+		default:
+			piece = append(piece, line...)
+			r.given++
+		}
+	}
+	switch {
+	case r.broken != nil:
+		return nil, r.broken
+	case len(piece) == 0:
+		return nil, io.EOF
+	}
+	return piece, nil
+}
+
+type splitReader struct {
+	rows        *splitRows
+	piece, left []byte
+}
+
+func (s *splitReader) Read(p []byte) (int, error) {
+	if len(s.left) == 0 {
+		piece, err := s.rows.next(s.piece[:0])
+		if err != nil {
+			return 0, err
+		}
+		s.piece, s.left = piece, piece
+	}
+	n := copy(p, s.left)
+	s.left = s.left[n:]
+	return n, nil
 }
 
 func splitRestoreList(list string, blocks []archiveBlock) (lists []string, rest string, err error) {
