@@ -242,19 +242,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-
-		sub, err := subscribeNoticeExceptions(w.conn.Load(), func(data []byte) {
-			if err := w.outbox.rehold(pg.Worker(running, pg.ClassSupervise), data); err != nil {
-				w.log.Error("role-lane exception not re-held", "error", err)
-			}
-		})
-		if err != nil {
-			return err
-		}
-		<-running.Done()
-		return sub.Unsubscribe()
-	})
-	group.Go(func() error {
 		select {
 		case err := <-w.failed:
 			return fmt.Errorf("workflow supervision fact: %w", err)

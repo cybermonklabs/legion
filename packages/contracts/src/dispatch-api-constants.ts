@@ -662,8 +662,8 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  *   `duplicate`. Every live session is reached from that stored copy — by the relay of its own
  *   consumer — so the stream's check sits between the bus and each of them.
  * - Each host hands its agent at most one frame per such key inside this window, which catches a
- *   repeat the stream's own window no longer holds: an Oh My Pi session by the host records in its
- *   journal (`repeats` in `@legion/envoy-client/host/identity`), a Claude Code or Codex session by
+ *   repeat the stream's own window no longer holds: an Oh My Pi or Codex session by its host records
+ *   (`repeats` in `@legion/envoy-client/host/identity`), a Claude Code session by
  *   `createDeliveryDedupe` in `@legion/envoy-client/delivery`. A frame the host answered with an
  *   error instead (under Oh My Pi, a BTW whose side turn failed) was never handed over, so it makes
  *   no later frame a repeat, though the stream still suppresses a re-send under that key inside its
@@ -673,10 +673,11 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * that keeps nothing else and restarts after the first frame landed has forgotten it, and a Retry
  * reaches that agent a second time; that is ordinary, not rare: `claude --resume` starts a new
  * channel process on the same conversation, and a Sandbox pod resumes its session in a new process.
- * Two plugins remember past a restart. pi-envoy, from the releases that carry
- * `@legion/envoy-client/host/records`, records each frame in the session's journal for as long as
- * the conversation lasts, and drops a Retry for 72 hours after its agent saw the message, unless
- * the words were corrected since. claude-envoy, from the releases that carry
+ * Two plugins remember past a restart. From the releases that carry
+ * `@legion/envoy-client/host/records`, pi-envoy records each frame in the session's journal, and
+ * claude-envoy each frame of a Codex session in a file of that session, for as long as the
+ * conversation lasts. Both drop a Retry for 72 hours after the agent saw the message, unless the
+ * words were corrected since. For a Claude Code session, claude-envoy, from the releases that carry
  * `@legion/envoy-client/delivery-ledger`, keeps a ledger of the frames its session was handed, in a
  * file per session id, for 72 hours and up to 20,000 frames. Only a crash between the hand-over and
  * that save still lets that Retry through. Older plugins still forget, and the dashboard cannot

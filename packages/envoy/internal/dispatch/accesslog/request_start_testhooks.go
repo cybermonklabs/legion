@@ -14,7 +14,7 @@ const fieldRequestStartedAt = "request_started_at"
 type requestStartKey struct{}
 
 // RecordRequestStart stamps each request at the server's root handler, where dispatchd-test installs
-// it. Handler and Refused read the same timestamp.
+// it. HandlerOn and Refused read the same timestamp.
 func RecordRequestStart(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestStartKey{}, time.Now())))

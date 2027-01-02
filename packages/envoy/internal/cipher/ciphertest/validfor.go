@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	validForCap  = 8 * time.Second
+	validForCap  = 6 * time.Second
 	validForSkew = time.Second
 )
 

@@ -80,6 +80,14 @@ func DaemonEarlierConsumers(project string) []string {
 	return []string{daemonConsumerPrefix + project + "-dispatch-server"}
 }
 
+// DeletesDaemonEarlierConsumer reports whether the publish entry is the deletion of one project's
+// earlier consumer (DaemonEarlierConsumers) by its full name.
+func DeletesDaemonEarlierConsumer(entry string) bool {
+	name, deletes := strings.CutPrefix(entry, daemonConsumerCall("DELETE", ""))
+	project, _, _ := strings.Cut(strings.TrimPrefix(name, daemonConsumerPrefix), "-")
+	return deletes && daemonProjectKey.MatchString(project) && slices.Contains(DaemonEarlierConsumers(project), name)
+}
+
 // DaemonGenerationGrant holds a fresh consumer's connection to the exact physical name
 // it opens. The connection name can select a generation, not a project or filter.
 func DaemonGenerationGrant(projects []string, account, connection string) (Permissions, error) {
@@ -166,7 +174,6 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		}
 	}
 	calls := daemonConsumerCall
-	const roleExceptions = bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"
 	out := Permissions{}
 	pubSeen := make(map[string]struct{})
 	pub := func(subject string) {
@@ -212,7 +219,7 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		switch entry {
 		case inboxes:
 			out.Subscribe = append(out.Subscribe, InboxPrefix(account)+".>")
-		case roleExceptions, listenerwire.GitHubRepositoryCacheSubject:
+		case listenerwire.GitHubRepositoryCacheSubject:
 			out.Subscribe = append(out.Subscribe, entry)
 		default:
 			return Permissions{}, fmt.Errorf("natsgrant: cannot narrow daemon subscription %q", entry)

@@ -51,8 +51,13 @@ func NewCloseRig(t *testing.T, project string) CloseRig {
 
 func (rig CloseRig) Close(t *testing.T, caller TourCaller, request string, revision int) *httptest.ResponseRecorder {
 	t.Helper()
+	return rig.CloseWith(t, caller, map[string]any{"request_id": request, "expected_revision": revision})
+}
+
+func (rig CloseRig) CloseWith(t *testing.T, caller TourCaller, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
 	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
-	return rig.Serve(rig.Request(t, route, TourRequest{As: caller, Body: map[string]any{"request_id": request, "expected_revision": revision}}, ""))
+	return rig.Serve(rig.Request(t, route, TourRequest{As: caller, Body: body}, ""))
 }
 
 func (rig CloseRig) Revision(t *testing.T) int {

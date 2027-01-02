@@ -91,6 +91,10 @@ type orderRow struct {
 	twice                  bool
 	opened                 bool
 	sleeps, ahead          uint8
+	// owes begins with a record that owes a message from before the first one, of the last one's access facts.
+	owes bool
+	// forbidden is mail that the session may not read any more: it hears of no such loss, and misses none.
+	forbidden string
 }
 
 // orderNote is what the listener knew of the relay when it began to write a judgement. The session can answer a message,
@@ -122,6 +126,7 @@ type orderRule struct {
 	earlyIgnored  bool
 	waitsIgnored  bool
 	olderForgets  bool
+	lateLook      bool
 }
 
 type orderWalk struct {
@@ -322,9 +327,18 @@ func (w orderWalk) note(s orderState, first uint8, position *orderPosition, earl
 		}
 	}
 	if position == nil {
+		if s.live {
+			answer := relay.Looked(bus.SessionLook{Stream: uint64(s.scan), Consumer: uint64(s.count)})
+			answer.First = uint64(first)
+			note.proof = answer.Prove(relay, uint64(w.count()+2), w.oldest(s))
+			note.proof.CaughtUp = false
+		}
 		return note
 	}
-	answer := ExpiryAnswer{Position: w.positionOf(*position), Relay: relay}
+	answer := ExpiryAnswer{Position: w.positionOf(*position), Relay: relay, First: uint64(first)}
+	if w.rule.lateLook && s.live {
+		answer.Position = answer.Position.After(bus.SessionLook{Stream: uint64(s.scan), Consumer: uint64(s.count)})
+	}
 	if earlier && !w.rule.relayIgnored {
 		answer.Relay = &ExpiryProgress{}
 	}
@@ -409,7 +423,7 @@ func (w orderWalk) register(s *orderState) (fault string) {
 		for slices.ContainsFunc(e.Reports, func(report ExpiryReport) bool { return report.Key == ExpiryReportKey(number) }) {
 			number++
 		}
-		report, fresh := e.Report(func(ExpiryAccessFacts) bool { return true }, ExpiryReportKey(number))
+		report, fresh := e.Report(func(facts ExpiryAccessFacts) bool { return !strings.Contains(w.forbidden, facts.Projects[0]) }, ExpiryReportKey(number))
 		if !fresh {
 			return
 		}
@@ -547,7 +561,7 @@ func (w orderWalk) leaveConsumer(s *orderState) {
 
 // lose begins a loss: the first server has removed the message, and the session has not answered it.
 func (w orderWalk) lose(s *orderState, message uint8) {
-	if bit := orderBit(message); w.ours(message) && s.answered&bit == 0 {
+	if bit := orderBit(message); w.ours(message) && !strings.Contains(w.forbidden, w.mail[message-1:message]) && s.answered&bit == 0 {
 		s.untold |= bit
 	}
 }
@@ -1046,6 +1060,9 @@ func (w orderWalk) all(most int) orderResult {
 		record.Told = w.told
 		record.Open = []ExpiryOpenSet{{StreamID: ordersStream, StoredAt: w.storedAt(0).UnixMilli(), AccessFacts: w.message(1).AccessFacts}}
 	}
+	if w.owes {
+		record.Owed = []ExpiryCandidate{{StreamID: ordersStream, StoredAt: w.storedAt(0).UnixMilli(), AccessFacts: w.message(w.count()).AccessFacts}}
+	}
 	w.records = &orderRecords{numbers: map[string]int32{}, held: []*KnownExpiry{record}, noteNumbers: map[orderNote]int32{}}
 	begin := orderState{live: true, begins: 1, from: 1, old: w.old, idle: w.told}
 	nodes, level := []orderNode{{parent: -1}}, []orderState{begin}
@@ -1148,6 +1165,8 @@ var wideOrderRows = []orderRow{
 	{name: "three messages, with answers beside the judgement's write, one at a time", mail: "aaa", old: 1, limit: 1, noted: true},
 	{name: "two judgements beside each other", mail: "aa", old: 1, limit: 3, noted: true, twice: true},
 	{name: "two judgements beside each other, one message at a time", mail: "aa", old: 1, limit: 1, noted: true, twice: true},
+	{name: "mail that the session may not read any more before its own, one message at a time", mail: "ba", limit: 1, owes: true, forbidden: "b"},
+	{name: "mail that the session may not read any more before its own", mail: "ba", limit: 3, owes: true, forbidden: "b"},
 }
 
 func TestNoOrderOfEventsLeavesALossUntold(t *testing.T) {
@@ -1182,8 +1201,9 @@ func TestEachPartOfTheRuleIsNeeded(t *testing.T) {
 		{"no margin between the servers", orderRule{noMargin: true}, orderRow{mail: "aa", limit: 1}},
 		{"the stream's front is read before the position, with no margin", orderRule{frontFirst: true, noMargin: true}, orderRow{mail: "aa", limit: 1}},
 		{"an empty memory closes a set", orderRule{countCloses: true}, orderRow{mail: "aa", limit: 1}},
-		{"a set closes while an old message waits for its answer", orderRule{waitsIgnored: true}, orderRow{mail: "aa", limit: 1}},
-		{"a set closes while one of several old messages waits for its answer", orderRule{waitsIgnored: true}, orderRow{mail: "aa", limit: 3}},
+		{"a set closes while an old message waits for its answer", orderRule{waitsIgnored: true}, orderRow{mail: "ba", limit: 1, owes: true, forbidden: "b"}},
+		{"a set closes while one of several old messages waits for its answer", orderRule{waitsIgnored: true}, orderRow{mail: "ba", limit: 3, owes: true, forbidden: "b"}},
+		{"a heartbeat that came after the question counts", orderRule{lateLook: true}, orderRow{mail: "aa", limit: 1}},
 		{"the memory takes only old mail", orderRule{oldMailOnly: true}, orderRow{mail: "aa", limit: 3}},
 		{"an earlier relay's open deliveries do not count", orderRule{openIgnored: true}, orderRow{mail: "aa", old: 2, limit: 3, restarts: 1}},
 		{"a judgement counts for a relay that has started since", orderRule{relayIgnored: true}, orderRow{mail: "aa", old: 2, limit: 3, restarts: 1, beside: true}},

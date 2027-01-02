@@ -1,5 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
+import { Button, innermostModal } from "@legion/design/ui";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
@@ -19,7 +19,6 @@ import { api } from "../../api/client";
 import { askThreadQuery, inboxRowSnapshotAt, myRepliesKey, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
-import { textGlyph } from "../../components/bar-look";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
@@ -308,11 +307,11 @@ const ROW_LEFT_WORDS: Record<InboxShow, string> = {
 };
 
 /** **Mark all read**'s glyph, drawn before its words where **More** lists it. */
-const MARK_ALL_GLYPH = textGlyph("✓");
+const MARK_ALL_GLYPH = "check";
 
 /** **New message**'s glyph, drawn before its words and alone below 640 px of the bar's width,
  *  where its words stay its name. */
-const NEW_MESSAGE_GLYPH = textGlyph("✎");
+const NEW_MESSAGE_GLYPH = "pencil";
 
 /** The size the Inbox draws its selection bar at, the comfortable one: the one value the bar
  *  takes (`SelectionBar`'s `size`) and its actions' chrome reads, so the two cannot drift apart. */
@@ -2892,13 +2891,9 @@ function InboxBody({
   // go on the dialog's scope instead.
   const cardScope: KeymapScope = keymapScope === DIALOG_SCOPE ? keymapScope : "ask";
   useKeymapScope(cardScope === "ask" ? "ask" : null);
-  /** Whether the focus is in a dialog the list itself holds - a card's Decline to answer, drawn
-   *  in its row - which, as the innermost dialog, owns the keyboard: Escape closes it before
-   *  anything of the list under it. On the page a dialog's scope masks the list's keys already;
-   *  in the drawer both are the `dialog` scope's, so there the list's keys stand down for it. */
-  const inHeldDialog = () => {
-    const modal = closestMatching(document.activeElement, '[aria-modal="true"]');
-    return modal !== null && rowAround(modal) !== null;
+  const modalOverList = () => {
+    const modal = innermostModal();
+    return modal !== null && modal !== scroller?.current;
   };
   /** The card the Inbox's card keys act on: the selected question's (`answerHand`), but none
    *  while the focus is inside an ask card on a page that consults the `ask` scope, where that
@@ -2913,7 +2908,7 @@ function InboxBody({
         ? outsideAskCard()
           ? answerHand()
           : null
-        : inHeldDialog()
+        : modalOverList()
           ? null
           : (closestMatching(document.activeElement, "[data-ask-card]") ?? answerHand());
   const pendingOptionAsk = () => {
@@ -2942,15 +2937,14 @@ function InboxBody({
       (mode === "columns" && focusInPane() && paneWayBack() !== null));
   /** The list's own keys. While the compose dialog is open every key is the dialog's: in the
    *  drawer this list's keys stand in the dialog scope beside the dialog's, where `j` or Escape
-   *  would act on the list under it, so the list lets its keys go until the dialog closes. In the
-   *  drawer they also stand down while a dialog the list holds is open. */
+   *  would act on the list under it, so the list lets its keys go until the dialog closes. */
   const listKeys = (bindings: readonly KeyBinding[]): KeyBinding[] =>
     composing
       ? []
       : keymapScope === DIALOG_SCOPE
         ? bindings.map((binding) => ({
             ...binding,
-            when: () => !inHeldDialog() && binding.when?.() !== false,
+            when: () => !modalOverList() && binding.when?.() !== false,
           }))
         : [...bindings];
   // The card's own `1`–`9` and Enter, which act on the card the reading column or the focused
@@ -3008,7 +3002,7 @@ function InboxBody({
               document.activeElement === document.body ||
               document.activeElement === paneScroller()) &&
             inAnswerHand("[data-ask-answer]") !== null
-          : !composing && !inHeldDialog() && inAnswerHand("[data-ask-answer]") !== null),
+          : !composing && !modalOverList() && inAnswerHand("[data-ask-answer]") !== null),
     },
   ];
   // The lead goes in with the card's other keys, in the help's order.

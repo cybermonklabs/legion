@@ -27,6 +27,7 @@ import (
 	"cloud.google.com/go/auth/credentials"
 	"github.com/googleapis/enterprise-certificate-proxy/client/util"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
@@ -90,6 +91,9 @@ func externalAccountFor(audience string) (Source, string, error) {
 		return nil, "", fmt.Errorf("the credentials file %s names is not JSON", credentialsFileVar)
 	} else if repeated {
 		return nil, "", errCredentialRepeatsKey
+	}
+	if err := proxiedLocalhostField(data); err != nil {
+		return nil, "", fmt.Errorf("the credentials file %s names: %w", credentialsFileVar, err)
 	}
 	account := impersonatedAccount(head.Impersonation)
 	if account == "" {
@@ -335,6 +339,9 @@ func CredentialsFileFailure(credential []byte) string {
 	if !json.Valid(credential) {
 		return ""
 	}
+	if err := proxiedLocalhostField(credential); err != nil {
+		return err.Error()
+	}
 	var kind struct {
 		Type string `json:"type"`
 	}
@@ -354,6 +361,63 @@ func CredentialsFileFailure(credential []byte) string {
 		return ""
 	}
 	return certificateFailure(*fields.certificate())
+}
+
+const otherCredentialField = "one of its other fields"
+
+var credentialAddressFields = map[string]bool{
+	"auth_uri": true, "token_uri": true, "auth_provider_x509_cert_url": true, "client_x509_cert_url": true,
+	"token_url": true, "token_info_url": true, "revoke_url": true, "service_account_impersonation_url": true,
+	"credential_source": true, "credential_source.url": true, "credential_source.region_url": true,
+	"credential_source.regional_cred_verification_url": true, "credential_source.imdsv2_session_token_url": true,
+	"source_credentials": true,
+}
+
+func credentialField(parent, key string) string {
+	field := key
+	if within, found := strings.CutPrefix(parent, "its "); found {
+		field = within + "." + key
+	}
+	if parent != otherCredentialField && credentialAddressFields[strings.TrimPrefix(field, "source_credentials.")] {
+		return "its " + field
+	}
+	return otherCredentialField
+}
+
+func proxiedLocalhostField(credential []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(credential))
+	dec.UseNumber()
+	refusal, _ := proxiedLocalhostIn(dec, "")
+	return refusal
+}
+
+func proxiedLocalhostIn(dec *json.Decoder, field string) (refusal, unread error) {
+	token, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if text, ok := token.(string); ok {
+		return cipheraddr.New(text).RefuseProxiedLocalhost(field), nil
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil, nil
+	}
+	for dec.More() {
+		in := field
+		if delim == '{' {
+			key, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			in = credentialField(field, key.(string))
+		}
+		if refusal, err := proxiedLocalhostIn(dec, in); refusal != nil || err != nil {
+			return refusal, err
+		}
+	}
+	_, err = dec.Token()
+	return nil, err
 }
 
 func certificateFailure(source certificateSource) string {

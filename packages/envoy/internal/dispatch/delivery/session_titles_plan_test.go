@@ -94,7 +94,7 @@ func TestARetitleChangesTheStoredTitleInTheEventsOwnTransaction(t *testing.T) {
 			t.Fatalf("begin the write of %q: %v", title, err)
 		}
 		if _, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: &issue, Type: "comment.created", Payload: map[string]any{},
+			IssueKey: &issue, Type: "comment.created", Payload: model.CommentEventPayload{},
 			Actor: model.Actor{Kind: "session", ID: session, Origin: &model.ActorOrigin{SessionTitle: title}},
 		}); err != nil {
 			_ = tx.Rollback(ctx)

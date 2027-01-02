@@ -291,34 +291,19 @@ func TestNoCallerStatesAPersonsPodsSessionName(t *testing.T) {
 	}
 }
 
+// An enrolment stating a session name the broker would send no receipt to is refused, and the
+// refusal states the rule (exchange.ReceiptSession): a name the token exchange refuses, and a name
+// Envoy's listener refuses as the target of a message that is not an agent's, one holding a '.',
+// the takeover copies' name or a task subagent address. A name the listener sends to, a Legion
+// daemon's included, still enrolls under that name.
 func TestAnEnrolmentStatingAnUnusableSessionNameIsRefused(t *testing.T) {
 	r := newPodPersonRig(t)
 	ctx := context.Background()
 	box := mintCredential(t, r.svc, str(adaPerson), nil, "devbox")
-	for _, name := range []string{"session\u202eb", "ada devbox", "ada-*"} {
-		if _, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str(name)}); !errors.Is(err, ErrSessionInvalid) {
-			t.Errorf("Create(ada's box, stating %q) = %v, want ErrSessionInvalid", name, err)
-		}
-	}
-	if _, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str("ada-devbox")}); err != nil {
-		t.Fatalf("Create(ada's box, stating ada-devbox) = %v, want it enrolled", err)
-	}
-}
-
-// The broker sends a request's receipt to the session its enrollment records, through Envoy's
-// listener, and that listener's send route refuses, as the target of a message that is not an
-// agent's, a name holding a '.', the takeover copies' name and a task subagent address
-// (contracts.ServiceSendTarget). An enrolment stating such a name would record a session that
-// gets no receipt, so it is refused, and the refusal says why; a name the listener sends to, a
-// Legion daemon's included, still enrolls.
-func TestAnEnrolmentStatingASessionNameNoReceiptReachesIsRefused(t *testing.T) {
-	r := newPodPersonRig(t)
-	ctx := context.Background()
-	box := mintCredential(t, r.svc, str(adaPerson), nil, "devbox")
-	for _, name := range []string{"a.b", "ada.devbox", "ada-devbox.", "takeover", "subagent~YQ~worker"} {
+	for _, name := range []string{"session\u202eb", "ada devbox", "ada-*", "a.b", "ada.devbox", "ada-devbox.", "takeover", "subagent~YQ~worker"} {
 		enr, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str(name)})
 		if !errors.Is(err, ErrSessionInvalid) || !strings.Contains(err.Error(), "is not takeover") {
-			t.Errorf("Create(ada's box, stating %q) = enrollment %s, %v; want ErrSessionInvalid stating the listener's rule", name, enr.ID, err)
+			t.Errorf("Create(ada's box, stating %q) = enrollment %s, %v; want ErrSessionInvalid stating the rule", name, enr.ID, err)
 		}
 	}
 	for i, name := range []string{"ada-devbox", "legion-daemon:ada"} {

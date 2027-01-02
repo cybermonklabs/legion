@@ -13,16 +13,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const envoySilence = 10 * time.Second
 
 type recipientRoles struct {
-	claims   roles.ClaimStore
-	sessions roles.SessionLookup
+	claims   roleresolution.ClaimStore
+	sessions roleresolution.SessionLookup
 }
 
 func silentUntil(ctx context.Context) {
@@ -33,17 +31,17 @@ func silentUntil(ctx context.Context) {
 }
 
 type silentRoles struct {
-	roles.Windows
+	roleresolution.Windows
 	wait func(context.Context)
 }
 
-func (s silentRoles) RoleClaim(ctx context.Context, _ string) (store.RoleClaim, error) {
+func (s silentRoles) RoleClaim(ctx context.Context, _ string) (roleresolution.RoleClaim, error) {
 	s.wait(ctx)
-	return store.RoleClaim{}, context.DeadlineExceeded
+	return roleresolution.RoleClaim{}, context.DeadlineExceeded
 }
 
-func (silentRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{}, context.DeadlineExceeded
+func (silentRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{}, context.DeadlineExceeded
 }
 
 func (silentRoles) LastSeen(string) int64 { return 0 }

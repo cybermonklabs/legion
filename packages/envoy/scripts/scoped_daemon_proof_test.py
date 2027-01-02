@@ -126,20 +126,22 @@ esac
     def test_the_consumer_is_the_reader_of_its_subject(self):
         public, private = "legion-go-EXAMPLE-wake-project", "legion-go-EXAMPLE-private-wake"
         generation = "~0123456789abcdefghijkl"
-        for code, options in (
-            (3, {"consumer": public}),
-            (3, {"consumer": private, "private": True}),
-            (3, {"consumer": private + generation, "private": True}),
-            (2, {"consumer": private}),
-            (2, {"consumer": public, "private": True}),
-            (2, {"consumer": public + "%2", "private": True}),
-            (2, {"consumer": public + generation}),
-            (2, {"consumer": private + generation[:-1], "private": True}),
+        read, refused = (3, "candidate scratch database"), (2, "invalid full revision, project pair")
+        for (code, reached), options in (
+            (read, {"consumer": public}),
+            (read, {"consumer": private, "private": True}),
+            (read, {"consumer": private + generation, "private": True}),
+            (refused, {"consumer": private}),
+            (refused, {"consumer": public, "private": True}),
+            (refused, {"consumer": public + "%2", "private": True}),
+            (refused, {"consumer": public + generation}),
+            (refused, {"consumer": private + generation[:-1], "private": True}),
         ):
             with self.subTest(options=options):
                 self.acknowledge(self.refusal(options["consumer"]))
                 result = self.prove(self.daemon(self.inbox), **options)
                 self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertIn(reached, result.stderr)
 
     def test_an_invalid_input_is_no_failed_check(self):
         result = self.prove(self.daemon(self.inbox), server="nats://hub.example:4222")
