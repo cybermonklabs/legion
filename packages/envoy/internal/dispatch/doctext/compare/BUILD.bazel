@@ -2,15 +2,40 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "compare",
-    srcs = ["texts.go"],
+    srcs = [
+        "code.go",
+        "documents.go",
+        "report.go",
+        "spellings.go",
+        "texts.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/doctext/compare",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/doctext",
+        "//packages/envoy/internal/dispatch/pmdoc",
+    ],
 )
 
 go_test(
     name = "compare_test",
     size = "small",
     timeout = "short",
-    srcs = ["texts_test.go"],
-    deps = [":compare"],
+    srcs = [
+        "code_test.go",
+        "documents_test.go",
+        "report_test.go",
+        "texts_test.go",
+    ],
+    data = ["//packages/envoy/internal/dispatch/text:testdata/cases/small-texts.json"],  # keep
+    deps = [
+        ":compare",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/dispatch/doctext",
+        "//packages/envoy/internal/dispatch/doctext/doctexttest",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/smalltextcases",
+    ],
 )
