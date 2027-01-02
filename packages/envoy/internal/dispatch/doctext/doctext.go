@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -84,18 +85,20 @@ type Piece struct {
 // Reading is what a Codec reads in a piece.
 //
 // A block of Blocks has an id only where its Markdown carries one: the caller gives the others. The
-// checks that need the live document are the caller's too, pmdoc.RepeatedBlockID and
-// pmdoc.RefuseUncreatable. Starts holds the byte of Piece.Markdown where each of Blocks starts, or -1
-// for a block that no byte stands for. Open says that a code block, a typed block or front matter at
-// the end of the piece is not closed in it, so that the caller hands over more. It is never set for a
-// whole document. Links says that the piece held a link definition. Source lists each block of the
-// piece, nested ones too, and where each typed block stands, with its attributes as written.
+// checks that need the live document are the caller's too: pmdoc.RepeatedBlockID, and for a piece that
+// goes into a document pmdoc.RefuseUncreatable. Starts holds the byte of Piece.Markdown where each of
+// Blocks starts, or -1 for a block that no byte stands for. Open says that a code block, a typed block
+// or front matter at the end of the piece is not closed in it, so that the caller hands over more. It
+// is never set for a whole document, nor for a text that is nested too deep to read. Links says that
+// the piece held a link definition. Source lists each block of the piece, nested ones too, and where
+// each typed block stands, with its attributes as written.
 //
 // Written is the answer for WriteBack. It is nil where the piece is refused, and where a typed block
 // has no id: its Markdown holds the id, so the caller gives the ids and calls Write.
 //
 // A refused Stored piece keeps its Counts and Source, and in Blocks what can be read without the
-// refused blocks.
+// refused blocks. Where its links would add more than pmdoc.MaxDocumentBytes of addresses, Blocks holds
+// its lists alone, without text.
 type Reading struct {
 	Blocks  []*pmdoc.Node
 	Starts  []int
@@ -108,11 +111,13 @@ type Reading struct {
 }
 
 // Counts is what the limits on a document's size count. A difference of two can be negative. Counts
-// of two Codecs do not add up.
+// of two Codecs do not add up. Each line end counts, a lone carriage return too, which
+// pmdoc.MeasureDocument leaves out.
 type Counts struct{ Elements, Nodes, Cells int }
 
 // Run is blocks to write that stand one after the other. Before holds the lists right before Blocks,
-// which decide the marker of a list that Blocks starts with. They are not written.
+// with the empty paragraphs between them. They decide the marker of a list that Blocks starts with, and
+// are not written.
 //
 // A rule that an Opening run starts with is written as ***. What follows the run can hold a ---, and
 // the text up to there would read as front matter.
@@ -125,7 +130,9 @@ type Run struct {
 }
 
 // Writing is the Markdown of a run. Starts holds the byte of Markdown where each of the run's blocks
-// starts, and Offsets each block with an id, nested ones too.
+// starts, and Offsets each block with an id, nested ones too, but no list item and nothing inside a
+// table. Markdown ends with a line feed. One empty paragraph that does not stand for a whole document
+// has an empty Markdown, with an offset all the same.
 //
 // Same says that Markdown reads back as the same blocks. Where it does not, Refused is
 // pmdoc.ErrMisreadRendering or pmdoc.ErrRenderingRefused, and the text stands beside it. A Writing
@@ -161,6 +168,8 @@ func checkPlace(place Place, parent string, footnotes []string, before []*pmdoc.
 		return fmt.Errorf("%w: no block stands before the start of the document", ErrRequest)
 	case place == Whole && len(footnotes) > 0:
 		return fmt.Errorf("%w: a whole document has no footnotes outside it", ErrRequest)
+	case slices.Contains(before, nil):
+		return fmt.Errorf("%w: one of the blocks before a run is absent", ErrRequest)
 	}
 	return nil
 }
