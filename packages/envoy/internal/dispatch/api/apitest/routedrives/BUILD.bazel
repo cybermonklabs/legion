@@ -24,6 +24,7 @@ go_library(
         "module_issues.go",
         "module_legion.go",
         "module_one_project.go",
+        "module_people.go",
         "module_platform.go",
         "module_posts.go",
         "module_priorities.go",

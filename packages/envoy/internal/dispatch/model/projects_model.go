@@ -18,6 +18,9 @@ const (
 // MemberKinds are the stored kinds of a member. MemberNone means there is no member row.
 var MemberKinds = []MemberKind{MemberFull, MemberRestricted}
 
+// MaxPersonNameRunes is the most Unicode code points a stored person name keeps.
+const MaxPersonNameRunes = 256
+
 // Member is one person Dispatch holds, as the member routes answer it (GET /api/v2/members): the
 // email they signed in with and their member kind.
 type Member struct {

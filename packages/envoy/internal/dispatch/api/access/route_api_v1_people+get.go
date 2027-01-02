@@ -5,8 +5,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -16,10 +16,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Sight:   routing.SightOpenOnly,
 	Description: fmt.Sprintf("List signed-in people as [{name, email}], sorted by email. Any authenticated "+
 		"credential permitted to read the present can use this directory. Name is null until a sign-in "+
-		"supplies a name claim. A stored name keeps at most %d Unicode code points (peoplestore.MaxPersonNameRunes) "+
+		"supplies a name claim. A stored name keeps at most %d Unicode code points (model.MaxPersonNameRunes) "+
 		"after control characters and invisible format characters other than the zero-width joiner and "+
 		"non-joiner are removed. A later sign-in without a name keeps the stored name for the same account.",
-		peoplestore.MaxPersonNameRunes),
+		model.MaxPersonNameRunes),
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).listPeople(arg0, arg1)
 	},

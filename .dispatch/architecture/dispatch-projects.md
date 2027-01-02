@@ -14,6 +14,7 @@ depends_on:
   envoy: build
   envoy-listener: build
 paths:
+  - packages/envoy/dispatchops/people
   - packages/envoy/dispatchops/projects
   - packages/envoy/internal/dispatch/access
   - packages/envoy/internal/dispatch/privateprojects
