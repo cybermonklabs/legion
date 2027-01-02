@@ -1,6 +1,10 @@
 package store
 
-import "github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
+)
 
 //go:generate go run ./cmd/sqlfunctions
 
@@ -24,10 +28,10 @@ const (
 // a migration defines: a Write where one of the functions of that name writes, and a Lock where one
 // locks and none writes. Any other name is a Read.
 func MigrationFunctionClass(name string) Class {
-	if _, ok := writingSQLFunctions[name]; ok {
+	if _, writes := slices.BinarySearch(writingSQLFunctions, name); writes {
 		return Write
 	}
-	if _, ok := lockingSQLFunctions[name]; ok {
+	if _, locks := slices.BinarySearch(lockingSQLFunctions, name); locks {
 		return Lock
 	}
 	return Read
