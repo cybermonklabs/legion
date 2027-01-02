@@ -22,11 +22,12 @@ import {
 } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import type { Contribution, ContributionKind, GeneratedPart } from "./kind";
+import { kind as review } from "./kinds/review";
+import { kind as route } from "./kinds/route";
+import { kind as surface } from "./kinds/surface";
 import { readContributions, type TS } from "./read";
 
 export const PACKAGE_DIR = resolve(import.meta.dir, "..", "..", "..");
-
-export const KINDS_DIR = join(import.meta.dir, "kinds");
 
 const GENERATED_SUFFIX = ".generated.ts";
 
@@ -82,24 +83,7 @@ function loadTypeScript(): Promise<TS> {
   return typescript;
 }
 
-/** The kinds of `kinds/`, each file's `kind` export, in the order of their file names. */
-export async function loadKinds(directory = KINDS_DIR): Promise<ContributionKind[]> {
-  const kinds: ContributionKind[] = [];
-  const names = new Map<string, string>();
-  for (const file of readdirSync(directory).sort()) {
-    if (!file.endsWith(".ts") || TEST_FILE.test(file)) continue;
-    const path = join(directory, file);
-    const module: { kind?: ContributionKind } = await import(path);
-    const kind = module.kind;
-    if (kind === undefined) throw new Error(`${path} exports no kind`);
-    const other = names.get(kind.name);
-    if (other !== undefined)
-      throw new Error(`${path} and ${other} both name the kind ${kind.name}`);
-    names.set(kind.name, path);
-    kinds.push(kind);
-  }
-  return kinds;
-}
+export const KINDS: readonly ContributionKind[] = [review, route, surface];
 
 function toPackagePath(packageDir: string, path: string): string {
   return relative(packageDir, path).split(sep).join("/");
@@ -207,7 +191,7 @@ export async function collectContributions(
   options: RenderOptions = {}
 ): Promise<RenderedIndex["found"]> {
   const packageDir = options.packageDir ?? PACKAGE_DIR;
-  const kinds = options.kinds ?? (await loadKinds());
+  const kinds = options.kinds ?? KINDS;
   const ts = await loadTypeScript();
   const errors: string[] = [];
   const found: { kind: ContributionKind; contributions: Contribution[] }[] = [];
@@ -418,7 +402,7 @@ if (import.meta.main) {
       const lines = await printSets();
       if (lines.length > 0) console.log(lines.join("\n"));
     } else if (flags.includes("--triggers")) {
-      console.log(`${TRIGGERS_LINE}${JSON.stringify(watchTriggers(await loadKinds()))}`);
+      console.log(`${TRIGGERS_LINE}${JSON.stringify(watchTriggers(KINDS))}`);
     } else {
       const outDir = resolve(
         roots[0] === undefined ? PACKAGE_DIR : resolve(roots[0], "packages", "dispatch")

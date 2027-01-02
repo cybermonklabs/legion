@@ -6,8 +6,8 @@
 // also gives the triggers again (`render.ts --triggers`).
 //
 // Vite bundles the config and the files it imports into a temporary module, so render.ts is loaded
-// at run time from its own path under the config's root: bundled, it would look for `kinds/` and the
-// package beside the temporary module. The config runs under Bun (`bun --bun vite`), which runs
+// at run time from its own path under the config's root: bundled, it would look for the package
+// beside the temporary module. The config runs under Bun (`bun --bun vite`), which runs
 // render.ts as it is.
 
 import { execFile } from "node:child_process";
@@ -72,7 +72,7 @@ export function contributionsIndex(): Plugin {
         suffixes: earlier?.suffixes ?? [],
       });
       let watch: Promise<WatchTriggers> = loadRender()
-        .then(async ({ loadKinds, watchTriggers }) => watchReads(watchTriggers(await loadKinds())))
+        .then(({ KINDS, watchTriggers }) => watchReads(watchTriggers(KINDS)))
         .catch((error: unknown) => {
           fail("the kinds did not load, so any script file makes a render", error);
           return anyChange();

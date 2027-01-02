@@ -1,5 +1,5 @@
-// The interface of a kind file under `kinds/`. render.ts lists that directory, so a new kind is one
-// new file there that exports `kind`, and edits no other file of the script.
+// The interface of a kind file under `kinds/`. A new kind is one new file there that exports
+// `kind`, and its entry in `KINDS` of render.ts.
 
 /** A value the script reads from a contribution's source text without running it. */
 export type LiteralValue = string | number | boolean | null | readonly LiteralValue[];

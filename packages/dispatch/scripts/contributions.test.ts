@@ -18,6 +18,7 @@ import {
   ContributionErrors,
   cleanGenerated,
   HEADER,
+  KINDS,
   parseTriggers,
   printSets,
   renderContributions,
@@ -572,4 +573,12 @@ describe("the review kind", () => {
     expect([entry.name, entry.layers]).toEqual(["one", ["scan"]]);
     expect(Object.isFrozen(entry) && Object.isFrozen(entry.layers)).toBe(true);
   });
+});
+
+test("the kinds are the files of kinds/, in the order of their names, each named as its file", () => {
+  const files = readdirSync(join(dirname(RENDER), "kinds"))
+    .filter((file) => file.endsWith(".ts") && !/\.(test|spec|e2e)\.ts$/.test(file))
+    .sort()
+    .map((file) => file.slice(0, -".ts".length));
+  expect(KINDS.map((kind) => kind.name)).toEqual(files);
 });
