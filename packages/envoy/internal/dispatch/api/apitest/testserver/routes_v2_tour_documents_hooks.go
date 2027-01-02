@@ -53,6 +53,34 @@ func documentsTourSteps() []TourStep {
 	}
 	return []TourStep{
 		{
+			Method: http.MethodGet, Pattern: "/artifacts", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{"issue": {tour.Issue(t).Key}, "include": {"text,blocks"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/artifacts", Name: "a project's own", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				project := tour.Project(t)
+				CreateProjectDocument(t, tour.Handler, project, "tour-notes.md", "# Notes\n\nA passage the tour reads.")
+				return TourRequest{Query: url.Values{"project": {project}, "issue": {"none"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/artifacts", Name: "a conversation's", Status: http.StatusOK, Unowned: true,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				session := "session-tour-files-" + uuid.NewString()[:8]
+				tour.AgentFile(t, session)
+				return TourRequest{Query: url.Values{"agent": {session}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/artifacts", Name: "the named ones", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{"ids": {tour.Issue(t).Document + "," + tour.Document(t)}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Status: http.StatusOK, Unowned: true,
 			Setup: agentFiles(func(string) url.Values { return nil }),
 		},
@@ -77,6 +105,30 @@ func documentsTourSteps() []TourStep {
 				return TourRequest{Path: map[string]string{"id": document.ID}, As: alice}
 			},
 			Missing: documentMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/artifacts", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{
+					Query: url.Values{"issue": {tour.Issue(t).Key}},
+					Body:  map[string]any{"name": "tour-findings.md", "content": "# Findings\n\nWhat the tour found.\n"}, As: alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/artifacts", Name: "to a project", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{
+					Query: url.Values{"project": {tour.Project(t)}},
+					Body:  map[string]any{"name": "tour-design.md", "content": "# Design\n\nThe tour's design.\n"}, As: alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/artifacts", Name: "a file to a conversation", Status: http.StatusCreated, Unowned: true,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{"agent": {"session-tour-files-" + uuid.NewString()[:8]}}, Body: upload("tour-report.txt"), As: alice}
+			},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Status: http.StatusConflict,

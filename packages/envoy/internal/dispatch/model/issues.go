@@ -262,9 +262,8 @@ func IsIssueStatus(status string) bool {
 }
 
 // RoleRoutePattern and SessionRoutePattern are the two forms of an issue's delivery route, each
-// with its name or id as the one group. ParseRoute compiles them, and SQL reads them with
-// `substring(route from <pattern>)`. The database's trigger issues_route_parses holds a copy of both,
-// so a change here needs a migration that changes the trigger too.
+// with its name or id as the one group: the one text of the rule that ParseRoute compiles and that
+// SQL reads with `substring(route from <pattern>)`.
 const (
 	RoleRoutePattern    = `^role:([a-z0-9-]+)$`
 	SessionRoutePattern = `^session:([A-Za-z0-9_-]+)$`

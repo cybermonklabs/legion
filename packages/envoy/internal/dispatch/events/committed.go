@@ -20,6 +20,21 @@ import (
 // CommittedMetric is the counter of the events this process committed, by type.
 const CommittedMetric = "envoy_dispatch_events_committed_total"
 
+const otherEventType = "other"
+
+var committedTypes = func() []string {
+	types := append(slices.Clone(contracts.DispatchEventTypes), "access_group.changed")
+	slices.Sort(types)
+	return types
+}()
+
+func committedType(eventType string) string {
+	if _, known := slices.BinarySearch(committedTypes, eventType); known {
+		return eventType
+	}
+	return otherEventType
+}
+
 const (
 	feedLookupTimeout      = 5 * time.Second
 	feedLookupStarvedAfter = 5 * time.Second
@@ -31,7 +46,7 @@ const feedsOfCauses = `select count(*) from events
 	where id > $1 and type = '` + model.ControllerFeedEventType + `' and payload->'write'->>'event_id' = any($2::bigint[]::text[])`
 
 type committedCount struct {
-	counter *metrics.FixedCounter
+	counter *metrics.Counter
 	pool    *store.Pool
 	clock   clock.Clock
 
@@ -43,8 +58,8 @@ type committedCount struct {
 	looking bool
 }
 
-// Count registers CommittedMetric on registry, each type at 0, and counts on it every event the broker
-// is handed as committed from then on (Committed). cmd/dispatch calls it before the boot's first commit.
+// Count registers CommittedMetric on registry and counts on it every event the broker is handed as
+// committed from then on (Committed). cmd/dispatch calls it before the boot's first commit.
 //
 // No writer can hand over a controller feed, since the trigger events_controller_feed stores it as
 // the write commits, after every other event of the write. So for each committed event that can cause
@@ -53,9 +68,8 @@ type committedCount struct {
 // waits for it. Feeds that no lookup had counted by then stay uncounted.
 func (b *Broker) Count(registry *metrics.Registry, pool *store.Pool) (stop func()) {
 	lifetime, end := context.WithCancel(context.Background())
-	count := &committedCount{pool: pool, clock: clock.Real(), lifetime: lifetime, counter: registry.NewFixedCounter(CommittedMetric,
-		"Events this process committed to the event log, by type; other for a type Dispatch does not write",
-		metrics.Label{Name: "type", Values: contracts.DispatchEventTypes})}
+	count := &committedCount{pool: pool, clock: clock.Real(), lifetime: lifetime, counter: registry.NewCounter(CommittedMetric,
+		"Events this process committed to the event log, by type; other for a type Dispatch does not write")}
 	b.committed.Store(count)
 	return func() {
 		end()
@@ -80,7 +94,7 @@ func (b *Broker) committedAt(at time.Time, committed []model.Event) {
 func (c *committedCount) add(committed []model.Event) {
 	var causes []int64
 	for _, event := range committed {
-		c.counter.Inc(event.Type)
+		c.counter.Inc([2]string{"type", committedType(event.Type)})
 		if mayCauseFeed(event) {
 			causes = append(causes, event.ID)
 		}
@@ -145,7 +159,7 @@ func (c *committedCount) waitingCauses() []int64 {
 
 func (c *committedCount) countedFeeds(feeds int64, causes int) {
 	if feeds > 0 {
-		c.counter.Add(feeds, model.ControllerFeedEventType)
+		c.counter.Add(feeds, [2]string{"type", model.ControllerFeedEventType})
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -78,7 +78,6 @@ type CheckStatesRigOptions struct {
 	CurrentHeadExpiry     bool
 	CiVerify              bool
 	NoSummaryLoop         bool
-	SeededCIProject       bool
 }
 
 const CiJobProject = "ACME"

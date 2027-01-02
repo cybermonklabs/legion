@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/dispatchsettings"
 )
 
 type FileListBasePair struct {
@@ -78,7 +76,7 @@ func (h *handler) fileListBases(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	if dispatchsettings.CheckRepo(req.Repo) != nil || !reviewCommit(req.LiveBase, req.LiveBase) || len(req.Pulls) == 0 || len(req.Pulls) > maxQuestions {
+	if CheckRepo(req.Repo) != nil || !reviewCommit(req.LiveBase, req.LiveBase) || len(req.Pulls) == 0 || len(req.Pulls) > maxQuestions {
 		http.Error(w, "a file-list base request needs an exact repository, live commit and 1 to 64 pulls", http.StatusBadRequest)
 		return
 	}

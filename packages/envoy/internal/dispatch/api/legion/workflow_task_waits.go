@@ -39,10 +39,6 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	if declaration != nil && !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
-		s.writeWorkerTaskWait(w, r, issue, id, writer, *declaration, false)
-		return
-	}
 	ctx := r.Context()
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -69,8 +65,10 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 	if declaration == nil {
 		wait, changed, err = workflow.EndTaskWait(ctx, tx, id, end, now)
 	} else {
-		if err := normalizeTaskWait(declaration, now); err != nil {
-			s.WriteHandlerError(w, r, err)
+		declaration.WaitingOn = strings.TrimSpace(declaration.WaitingOn)
+		declaration.WakeAt = declaration.WakeAt.UTC().Truncate(time.Microsecond)
+		if declaration.WaitingOn == "" || declaration.WakeAt.IsZero() || declaration.WakeAt.Sub(now) > 24*time.Hour {
+			core.WriteError(w, r, apicode.InvalidAsk, "a task wait needs a reason and a deadline at most 24 hours ahead")
 			return
 		}
 		wait, changed, err = workflow.DeclareTaskWait(ctx, tx, id, *declaration, now)
@@ -95,15 +93,6 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, workflowstore.WorkflowWait{ID: id, Current: wait.Current, TaskWait: &wait})
-}
-
-func normalizeTaskWait(declaration *report.TaskWaitDeclaration, now time.Time) error {
-	declaration.WaitingOn = strings.TrimSpace(declaration.WaitingOn)
-	declaration.WakeAt = declaration.WakeAt.UTC().Truncate(time.Microsecond)
-	if declaration.WaitingOn == "" || declaration.WakeAt.IsZero() || declaration.WakeAt.Sub(now) > 24*time.Hour {
-		return core.Errorf(apicode.InvalidAsk, "a task wait needs a reason and a deadline at most 24 hours ahead")
-	}
-	return nil
 }
 
 func authorizeTaskWait(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, writer core.IssueWriter, proof report.TaskWaitProof, declaring bool) error {

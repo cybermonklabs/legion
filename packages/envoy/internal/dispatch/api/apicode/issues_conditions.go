@@ -84,7 +84,7 @@ var (
 	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
 	PriorityInvalid          = Condition{"priority invalid"}
-	LabelsInvalid            = shared("labels invalid", LabelsInput)
+	LabelsInvalid            = Condition{"labels invalid"}
 	ParentInvalid            = Condition{"parent invalid"}
 	ParentChainTooDeep       = Condition{"parent chain too deep"}
 	IssueRefInvalid          = Condition{"issue reference invalid"}

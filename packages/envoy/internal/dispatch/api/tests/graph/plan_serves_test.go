@@ -329,8 +329,7 @@ func TestTheDispatchCommandWritesAPlanTaskThatServesARequirement(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode %s: %v", what, err)
 		}
-		return run(what, "doc-edit", "--issue", issue, "--artifact", "plan-md", "--ops-json", string(encoded),
-			"--precondition-json", apitest.UploadBaseField(t, rig.handler, rig.planID(issue)))
+		return run(what, "doc-edit", "--issue", issue, "--artifact", "plan-md", "--ops-json", string(encoded))
 	}
 	took := func(what string, ran apitest.CliRun) {
 		t.Helper()

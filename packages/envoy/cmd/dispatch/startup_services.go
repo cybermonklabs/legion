@@ -76,7 +76,7 @@ func (startup *startupState) prepareServices() {
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
-	broker := newBroker(boot.RecipientsByLookup)
+	broker := newBroker(boot)
 	startup.stopCount = broker.Count(startup.met, database.Pool)
 	broker.TimeDeliveries(events.NewLiveDelivery(startup.met, clock.Real()))
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
@@ -361,9 +361,13 @@ func (state *startupState) postsDeps() conversations.PostsDepsInput {
 	}
 }
 
-func newBroker(recipientsByLookup bool) *events.Broker {
-	if recipientsByLookup {
-		return events.NewBroker().LeaveRecipients()
+// newBroker is the broker that the server and migrate append through. The commands that a person
+// runs by hand use one of their own, which records no recipient: the outbox looks up those of an
+// event with no mark.
+func newBroker(boot bootConfig) *events.Broker {
+	broker := events.NewBroker()
+	if boot.RecipientsAtCommit {
+		broker.RecordRecipients()
 	}
-	return events.NewBroker()
+	return broker
 }

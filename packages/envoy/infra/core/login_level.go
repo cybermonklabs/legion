@@ -12,27 +12,18 @@ import (
 	"github.com/sjawhar/envoy/natslevel"
 )
 
-const (
-	loginLevelInput = "loginLevel"
-	loginJudgeInput = "loginJudge"
-
-	judgeEntry = calloutRequestSubject + " " + natslevel.JudgeQueue
-)
+const loginLevelInput = "loginLevel"
 
 func (a Authorization) withLoginLevel() (Authorization, error) {
-	if a.LoginLevel == nil && !a.LoginJudge {
-		return a, a.writtenQueueRefusal()
+	if a.LoginLevel == nil {
+		return a, a.numberedQueueRefusal()
 	}
-	level, input, setting := 0, loginJudgeInput, loginJudgeInput
-	if a.LoginLevel != nil {
-		level, input = *a.LoginLevel, loginLevelInput
-		setting = fmt.Sprintf("%s %d", loginLevelInput, level)
-	}
+	level := *a.LoginLevel
 	if level < 0 || (level > 0 && !natslevel.Has(level)) {
-		return Authorization{}, InputErrorf(input, "%s: the levels of this release are 0 to %d", setting, natslevel.Newest())
+		return Authorization{}, InputErrorf(loginLevelInput, "loginLevel %d: the levels of this release are 0 to %d", level, natslevel.Newest())
 	}
 	if a.Callout == nil {
-		return Authorization{}, InputErrorf(input, "%s needs authCallout: it says which auth services are asked about a sign-in, and the hub asks none", setting)
+		return Authorization{}, InputErrorf(loginLevelInput, "loginLevel %d needs authCallout: a level says which auth services answer a sign-in, and the hub asks none", level)
 	}
 	users := slices.Clone(a.Users)
 	for i, u := range users {
@@ -41,22 +32,22 @@ func (a Authorization) withLoginLevel() (Authorization, error) {
 		}
 		if u.Name != a.Callout.ServiceUser {
 			if admitsLoginRequests(u.Subscribe) {
-				return Authorization{}, InputErrorf(input, "%s: %s %q may subscribe to %s, so it could answer a sign-in in any queue; only the auth service's user %q may: narrow its subscribe.allow, or deny it that subject",
-					setting, u.label(i), u.Name, calloutRequestSubject, a.Callout.ServiceUser)
+				return Authorization{}, InputErrorf(loginLevelInput, "loginLevel %d: %s %q may subscribe to %s, so it could answer a sign-in at any level; only the auth service's user %q may: narrow its subscribe.allow, or deny it that subject",
+					level, u.label(i), u.Name, calloutRequestSubject, a.Callout.ServiceUser)
 			}
 			continue
 		}
 		if !holdsOnly(u.Subscribe, calloutRequestSubject) && !holdsOnly(u.Subscribe, loginLevelEntry(0)) {
-			return Authorization{}, InputErrorf(u.label(i), "%s %q: with %s, subscribe must be the one allow %q, alone or with the queue %q, and no deny: the render writes the queue itself",
-				u.label(i), u.Name, input, calloutRequestSubject, natslevel.Queue(0))
+			return Authorization{}, InputErrorf(u.label(i), "%s %q: with loginLevel, subscribe must be the one allow %q, alone or with the queue %q, and no deny: the render writes the level's queue into that entry",
+				u.label(i), u.Name, calloutRequestSubject, natslevel.Queue(0))
 		}
-		users[i].Subscribe = &Rules{Allow: loginEntries(level, a.LoginJudge)}
+		users[i].Subscribe = &Rules{Allow: []string{loginLevelEntry(level)}}
 	}
 	a.Users = users
 	return a, nil
 }
 
-func (a Authorization) writtenQueueRefusal() error {
+func (a Authorization) numberedQueueRefusal() error {
 	if a.Callout == nil {
 		return nil
 	}
@@ -67,23 +58,8 @@ func (a Authorization) writtenQueueRefusal() error {
 			return InputErrorf(u.label(at), "%s %q: subscribe.allow[%d] %q names the queue of login level %d without loginLevel: declare %q, and set loginLevel on gcp:ClusteredNatsHub, the one hub that takes a level",
 				u.label(at), u.Name, i, entry, level, calloutRequestSubject)
 		}
-		if isJudgeEntry(entry) {
-			return InputErrorf(u.label(at), "%s %q: subscribe.allow[%d] %q names the judge's queue without loginJudge: declare %q, and set loginJudge on gcp:ClusteredNatsHub",
-				u.label(at), u.Name, i, entry, calloutRequestSubject)
-		}
 	}
 	return nil
-}
-
-func (a Authorization) loginNames() []string {
-	var names []string
-	if a.LoginLevel != nil {
-		names = append(names, natslevel.UserName(*a.LoginLevel))
-	}
-	if a.LoginJudge {
-		names = append(names, natslevel.JudgeName)
-	}
-	return names
 }
 
 func (a Authorization) loginLevelMetadata() string {
@@ -97,31 +73,17 @@ func loginLevelEntry(level int) string {
 	return calloutRequestSubject + " " + natslevel.Queue(level)
 }
 
-func loginEntries(level int, judged bool) []string {
-	entries := []string{loginLevelEntry(level)}
-	if judged {
-		entries = append(entries, judgeEntry)
-	}
-	return entries
-}
-
-func loginQueueOfEntry(entry string) string {
+func numberedLevelOfEntry(entry string) (int, bool) {
 	subject, queue := splitQueue(entry)
 	if !admitsLoginRequests(&Rules{Allow: []string{subject}}) {
-		return ""
+		return 0, false
 	}
-	return queue
-}
-
-func numberedLevelOfEntry(entry string) (int, bool) {
-	level, ok := natslevel.ParseQueue(loginQueueOfEntry(entry))
+	level, ok := natslevel.ParseQueue(queue)
 	return level, ok && level > 0
 }
 
-func isJudgeEntry(entry string) bool { return loginQueueOfEntry(entry) == natslevel.JudgeQueue }
-
-func holdsOnly(rules *Rules, entries ...string) bool {
-	return rules != nil && len(rules.Deny) == 0 && slices.Equal(rules.Allow, entries)
+func holdsOnly(rules *Rules, entry string) bool {
+	return rules != nil && len(rules.Deny) == 0 && slices.Equal(rules.Allow, []string{entry})
 }
 
 func admitsLoginRequests(subscribe *Rules) bool {
@@ -158,11 +120,6 @@ func splitQueue(entry string) (subject, queue string) {
 // auth service's subscribe to that subject. Its callout must be as Render writes it too, and the
 // auth service's user no fallback user: a client with no credential would else answer sign-ins. It
 // is an error for a file that fails this and for one that ConfUsers does not take.
-//
-// The judge's queue and its name in auth_users are no marks of a level. A file holds both or none of them:
-// the queue in the auth service's user's second entry, after the level's or envoy-auth, and the name once, at
-// the end of auth_users. A file with them and no level must pass the same rules as one with a level, and
-// answers level 0 and set false.
 func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
 	read, err := readConf(authConf)
 	if err != nil {
@@ -172,36 +129,22 @@ func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
 	if err != nil {
 		return 0, false, err
 	}
-	names, judged := trimJudge(names)
-	if slices.Contains(names, natslevel.JudgeName) {
-		return 0, false, fmt.Errorf("auth.conf: auth_users holds the judge's name %q twice or before its end", natslevel.JudgeName)
-	}
 	keys := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return strings.HasPrefix(name, natslevel.MetadataKey) })
-	queued, judgeQueued := false, false
+	queued := false
 	var answering []ConfUser
 	for _, u := range read.users {
 		if admitsLoginRequests(u.Subscribe) {
 			answering = append(answering, u)
 		}
-		if u.Subscribe == nil {
-			continue
-		}
-		judgeQueued = judgeQueued || slices.ContainsFunc(u.Subscribe.Allow, isJudgeEntry)
-		queued = queued || slices.ContainsFunc(u.Subscribe.Allow, func(entry string) bool {
+		queued = queued || u.Subscribe != nil && slices.ContainsFunc(u.Subscribe.Allow, func(entry string) bool {
 			_, ok := numberedLevelOfEntry(entry)
 			return ok
 		})
 	}
-	if judged != judgeQueued {
-		return 0, false, fmt.Errorf("auth.conf: it holds one of the judge's two marks without the other: the queue %q in a subscribe entry, and %q at the end of auth_users", natslevel.JudgeQueue, natslevel.JudgeName)
-	}
 	_, namesFile := read.metadata[natslayout.FileEntryKey]
 	marked := read.metadata != nil && (!namesFile || len(read.metadata) > 1)
 	if !queued && !marked && len(keys) == len(names) {
-		if !judged {
-			return 0, false, nil
-		}
-		return 0, false, read.loginFault("the judge's queue", keys, answering, loginEntries(0, true))
+		return 0, false, nil
 	}
 
 	reported, _ := plain(read.metadata[natslevel.MetadataKey]).(string)
@@ -210,22 +153,8 @@ func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
 		return 0, false, fmt.Errorf("auth.conf: it holds a mark of a login level, and server_metadata reports no level as the text of %q", natslevel.MetadataKey)
 	}
 	if !slices.Equal(names, append(keys, natslevel.UserName(level))) {
-		return 0, false, fmt.Errorf("auth.conf: server_metadata reports login level %d, and %q is not the one name of a level in auth_users, after the users' keys", level, natslevel.UserName(level))
+		return 0, false, fmt.Errorf("auth.conf: server_metadata reports login level %d, and %q is not the one name of a level in auth_users, at its end", level, natslevel.UserName(level))
 	}
-	if err := read.loginFault(fmt.Sprintf("login level %d", level), keys, answering, loginEntries(level, judged)); err != nil {
-		return 0, false, err
-	}
-	return level, true, nil
-}
-
-func trimJudge(names []string) (rest []string, judged bool) {
-	if last := len(names) - 1; last >= 0 && names[last] == natslevel.JudgeName {
-		return names[:last], true
-	}
-	return names, false
-}
-
-func (r renderedConf) loginFault(setting string, keys []string, answering []ConfUser, entries []string) error {
 	if len(answering) != 1 {
 		who := make([]string, len(answering))
 		for i, u := range answering {
@@ -234,15 +163,15 @@ func (r renderedConf) loginFault(setting string, keys []string, answering []Conf
 		if len(who) == 0 {
 			who = []string{"no user"}
 		}
-		return fmt.Errorf("auth.conf: %s: one user alone may subscribe to %s, and the file lets %s", setting, calloutRequestSubject, strings.Join(who, ", "))
+		return 0, false, fmt.Errorf("auth.conf: login level %d: one user alone may subscribe to %s, and the file lets %s", level, calloutRequestSubject, strings.Join(who, ", "))
 	}
-	if !holdsOnly(answering[0].Subscribe, entries...) {
-		return fmt.Errorf("auth.conf: %s: the subscribe rules of %s are not the allow %q alone", setting, answering[0].Name, entries)
+	if !holdsOnly(answering[0].Subscribe, loginLevelEntry(level)) {
+		return 0, false, fmt.Errorf("auth.conf: login level %d: the subscribe rules of %s are not the one allow %q", level, answering[0].Name, loginLevelEntry(level))
 	}
-	if err := r.calloutFault(keys, answering[0]); err != nil {
-		return fmt.Errorf("auth.conf: %s: %w", setting, err)
+	if err := read.calloutFault(keys, answering[0]); err != nil {
+		return 0, false, fmt.Errorf("auth.conf: login level %d: %w", level, err)
 	}
-	return nil
+	return level, true, nil
 }
 
 func (r renderedConf) calloutFault(keys []string, service ConfUser) error {

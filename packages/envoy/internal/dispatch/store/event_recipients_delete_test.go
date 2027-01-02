@@ -28,11 +28,13 @@ func (r deletionRow) String() string {
 func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		owed bool
+		name      string
+		owed      bool
+		stateOnly bool
 	}{
-		{"with its index", false},
-		{"with its index owed", true},
+		{"with its index", false, false},
+		{"with its index owed", true, false},
+		{"once the events' own delivery columns are no longer written", false, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -40,6 +42,9 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 			execFixture(t, t.Context(), store, "drop the trigger that keeps a comment's rows", `drop trigger event_recipients_kept on event_recipients`)
 			if test.owed {
 				execFixture(t, t.Context(), store, "drop the deletion's index", `drop index if exists event_recipients_deletable`)
+			}
+			if test.stateOnly {
+				execFixture(t, t.Context(), store, "end the writes of the events' own delivery columns", `update event_delivery_rollout set legacy_writes = false where seeded`)
 			}
 			requireTheDeletionPassKeepsWhatReadersNeed(t, store)
 		})

@@ -42,8 +42,8 @@ func ShapeTextAsks(reader *texttrees.Reader, asks []displaymodel.TextAskWithTree
 	}
 }
 
-func ReadsAsks(r *http.Request) bool {
-	return r.Header.Get(contracts.DispatchAsksHeader) == "1"
+func ReadsAsks(header http.Header) bool {
+	return header.Get(contracts.DispatchAsksHeader) == "1"
 }
 
 func (s *Server) DocumentText(ctx context.Context, artifactID, place string, withBlocks, kept bool) (ArtifactText, error) {
@@ -72,7 +72,7 @@ func (s *Server) DocumentText(ctx context.Context, artifactID, place string, wit
 		}
 	}
 	// kept for one release: stored-ask-state
-	version, unsettled, err := versionOfText(ctx, s.Deps.Store.Pool, artifactID, text.Kept)
+	version, unsettled, err := versionOfText(ctx, s.StoreOf(ctx).Pool, artifactID, text.Kept)
 	if err != nil {
 		return ArtifactText{}, err
 	}
@@ -149,7 +149,7 @@ func (s *Server) describedTexts(ctx context.Context, artifactIDs []string, texts
 			return err
 		})
 	}
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +189,7 @@ func (s *Server) describeBlocks(ctx context.Context, artifactID string, blocks [
 	if err != nil {
 		return err
 	}
-	embedding, err := refs.BlockEmbeddingStates(ctx, s.Deps.Store.Pool, refs.DocumentWindowKind, artifactID)
+	embedding, err := refs.BlockEmbeddingStates(ctx, s.StoreOf(ctx).Pool, refs.DocumentWindowKind, artifactID)
 	if err != nil {
 		return err
 	}
@@ -227,7 +227,7 @@ var blockReferencesStatement = `
 	`
 
 func (s *Server) blockReferences(ctx context.Context, artifactID string) (map[string]model.BlockReferences, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, blockReferencesStatement, artifactID)
+	rows, err := s.StoreOf(ctx).Pool.Query(ctx, blockReferencesStatement, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("list block references: %w", err)
 	}

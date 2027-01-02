@@ -14,23 +14,23 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 type clickhouseCodeStore struct {
-	client   *eventstoreaccess.Client
+	client   *telemetry.Client
 	replicas []replicaClient
 	quorum   int
 }
 
 type replicaClient struct {
 	address string
-	client  *eventstoreaccess.Client
+	client  *telemetry.Client
 }
 
 var runTables = []string{"code_removals", "code_line_versions", "code_tips"}
 
-func newClickhouseCodeStore(ctx context.Context, endpoint string, login eventstoreaccess.Login) (*clickhouseCodeStore, error) {
+func newClickhouseCodeStore(ctx context.Context, endpoint string, login telemetry.Login) (*clickhouseCodeStore, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Hostname() == "" {
 		return nil, fmt.Errorf("EVENT_JOBS_CLICKHOUSE_URL names no host: %q", endpoint)
@@ -41,7 +41,7 @@ func newClickhouseCodeStore(ctx context.Context, endpoint string, login eventsto
 	}
 	store := &clickhouseCodeStore{}
 	for _, address := range addresses {
-		store.replicas = append(store.replicas, replicaClient{address: address, client: eventstoreaccess.NewClientAt(endpoint, login, address)})
+		store.replicas = append(store.replicas, replicaClient{address: address, client: telemetry.NewClientAt(endpoint, login, address)})
 	}
 	store.client = store.replicas[0].client
 	return store, nil
@@ -278,7 +278,7 @@ func queryRows[T any](ctx context.Context, s *clickhouseCodeStore, sql string) (
 	return rowsOf[T](ctx, s.client, sql)
 }
 
-func rowsOf[T any](ctx context.Context, client *eventstoreaccess.Client, sql string) ([]T, error) {
+func rowsOf[T any](ctx context.Context, client *telemetry.Client, sql string) ([]T, error) {
 	body, err := client.Query(ctx, sql)
 	if err != nil {
 		return nil, err

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 type AuthCallout struct {
@@ -226,15 +227,18 @@ func (a Authorization) calloutParts() (block, tail, timeout string) {
 	case a.PrivateProjects:
 		tail += privateProjectsTagLines
 	}
-	return a.Callout.block(a.Users, account, a.loginNames()), tail + a.loginLevelMetadata(), "  timeout: 2\n"
+	return a.Callout.block(a.Users, account, a.LoginLevel), tail + a.loginLevelMetadata(), "  timeout: 2\n"
 }
 
-func (c AuthCallout) block(users []User, account string, loginNames []string) string {
+func (c AuthCallout) block(users []User, account string, level *int) string {
 	keys := []string{}
 	for _, u := range users {
 		if u.NKey != "" {
 			keys = append(keys, u.NKey)
 		}
+	}
+	if level != nil {
+		keys = append(keys, natslevel.UserName(*level))
 	}
 	ascii := PyJSONOptions{EnsureASCII: true}
 	text := "  auth_callout {\n" +
@@ -243,7 +247,7 @@ func (c AuthCallout) block(users []User, account string, loginNames []string) st
 		text += "    account: " + PyJSON(account, ascii) + "\n"
 	}
 	return text +
-		"    auth_users: " + PyJSON(append(keys, loginNames...), ascii) + "\n" +
+		"    auth_users: " + PyJSON(keys, ascii) + "\n" +
 		"    xkey: " + PyJSON(c.XKey, ascii) + "\n" +
 		"  }\n"
 }

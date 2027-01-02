@@ -349,7 +349,6 @@ _EDIT_REBUILD_COPIED_MARK = ["TestATablesRowIsDeletedUnderATokenWhereTheDecodeCa
 # keep
 _JOINED_TEXT = [
     "TestALoadJoinsTextThatWasStoredLetterByLetter",
-    "TestAnEditsItemsAreCountedAsTheNextLoadCountsThem",
     "TestWhatAPageTypedAfterAnEditsCopyIsJoinedBeforeItsItemsAreCounted",
 ]
 

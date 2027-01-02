@@ -79,13 +79,12 @@ var eventKeyReads = []eventKeyRead{
      and (t.type <> 'comment.created' or not coalesce(split_part(t.payload->>'body', E'\n', 1) ~ any(array[`+QuoteLiterals(CadenceRecordLineForms)+`]), false))`) + `
    order by t.id desc
    limit most`},
-}
-
-var droppedEventKeyReads = []eventKeyRead{
 	{"dispatch_person_words_event_keys", "topic text, since timestamptz, through timestamptz", "text, timestamptz, timestamptz", eventsWhere(`t.actor->>'kind' = 'user' and t.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
      and t.published_destinations @> array[topic]
      and t.created_at >= since and t.created_at <= through`)},
-	{"dispatch_person_words_form_event_keys", "forms text[], since timestamptz, through timestamptz", "text[], timestamptz, timestamptz", `  select found.id
+}
+
+var droppedEventKeyRead = eventKeyRead{"dispatch_person_words_form_event_keys", "forms text[], since timestamptz, through timestamptz", "text[], timestamptz, timestamptz", `  select found.id
     from (
       select t.id, t.created_at
         from public.events t
@@ -94,10 +93,9 @@ var droppedEventKeyReads = []eventKeyRead{
          and (%s)
        offset 0
     ) found
-   where found.created_at >= since and found.created_at <= through`},
-}
+   where found.created_at >= since and found.created_at <= through`}
 
-var eventKeyReadsAsMade = slices.Concat(eventKeyReads, droppedEventKeyReads)
+var eventKeyReadsAsMade = slices.Concat(eventKeyReads, []eventKeyRead{droppedEventKeyRead})
 
 const eventKeyHeader = `-- The operators that read inside an event's payload, its actor and its destinations are not leakproof, so a policy
 -- keeps a request's condition on them out of the indexes of events. Each function searches one of those indexes as the
@@ -110,7 +108,8 @@ const eventKeyHeader = `-- The operators that read inside an event's payload, it
 // cannot prove from a parameter. One that takes an array of names keeps one plan, because PostgreSQL would plan its search
 // again at each call, and a read at a cut calls once a row.
 //
-// It renders the file that made them, so it also writes those that a later migration drops (droppedEventKeyReads).
+// It renders the file that made them, so it also writes dispatch_person_words_form_event_keys, which
+// 20270101185000_event_delivery_state_only drops.
 func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
 	predicate, err := RowSecurityPredicate(classes, "events", "t", requestRowViewer.forFewRows())
 	if err != nil {

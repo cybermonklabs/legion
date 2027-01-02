@@ -1,10 +1,6 @@
 package asof
 
-import (
-	"slices"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-)
+import "slices"
 
 var askStateTypes = []string{
 	"ask.opened", "ask.answered", "ask.edited", "ask.resolved",
@@ -36,7 +32,7 @@ func AskEventsAtCut(ids, cut string) string {
 // asked about or not, and past the memory a hash may take it is written to disk.
 func OpenAskCandidates(cut, scope string) string {
 	return askCandidates(cut, scope) + `
-			and (` + model.AskRowOpenOf(`a`) + `
+			and (a.state = 'open'
 				or coalesce(greatest((a.answer->>'at')::timestamptz, (a.resolution->>'at')::timestamptz), 'infinity') >= ` + cut + ` - ` + rowClockMargin + `)`
 }
 

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -68,7 +67,7 @@ func parseMergeBotProfiles(raw string, repos []string, listed bool) (brokertoken
 		switch {
 		case !found || repo == "":
 			return nil, fmt.Errorf("entry %q: want owner/name=<prefix>", entry)
-		case !listed && dispatchsettings.CheckRepo(repo) != nil:
+		case !listed && conflicts.CheckRepo(repo) != nil:
 			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
 		case listed && !slices.Contains(repos, repo):
 			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)

@@ -109,12 +109,7 @@ func TestLiveAValueThatCannotBeReadIsToldWithItsSession(t *testing.T) {
 		t.Errorf("the successor of that session replaced %v (%v), want %v and the record that cannot be read", led, err, []string{names})
 	}
 
-	bare, damaged, whole := own(), own(), own()
-	stands := r.list(bare)
-	if key, err = native.FanoutRowKey(topology.FanoutSliceOf(bare), bare); err != nil {
-		t.Fatal(err)
-	}
-	damage(native.FanoutBucket, key)
+	damaged, whole := own(), own()
 	lost, place := r.list(damaged), r.list(whole)
 	for range 2 {
 		r.list(damaged)
@@ -131,9 +126,6 @@ func TestLiveAValueThatCannotBeReadIsToldWithItsSession(t *testing.T) {
 	}
 	if !slices.ContainsFunc(lists, func(list slice.StoredList) bool { return list.Entry.Session == whole }) {
 		t.Error("the slice starts without the list of another session")
-	}
-	if !slices.ContainsFunc(lists, func(list slice.StoredList) bool { return list.Entry.Session == bare && list.Entry.Seq == stands }) {
-		t.Error("a session without a record and with an unreadable row starts without the list that the log holds, so it gets no mail and no gap")
 	}
 
 	newest := r.of[damaged][2].Seq
@@ -184,7 +176,6 @@ func TestLiveARecordThatTheServerCannotReturnIsToldWithItsSession(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.places(r.list(named(4, true)()))
 	r.compared(at.StoreID)
 	kept, conn := r.relayed(bustest.StartUnreadableKeys, topology.SessionRecordsBucket)
 	rows, rowsConn := r.relayed(bustest.StartUnreadableCopies, native.FanoutBucket)

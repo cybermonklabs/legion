@@ -44,8 +44,7 @@ type launcher struct {
 	dropped   int64
 	refusals  int
 	leaks     bool
-	clients   map[net.Conn]string
-	cancels   []string
+	clients   map[net.Conn]bool
 	gone      bool
 	dials     int
 	reads     int
@@ -53,7 +52,7 @@ type launcher struct {
 }
 
 func startLauncher(t *testing.T) *launcher {
-	l := &launcher{t: t, log: "log-1", start: logStart, partBytes: 1 << 20, clients: map[net.Conn]string{}}
+	l := &launcher{t: t, log: "log-1", start: logStart, partBytes: 1 << 20, clients: map[net.Conn]bool{}}
 	t.Cleanup(l.dropClients)
 	return l
 }
@@ -103,16 +102,7 @@ func (l *launcher) serve(conn net.Conn) {
 				meta[key] = raw
 			}
 			l.write(conn, asked.ID, legionacp.AttachResult{SessionID: programSession, HistoryPolicy: legionacp.HistoryPendingOnly, Meta: meta})
-			l.clients[conn] = joining.Meta["dev.theorem.legion/access"] + " " + joining.Meta["dev.theorem.legion/actingFor"]
-		case "session/cancel":
-			var stop struct {
-				SessionID string            `json:"sessionId"`
-				Meta      map[string]string `json:"_meta"`
-			}
-			if err := json.Unmarshal(asked.Params, &stop); err != nil {
-				l.t.Errorf("a stop that does not decode: %v", err)
-			}
-			l.cancels = append(l.cancels, l.clients[conn]+" stops "+stop.SessionID+" "+stop.Meta["dev.theorem.legion/turn"])
+			l.clients[conn] = true
 		case "$/cancel_request":
 		case "_session/history":
 			var params legionacp.SessionHistoryParams
@@ -285,7 +275,7 @@ func (l *launcher) dropClients() {
 func (l *launcher) away(meanwhile func()) {
 	l.mu.Lock()
 	lost := l.clients
-	l.clients = map[net.Conn]string{}
+	l.clients = map[net.Conn]bool{}
 	l.mu.Unlock()
 	meanwhile()
 	for conn := range lost {

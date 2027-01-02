@@ -95,7 +95,6 @@ type bootConfig struct {
 	deploysBootConfig
 	documentsBootConfig
 	versionsBootConfig
-	tableCopiesBootConfig
 	githubBootConfig
 	checksBootConfig
 	redeliverBootConfig
@@ -114,7 +113,7 @@ type bootConfig struct {
 	pushBootConfig
 	ConversationTreeOff bool
 	SessionCopyForm     subjectnames.SessionCopyForm
-	RecipientsByLookup  bool
+	RecipientsAtCommit  bool
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

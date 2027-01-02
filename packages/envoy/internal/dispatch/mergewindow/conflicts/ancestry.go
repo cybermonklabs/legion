@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/dispatchsettings"
 )
 
 // AncestryRequest asks whether Commit's history holds Ancestor in Repo, a commit holding itself.
@@ -46,7 +44,7 @@ const ancestryBound = 5 * time.Second
 // with no exact repository or with ids that are not two full commit ids of one format, answers
 // AncestryMissing with no call.
 func (c *Client) Ancestry(ctx context.Context, req AncestryRequest) (AncestryStatus, error) {
-	if dispatchsettings.CheckRepo(req.Repo) != nil || !reviewCommit(req.Commit, req.Commit) || !reviewCommit(req.Ancestor, req.Commit) {
+	if CheckRepo(req.Repo) != nil || !reviewCommit(req.Commit, req.Commit) || !reviewCommit(req.Ancestor, req.Commit) {
 		return AncestryMissing, nil
 	}
 	var got ancestryAnswer
@@ -69,7 +67,7 @@ func (h *handler) ancestry(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	if dispatchsettings.CheckRepo(req.Repo) != nil || !reviewCommit(req.Commit, req.Commit) || !reviewCommit(req.Ancestor, req.Commit) {
+	if CheckRepo(req.Repo) != nil || !reviewCommit(req.Commit, req.Commit) || !reviewCommit(req.Ancestor, req.Commit) {
 		http.Error(w, "an ancestry request needs an exact repository and two full commit ids of one format", http.StatusBadRequest)
 		return
 	}

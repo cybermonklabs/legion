@@ -6,14 +6,14 @@ import (
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	"github.com/sjawhar/envoy/dispatchsettings"
+	"github.com/sjawhar/envoy/internal/dispatch/searchbound"
 )
 
 func TestDispatchRerankerRequiresFederationAndCompleteInputs(t *testing.T) {
 	endpoint := pulumi.String("https://example.com")
 	deployment := pulumi.String("example-rerank")
 	timeout := "500ms"
-	zero, past := "0s", dispatchsettings.SearchStatementLimit.String()
+	zero, past := "0s", searchbound.Statement.String()
 	for _, tc := range []struct {
 		name string
 		args DispatchArgs

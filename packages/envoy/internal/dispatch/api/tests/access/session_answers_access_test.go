@@ -66,7 +66,6 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 			case ofNobody:
 				placeAnswersSessionNowhere(t, f)
 			case nowhere:
-				placeAnswersSessionNowhere(t, f)
 				tieAnswersSession(t, f)
 			}
 			read := func(t *testing.T, path string) *httptest.ResponseRecorder {
@@ -285,7 +284,7 @@ func TestSessionAnswersAtACutListOnlyWhatTheReaderMayRead(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{RecipientsByLookup: !session.recordedAtCommit})
+			rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{RecipientsAtCommit: session.recordedAtCommit})
 			issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Private publication", "The issue's spec.")
 			f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
 			testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")

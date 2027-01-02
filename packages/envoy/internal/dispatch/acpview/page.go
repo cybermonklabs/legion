@@ -101,6 +101,7 @@ type turnFrame struct {
 	Running   bool   `json:"running"`
 	TurnID    string `json:"turnId,omitempty"`
 	Stoppable bool   `json:"stoppable"`
+	Reason    string `json:"reason"`
 	Silent    bool   `json:"silent,omitempty"`
 }
 

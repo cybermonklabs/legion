@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type documentSearchTriggerFixture struct {
@@ -47,7 +46,6 @@ type documentSearchStored struct {
 
 func readDocumentSearchRow(t *testing.T, database *store.Store, artifactID string) (documentSearchStored, bool) {
 	t.Helper()
-	storetest.MakeVersionWords(t, database)
 	var row documentSearchStored
 	err := database.Pool.QueryRow(context.Background(), `
 		select number, created_at, (select array_agg(u.lexeme order by u.lexeme) from unnest(search) u)

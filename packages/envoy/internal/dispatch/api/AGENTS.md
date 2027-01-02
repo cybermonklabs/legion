@@ -62,7 +62,7 @@ If the route that takes its place does not exist yet, your feature is its first 
 
    - a list of a person's own things, without pages: `api/graph/route_api_v2_definitions+get.go`
 
-   - a list of things in projects: `api/issues/lists/route_api_v2_issues+get.go` for the row, and the block of code below for the read
+   - a list of things in projects: `api/issues/route_api_v2_issues+get.go` for the row, and the block of code below for the read
 
    - a change of one thing: `api/documents/route_api_v2_artifacts_{id}+patch.go`
 
@@ -84,7 +84,7 @@ If the route that takes its place does not exist yet, your feature is its first 
    The examples of a subject stand in files that carry its name, so for a route in `api/issues/` they are `module_issues.go` and `module_issues_test.go`.
 
    Begin with the request that works, since many other tests use it.
-   It has two places in the packages below `api/apitest/`: for a read a line of `ReadRowDrives`, in the `module_issues.go` that holds the others, and for each route a step of the tour, in the `routes_v2_tour_….go` that has the routes beside yours.
+   It has two places in `api/apitest/testserver/`: for a read a line of `ReadRowDrives` in `module_issues.go`, and for each route a step of the tour, in the `routes_v2_tour_….go` that has the routes beside yours.
    After that the failures name the list that misses your route, or print the command that writes the line; most lists are in `module_issues_test.go` of the package that failed.
    A text in an answer also needs a line in `plainTextFields` or `storedTextRegistry`, in `api/tests/issues/display_trees_routes_test.go`; `TestEachTextOfAReadHasATreeOrAReason` there says which.
 
@@ -110,13 +110,25 @@ People and agents can lack access to a project, and then it stays hidden from th
 
 - `SightPath`: the address names a thing, and somebody who may not see it gets the answer for a thing that does not exist.
   The server checks that by itself, once `ProjectOf` in the row says what the address names.
-  A new kind of thing in a project first needs its `ProjectPath` in `platform/routing/policy.go`, and its row and statement in `api/core/sightkit/sight.go` beside those of the results.
+  A new kind of thing in a project first needs its `ProjectPath` in `platform/routing/policy.go`, and its row and statement in `api/core/sight.go` beside those of the results.
 
 - `SightFiltered`: a list leaves out what its caller may not see, and its `total` does not count it.
 
 - `SightOwn`: the caller gets their own things alone, which the handler sees to.
 
 - `SightDeployment`: the answer is about the deployment, and holds nothing of a project.
+
+- `SightOwner`: the query or the JSON body names the one thing that the operation works on, which can be of several kinds, as `?issue=`, `?project=` or `?agent=`.
+  `Owner` in the policy says which keys those are and what each names, and the server does the rest before your handler runs (`api/usecases/owner_gate.go`):
+
+  - It refuses a request that names none of them or two, with `400 INVALID_INPUT`. With `OrNone` a request may name none.
+  - It refuses a key that was sent and is empty, also with `OrNone`: a client that has no owner leaves the key out.
+  - It answers one `404` for a thing that is not there and for one that the caller may not see. A session is never missing, since Dispatch cannot tell one that never existed from one that has gone.
+  - With `Scope: routing.ScopeOwner` it holds a write to the project of that thing, or to the session.
+
+  Your handler takes what was decided from `in.Owner()`, a method of the `routing.Chain` that its input embeds: the key, the id and the project.
+  A key with `HandlerChecks` is counted as one of them, and your handler judges each row that it gives.
+  This works only for an operation whose request Huma reads, so for a new address of `/api/v2`.
 
 - `SightOpenOnly`: only full members get an answer, and a restricted member gets `403`.
   The handler still leaves out the rows of a project that the caller does not see.

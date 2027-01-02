@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -17,7 +16,7 @@ import (
 // the role legion_dispatch_reader: Dispatch computes no flow number of its own, so each number its
 // Legion board shows is a column of one of these reads. Each read is
 // one project's, for one viewer (Scope), and reads its view by the sort key of the table under it.
-type Reader struct{ client *eventstoreaccess.Client }
+type Reader struct{ client *Client }
 
 // NewReader is a reader of the deployment's store as its read login, or nil where the deployment
 // configures no ClickHouse or no read login (Config.Reads): Dispatch then shows no flow number.
@@ -25,7 +24,7 @@ func NewReader(cfg Config) *Reader {
 	if !cfg.Reads() {
 		return nil
 	}
-	return &Reader{client: eventstoreaccess.NewClient(cfg.URL, cfg.Read)}
+	return &Reader{client: NewClient(cfg.URL, cfg.Read)}
 }
 
 // Scope is one project's read for one viewer: Visible is the viewer's projects as

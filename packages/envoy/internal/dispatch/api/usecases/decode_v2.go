@@ -66,12 +66,12 @@ func NewV2Decoder(route core.ApiRoute) (*V2Decoder, error) {
 		BodyType: reflect.TypeOf(route.Body.Type), BodyKind: route.Body.Kind,
 		Optional: route.Body.Optional, TextChecked: route.Body.TextChecked,
 		List: route.List, BodyLimit: route.BodyLimitForAPI(),
-		NoSession: route.NoSession, Sensitive: route.Body.Sensitive, Case: route.Ref.Entry && requestkit.RouteWrites(route), SwitchReads: route.SwitchReads,
+		NoSession: route.NoSession, HumaReads: route.HumaReads, Sensitive: route.Body.Sensitive, Case: route.Ref.Entry && requestkit.RouteWrites(route), SwitchReads: route.SwitchReads,
 	}, route)
 }
 
 func buildV2Decoder(key requestkit.V2DecoderKey, route core.ApiRoute) (*V2Decoder, error) {
-	query, err := core.V2QuerySchemaFor(key.QueryType)
+	query, err := route.QuerySchema()
 	if err != nil {
 		return nil, fmt.Errorf("its Query: %w", err)
 	}
@@ -169,6 +169,9 @@ func (s *Server) ReadV2Upload(decoder *V2Decoder, handler http.HandlerFunc) http
 	return func(w http.ResponseWriter, r *http.Request) {
 		decoded, err := decoder.ReadBody(r)
 		if err != nil {
+			if decoder.HumaReads {
+				core.DropKeyedAnswer(r.Context())
+			}
 			requestkit.Of(s.Server).WriteV2DecodeError(w, r, err)
 			return
 		}
@@ -177,6 +180,9 @@ func (s *Server) ReadV2Upload(decoder *V2Decoder, handler http.HandlerFunc) http
 }
 
 func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
+	if d.HumaReads {
+		return d.keepQuery(r), nil
+	}
 	given, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return r, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
@@ -224,6 +230,19 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 	return read, nil
 }
 
+// keepQuery keeps the query for the layers that look at it, where Huma reads the request: its refusal
+// of the query comes last, so that a caller without the right learns nothing of what the route takes.
+func (d *V2Decoder) keepQuery(r *http.Request) *http.Request {
+	given := r.URL.Query()
+	d.noteListQuery(r, given)
+	for _, field := range d.query.Fields {
+		if values := given[field.Key]; field.Comma && len(values) > 0 {
+			given[field.Key] = strings.Split(strings.Join(values, ","), ",")
+		}
+	}
+	return requestkit.WithDecodedV2(r, &core.V2Request{Values: given})
+}
+
 func (d *V2Decoder) DecodeAgain(r *http.Request) (*http.Request, error) {
 	read, decoded := core.DecodedV2(r)
 	again, err := d.ReadQuery(r)
@@ -242,7 +261,16 @@ func (d *V2Decoder) DecodeAgain(r *http.Request) (*http.Request, error) {
 func (d *V2Decoder) ReadBody(r *http.Request) (*http.Request, error) {
 	decoded := requestkit.HeldV2Request(r)
 	if d.Sensitive {
-		return r, nil
+		if !d.HumaReads {
+			return r, nil
+		}
+		data, err := d.readJSONBytes(r)
+		if err != nil {
+			return r, err
+		}
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		decoded.Raw, decoded.BodyRead = data, true
+		return requestkit.WithDecodedV2(r, decoded), nil
 	}
 	switch d.BodyKind {
 	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
@@ -295,6 +323,9 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 	if int64(len(data)) > d.BodyLimit.Bytes {
 		return nil, d.tooLarge
 	}
+	if d.HumaReads {
+		return d.keepBody(data)
+	}
 	typ, err := d.armOf(path, data)
 	if err != nil {
 		return nil, err
@@ -331,6 +362,22 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 	return decoded, nil
 }
 
+// keepBody reads data as Huma will read it, for the layers that look at the body.
+func (d *V2Decoder) keepBody(data []byte) (*core.V2Request, error) {
+	value := reflect.New(d.BodyType)
+	if len(data) == 0 {
+		return nil, core.Errorf(apicode.InvalidInput, "body: the request has none, and this operation takes one")
+	}
+	if err := routing.ReadJSON(data, value.Interface()); err != nil {
+		return nil, routing.RefuseBody(err)
+	}
+	decoded := &core.V2Request{BodyRead: true, Raw: data, Body: value.Elem().Interface()}
+	if err := json.Unmarshal(data, &decoded.Members); err != nil {
+		return nil, routing.RefuseBody(err)
+	}
+	return decoded, nil
+}
+
 func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, error) {
 	if d.BodyKind != routing.BodyStateUnion && d.BodyKind != routing.BodyKindUnion {
 		return d.BodyType, nil
@@ -363,8 +410,15 @@ func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, erro
 	return d.arms[kind], nil
 }
 
-var errMalformedUpload = core.Errorf(apicode.InvalidBody,
-	"invalid multipart body: the Content-Type names a boundary, each part starts with it and has its own headers, and the body ends with it")
+const malformedUpload = "invalid multipart body: the Content-Type names a boundary, each part starts with it and has its own headers, and the body ends with it"
+
+// formFault is the refusal of a form for its shape, in the code that the address has for a fault of its input.
+func (d *V2Decoder) formFault(format string, args ...any) error {
+	if d.HumaReads {
+		return core.Errorf(apicode.InvalidInput, format, args...)
+	}
+	return core.Errorf(apicode.InvalidBody, format, args...)
+}
 
 type uploadBody struct {
 	io.ReadCloser
@@ -423,7 +477,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	r.Body = upload
 	reader, err := r.MultipartReader()
 	if err != nil {
-		return errMalformedUpload
+		return d.formFault(malformedUpload)
 	}
 	form, err := reader.ReadForm(1 << 20)
 	if err == nil {
@@ -449,10 +503,9 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		case errors.As(err, &unread):
 			return core.UnreadableBody(r, err)
 		}
-		return errMalformedUpload
+		return d.formFault(malformedUpload)
 	}
-	body, err := requestkit.DecodeUploadForm(d.BodyType, form.Value)
-	if err != nil {
+	if err := d.readFields(form.Value, decoded); err != nil {
 		return err
 	}
 	declared := core.MembersDeclaredBy(d.BodyType)
@@ -474,14 +527,13 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		}
 		slog.DebugContext(r.Context(), "dispatch: upload fields the route does not declare were ignored", "route", r.Pattern, "fields", ignored)
 	}
-	decoded.Body = body
 	files := form.File[requestkit.UploadFilePart]
 	switch len(files) {
 	case 0:
 		return nil
 	case 1:
 	default:
-		return core.Errorf(apicode.InvalidBody, "an upload holds one %s part; this one holds %d", requestkit.UploadFilePart, len(files))
+		return d.formFault("an upload holds one %s part; this one holds %d", requestkit.UploadFilePart, len(files))
 	}
 	file, err := files[0].Open()
 	if err != nil {
@@ -496,6 +548,24 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content,
 		FilePicker: core.MarksFilePicker(form),
 	}
+	return nil
+}
+
+func (d *V2Decoder) readFields(values map[string][]string, decoded *core.V2Request) error {
+	if !d.HumaReads {
+		body, err := requestkit.DecodeUploadForm(d.BodyType, values)
+		decoded.Body = body
+		return err
+	}
+	fields, err := requestkit.FormAsJSON(d.BodyType, values)
+	if err != nil {
+		return err
+	}
+	read, err := d.keepBody(fields)
+	if err != nil {
+		return err
+	}
+	decoded.Body, decoded.Members, decoded.Raw = read.Body, read.Members, read.Raw
 	return nil
 }
 

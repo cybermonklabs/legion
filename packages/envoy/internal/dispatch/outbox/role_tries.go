@@ -76,7 +76,6 @@ func (s *chainSend) roleTry(now time.Time) *roleTry {
 // roleTries is the row of each copy for a role that the batch tried, with its try, and of each that it opened a try
 // for and did not try, with none: the record takes that opening back.
 func (d Deps) roleTries(event *batchEvent) []eventRecipient {
-	reachedByBatchAlone := event.reachedByBatchAlone()
 	var rows []eventRecipient
 	for _, send := range event.sends {
 		try := send.roleTry(d.now())
@@ -84,8 +83,7 @@ func (d Deps) roleTries(event *batchEvent) []eventRecipient {
 			continue
 		}
 		rows = append(rows, eventRecipient{
-			Kind: model.RecipientKindRole, Addressee: send.dest.role, Reason: send.dest.reason, Place: event.placeOf(send.dest),
-			Batched: reachedByBatchAlone(send.dest), try: try,
+			Kind: model.RecipientKindRole, Addressee: send.dest.role, Reason: send.dest.reason, Place: event.placeOf(send.dest), try: try,
 		})
 	}
 	return rows

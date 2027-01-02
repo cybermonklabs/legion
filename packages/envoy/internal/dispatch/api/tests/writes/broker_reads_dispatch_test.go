@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
@@ -15,6 +17,10 @@ func brokerIssuePath(issue string) string { return "/api/v2/issues/" + issue + "
 
 func brokerSpecPath(issue string) string {
 	return "/api/v2/issues/" + issue + "/artifacts?slug=spec&include=text"
+}
+
+func brokerListedSpecPath(issue string) string {
+	return "/api/v2/artifacts?issue=" + issue + "&slug=spec&include=text"
 }
 
 func brokerAskPath(ask string) string { return "/api/v2/asks/" + ask }
@@ -94,6 +100,63 @@ func TestDispatchAnswersTheJudgesReadsOfASpecAndAnAsk(t *testing.T) {
 	}
 	holdBrokerExchanges(t, "packages/envoy/internal/cipher/judge/testdata/spec-and-ask-answers.json",
 		append(exchanges, f.askExchange(t, allowed), f.askExchange(t, other))...)
+}
+
+type specRead struct {
+	Items []struct{ Slug, Kind, Markdown string }
+	Total int
+}
+
+// At each address of an issue's artifacts the judge reads the spec alone, by one query. A document whose
+// file name is spec is no spec, and an issue that holds none answers an empty list.
+func TestTheJudgesQueryIsHeldAtEachAddressOfAnIssuesArtifacts(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	const words = "The model may read this."
+	issue := func(project, title string, fields map[string]any) string {
+		return f.rig.Issue(t, project, title, fields)
+	}
+	specified := issue(apitest.BrokerTestProject, "A spec", map[string]any{"spec": "# Release\n\n" + words})
+	unspecified := issue(apitest.BrokerTestProject, "A document named spec", nil)
+	f.withoutSpec(t, unspecified)
+	uploaded := f.rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+unspecified+"/artifacts", map[string]string{"name": "notes.md", "content": words})
+	apitest.RequireTaken(t, "a document", uploaded, http.StatusCreated)
+	apitest.SeedExec(t, f.rig.Database, "name the document spec", `update artifacts set name = 'spec' where id = $1`,
+		apitest.DecodeBody[struct{ Artifact struct{ ID string } }](t, uploaded).Artifact.ID)
+	hidden := issue(apitest.PrivateTestProject, "A hidden spec", map[string]any{"spec": "# Hidden\n\nNo model reads this."})
+	f.rig.MakePrivate(t)
+	f.addMember(t, apitest.BrokerTestPerson)
+
+	for _, address := range []struct {
+		name  string
+		path  func(issue string) string
+		other []string
+	}{
+		{"GET /api/v2/issues/{key}/artifacts", brokerSpecPath, []string{"/api/v2/issues/" + specified + "/artifacts"}},
+		{"GET /api/v2/artifacts", brokerListedSpecPath, []string{
+			"/api/v2/artifacts", "/api/v2/artifacts?slug=spec&include=text", "/api/v2/artifacts?issue=&slug=spec&include=text",
+			"/api/v2/artifacts?project=" + apitest.BrokerTestProject + "&slug=spec&include=text",
+			brokerListedSpecPath(specified) + "&project=" + apitest.BrokerTestProject, brokerListedSpecPath(specified) + "&issue=" + unspecified,
+		}},
+	} {
+		if read := judgeFixtureRead[specRead](t, f, f.judge, address.path(specified)); read.Total != 1 || len(read.Items) != 1 ||
+			read.Items[0].Slug != "spec" || read.Items[0].Kind != "doc" || !strings.Contains(read.Items[0].Markdown, words) {
+			t.Errorf("%s answers the judge %+v, want the spec with its kind and its text", address.name, read)
+		}
+		person := apitest.DecodeBody[specRead](t, f.rig.AsPerson(t, http.MethodGet, address.path(unspecified), nil))
+		if judged := judgeFixtureRead[specRead](t, f, f.judge, address.path(unspecified)); person.Total != 1 || judged.Total != 0 || judged.Items == nil || len(judged.Items) != 0 {
+			t.Errorf("%s of an issue with a document named spec and no spec: a person reads %+v and the judge %+v, want the document and an empty list", address.name, person, judged)
+		}
+		for _, issue := range []string{hidden, apitest.MissingIssue} {
+			f.expectStatus(t, f.judge, http.MethodGet, address.path(issue), http.StatusNotFound)
+		}
+		for _, more := range []string{"limit=1", "include_deleted=true", "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano)), "include=blocks", "slug=notes-md"} {
+			address.other = append(address.other, address.path(specified)+"&"+more)
+		}
+		for _, other := range append(address.other, strings.Replace(address.path(specified), "slug=spec", "slug=notes-md", 1), strings.Replace(address.path(specified), "include=text", "include=blocks", 1)) {
+			f.expectStatus(t, f.judge, http.MethodGet, other, http.StatusUnauthorized)
+		}
+	}
 }
 
 func (f judgeDispatchFixture) withoutSpec(t *testing.T, issue string) {

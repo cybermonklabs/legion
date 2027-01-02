@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -173,7 +172,7 @@ const issueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority
 		       i.repo, i.due_date, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
 		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at`
 
-var issueListFilters = `where ` + issueListProjectFilter + issueListFilterTerms
+const issueListFilters = `where ` + issueListProjectFilter + issueListFilterTerms
 
 var issueListStoredFilters = strings.Replace(issueListFilters, IssueListPriorityFilter, issueListPriorityFilterStored, 1)
 
@@ -181,7 +180,7 @@ var issueListFiltersAtCut = strings.Replace(issueListFilters, IssueListOpenFilte
 
 const issueListFiltersParameters = 17
 
-var issueListFilterTerms = `
+const issueListFilterTerms = `
 		  and ` + IssueListStatusFilter + `
 		  and ` + issueListParentFilter + IssueListFilterTermsAfterParent
 
@@ -313,7 +312,7 @@ func NextParameters(last int) func() string {
 	}
 }
 
-var IssueListFilterTermsAfterParent = `
+const IssueListFilterTermsAfterParent = `
 		  and ` + issueListUpdatedFromFilter + `
 		  and ` + issueListLabelFilter + `
 		  and ` + IssueListOpenFilter + `
@@ -349,7 +348,7 @@ const (
 	issueListUpdatedToFilter = `($18::timestamptz is null or i.updated_at < $18)`
 )
 
-var issueListLabelFilter = `($5::text[] = '{}' or ` + labelfold.CarriesEvery("i.labels", "$5", "$16::text", "$17::text") + `)`
+const issueListLabelFilter = `($5::text[] = '{}' or (cardinality(i.labels) > 0 and translate(i.labels::text, $16::text, $17::text)::text[] @> $5))`
 
 const PriorityMembersLive = `join priority_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = m.priority_id
 			and live.state = '` + prioritystore.StateLive + `'`

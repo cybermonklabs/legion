@@ -29,25 +29,28 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitOff(t *testing.T) {
+const recipientOrderPrevious = "9e0815693078eba7e6fe1b0866ff832db26866f0"
+
+func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset(t *testing.T) {
 	t.Parallel()
 	builds := recipientOrderBuilds(t)
 	run := newRecipientOrderRun(t, builds)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
+	run.previousSends = true
 	run.process("previous-holder", previous)
 	recipientOrderPublisher(t, builds.database, previous)
-	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_RECIPIENTS_AT_COMMIT": "off"})
+	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{"DISPATCH_ROLES": "api"})
 	waitTwoBuildHealthy(t, current)
 	run.process("head-writer", current)
-	recipientOrderSetting(t, current, "off")
-	run.facts["recipients_at_commit"] = "off"
+	recipientOrderSetting(t, current, "")
+	run.facts["recipients_at_commit"] = "unset"
 
 	const routeA = "recipient-order-route-a"
 	const routeB = "recipient-order-route-b"
 	const follower = "recipient-order-follower"
 	project := uniqueProjectKey(t, "ROU")
-	current.createProject(t, project, "Recipients with the setting off")
+	current.createProject(t, project, "Recipients with the setting unset")
 	issue, _ := current.createIssueIn(t, project, "An old publisher reads the new writer's events", "The writer is a person.")
 	run.route(current, issue, "session:"+routeA)
 	ask := run.postID(current, "/api/v1/issues/"+issue+"/asks", map[string]any{
@@ -71,9 +74,9 @@ func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitOff(t *test
 	defer func() { _ = previous.Cmd.Process.Signal(syscall.SIGCONT) }()
 	recipientOrderStopProcess(t, previous)
 
-	firstID := run.postID(current, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The first comment with the setting off."})
+	firstID := run.postID(current, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The first comment with the setting unset."})
 	first := recipientOrderEventOf(t, builds.database, "comment.created", firstID)
-	secondID := run.postID(current, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The second comment with the setting off."})
+	secondID := run.postID(current, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The second comment with the setting unset."})
 	second := recipientOrderEventOf(t, builds.database, "comment.created", secondID)
 	run.send(current, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{
 		"selected": []string{"Keep them"}, "text": "Keep the drafts.", "expected_edited_at": nil,
@@ -142,6 +145,7 @@ func recipientOrderCommittedCopy(t *testing.T, reason string) {
 	run := newRecipientOrderRun(t, builds)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
+	run.previousSends = true
 	run.process("previous-holder", previous)
 	recipientOrderPublisher(t, builds.database, previous)
 	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{
@@ -478,12 +482,14 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	if copies := run.copies(before, later, contracts.LegacyAgentSubject(session)); len(copies) != 1 || copies[0].Sequence != acknowledged.Sequence {
 		run.productFatalf("stored later copy: e2 storage proof does not identify one exact session copy: %+v; observed %+v", copies, acknowledged)
 	}
-	topics := run.copies(before, earlier, earlier.topic())
-	if len(topics) != 1 {
-		run.productFatalf("topic count: e1 has %d copies on %s before the kill, want exactly one", len(topics), earlier.topic())
-	}
-	if first := min(acknowledged.Sequence, left[0].Sequence); topics[0].Sequence >= first {
-		run.productFatalf("destination order: e1 topic on %s stored at %d, want before the first session copy of e2 at %d", earlier.topic(), topics[0].Sequence, first)
+	for _, subject := range run.issueSubjects(earlier) {
+		topics := run.copies(before, earlier, subject)
+		if len(topics) != 1 {
+			run.productFatalf("topic count: e1 has %d copies on %s before the kill, want exactly one", len(topics), subject)
+		}
+		if topic, first := topics[0], min(acknowledged.Sequence, left[0].Sequence); topic.Sequence >= first {
+			run.productFatalf("destination order: e1 topic on %s stored at %d, want before the first session copy of e2 at %d", subject, topic.Sequence, first)
+		}
 	}
 	recipientOrderRequireUnrecorded(t, builds.database, earlier.ID, later.ID)
 	run.requireCommitRecipients(builds.database, earlier)
@@ -551,6 +557,8 @@ type recipientOrderRun struct {
 	storage   []recipientOrderStored
 	requests  []map[string]any
 	processes map[string]*dispatchProcess
+
+	previousSends bool
 }
 
 func recipientOrderBuilds(t *testing.T) *twoBuilds {
@@ -558,10 +566,10 @@ func recipientOrderBuilds(t *testing.T) *twoBuilds {
 	if runtime.GOOS != "linux" {
 		t.Fatal("schedule: recipient-order cases require Linux process stop witnesses")
 	}
-	if _, set := os.LookupEnv(rollbackFloorBuildVariable); !set {
-		t.Fatalf("schedule: %s is unset; the exact build %s is required", rollbackFloorBuildVariable, rollbackFloorRelease)
+	if _, set := os.LookupEnv(previousBuildVariable); !set {
+		t.Fatalf("schedule: %s is unset; the exact previous build %s is required", previousBuildVariable, recipientOrderPrevious)
 	}
-	return newTwoBuildsOf(t, openRollbackFloorBuild(t))
+	return newTwoBuildsOf(t, openPinnedBuild(t, previousBuildVariable, recipientOrderPrevious, "recipient-order previous release", "dedicated recipient-order fixture"))
 }
 
 func newRecipientOrderRun(t *testing.T, builds *twoBuilds) *recipientOrderRun {
@@ -771,7 +779,7 @@ func (r *recipientOrderRun) requireUnmarked(database *store.Store, ids ...int64)
 		r.t.Fatalf("schedule: read marks of events %v: %v", ids, err)
 	}
 	if marked != 0 {
-		r.productErrorf("recipient marking: %d marks on events %v of a writer that records none, want none", marked, ids)
+		r.productErrorf("recipient marking: %d marks on events %v with the setting unset, want none", marked, ids)
 	}
 }
 
@@ -782,7 +790,7 @@ func (r *recipientOrderRun) requireNoRecipientRows(database *store.Store, ids ..
 		r.t.Fatalf("schedule: read recipient rows of events %v: %v", ids, err)
 	}
 	if rows != 0 {
-		r.productErrorf("recipient rows: a writer that records none stored %d rows for events %v before publishing, want none", rows, ids)
+		r.productErrorf("recipient rows: unset writer stored %d rows for events %v before publishing, want none", rows, ids)
 	}
 }
 
@@ -793,7 +801,7 @@ func (r *recipientOrderRun) requireNoCommitRows(database *store.Store, ids ...in
 		r.t.Fatalf("schedule: read commit recipient rows of events %v: %v", ids, err)
 	}
 	if rows != 0 {
-		r.productErrorf("recipient rows: %d commit rows on events %v of a writer that records none, want none", rows, ids)
+		r.productErrorf("recipient rows: %d commit rows on events %v with the setting unset, want none", rows, ids)
 	}
 }
 
@@ -904,13 +912,17 @@ func (r *recipientOrderRun) copies(stored []recipientOrderStored, event recipien
 	return copies
 }
 
-func (e recipientOrderEvent) topic() string {
-	return contracts.DispatchIssueSubject(e.Project, e.Issue, e.Type)
+func (r *recipientOrderRun) issueSubjects(event recipientOrderEvent) []string {
+	subjects := []string{contracts.DispatchIssueSubject(event.Project, event.Issue, event.Type)}
+	if r.previousSends {
+		subjects = append(subjects, contracts.LegacyDispatchIssueSubject(event.Issue, event.Type))
+	}
+	return subjects
 }
 
 func (r *recipientOrderRun) subjects(stored []recipientOrderStored, event recipientOrderEvent, recipients ...string) {
 	r.t.Helper()
-	want := append([]string{event.topic()}, recipients...)
+	want := append(r.issueSubjects(event), recipients...)
 	var got []string
 	for _, copy := range r.copies(stored, event, "") {
 		got = append(got, copy.Subject)
@@ -924,17 +936,19 @@ func (r *recipientOrderRun) subjects(stored []recipientOrderStored, event recipi
 
 func (r *recipientOrderRun) topics(stored []recipientOrderStored, events ...recipientOrderEvent) {
 	r.t.Helper()
-	previous := uint64(0)
+	previous := map[int]uint64{}
 	for _, event := range events {
-		copies := r.copies(stored, event, event.topic())
-		if len(copies) != 1 {
-			r.productErrorf("topic count: event %d has %d actual copies on %s, want one", event.ID, len(copies), event.topic())
-			continue
+		for form, subject := range r.issueSubjects(event) {
+			copies := r.copies(stored, event, subject)
+			if len(copies) != 1 {
+				r.productErrorf("topic count: event %d has %d actual copies on %s, want one", event.ID, len(copies), subject)
+				continue
+			}
+			if copies[0].Sequence <= previous[form] {
+				r.productErrorf("topic order: event %d owner sequence %d stored at %d after %d on %s", event.ID, event.Seq, copies[0].Sequence, previous[form], subject)
+			}
+			previous[form] = copies[0].Sequence
 		}
-		if copies[0].Sequence <= previous {
-			r.productErrorf("topic order: event %d owner sequence %d stored at %d after %d on %s", event.ID, event.Seq, copies[0].Sequence, previous, event.topic())
-		}
-		previous = copies[0].Sequence
 	}
 }
 

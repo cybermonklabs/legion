@@ -42,17 +42,13 @@ const (
 	movesWrites, movesRequests = 5, 7
 )
 
-type oldSide struct {
+type moveStand struct {
+	*pathStand
 	admin    *nats.Conn
 	js       nats.JetStreamContext
 	listener *listenertest.Listener
-}
-
-type moveStand struct {
-	*pathStand
-	oldSide
-	signIn string
-	token  string
+	signIn   string
+	token    string
 
 	mu     sync.Mutex
 	movers map[string]*realMover
@@ -65,37 +61,24 @@ func newMoveStand(t *testing.T) *moveStand {
 	s := &moveStand{movers: map[string]*realMover{}}
 	s.pathStand = newPathStandOn(t, storetest.URL(t), pathBuild("7s"), testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})
 	s.start(t, []string{offersNative}, []string{offersNative})
-	s.oldSide = s.startOldSide(t, seed, listenertest.Options{})
 
-	service := httptest.NewServer(http.HandlerFunc(s.carry))
-	t.Cleanup(service.Close)
-	s.signIn, s.token = service.URL, filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(s.token, []byte(s.platformToken(t, pathMover)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
-
-func (s *pathStand) startOldSide(t *testing.T, seed string, options listenertest.Options) (side oldSide) {
-	t.Helper()
-	options.NATSURL, options.MachineID, options.Token, options.Unprovisioned = s.hub, livetest.Machine, movesClientToken, true
-	options.Env = append(options.Env, bus.NkeySeedEnvVar+"="+seed)
-	listenertest.Provision(t, s.hub, options.Env)
+	env := []string{bus.NkeySeedEnvVar + "=" + seed}
+	listenertest.Provision(t, s.hub, env)
 	admin, err := testnats.ConnectSeed(t, s.hub, seed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(admin.Close)
-	side.admin = admin
-	if side.js, err = admin.JetStream(testnats.MaxWait(t)); err != nil {
+	s.admin = admin
+	if s.js, err = admin.JetStream(testnats.MaxWait(t)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := side.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, Storage: nats.MemoryStorage}); err != nil {
+	if _, err := s.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatal(err)
 	}
-	side.listener = listenertest.Start(t, options)
+	s.listener = listenertest.Start(t, listenertest.Options{NATSURL: s.hub, MachineID: livetest.Machine, Token: movesClientToken, Env: env, Unprovisioned: true})
 	testwait.Until(t, "the listener to serve, with its own consumer", func() (string, bool) {
-		answer, err := http.Get(side.listener.URL + "/healthz")
+		answer, err := http.Get(s.listener.URL + "/healthz")
 		if err != nil {
 			return err.Error(), false
 		}
@@ -106,7 +89,14 @@ func (s *pathStand) startOldSide(t *testing.T, seed string, options listenertest
 		}
 		return answer.Status + ", " + health.Role, answer.StatusCode == http.StatusOK && health.Role == listenerwire.RoleActive
 	})
-	return side
+
+	service := httptest.NewServer(http.HandlerFunc(s.carry))
+	t.Cleanup(service.Close)
+	s.signIn, s.token = service.URL, filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(s.token, []byte(s.platformToken(t, pathMover)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
 func (s *moveStand) carry(w http.ResponseWriter, r *http.Request) {
@@ -228,30 +218,19 @@ func (r movesRegistered) elsewhere() bool {
 	return r.status == http.StatusServiceUnavailable && strings.Contains(r.body, `"path_elsewhere"`)
 }
 
-func (m *realMover) registers(t *testing.T, also ...string) movesRegistered {
-	t.Helper()
-	return m.registration(t, sharedCredential(), m.id, append([]string{m.follows}, also...)...)
-}
-
-func sharedCredential() http.Header {
-	return http.Header{"Authorization": {"Bearer " + movesClientToken}}
-}
-
-func (s oldSide) registerURL() string { return s.listener.URL + "/v1/interests/subscribe" }
-
-func (s oldSide) registration(t *testing.T, credential http.Header, session string, topics ...string) (answered movesRegistered) {
+func (m *realMover) registers(t *testing.T, also ...string) (answered movesRegistered) {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{
-		"session_id": session, "self_subscribed": true, "topics": topics, "delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
+		"session_id": m.id, "self_subscribed": true, "topics": append([]string{m.follows}, also...), "delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, s.registerURL(), bytes.NewReader(raw))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, m.listener.URL+"/v1/interests/subscribe", bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header = credential.Clone()
+	request.Header.Set("Authorization", "Bearer "+movesClientToken)
 	request.Header.Set("Content-Type", "application/json")
 	answer, err := http.DefaultClient.Do(request)
 	if err != nil {

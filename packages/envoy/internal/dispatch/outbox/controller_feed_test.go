@@ -195,8 +195,8 @@ func TestAMarkedFeedGoesByItsRowAndAnUnmarkedOneByTheLookupEachToTheControllerOn
 			rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 			rig.silent(t, feedTopic)
 			recv := rig.receiver(t, feedHolder)
-			if !written.marked {
-				rig.broker.LeaveRecipients()
+			if written.marked {
+				rig.broker.RecordRecipients()
 			}
 			event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
 			row := storetest.RecipientRow{Kind: model.RecipientKindRole, Addressee: feedRole, Reason: model.RecipientReasonController, Place: 1, AtCommit: written.marked}

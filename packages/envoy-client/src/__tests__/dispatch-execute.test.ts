@@ -133,7 +133,7 @@ function uploadPreflight(url: RequestInfo | URL, init?: RequestInit): Response |
       markdown: file === undefined ? markdown : Buffer.from(file, "base64").toString("utf8"),
     });
   }
-  if (listsArtifacts(target)) return artifactListAnswer(target, []);
+  if (listsArtifacts(target, init?.method)) return artifactListAnswer(target, []);
   return undefined;
 }
 
@@ -1215,7 +1215,7 @@ describe("executeDispatchTool", () => {
             primary_artifact_id: "artifact-spec",
           });
         }
-        if (listsArtifacts(target)) {
+        if (listsArtifacts(target, init?.method)) {
           const slug = target.searchParams.get("slug");
           return artifactListAnswer(
             target,
@@ -1224,9 +1224,9 @@ describe("executeDispatchTool", () => {
               : [{ id: `artifact-${target.searchParams.get("project")}-${slug}`, slug }]
           );
         }
-        if (target.pathname === "/api/v2/issues/DSP-41/artifacts" && init?.method === "POST") {
+        if (target.pathname === "/api/v2/artifacts" && init?.method === "POST") {
           return response(
-            routeAnswer("POST /api/v2/issues/{key}/artifacts", {
+            routeAnswer("POST /api/v2/artifacts", {
               artifact: {
                 id: "artifact-shot",
                 issue_key: "DSP-41",
@@ -15936,7 +15936,7 @@ describe("executeDispatchTool", () => {
       "dispatch_artifact",
       "project",
       { project: "CORE", name: "runbook.md", content: "# Runbook\n" },
-      "/api/v2/projects/CORE/artifacts",
+      "/api/v2/artifacts",
       true,
     ],
     [
@@ -16043,10 +16043,10 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const request = new URL(String(url));
       paths.push(request.pathname);
-      if (listsArtifacts(request)) {
+      if (listsArtifacts(request, init?.method)) {
         return artifactListAnswer(request, tool === "dispatch_artifact" ? [] : [artifact]);
       }
-      if (request.pathname === "/api/v2/projects/CORE/artifacts") {
+      if (request.pathname === "/api/v2/artifacts") {
         return response({ artifact, version: { number: 1 } });
       }
       if (request.pathname === "/api/v2/markdown-round-trips") {
@@ -16303,9 +16303,9 @@ describe("executeDispatchTool", () => {
       if (preflight !== undefined) return preflight;
       const request = { url: String(url), init: init ?? {} };
       requests.push(request);
-      if (new URL(request.url).pathname === "/api/v2/issues/DSP-42/artifacts") {
+      if (new URL(request.url).pathname === "/api/v2/artifacts") {
         return response(
-          routeAnswer("POST /api/v2/issues/{key}/artifacts", {
+          routeAnswer("POST /api/v2/artifacts", {
             artifact: {
               id: "artifact-42",
               issue_key: "DSP-42",
@@ -16364,7 +16364,7 @@ describe("executeDispatchTool", () => {
         requests.push(`${init?.method ?? "GET"} ${pathname}`);
         const preflight = uploadPreflight(url, init);
         if (preflight !== undefined) return preflight;
-        if (pathname !== "/api/v2/issues/DSP-42/artifacts") {
+        if (pathname !== "/api/v2/artifacts") {
           throw new Error(`unexpected request: ${pathname}`);
         }
         const raw = new Uint8Array(await new Response(init?.body).arrayBuffer());
@@ -16669,7 +16669,7 @@ describe("executeDispatchTool", () => {
       const request = { url: String(url), init: init ?? {} };
       requests.push(request);
       return response(
-        routeAnswer("POST /api/v2/issues/{key}/artifacts", {
+        routeAnswer("POST /api/v2/artifacts", {
           artifact: { id: "artifact-42", issue_key: "DSP-42", name: "spec.md", slug: "spec-md" },
           version: { number: 1 },
         })
@@ -16709,7 +16709,7 @@ describe("executeDispatchTool", () => {
         if (preflight !== undefined) return preflight;
         requests.push(init ?? {});
         return response(
-          routeAnswer("POST /api/v2/issues/{key}/artifacts", {
+          routeAnswer("POST /api/v2/artifacts", {
             artifact: { id: "artifact-42", issue_key: "DSP-42", name: "spec.md", slug: "spec-md" },
             version: { number: 2 },
           })
@@ -16789,7 +16789,7 @@ describe("executeDispatchTool", () => {
         current: { document: "sha256:live-spec", blocks: [], version: 7 },
       })
     );
-    expect(uploads).toEqual([expect.stringMatching(/\/api\/v2\/issues\/DSP-42\/artifacts$/)]);
+    expect(uploads).toEqual(["http://dispatch.test/api/v2/artifacts?issue=DSP-42"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -17075,8 +17075,8 @@ describe("executeDispatchTool", () => {
       if (pathname === "/api/v2/markdown-round-trips") {
         return response({ markdown: "" });
       }
-      if (listsArtifacts(target)) return artifactListAnswer(target, [held]);
-      if (pathname === "/api/v2/issues/DSP-42/artifacts") {
+      if (listsArtifacts(target, init?.method)) return artifactListAnswer(target, [held]);
+      if (pathname === "/api/v2/artifacts") {
         posts.push(JSON.parse(String(init?.body)));
         return response({ code: "ARTIFACT_INPUT", error: refusal }, 400);
       }
@@ -17175,7 +17175,7 @@ describe("executeDispatchTool", () => {
       if (pathname === "/api/v2/markdown-round-trips") {
         return response({ markdown: JSON.parse(String(init?.body)).markdown });
       }
-      if (listsArtifacts(target)) {
+      if (listsArtifacts(target, init?.method)) {
         return artifactListAnswer(target, [
           { id: "artifact-plan", slug: "plan-md", name: "plan.md", kind: "doc", versions: [] },
         ]);
@@ -17183,7 +17183,7 @@ describe("executeDispatchTool", () => {
       if (textReadOf(url) === "artifact-plan") {
         return response({ markdown: "# Old plan\n", version: 2, token: "sha256:old-plan" });
       }
-      if (pathname === "/api/v2/issues/DSP-42/artifacts" && init?.method === "POST") {
+      if (pathname === "/api/v2/artifacts" && init?.method === "POST") {
         posts.push(pathname);
         return response({
           artifact: { id: "artifact-plan", issue_key: "DSP-42", name: "plan.md", slug: "plan-md" },
@@ -17205,7 +17205,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toContain("Uploaded plan.md as version 3");
-    expect(posts).toEqual(["/api/v2/issues/DSP-42/artifacts"]);
+    expect(posts).toEqual(["/api/v2/artifacts"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -17384,8 +17384,8 @@ describe("executeDispatchTool", () => {
       const target = new URL(String(url));
       const { pathname } = target;
       if (pathname === "/api/v2/markdown-round-trips") return response({ markdown: stored });
-      if (listsArtifacts(target)) return artifactListAnswer(target, []);
-      if (pathname === "/api/v2/issues/DSP-42/artifacts") {
+      if (listsArtifacts(target, init?.method)) return artifactListAnswer(target, []);
+      if (pathname === "/api/v2/artifacts") {
         posts.push(JSON.parse(String(init?.body)));
         return response({
           artifact: {
@@ -17953,7 +17953,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
       const { pathname } = target;
-      if (listsArtifacts(target)) {
+      if (listsArtifacts(target, init?.method)) {
         return artifactListAnswer(target, []);
       }
       if (pathname === "/api/v2/markdown-round-trips") {
@@ -17988,10 +17988,10 @@ describe("executeDispatchTool", () => {
     "uploads when the round trip answers %i, which says the route is absent",
     async (status, code, error) => {
       const posts: string[] = [];
-      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
         const { pathname } = target;
-        if (listsArtifacts(target)) {
+        if (listsArtifacts(target, init?.method)) {
           return artifactListAnswer(target, []);
         }
         if (pathname === "/api/v2/markdown-round-trips") return response({ error, code }, status);
@@ -18016,17 +18016,17 @@ describe("executeDispatchTool", () => {
       });
 
       expect(result.text).toContain("Uploaded notes.md as version 1");
-      expect(posts).toEqual(["/api/v2/issues/DSP-42/artifacts"]);
+      expect(posts).toEqual(["/api/v2/artifacts"]);
     }
   );
 
   test("uploads when the round trip answers a 503 and then no route, which says the route is absent", async () => {
     const posts: string[] = [];
     let trips = 0;
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+    const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
       const { pathname } = target;
-      if (listsArtifacts(target)) {
+      if (listsArtifacts(target, init?.method)) {
         return artifactListAnswer(target, []);
       }
       if (pathname === "/api/v2/markdown-round-trips") {
@@ -18063,7 +18063,7 @@ describe("executeDispatchTool", () => {
 
     expect(trips).toBeGreaterThan(2);
     expect(result.text).toContain("Uploaded notes.md as version 1");
-    expect(posts).toEqual(["/api/v2/issues/DSP-42/artifacts"]);
+    expect(posts).toEqual(["/api/v2/artifacts"]);
   });
 
   test.each([
@@ -18436,7 +18436,7 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual([
       "/api/v2/markdown-round-trips",
       "/api/v2/artifacts",
-      "/api/v2/issues/DSP-42/artifacts",
+      "/api/v2/artifacts",
     ]);
   });
 

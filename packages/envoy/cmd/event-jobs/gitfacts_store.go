@@ -4,15 +4,15 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 type clickhouseGitStore struct {
-	client      *eventstoreaccess.Client
+	client      *telemetry.Client
 	mergeQuorum int
 }
 
-func newClickhouseGitStore(ctx context.Context, endpoint string, login eventstoreaccess.Login) (*clickhouseGitStore, error) {
+func newClickhouseGitStore(ctx context.Context, endpoint string, login telemetry.Login) (*clickhouseGitStore, error) {
 	pinned, err := newClickhouseCodeStore(ctx, endpoint, login)
 	if err != nil {
 		return nil, err
