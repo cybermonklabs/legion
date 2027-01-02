@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The published document of Dispatch's API says more about the priorities. `GET /api/v2/openapi.json`
+  gives the bounds of a priority's title and id, says what a list answers in each of its members, and
+  says what an edit's `expected` is compared with. `GET /api/v1/openapi.json` gives the bounds of a
+  priority's title in `PATCH /api/v1/priorities/{id}`. The server refused by those bounds before, and
+  no answer changes.
+time: 2027-01-02T02:10:00Z
+custom:
+  Issue: INFRA-7486
