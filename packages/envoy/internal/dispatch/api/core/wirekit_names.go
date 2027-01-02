@@ -210,6 +210,7 @@ var (
 	ReasonMissingRefusal           = wirekit.ReasonMissingRefusal
 	RefPrefixAmbiguousRefusal      = wirekit.RefPrefixAmbiguousRefusal
 	RequestKeyPattern              = wirekit.RequestKeyPattern
+	RequirementIsANodeRefusal      = wirekit.RequirementIsANodeRefusal
 	RetiredDecisionsWrittenRefusal = wirekit.RetiredDecisionsWrittenRefusal
 	RetiredDocumentWrittenRefusal  = wirekit.RetiredDocumentWrittenRefusal
 	RouteDescriptionNumbers        = wirekit.RouteDescriptionNumbers

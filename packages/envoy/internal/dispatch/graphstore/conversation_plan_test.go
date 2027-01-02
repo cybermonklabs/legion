@@ -183,6 +183,7 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		{"checksUnservedSQL", explaintest.Statement{SQL: checksUnservedSQL, Args: []any{[]string{probeCheck}}}, []string{"t.from_id = key.id", "s.from_id = key.id"}, false},
 		{"NodeRevisionSQL", explaintest.Statement{SQL: `select ` + NodeRevisionSQL("$1::text", "$2::text"), Args: checkKey}, []string{"revision.from_id = $2::text"}, false},
 		{"CurrentValuesSQL", explaintest.Statement{SQL: CurrentValuesSQL, Args: checkKey}, []string{"t.from_id = $2"}, false},
+		{"RequirementsAsNodesSQL", explaintest.Statement{SQL: `select ` + RequirementsAsNodesSQL("$1::text"), Args: []any{conversationPlanProbe}}, []string{"t.from_id = $1::text"}, false},
 		{"NewestWritersSQL", explaintest.Statement{SQL: NewestWritersSQL, Args: []any{KindCheck, probeCheck, []string{AttributeText, TupleServes}}}, []string{"t.from_id = $2"}, false},
 		{"conversationHeldSQL", explaintest.Statement{SQL: conversationHeldSQL, Args: keys}, []string{"o.from_id = key.id", "s.from_id = key.id"}, false},
 		{"conversationShapeSQL", explaintest.Statement{SQL: conversationShapeSQL, Args: keys}, []string{"t.from_id = key.id"}, false},

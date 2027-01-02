@@ -469,6 +469,9 @@ func refuseWrittenBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree
 	if err := refuseCICheckBlocks(ctx, tx, artifactID, tree, introduced); err != nil {
 		return err
 	}
+	if err := refuseRequirementBlocks(ctx, tx, artifactID, tree, prior); err != nil {
+		return err
+	}
 	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, prior); err != nil {
 		return err
 	}

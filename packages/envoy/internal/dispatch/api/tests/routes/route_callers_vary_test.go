@@ -148,6 +148,7 @@ var callerValueChecks = []callerValueCheck{
 		}},
 	{code: apicode.SettleNotPermitted, check: "settleNodeFrom (maySettle)",
 		value: "the proposal the path names", why: "a caller who is not a person settles only a proposal whose stored author it proves",
+		mounts:  []string{"POST /api/v1/issues/{key}/nodes/{id}/settle", "PUT /api/v2/issues/{key}/nodes/{id}/state"},
 		witness: callerMounted{mount: "POST /api/v1/issues/{key}/nodes/{id}/settle"},
 		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)
@@ -508,6 +509,19 @@ var callerHandlerChecks = []callerHandlerCheck{
 			v.Exec(t, `update check_ins set session_id = $2 where issue_key = $1 and state <> 'removed'`,
 				v.mount.PathValue(built.Send.Target, "{key}"), v.credentialActor(t, built).ID)
 			return v.Send(t, built.Send, built.Target)
+		}},
+	{code: apicode.SettleNotPermitted, check: "the mark's hold of its writer to a credential that holds approve (markRequirementsAsNodes)",
+		why:     "the signed-in rule admits every credential that resolves, and only the handler reads whether the credential holds approve, as a person's own act does",
+		mounts:  []string{"POST /api/v2/issues/{key}/requirements-as-nodes"},
+		witness: callerMounted{mount: "POST /api/v2/issues/{key}/requirements-as-nodes"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			at := slices.IndexFunc(capturedCallers, func(kind capturedCaller) bool { return kind.id == "cookie" })
+			if at < 0 {
+				t.Fatalf("no signed-in browser caller for the admission control of %s", v.mount.Name())
+			}
+			v.kind = capturedCallers[at]
+			built := v.fresh(t)
+			return v.Send(t, built.send, built.target)
 		}},
 }
 

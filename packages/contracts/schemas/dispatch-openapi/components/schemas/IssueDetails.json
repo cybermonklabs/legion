@@ -257,6 +257,9 @@
         "string"
       ]
     },
+    "requirements_as_nodes": {
+      "type": "boolean"
+    },
     "resolved_priority": {
       "type": [
         "null",
@@ -354,6 +357,7 @@
     "last_seen",
     "takeable_at",
     "progress",
+    "requirements_as_nodes",
     "artifacts",
     "open_asks",
     "children",

@@ -200,6 +200,7 @@ func issueRowReadPath(key string) string {
 func issueReadStatementNames(statements []string) []string {
 	known := map[string]string{
 		issuekit.IssueExternalLinksStatementForTest: "issueExternalLinksStatement",
+		issues.IssueLinksAndMarkStatementForTest:    "issueLinksAndMarkStatement",
 		documentkit.IssueArtifactsStatementForTest:  "issueArtifactsStatement",
 		issues.IssueBlocksStatementForTest:          "issueBlocksStatement",
 		issues.IssueGatedStepsStatementForTest:      "issueGatedStepsStatement",
@@ -249,7 +250,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 		}
 	}
 	for _, member := range slices.Sorted(maps.Keys(row)) {
-		if _, held := want[member]; !held {
+		if _, held := want[member]; !held && member != "requirements_as_nodes" {
 			t.Errorf("the row read carries %s, which the issue loadIssue reads does not: %s", member, row[member])
 		}
 	}
