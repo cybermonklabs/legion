@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The launcher takes Oh My Pi's own lock before it makes the session tables that both use. On an
+  empty session database, a Claude Code agent and an Oh My Pi agent that started together could make
+  the tables at the same time, and the first start of one of them failed with "the session database
+  could not be opened: duplicate key value violates unique constraint".
+time: 2027-01-02T11:57:07Z
+custom:
+  Issue: INFRA-8609

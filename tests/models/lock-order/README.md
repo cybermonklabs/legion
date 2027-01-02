@@ -28,7 +28,7 @@ Paths are below `packages/daemon/internal/`.
 | `barrier` | Project | Shared with tree keys, or exclusive without them | `legion_take_trees`, `legion_take_exclusive` (`store/migrations/20261212082621_tree_locks.up.sql`) |
 | `tree` | Tree | Exclusive | `legion_take_trees` |
 | `admission` | One for the database | Exclusive | `LockAdmission`, `store/scoped.go` |
-| `pull_request` to `session_evidence_table` | One check | Exclusive | `platform/pg/locks.go`. For `pull_request`, `legion_take_pull_request_keys` in the migrations, which no Go code calls yet |
+| `pull_request` to `ohmypi_session_tables` | One check | Exclusive | `platform/pg/locks.go`. For `pull_request`, `legion_take_pull_request_keys` in the migrations, which no Go code calls yet |
 | `outbox row` | Row | Exclusive | `ClaimRow`, `record/store_outbox_leases.go`; `DropCatchUps`, `record/store_outbox_catchups.go` |
 | `selected_claims.owner` | Project token | Exclusive | `LockSelectedClaimTokens`, `record/selected_claims.go` |
 
@@ -179,7 +179,7 @@ bazel test //packages/daemon/internal/platform/pg/lockorder:lockorder_test
 ```
 
 The first target runs the `ci` depth.
-TLC goes through every state of the pairs: 26,001 states.
+TLC goes through every state of the pairs: 26,925 states.
 The simulation draws seeded behaviours.
 The `stage` of each fault in `manifest.json` names which of the two looks for it.
 TLC looks for the faults that the simulation can miss in 2,000 samples.
