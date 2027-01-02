@@ -192,6 +192,20 @@ func TestOnlyCopiesOfASmallMarkAreCountedApart(t *testing.T) {
 	}
 }
 
+func TestOnlyAMarkNamedAsTheEditorNamesItCountsAsACopy(t *testing.T) {
+	t.Parallel()
+	for name, copied := range map[string]bool{
+		"proofAuthored": true, "proofAuthored--AbCd+/1=": true, "proofComment--AbCdEf12": true,
+		"proofAuthored--AbCdEf123": false, "proofAuthored--": false, "proofAuthored--AbCdEf12--AbCdEf12": false, "link": false,
+	} {
+		for _, value := range []any{nil, map[string]any{"by": "user:alice"}} {
+			if got := repeats(name, value); got != copied {
+				t.Errorf("the mark %q with %v counts as a copy: %t, want %t", name, value, got, copied)
+			}
+		}
+	}
+}
+
 func TestTheIDsOfManyBlocksAreNotCountedAsHiddenContent(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

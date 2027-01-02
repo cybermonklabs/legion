@@ -1,21 +1,24 @@
 kind: Changed
 body: |-
-  Dispatch holds a browser's edit to the size limit of a document, as it holds an API write. An edit
-  that takes the text past 1 MiB, or that makes a longer text longer still, is refused with 4413
-  `DOC_TOO_LARGE`, and the refused insertion does not enter the saved text. A deletion, a
-  replacement that is no longer and a move still pass, and small edits pass until the text is 64 KiB
-  past the limit. What the text does not show, such as the marks of authors, has a limit of its own:
-  1 MiB in one edit. Where one edit writes the same author's or comment's mark in many places, the
-  mark counts once there; its further copies and the ids of blocks may take 12 MiB. So a person can
-  undo the deletion of a document with about 25,000 short formatted paragraphs, and can comment on
-  all of it or make it bold. The page says that the edit was not saved, keeps it in the browser and
-  links to it while the browser keeps it. The Verification and Plan tabs now say so for each edit
-  that Dispatch refuses, as the Spec tab does. A page of an earlier build gets
-  `DOC_UPDATE_REFUSED`, which it already keeps without sending the edit again. An edit that brings
-  an object with a field whose name is empty is refused with `DOC_UPDATE_REFUSED` too. A page's
-  message that needs too much work at once is refused in the same way, such as one that changes a
-  word in each of more than about 13,000 paragraphs. The page keeps that edit in the browser, and
-  what the person types after it is saved.
+  Dispatch holds a browser's edit to the size limit of a document, as it holds an API write. An
+  edit that takes the text past 1 MiB, or that makes a longer text longer still, is refused with
+  4413 `DOC_TOO_LARGE`, and the refused insertion does not enter the saved text. A deletion, a
+  replacement that is no longer and a move still pass, and small edits pass until the text is 64
+  KiB past the limit. What the text does not show, such as the marks of authors, has a limit of
+  its own: 1 MiB in one edit. Where one edit writes the same author's or comment's mark in many
+  places, the mark counts once there; its further copies and the ids of blocks may take 12 MiB. So
+  a person can undo the deletion of a document with about 25,000 short formatted paragraphs, and
+  can comment on all of it or make it bold. The page says that the edit was not saved, keeps it in
+  the browser and links to it while the browser keeps it. The Verification and Plan tabs now say
+  so for each edit that Dispatch refuses, and for one that it has not confirmed after 30 seconds,
+  as the Spec tab does. A page of an earlier build gets `DOC_UPDATE_REFUSED`, which it already
+  keeps without sending the edit again. An edit that brings an object with a field whose name is
+  empty is refused with `DOC_UPDATE_REFUSED` too. A page's message that needs too much work at
+  once is refused in the same way, such as one that changes a word in each of more than about
+  13,000 paragraphs. The page keeps that edit in the browser, and what the person types after it
+  is saved. A message of that kind that only deletes is not refused: the page keeps the deletion,
+  shows that Dispatch has not confirmed it, and sends it again when it connects again. An edit
+  that waits for an earlier edit still lands without the size check in this version.
 time: 2026-12-29T09:45:00Z
 custom:
   Issue: document-edit-size

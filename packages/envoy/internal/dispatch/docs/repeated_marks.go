@@ -39,7 +39,7 @@ func repeatedMark(item crdt.InsertedItem) *crdt.ContentFormat {
 const maxRepeatedMarkBytes = 1 << 10
 
 func repeats(mark string, value any) bool {
-	switch markType(mark) {
+	switch pmdoc.MarkTypeOf(mark) {
 	case "proofAuthored", string(MarkComment):
 	default:
 		return false
