@@ -16,7 +16,7 @@ type FollowToolEnd = { readonly answer: unknown } | { readonly refusal: string }
 export interface FollowHost {
   readonly session: string;
   call(tool: string, args: Readonly<Record<string, unknown>>): Promise<FollowToolEnd>;
-  listed(): readonly string[];
+  listed(): readonly string[] | Promise<readonly string[]>;
   close(): Promise<void>;
 }
 
@@ -137,12 +137,12 @@ export function followAnswersConformance(
           }
           for (const step of steps({ inbox: legacyAgentSubject(host.session) })) {
             const { tool, topics, end } = step;
-            const listed = host.listed();
+            const listed = await host.listed();
             expect(await host.call(tool, topics === undefined ? {} : { topics })).toEqual(end);
             if (step.listed !== undefined) {
-              expect(inOrder(host.listed())).toEqual(inOrder(step.listed));
+              expect(inOrder(await host.listed())).toEqual(inOrder(step.listed));
             }
-            if ("refusal" in end) expect(host.listed()).toEqual(listed);
+            if ("refusal" in end) expect(await host.listed()).toEqual(listed);
           }
         } finally {
           await host.close();

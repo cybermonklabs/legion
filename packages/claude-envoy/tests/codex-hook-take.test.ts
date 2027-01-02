@@ -43,21 +43,12 @@ import {
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { hostFileSteps } from "../src/host-file-records"
-import {
-  completeCodexHookNews,
-  confirmCodexHookTake,
-  prepareCodexHookNews,
-  readCodexPhaseNews,
-  releaseCodexHookTake,
-} from "../src/legion/codex-phase-news"
 import { procStat } from "../src/session-identity"
 import { StartupDeferral } from "../src/startup-deferral"
 import { codexDelivery, settleAlone, takesOf } from "./codex-delivery-options"
 import {
   codexConversations,
   hookContextRow,
-  inputRows,
-  MANAGED_ROLE,
   type RolloutRow,
   TOOL_USE,
   toolCallRow,
@@ -1021,207 +1012,59 @@ test("a later delivery clears the notes of a row that was already found", async 
   }
 })
 
-test.each([
-  ["a session", false],
-  ["a managed worker", true],
-] as const)(
-  "a person's message to %s whose hook ended without its note reaches the running turn at the next tool step",
-  async (_session, managed) => {
-    const run = openConversation(THREAD, { managed })
-    const journal = run.rollout({ made: 1 })
-    journal.append(turnStarted, toolCallRow())
-    const env = managed ? run.managedRole(journal) : {}
-    await run.start(journal, { env })
-    const sent = run.send(run.person("019c0000-0000-7000-8000-000000000001", "Ship it."))
-    expect(await run.postToolUse(env)).toContain("Ship it.")
-    rmSync(join(codexInboxDirectory(run.state, THREAD), "finished"), { recursive: true })
-    const context = await run.postToolUse(env)
-    expect(context.split("Ship it.")).toHaveLength(2)
-    journal.append(hookContextRow(context))
-    await run.until("the shown message's answer", () => sent.answers().includes("done"))
-    expect(run.queuedRuns()).toBe(0)
-    expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
-  },
-)
-
-async function managedConversation() {
-  const run = openConversation(THREAD, { managed: true })
+test("a person's message whose hook ended without its note reaches the running turn at the next tool step", async () => {
+  const run = openConversation(THREAD)
   const journal = run.rollout({ made: 1 })
   journal.append(turnStarted, toolCallRow())
-  const queue = run.nativeQueue()
-  const env = { ...run.managedRole(journal), ...queue }
-  await run.start(journal, { env })
-  const message = run.person("019c0000-0000-7000-8000-000000000001", "Ship it.")
-  const source = {
-    home: run.home,
-    sessionID: THREAD,
-    claimToken: MANAGED_ROLE,
-    generation: 1,
-    retryLockedUntil: new AbortController().signal,
-  }
-  return { run, journal, queue, env, message, source }
-}
-
-test("a managed worker's message whose hook moved it after a new lifecycle released its reservation reaches the running turn at the next tool step", async () => {
-  const { run, journal, env, message, source } = await managedConversation()
-  const sent = run.send(message)
-  await run.until("the message to wait for a hook", () => run.waiting() === 1)
-  const inbox = codexInboxDirectory(run.state, THREAD)
-  const reservation = crypto.randomUUID()
-  const taken = await takeInbox(inbox, "hook", HOOK_CONTEXT_MAX_BYTES, async (name) => {
-    expect(
-      await prepareCodexHookNews(source, inbox, name, {
-        messageId: "019c0000-0000-7000-8000-000000000001",
-        turnId: TURN,
-        reservation,
-      }),
-    ).toBe(true)
-    await noteHookTake(inbox, name, {
-      id: crypto.randomUUID(),
-      hook: processes.ended,
-      codex: processes.running,
-      turnId: TURN,
-      toolUseId: TOOL_USE,
-    })
-    await releaseCodexHookTake(source, inbox, name, reservation)
-  })
-  expect(taken).toHaveLength(1)
-
-  const context = await run.postToolUse(env)
+  await run.start(journal)
+  const sent = run.send(run.person("019c0000-0000-7000-8000-000000000001", "Ship it."))
+  expect(await run.postToolUse()).toContain("Ship it.")
+  rmSync(join(codexInboxDirectory(run.state, THREAD), "finished"), { recursive: true })
+  const context = await run.postToolUse()
   expect(context.split("Ship it.")).toHaveLength(2)
   journal.append(hookContextRow(context))
-  await run.until("the shown message's answer", () => sent.answers().includes("done"))
+  await run.until("the shown message's answer", () => sent.isHandled())
+  expect(run.queuedRuns()).toBe(0)
   expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
 })
 
-test.each([
-  ["the turn", false],
-  ["a restart of Envoy in the next generation", true],
-] as const)(
-  "a managed worker's message whose hook Codex reported, but whose row it never wrote, shows once after %s",
-  async (_, isRestarted) => {
-    const { run, journal, queue, env, message, source } = await managedConversation()
-    run.send(message)
-    expect(await run.postToolUse(env)).toContain("Ship it.")
-    const [news] = (await readCodexPhaseNews(source, true)).hooks
-    if (news === undefined) throw new Error("the hook kept no news of its take")
-    expect(await confirmCodexHookTake(source, news)).toBe(true)
-    await completeCodexHookNews(source, news)
-    if (isRestarted) await run.kill()
-    journal.append(turnEnded)
-    if (isRestarted) {
-      await run.start(journal, { env: { ...run.managedRole(journal, 2), ...queue } })
-      run.send(message)
-    }
-    const again = await run.nextNativeRun()
-    expect(again.message).toBe(`Ship it.\n${MAY_BE_A_REPEAT}`)
-    journal.append(...inputRows(again.message, again.clientId))
-    await run.kill()
+const REFUSED_ANSWER = "Dispatch did not store the outcome of this command"
 
-    await run.start(journal, { env: { ...run.managedRole(journal, 3), ...queue } })
-    expect(await run.relay(message)).toBe("done")
-    run.send(run.person("019c0000-0000-7000-8000-000000000002", "Tag it."))
-    expect((await run.nextNativeRun()).message).toContain("Tag it.")
-    expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
-  },
-)
+async function withRefusedAnswer() {
+  const run = openConversation(THREAD)
+  const journal = run.rollout({ made: 1 })
+  journal.append(turnStarted, toolCallRow())
+  run.dispatch.refusesReplies = { status: 403, code: "FORBIDDEN" }
+  await run.start(journal)
+  run.send(run.person("019c0000-0000-7000-8000-000000000001", "/compact"))
+  return { run, journal }
+}
 
-test.each([
-  ["after the turn's end, as from a tool inside a script", [turnStarted], true],
-  ["just before its process is killed", [turnStarted, toolCallRow()], false],
-] as const)(
-  "a managed worker's message whose row comes %s shows once over the next generation",
-  async (_, begun, isLate) => {
-    const run = openConversation(THREAD, { managed: true })
-    const journal = run.rollout({ made: 1 })
-    journal.append(...begun)
-    const queue = run.nativeQueue()
-    const env = { ...run.managedRole(journal), ...queue }
-    await run.start(journal, { env })
-    const message = run.person("019c0000-0000-7000-8000-000000000001", "Ship it.")
-    const sent = run.send(message)
-    const context = await run.postToolUse(env)
-    expect(context).toContain("Ship it.")
-    if (isLate) {
-      journal.append(turnEnded, hookContextRow(context))
-      await run.until("the answer by the late row", () => sent.answers().includes("done"))
-    } else journal.append(hookContextRow(context), turnEnded)
-    await run.kill()
+test("a notice whose hook ended without its note is told again, and no more once its row is there", async () => {
+  const { run, journal } = await withRefusedAnswer()
+  expect(await run.postToolUse()).toContain(REFUSED_ANSWER)
+  rmSync(join(codexInboxDirectory(run.state, THREAD), "finished"), { recursive: true })
+  const context = await run.postToolUse()
+  expect(context).toContain(REFUSED_ANSWER)
+  journal.append(hookContextRow(context))
 
-    await run.start(journal, { env: { ...run.managedRole(journal, 2), ...queue } })
-    const again = run.send(message)
-    run.send(run.person("019c0000-0000-7000-8000-000000000002", "Tag it."))
-    expect((await run.nextNativeRun()).message).toContain("Tag it.")
-    await run.until("the answer of the next generation", () => again.answers().includes("done"))
-    expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
-  },
-)
+  await run.kill()
+  await run.start(journal)
+  run.send(run.mail("evt-after", "The branch is merged."))
+  const next = await run.postToolUse()
+  expect(next).toContain("The branch is merged.")
+  expect(next).not.toContain(REFUSED_ANSWER)
+  expect(run.queuedRuns()).toBe(0)
+})
 
-type Conversation = ReturnType<typeof openConversation>
-
-const notices: readonly (readonly [
-  string,
-  string,
-  (run: Conversation, start: () => Promise<void>) => Promise<() => boolean>,
-])[] = [
-  [
-    "a gap",
-    "messages may be missing",
-    async (run, start) => {
-      run.reportGap({ stream_id: "stream-1", sequence: 101 })
-      await start()
-      return () => run.confirmedGaps.length > 0
-    },
-  ],
-  [
-    "a refused answer",
-    "answer not confirmed",
-    async (run, start) => {
-      run.dispatch.refusesReplies = { status: 403, code: "FORBIDDEN" }
-      await start()
-      const command = run.send(run.person("019c0000-0000-7000-8000-000000000001", "/compact"))
-      return () => command.answers().includes("done")
-    },
-  ],
-]
-
-test.each(notices)(
-  "the notice of %s whose hook ended without its note is told again, and only its row confirms it",
-  async (_, words, begin) => {
-    const run = openConversation(THREAD)
-    const journal = run.rollout({ made: 1 })
-    journal.append(turnStarted, toolCallRow())
-    const isConfirmed = await begin(run, () => run.start(journal))
-    expect(await run.postToolUse()).toContain(words)
-    rmSync(join(codexInboxDirectory(run.state, THREAD), "finished"), { recursive: true })
-    const context = await run.postToolUse()
-    expect(context).toContain(words)
-    expect(isConfirmed()).toBe(false)
-    journal.append(hookContextRow(context))
-    await run.until("the notice to be confirmed", isConfirmed)
-    expect(run.queuedRuns()).toBe(0)
-  },
-)
-
-test.each(notices)(
-  "the notice of %s whose finished hook's output Codex dropped is told again after the turn, and only its row confirms it",
-  async (_, words, begin) => {
-    const run = openConversation(THREAD)
-    const journal = run.rollout({ made: 1 })
-    journal.append(turnStarted, toolCallRow())
-    const isConfirmed = await begin(run, () => run.start(journal))
-    expect(await run.postToolUse()).toContain(words)
-    journal.append(turnEnded)
-    const queued = await run.nextRun()
-    expect(queued.message).toContain(words)
-    queued.end()
-    queued.take()
-    expect(isConfirmed()).toBe(false)
-    journal.append(...inputRows(queued.message, queued.clientId))
-    await run.until("the notice to be confirmed", isConfirmed)
-    expect(run.queuedRuns()).toBe(1)
-  },
-)
+test("a notice whose finished hook's output Codex dropped is told again in the next turn", async () => {
+  const { run, journal } = await withRefusedAnswer()
+  expect(await run.postToolUse()).toContain(REFUSED_ANSWER)
+  journal.append(turnEnded)
+  journal.append(turnStarted, toolCallRow())
+  expect(await run.postToolUse()).toContain(REFUSED_ANSWER)
+  expect(run.queuedRuns()).toBe(0)
+})
 
 test("a card that comes again after only the server started again shows once, by the row of its first hook", async () => {
   const run = openConversation(THREAD)
@@ -1241,7 +1084,7 @@ test("a card that comes again after only the server started again shows once, by
   expect(next).not.toContain("The build is green.")
   journal.append(hookContextRow(context), hookContextRow(next), turnEnded)
   await run.until("both cards' answers", () =>
-    [again, behind].every((sent) => sent.answers().includes("done")),
+    [again, behind].every((sent) => sent.isHandled()),
   )
   expect(await run.relayUntilTaken(run.mail("evt-after", "The branch is merged."))).toBe("queued")
   expect((await run.nextRun()).message).toContain("The branch is merged.")

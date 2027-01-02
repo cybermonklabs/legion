@@ -20,7 +20,6 @@ export const NEXT = "01a2b5d3-56bd-7681-b489-339810d0ce50"
 export const LAST = "01a2b5d3-56bd-7681-b489-339810d0ce51"
 export const SEND = "019c0000-0000-7000-8000-000000000001"
 
-export const NATIVE = { path: "native" } as const
 export const NATIVE_ROW_MS = 15_000
 
 export const cardTo = (thread: string, name: string): string =>
@@ -82,7 +81,7 @@ export async function startWithTurn(
   const journal = run.rollout({ made: 1 })
   journal.append(turnStartedBy("user"), turnEnded)
   await keepSources(run, journal)
-  await run.start(journal, { native: NATIVE })
+  await run.start(journal)
   await run.callTool("envoy_whoami", {})
   return { run, journal }
 }
@@ -96,20 +95,6 @@ export async function runNext(run: NativeRun, journal: Rollout): Promise<QueueRu
   queued.end()
   writeRow(journal, queued)
   return queued
-}
-
-export async function moveToRelay(run: NativeRun): Promise<void> {
-  await run.native.call("moveTo", THREAD, "legacy")
-  await run.until("the relay to serve the session", async () => {
-    await run.native.look()
-    return run.subscribed()
-  })
-}
-
-export async function moveToNative(run: NativeRun): Promise<void> {
-  await run.native.call("moveTo", THREAD, "native")
-  await run.dropConnections()
-  await run.until("the native path to open", () => run.native.hasOpened(THREAD))
 }
 
 export async function during<T>(run: NativeRun, what: string, work: Promise<T>): Promise<T> {

@@ -23,7 +23,7 @@ import { ROLE, THIRD } from "./watched-service"
 const open = codexConversations()
 
 const startSession = (options: { readonly roleHolder?: string } = {}) =>
-  startWithTurn(open(THREAD, { signsIn: true, ...options }))
+  startWithTurn(open(THREAD, { ...options }))
 
 const takeRole = (run: NativeRun): Promise<unknown> =>
   during(run, "the claim to be answered", run.callTool("envoy_role_set", { role: ROLE }))

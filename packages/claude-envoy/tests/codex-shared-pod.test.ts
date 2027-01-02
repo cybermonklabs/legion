@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { acceptingCodexOwner } from "../src/codex/codex-owner"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { runDispatchCommand } from "../src/codex/codex-server"
@@ -60,8 +59,12 @@ function toolCallError(answer: unknown): string {
   throw new Error(`the tool call answered no error: ${JSON.stringify(answer)}`)
 }
 
-test("the plugin cannot register or subscribe under a pod session Cipher has not registered", async () => {
-  const run = await startSharedAppServer(1, { podSession: POD_SESSION, requestedSession: A })
+test("the plugin opens nothing under a pod session Cipher has not registered", async () => {
+  const run = await startSharedAppServer(1, {
+    podSession: POD_SESSION,
+    requestedSession: A,
+    program: "plugin",
+  })
   await run.record(B, "beta")
   await run.until("Cipher to answer the token exchange", () => run.exchangeResponses.size > 0)
   expect(run.exchangeResponses.get(A)).toEqual({
@@ -69,14 +72,12 @@ test("the plugin cannot register or subscribe under a pod session Cipher has not
     reason: "pod_session_not_registered",
   })
   await run.until(
-    "the plugin to report the refused trade or register",
-    () => run.stderr().includes("pod_session_not_registered") || run.registrations.length > 0,
+    "the plugin to report the refused trade or to dial",
+    () => run.stderr().includes("pod_session_not_registered") || run.hub.connects.length > 0,
   )
   expect(run.stderr()).toContain("pod_session_not_registered")
   expect([...new Set(run.refusedSessions)]).toEqual([A])
-  expect(run.registrations).toEqual([])
-  expect(run.relaySubscribed(A)).toBe(false)
-  expect(run.relaySubscribed(POD_SESSION)).toBe(false)
+  expect(run.hub.connects).toEqual([])
 })
 
 const blankToken =
@@ -89,6 +90,7 @@ test.each([
   const run = await startSharedAppServer(1, {
     podSession: POD_SESSION,
     projectedTokenContents: contents,
+    program: "plugin",
   })
   await run.record(A, "alpha")
   await run.until(
@@ -97,8 +99,7 @@ test.each([
   )
   expect(run.stderr()).toContain(blankToken)
   expect(run.exchangeAttempts()).toBe(0)
-  expect(run.registrations).toEqual([])
-  expect(run.relaySubscribed(POD_SESSION)).toBe(false)
+  expect(run.hub.connects).toEqual([])
 
   const env = dispatchCommandEnv(run.env, { home: run.root, configFilePath: null, sessionId: A })
   const entry = resolve(import.meta.dir, "../../envoy-client/bin/dispatch.ts")
@@ -111,17 +112,14 @@ test.each([
   expect(run.exchangeAttempts()).toBe(0)
 })
 
-test("a Pod's Cipher token admits its NATS connection and Envoy registration, and delivery uses the Codex thread", async () => {
-  const { preload, scannedBy } = observeTwoLoadedThreads()
-  const run = await startSharedAppServer(1, { podSession: POD_SESSION, preload })
-
+test("a Pod's Cipher token admits its NATS connection", async () => {
+  const run = await startSharedAppServer(1, { podSession: POD_SESSION, program: "plugin" })
   await run.record(A, "alpha")
   await run.until(
-    "the pod's registration or a refused exchange",
-    () => run.live(POD_SESSION) || run.refusedSessions.length > 0,
+    "the pod's connection or a refused exchange",
+    () => run.hub.connects.length > 0 || run.refusedSessions.length > 0,
   )
   expect(run.refusedSessions).toEqual([])
-  expect([...new Set(run.registrations.map(({ session }) => session))]).toEqual([POD_SESSION])
   const signedIn = run.hub.connects.flatMap((frame, i) =>
     frame["auth_token"] === run.accessToken ? [run.hub.signatures[i]] : [],
   )
@@ -129,34 +127,31 @@ test("a Pod's Cipher token admits its NATS connection and Envoy registration, an
   expect(
     await run.settled("proofs of the pod's NATS CONNECT frames", Promise.all(signedIn)),
   ).toEqual(signedIn.map(() => true))
+})
 
+test("a pod's mail goes to its Codex thread, and to the next thread once that one has ended", async () => {
+  const { preload, scannedBy } = observeTwoLoadedThreads()
+  const run = await startSharedAppServer(1, { podSession: POD_SESSION, preload })
+  await run.record(A, "alpha")
+  await run.until("thread A to take the pod's mail", () => run.live(POD_SESSION))
   await run.record(B, "beta")
   await run.until("the owner to scan both loaded threads", () => scannedBy().length > 0)
   await expect(
     run.settled("thread B's answer before it takes over", threadWhoami(run, B)),
   ).rejects.toThrow("has no active session")
-  expect(new Set(run.registrations.map(({ dir }) => dir))).toEqual(
-    new Set([join(run.root, "alpha")]),
-  )
-  const alpha = run.registrations[0]?.instance
-  if (alpha === undefined) throw new Error("thread A's registration has no instance")
-  run.send(POD_SESSION, 1, "for alpha", "_INBOX.pod_alpha")
+  run.send(POD_SESSION, "for alpha", "pod_alpha")
   await run.until("the pod message queued to thread A", () =>
     run.queued().some((args) => args[2] === A),
   )
   expect(run.queued().map((args) => args[2])).toEqual([A])
-  const relay = deliverSubject(POD_SESSION)
-  const [alphaSubscriber] = run.hub.openSubscribers(relay)
+
   await run.end(A)
-  await run.until("thread B takes over the pod registration", () =>
-    run.registrations.some(({ dir }) => dir === join(run.root, "beta")),
-  )
-  await run.until("thread A's pod registration deregistered", () => run.deregistrations.length > 0)
-  expect(run.deregistrations[0]).toEqual({ session: POD_SESSION, instance: alpha })
-  await run.until("thread B's new subscription to the pod relay", () =>
-    run.hub.openSubscribers(relay).some((subscriber) => subscriber !== alphaSubscriber),
-  )
-  run.send(POD_SESSION, 2, "for beta", "_INBOX.pod_beta")
+  await run.until("thread B to take the pod's mail", () => run.opened().length > 1)
+  expect(run.opened()).toMatchObject([
+    { dir: join(run.root, "alpha"), isOpen: false, session: POD_SESSION },
+    { dir: join(run.root, "beta"), isOpen: true, session: POD_SESSION },
+  ])
+  run.send(POD_SESSION, "for beta", "pod_beta")
   await run.until("the pod message queued to thread B", () =>
     run.queued().some((args) => args[2] === B),
   )
@@ -177,18 +172,16 @@ test("the replacement pod owner keeps the previously registered thread", async (
   )
   const [, successor] = run.serversInOrder()
   await run.record(B, "beta")
-  await run.until("thread B to register first", () => run.live(POD_SESSION))
-  const first = run.registrations[0]?.instance
+  await run.until("thread B to take the pod's mail first", () => run.live(POD_SESSION))
   const owner = await run.settled("the accepting owner", acceptingCodexOwner(run.serversDirectory))
-  if (first === undefined || owner === undefined || successor === undefined)
-    throw new Error("no initial owner registration")
+  if (owner === undefined || successor === undefined) throw new Error("no initial owner")
   await run.record(A, "alpha")
   await run.until("the original owner to scan both loaded threads", () =>
     scannedBy().includes(owner.pid),
   )
   process.kill(owner.pid, "SIGTERM")
-  await run.until("the replacement owner to register", () =>
-    run.registrations.some(({ instance }) => instance !== first),
+  await run.until("the replacement owner to open the pod's session", () =>
+    run.opened().some(({ pid }) => pid !== owner.pid),
   )
   const accepting = await run.settled(
     "the accepting successor",
@@ -197,7 +190,7 @@ test("the replacement pod owner keeps the previously registered thread", async (
   expect({
     owner: accepting?.pid,
     scannedAlphaFirst: scannedBy().includes(successor),
-    directories: [...new Set(run.registrations.map(({ dir }) => dir))],
+    directories: [...new Set(run.opened().map(({ dir }) => dir))],
   }).toEqual({ owner: successor, scannedAlphaFirst: true, directories: [join(run.root, "beta")] })
   await expect(
     run.settled("thread A's answer after takeover", threadWhoami(run, A)),
@@ -208,14 +201,12 @@ test("a pod side question forks the Codex thread, not the recorded session", asy
   const run = await startSharedAppServer(1, { podSession: POD_SESSION })
   const { codex, fork } = sideCodex(run.root)
   await run.record(A, "alpha", "startup", undefined, codex)
-  await run.until("the pod session to register", () => run.live(POD_SESSION))
+  await run.until("the pod session to take mail", () => run.live(POD_SESSION))
   const topic = legacyAgentSubject(POD_SESSION)
   const messageId = "e5b5dd2b-14e5-4410-a477-0c3a133a211d"
-  run.hub.deliverRelay(POD_SESSION, {
-    subject: topic,
-    seq: 1,
-    reply: "_INBOX.side_question",
-    payload: JSON.stringify({
+  run.give(
+    POD_SESSION,
+    JSON.stringify({
       event_id: "evt-side-question",
       source: "dispatch",
       source_event_id: "src-side-question",
@@ -243,7 +234,7 @@ test("a pod side question forks the Codex thread, not the recorded session", asy
       }),
       trace_id: "trace-side-question",
     }),
-  })
+  )
   await run.until("the child Codex to receive thread/fork", () => existsSync(fork))
   expect(JSON.parse(readFileSync(fork, "utf8"))).toMatchObject({ threadId: A })
 })
@@ -270,9 +261,9 @@ test.each([true, false])(
     const told = () =>
       run.stderr().split(" names no rollout, so its session does not start").length - 1
     await run.until("the log to name the session file", () => told() > 0)
-    expect(run.registrations).toEqual([])
+    expect(run.opened()).toEqual([])
     await run.record(A, "alpha")
-    await run.until("the session to register from its rollout", () => run.live(A))
+    await run.until("the session to open from its rollout", () => run.live(A))
     expect(told()).toBe(1)
   },
 )
@@ -280,71 +271,52 @@ test.each([true, false])(
 test("the launched Codex can serve the pod through its embedded app server", async () => {
   const run = await startSharedAppServer(1, { podSession: POD_SESSION, legacy: true })
   await run.record(A, "alpha")
-  await run.until("the main embedded app server to register", () => run.live(POD_SESSION))
-  run.send(POD_SESSION, 1, "for the embedded app server", "_INBOX.embedded")
+  await run.until("the main embedded app server to take mail", () => run.live(POD_SESSION))
+  run.send(POD_SESSION, "for the embedded app server", "embedded")
   await run.until("the embedded thread's message", () => run.queued().some((args) => args[2] === A))
 })
 
 test.each([true, false])(
-  "a second Codex (own process: %s) cannot take, receive from, or delete the pod registration, and its Envoy tools say why",
+  "a second Codex (own process: %s) cannot open the pod's session or end it, and its Envoy tools say why",
   async (legacy) => {
     const main = await startSharedAppServer(1, { podSession: POD_SESSION })
     await main.record(A, "alpha")
-    await main.until("the main process registered", () => main.live(POD_SESSION))
+    await main.until("the main process to take mail", () => main.live(POD_SESSION))
     const second = await main.startSecondCodex({ legacy })
     await second.record(B, "beta")
-    const registeredSecond = () =>
-      main.registrations.some(({ dir }) => dir === join(second.root, "beta"))
     const refusal = await second.callTool("envoy_whoami", B)
     const named = (toolCallError(refusal).match(/\d+/g) ?? []).map(Number)
     expect(named).toEqual([main.app.pid, second.app.pid])
-    main.send(POD_SESSION, 1, "for the main process", "_INBOX.main")
+    main.send(POD_SESSION, "for the main process", "main")
     await main.until("the main thread's message", () => main.queued().some((args) => args[2] === A))
-    if (registeredSecond()) {
-      await second.until("the duplicate delivery", () =>
-        second.queued().some((args) => args[2] === B),
-      )
-    }
     second.app.stdin.end()
     await second.settled("the second process to exit", second.app.exited)
-    expect({
-      directories: [...new Set(main.registrations.map(({ dir }) => dir))],
-      subscribers: main.hub.subscribed.filter((subject) => subject === deliverSubject(POD_SESSION))
-        .length,
-      secondQueued: second.queued().map((args) => args[2]),
-      deletes: main.deregistrations,
-    }).toEqual({
-      directories: [join(main.root, "alpha")],
-      subscribers: 1,
-      secondQueued: [],
-      deletes: [],
-    })
-    main.send(POD_SESSION, 2, "after the second process exits", "_INBOX.after")
+    expect(main.opened()).toMatchObject([{ dir: join(main.root, "alpha"), isOpen: true }])
+    expect({ opened: second.opened(), queued: second.queued() }).toEqual({ opened: [], queued: [] })
+    main.send(POD_SESSION, "after the second process exits", "after")
     await main.until("the main thread still receives messages", () => main.queued().length === 2)
   },
 )
 
-test("a standby for a second Codex registers nothing and deletes nothing", async () => {
+test("a standby for a second Codex opens nothing and ends nothing", async () => {
   const main = await startSharedAppServer(1, { podSession: POD_SESSION })
   await main.record(A, "alpha")
-  await main.until("the main process registered", () => main.live(POD_SESSION))
+  await main.until("the main process to take mail", () => main.live(POD_SESSION))
   const second = await main.startSecondCodex()
   await second.record(B, "beta")
   const standby = second.spawnStandby()
-  const registeredSecond = () =>
-    main.registrations.some(({ dir }) => dir === join(second.root, "beta"))
   await second.until(
-    "the second process's standby to exit or register",
-    () => standby.exitCode !== null || registeredSecond(),
+    "the second process's standby to exit or to open a session",
+    () => standby.exitCode !== null || second.opened().length > 0,
   )
   second.app.stdin.end()
   await second.settled("the second process to exit", second.app.exited)
   await second.settled("its standby to exit", standby.exited)
-  expect({
-    standbyExit: standby.exitCode,
-    directories: [...new Set(main.registrations.map(({ dir }) => dir))],
-    deletes: main.deregistrations,
-  }).toEqual({ standbyExit: 0, directories: [join(main.root, "alpha")], deletes: [] })
+  expect({ standbyExit: standby.exitCode, opened: second.opened() }).toEqual({
+    standbyExit: 0,
+    opened: [],
+  })
+  expect(main.opened()).toMatchObject([{ dir: join(main.root, "alpha"), isOpen: true }])
 })
 
 test("the Codex dispatch command signs in as the recorded pod session, not the calling thread", async () => {

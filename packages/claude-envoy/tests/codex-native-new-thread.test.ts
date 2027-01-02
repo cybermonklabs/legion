@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
-import { cardTo, give, LAST, NATIVE, NEXT, startWithTurn, THREAD } from "./codex-native-session"
+import { cardTo, give, LAST, NEXT, startWithTurn, THREAD } from "./codex-native-session"
 import {
   codexConversations,
   PROGRAMS_THREAD,
@@ -20,7 +20,7 @@ const { startSharedAppServer } = sharedCodexFixture()
 
 const byPerson = [turnStartedBy("user"), turnEnded]
 const byQueue = [turnStartedBy("queue"), turnEnded]
-const NAMES_BOTH_PATHS = { paths: ["legacy", "native"] } as const
+const NATIVE_ALONE = { paths: ["native"] } as const
 
 interface OtherThread {
   readonly what: string
@@ -83,7 +83,7 @@ const OTHERS: readonly OtherThread[] = [
 ]
 
 test.each(OTHERS)("$what ends no other session, and replaces none", async (row) => {
-  const { run, journal } = await startWithTurn(open(THREAD, { signsIn: true }))
+  const { run, journal } = await startWithTurn(open(THREAD))
   journal.append(...(row.before ?? []))
   if (row.newer !== undefined) {
     run.rollout({ made: 2, suffix: LAST, base: journal.here() }).append(...row.newer)
@@ -97,12 +97,12 @@ test.each(OTHERS)("$what ends no other session, and replaces none", async (row) 
     return libraries[0]?.isClosed === true
   })
   const { libraries, requests } = await run.native.look()
-  expect(requests.at(-1)).toEqual({ session: NEXT, request: NAMES_BOTH_PATHS })
+  expect(requests.at(-1)).toEqual({ session: NEXT, request: NATIVE_ALONE })
   expect(libraries[0]).toMatchObject({ session: THREAD, hasEnded: false })
 })
 
 test("a thread that begins while the old one runs a turn does not end it, and its waiting card goes back to Envoy", async () => {
-  const { run, journal } = await startWithTurn(open(THREAD, { signsIn: true }))
+  const { run, journal } = await startWithTurn(open(THREAD))
   journal.append(turnStarted)
   const card = give(run, THREAD, "m-1", cardTo(THREAD, "card-1"))
   await run.until("the card to wait for the hook", () => run.waiting() === 1)
@@ -112,13 +112,13 @@ test("a thread that begins while the old one runs a turn does not end it, and it
   expect(await card.word()).toBe("not-now")
   await run.until("the next session's path to open", () => run.native.hasOpened(NEXT))
   const { libraries, requests } = await run.native.look()
-  expect(requests.at(-1)).toEqual({ session: NEXT, request: NAMES_BOTH_PATHS })
+  expect(requests.at(-1)).toEqual({ session: NEXT, request: NATIVE_ALONE })
   expect(libraries[0]).toMatchObject({ session: THREAD, hasEnded: false })
   expect(run.queuedRuns()).toBe(0)
 })
 
 test("a thread that a person begins on a shared Codex server leaves the session of the other terminal open", async () => {
-  const codex = await startSharedAppServer(1, { native: NATIVE })
+  const codex = await startSharedAppServer(1)
   const begin = async (thread: string, made: number): Promise<void> => {
     const rollout = writeRollout(join(codex.root, "codex-home"), { thread, made })
     rollout.append(...byPerson)
@@ -130,8 +130,8 @@ test("a thread that a person begins on a shared Codex server leaves the session 
   await begin(B, 2)
   const { libraries, requests } = await codex.native.look()
   expect(requests).toEqual([
-    { session: A, request: NAMES_BOTH_PATHS },
-    { session: B, request: NAMES_BOTH_PATHS },
+    { session: A, request: NATIVE_ALONE },
+    { session: B, request: NATIVE_ALONE },
   ])
   expect(libraries.map(({ session, isClosed }) => [session, isClosed])).toEqual([
     [A, false],

@@ -22,7 +22,7 @@ test.each(
     const disk = faultyDisk(run.root)
     await run.start(journal, { preload: disk.preload() })
     const sent = run.send(run.mail("evt-sync", "the build is green"))
-    const isDone = (): boolean => sent.answers().includes("done")
+    const isDone = (): boolean => sent.isHandled()
     const queued = await run.nextRun()
     queued.end()
     disk.breaks(
@@ -32,7 +32,7 @@ test.each(
     journal.append(...inputRows(queued.message, queued.clientId))
     await run.until("the sync, or an answer without it", () => disk.reached() || isDone())
     await span(UNSYNCED_MS, "an answer that must not come leaves no later fact to wait for")
-    expect(sent.answers()).toEqual(["received"])
+    expect(sent.word()).toBeUndefined()
 
     disk.mends()
     await run.until("the card's answer once the sync works", isDone)
@@ -65,16 +65,16 @@ test("a shown card whose rollout cannot be opened is answered once it can, and o
   disk.mends()
 
   const meanwhile = run.send(cards.meanwhile)
-  await run.until("the second card to arrive", () => meanwhile.answers().includes("received"))
-  expect(shown.answers()).not.toContain("done")
+  await run.native.look()
+  expect(shown.isHandled()).toBe(false)
   expect(run.queuedRuns()).toBe(1)
 
   chmodSync(journal.path, 0o600)
-  await run.until("the shown card's answer", () => shown.answers().includes("done"))
+  await run.until("the shown card's answer", () => shown.isHandled())
   const second = await run.nextRun()
   second.end()
   journal.append(...inputRows(second.message, second.clientId))
-  await run.until("the second card's answer", () => meanwhile.answers().includes("done"))
+  await run.until("the second card's answer", () => meanwhile.isHandled())
   expect(await run.fates(cards)).toEqual({ shown: "done", meanwhile: "done" })
   expect(run.queuedRuns()).toBe(2)
   expect(run.completions()).toHaveLength(2)

@@ -38,6 +38,7 @@ import {
   typedRows,
 } from "./codex-record-fixture"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
+import { writeReplayState } from "./older-replay-state"
 
 const open = codexConversations()
 const THREAD = "01a2b5d3-56bd-7681-b489-339810d0ce49"
@@ -197,13 +198,11 @@ test.each<readonly [string, "shows" | "is hidden", () => readonly RolloutRow[], 
       run.person(TAKEN, CORRECTED, copy)
       const isShown = fate === "shows"
       if (isShown) {
-        const { answers } = run.send(again)
+        const sent = run.send(again)
         const queued = await run.nextRun()
         queued.end()
         run.journal.append(...inputRows(queued.message, queued.clientId))
-        await run.until("the card's saved row to answer its frame", () =>
-          answers().includes("done"),
-        )
+        await run.until("the card's saved row to answer its frame", () => sent.isHandled())
       } else {
         expect(await run.relay(again)).toBe("done")
       }
@@ -240,7 +239,7 @@ test("a marked message waits while Dispatch does not say its present words, and 
   const run = await startedAfterMark(realTurn())
   const again = run.person(TAKEN, HOOKED)
   run.dispatch.silent = true
-  expect(await run.relayOnce(again)).toBe("nak")
+  expect(await run.relayOnce(again)).toBe("given back")
   expect(run.dispatch.replies).toEqual([])
   run.dispatch.silent = false
   expect(await run.relay(again)).toBe("queued")
@@ -440,7 +439,7 @@ test("Codex knows the plain message that it showed, and its Retry, after the rec
   const queued = await run.nextRun()
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
-  await run.until("the shown message's answer", () => sent.answers().includes("done"))
+  await run.until("the shown message's answer", () => sent.isHandled())
   await run.kill()
   rmSync(codexHostRecordsFile(run.state, THREAD))
 
@@ -550,7 +549,7 @@ test("a pod's session takes over a message that today's release queued to its th
 })
 
 test.each(["is gone", "is damaged"] as const)(
-  "Codex retains its takeover's follows and relay position when the old list %s",
+  "Codex retains its takeover's follows when the old list %s",
   async (state) => {
     const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
@@ -561,15 +560,12 @@ test.each(["is gone", "is damaged"] as const)(
       consumer: { follows: { [OLD_TOPIC]: 0 }, resume: RESUME },
     })
     await run.start(journal)
-    expect(run.firstRegistration()?.topics).toContain(OLD_TOPIC)
-    expect(run.firstRegistration()?.delivery.resume).toEqual(RESUME)
+    expect(await run.listed()).toEqual([OLD_TOPIC])
     await run.kill()
 
     FILE_STATES[state](file)
     await run.start(journal)
-    const first = run.firstRegistration()
-    expect(first?.topics).toContain(OLD_TOPIC)
-    expect(first?.delivery.resume).toEqual(RESUME)
+    expect(await run.listed()).toEqual([OLD_TOPIC])
   },
 )
 
@@ -583,7 +579,7 @@ test("Codex without the older plugin's files shows a post that a topic of the li
   }
   journal.append(...inputRows(run.card(frames.seen)))
   await run.start(journal)
-  expect(run.firstRegistration()?.topics).toContain(ISSUE_MESSAGE_TOPIC)
+  expect(await run.listed()).toContain(ISSUE_MESSAGE_TOPIC)
   expect(await run.fates(frames)).toEqual({ seen: "done", owed: "queued" })
 })
 
@@ -603,12 +599,10 @@ test("Codex imports an older writer's new card and replaced follows after a roll
     consumer: { follows: { [ROLLBACK_TOPIC]: 0 }, resume: RESUME },
   })
   await run.start(journal)
-  const first = run.firstRegistration()
-  expect({
-    showing: await run.relay(shown),
-    topics: first?.topics.filter((topic) => topic === OLD_TOPIC || topic === ROLLBACK_TOPIC),
-    resume: first?.delivery.resume,
-  }).toEqual({ showing: "done", topics: [ROLLBACK_TOPIC], resume: RESUME })
+  expect({ showing: await run.relay(shown), topics: await run.listed() }).toEqual({
+    showing: "done",
+    topics: [ROLLBACK_TOPIC],
+  })
 })
 
 const OLDER_FILES = {
@@ -635,19 +629,16 @@ async function shownBeforeUpgrade(older: keyof typeof OLDER_FILES) {
 const olderFiles = Object.keys(OLDER_FILES) as readonly (keyof typeof OLDER_FILES)[]
 
 test.each(olderFiles)(
-  "Codex registers nothing while the earlier release's %s cannot be read",
+  "Codex takes no mail while the earlier release's %s cannot be read",
   async (older) => {
     const { run, journal, shown, file } = await shownBeforeUpgrade(older)
     const disk = blockedPaths()
     disk.blockReads(file)
     await run.start(journal)
-    expect({ subscriptions: run.subscribed(), registrations: run.registrations.length }).toEqual({
-      subscriptions: false,
-      registrations: 0,
-    })
+    expect(await run.subscribed()).toBe(false)
 
     disk.release()
-    await run.until("the session to register once the old state is readable", run.subscribed)
+    await run.until("the session to take mail once the old state is readable", run.subscribed)
     expect(await run.relay(shown)).toBe("done")
   },
 )
@@ -659,6 +650,6 @@ test.each([
   const { run, journal, shown, file } = await shownBeforeUpgrade(older)
   writeFileSync(file, damage)
   await run.start(journal)
-  expect(run.subscribed()).toBe(true)
+  expect(await run.subscribed()).toBe(true)
   expect(await run.relay(shown)).toBe("done")
 })

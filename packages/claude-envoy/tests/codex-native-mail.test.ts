@@ -11,7 +11,6 @@ import {
   cardTo,
   give,
   LAST,
-  NATIVE,
   NATIVE_ROW_MS,
   runNext,
   SEND,
@@ -31,16 +30,16 @@ const open = codexConversations()
 beforeEach(() => useRowGuard(NATIVE_ROW_MS))
 
 test("a thread whose record file is gone hears that once", async () => {
-  const run = open(THREAD, { signsIn: true })
+  const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
-  await run.start(journal, { native: NATIVE })
+  await run.start(journal)
   const given = give(run, THREAD, "m-1", cardTo(THREAD, "card-1"))
   await runNext(run, journal)
   expect(await given.word()).toBe("handled")
   await run.kill()
   rmSync(codexHostRecordsFile(run.state, THREAD))
 
-  await run.start(journal, { native: NATIVE })
+  await run.start(journal)
   await run.until("the line to reach Codex", () => run.waiting() > 0)
   journal.append(turnStarted)
   expect(await run.postToolUse()).toContain("messages that it handled was lost")
@@ -48,14 +47,14 @@ test("a thread whose record file is gone hears that once", async () => {
 })
 
 test("a fork whose source showed a message with its marks hears of no lost record", async () => {
-  const run = open(LAST, { signsIn: true })
+  const run = open(LAST)
   const source = run.rollout({ thread: THREAD, made: 1 })
   const card = renderInbound(cardTo(THREAD, "card-1"), THREAD, legacyAgentSubject(THREAD)).content
   const identity = identityFromCard({ sessionId: THREAD, journalId: THREAD }, card)
   if (identity === undefined) throw new Error("the source's card names no message")
   source.append(...inputRows(addCardMarks(card, identity, "the source's secret")))
   const fork = run.rollout({ made: 2, base: source.here(), forkedFrom: THREAD })
-  await run.start(fork, { native: NATIVE })
+  await run.start(fork)
   const given = give(run, LAST, "m-2", cardTo(LAST, "card-2"))
   await runNext(run, fork)
   expect(await given.word()).toBe("handled")
@@ -63,9 +62,9 @@ test("a fork whose source showed a message with its marks hears of no lost recor
 })
 
 test("a card and a person's message of the native path show once each, also after a kill", async () => {
-  const run = open(THREAD, { signsIn: true })
+  const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
-  await run.start(journal, { native: NATIVE })
+  await run.start(journal)
   const mail = [
     ["m-1", cardTo(THREAD, "card-1")],
     ["m-2", run.person(SEND, "Ship it.").payload],
@@ -80,7 +79,7 @@ test("a card and a person's message of the native path show once each, also afte
   expect(libraries.map(({ capabilities }) => capabilities)).toEqual([[...DELIVERY_CAPABILITIES]])
   await run.kill()
 
-  await run.start(journal, { native: NATIVE })
+  await run.start(journal)
   for (const [id, raw] of mail) {
     expect(await give(run, THREAD, id, raw).word()).toBe("handled-before")
   }
@@ -94,8 +93,8 @@ test.each([
 ] as const)(
   "$what is answered once on the native path, also when Envoy repeats it",
   async (row) => {
-    const run = open(THREAD, { signsIn: true })
-    await run.start(run.rollout({ made: 1 }), { native: NATIVE })
+    const run = open(THREAD)
+    await run.start(run.rollout({ made: 1 }))
     const raw = run.person(SEND, row.body, { mode: row.mode, issuedAt: Date.now() }).payload
     expect(await give(run, THREAD, "m-1", raw).wordOrRun()).toBe("handled")
     expect(await give(run, THREAD, "m-1", raw).wordOrRun()).toBe("handled-before")
@@ -108,9 +107,9 @@ test.each([
 )
 
 test("a person's message that Codex holds while its turn is interrupted is read once, and nobody hears of a Stop", async () => {
-  const run = open(THREAD, { signsIn: true })
+  const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
-  await run.start(journal, { native: NATIVE })
+  await run.start(journal)
   const raw = run.person(SEND, "Ship it.").payload
   const given = give(run, THREAD, "m-1", raw)
   const queued = await run.nextRun()
@@ -124,10 +123,10 @@ test("a person's message that Codex holds while its turn is interrupted is read 
 })
 
 test("two cards that one hook context shows are answered each", async () => {
-  const run = open(THREAD, { signsIn: true })
+  const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
   journal.append(turnStarted)
-  await run.start(journal, { native: NATIVE })
+  await run.start(journal)
   const given = ["card-1", "card-2"].map((name) => give(run, THREAD, name, cardTo(THREAD, name)))
   await run.until("both cards to wait for the hook", () => run.waiting() === 2)
   const context = await run.postToolUse()
@@ -138,9 +137,9 @@ test("two cards that one hook context shows are answered each", async () => {
 })
 
 test("sixteen messages that another session handled leave an idle agent room for a direct message, and start no turn", async () => {
-  const run = open(THREAD, { signsIn: true })
+  const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
-  await run.start(journal, { native: NATIVE })
+  await run.start(journal)
   const names = Array.from({ length: 16 }, (_, index) => `quiet-${index + 10}`)
   const item = { mail: { handled_elsewhere: "yes" } } as const
   const given = names.map((name) => give(run, THREAD, name, cardTo(THREAD, name), item))
@@ -158,10 +157,10 @@ test("sixteen messages that another session handled leave an idle agent room for
   expect(run.queuedRuns()).toBe(1)
 })
 
-test("messages that another session handled show once each after a restart on the relay", async () => {
-  const run = open(THREAD, { signsIn: true })
+test("messages that another session handled show once each after a restart", async () => {
+  const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
-  await run.start(journal, { native: NATIVE })
+  await run.start(journal)
   const names = Array.from({ length: 8 }, (_, index) => `quiet-${index + 10}`)
   const item = { mail: { handled_elsewhere: "yes" } } as const
   const given = names.map((name) => give(run, THREAD, name, cardTo(THREAD, name), item))
@@ -181,9 +180,9 @@ test("messages that another session handled show once each after a restart on th
 })
 
 test("a line of Envoy's own starts no turn, and the agent reads it at its next tool use", async () => {
-  const run = open(THREAD, { signsIn: true })
+  const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
-  await run.start(journal, { native: NATIVE })
+  await run.start(journal)
   await run.native.call("takeOff", THREAD, ISSUE_MESSAGE_TOPIC)
   await run.until("the line to reach Codex", () => run.waiting() + run.queuedRuns() > 0)
   expect(run.queuedRuns()).toBe(0)

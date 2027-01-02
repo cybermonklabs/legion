@@ -1,22 +1,22 @@
 import {
   FOLLOWED_BEFORE_THE_STOP,
   type FollowHost,
-  type FollowListener,
   followAnswersConformance,
 } from "@legion/envoy-client/test/follow-answers-conformance"
+import { during, THREAD } from "./codex-native-session"
 import { codexConversations } from "./codex-record-fixture"
 
 const openConversation = codexConversations()
-const SESSION = "01a2b5d3-56bd-7681-b489-339810d0ce49"
 
-async function boot(listener: FollowListener, env: Readonly<Record<string, string>> = {}) {
-  const run = openConversation(SESSION, { listener })
+async function boot(env: Readonly<Record<string, string>> = {}) {
+  const run = openConversation(THREAD)
   await run.start(run.rollout({ made: 1 }), { env })
   await run.callTool("envoy_whoami", {})
   const host: FollowHost = {
-    session: SESSION,
+    session: THREAD,
     call: async (tool, args) => {
-      const { result, error } = await run.askServer(tool, args)
+      const answer = run.askServer(tool, args)
+      const { result, error } = await during(run, `the answer of ${tool}`, answer)
       return result == null
         ? { refusal: error?.message ?? "" }
         : { answer: JSON.parse(result.content[0]?.text ?? "") }
@@ -28,20 +28,14 @@ async function boot(listener: FollowListener, env: Readonly<Record<string, strin
 }
 
 followAnswersConformance({
-  "messages on": async (listener) => (await boot(listener)).host,
-  "messages off": async (listener) => (await boot(listener, { ENVOY_NATS_URL: "" })).host,
-  stopping: async (listener) => {
-    const { run, host } = await boot(listener)
+  "messages on": async () => (await boot()).host,
+  "messages off": async () => (await boot({ ENVOY_NATIVE_NATS_URL: "" })).host,
+  stopping: async () => {
+    const { run, host } = await boot()
     await run.callTool("envoy_subscribe", { topics: [FOLLOWED_BEFORE_THE_STOP] })
-    const { began, release } = listener.holdLeaving()
+    await run.native.call("holdClose", THREAD)
     run.terminate()
-    await began
-    return {
-      ...host,
-      close: async () => {
-        release()
-        await run.kill()
-      },
-    }
+    await run.until("the stop to close the session", async () => (await run.libraryOf())?.isClosed)
+    return host
   },
 })

@@ -2,6 +2,7 @@ import { afterEach } from "bun:test"
 import {
   appendFileSync,
   chmodSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -9,9 +10,7 @@ import {
 } from "node:fs"
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { pathGrant } from "@legion/envoy-client/test/native-modules"
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { cipherTokenResponse, unregisteredPodResponse } from "@legion/test-fixtures/cipher-exchange"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -28,11 +27,11 @@ import {
   runs,
 } from "@legion/test-fixtures/process-end"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
-import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { LONGEST_TIMER_MS, settled, until } from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import { mcpServers } from "../codex/.codex-plugin/plugin.json" with { type: "json" }
@@ -46,8 +45,8 @@ import {
 } from "../src/codex/codex-session-record"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { afterKill, runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
-import type { NativeSettings } from "./codex-native-entry"
-import { NativeLink } from "./codex-native-link"
+import type { NativeEvent, NativeSettings } from "./codex-native-entry"
+import { NativeLink, type SentFrame } from "./codex-native-link"
 import { queueAppServer, queuedCalls } from "./codex-queue-standin"
 import type { TokenRequest } from "./codex-record-fixture"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -133,17 +132,8 @@ export function sharedCodexFixture() {
 const ServerEntry = z.object({ pid: z.number() })
 const RegisteredServer = z.object({ pid: z.number(), started: z.string() })
 
-interface Registration {
-  readonly session: string
-  readonly title: string
-  readonly dir: string
-  readonly plugin: string
-  readonly instance: string | undefined
-}
-
-interface Deregistration {
-  readonly session: string
-  readonly instance: string | null
+export interface OpenedSession extends NativeEvent {
+  readonly isOpen: boolean
 }
 
 function standbysOf(pid: number, started: string): Owned[] {
@@ -183,26 +173,21 @@ async function startSharedAppServer(
     readonly standby?: boolean
     readonly legacy?: boolean
     readonly keepAppRunning?: boolean
-    readonly beforeDeregister?: (session: string) => Promise<void>
     readonly preload?: string
     readonly endingCatchUps?: number
     readonly podSession?: string
     readonly requestedSession?: string
     readonly projectedTokenContents?: string
     readonly dispatch?: (request: Request) => Promise<Response>
-    readonly native?: NativeSettings
+    readonly program?: "plugin"
     readonly paths?: PathBroker
   } = {},
 ) {
   const root = makeDirectory()
   const podSession = options.podSession
   const { paths } = options
-  const signsIn = podSession !== undefined || options.native !== undefined || paths !== undefined
-  const hub = new FakeNatsServer({
-    host: loopbackHost(),
-    ...(signsIn ? { nonce: "pod-nonce" } : {}),
-  })
-  const machineToken = signsIn ? fixtureSecret("pod") : undefined
+  const hub = new FakeNatsServer({ host: loopbackHost(), nonce: "pod-nonce" })
+  const machineToken = fixtureSecret("pod")
   const accessToken = podSession === undefined ? undefined : fixtureSecret("cipher")
   let exchangeAttempts = 0
   let tradedSession: string | null = null
@@ -210,27 +195,25 @@ async function startSharedAppServer(
   const exchangeResponses = new Map<string | null, { status: number; reason: string | undefined }>()
   const lookups: string[] = []
   const tokenFile = join(root, "projected-token")
-  if (machineToken !== undefined) {
-    writeFileSync(tokenFile, options.projectedTokenContents ?? `${machineToken}\n`)
-  }
-  const registrations: Registration[] = []
-  const deregistrations: Deregistration[] = []
+  writeFileSync(tokenFile, options.projectedTokenContents ?? `${machineToken}\n`)
   const listener = Bun.serve({
     hostname: loopbackHost(),
     port: 0,
     idleTimeout: 0,
     fetch: async (request) => {
       const url = new URL(request.url)
-      if (options.native !== undefined && url.pathname === "/v1/oauth/token") {
-        return cipherTokenResponse(fixtureSecret("cipher"), 900, { credential_id: "shared" })
-      }
-      if (paths !== undefined && url.pathname === "/v1/oauth/token") {
+      if (podSession === undefined && url.pathname === "/v1/oauth/token") {
         const form = new URLSearchParams(await request.text())
         const session = form.get("session")
         const trade = { session, paths: form.get("envoy_paths"), token: fixtureSecret("cipher") }
-        paths.trades.push(trade)
-        const envoy_path = session === paths.onNative ? "native" : "legacy"
-        return Response.json(pathGrant(trade.token, trade.paths === null ? {} : { envoy_path }))
+        paths?.trades.push(trade)
+        if (trade.paths === null) {
+          return cipherTokenResponse(trade.token, 900, { credential_id: "shared" })
+        }
+        const isOnNative = paths === undefined || session === paths.onNative
+        return Response.json(
+          pathGrant(trade.token, { envoy_path: isOnNative ? "native" : "legacy" }),
+        )
       }
       const proved =
         tradedSession !== null &&
@@ -253,7 +236,10 @@ async function startSharedAppServer(
         } else {
           tradedSession = session
           if (accessToken === undefined) throw new Error("pod exchange has no access token")
-          response = cipherTokenResponse(accessToken, 900, { credential_id: "pod-credential" })
+          response =
+            form.get("envoy_paths") === null
+              ? cipherTokenResponse(accessToken, 900, { credential_id: "pod-credential" })
+              : Response.json(pathGrant(accessToken, { envoy_path: "native" }))
         }
         const body = (await response.clone().json()) as { error_description?: string }
         exchangeResponses.set(session, {
@@ -287,53 +273,6 @@ async function startSharedAppServer(
           return Response.json({ items: [], total: 0 })
         }
       }
-      if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
-        const read = await readStandinBody(request)
-        if (read.refusal !== undefined) return read.refusal
-        const body = read.body as {
-          session_id: string
-          topics: string[]
-          title: string
-          dir: string
-          plugin: string
-          client_instance_id?: string
-        }
-        if (podSession !== undefined && (!proved || body.session_id !== tradedSession)) {
-          return Response.json(
-            { error: "the access token does not authorize this session" },
-            { status: 403 },
-          )
-        }
-        registrations.push({
-          dir: body.dir,
-          instance: body.client_instance_id,
-          plugin: body.plugin,
-          session: body.session_id,
-          title: body.title,
-        })
-        return Response.json({
-          session_id: body.session_id,
-          machine_id: "test",
-          dir: body.dir,
-          topics: body.topics,
-          delivery: consumerDelivery(body.session_id),
-        })
-      }
-      if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
-        const session = decodeURIComponent(url.pathname.slice("/v1/sessions/".length))
-        if (podSession !== undefined && (!proved || session !== tradedSession)) {
-          return Response.json(
-            { error: "the access token does not authorize this session" },
-            { status: 403 },
-          )
-        }
-        deregistrations.push({
-          instance: url.searchParams.get("client_instance_id"),
-          session,
-        })
-        await options.beforeDeregister?.(session)
-        return new Response(null, { status: 200 })
-      }
       return (
         (await options.dispatch?.(request)) ??
         Response.json({ error: "not found" }, { status: 404 })
@@ -349,82 +288,61 @@ async function startSharedAppServer(
       throw error
     }
   })
-  const podEnv = signsIn
-    ? {
-        ...(podSession === undefined
-          ? {}
-          : {
-              AGENT_SESSION_OMP_ID: options.requestedSession ?? podSession,
-              CODEX_ENVOY_POD_REGISTRATION_PID: "self",
-            }),
-        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-        AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
-        AGENT_SECRETS_URL: listener.url.origin,
-        DISPATCH_STATE_DIR: join(root, "dispatch-state"),
-        DISPATCH_TOKEN_BROKER: "1",
-        DISPATCH_URL: listener.url.origin,
-        NATS_AUTH: "broker",
-      }
-    : {}
+  const podEnv = {
+    ...(podSession === undefined
+      ? {}
+      : {
+          AGENT_SESSION_OMP_ID: options.requestedSession ?? podSession,
+          CODEX_ENVOY_POD_REGISTRATION_PID: "self",
+        }),
+    AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+    AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+    AGENT_SECRETS_URL: listener.url.origin,
+    DISPATCH_STATE_DIR: join(root, "dispatch-state"),
+    DISPATCH_TOKEN_BROKER: "1",
+    DISPATCH_URL: listener.url.origin,
+    NATS_AUTH: "broker",
+  }
   const services: CodexServices = {
     ENVOY_NATS_URL: hub.url,
-    ...(options.native === undefined ? {} : { ENVOY_NATIVE_NATS_URL: hub.url }),
-    ...(paths === undefined ? {} : { ENVOY_NATIVE_NATS_URL: paths.nativeUrl }),
+    ENVOY_NATIVE_NATS_URL: paths?.nativeUrl ?? hub.url,
     ENVOY_URL: listener.url.origin,
-    ...(options.dispatch === undefined
-      ? {}
-      : { DISPATCH_URL: listener.url.origin, DISPATCH_TOKEN: fixtureSecret("dispatch") }),
     ...podEnv,
   }
-  const describeServices = (): string =>
-    `registrations ${JSON.stringify(registrations)}; deregistrations ${JSON.stringify(deregistrations)}`
-  const start = startCodex.bind(
-    null,
-    { makePreloadDirectory, makeSocketDirectory, stops },
-    describeServices,
-  )
-  const codex = start(root, servers, services, options)
-  const send = (thread: string, seq: number, text: string, reply: string, delivered = 1): void => {
-    hub.deliverRelay(thread, {
-      delivered,
-      subject: legacyAgentSubject(thread),
-      seq,
-      payload: JSON.stringify({
-        event_id: `evt-${reply}`,
+  const start = startCodex.bind(null, { makePreloadDirectory, makeSocketDirectory, stops })
+  const runsPlugin = paths !== undefined || options.program === "plugin"
+  const codex = start(root, servers, services, { ...options, runsPlugin })
+  const give = (thread: string, payload: string): SentFrame => codex.native.give(thread, payload)
+  const send = (thread: string, text: string, name: string): SentFrame =>
+    give(
+      thread,
+      JSON.stringify({
+        event_id: `evt-${name}`,
         source: "agent",
         source_session: "ses_peer",
         topic: legacyAgentSubject(thread),
-        dedupe_key: `delivery-${reply}`,
+        dedupe_key: `delivery-${name}`,
         issued_at: 1_760_000_000_000,
         payload_summary: text,
       }),
-      reply,
-    })
-  }
-  const relaySubscribed = (thread: string): boolean =>
-    hub.subscribed.includes(deliverSubject(thread))
-  const live = (thread: string): boolean =>
-    relaySubscribed(thread) && registrations.some((each) => each.session === thread)
+    )
   return {
     ...codex,
-    deregistrations,
     lookups,
     exchangeAttempts: () => exchangeAttempts,
     exchangeResponses,
     env: { ...codex.env, ...podEnv },
+    give,
     hub,
-    live,
-    registrations,
     refusedSessions,
     accessToken,
-    relaySubscribed,
     send,
     startSecondCodex: (second: { readonly legacy?: boolean } = {}) =>
       start(
         makeDirectory(),
         1,
         { ...services, CODEX_ENVOY_POD_REGISTRATION_PID: String(codex.app.pid) },
-        second,
+        { ...second, runsPlugin: false },
       ),
   }
 }
@@ -439,7 +357,6 @@ function startCodex(
     makeSocketDirectory: TemporaryDirectoryMaker
     stops: Stop[]
   },
-  describeServices: () => string,
   root: string,
   servers: number,
   services: CodexServices,
@@ -449,10 +366,14 @@ function startCodex(
     readonly keepAppRunning?: boolean
     readonly preload?: string
     readonly endingCatchUps?: number
-    readonly native?: NativeSettings
+    readonly runsPlugin: boolean
   },
 ) {
   const native = new NativeLink()
+  const entry = options.runsPlugin ? channelEntry : nativeEntry
+  const hasLink = servers === 1 && !options.runsPlugin
+  const events = join(root, "native-events.jsonl")
+  const settings: NativeSettings = { path: "native", events }
   const state = join(root, "state")
   mkdirSync(state, { recursive: true })
   const queuedDirectory = join(root, "queued")
@@ -488,9 +409,7 @@ function startCodex(
     ...Object.fromEntries(
       Object.entries(services).filter(([name]) => mcpServers.envoy.env_vars.includes(name)),
     ),
-    ...(options.native === undefined
-      ? {}
-      : { LEGION_TEST_CODEX_NATIVE: JSON.stringify(options.native) }),
+    LEGION_TEST_CODEX_NATIVE: JSON.stringify(settings),
   }
   const bindAppPid =
     'if [ "$CODEX_ENVOY_POD_REGISTRATION_PID" = self ]; then export CODEX_ENVOY_POD_REGISTRATION_PID=$$; fi; '
@@ -510,12 +429,6 @@ function startCodex(
       import { writeFileSync } from "node:fs"
       import * as timers from "node:timers/promises"
       const held = (limit) => writeFileSync(${JSON.stringify(join(root, "held-"))} + limit, "")
-      const timeout = AbortSignal.timeout.bind(AbortSignal)
-      spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-        if (ms !== 1_000) return timeout(ms)
-        held("delete")
-        return new AbortController().signal
-      })
       if (process.argv.includes("--codex-standby"))
         spyOn(performance, "now").mockReturnValue(0).mockImplementationOnce(() => {
           held("standby")
@@ -544,7 +457,7 @@ function startCodex(
       options.legacy === true ? "codex-exec" : "app-server",
       String(servers),
       process.execPath,
-      options.native === undefined ? channelEntry : nativeEntry,
+      entry,
       options.preload ?? "",
       limits,
     ],
@@ -555,10 +468,10 @@ function startCodex(
       stdout: "pipe",
       stderr: "pipe",
       detached: true,
-      ...(options.native === undefined ? {} : { ipc: native.answered }),
+      ...(hasLink ? { ipc: native.answered } : {}),
     },
   )
-  native.opened((call) => app.send(call))
+  if (hasLink) native.opened((call) => app.send(call))
   const appGroup = groupLeader(app.pid)
   const appStderr = read(app.stderr)
   const appStdout = collected(app.stdout)
@@ -665,11 +578,20 @@ function startCodex(
   const load = (thread: string, directory: string): Promise<void> =>
     record(thread, directory, "resume")
   const leaveRegistration = (thread: string, instance: string): Promise<void> =>
-    recordSharedCodexRegistration(
-      join(threads, `${thread}.json`),
-      generations.get(thread) ?? "",
-      instance,
+    recordSharedCodexRegistration(join(threads, `${thread}.json`), instance)
+  const opened = (): readonly OpenedSession[] => {
+    const all: NativeEvent[] = existsSync(events)
+      ? completeLines(readFileSync(events, "utf8")).map((line) => JSON.parse(line))
+      : []
+    const closed = new Set(
+      all.flatMap(({ kind, process: instance }) => (kind === "closed" ? [instance] : [])),
     )
+    return all.flatMap((event) =>
+      event.kind === "opened" ? [{ ...event, isOpen: !closed.has(event.process) }] : [],
+    )
+  }
+  const live = (thread: string): boolean =>
+    opened().some(({ session, isOpen }) => session === thread && isOpen)
   const queued = (): string[][] =>
     readdirSync(queuedDirectory)
       .sort()
@@ -717,7 +639,7 @@ function startCodex(
     } catch (error) {
       calls = `(state unreadable: ${error instanceof Error ? error.message : String(error)})`
     }
-    return `${describeServices()}; queued ${calls}; stderr:\n${stderr()}`
+    return `opened ${JSON.stringify(opened())}; queued ${calls}; stderr:\n${stderr()}`
   }
   const failedWith = (error: unknown): Error => {
     const message = error instanceof Error ? error.message : String(error)
@@ -798,7 +720,7 @@ function startCodex(
         "--preload",
         limits,
         ...(preload === undefined ? [] : ["--preload", preload]),
-        channelEntry,
+        entry,
         "--codex-standby",
         String(app.pid),
         started,
@@ -832,8 +754,10 @@ function startCodex(
     end,
     env,
     leaveRegistration,
+    live,
     load,
     native,
+    opened,
     queued,
     record,
     root,

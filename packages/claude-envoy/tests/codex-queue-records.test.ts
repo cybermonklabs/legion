@@ -626,7 +626,7 @@ test("dropped hook output with a concurrent Retry is queued once through its ori
   journal.append(...inputRows(queued.message, queued.clientId))
   await run.until(
     "both attempts to be confirmed by the one row",
-    () => first.answers().includes("done") && retry.answers().includes("done"),
+    () => first.isHandled() && retry.isHandled(),
   )
   expect(run.queuedRuns()).toBe(1)
   expect(run.recorded()).toMatchObject([

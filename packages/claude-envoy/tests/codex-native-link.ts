@@ -1,6 +1,15 @@
+import { messageFor } from "@legion/envoy-client/errors"
+import type { HostWord } from "@legion/envoy-client/host/session-transport"
+import type { GivenItem } from "@legion/envoy-client/test/stand-in-library"
 import type { NativeAnswer, NativeCall, NativeCalls, NativeSeen } from "./codex-native-entry"
 
 type Result<Name extends keyof NativeCalls> = Awaited<ReturnType<NativeCalls[Name]>>
+
+export interface SentFrame {
+  word(): HostWord | undefined
+  isHandled(): boolean
+  isGivenBack(): boolean
+}
 
 export class NativeLink {
   isReady = false
@@ -11,6 +20,10 @@ export class NativeLink {
   opened(send: (call: NativeCall) => void): void {
     this.isReady = false
     this.#send = send
+  }
+
+  closed(): void {
+    this.isReady = false
   }
 
   readonly answered = ({ id, value, error }: NativeAnswer): void => {
@@ -35,6 +48,31 @@ export class NativeLink {
 
   look(): Promise<NativeSeen> {
     return this.call("look")
+  }
+
+  give(
+    session: string,
+    payload: string,
+    item: GivenItem = {},
+    told: (text: string) => void = () => undefined,
+  ): SentFrame {
+    const { event_id: id }: { readonly event_id: string } = JSON.parse(payload)
+    let word: HostWord | undefined
+    void this.call("give", session, id, payload, item).then(
+      (answer) => {
+        word = answer
+        told(`${id}: ${JSON.stringify(answer)}`)
+      },
+      (error: unknown) => {
+        word = "not-now"
+        told(`${id}: ${messageFor(error)}`)
+      },
+    )
+    return {
+      word: () => word,
+      isHandled: () => word === "handled" || word === "handled-before",
+      isGivenBack: () => word === "not-now",
+    }
   }
 
   async hasOpened(session: string): Promise<boolean> {

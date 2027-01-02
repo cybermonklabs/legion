@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import {
   appendFileSync,
@@ -11,7 +10,6 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
-import { renderInbound } from "@legion/envoy-client/delivery"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { processRunning } from "@legion/test-fixtures/process-end"
@@ -20,7 +18,6 @@ import { codexInboxDirectory, inboxContext, inboxDeliveries } from "../src/codex
 import { QUEUE_RUN_MAX_MS } from "../src/codex/codex-run-claims"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
-import { codexPhaseNewsDirectory } from "../src/legion/codex-phase-news"
 import {
   codexConversations,
   completedRow,
@@ -62,10 +59,10 @@ test("a card is answered once its row is in the rollout, not when codex queue re
   const queued = await run.nextRun()
   queued.end()
   await span(QUIET_MS, NO_ANSWER_COMES)
-  expect(sent.answers()).not.toContain("done")
+  expect(sent.isHandled()).toBe(false)
 
   journal.append(...inputRows(queued.message, queued.clientId))
-  await run.until("the shown card's answer", () => sent.answers().includes("done"))
+  await run.until("the shown card's answer", () => sent.isHandled())
 })
 
 test("a card is answered once Codex wrote it as hook context, not when the hook printed it", async () => {
@@ -76,10 +73,10 @@ test("a card is answered once Codex wrote it as hook context, not when the hook 
   const sent = run.send(run.mail("evt-hook", "the build is green"))
   const context = await run.postToolUse()
   await span(QUIET_MS, NO_ANSWER_COMES)
-  expect(sent.answers()).not.toContain("done")
+  expect(sent.isHandled()).toBe(false)
 
   journal.append(hookContextRow(context))
-  await run.until("the shown card's answer", () => sent.answers().includes("done"))
+  await run.until("the shown card's answer", () => sent.isHandled())
 })
 
 test("cards that arrive during one turn go into one hook context, and one row answers them all", async () => {
@@ -93,7 +90,7 @@ test("cards that arrive during one turn go into one hook context, and one row an
   await run.until("every card waiting for the same hook", () => run.waiting() === sent.length)
   journal.append(hookContextRow(await run.postToolUse()))
   await run.until("the answer to each card", () =>
-    sent.every((each) => each.answers().includes("done")),
+    sent.every((each) => each.isHandled()),
   )
   expect(run.queuedRuns()).toBe(0)
 })
@@ -122,22 +119,22 @@ test.each(ANSWERED)(
       told: run.dispatch.replies.map(({ body }) => body["command_outcome"]),
       handled: run.completions().length,
     })
-    const frame = { ...made(run), seq: 1, storedAt: new Date().toISOString() }
+    const frame = { ...made(run), storedAt: new Date().toISOString() }
     const sent = run.send(frame)
     if (once.queued > 0) {
       const queued = await run.nextRun()
       queued.end()
       journal.append(...inputRows(queued.message, queued.clientId))
     }
-    await run.until("the message's answer", () => sent.answers().includes("done"))
+    await run.until("the message's answer", () => sent.isHandled())
     expect(effects()).toEqual(once)
 
-    expect(await run.relayOnce({ ...frame, delivered: 2 })).toBe("done")
+    expect(await run.relayOnce(frame)).toBe("done")
     expect(effects()).toEqual(once)
 
     await run.kill()
     await run.start(journal)
-    expect(await run.relayOnce({ ...frame, delivered: 3 })).toBe("done")
+    expect(await run.relayOnce(frame)).toBe("done")
     expect(effects()).toEqual(once)
   },
 )
@@ -153,116 +150,29 @@ test.each(HELD)(
     const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
     await run.start(journal)
-    const frame = { ...made(run), seq: 1, storedAt: new Date().toISOString() }
+    const frame = { ...made(run), storedAt: new Date().toISOString() }
     const sent = run.send(frame)
     const queued = await run.nextRun()
     queued.end()
     await run.end()
-    expect(sent.answers()).toContain("nak")
+    expect(sent.isHandled()).toBe(false)
 
     await run.start(journal)
-    const idle = run.send({ ...frame, delivered: 2 })
+    const idle = run.send(frame)
     await span(QUIET_MS, NO_ANSWER_COMES)
-    expect(idle.answers()).not.toContain("done")
+    expect(idle.isHandled()).toBe(false)
     expect(run.queuedRuns()).toBe(1)
     await run.end()
 
     journal.append(turnStarted)
     await run.start(journal)
-    const busy = run.send({ ...frame, delivered: 3 })
+    const busy = run.send(frame)
     await span(QUIET_MS, NO_ANSWER_COMES)
     expect([run.queuedRuns(), run.waiting()]).toEqual([1, 0])
 
     journal.append(...inputRows(queued.message, queued.clientId))
-    await run.until("the shown message's answer", () => busy.answers().includes("done"))
+    await run.until("the shown message's answer", () => busy.isHandled())
     expect(run.completions()).toHaveLength(1)
-  },
-)
-
-test("a managed worker's card that waits in Codex's queue when its server is killed is not given to Codex again by the next one", async () => {
-  const run = open(THREAD, { managed: true })
-  const journal = run.rollout({ made: 1 })
-  journal.append(turnStarted)
-  const env = { ...run.managedRole(journal), ...run.nativeQueue() }
-  await run.start(journal, { env })
-  const card = {
-    ...run.mail("evt-queued", "the build is green"),
-    seq: 1,
-    storedAt: new Date().toISOString(),
-  }
-  run.send(card)
-  const queued = await run.nextNativeRun()
-  expect(queued.message).toContain("the build is green")
-  await run.kill()
-
-  await run.start(journal, { env })
-  const repeat = run.send({ ...card, delivered: 2 })
-  run.send(run.mail("evt-after", "after it"))
-  expect((await run.nextNativeRun()).message).toContain("after it")
-  journal.append(...inputRows(queued.message, queued.clientId))
-  await run.until("the shown card's answer", () => repeat.answers().includes("done"))
-})
-
-test.each([
-  ["had not reached Codex", false],
-  ["had reached Codex", true],
-] as const)(
-  "a person's message to a managed worker whose server was killed before Codex answered the add shows once where the add %s",
-  async (_, isStored) => {
-    const run = open(THREAD, { managed: true })
-    const journal = run.rollout({ made: 1 })
-    const queue = run.nativeQueue()
-    await run.start(journal, { env: { ...run.managedRole(journal), ...queue } })
-    const message = run.person("019c0000-0000-7000-8000-000000000001", "Ship it.")
-    const cut = run.cutNextAdd(isStored)
-    run.send(message)
-    await cut
-    await run.kill()
-
-    await run.start(journal, { env: { ...run.managedRole(journal, 2), ...queue } })
-    const again = run.send(message)
-    const shown = await run.nextNativeRun()
-    expect(shown.message).toBe("Ship it.")
-    run.send(run.person("019c0000-0000-7000-8000-000000000002", "Tag it."))
-    expect((await run.nextNativeRun()).message).toBe("Tag it.")
-    journal.append(...inputRows(shown.message, shown.clientId))
-    writeFileSync(
-      join(codexPhaseNewsDirectory(run.home, THREAD), `${shown.clientId}.consumed.json`),
-      JSON.stringify({ threadId: THREAD, clientId: shown.clientId }),
-      { mode: 0o600 },
-    )
-    await run.until("the answer of the shown message", () => again.answers().includes("done"))
-  },
-)
-
-test.each([
-  ["had not reached Codex", false],
-  ["had reached Codex", true],
-] as const)(
-  "a person's message to a managed worker that goes on after Codex's queue closed without an answer to the add shows once where the add %s",
-  async (_, isStored) => {
-    const run = open(THREAD, { managed: true })
-    const journal = run.rollout({ made: 1 })
-    const queue = run.nativeQueue()
-    await run.start(journal, { env: { ...run.managedRole(journal), ...queue } })
-    const message = run.person("019c0000-0000-7000-8000-000000000001", "Ship it.")
-    const cut = run.cutNextAdd(isStored, true)
-    const first = run.send(message)
-    await cut
-    await run.until("the message to be given back", () => first.answers().includes("nak"))
-
-    const again = run.send(message)
-    const shown = await run.nextNativeRun()
-    expect(shown.message).toBe("Ship it.")
-    run.send(run.person("019c0000-0000-7000-8000-000000000002", "Tag it."))
-    expect((await run.nextNativeRun()).message).toBe("Tag it.")
-    journal.append(...inputRows(shown.message, shown.clientId))
-    writeFileSync(
-      join(codexPhaseNewsDirectory(run.home, THREAD), `${shown.clientId}.consumed.json`),
-      JSON.stringify({ threadId: THREAD, clientId: shown.clientId }),
-      { mode: 0o600 },
-    )
-    await run.until("the answer of the shown message", () => again.answers().includes("done"))
   },
 )
 
@@ -298,8 +208,8 @@ test.each([
     await run.start(journal, { preload: run.clockAhead() })
     const sent = run.send(frame)
     await span(LOOKS_MS, NO_ANSWER_COMES)
-    expect({ runs: run.queuedRuns(), answers: sent.answers() }).toMatchObject({ runs: 1 })
-    expect(sent.answers()).not.toContain("nak")
+    expect(run.queuedRuns()).toBe(1)
+    expect(sent.isGivenBack()).toBe(false)
 
     readable()
     let shown = queued
@@ -312,7 +222,7 @@ test.each([
       expect(run.queuedRuns()).toBe(1)
     }
     journal.append(...inputRows(shown.message, shown.clientId))
-    await run.until("the shown message's answer", () => sent.answers().includes("done"))
+    await run.until("the shown message's answer", () => sent.isHandled())
     expect(run.completions()).toHaveLength(1)
   },
 )
@@ -372,7 +282,7 @@ test.each(["the same", "a new"] as const)(
 
     await run.record(run.rollout({ thread: NEXT, made: 2 }))
     await run.until("the next session to register", run.subscribed)
-    expect(sent.answers()).not.toContain("done")
+    expect(sent.isHandled()).toBe(false)
     expect(queued.waits()).toBe(true)
 
     if (resumedIn === "a new") {
@@ -395,14 +305,14 @@ test("the lines of an outage start no turn and leave no record, and a restart th
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
   await run.start(journal)
-  await run.outage()
+  await run.silence()
   const asked = run.person(FIRST_SEND, "Ship it.")
   const sent = run.send(asked)
   const queued = await run.nextRun()
   expect(queued.message).toBe("Ship it.")
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
-  await run.until("the message's answer", () => sent.answers().includes("done"))
+  await run.until("the message's answer", () => sent.isHandled())
   expect(run.waiting()).toBe(0)
 
   await run.kill()
@@ -458,7 +368,7 @@ test("a session with a damaged record file is told what to do, and makes a remov
   const queued = await run.nextRun()
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
-  await run.until("the message's answer", () => sent.answers().includes("done"))
+  await run.until("the message's answer", () => sent.isHandled())
   await run.kill()
   const file = codexHostRecordsFile(run.state, THREAD)
   appendFileSync(file, "damaged\n")
@@ -535,15 +445,15 @@ test("an outage during a turn leaves no notice in the hook, and only the message
   const journal = run.rollout({ made: 1 })
   journal.append(turnStarted)
   await run.start(journal)
-  await run.outage()
+  await run.silence()
   const asked = run.person(FIRST_SEND, "Ship it.")
   const sent = run.send(asked)
   await run.until("the message to wait for the hook", () => run.waiting() === 1)
   const context = await run.postToolUse()
   expect(context).toMatch(/Ship it\.$/)
-  expect(context).not.toMatch(/Envoy inbound unavailable/)
+  expect(context).not.toMatch(/Messages may not have reached/)
   journal.append(hookContextRow(context))
-  await run.until("the message's answer", () => sent.answers().includes("done"))
+  await run.until("the message's answer", () => sent.isHandled())
 
   await run.kill()
   await run.start(journal)
@@ -633,35 +543,33 @@ test.each([
 )
 
 test.each([
-  ["accept", "with its answer lost", false],
-  ["reply", "before it", false],
-  ["reply", "with its answer lost", false],
-  ["reply", "before the record", false],
-  ["reply", "before it", true],
+  ["accept", "with its answer lost"],
+  ["reply", "before it"],
+  ["reply", "with its answer lost"],
+  ["reply", "before the record"],
 ] as const)(
-  "a command that Codex refuses never reaches the agent after a kill at its %s, %s (managed: %p), and waits while Dispatch does not answer",
-  async (step, at, managed) => {
-    const run = open(THREAD, { managed })
+  "a command that Codex refuses never reaches the agent after a kill at its %s, %s, and waits while Dispatch does not answer",
+  async (step, at) => {
+    const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
-    const env = managed ? run.managedRole(journal) : {}
-    await run.start(journal, { env })
+    await run.start(journal)
     const asked = run.person(FIRST_SEND, "/compact")
     await run.killAt(asked, step, at)
 
-    await run.start(journal, { env })
+    await run.start(journal)
     run.dispatch.silent = true
     run.dispatch.refusesReplies = { status: 503, code: "UNAVAILABLE" }
     const waiting = run.send(asked)
     await run.until("the command to wait for Dispatch", () =>
       step === "accept"
-        ? waiting.answers().includes("nak")
+        ? waiting.isGivenBack()
         : run.dispatch.refusedReplies.length > 0,
     )
-    expect(waiting.answers()).not.toContain("done")
+    expect(waiting.isHandled()).toBe(false)
     run.dispatch.silent = false
     run.dispatch.refusesReplies = undefined
     if (step === "accept") expect(await run.relay(asked)).toBe("done")
-    else await run.until("the saved answer to be stored", () => waiting.answers().includes("done"))
+    else await run.until("the saved answer to be stored", () => waiting.isHandled())
     expect(run.queuedRuns()).toBe(0)
     expect(run.recorded()).toEqual([{ attempt: 1, kind: "answered-command" }])
     expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
@@ -689,32 +597,6 @@ test("the plugin's process does not end at its stop before an answer on its way 
   expect(run.recorded()).toEqual([{ attempt: 1, kind: "answered-command" }])
 })
 
-test("a managed worker's message comes back uncounted while Dispatch refuses its sign-in, and shows once after that", async () => {
-  const run = open(THREAD, { managed: true })
-  const journal = run.rollout({ made: 1 })
-  journal.append(turnStarted)
-  const env = run.managedRole(journal)
-  await run.start(journal, { env })
-  const asked = { ...run.person(FIRST_SEND, "Ship it."), seq: 1 }
-  run.dispatch.refusesTakes = { status: 401, code: "UNAUTHENTICATED" }
-  for (let delivered = 1; delivered <= 4; delivered += 1) {
-    const sent = run.send({ ...asked, delivered })
-    await run.until("the message to go back", () => sent.answers().includes("nak"))
-    expect(sent.answers()).toContain("refused:other")
-  }
-  expect(run.waiting()).toBe(0)
-  expect(run.timesLogged("went back to the listener")).toBe(1)
-
-  run.dispatch.refusesTakes = undefined
-  const sent = run.send({ ...asked, delivered: 5 })
-  await run.until("the accepted message in the hook's inbox", () => run.waiting() === 1)
-  const context = await run.postToolUse(env)
-  expect(context.split("Ship it.")).toHaveLength(2)
-  journal.append(hookContextRow(context))
-  await run.until("the shown message's answer", () => sent.answers().includes("done"))
-  expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
-})
-
 test("a message that showed as a card shows as a card again when its person sends it in the other mode", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
@@ -726,7 +608,7 @@ test("a message that showed as a card shows as a card again when its person send
   queued.end()
   expect(queued.message).not.toBe("Ship it.")
   journal.append(...inputRows(queued.message, queued.clientId))
-  await run.until("the message's answer", () => first.answers().includes("done"))
+  await run.until("the message's answer", () => first.isHandled())
 
   run.send(run.person(FIRST_SEND, "Ship it.", { attempt: 2, mode: "aside" }))
   const card = await run.nextRun()
@@ -744,7 +626,7 @@ test("a command whose take never reached Dispatch shows as a card with its whole
 
   await run.start(journal)
   run.dispatch.silent = true
-  expect(await run.relayOnce(asked)).toBe("nak")
+  expect(await run.relayOnce(asked)).toBe("given back")
   run.dispatch.silent = false
   expect(await run.relayOnce(asked)).toBe("queued")
   const card = await run.nextRun()
@@ -767,15 +649,15 @@ test("a /new outside a pod shows the next session no message that waits for the 
   const accepting = run.holdStep("accept")
   const sent = Object.values(frames).map((frame) => run.send(frame))
   const accept = await accepting
-  await run.until("the messages behind it", () => sent.every((one) => one.answers().length > 0))
+  await run.native.look()
 
   await run.record(run.rollout({ thread: NEXT, made: 2 }))
   await run.until("the next session to register", run.subscribed)
   await accept.answer()
   await run.until("each waiting message to be given back or answered", () =>
-    sent.every((one) => ["done", "nak"].includes(one.answers().at(-1) ?? "")),
+    sent.every((one) => one.word() !== undefined),
   )
-  expect(sent.map((one) => one.answers().at(-1))).toEqual(["nak", "nak", "done"])
+  expect(sent.map((one) => one.isHandled())).toEqual([false, false, true])
   expect(run.queuedRuns()).toBe(0)
   const answered = () =>
     Object.fromEntries(run.dispatch.replies.map(({ path, body }) => [path, body]))
@@ -809,10 +691,11 @@ test("a command whose session a /new ends while Dispatch accepts it is refused t
   await run.record(run.rollout({ thread: NEXT, made: 2 }))
   await run.until("the next session to register", run.subscribed)
   await accept.answer()
-  await run.until("the command to be given back or answered", () =>
-    ["done", "nak"].includes(sent.answers().at(-1) ?? ""),
+  await run.until(
+    "the command to be given back or answered",
+    () => sent.word() !== undefined,
   )
-  expect(sent.answers().at(-1)).toBe("done")
+  expect(sent.isHandled()).toBe(true)
 
   await run.record(first)
   await run.until("the first session to register again", run.subscribed)
@@ -844,7 +727,7 @@ test.each(["refuses", "says that a Stop withdrew"] as const)(
     await run.record(run.rollout({ thread: NEXT, made: 2 }))
     await run.until("the next session to register", run.subscribed)
     await accept.answer()
-    await run.until("the message to be given back", () => sent.answers().at(-1) === "nak")
+    await run.until("the message to be given back", () => sent.isGivenBack())
     expect([run.queuedRuns(), run.waiting()]).toEqual([0, 0])
     expect(run.dispatch.replies).toEqual([])
   },
@@ -868,7 +751,7 @@ test.each([
 
     await run.start(journal)
     run.dispatch.silent = true
-    expect(await run.relayOnce(asked)).toBe("nak")
+    expect(await run.relayOnce(asked)).toBe("given back")
     run.dispatch.silent = false
     expect(await run.relay(asked)).toBe("done")
     expect(run.queuedRuns()).toBe(0)
@@ -880,74 +763,20 @@ test.each([
   ["message", { status: 403, code: "FORBIDDEN" }, false],
   ["direct post", { status: 404, code: "COMMENT_NOT_FOUND" }, true],
 ] as const)(
-  "a %s with a saved attempt is not handed over where Dispatch refuses the read, and the agent hears so after the last try",
+  "a %s with a saved attempt is not handed over while Dispatch refuses the read",
   async (_, refusal, post) => {
     const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
     await run.start(journal)
-    const asked = { ...run.person(FIRST_SEND, "Ship it.", { post }), seq: 1 }
+    const asked = run.person(FIRST_SEND, "Ship it.", { post })
     await run.killAt(asked, "accept", "with its answer lost")
 
     await run.start(journal)
     run.dispatch.refusesReads = refusal
-    expect(await run.relayOnce(asked)).toBe("nak")
-    expect(await run.relayOnce(asked)).toBe("nak")
-    const last = run.send(asked)
-    const notice = await run.nextRun()
-    expect(notice.message).toContain("message not shown")
-    notice.end()
-    await run.until("the last try's answer", () => last.answers().includes("done"))
-    expect(run.queuedRuns()).toBe(1)
+    expect(await run.relayOnce(asked)).toBe("given back")
+    expect(await run.relayOnce(asked)).toBe("given back")
+    expect(run.queuedRuns()).toBe(0)
     expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
-  },
-)
-
-const asItCame = (frame: RelayedFrame): RelayedFrame => frame
-const asTextCard = (frame: RelayedFrame): RelayedFrame => {
-  const deep = `${'{"a":'.repeat(9_999)}1${"}".repeat(9_999)}`
-  const envelope = JSON.parse(frame.payload)
-  const deepActor = envelope.payload.replace('"actor":{', `"actor":{"deep":${deep},`)
-  const payload = JSON.stringify({ ...envelope, payload: deepActor })
-  if (renderInbound(payload, THREAD, frame.subject).payloadShownAsText === undefined) {
-    throw new Error("a card lays out this payload")
-  }
-  return { ...frame, payload }
-}
-test.each([
-  ["this build", ", attempt 2", "comes again", asItCame],
-  ["this build", ", attempt 2", "comes again as a card that shows its payload as text", asTextCard],
-  ["a build before the attempt was kept", "", "comes again", asItCame],
-] as const)(
-  "a second attempt that a managed worker took first keeps its number through a kill before it was shown, from a handoff of %s%s, and %s",
-  async (build, label, _, copyOf) => {
-    const run = open(THREAD, { managed: true })
-    const journal = run.rollout({ made: 1 })
-    journal.append(turnStarted)
-    const env = run.managedRole(journal)
-    await run.start(journal, { env })
-    const asked = run.person(FIRST_SEND, "Ship it.", { attempt: 2 })
-    run.send(asked)
-    await run.until("the accepted message in the hook's inbox", () => run.waiting() === 1)
-    await run.kill()
-    run.unstage()
-    if (build !== "this build") {
-      const file = join(codexPhaseNewsDirectory(run.home, THREAD), "phase-inputs.sqlite")
-      const database = new Database(file)
-      const columns = database.query<{ name: string }, []>("PRAGMA table_info(managed_handoff)")
-      if (columns.all().some(({ name }) => name === "attempt")) {
-        database.run("ALTER TABLE managed_handoff DROP COLUMN attempt")
-      }
-      database.close()
-    }
-
-    await run.start(journal, { env })
-    const again = run.send(copyOf(asked))
-    const context = await run.postToolUse(env)
-    expect(context).toContain(`(message ${FIRST_SEND}${label}):\nShip it.`)
-    journal.append(hookContextRow(context))
-    await run.until("the message's answer", () => again.answers().includes("done"))
-    expect(run.recorded()).toEqual([{ attempt: 2, kind: "conversation", row: 2 }])
-    expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#2`])
   },
 )
 
@@ -1059,7 +888,7 @@ test("a run killed at its time limit is not taken for a refusal, so a row with i
   const queued = await run.nextRun()
   await run.until(
     "the run past its limit to be killed, and its message to go back",
-    () => !processRunning(queued.pid) && sent.answers().includes("nak"),
+    () => !processRunning(queued.pid) && sent.isGivenBack(),
   )
   await run.kill()
   journal.append(userRow(queued.message))
@@ -1117,11 +946,11 @@ test("a shown card whose record cannot be written stays open, and is answered wi
   journal.append(...inputRows(queued.message, queued.clientId))
   await run.until("the record to be refused", run.waitsForRecords)
   await span(REFUSED_SAVES_MS, NO_ANSWER_COMES)
-  expect(sent.answers()).toEqual(["received"])
+  expect(sent.word()).toBeUndefined()
 
   outage.end()
   await run.until("the card's answer once its record is written", () =>
-    sent.answers().includes("done"),
+    sent.isHandled(),
   )
   expect(run.queuedRuns()).toBe(1)
 })
@@ -1146,7 +975,7 @@ test.each([
     expect(card.message).toContain("Ship it.")
     expect(card.message).not.toBe("Ship it.")
     journal.append(...inputRows(card.message, card.clientId))
-    await run.until("the card's answer", () => sent.answers().includes("done"))
+    await run.until("the card's answer", () => sent.isHandled())
     expect(await run.relay(asked)).toBe("done")
     expect(run.queuedRuns()).toBe(1)
     expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
@@ -1166,14 +995,14 @@ test("a person's message whose accept is under way when an outage begins is queu
   await run.until("the records to be asked in vain", run.waitsForRecords)
   await span(REFUSED_SAVES_MS, NO_ANSWER_COMES)
   expect(run.queuedRuns()).toBe(0)
-  expect(sent.answers()).not.toContain("done")
+  expect(sent.isHandled()).toBe(false)
 
   outage.end()
   const queued = await run.nextRun()
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
   await run.until("the message's answer once its record is written", () =>
-    sent.answers().includes("done"),
+    sent.isHandled(),
   )
   expect(run.queuedRuns()).toBe(1)
 })
@@ -1199,7 +1028,7 @@ test("the count of held messages that Dispatch reads names an accepted message a
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
   await run.until("the message's answer once its record is written", () =>
-    sent.answers().includes("done"),
+    sent.isHandled(),
   )
   await run.until("the report that nothing is held", () => run.heldReports.at(-1)?.count === 0)
   expect(run.heldReports.map(({ count, reason }) => ({ count, reason }))).toEqual([

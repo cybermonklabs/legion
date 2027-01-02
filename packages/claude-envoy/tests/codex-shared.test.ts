@@ -28,6 +28,7 @@ import {
   sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import type { SentFrame } from "./codex-native-link"
 import { codexWrites, hookContextRow, inputRows } from "./codex-record-fixture"
 import { A, B, sharedCodexFixture } from "./codex-shared-fixture"
 import { collected } from "./row-deadline"
@@ -114,11 +115,11 @@ describe("Codex delivery transcript synchronization", () => {
       stops.push(async () => release.resolve())
       await run.record(A, "alpha", "resume", transcript)
       await run.until(
-        "the registered session and its held transcript size snapshot",
+        "the session to take mail, and its held transcript size snapshot",
         () => run.live(A) && existsSync(snapshotTaken),
       )
       appendFileSync(transcript, line("task_started", "resumed"))
-      run.send(A, 1, "card-after-stale-snapshot", "_INBOX.snapshot")
+      const first = run.send(A, "card-after-stale-snapshot", "snapshot")
       await run.until("the delivery's fresh read request", () => existsSync(readRequested))
       release.resolve()
 
@@ -130,15 +131,10 @@ describe("Codex delivery transcript synchronization", () => {
           return false
         }
       }
-      const answered = (reply: string): boolean =>
-        run.hub.published.some(
-          (frame) =>
-            frame.subject === reply && (frame.payload === "done" || frame.payload === "nak"),
-        )
-      const takeCard = async (nonce: string, reply: string): Promise<void> => {
+      const takeCard = async (nonce: string, sent: SentFrame): Promise<void> => {
         await run.until(
           "the running turn's card, or an incorrect completed delivery",
-          () => waiting() || answered(reply),
+          () => waiting() || sent.word() !== undefined,
         )
         expect(run.queued().some((args) => args.join(" ").includes(nonce))).toBe(false)
         const cards = await takeInbox(inbox, "hook")
@@ -147,26 +143,23 @@ describe("Codex delivery transcript synchronization", () => {
         expect(context).toContain(nonce)
         expect(await takenBy(inbox, cards[0]?.name ?? "")).toBe("hook")
         codexWrites(transcript, hookContextRow(context))
-        await run.until("the hook-taken card's delivery answer", () => answered(reply))
-        expect(
-          run.hub.published
-            .filter((frame) => frame.subject === reply)
-            .map((frame) => frame.payload),
-        ).toContain("done")
+        await run.until("the hook-taken card's delivery answer", () => sent.isHandled())
       }
-      await takeCard("card-after-stale-snapshot", "_INBOX.snapshot")
+      await takeCard("card-after-stale-snapshot", first)
       expect(run.queued()).toEqual([])
 
       appendFileSync(transcript, line("task_complete", "resumed"))
-      run.send(A, 2, "idle-between-turns", "_INBOX.idle")
+      const idle = run.send(A, "idle-between-turns", "idle")
       await run.until("the idle delivery queued", () => run.queued().length > 0)
       codexWrites(transcript, ...inputRows((run.queued()[0]?.[3] ?? "").slice("--message=".length)))
-      await run.until("the idle delivery's answer", () => answered("_INBOX.idle"))
+      await run.until("the idle delivery's answer", () => idle.isHandled())
       expect(run.queued()).toHaveLength(1)
       expect(run.queued()[0]?.join(" ")).toContain("idle-between-turns")
       appendFileSync(transcript, line("task_started", "next"))
-      run.send(A, 3, "card-after-initial-replay", "_INBOX.refresh")
-      await takeCard("card-after-initial-replay", "_INBOX.refresh")
+      await takeCard(
+        "card-after-initial-replay",
+        run.send(A, "card-after-initial-replay", "refresh"),
+      )
       expect(run.queued()).toHaveLength(1)
     })
   }
@@ -246,42 +239,24 @@ describe("Codex delivery transcript synchronization", () => {
       releaseNewBinding.resolve()
     })
     await run.record(A, "alpha", "resume", idleTranscript)
-    await run.until("the idle legacy session registered", () => run.live(A))
-    run.send(A, 1, "must-not-queue-to-new-binding", "_INBOX.before-binding")
+    await run.until("the idle legacy session to take mail", () => run.live(A))
+    const before = run.send(A, "must-not-queue-to-new-binding", "before-binding")
     await run.until("the completed fresh read held before classification", () => synchronized)
     await run.record(B, "beta", "startup", runningTranscript)
     await run.until("the new legacy record's follower before its first read", () => newBindingRead)
     releaseRead.resolve()
-    await run.until("the delivery's binding decision", () =>
-      run.hub.published.some(
-        (frame) =>
-          frame.subject === "_INBOX.before-binding" &&
-          (frame.payload === "done" || frame.payload === "nak"),
-      ),
-    )
+    await run.until("the delivery's binding decision", () => before.word() !== undefined)
     expect(run.queued()).toEqual([])
-    expect(
-      run.hub.published
-        .filter((frame) => frame.subject === "_INBOX.before-binding")
-        .map((frame) => frame.payload),
-    ).toContain("nak")
+    expect(before.isGivenBack()).toBe(true)
     const inbox = codexInboxDirectory(join(run.root, "state"), B)
     expect(await takeInbox(inbox, "hook")).toEqual([])
 
     releaseNewBinding.resolve()
     await writeSessionHandoff(sessionHandoffFile(join(run.root, "state"), run.app.pid), B)
-    await run.until("the new legacy session registered", () => run.live(B))
-    run.send(B, 1, "card-for-new-binding", "_INBOX.after-binding")
+    await run.until("the new legacy session to take mail", () => run.live(B))
+    const after = run.send(B, "card-for-new-binding", "after-binding")
     await run.until("the new binding's card, or an incorrect completed delivery", () => {
-      if (
-        run.hub.published.some(
-          (frame) =>
-            frame.subject === "_INBOX.after-binding" &&
-            (frame.payload === "done" || frame.payload === "nak"),
-        )
-      ) {
-        return true
-      }
+      if (after.word() !== undefined) return true
       try {
         return readdirSync(join(inbox, "waiting")).length > 0
       } catch {
@@ -295,11 +270,7 @@ describe("Codex delivery transcript synchronization", () => {
     expect(context).toContain("card-for-new-binding")
     expect(await takenBy(inbox, cards[0]?.name ?? "")).toBe("hook")
     codexWrites(runningTranscript, hookContextRow(context))
-    await run.until("the new binding's hook-taken delivery completed", () =>
-      run.hub.published.some(
-        (frame) => frame.subject === "_INBOX.after-binding" && frame.payload === "done",
-      ),
-    )
+    await run.until("the new binding's hook-taken delivery completed", () => after.isHandled())
     expect(run.queued()).toEqual([])
   })
 })
@@ -728,13 +699,13 @@ describe("shared-record reclamation after runtime shutdown", () => {
   test("distinct load/end/cleanup cycles return record, marker and registration counts to baseline", async () => {
     const run = await startSharedAppServer(1)
     await run.record(B, "retained")
-    await run.until("the retained sibling registered", () => run.live(B))
+    await run.until("the retained sibling to take mail", () => run.live(B))
     const threads = join(run.root, "state", "codex-sessions", String(run.app.pid))
     const baseline = readdirSync(threads).sort()
     for (let cycle = 0; cycle < 2; cycle++) {
       const thread = `churn-${cycle}`
       await run.record(thread, `work-${cycle}`)
-      await run.until(`churn thread ${cycle} registered`, () => run.live(thread))
+      await run.until(`churn thread ${cycle} to take mail`, () => run.live(thread))
       await run.end(thread)
       await run.until(
         `churn thread ${cycle} fully reclaimed`,
@@ -742,45 +713,21 @@ describe("shared-record reclamation after runtime shutdown", () => {
       )
       expect(readdirSync(threads).sort()).toEqual(baseline)
     }
-    expect(run.deregistrations.filter(({ session }) => session === B)).toEqual([])
+    expect(run.opened().filter(({ session }) => session === B)).toMatchObject([{ isOpen: true }])
   })
 
-  test("an idle standby refreshes its final collection after awaited registration cleanup", async () => {
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
-    const run = await startSharedAppServer(0, {
-      standby: true,
-      beforeDeregister: async () => {
-        entered.resolve()
-        await release.promise
-      },
+  test("an idle standby clears the record, the marker and the registration of an ended thread, and ends", async () => {
+    const run = await startSharedAppServer(0, { standby: true })
+    const instance = "6".repeat(32)
+    await run.record(A, "ended-before-standby")
+    await run.leaveRegistration(A, instance)
+    await run.end(A)
+    const threads = join(run.root, "state", "codex-sessions", String(run.app.pid))
+    expect(readdirSync(threads)).toContain(`${A}.json.${instance}.registration`)
+    run.startStandby()
+    await run.until("the idle standby to clear the ended thread and remove its entry", () => {
+      return readdirSync(threads).length === 0 && run.serversInOrder().length === 0
     })
-    try {
-      const instance = "6".repeat(32)
-      await run.record(A, "ended-before-standby")
-      await run.leaveRegistration(A, instance)
-      await run.end(A)
-      const threads = join(run.root, "state", "codex-sessions", String(run.app.pid))
-      run.startStandby()
-      await run.settled(
-        "the idle standby to enter its awaited registration cleanup",
-        entered.promise,
-      )
-      expect(readdirSync(run.root)).toContain("held-standby")
-      expect(readdirSync(run.root)).toContain("held-delete")
-      expect(run.serversInOrder()).toHaveLength(1)
-      expect(readdirSync(threads)).toContain(`${A}.json`)
-      expect(readdirSync(threads)).toContain(`${A}.json.${instance}.registration`)
-      expect(readdirSync(threads).filter((name) => name.endsWith(".ended"))).toHaveLength(1)
-      release.resolve()
-      await run.until(
-        "the idle standby to finish cleanup and remove its entry",
-        () => run.serversInOrder().length === 0,
-      )
-      expect(run.deregistrations).toEqual([{ instance, session: A }])
-      expect(readdirSync(threads)).toEqual([])
-    } finally {
-      release.resolve()
-    }
+    expect(run.opened()).toEqual([])
   })
 })

@@ -176,10 +176,10 @@ test.each(Object.keys(DAMAGE))(
     const sent = run.send(inherited)
     await run.until(
       "the card to be handed over or answered, or word that the session takes no mail",
-      () => run.queuedRuns() > 0 || sent.answers().includes("done") || run.takesNoMail(),
+      () => run.queuedRuns() > 0 || sent.isHandled() || run.takesNoMail(),
     )
     expect(run.queuedRuns()).toBe(0)
-    expect(sent.answers()).not.toContain("done")
+    expect(sent.isHandled()).toBe(false)
 
     rmSync(source.path, { recursive: true, force: true })
     writeFileSync(source.path, whole)
@@ -246,9 +246,9 @@ type Conversation = ReturnType<typeof open>
 async function handed(
   run: Conversation,
   card: RelayedFrame,
-): Promise<{ readonly answers: () => string[]; readonly rows: readonly RolloutRow[] }> {
+): Promise<{ readonly isHandled: () => boolean; readonly rows: readonly RolloutRow[] }> {
   const before = run.queuedRuns()
-  const { answers } = run.send(card)
+  const { isHandled } = run.send(card)
   await run.until(
     "the card to be handed to Codex, or word that it waits for the session's history",
     () => run.queuedRuns() > before || run.waitsForRecords(),
@@ -256,13 +256,13 @@ async function handed(
   expect(run.queuedRuns()).toBe(before + 1)
   const queued = await run.nextRun()
   queued.end()
-  return { answers, rows: inputRows(queued.message, queued.clientId) }
+  return { isHandled, rows: inputRows(queued.message, queued.clientId) }
 }
 
 async function shown(run: Conversation, journal: Rollout, card: RelayedFrame): Promise<void> {
-  const { answers, rows } = await handed(run, card)
+  const { isHandled, rows } = await handed(run, card)
   journal.append(...rows)
-  await run.until("the shown card's answer", () => answers().includes("done"))
+  await run.until("the shown card's answer", isHandled)
 }
 
 function archived(run: Conversation, { path }: Rollout): string {
@@ -314,11 +314,11 @@ test.each(Object.keys(LEFT_BEHIND))(
     if (leave === undefined) throw new Error(`nothing named ${left} to leave behind`)
     leave(run, journal, whole)
 
-    const { answers, rows } = await handed(run, run.mail("evt-after", "shown after the deletion"))
+    const { isHandled, rows } = await handed(run, run.mail("evt-after", "shown after the deletion"))
     journal.append(...rows)
     await run.until("the lost file's row to be refused", run.waitsForRecords)
     await span(1_000, "an answer that must not come leaves no later fact to wait for")
-    expect(answers()).not.toContain("done")
+    expect(isHandled()).toBe(false)
     expect(run.queuedRuns()).toBe(2)
 
     run.send(run.mail("evt-next", "sent after a row that nothing confirms"))
@@ -345,11 +345,11 @@ test("a card whose rollout is moved away and back is answered once it is back, t
   const queued = await run.nextRun()
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
-  expect([...moved.answers(), ...behind.answers()]).not.toContain("done")
+  expect([moved.isHandled(), behind.isHandled()]).toEqual([false, false])
 
   renameSync(away, sessions)
-  await run.until("the moved card's answer", () => moved.answers().includes("done"))
-  await run.until("the next card's answer", () => behind.answers().includes("done"))
+  await run.until("the moved card's answer", () => moved.isHandled())
+  await run.until("the next card's answer", () => behind.isHandled())
   expect(await run.fates(cards)).toEqual({ moved: "done", behind: "done" })
   expect(run.queuedRuns()).toBe(2)
   expect(run.completions()).toHaveLength(2)
@@ -387,12 +387,12 @@ test.each(Object.keys(OWN_DAMAGE))(
       "the card to be handed over or answered, or word that it waits for the session's history",
       () =>
         run.queuedRuns() > 2 ||
-        sent.answers().includes("done") ||
+        sent.isHandled() ||
         run.takesNoMail() ||
         run.waitsForRecords(),
     )
     expect(run.queuedRuns()).toBe(2)
-    expect(sent.answers()).not.toContain("done")
+    expect(sent.isHandled()).toBe(false)
 
     rmSync(journal.path, { recursive: true, force: true })
     writeFileSync(journal.path, whole)

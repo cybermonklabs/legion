@@ -18,18 +18,14 @@ import { basename, join, resolve } from "node:path"
 import { ROLE_KEY_FILE } from "@legion/cipher-client/environment"
 import { TOKEN_PATH } from "@legion/cipher-client/wire"
 import { legacyAgentSubject } from "@legion/contracts"
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
-import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import type { FollowListener } from "@legion/envoy-client/test/follow-answers-conformance"
+import { messageFor } from "@legion/envoy-client/errors"
 import { pathGrant } from "@legion/envoy-client/test/native-modules"
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
-import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { completeLines } from "@legion/test-fixtures/transcript-lines"
@@ -43,17 +39,15 @@ import {
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
-import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { runStops, type Stop } from "./cleanup-sequence"
-import type { NativeSettings } from "./codex-native-entry"
-import { NativeLink } from "./codex-native-link"
+import type { LibrarySeen, NativeSettings } from "./codex-native-entry"
+import { NativeLink, type SentFrame } from "./codex-native-link"
 import {
   clientIdOf,
   holdFiles,
   queueAppServer,
   queuedCalls,
-  storeCall,
   takeCall,
 } from "./codex-queue-standin"
 import { codexRecordOutage } from "./codex-record-outage"
@@ -67,7 +61,7 @@ import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
+export const PLUGIN_ENTRY = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const nativeEntry = resolve(import.meta.dir, "codex-native-entry.ts")
 const toolHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-tool-hook.ts")
 const sessionHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
@@ -75,7 +69,6 @@ const promptHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-prompt-ho
 
 const TURN = "01a2b5d3-57b1-79e1-b2ff-a59d8d977e16"
 export const CLOCK_AHEAD_MS = 60_000
-export const MANAGED_ROLE = "managed-codex-role"
 
 export interface HistoryBase {
   readonly thread_id: string
@@ -336,10 +329,8 @@ export interface QueueRun {
 export interface RelayedFrame {
   readonly subject: string
   readonly payload: string
-  readonly scopeSubject?: string
   readonly storedAt?: string
-  readonly seq?: number
-  readonly delivered?: number
+  readonly givenAgain?: true
 }
 
 export interface PersonOptions {
@@ -373,17 +364,6 @@ interface HeldRequest {
   readonly answer: () => Promise<void>
 }
 
-interface CodexFixtureRemoval {
-  readonly topics: readonly string[]
-  readonly left: readonly string[]
-}
-
-interface CodexFixtureRegistration {
-  readonly instance: string
-  readonly topics: readonly string[]
-  readonly delivery: DeliveryRequest
-}
-
 export interface ToolAnswer {
   readonly id?: number
   readonly result?: { readonly content: readonly { readonly text?: string }[] } | null
@@ -397,21 +377,13 @@ export function codexConversations() {
     await runStops(stops)
   }, 60_000)
   const makeDirectory = temporaryDirectories("codex-record")
-  const makeSocketDirectory = temporaryDirectories("codex-record-queue-", {
-    root: socketRoot("the managed Codex queue", (root) =>
-      socketPathRefusal(join(root, "codex-record-queue-XXXXXX", "queue.sock")),
-    ),
-  })
 
   return (
     thread: string,
     options: {
       readonly follows?: readonly string[]
-      readonly listener?: FollowListener
-      readonly managed?: boolean
       readonly podSession?: string
-      readonly signsIn?: boolean
-      readonly brokerSays?: "legacy" | "native"
+      readonly brokerSays?: "legacy"
       readonly roleHolder?: string
     } = {},
   ) => {
@@ -431,15 +403,11 @@ export function codexConversations() {
             CODEX_ENVOY_POD_REGISTRATION_PID: String(process.pid),
           }
 
-    const signsIn = options.managed === true || options.signsIn === true
-    const hub = new FakeNatsServer(signsIn ? { nonce: crypto.randomUUID() } : {})
+    const hub = new FakeNatsServer({ nonce: crypto.randomUUID() })
     const native = new NativeLink()
     const tokenRequests: TokenRequest[] = []
     const dispatch = new RecordedDispatch()
     const holds = new Map<DispatchStep, (request: HeldRequest) => void>()
-    const registrations: CodexFixtureRegistration[] = []
-    const confirmedGaps: EnvoyGapKey[] = []
-    const interests = new Set(options.follows)
     const unsubscribes: UnsubscribeRequest[] = []
     const unsubscribeReports: string[] = []
     const heldReports: {
@@ -447,22 +415,7 @@ export function codexConversations() {
       readonly count: unknown
       readonly reason: unknown
     }[] = []
-    const releases: string[] = []
-    const removals: CodexFixtureRemoval[] = []
-    const listed = new Map<string, Set<string>>()
-    const listedFor = (id: string): Set<string> => {
-      const topics = listed.get(id) ?? new Set<string>()
-      listed.set(id, topics)
-      return topics
-    }
-    const roleClaims: { readonly role: string; readonly session_id: string }[] = []
     const sends: { readonly from: unknown; readonly to: unknown; readonly message: unknown }[] = []
-    let gap: EnvoyGapKey | undefined
-    let hasGapWithoutKey = false
-    let firstRegistration = 0
-    let refusesRegistrations = false
-    let refusedCount = 0
-    let refusesReleases = false
     const services = Bun.serve({
       port: 0,
       hostname: loopbackHost(),
@@ -475,8 +428,8 @@ export function codexConversations() {
           const form = new URLSearchParams(await request.text())
           const paths = form.get("envoy_paths")
           tokenRequests.push({ session: form.get("session"), paths, token })
-          if (paths !== null && options.brokerSays !== undefined) {
-            return Response.json(pathGrant(token, { envoy_path: options.brokerSays }))
+          if (paths !== null) {
+            return Response.json(pathGrant(token, { envoy_path: options.brokerSays ?? "native" }))
           }
           return Response.json({
             access_token: token,
@@ -488,35 +441,9 @@ export function codexConversations() {
         }
         const read = await readStandinBody(request)
         if (read.refusal !== undefined) return read.refusal
-        const interest = { session_id: session(), machine_id: "test", dir: root }
-        if (request.method === "DELETE" || pathname === "/v1/interests/unsubscribe") {
-          releases.push(`${request.method} ${pathname}`)
-          if (refusesReleases) {
-            return Response.json({ error: "the listener ends no follow" }, { status: 503 })
-          }
-          const isLeaving = request.method === "DELETE"
-          if (isLeaving) await options.listener?.leave()
-          const failure = isLeaving ? undefined : options.listener?.failure()
-          if (failure !== undefined) return failure
-          const ended = read.body["topics"]
-          const removed: readonly string[] = Array.isArray(ended) ? ended : []
-          for (const topic of removed) interests.delete(topic)
-          if (!isLeaving) {
-            const row = listedFor(read.body["session_id"] as string)
-            for (const topic of removed) row.delete(topic)
-            removals.push({ topics: removed, left: [...row] })
-            return Response.json({ removed })
-          }
-        }
-        if (options.managed !== true && pathname.startsWith("/v1/roles/")) {
-          if (request.method === "GET") {
-            const role = decodeURIComponent(pathname.slice("/v1/roles/".length))
-            const holder = options.roleHolder ?? roleClaims.at(-1)?.session_id ?? session()
-            return Response.json({ role, holder, last_seen: 1 })
-          }
-          const claim = read.body as { role: string; session_id: string }
-          roleClaims.push(claim)
-          return Response.json({ ...interest, session_id: claim.session_id, topics: [] })
+        if (request.method === "GET" && pathname.startsWith("/v1/roles/")) {
+          const role = decodeURIComponent(pathname.slice("/v1/roles/".length))
+          return Response.json({ role, holder: options.roleHolder ?? session(), last_seen: 1 })
         }
         if (pathname === "/v1/messages/send") {
           const { source_session: from, target_session: to, message } = read.body
@@ -537,43 +464,13 @@ export function codexConversations() {
             state: "connected",
           })
         }
-        if (pathname === "/v1/interests/subscribe") {
-          if (refusesRegistrations) {
-            refusedCount += 1
-            return Response.json({ error: "the listener takes no session" }, { status: 409 })
-          }
-          const asking = read.body["session_id"] as string
-          const delivery = read.body["delivery"] as DeliveryRequest
-          const topics = read.body["topics"] as string[]
-          const failure = options.listener?.failure(topics)
-          if (failure !== undefined) return failure
-          const instance = read.body["client_instance_id"] as string
-          registrations.push({ instance, topics, delivery })
-          for (const topic of topics) listedFor(asking).add(topic)
-          const confirmed = delivery.confirmed_gap
-          if (
-            gap !== undefined &&
-            confirmed?.stream_id === gap.stream_id &&
-            confirmed.sequence === gap.sequence
-          ) {
-            confirmedGaps.push({ ...gap })
-            gap = undefined
-          }
-          const withoutKey = hasGapWithoutKey ? { gap: true } : {}
-          hasGapWithoutKey = false
-          return Response.json({
-            ...interest,
-            session_id: asking,
-            topics: read.body["topics"],
-            ...options.listener?.warnings(asking),
-            delivery: {
-              ...consumerDelivery(asking),
-              ...(gap === undefined ? withoutKey : { gap: true, gap_key: gap }),
-            },
-          })
-        }
         if (pathname === `/v1/interests/${session()}`) {
-          return Response.json({ ...interest, topics: [...interests] })
+          return Response.json({
+            session_id: session(),
+            machine_id: "test",
+            dir: root,
+            topics: options.follows ?? [],
+          })
         }
         if (request.method === "PATCH" && pathname === `/api/v2/agents/${session()}`) {
           const { held_messages: held } = (await request.json()) as {
@@ -600,10 +497,7 @@ export function codexConversations() {
             method: request.method,
             headers: request.headers,
             body: JSON.stringify(read.body),
-          })) ??
-          (request.method === "DELETE"
-            ? new Response(null, { status: 200 })
-            : Response.json({ error: "not found" }, { status: 404 }))
+          })) ?? Response.json({ error: "not found" }, { status: 404 })
         const called = pathname.replace(/direct-replies$/, "reply").replace(/\/state$/, "/accept")
         const step = /\/(accept|reply)$/.exec(called)?.[1]
         const hold = holds.get(step as DispatchStep)
@@ -674,12 +568,12 @@ exit "$(cat "$call/exit")"
     }
 
     let server: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined
-    let serverChildPid: number | undefined
-    let codexPid = process.pid
+    const codexPid = process.pid
     let stdout: Collected | undefined
     let stderr: Collected | undefined
+    const said: string[] = []
     const describe = (): string =>
-      `codex queue ran ${queuedRuns()} times; relay answers ${JSON.stringify(hub.published)}; stderr:\n${stderr?.text() ?? ""}`
+      `codex queue ran ${queuedRuns()} times; words on the messages ${JSON.stringify(said)}; stderr:\n${stderr?.text() ?? ""}`
     const waitUntil = async <T>(what: string, probe: () => T): Promise<Truthy<Awaited<T>>> => {
       try {
         return await until(what, probe)
@@ -688,8 +582,21 @@ exit "$(cat "$call/exit")"
       }
     }
 
-    const subscribed = (of: string = session()): boolean =>
-      hub.openSubscribers(deliverSubject(of)).length > 0
+    const subscribed = (of: string = session()): Promise<boolean> => native.hasOpened(of)
+    const libraryOf = async (of: string = session()): Promise<LibrarySeen | undefined> =>
+      (await native.look()).libraries.findLast((library) => library.session === of)
+    const listed = async (of: string = session()): Promise<readonly string[]> => {
+      const library = await libraryOf(of)
+      const followed = new Set<string>()
+      for (const { kind, topic } of [
+        ...(library?.startChanges ?? []),
+        ...(library?.changes ?? []),
+      ]) {
+        if (kind === "follow") followed.add(topic)
+        else followed.delete(topic)
+      }
+      return [...followed]
+    }
     const timesLogged = (text: string): number => (stderr?.text().split(text).length ?? 1) - 1
     const logs = (text: string): boolean => timesLogged(text) > 0
     const takesNoMail = (): boolean => logs("durable delivery is disconnected")
@@ -699,16 +606,9 @@ exit "$(cat "$call/exit")"
       const killed = server
       if (killed === undefined) return
       server = undefined
-      if (serverChildPid === undefined) killed.kill("SIGKILL")
-      else {
-        try {
-          process.kill(serverChildPid, "SIGKILL")
-        } catch (error) {
-          if (!hasErrnoCode(error, "ESRCH")) throw error
-        }
-        serverChildPid = undefined
-      }
+      killed.kill("SIGKILL")
       await killed.exited
+      native.closed()
     }
     const kill = async (): Promise<void> => {
       await stopServer()
@@ -720,7 +620,7 @@ exit "$(cat "$call/exit")"
       await ending.stdin.end()
       await waitUntil("the server to end with its input", () => ending.exitCode !== null)
       server = undefined
-      serverChildPid = undefined
+      native.closed()
     }
     stops.push(stopServer)
 
@@ -755,8 +655,8 @@ exit "$(cat "$call/exit")"
       ENVOY_URL: services.url.origin,
       ENVOY_HEARTBEAT_MS: "200",
       DISPATCH_URL: services.url.origin,
-      ...(signsIn ? {} : { DISPATCH_TOKEN: fixtureSecret("codex") }),
-      ...(options.signsIn === true ? { ...signInEnv(), NATS_AUTH: "broker" } : {}),
+      ...signInEnv(),
+      NATS_AUTH: "broker",
       DISPATCH_STATE_DIR: join(root, "dispatch-state"),
       ...NO_TRANSPILER_CACHE,
       ...podEnv,
@@ -766,76 +666,44 @@ exit "$(cat "$call/exit")"
       launch: {
         readonly env?: Readonly<Record<string, string>>
         readonly preload?: string
-        readonly native?: NativeSettings
         readonly entry?: string
       } = {},
     ): Promise<void> => {
-      const privateQueue = launch.env?.["LEGION_CODEX_QUEUE_REMOTE"] !== undefined
-      const childFile = join(root, "envoy-child")
-      if (privateQueue) rmSync(childFile, { force: true })
-      else {
-        codexPid = process.pid
-        await record(transcript)
-      }
-      const before = registrations.length
-      firstRegistration = before
+      await record(transcript)
+      const settings: NativeSettings = { path: options.brokerSays ?? "native" }
       const child = Bun.spawn(
         [
-          ...(privateQueue
-            ? [
-                "/bin/sh",
-                "-c",
-                'exec 3<&0; "$@" <&3 & child=$!; printf "%s\\n" "$child" > "$LEGION_TEST_CODEX_ENVOY_CHILD"; wait "$child"',
-                "codex-exec-fixture",
-              ]
-            : []),
           process.execPath,
           ...(launch.preload === undefined ? [] : ["--preload", launch.preload]),
-          ...(launch.native === undefined
-            ? [launch.entry ?? channelEntry, "--host", "codex"]
-            : [nativeEntry]),
+          ...(launch.entry === undefined ? [nativeEntry] : [launch.entry, "--host", "codex"]),
         ],
         {
           cwd: root,
           env: {
             ...serverEnv(),
-            ...(launch.native === undefined
-              ? {}
-              : { LEGION_TEST_CODEX_NATIVE: JSON.stringify(launch.native) }),
-            ...(privateQueue ? { LEGION_TEST_CODEX_ENVOY_CHILD: childFile } : {}),
+            LEGION_TEST_CODEX_NATIVE: JSON.stringify(settings),
             ...launch.env,
           },
           stdin: "pipe",
           stdout: "pipe",
           stderr: "pipe",
-          ...(launch.native === undefined ? {} : { ipc: native.answered }),
+          ...(launch.entry === undefined ? { ipc: native.answered } : {}),
         },
       )
       native.opened((call) => child.send(call))
       server = child
       stdout = collected(child.stdout)
       stderr = collected(child.stderr)
-      if (privateQueue) {
-        serverChildPid = await waitUntil("the managed Codex parent to start Envoy", () => {
-          if (child.exitCode !== null) throw new Error("the managed Codex parent exited")
-          if (!existsSync(childFile)) return undefined
-          const pid = Number(readFileSync(childFile, "utf8").trim())
-          return Number.isInteger(pid) && pid > 1 ? pid : undefined
-        })
-        codexPid = child.pid
-        await record(transcript)
-      }
-      await waitUntil("the session to register, or to say that it takes no mail", () => {
+      const isOff =
+        options.brokerSays === "legacy" ||
+        launch.env?.["ENVOY_NATIVE_NATS_URL"] === "" ||
+        launch.env?.["LEGION_CODEX_THREAD_FILE"] !== undefined
+      if (launch.entry !== undefined || isOff) return
+      await waitUntil("the session to take mail, or to say that it takes none", async () => {
         if (child.exitCode !== null || child.signalCode !== null) {
           throw new Error("the Codex Envoy server exited while starting")
         }
-        if (launch.env?.["ENVOY_NATS_URL"] === "") return true
-        if (options.brokerSays === "native") return true
-        return (
-          (subscribed() && registrations.length > before) ||
-          takesNoMail() ||
-          native.hasOpened(transcript.thread)
-        )
+        return takesNoMail() || (await subscribed())
       })
     }
 
@@ -879,48 +747,12 @@ exit "$(cat "$call/exit")"
       })
       return answered.result
     }
-    const startBeside = async (transcript: Rollout) => {
-      const before = registrations.length
-      const codex = Bun.spawn(
-        [
-          "/bin/sh",
-          "-c",
-          'exec 3<&0; "$@" <&3 & wait "$!"',
-          "codex-beside",
-          process.execPath,
-          channelEntry,
-          "--host",
-          "codex",
-        ],
-        { cwd: root, env: serverEnv(), stdin: "pipe", stdout: "pipe", stderr: "ignore" },
-      )
-      stops.push(async () => {
-        await codex.stdin.end()
-        await codex.exited
-      })
-      const said = collected(codex.stdout)
-      const own = codexPid
-      codexPid = codex.pid
-      try {
-        await record(transcript)
-      } finally {
-        codexPid = own
-      }
-      await waitUntil("the second Codex to register", () =>
-        registrations.slice(before).some(({ instance }) => instance !== registrations[0]?.instance),
-      )
-      return (name: string, args: Readonly<Record<string, unknown>>) =>
-        waitUntil(`a result of ${name} in the second Codex`, async () => {
-          const { result } = await callOnce(codex, said, name, args)
-          return result ?? undefined
-        })
-    }
     const startWaiting = async ({ thread: caller }: Rollout) => {
       const servers = codexServersDirectory(state, codexPid)
       const listed = (): number =>
         readdirSync(servers).filter((name) => name.endsWith(".json")).length
       const before = listed()
-      const child = Bun.spawn([process.execPath, channelEntry, "--host", "codex"], {
+      const child = Bun.spawn([process.execPath, PLUGIN_ENTRY, "--host", "codex"], {
         cwd: root,
         env: serverEnv(),
         stdin: "pipe",
@@ -937,16 +769,16 @@ exit "$(cat "$call/exit")"
         callOnce(child, said, name, args, caller)
     }
 
-    let sequence = 0
-    const send = (frame: RelayedFrame): { answers(): string[] } => {
-      sequence += 1
-      const reply = `_INBOX.record-${sequence}`
-      hub.deliverRelay(session(), { seq: sequence, ...frame, reply })
-      return {
-        answers: () =>
-          hub.published.filter(({ subject }) => subject === reply).map(({ payload }) => payload),
-      }
-    }
+    const send = ({ payload, storedAt, givenAgain }: RelayedFrame): SentFrame =>
+      native.give(
+        session(),
+        payload,
+        {
+          ...(givenAgain === undefined ? {} : { givenAgain }),
+          ...(storedAt === undefined ? {} : { mail: { first_at: Date.parse(storedAt) } }),
+        },
+        (text) => said.push(text),
+      )
 
     const nextRun = async (): Promise<QueueRun> => {
       const run = await waitUntil("another codex queue run", () => {
@@ -961,19 +793,18 @@ exit "$(cat "$call/exit")"
       const sent = send(frame)
       const run = await nextRun()
       run.end(exit)
-      await waitUntil("the failed run's answer", () => sent.answers().includes("nak"))
+      await waitUntil("the failed run's answer", () => sent.isGivenBack())
       return run
     }
 
-    const relayOnce = async (frame: RelayedFrame): Promise<Fate | "nak"> => {
+    const relayOnce = async (frame: RelayedFrame): Promise<Fate | "given back"> => {
       const sent = send(frame)
       return await waitUntil(
         "the message to be answered as handled or handed to Codex",
-        (): Fate | "nak" | undefined => {
+        (): Fate | "given back" | undefined => {
           if (queuedRuns() > taken) return "queued"
-          const answers = sent.answers()
-          if (answers.includes("done")) return "done"
-          return answers.includes("nak") ? "nak" : undefined
+          if (sent.isHandled()) return "done"
+          return sent.isGivenBack() ? "given back" : undefined
         },
       )
     }
@@ -981,7 +812,7 @@ exit "$(cat "$call/exit")"
     const relayUntilTaken = async (frame: RelayedFrame): Promise<Fate> => {
       for (;;) {
         const fate = await relayOnce(frame)
-        if (fate !== "nak") return fate
+        if (fate !== "given back") return fate
       }
     }
 
@@ -1026,117 +857,18 @@ exit "$(cat "$call/exit")"
     }
     const waiting = (): number => waitingEntries().length
 
-    const nativeRuns: {
-      readonly thread: string
-      readonly message: string
-      readonly clientId: string
-    }[] = []
-    let nativeTaken = 0
-    let cutAdd:
-      | { readonly isStored: boolean; readonly closes: boolean; readonly arrived: () => void }
-      | undefined
-    const cutNextAdd = (isStored: boolean, closes = false): Promise<void> => {
-      const { promise, resolve } = Promise.withResolvers<void>()
-      cutAdd = { isStored, closes, arrived: resolve }
-      return promise
-    }
-    const nextNativeRun = async () => {
-      const run = await waitUntil("another native Codex queue input", () => nativeRuns[nativeTaken])
-      nativeTaken += 1
-      return run
-    }
-
-    const nativeQueue = (): Readonly<Record<string, string>> => {
-      const socket = join(makeSocketDirectory(), "queue.sock")
-      const native = Bun.serve<{ initialized: boolean; ready: boolean }>({
-        unix: socket,
-        fetch(request, server) {
-          return server.upgrade(request, { data: { initialized: false, ready: false } })
-            ? undefined
-            : new Response(null, { status: 400 })
-        },
-        websocket: {
-          message(connection, bytes) {
-            const { id, method, params } = JSON.parse(String(bytes)) as {
-              readonly id?: number
-              readonly method: string
-              readonly params?: {
-                readonly capabilities?: { readonly experimentalApi?: boolean }
-                readonly threadId?: string
-                readonly clientUserMessageId?: string
-                readonly input?: readonly { readonly type: string; readonly text: string }[]
-              }
-            }
-            if (
-              method === "initialize" &&
-              id !== undefined &&
-              params?.capabilities?.experimentalApi === true
-            ) {
-              connection.data.initialized = true
-              connection.send(JSON.stringify({ id, result: { userAgent: "codex-record-fixture" } }))
-              return
-            }
-            if (method === "initialized" && id === undefined && connection.data.initialized) {
-              connection.data.ready = true
-              return
-            }
-            const input = params?.input?.[0]
-            const clientId = params?.clientUserMessageId
-            if (
-              method !== "thread/queue/add" ||
-              id === undefined ||
-              !connection.data.ready ||
-              params?.threadId !== thread ||
-              !clientId ||
-              params.input?.length !== 1 ||
-              input?.type !== "text" ||
-              typeof input.text !== "string"
-            ) {
-              connection.send(
-                JSON.stringify({
-                  id,
-                  error: { code: -32600, message: "Invalid managed Codex queue request" },
-                }),
-              )
-              return
-            }
-            const cut = cutAdd
-            cutAdd = undefined
-            if (cut?.isStored !== false) {
-              storeCall(queue, { id: clientId, thread, text: input.text })
-              nativeRuns.push({ thread, message: input.text, clientId })
-            }
-            if (cut !== undefined) {
-              cut.arrived()
-              if (cut.closes) connection.close()
-              return
-            }
-            connection.send(
-              JSON.stringify({
-                id,
-                result: {
-                  queuedSubmission: {
-                    id: clientId,
-                    clientUserMessageId: clientId,
-                    input: params.input,
-                  },
-                },
-              }),
-            )
-          },
-        },
-      })
-      stops.push(() => native.stop(true))
-      return { LEGION_CODEX_QUEUE_REMOTE: `unix://${socket}` }
-    }
-
     const writePrivate = (files: Readonly<Record<string, string>>): void => {
       for (const [path, content] of Object.entries(files)) {
         writeFileSync(path, content, { mode: 0o600 })
       }
     }
 
+    let signedIn: Readonly<Record<string, string>> | undefined
     const signInEnv = (): Readonly<Record<string, string>> => {
+      signedIn ??= newSignIn()
+      return signedIn
+    }
+    const newSignIn = (): Readonly<Record<string, string>> => {
       const machineToken = join(root, "machine-token")
       const { privateKey } = generateKeyPairSync("ec", {
         namedCurve: "P-256",
@@ -1156,24 +888,15 @@ exit "$(cat "$call/exit")"
       }
     }
 
-    const managedRole = (transcript: Rollout, generation = 1): Readonly<Record<string, string>> => {
-      const marker = join(home, `thread-${generation}.json`)
+    const startedByLegion = (transcript: Rollout): Readonly<Record<string, string>> => {
+      const marker = join(home, "thread.json")
       writePrivate({
         [marker]: JSON.stringify({ threadId: thread, transcriptPath: transcript.path }),
-        [codexRoleBindingPath(marker)]: JSON.stringify({
-          threadId: thread,
-          claimToken: MANAGED_ROLE,
-        }),
       })
-      return {
-        CODEX_HOME: home,
-        LEGION_CODEX_THREAD_FILE: marker,
-        LEGION_GENERATION: String(generation),
-        ...signInEnv(),
-      }
+      return { LEGION_CODEX_THREAD_FILE: marker, LEGION_GENERATION: "1" }
     }
 
-    const postToolUse = async (env: Readonly<Record<string, string>> = {}): Promise<string> => {
+    const postToolUse = async (): Promise<string> => {
       await waitUntil("a card waiting for the hook", () => waiting() > 0)
       const hook = Bun.spawn([process.execPath, toolHookEntry], {
         env: {
@@ -1181,7 +904,6 @@ exit "$(cat "$call/exit")"
           PLUGIN_DATA: state,
           ...NO_TRANSPILER_CACHE,
           ...podEnv,
-          ...env,
         },
         stdin: new TextEncoder().encode(
           JSON.stringify({
@@ -1339,28 +1061,12 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       root,
       home,
       state,
-      registrations,
       native,
       tokenRequests,
-      hubTokens: () => hub.connects.map((frame) => frame["auth_token"]),
-      signatures: hub.signatures,
-      confirmedGaps,
-      releases,
-      refuseReleases: (next: boolean): void => {
-        refusesReleases = next
-      },
+      hub,
       unsubscribes,
       unsubscribeReports,
       heldReports,
-      removals,
-      roleClaims,
-      firstRegistration: () => registrations[firstRegistration],
-      reportGap: (loss: EnvoyGapKey): void => {
-        gap = loss
-      },
-      reportGapWithoutKey: (): void => {
-        hasGapWithoutKey = true
-      },
       rollout: (of: Omit<RolloutStart, "thread"> & Partial<Pick<RolloutStart, "thread">>) => {
         const rollout = writeRollout(home, { thread, ...of })
         stops.push(rollout.close)
@@ -1372,6 +1078,8 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       kill,
       end,
       subscribed,
+      libraryOf,
+      listed,
       logs,
       timesLogged,
       takesNoMail,
@@ -1380,10 +1088,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       waitsForRecords,
       send,
       nextRun,
-      nextNativeRun,
-      cutNextAdd,
       handOver,
-      nativeQueue,
       relay,
       relayOnce,
       relayUntilTaken,
@@ -1396,29 +1101,16 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       prompt,
       askServer,
       callTool,
-      startBeside,
       startWaiting,
       sends,
-      dropConnections: () => hub.dropClients(),
       terminate: (): void => server?.kill("SIGTERM"),
-      listed: (): readonly string[] => [...listedFor(session())],
-      managedRole,
+      startedByLegion,
       completions,
       recorded,
       dispatch,
-      outage: async (): Promise<void> => {
-        const beforeRefused = refusedCount
-        const beforeAccepted = registrations.length
-        refusesRegistrations = true
-        await waitUntil(
-          "the outage to refuse at least one registration",
-          () => refusedCount > beforeRefused,
-        )
-        refusesRegistrations = false
-        await waitUntil(
-          "the recovery to accept a registration",
-          () => registrations.length > beforeAccepted,
-        )
+      silence: async (): Promise<void> => {
+        await native.call("tell", session(), { kind: "mail-silent", since: Date.now() })
+        await native.call("tell", session(), { kind: "mail-answers" })
       },
       unstage: (): void => rmSync(join(inbox(), "waiting"), { recursive: true }),
       until: waitUntil,

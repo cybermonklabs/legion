@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
 import { appendFileSync, readdirSync, statSync, truncateSync } from "node:fs"
 import { join } from "node:path"
-import { legacyAgentSubject } from "@legion/contracts"
 import { codexHostRecordsFile } from "../src/codex/codex-host-records"
 import {
   codexInboxDirectory,
@@ -108,16 +107,12 @@ test.each([
     await run.until("the notice to wait for a hook", () => run.waiting() === 1)
     const [earlier] = readdirSync(join(codexInboxDirectory(run.state, FIRST), "waiting"))
     await run.record(next)
-    await run.until("the next session to register", run.subscribed)
+    await run.until("the next session to take mail", run.subscribed)
 
     await goesBack(run, first)
     await run.until("the damaged records to be refused again", () => run.timesLogged(REFUSED) === 2)
-    const before = run.registrations.length
-    const subject = legacyAgentSubject(NEXT)
     await run.record(next)
-    await run.until("the next session to register again", () =>
-      run.registrations.slice(before).some(({ topics }) => topics.includes(subject)),
-    )
+    await run.until("the next session to take mail again", run.subscribed)
     const newIn = async (thread: string): Promise<number> => {
       const waiting = await waitingItems(codexInboxDirectory(run.state, thread))
       return waiting.filter(({ name }) => name !== earlier).length
@@ -139,7 +134,7 @@ test("a session that has read that its records are damaged, and that a person go
   clock.jump()
   expect(await run.postToolUse()).toContain("Envoy inbound unavailable")
   await run.record(run.rollout({ thread: NEXT, made: 2 }))
-  await run.until("the next session to register", run.subscribed)
+  await run.until("the next session to take mail", run.subscribed)
   await run.record(first)
   await run.until("the line to wait again", () => run.waiting() === 1)
 
@@ -179,7 +174,7 @@ test.each([
     await run.until("the line on the queue", () => run.waiting() === 1)
     if (hasRead) expect(await run.postToolUse()).toContain("Envoy inbound unavailable")
     await run.record(run.rollout({ thread: NEXT, made: 2 }))
-    await run.until("the next session to register", run.subscribed)
+    await run.until("the next session to take mail", run.subscribed)
 
     const linesIn = async (thread: string): Promise<readonly string[]> => {
       const waiting = await waitingItems(codexInboxDirectory(run.state, thread))

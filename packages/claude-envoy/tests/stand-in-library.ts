@@ -29,6 +29,7 @@ export function openConnection(): NatsConnection {
 }
 
 export class StandInLibrary extends SharedLibrary {
+  closesAfter: Promise<void> | undefined
   readonly #seat: ReturnType<typeof openRoleSeat> | undefined
 
   constructor(
@@ -81,6 +82,7 @@ export class StandInLibrary extends SharedLibrary {
   override async close(): Promise<void> {
     this.isClosed = true
     this.life.abort()
+    await this.closesAfter
     await this.#seat?.close()
     await super.close()
   }

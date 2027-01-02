@@ -1,7 +1,9 @@
+import { appendFileSync } from "node:fs"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { NativeBuild } from "@legion/envoy-client/host/native-build"
 import type {
   HostWord,
+  SessionMailOpening,
   TokenPathRequest,
   TopicChange,
 } from "@legion/envoy-client/host/session-transport"
@@ -16,8 +18,21 @@ import { askAllTheTime, WatchedService } from "./watched-service"
 
 const STEP_MS = 20
 
+type MailNotice = Parameters<SessionMailOpening["host"]["tellSession"]>[0]
+
 export interface NativeSettings {
   readonly path: "native" | "legacy"
+  readonly events?: string
+}
+
+export interface NativeEvent {
+  readonly kind: "opened" | "closed"
+  readonly pid: number
+  readonly process: string
+  readonly session: string
+  readonly dir?: string
+  readonly plugin?: string
+  readonly title?: string
 }
 
 export interface LibrarySeen {
@@ -50,6 +65,7 @@ const libraries: StandInLibrary[] = []
 const tokens = new Map<string, NatsToken>()
 let { path } = settings
 let trades = 0
+let lists = 0n
 let answersToThird: readonly string[] = []
 let released = Promise.withResolvers<void>()
 released.resolve()
@@ -93,12 +109,36 @@ const calls = {
   give: (session: string, id: string, raw: string, item?: GivenItem): Promise<HostWord> =>
     libraryOf(session).give(id, raw, item),
   wholeList: async (session: string) => await libraryOf(session).options.host.wholeList(),
+  async tell(session: string, notice: MailNotice): Promise<void> {
+    libraryOf(session).options.host.tellSession(notice)
+  },
+  async saveList(session: string, before: readonly string[] = []): Promise<void> {
+    const library = libraryOf(session)
+    const asked = [...library.options.start.changes, ...library.changes]
+    const topics = new Set(before)
+    for (const { kind, topic } of asked) {
+      if (kind === "follow") topics.add(topic)
+      else topics.delete(topic)
+    }
+    lists += 1n
+    await library.save({
+      answered: asked.map(({ id }) => id),
+      list: {
+        topics: [...topics],
+        leavesOut: [],
+        at: { logId: "log-a", listSeq: lists, write: `write-${lists}` },
+      },
+    })
+  },
   takeOff: (session: string, topic: string): Promise<void> =>
     libraryOf(session).save({ takenOff: [{ topic, reason: "not_allowed" }] }),
-  async moveTo(session: string, next: NativeSettings["path"]): Promise<void> {
-    path = next
+  async holdClose(session: string): Promise<void> {
+    libraryOf(session).closesAfter = new Promise(() => undefined)
+  },
+  async moveToOldPath(session: string): Promise<void> {
+    path = "legacy"
     tokens.clear()
-    if (next === "legacy") await libraryOf(session).signIn()
+    await libraryOf(session).signIn()
   },
   async holdTokens(): Promise<void> {
     released = Promise.withResolvers<void>()
@@ -148,11 +188,28 @@ export interface NativeAnswer {
   readonly error?: string
 }
 
+class RecordedLibrary extends StandInLibrary {
+  override async close(): Promise<void> {
+    note({ kind: "closed", process: this.options.process, session: this.options.session })
+    await super.close()
+  }
+}
+
+function note(event: Omit<NativeEvent, "pid">): void {
+  if (settings.events === undefined) return
+  appendFileSync(settings.events, `${JSON.stringify({ ...event, pid: process.pid })}\n`)
+}
+
 const build: NativeBuild = {
   removalRequestsAndReports: true,
   openSessionMail(opening) {
-    const library = new StandInLibrary(opening, () => undefined, { service, clock })
+    const library = new RecordedLibrary(opening, () => undefined, { service, clock })
     libraries.push(library)
+    const { session, process } = opening
+    queueMicrotask(() => {
+      const { dir, plugin, title } = opening.presence()
+      note({ kind: "opened", process, session, dir, plugin, title })
+    })
     return library
   },
   broker(request, session) {
