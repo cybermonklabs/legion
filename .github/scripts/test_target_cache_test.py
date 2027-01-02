@@ -991,7 +991,7 @@ esac
         self.assertEqual((self.output / row["report"]).read_text(), skipped)
 
     def service_graph(self, args, inner=LABEL + "_inner", *, timed=True, runner_src="//bazel/go:service-test-run.sh",
-                      wrapped=None, guest_tagged=True, runner_holds_inner=True, public_holds_inner=True):
+                      wrapped=None, guest_tagged=True, runner_holds_inner=True, public_holds_inner=True, script=None):
         service, runner, guest = "//example:service", "//example:runner", "//sim:guest"
 
         def rule(name, kind, **attributes):
@@ -1008,7 +1008,7 @@ esac
         if runner_holds_inner:
             runner_data.append(inner)
         if runner_src == "//bazel/tools:with-tools.sh":
-            runner_data.append("//packages/envoy/scripts:dispatch-build-test.sh")
+            runner_data.append(script or "//packages/envoy/scripts:dispatch-build-test.sh")
         public_data = [guest, inner] if public_holds_inner else [guest]
         env = {"env": {"LEGION_WRAPPED_TEST": wrapped}} if wrapped is not None else {}
         if timed:
@@ -1179,6 +1179,20 @@ esac
                                             wrapped="$(rlocationpath :dispatch-build-test.sh)"))
         with self.assertRaisesRegex(ValueError, "no unambiguous"):
             TEST_TARGET.go_graph(self.root, [LABEL])
+
+    def test_custom_service_script_has_one_go_producer(self):
+        query = self.root / "go-producers-query.jsonl"
+        args = ["60", "$(rootpath :service)", "TestIssueCreateClientsLive"]
+        for script in ("//example:issue-create.sh", "//example:step-models-chain-run.sh", "//bazel/sh:checkout.sh"):
+            for guest in (False, True):
+                graph = self.service_graph(args, runner_src="//bazel/tools:with-tools.sh", guest_tagged=guest,
+                                           wrapped=f"$(rlocationpath {script})", script=script)
+                query.write_text(graph)
+                if guest:
+                    with self.assertRaisesRegex(ValueError, "no unambiguous"):
+                        TEST_TARGET.go_graph(self.root, [LABEL])
+                else:
+                    self.assertEqual(TEST_TARGET.go_graph(self.root, [LABEL])[LABEL]["native"], LABEL + "_inner")
 
     def test_go_report_refusal_names_the_observed_problem(self):
         fixtures = self.root

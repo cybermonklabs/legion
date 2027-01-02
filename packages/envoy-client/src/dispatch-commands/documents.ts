@@ -738,7 +738,7 @@ async function fileCapRefusal(
   }
   try {
     const { file_bytes: cap, file_too_large: words } = await client().limits();
-    if (typeof cap !== "number" || typeof words !== "string" || stats.size <= cap) return undefined;
+    if (stats.size <= cap) return undefined;
     return new DispatchServiceError("CAP_EXCEEDED", 413, words);
   } catch {
     return undefined;

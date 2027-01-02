@@ -107,6 +107,7 @@ type AppContextOptions struct {
 	EnvoyCallDeadline        clock.Deadline
 	Docs                     docs.API
 	RewriteDefine            *core.RewriteDefine
+	AskCompare               *core.AskCompare
 	Events                   *events.Broker
 	Notices                  *pglisten.Hub
 	ResolveWriteDestinations core.WriteDestinationResolver
@@ -213,6 +214,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
 		Docs:                     opts.Docs,
 		RewriteDefine:            opts.RewriteDefine,
+		AskCompare:               opts.AskCompare,
 		Events:                   opts.Events,
 		Notices:                  opts.Notices,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,

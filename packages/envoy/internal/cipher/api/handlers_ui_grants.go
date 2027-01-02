@@ -55,16 +55,9 @@ func (s *server) writeApproverGrants(w http.ResponseWriter, r *http.Request, app
 	writeJSON(w, http.StatusOK, approverGrantsResponse{Grants: out})
 }
 
-// revokeByApproverBody is {"approver"}, the body of both revoke-by-approver routes (a grant's and a
-// launcher credential's): the revoking person's login, which Dispatch's server sets from its own
-// session.
-type revokeByApproverBody struct {
-	// The login of the person revoking: for a grant, its approver or its session's operator; for a
-	// person's machine login, the person who approved it; for a person's pod login, the person
-	// BROKER_POD_OPERATORS maps the pod's account to; for a service's machine login, anyone signed
-	// in.
-	Approver string `json:"approver"`
-}
+// revokeByApproverBody is the body of both revoke-by-approver routes: wire.RevokeByApproverRequest
+// itself, named here for the same reason recordResponse is.
+type revokeByApproverBody = wire.RevokeByApproverRequest
 
 // revokeByApprover ends a grant as the person the caller names (revokeGrantAs), logging the caller
 // that relayed it beside that person. The caller is a named service identity, while the person's

@@ -102,4 +102,25 @@ func TestALimitedMemberReadsTheirOwnAgentUntilSomebodyElseUsesIt(t *testing.T) {
 	if !slices.Equal(hidden, absent) || hidden[0] != noResponder {
 		t.Errorf("once somebody else used the agent, the limited member got\n%s\nwant what an absent agent answers\n%s", strings.Join(hidden, "\n"), strings.Join(absent, "\n"))
 	}
+
+	const bobsFirst = "01a0e090-4848-7473-acc5-0000000000ef"
+	rig.answersFor(bobsFirst)
+	token := apitest.MintPersonalToken(t, rig.Handler, bob, "bob's", nil).Token
+	apitest.WantStatus(t, "bob's first use of his agent", apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents/"+bobsFirst+"/answers", nil, token), http.StatusOK)
+	rig.usedBy(t, bobsFirst, dave, "OPEN")
+	if _, err := access.TieSession(t.Context(), rig.Database.Pool, bobsFirst, dave, access.ProofHeld); err != nil {
+		t.Fatal(err)
+	}
+	if hidden := rig.agentAnswers(t, dave, bobsFirst); !slices.Equal(hidden, absent) {
+		t.Errorf("of an agent that bob used before the limited member signed in, the limited member got\n%s\nwant what an absent agent answers\n%s", strings.Join(hidden, "\n"), strings.Join(absent, "\n"))
+	}
+
+	const named = "01a0e090-4848-7473-acc5-0000000000f0"
+	rig.answersFor(named)
+	token = apitest.MintListingToken(t, rig.Handler, dave, "dave's", []string{"OPEN"})
+	apitest.WantStatus(t, "a comment of the limited member that names an agent", apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.public+"/comments",
+		map[string]any{"body": "A note.", "actor": map[string]any{"kind": "session", "id": named}}, token), http.StatusCreated)
+	if hidden := rig.agentAnswers(t, dave, named); !slices.Equal(hidden, absent) {
+		t.Errorf("of an agent that only the limited member's own token named, the limited member got\n%s\nwant what an absent agent answers\n%s", strings.Join(hidden, "\n"), strings.Join(absent, "\n"))
+	}
 }

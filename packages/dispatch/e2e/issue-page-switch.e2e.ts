@@ -5,6 +5,7 @@ import { EMPTY_STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject } from "./api";
 import { withIssuePage } from "./issue-page-option";
 import { viewTab } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { openRail } from "./rail";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
@@ -39,8 +40,7 @@ async function openSettings(page: Page): Promise<void> {
   const frameWithoutNavigation = onNewPage && navigationControls === 0;
   if (frameWithoutNavigation) {
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    await page.keyboard.press("g");
-    await page.keyboard.press("s");
+    await pressChord(page, "g", "s");
   } else {
     const links = await navigation(page);
     await links.getByRole("link", { exact: true, name: "Settings" }).click();
@@ -85,7 +85,8 @@ async function expectNewPageAlone(page: Page, issue: Seeded): Promise<void> {
   await expect(newPage.locator("h1"), "the new page draws an h1 beside its title").toHaveCount(1);
   await expect(viewTab(page, "Spec")).toHaveCount(0);
   await expect(newPage.getByRole("tab")).toHaveCount(0);
-  const footSlot = '[data-testid="issue-composer"], [data-outline-end]';
+  const footSlot =
+    '[data-testid="issue-composer"], [data-outline-end], [data-testid="issue-foot-references"]';
   const filled = `[data-issue-header], [data-filter-row], [data-dashboard], [data-testid="issue-contents"], [data-spec-body], ${footSlot}`;
   const header = newPage.locator("[data-issue-header]");
   const row = newPage.locator("[data-filter-row]");

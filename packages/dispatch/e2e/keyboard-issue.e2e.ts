@@ -15,6 +15,7 @@ import { listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
 import { expectView, openView, viewPanel, viewTab } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { onBody, openIssue } from "./keyboard-issue";
 import { expect, type Page, type Request, test } from "./test";
 import { commentBox } from "./undo-reading";
@@ -118,8 +119,7 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
 
     const tablist = page.getByRole("tablist", { name: "Issue detail" });
     const labels = await tablist.getByRole("tab").allTextContents();
-    await page.keyboard.press("t");
-    await page.keyboard.press("e");
+    await pressChord(page, "t", "e");
     await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
     await expectView(page, "Plan");
     await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
@@ -161,14 +161,12 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     for (const [name, keys] of advertised) {
       const [prefix, key] = keys;
       if (prefix !== "t" || !key) throw new Error(`Missing tab chord for ${name}`);
-      await page.keyboard.press(prefix);
-      await page.keyboard.press(key);
+      await pressChord(page, prefix, key);
       await expect(tablist.getByRole("tab", { name, selected: true })).toBeVisible();
       await expect(page.getByRole("tabpanel", { name })).toBeVisible();
       await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/${name.toLowerCase()}$`));
     }
-    await page.keyboard.press("t");
-    await page.keyboard.press("p");
+    await pressChord(page, "t", "p");
     await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
     await expect(viewPanel(page, "Plan")).toBeVisible();
   } finally {
@@ -348,8 +346,7 @@ test("a press or the chord on the open Spec tab changes nothing: its address wit
     await viewTab(page, "Spec").dispatchEvent("click");
     expect(await settledPlace(page), "after a press on the open Spec tab").toEqual(before);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     expect(await settledPlace(page), "after t s on the open Spec tab").toEqual(before);
     await backToTheDraft(page, key);
   } finally {
@@ -448,8 +445,7 @@ for (const { hasTouch, width } of [
           expect(await settledPlace(page), `${pressed} at ${opened}`).toEqual(before);
         }
         await focusThePage(page);
-        await page.keyboard.press("t");
-        await page.keyboard.press(letter);
+        await pressChord(page, "t", letter);
         expect(await settledPlace(page), `t ${letter} at ${opened}`).toEqual(before);
         if (hasTouch && letter === "t") {
           // On a phone its own back button leads to the list, in the thread's place in the
