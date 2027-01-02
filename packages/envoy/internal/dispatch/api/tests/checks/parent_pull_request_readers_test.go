@@ -405,9 +405,12 @@ func TestAParentRowOfAnotherIssueHoldsNoReadOfTheForksCommitOff(t *testing.T) {
 		t.Parallel()
 		pair, issue, _ := seeded(t, "RDB")
 		now := pair.clock.Now()
+		// Main's #20386 holds a read of a fork's commit off on another process's answer only while that
+		// answer settles (answeredElsewhereHolds, nameMoved): a longer hold makes main read it again. So
+		// the answer here is held for less than CommitPullSettledFor.
 		pair.each(func(stack *parityStack) {
 			if err := delivery.RecordCommitPullAnswered(context.Background(), stack.rig.Database.Pool, parityRepo, apitest.HeadCommit,
-				delivery.CommitPullHeldUntil(apitest.HeadCommit, now), now, false); err != nil {
+				now.Add(delivery.CommitPullSettledFor/2), now, false); err != nil {
 				t.Fatalf("record on %s's stack that a read of %s at %.7s was answered: %v", stack.who, parityRepo, apitest.HeadCommit, err)
 			}
 		})
