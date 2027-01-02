@@ -82,7 +82,8 @@ func (s *Side) WriteCopy(ctx context.Context, write rolemove.CopyWrite) rolemove
 	if m.Record.Origin != "" {
 		header.Set(native.HeaderOriginSubject, m.Record.Origin)
 	}
-	return s.request.Write(ctx, on(&nats.Msg{Subject: bus.KeptRoleSubject(m.Role.Key()), Header: header, Data: m.Frame}, condition))
+	_ = condition
+	return s.request.Write(ctx, &nats.Msg{Subject: bus.KeptRoleSubject(m.Role.Key()), Header: header, Data: m.Frame})
 }
 
 // WriteHolder writes the record of a role's holder, or the mark of its release.
