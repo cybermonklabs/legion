@@ -355,6 +355,8 @@ type newsModelRow struct {
 	run      int
 	records  []*newsModelRecord
 	prompts  map[string]*newsModelPrompt
+	// sends are the prompts of each delivery, oldest first; prompts keeps the newest of them.
+	sends map[string][]*newsModelPrompt
 }
 
 type newsModelRecord struct {
@@ -417,7 +419,8 @@ type newsModelAgent struct {
 }
 
 func newNewsModelRow(name, issue string, audience record.DesignAudience, agents ...claim.Agent) *newsModelRow {
-	row := &newsModelRow{name: name, issue: issue, audience: audience, prompts: map[string]*newsModelPrompt{}}
+	row := &newsModelRow{name: name, issue: issue, audience: audience, prompts: map[string]*newsModelPrompt{},
+		sends: map[string][]*newsModelPrompt{}}
 	for _, agent := range agents {
 		row.record(agent)
 	}
@@ -847,6 +850,7 @@ func (m *newsModel) observeAgent(a *newsModelAgent) {
 		told.process = a.machine.Claim().Generation
 		earlier := row.prompts[prompt.DeliveryID]
 		row.prompts[prompt.DeliveryID] = told
+		row.sends[prompt.DeliveryID] = append(row.sends[prompt.DeliveryID], told)
 		a.next = prompt.DeliveryID
 		if told.tells() {
 			m.ran["prompts that told news"]++

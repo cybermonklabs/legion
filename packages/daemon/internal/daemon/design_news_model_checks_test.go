@@ -73,11 +73,13 @@ func (m *newsModel) drain() {
 			continue
 		}
 		d, row := *w.delivery, a.row
-		if len(d.Carried) > 0 && !bytes.Equal(d.Carried, a.carried) {
+		// A confirmed copy is what the claim store credits, so each write of one is checked; an unconfirmed copy is
+		// checked when it changes.
+		if len(d.Carried) > 0 && (!bytes.Equal(d.Carried, a.carried) || !d.ConfirmedAt.IsZero()) {
 			if p := row.prompts[d.ID]; p != nil {
-				if why := m.namesExactly(row, p, d.Carried); why != "" {
-					m.fail("invariant 1: the copy the claim store holds of the %s's prompt %s, which its confirmation credits, is not the news that prompt carried: %s",
-						a.name, d.ID, why)
+				if why := m.namesExactly(row, p, d.Carried); why != "" && (!d.ConfirmedAt.IsZero() || !m.acknowledgedEarlierSend(a, d)) {
+					m.fail("invariant 1: the copy the claim store holds of the %s's prompt %s (confirmed %t) is not the news that prompt carried, nor an earlier send's copy that no confirmation can credit: %s",
+						a.name, d.ID, !d.ConfirmedAt.IsZero(), why)
 				}
 			}
 		}
@@ -94,6 +96,24 @@ func (m *newsModel) drain() {
 			}
 		}
 	}
+}
+
+// acknowledgedEarlierSend says whether an unconfirmed delivery's copy is that of an earlier send of it, with other news,
+// to the process that got its newest send. Supervise keeps the copy of the prompt the shim acknowledged until a
+// confirmation credits what the shim holds, and a shim that got two sends with other news holds no copy a confirmation
+// credits (shimCopy, ShimRecord), so that copy is never credited.
+func (m *newsModel) acknowledgedEarlierSend(a *newsModelAgent, d supervise.Delivery) bool {
+	sends := a.row.sends[d.ID]
+	if !a.lost[d.ID] || len(sends) < 2 || (d.ShimRecord.Known && sameNewsModelNews(d.ShimRecord.News, d.Carried)) {
+		return false
+	}
+	newest := sends[len(sends)-1]
+	for _, p := range sends[:len(sends)-1] {
+		if p.process == newest.process && m.namesExactly(a.row, p, d.Carried) == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *newsModel) endInherited(w newsModelWrite) {
