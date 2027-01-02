@@ -897,6 +897,38 @@ describe("a session that another one replaces", () => {
     }
   );
 
+  test.each([
+    { terminals: "no second terminal", looks: "never" },
+    { terminals: "a second terminal that opened the session and closed it again", looks: "before" },
+    { terminals: "a second terminal that is still open", looks: "stays" },
+    { terminals: "a second terminal that opened the session after the switch", looks: "after" },
+  ] as const)("PROOF a session is replaced, with $terminals", async ({ terminals, looks }) => {
+    const first = await open();
+    const look = async () => {
+      const second = new Desk(first.world);
+      await second.start();
+      await first.world.settle();
+      return second;
+    };
+    const before = looks === "before" || looks === "stays" ? await look() : undefined;
+    if (looks === "before") await before?.transport.close();
+    await first.world.settle();
+    const next = await replace(first, {}, "no path", worldOf("next"));
+    console.log(`PROOF ${terminals}: first start names ${JSON.stringify(next.requests.map(({ replaces }) => replaces))}`);
+    await next.transport.close();
+    const after = looks === "after" ? await look() : undefined;
+    await after?.transport.close();
+    const later = new Desk(next.world);
+    await later.start();
+    console.log(`PROOF ${terminals}: later start names ${JSON.stringify(later.requests.map(({ replaces }) => replaces))}, the library ${JSON.stringify(later.library.options.start.replaced)}`);
+    if (looks === "never" || looks === "before") {
+      expect(next.requests.at(-1)?.replaces).toEqual([SESSION]);
+      expect(later.requests.at(-1)?.replaces).toEqual([SESSION]);
+    }
+    await later.transport.close();
+    if (looks === "stays") await before?.transport.close();
+  });
+
   test("a claim that Envoy does not answer keeps it open for five seconds", async () => {
     const desk = await open();
     const next = await replace(desk, { roles: [ROLE] });
