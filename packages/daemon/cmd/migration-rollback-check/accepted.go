@@ -62,7 +62,7 @@ var acceptedMigrations = []acceptedMigration{{
 		"05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc", "0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238",
 		"ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424", "399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d",
 		"ec8be675345123d635aa355dff5c707293223d75", "eeefd052746c32c9687397d1ceb36dc48f53b2e0", "8cb167e785c52954d9a8638c13e8686293668d9c",
-		"c6949d6b015932c3c6a7d9e18ba8b613a96d874f"},
+		"c6949d6b015932c3c6a7d9e18ba8b613a96d874f", "a8446718f29aca8c88675b47cda82103f4bad78b"},
 	findings: []string{
 		"FOREIGN KEY public.native_retros_at_close REFERENCES public.issues (key)",
 		"CREATE TRIGGER native_retros_at_close_tree_fence ON public.native_retros_at_close",

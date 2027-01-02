@@ -423,9 +423,11 @@ func TestOnlyAProvedSessionCanGiveARoleServiceWakeProof(t *testing.T) {
 	refused, err := session.ask(t, body)
 	require.NoError(t, err)
 	require.Equal(t, native.RoleSendRefusalForbiddenCaller, refused.Reason)
-	mail, err := js.StreamInfo(native.RoleMailboxStream)
-	require.NoError(t, err)
-	require.Zero(t, mail.State.Msgs, "a send with no authority stored a copy")
+	for mailbox := range topology.RoleMailStreams {
+		mail, err := js.StreamInfo(mailbox.Name())
+		require.NoError(t, err)
+		require.Zero(t, mail.State.Msgs, "a send with no authority stored a copy")
+	}
 	_, err = js.GetLastMsg(bus.Stream, wakeSubject)
 	require.ErrorIs(t, err, nats.ErrMsgNotFound, "a send with no authority emitted a wake")
 
