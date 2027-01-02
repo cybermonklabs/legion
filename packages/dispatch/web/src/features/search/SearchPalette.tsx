@@ -1245,7 +1245,7 @@ function PaletteContents({
         input={cardInput}
         inputRef={inputRef}
         onOpenInPanel={() => toPanel(searchText)}
-        key={`${project}\0${login}\0${searchText}`}
+        key={`${project}\0${login}\0${searchText}\0${JSON.stringify(scope.context)}`}
         login={login}
         project={project}
         started={pausedAt}
