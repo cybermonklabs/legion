@@ -67,7 +67,6 @@ func dispatchConfig() Declaration {
 				Name: "list-spec-source", Role: Main,
 				Route:     Route{Method: "GET", Path: "/api/v1/projects/{key}/spec-sources", Document: Unlisted},
 				Final:     []Route{{Method: "GET", Path: "/api/v2/projects/{key}/spec-sources", Document: Public, QueryKeys: []string{"limit", "offset"}}},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/projects/{key}", Document: Public}},
 				Condition: "Once for each page when listing a project's settings or viewing spec-sources.",
 			},
 			{
