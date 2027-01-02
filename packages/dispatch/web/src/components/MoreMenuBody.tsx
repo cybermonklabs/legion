@@ -9,6 +9,7 @@ import {
 } from "@legion/design/ui";
 import {
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
   useLayoutEffect,
@@ -17,8 +18,9 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import type { BarActionChoice } from "./bar-action-choice";
-import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
+import { isPlainClick } from "../lib/plain-click";
+import type { MoreRowChoice } from "./bar-action-choice";
+import { ARM_ON_PRESS, armHeldControl, registerDialogOpener, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 import type { PanelItemProps } from "./panel-item";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
@@ -44,28 +46,46 @@ export function MorePanelItem({ "aria-disabled": held, ref, ...props }: PanelIte
   );
 }
 
-export interface MoreMenuItemProps extends BarActionChoice {
+export interface MoreMenuItemProps extends MoreRowChoice {
   readonly children: ReactNode;
+  readonly onLeave?: () => void;
+  readonly title?: string;
 }
 
 export function MoreMenuItem({
   checked,
   children,
+  held: out = false,
+  href,
   label,
+  name,
+  onLeave,
   onPress,
+  opens,
   refusal,
+  title,
 }: MoreMenuItemProps): ReactNode {
-  const held = refusal !== undefined;
+  const held = out || refusal !== undefined;
   const own: Omit<MenuItemProps, "children"> = {
+    "aria-busy": out || undefined,
     "aria-describedby": refusal?.id,
-    "aria-label": held ? label : undefined,
+    "aria-haspopup": opens,
+    "aria-label": name ?? (refusal === undefined ? undefined : label),
     disabled: held,
     label,
     onClickCapture: held
       ? ({ currentTarget }) => currentTarget.focus({ preventScroll: true })
       : undefined,
+    title,
   };
-  const press = heldPress(held, onPress).onClick;
+  const press = (event: ReactMouseEvent<HTMLElement>) => {
+    const followsHere = href !== undefined && isPlainClick(event.nativeEvent);
+    if (followsHere) event.preventDefault();
+    heldPress(held, (row) => {
+      onLeave?.();
+      if (href === undefined || followsHere) onPress(row);
+    }).onClick(event);
+  };
   return checked === undefined ? (
     <MenuItem
       {...own}
@@ -73,6 +93,7 @@ export function MoreMenuItem({
         event.preventBaseUIHandler();
         press(event);
       }}
+      render={href === undefined ? undefined : <a href={href}>{children}</a>}
     >
       {children}
     </MenuItem>
@@ -120,8 +141,20 @@ export function MoreMenuBody({
     }
   );
   useLayoutEffect(() => {
+    if (popup !== null) registerDialogOpener(popup, () => anchorRef.current);
+  }, [anchorRef, popup]);
+  useLayoutEffect(() => {
     itemsIn(popup).at(entry.row)?.focus({ preventScroll: true });
   }, [entry, popup]);
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    if (popup === null || anchor === null) return;
+    return () => {
+      if (!popup.contains(document.activeElement)) return;
+      anchor.focus({ preventScroll: true });
+      armHeldControl(anchor, popup);
+    };
+  }, [anchorRef, popup]);
   const holds = (target: EventTarget | null) =>
     target instanceof Node && [popup, ...inner].some((panel) => panel?.contains(target));
   const onAnchor = (target: EventTarget | null) =>

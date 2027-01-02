@@ -19,15 +19,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervise.ClaimState) bool {
+// taskClaimCustody reads whether the task custody holds the claim, and returns the error of a custody it could not
+// read. When the claim stands in state out of its work, it wakes the task claim's slot, or the outside tasks of the
+// claim's team that the custody does not hold.
+func (w *workflowRuntime) taskClaimCustody(c supervise.Claim, state supervise.ClaimState) (bool, error) {
 	if c.Issue == "" || w.bootStore == nil || w.life == nil {
-		return false
+		return false, nil
 	}
 	ctx := pg.Worker(w.life, pg.ClassSupervise)
 	exact, err := w.bootStore.HasTaskClaim(ctx, c.Token)
 	if err != nil {
-		w.log.Warn("read task custody for the claim's observation", "claim", c.Token, "error", err)
-		return true
+		return false, fmt.Errorf("read the task custody of claim %s: %w", c.Token, err)
 	}
 	endedTaskProcess := state == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
 	// An over claim (supervise.ClaimOver) runs no process either: a stop, an own exit or the daemon's end of the
@@ -43,7 +45,7 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 			}
 		}
 	}
-	return exact
+	return exact, nil
 }
 
 func (w *workflowRuntime) wakeTaskClaimSlot(ctx context.Context, c supervise.Claim) {

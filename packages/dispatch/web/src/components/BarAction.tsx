@@ -1,7 +1,8 @@
 import { ToolbarButton, type ToolbarGlyphValue } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
-import type { BarActionChoice } from "./bar-action-choice";
+import type { CopyStatus } from "../hooks/useCopyFeedback";
+import type { BarActionChoice, MoreRowChoice } from "./bar-action-choice";
 import { CONTROL, type ControlSize } from "./control-names";
 import { heldPress } from "./held-press";
 import type { PanelTriggerAppearance } from "./PanelTrigger";
@@ -11,6 +12,13 @@ export interface BarActionProps extends BarActionChoice {
   readonly icon?: ToolbarGlyphValue;
   readonly more?: boolean;
   readonly panel?: ViewPanelProps["children"];
+}
+
+export interface MoreRowProps extends BarActionProps, MoreRowChoice {
+  readonly children?: ReactNode;
+  readonly copied?: CopyStatus;
+  readonly id?: string;
+  readonly stays?: boolean;
 }
 
 export function PanelAction({

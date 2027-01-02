@@ -5,8 +5,7 @@ import { createPortal } from "react-dom";
 import { focusOnDocument, watchFocusLeaving } from "../features/shell/roving";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
-import { pageFailedText, pageStatusDoneText, successText } from "../theme/classes";
-import { dangerText } from "../theme/shell-classes";
+import { CopyNote } from "./CopyNote";
 import { useTooltips } from "./tooltips";
 
 export function CopyButton({
@@ -14,8 +13,6 @@ export function CopyButton({
   copiedMark = false,
   failureIn,
   label,
-  role,
-  statusIn,
   value,
   what,
 }: {
@@ -23,8 +20,6 @@ export function CopyButton({
   copiedMark?: boolean;
   failureIn?: Element | null;
   label?: string;
-  role?: "menuitem";
-  statusIn?: Element | null;
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
 }): ReactNode {
@@ -41,40 +36,11 @@ export function CopyButton({
   }, [status]);
   useEffect(() => () => trail.current?.stop(), []);
   const name = label ?? (typeof value === "string" ? `Copy ${what} ${value}` : `Copy ${what}`);
-  const statusHost =
-    typeof status === "object" && failureIn != null ? failureIn : (statusIn ?? null);
+  const statusHost = typeof status === "object" ? (failureIn ?? null) : null;
   const marked = copiedMark && status === "copied";
-  const tone =
-    status === "copied"
-      ? tooltips
-        ? successText
-        : pageStatusDoneText
-      : tooltips
-        ? dangerText
-        : pageFailedText;
-  const statusNote =
-    status === "idle" ? null : (
-      <span
-        aria-live="polite"
-        className={
-          marked ? "sr-only" : `${statusHost == null ? "ml-1 " : ""}text-xs font-medium ${tone}`
-        }
-        data-copy-status={status === "copied" ? "copied" : "failed"}
-      >
-        {status === "copied" ? (
-          "Copied"
-        ) : (
-          <>
-            Copy failed -{" "}
-            <code
-              className={`select-all font-mono${tooltips && statusIn == null ? "" : " max-w-full [overflow-wrap:anywhere]"}`}
-            >
-              {status.failed}
-            </code>
-          </>
-        )}
-      </span>
-    );
+  const statusNote = (
+    <CopyNote className={statusHost === null ? "ml-1" : ""} marked={copiedMark} status={status} />
+  );
 
   return (
     <>
@@ -99,12 +65,11 @@ export function CopyButton({
               returnFocus(trail.current);
             }}
             pending={copyOut}
-            role={role}
             title={tooltips ? name : undefined}
           />
         </PaletteScope>
       </span>
-      {statusHost == null ? statusNote : createPortal(statusNote, statusHost)}
+      {statusHost === null ? statusNote : createPortal(statusNote, statusHost)}
     </>
   );
 }
