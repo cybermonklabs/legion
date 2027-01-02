@@ -114,7 +114,7 @@ begin
 end $$;
 
 create function verification_owe_keys(p_keys text[]) returns setof text
-language sql immutable as $$
+language sql stable as $$
   select distinct issue_key from unnest(p_keys) pending(issue_key) where issue_key <> ''
 $$;
 

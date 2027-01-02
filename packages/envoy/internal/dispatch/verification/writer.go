@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -298,6 +299,7 @@ func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err
 type headPlan struct {
 	repo, head string
 	prs        []DecidedPR
+	marks      map[string]markVersion
 	issues     []string
 	stable     bool
 }
@@ -396,7 +398,11 @@ func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*
 		return nil, err
 	}
 	deciding := decidingPulls(pulls)
-	plan := &headPlan{repo: key.repo, head: key.head, stable: true}
+	marks, err := decidingMarks(ctx, q, deciding)
+	if err != nil {
+		return nil, err
+	}
+	plan := &headPlan{repo: key.repo, head: key.head, marks: marks, stable: true}
 	for _, pull := range deciding {
 		decided := DecidedPR{Repo: key.repo, Number: pull.number, Private: pull.private}
 		if pull.issue != nil {
@@ -445,6 +451,33 @@ func decidingPulls(pulls []openPull) []openPull {
 	return pulls
 }
 
+type markVersion struct {
+	id, gen int64
+}
+
+func decidingMarks(ctx context.Context, q store.Queryer, deciding []openPull) (map[string]markVersion, error) {
+	issues := make([]string, 0, len(deciding))
+	for _, pull := range deciding {
+		if pull.issue != nil {
+			issues = append(issues, *pull.issue)
+		}
+	}
+	rows, err := q.Query(ctx, `select issue_key, id, gen from verification_owed where issue_key = any($1::text[])`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the deciding issues' marks: %w", err)
+	}
+	marks := make(map[string]markVersion, len(issues))
+	var issue string
+	var mark markVersion
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &mark.id, &mark.gen}, func() error {
+		marks[issue] = mark
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the deciding issues' marks: %w", err)
+	}
+	return marks, nil
+}
+
 func sameDecision(a, b Decision) bool {
 	left, errA := json.Marshal(a)
 	right, errB := json.Marshal(b)
@@ -484,19 +517,14 @@ func (w *Writer) storeDecision(ctx context.Context, q store.Queryer, head string
 	return revision, stored, nil
 }
 
-// current answers whether the round's run at head still stands: the pull requests that decide there
-// now (openPullsAt, decidingPulls, the read and the rule planHead decides by) are prs, each owned by
-// the issue it was decided for, and each one's decision is still the newest stored one at head. The
-// publisher asks it just before it posts a success, so a delayed or repeated input never restores a
-// superseded success, and a head where a deciding pull request left, opened, changed issue or
-// changed its head repository while the round ran gets none.
-func current(repo, head string, prs []DecidedPR) func(context.Context, store.Queryer) (bool, error) {
+func current(repo, head string, prs []DecidedPR, marks map[string]markVersion) func(context.Context, store.Queryer) (bool, error) {
 	return func(ctx context.Context, q store.Queryer) (bool, error) {
 		pulls, err := openPullsAt(ctx, q, repo, head)
 		if err != nil {
 			return false, err
 		}
-		if !sameDeciders(decidingPulls(pulls), prs) {
+		deciding := decidingPulls(pulls)
+		if !sameDeciders(deciding, prs) {
 			return false, nil
 		}
 		for _, decided := range prs {
@@ -514,12 +542,11 @@ func current(repo, head string, prs []DecidedPR) func(context.Context, store.Que
 				return false, nil
 			}
 		}
-		return true, nil
+		now, err := decidingMarks(ctx, q, deciding)
+		return err == nil && maps.Equal(marks, now), err
 	}
 }
 
-// sameDeciders answers whether deciding, the pull requests that decide at a head now, are prs: the
-// same numbers in the same order, each owned by the issue it was decided for ("" for none).
 func sameDeciders(deciding []openPull, prs []DecidedPR) bool {
 	if len(deciding) != len(prs) {
 		return false
@@ -529,7 +556,7 @@ func sameDeciders(deciding []openPull, prs []DecidedPR) bool {
 		if pull.issue != nil {
 			issue = *pull.issue
 		}
-		if pull.number != prs[i].Number || issue != prs[i].Issue {
+		if pull.number != prs[i].Number || issue != prs[i].Issue || pull.private != prs[i].Private {
 			return false
 		}
 	}
@@ -569,9 +596,23 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 					"issue", decided.Issue, "revision", rev, "pass", decided.Decision.Pass, "missing", len(decided.Decision.Missing))
 			}
 		}
+		pulls, err := openPullsAt(ctx, lease, repo, plan.head)
+		if err != nil {
+			return err
+		}
+		deciding := decidingPulls(pulls)
+		if !sameDeciders(deciding, plan.prs) {
+			for _, issue := range plan.issues {
+				byIssue[issue].failed = true
+			}
+			continue
+		}
+		for i, pull := range deciding {
+			plan.prs[i].Private = pull.private
+		}
 		conclusion, title, summary := CheckRunText(w.Origin, plan.prs)
 		post := mergewindow.HeadPost{Head: plan.head, Conclusion: conclusion, Title: title, Summary: summary, Revision: revision,
-			Current: current(repo, plan.head, plan.prs)}
+			Current: current(repo, plan.head, plan.prs, plan.marks)}
 		unchanged, err := w.posted(ctx, lease, repo, post)
 		if err != nil {
 			return err
