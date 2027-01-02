@@ -1,6 +1,6 @@
 # dispatch-link-reads.sh and dispatch-link-reads.ts
 
-Each list and each count of links answers the same rows with the statement of this build as with the statement of an earlier one, over one database, and reads no more pages.
+Each list and each count of links, and each read of the parts of comments and questions, answers the same rows with the statement of this build as with the statement of an earlier one, over one database, and reads no more pages.
 The pair runs on a database that no build of a branch may write or migrate, such as production's, since it only reads.
 [`dispatch-references-two-builds.sh`](./dispatch-references-two-builds.md) compares whole answers of two running servers, on a database that it seeds.
 
@@ -26,9 +26,10 @@ bun scripts/e2e/dispatch-link-reads.ts --before before.json --after after.json \
 ```
 
 It reads for the 100 issues, documents, blocks of documents, questions and parts of questions with the most links, and for 1,000 others of each, which a hash of their ids picks (`--most`, `--others`).
+It reads the parts of as many comments and questions, first those that have the most parts, and it searches for a fixed list of words.
 For each item it plans and runs both statements with `explain (analyze, buffers)`, and then counts the rows that only one of them answers.
 
-- The view `graph_ties` comes from its migration and is written into the statement, so the database needs no migration of this build but the table `text_links`.
+- The view `graph_ties` comes from its migration and is written into the statement, so the database needs no migration of this build but the tables `text_links` and `text_editions`.
 
 - This build names each part of a question or a comment, and each finding, `block` in `text_links`.
   Where the rows still hold the names `ask_block`, `comment_block` and `lens_block`, its statement reads them through a list in the statement that gives them the one name.
@@ -55,6 +56,9 @@ For each list of edges it counts:
 
 Each other answer has key columns, such as the kind and the id of a node.
 For it the script counts the keys that are gone or new, and for each column with a time the rows whose value is later or earlier, and for each other column the rows whose value differs (`changed`).
+
+A read of the parts of a comment or a question has other columns in each build, so `dispatch-part-reads.ts` names for each one what both say, such as the words of a part, its type, and the edition that made, changed or removed it.
+For it the script counts under `differs` the rows whose value differs, and under `anew` the parts whose stored words are not those of the text, which this build cuts from the text again.
 
 It also names each table that the statement of this build reads as a whole.
 A small table is read that way where the same table in production is read by its key, so judge such a line on a database of production's size.

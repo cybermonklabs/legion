@@ -748,7 +748,7 @@ func TestTheKeywordFillReadsAMovedPostsMessageEventsAsItsComment(t *testing.T) {
 		var kinds, bodies []string
 		var marked []bool
 		if err := database.Pool.QueryRow(ctx, `
-			select coalesce(array_agg(v.kind), '{}'), coalesce(array_agg(v.body), '{}'), coalesce(array_agg(v.deleted_at is not null), '{}')
+			select coalesce(array_agg(v.kind), '{}'), coalesce(array_agg(`+store.TextVersionWords("v")+`), '{}'), coalesce(array_agg(v.deleted_at is not null), '{}')
 			  from `+store.TextVersions{Cut: at}.SQL()+` v
 			 where v.id = $1`, post.id).Scan(&kinds, &bodies, &marked); err != nil {
 			t.Fatalf("read the keyword table at the cut of event %d: %v", cut.event, err)
@@ -954,8 +954,11 @@ func TestABatchCountsTheSpecMarkdownItsIssueRowsRead(t *testing.T) {
 				t.Fatal("the comment's body is one an event carries whole; the case needs one its event cuts")
 			}
 			comment := writeComment(t, database, broker, body, true)
-			edit := editComment(t, database, broker, comment.id, fmt.Sprintf("Rotated region %d; the plan is in the spec.", n))
-			want = append(want, textversionstest.Written{ID: comment.event, Versions: 1}, textversionstest.Written{ID: edit, Versions: 1})
+			kept := reviseComment(t, database, broker, comment.id, fmt.Sprintf("Rotated region %d; the plan is in the spec.", n))
+			unkept := editComment(t, database, broker, comment.id, fmt.Sprintf("Rotated region %d.", n))
+			for _, event := range []int64{comment.event, kept, unkept} {
+				want = append(want, textversionstest.Written{ID: event, Versions: 1})
+			}
 		}
 		batches := fillWithinTheBound(t, database, want)
 		var fromBlocks int

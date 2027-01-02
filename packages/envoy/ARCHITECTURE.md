@@ -1281,6 +1281,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - The tables `refs`, `block_refs`, `comment_block_refs` and `ask_block_refs`, and the facts of `graph_tuples` that repeat a link (`repeats_text_link`), hold links of texts that nothing reads.
   Each place refuses a new link (the triggers `old_links_closed` and `link_facts_closed`), so a writer that names one of them fails at its first test.
   Only the delete of a text takes rows away there.
+  The three tables of the passages that stood beside a link (`reference_excerpt_owed`, `reference_excerpt_backoff` and `reference_excerpt_freshness`) are closed in the same way, and the key fill passes them by.
   The server names none of the four tables, since the release that drops them would break any other reader.
   `TestNoStatementNamesAnOldLinkTable` (`checks/graph-kinds`) reads the server's code for that, and `TestOnlyKnownFunctionsNameAnOldLinkTable` (`internal/dispatch/store`) the functions, views and policies of the database.
 
@@ -1296,11 +1297,16 @@ The six share one module, which pins their dependency versions, and one image; t
   A row that does not load fails the answers that hold it, and every other answer still counts it.
   All statements of one answer read one snapshot, what the reader may read among them, so a count and its rows agree, and neither the issue nor a row stands under a grant the reader lost before.
 
-- `text_editions` holds each wording of a comment or a question once, with the edition that it was and the parts of that edition, beside the seven tables that hold them today (`comment_blocks`, `comment_block_state`, `comment_block_texts`, the same three of `ask_`, and `post_body_history`), and no answer reads it.
-  It is to replace all seven.
+- `text_editions` holds each wording of a comment or a question once, with the edition that it was and the parts of that edition.
+  Every answer reads the parts and the earlier words of comments and questions there (`refs/part_reads.go`), and none falls back to an older table.
+  A save writes its edition there itself, and triggers on `text_editions` write the seven tables that held them before (`comment_blocks`, `comment_block_state`, `comment_block_texts`, the same three of `ask_`, and `post_body_history`), because a build before this one reads them.
+  `text_editions` is to replace all seven.
   The nearest of them, `post_body_history`, cannot take the other wordings, because it has no column for a question, and a build before this one shows each of its rows as a correction of a comment.
+  The key fill passes the seven old tables by, and a comment or a question that changes its project no longer passes its keys on to its rows there, since no answer of this build reads them.
+  Their own key triggers, their policies and their rights stay until the tables are dropped, because a build before this one still writes them.
   A part is a pair of places in the words, or a field of a question, so no text of a part is stored twice.
-  Triggers on the old tables make the rows of a text right at the commit, by reading the whole text again (`text_editions_follow`), so the order of the writes in a transaction does not matter.
+  A build before this one saves to the old tables alone.
+  Triggers on those make the rows of a text right at the commit, by reading the whole text again (`text_editions_follow`), so the order of the writes in a transaction does not matter.
   They do so once for each text of a commit, whatever comes of it, because the save holds the lock of its issue meanwhile and writes a row for each part.
   Only a commit of more than 80 texts can read one of them twice.
   All texts of one commit together get half a second, whatever their number, and each further one is only left to the copy's job.
@@ -1309,7 +1315,9 @@ The six share one module, which pins their dependency versions, and one image; t
   It stops a text after two seconds and leaves it to the job too, so no single text can keep the fill from its end.
   The job builds a comment before it asks for the lock, and under the lock it writes only what it built, if the comment is still the same.
   The function never guesses: where it cannot tell which words an edition had, it changes no row and leaves the text to the job (`table_copy_open`), and a fault in it refuses no save either.
-  Once the copy is compared and equal, each text that lacks an edition of the old tables stands in `table_copy_open`, so a reader asks that table first.
+  Once the copy is compared and equal, each text that lacks an edition of the old tables stands in `table_copy_open`.
+  A read does not ask that table: it answers from the editions that stand here.
+  Where the words of a comment are newer than its present edition, a read cuts the parts from the words as the next index will.
   The job finds the edition of each earlier wording of a comment by its parts (`matchTextEditions`), since no old table says it.
   The comparison (`refs.TextEditions.Compare`) reads the words of each part through its places, as a later reader will, and is written apart from the function and the job, because it has to find their mistakes.
   It shares with the job only the sum of a text, the cut of the words of a comment into its parts (`itemblocks.Split`), the names that a column can hold and those of the old tables.

@@ -70,77 +70,33 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	testserver.RequireMovedValidator(t, handler, target, before, "the delivery's resolution")
 }
 
-// The block index's re-index of an owed post moves the validator of the comment list showing a
-// reply that names one of its blocks, though it writes no row of comments, comment_mentions or
-// comment_deliveries and appends no event (refs.IndexOwedItemBlocks). A reply carries
-// the text of the block it answers, read from the post's block rows (refs.ReplyBlocks):
-// a block of the comment it answers, or a part of the ask it was asked under. Each post's stored
-// excerpt and body checksum differ from the current index output, so the index rewrites the
-// excerpt. Nothing else writes between the two reads; the list's validator must change with
-// the reply's text.
-func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
+// The index of a comment whose words no index had read moves the validator of the comment list that shows a reply to one
+// of its blocks, though it writes no row of comments, comment_mentions or comment_deliveries and appends no event
+// (refs.ReindexOwed). The words here swapped two blocks, so until the index the block's place holds the words of the
+// other one. Nothing else writes between the two reads.
+func TestTheLateIndexOfACommentMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
-	for _, post := range []struct {
-		name, project, blocks, state, item, text string
-		kind                                     refs.ItemKind
-		write                                    func(t *testing.T, handler http.Handler, key string) (string, map[string]any)
-	}{
-		{
-			name: "a block of the comment the reply answers", project: "REINDEXC",
-			blocks: "comment_blocks", state: "comment_block_state", item: "comment_id", kind: refs.ItemComment,
-			text: "Beta.",
-			write: func(t *testing.T, handler http.Handler, key string) (string, map[string]any) {
-				parent := apitest.CreateReferenceAPIComment(t, handler, key, "Alpha.\n\nBeta.")
-				return parent.ID, map[string]any{"body": "On beta.", "reply_to": parent.ID, "reply_to_block": "b2"}
-			},
-		},
-		{
-			name: "a part of the ask the reply was asked under", project: "REINDEXA",
-			blocks: "ask_blocks", state: "ask_block_state", item: "ask_id", kind: refs.ItemAsk,
-			text: "Monday — Ship at the start of the week.",
-			write: func(t *testing.T, handler http.Handler, key string) (string, map[string]any) {
-				ask := apitest.CreatePartAsk(t, handler, key, "Which day do we ship?",
-					map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
-					map[string]string{"label": "Tuesday"})
-				return ask.ID, map[string]any{"body": "Monday works for us.", "ask_id": ask.ID, "reply_to_block": "b2"}
-			},
-		},
-	} {
-		t.Run(post.name, func(t *testing.T) {
-			t.Parallel()
-			const older = "As an older build cut it."
-			handler, database := testserver.NewTestHandlerWithStore(t)
-			issue := apitest.CreateInteractionIssue(t, handler, post.project, "A re-indexed post", "A spec")
-			id, input := post.write(t, handler, issue.Key)
-			reply := apitest.CreateThreadComment(t, handler, issue.Key, input, "alice")
-			ctx := context.Background()
-			if tag, err := database.Pool.Exec(ctx, `update `+post.blocks+` set excerpt = $2 where `+post.item+` = $1::uuid and block_id = 'b2'`,
-				id, older); err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("write b2 of %s %s as an older build cut it: %s, %v", post.kind, id, tag, err)
-			}
-			if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set body_sha256 = 'an older build''s sum', owed_at = now() where `+post.item+` = $1::uuid`,
-				id); err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("owe %s %s its block index, with the sum an older build wrote: %s, %v", post.kind, id, tag, err)
-			}
-			target := apitest.CommentListOf(issue.Key)
-			first := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true})
-			before := apitest.ListETagOf(t, first, "GET "+target+" before the block index")
-			requireReplyBlockText(t, first, reply.ID, older, "before the block index")
-			lastSeq, seq := apitest.IssueLastSeq(t, database, issue.Key), apitest.CommentWatermark(t, database, issue.Key)
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "REINDEX", "A comment indexed late", "A spec")
+	parent := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "Alpha.\n\nBeta.")
+	reply := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "On beta.", "reply_to": parent.ID, "reply_to_block": "b2"}, "alice")
+	rewordUnindexed(t, database, parent.ID, "Beta.\n\nAlpha.")
 
-			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: post.kind, ID: id}, apitest.TestOrigins); err != nil || !indexed {
-				t.Fatalf("the block index indexed %s %s = %v (%v), want it indexed", post.kind, id, indexed, err)
-			}
-			if moved := apitest.IssueLastSeq(t, database, issue.Key); moved != lastSeq {
-				t.Fatalf("the issue's last_seq moved from %d to %d; this case needs a write that appends no event", lastSeq, moved)
-			}
-			if raised := apitest.CommentWatermark(t, database, issue.Key); raised <= seq {
-				t.Errorf("the block index left the watermark of %s at %d, was %d; want it raised, since an index no comment owes moves nothing else", issue.Key, raised, seq)
-			}
-			testserver.RequireMovedValidator(t, handler, target, before, "the block index rewrote the block the reply names")
-			requireReplyBlockText(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true}), reply.ID, post.text, "after the block index")
-		})
+	target := apitest.CommentListOf(issue.Key)
+	first := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true})
+	before := apitest.ListETagOf(t, first, "GET "+target+" before the block index")
+	requireReplyBlockText(t, first, reply.ID, "Alpha.", "before the block index")
+	lastSeq, seq := apitest.IssueLastSeq(t, database, issue.Key), apitest.CommentWatermark(t, database, issue.Key)
+
+	apitest.IndexAsOwed(t, database, refs.ItemComment, parent.ID)
+	if moved := apitest.IssueLastSeq(t, database, issue.Key); moved != lastSeq {
+		t.Fatalf("the issue's last_seq moved from %d to %d; this case needs a write that appends no event", lastSeq, moved)
 	}
+	if raised := apitest.CommentWatermark(t, database, issue.Key); raised <= seq {
+		t.Errorf("the block index left the watermark of %s at %d, was %d; want it raised, since an index no comment owes moves nothing else", issue.Key, raised, seq)
+	}
+	testserver.RequireMovedValidator(t, handler, target, before, "the block index found the block that the reply names in its new place")
+	requireReplyBlockText(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true}), reply.ID, "Beta.", "after the block index")
 }
 
 // The first index of a comment's blocks moves no watermark, in this build and in the one before it,
@@ -191,16 +147,6 @@ func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *
 			`, issue.Key, list.owing); err != nil {
 				t.Fatalf("write %d posts that owe an index: %v", list.owing, err)
 			}
-			unindex := func(owed string) {
-				t.Helper()
-				if tag, err := database.Pool.Exec(ctx, `delete from comment_blocks where comment_id = $1::uuid`, post); err != nil || tag.RowsAffected() != 2 {
-					t.Fatalf("delete the block rows of comment %s: %s, %v", post, tag, err)
-				}
-				if tag, err := database.Pool.Exec(ctx, `update comment_block_state set revision = 0, next_block = 1, body_sha256 = null, owed_at = `+owed+` where comment_id = $1::uuid`,
-					post); err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("leave comment %s without its index: %s, %v", post, tag, err)
-				}
-			}
 			watermark := func() (seq int64) {
 				t.Helper()
 				if err := database.Pool.QueryRow(ctx, `select seq from comment_watermarks where coalesce(issue_key, artifact_id::text) = $1`, owner).Scan(&seq); err != nil {
@@ -209,16 +155,15 @@ func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *
 				return seq
 			}
 
-			index := func() {
+			owe := func() {
 				t.Helper()
-				if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, apitest.TestOrigins); err != nil || !indexed {
-					t.Fatalf("the block index indexed comment %s = %v (%v), want it indexed", post, indexed, err)
-				}
+				apitest.ForgetCommentParts(t, database, post)
+				apitest.OweItemIndex(t, database, refs.ItemComment, post)
 			}
 
-			unindex("now()")
+			owe()
 			var owing int
-			if err := database.Pool.QueryRow(ctx, `select count(*) from comment_block_state where owed_at is not null`).Scan(&owing); err != nil || owing != list.owing+1 {
+			if err := database.Pool.QueryRow(ctx, `select count(*) from refs_forms_owed where kind = 'comment'`).Scan(&owing); err != nil || owing != list.owing+1 {
 				t.Fatalf("%d posts owe an index (%v), want %d", owing, err, list.owing+1)
 			}
 			first := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true})
@@ -227,7 +172,7 @@ func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *
 				t.Fatalf("before the index, GET %s quotes %q, want no quote", target, *quote)
 			}
 			seq := watermark()
-			index()
+			apitest.IndexAsOwed(t, database, refs.ItemComment, post)
 			if after := watermark(); after != seq {
 				t.Fatalf("the first index moved the watermark from %d to %d; this case needs an index that moves none", seq, after)
 			}
@@ -237,7 +182,7 @@ func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *
 				t.Fatalf("after the index, GET %s quotes %v, want %q: %s", target, quote, "Beta.", quoted.Body.String())
 			}
 
-			unindex("now()")
+			owe()
 			if after := watermark(); after != seq {
 				t.Fatalf("owing the index again moved the watermark from %d to %d; this case needs a mark that moves none", seq, after)
 			}
@@ -245,8 +190,8 @@ func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *
 				t.Fatalf("GET %s answers the validator %s for an index owed again, and gave it for the index owed before", target, again)
 			}
 
-			index()
-			unindex("null")
+			apitest.IndexAsOwed(t, database, refs.ItemComment, post)
+			apitest.ForgetCommentParts(t, database, post)
 			if err := database.Pool.QueryRow(ctx, `update comments set edited_at = now() where id = $1::uuid returning 1`, post).Scan(new(int)); err != nil {
 				t.Fatalf("write comment %s again: %v", post, err)
 			}
@@ -297,9 +242,9 @@ func listedQuote(t *testing.T, response *httptest.ResponseRecorder, reply string
 
 // A batch that indexes two items raises the comment lists replying to their blocks after every
 // lock its other statements take (store.WriteBatch.QueueLast, refs.ItemIndexing.Queue).
-// The held transaction takes ask 2's ask_block_state row and writes a comment on ask 1's
+// The held transaction takes ask 2's edition and writes a comment on ask 1's
 // issue, whose commit raises that list's counter. One batch then indexes ask 1's changed parts,
-// then ask 2's, and waits on ask 2's state row. Had the batch raised ask 1's list between the two
+// then ask 2's, and waits on ask 2's edition. Had the batch raised ask 1's list between the two
 // indexes, the held transaction's commit would wait on that counter row while the batch waits on
 // the held one, a deadlock Postgres ends by aborting one of them (40P01). Raised last, the batch
 // takes no counter row before the held transaction commits, and both commit.
@@ -341,6 +286,9 @@ func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
 		}
 		reworded := side.ask
 		reworded.Options = []model.AskOption{{Label: "Monday", Description: "Ship on Monday morning."}, {Label: "Tuesday"}}
+		if _, err := batch.Exec(ctx, `update asks set options = $2, edited_at = now() where id = $1::uuid`, side.ask.ID, reworded.Options); err != nil {
+			t.Fatalf("reword the options of ask %s: %v", side.ask.ID, err)
+		}
 		reader := refs.NewReader(ctx, batch, side.ask.Author, "ask", side.ask.ID, apitest.TestOrigins)
 		if indexings[index], err = refs.PlanAskParts(held, reader, reworded, refs.AskIndexedText(reworded, false), time.Now()); err != nil {
 			t.Fatalf("plan the reworded parts of ask %s: %v", side.ask.ID, err)
@@ -352,8 +300,8 @@ func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
 		t.Fatalf("open the held transaction: %v", err)
 	}
 	defer func() { _ = held.Rollback(ctx) }()
-	if _, err := held.Exec(ctx, `select 1 from ask_block_state where ask_id = $1::uuid for no key update`, sides[1].ask.ID); err != nil {
-		t.Fatalf("take ask 2's state row: %v", err)
+	if _, err := held.Exec(ctx, `select 1 from text_editions where ask_id = $1::uuid and words_in = 'item' for no key update`, sides[1].ask.ID); err != nil {
+		t.Fatalf("take ask 2's edition: %v", err)
 	}
 	if _, err := held.Exec(ctx, `
 		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'A comment the held transaction writes.')
@@ -374,11 +322,11 @@ func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
 			return batch.Commit(ctx)
 		}()
 	}()
-	const atAsk2 = "%from ask_block_state where ask_id%for no key update%"
-	testwait.Until(t, "the batch to wait on a lock at ask 2's state row (the sessions waiting there)", func() (int, bool) {
+	const atAsk2 = "%from text_editions where ask_id%for no key update%"
+	testwait.Until(t, "the batch to wait on a lock at ask 2's edition (the sessions waiting there)", func() (int, bool) {
 		select {
 		case err := <-sent:
-			t.Fatalf("the batch ended (%v) before it waited on ask 2's state row, so this test proves nothing", err)
+			t.Fatalf("the batch ended (%v) before it waited on ask 2's edition, so this test proves nothing", err)
 		default:
 		}
 		waiting, err := storetest.CountLockWaits(ctx, database, atAsk2)

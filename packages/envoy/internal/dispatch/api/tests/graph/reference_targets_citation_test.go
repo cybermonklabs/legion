@@ -213,7 +213,7 @@ func TestTheReferenceTargetsETagCoversTheAuthorThePartAndTheDocumentsName(t *tes
 			was: "option", now: "question",
 			change: func() {
 				write("store the option part under another type",
-					`update ask_blocks set type = $1 where ask_id = $2::uuid and block_id = $3`, refs.AskQuestionPart, ask.ID, option[0])
+					`update text_editions set part_types[array_position(part_ids, $3)] = $1 where ask_id = $2::uuid and words_in = 'item'`, refs.AskQuestionPart, ask.ID, option[0])
 			},
 		},
 		{

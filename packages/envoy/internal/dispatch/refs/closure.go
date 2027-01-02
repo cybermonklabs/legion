@@ -58,11 +58,12 @@ var itemBlockHeld = func() string {
 	arms := make([]string, 0, len(itemKinds)+1)
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		arms = append(arms, `select '`+string(item)+`', b.`+tables.item+`::text from `+tables.blocks+` b
-				where r.to_kind = '`+item.BlockKind()+`' and b.node_id = r.to_id and `+itemBlockCurrent)
+		arms = append(arms, `select '`+string(item)+`', b.item::text from `+standingPartSQL(tables, `r.to_id`)+` b
+				where r.to_kind = '`+item.BlockKind()+`'`)
 	}
-	arms = append(arms, `select 'comment', b.comment_id::text from `+store.RowByKey(`comment_blocks`, `b`, `node_id`, commentBlockSpelling(`r.to_id`))+`
-				where r.to_kind = '`+ItemMessage.BlockKind()+`' and `+itemBlockCurrent)
+	comments, _ := ItemComment.tables()
+	arms = append(arms, `select 'comment', b.item::text from `+standingPartSQL(comments, commentBlockSpelling(`r.to_id`))+` b
+				where r.to_kind = '`+ItemMessage.BlockKind()+`'`)
 	return `left join lateral (
 				` + strings.Join(arms, `
 				union all
@@ -341,14 +342,10 @@ func ownBlock(at linkParameters, kindExpr, idExpr string) string {
 			) and ` + unhiddenKind(BlockNodeKind, idExpr, at.seen)}
 	arm := func(kind string, item ItemKind, node string) {
 		tables, _ := item.tables()
-		block := tables.blocks + ` b`
-		if kind == ItemMessage.BlockKind() {
-			block = store.RowByKey(tables.blocks, `b`, `node_id`, node)
-		}
 		arms = append(arms, `when '`+kind+`' then exists (
-				select 1 from `+block+`
-				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.`+tables.item+` offset 0) x
-				where b.node_id = `+node+` and `+itemBlockCurrent+` and x.issue_key = `+at.issue+` and `+unhiddenKind(string(item), `x.id::text`, at.seen)+`
+				select 1 from `+standingPartSQL(tables, node)+` b
+				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.item offset 0) x
+				where x.issue_key = `+at.issue+` and `+unhiddenKind(string(item), `x.id::text`, at.seen)+`
 				offset 0
 			) and `+unhiddenKind(item.BlockKind(), node, at.seen))
 	}

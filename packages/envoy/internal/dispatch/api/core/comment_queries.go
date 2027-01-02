@@ -18,17 +18,17 @@ import (
 const owedIndexesReadWhole = 256
 
 func CommentsOwedIndexSQL(column string) string {
-	owed := fmt.Sprintf(`from comment_block_state where owed_at is not null order by owed_at limit %d`, owedIndexesReadWhole+1)
+	owed := fmt.Sprintf(`from refs_forms_owed where kind = 'comment' order by id limit %d`, owedIndexesReadWhole+1)
 	named := func(id string) string {
-		return `md5(string_agg(` + id + `::text || '@' || floor(extract(epoch from s.owed_at) * 1000000)::bigint, ',' order by ` + id + `))`
+		return `md5(string_agg(` + id + `::text || '@' || floor(extract(epoch from s.enqueued_at) * 1000000)::bigint, ',' order by ` + id + `))`
 	}
 	return fmt.Sprintf(`coalesce(case when (select count(*) from (select %[1]s) o) <= %[2]d
-			         then (select %[3]s from (select comment_id, owed_at %[1]s) s
-			               join comments c on c.id = s.comment_id where c.%[5]s = $1)
+			         then (select %[3]s from (select id, enqueued_at %[1]s) s
+			               join comments c on c.id = s.id where c.%[5]s = $1)
 			         else (select %[4]s from comments c
-			               cross join lateral (select owed_at from comment_block_state where comment_id = c.id offset 0) s
-			               where c.%[5]s = $1 and s.owed_at is not null)
-			       end, '')`, owed, owedIndexesReadWhole, named("s.comment_id"), named("c.id"), column)
+			               cross join lateral (select enqueued_at from refs_forms_owed where kind = 'comment' and id = c.id offset 0) s
+			               where c.%[5]s = $1)
+			       end, '')`, owed, owedIndexesReadWhole, named("s.id"), named("c.id"), column)
 }
 
 var ErrReplyOutsideOwner = Errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")

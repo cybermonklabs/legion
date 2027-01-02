@@ -25,12 +25,10 @@ var propagatedKeyRuns = map[string]string{
 	"artifacts_scope_marks":                 comparesItsColumns,
 	"asks_scope_marks":                      comparesItsColumns,
 	"backlink_mark_artifacts":               comparesItsColumns,
-	"backlink_mark_ask_blocks":              comparesItsColumns,
-	"backlink_mark_comment_blocks":          comparesItsColumns,
 	"backlink_mark_document_blocks":         comparesItsColumns,
-	"backlink_mark_links":                   getsNoRow,
 	"backlink_mark_message_blocks":          comparesItsColumns,
 	"backlink_mark_pending":                 getsNoRow,
+	"backlink_mark_text_editions":           comparesItsColumns,
 	"comment_list_marks_guard":              keepsTheMark,
 	"comment_side_table_watermark":          comparesItsColumns,
 	"comment_watermarks_guard":              keepsTheMark,
@@ -160,7 +158,9 @@ func workOfFirstKeys(t *testing.T, database *Store, columns map[string]string) k
 			if err := pgx.BeginFunc(ctx, counted.Pool, func(tx pgx.Tx) error {
 				for _, statement := range []string{
 					"set local session_replication_role = replica",
+					textEditionsTriggersOff,
 					"update " + relation + " set " + strings.Join(unkeyed, ", "),
+					textEditionsTriggersOn,
 					"set local session_replication_role = origin",
 					"set local " + keyFillTable + " = '" + table + "'",
 				} {

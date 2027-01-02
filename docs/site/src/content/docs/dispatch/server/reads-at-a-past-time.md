@@ -30,6 +30,7 @@ A review whose `content_sha256_source` is `backfill` took its content hash after
 The person an ask waits on can be unknown where no event at the cut records the project default.
 The migration that filled approval-request documents appended no event, so an ask whose latest event at the cut predates 2026-11-04T16:42Z can lack them.
 An event can hold only a truncated comment body, and edits before `post_body_history` can replace the rest without retaining it.
+After an edit whose index has not run, `text_editions` does not hold the body that the edit replaced, so the body at a cut before that edit is left out until the index has run.
 The time at which the outbox settles an event does not show when each topic received it.
 Where no receipt or reply event at the cut dates a delivery attempt, its state and the fields written by the send cannot be reconstructed.
 
@@ -62,15 +63,6 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 - `artifact_version_forms`: the form rows of the versions that the `artifact_versions` shadow gives.
   A version's form row is written with the version, and a later change to a delta changes no text.
 
-- `ask_block_texts` and `comment_block_texts`: the texts that a meaning hit covers, of an ask or a comment whose text did not change after the cut.
-
-- `ask_blocks`: the node and the id of the part that a reply names, which the reply's own row names.
-  A read that gives the reply leaves out the part's text and whether the part is removed (`core.ReplyBlockAtTheCut`).
-  A read that gives the ask leaves out the ask's revision, the ids of its options and the id of its answer (`asks.LeaveOutParts`).
-
-- `comment_blocks` and `message_blocks`: the node and the id of the block that a reply names, and the blocks of a deleted post, which read removed with no text.
-  The block index rewrites these rows with no event, so the answer leaves out the text of every other block that a reply names, and whether it is removed.
-
 - `comment_mentions`: the mentions of a comment that the cut holds, where `added_at` is null or at or before the cut.
 
 - `delivery_intents`: the first try and the end of an attempt that the cut gives as failed, where `settled_at` is at or before the cut.
@@ -95,11 +87,15 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
   A step that an import carried on as an attempt is its step record until the cut holds the accepted report, and from then it has the attempt's end: no record dates that import.
   Before the report, the answer leaves out `ended_at`, `model` and `result` where the attempt's launch had ended by the cut or is retired now, or where the attempt has more than one launch.
 
-- `post_body_history`: the body that the first edit or delete after the cut replaced, for an event since the table began.
-  The history read of one post takes as many of its first rows as the post has such events at the cut (`asof.CommentHistoryRowsAtCut`, `asof.MessageHistoryRowsAtCut`).
-
 - `search_text_versions` and `search_text_versions_spec`: the version of each item that held at the cut (`store.TextVersions.SQL`).
   A meaning arm at a cut takes the version of the highest `event_seq` of those that started at or before the cut, which is the same version.
+
+- `text_editions`: the texts that a meaning hit covers, of an ask or a comment whose text did not change after the cut.
+  It also gives the node and the id of the part that a reply names, which the reply's own row names, and the parts of a deleted comment, which read removed with no text.
+  The index writes the parts with no event, so a read that gives a reply leaves out the text of every other part that the reply names, and whether it is removed (`conversationkit.ReplyBlockAtTheCut`).
+  A read that gives an ask leaves out the ask's revision, the ids of its options and the id of its answer (`asks.LeaveOutParts`).
+  The correction of a comment in it holds the body that an edit or a delete replaced, for an event since `post_body_history` began.
+  The body at a cut is that of the first edit or delete after the cut, and the history read of one comment takes as many of its first corrections as the comment has such events at the cut (`asof.CommentHistoryRowsAtCut`).
 
 - `text_trees`: the tree of a text that the read shapes, by that text's sum and the block schema that the server serves now.
   A tree is made from its text and that schema, so a read at a past time shows the words of that time in today's schema.

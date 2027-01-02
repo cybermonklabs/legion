@@ -135,8 +135,8 @@ func itemSourceReadable(kind ItemKind) sourceAccessRule {
 func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
 	return func(id string, _ bool, viewer func() string) string {
-		return `exists (select 1 from ` + store.RowByKey(tables.blocks, `source_block`, `node_id`, id) + `
-			join ` + tables.items + ` source_item on source_item.id = source_block.` + tables.item + `
+		return `exists (select 1 from ` + everHolderSQL(tables, id) + ` source_part
+			join ` + tables.items + ` source_item on source_item.id = source_part.item
 			where true` + itemAccess(kind, "source_item", viewer) + ` offset 0)`
 	}
 }

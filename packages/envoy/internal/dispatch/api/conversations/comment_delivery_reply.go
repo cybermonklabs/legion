@@ -346,7 +346,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			}
 		}
 		if followsUp == nil {
-			if err := conversationkit.HydrateCommentReplyBlocks(r.Context(), tx, actor, &reply); err != nil {
+			if err := conversationkit.HydrateCommentReplyBlocks(r.Context(), tx, actor, s.Deps.Origins, &reply); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}

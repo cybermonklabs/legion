@@ -136,8 +136,9 @@ func anchoredEdges(kind, table, keys, address string) string {
 }
 
 func projectedEdges(table, fromKind, narrow string) string {
+	const key = `t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`
 	return `select newest.from_kind, newest.from_id, newest.kind, newest.to_kind, newest.to_id, newest.at, newest.legacy_source_seq, null
-			from (` + graphstore.CurrentTupleRead(blockRefTupleRelation, blockRefTupleRelation+`, t.at, t.legacy_source_seq, t.asserted`,
+			from (` + graphstore.CurrentTupleRead(key, key+`, t.at, t.legacy_source_seq, t.asserted`,
 		`t.from_kind = '`+fromKind+`' and t.to_kind <> '`+graphstore.KindValue+`' and `+narrow) + `
 			) newest
 			where newest.asserted and ` + projectionCarries(table, fromKind, "newest") + `

@@ -376,6 +376,26 @@ func TestAPostWhoseWordsNoIndexCountedIsHeldToRevisionZero(t *testing.T) {
 	}
 }
 
+// A save whose edition the copy's job still has to make leaves words that text_editions does not hold.
+func TestAnEditOverTheWordsBeforeASaveWithNoEditionYetIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	for _, route := range wordsRoutes {
+		address := route.under(rig)
+		before := rig.wordsRevision(route.name, address)
+		apitest.SeedExec(t, rig.database, "save words with no edition", `update `+route.kind+`s set `+route.field+` = 'The saved words.' where id = $1::uuid`,
+			addressedNode(address).ID)
+		saved := rig.wordsRevision(route.name, address)
+		if saved == before {
+			t.Errorf("%s: the saved words answer words_revision %s, as the words before them did", route.name, saved)
+		}
+		if response := rig.patchWords(route, address, route.edit("Other words.", "words_revision", before)); response.Code != http.StatusConflict {
+			t.Errorf("%s: an edit over the words before the save: status=%d body=%s, want 409", route.name, response.Code, response.Body.String())
+		}
+		apitest.WantStatus(t, route.name, rig.patchWords(route, address, route.edit("Other words.", "words_revision", saved)), http.StatusOK)
+	}
+}
+
 func TestAHandOnOfAQuestionTakesNoRevisionOfItsWords(t *testing.T) {
 	t.Parallel()
 	rig := newTreeOrderRig(t)

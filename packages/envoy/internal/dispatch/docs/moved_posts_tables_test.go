@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/tablecopytest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -89,12 +90,11 @@ func TestTheCopyOfTheMessagesFillsTheNewTables(t *testing.T) {
 	}
 	reconcileRefsForms(t, blockIndexProcess(t, database, ""))
 	log := slog.New(slog.DiscardHandler)
-	job := database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, log, clock.Real(), 0)
-	for more := true; more; {
-		var err error
-		if more, err = job.Step(t.Context()); err != nil {
-			t.Fatalf("the job of the editions: %v", err)
-		}
+	steps := tablecopytest.Of(t, database.Pool, refs.TextEditionsCopy, func() tablecopytest.Job {
+		return database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, log, clock.Real(), 0)
+	})
+	if err := steps.Run(t.Context()); err != nil {
+		t.Fatalf("the job of the editions: %v", err)
 	}
 	read("the comparison of the editions", []string{"true"}, `select (compared_at is not null)::text from table_copies where copy = $1`, refs.TextEditionsCopy)
 	read("what stands open of the editions", nil, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where copy = $1`, refs.TextEditionsCopy)
@@ -155,12 +155,11 @@ func TestTheNewTablesFollowEveryMovedMessage(t *testing.T) {
 	compare := func(when string) {
 		t.Helper()
 		movedExec(t, database.Pool, `update table_copies set compared_at = null`)
-		job := database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, log, clock.Real(), time.Nanosecond)
-		for more := true; more; {
-			var err error
-			if more, err = job.Step(ctx); err != nil {
-				t.Fatalf("%s: the job of the editions: %v", when, err)
-			}
+		steps := tablecopytest.Of(t, database.Pool, refs.TextEditionsCopy, func() tablecopytest.Job {
+			return database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, log, clock.Real(), time.Nanosecond)
+		})
+		if err := steps.Run(ctx); err != nil {
+			t.Fatalf("%s: the job of the editions: %v", when, err)
 		}
 		if open := rows(`select concat_ws(' ', copy, kind, id, why, detail) from table_copy_open order by 1`); len(open) > 0 {
 			t.Errorf("%s, these stand open: %q", when, open)

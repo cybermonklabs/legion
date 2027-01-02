@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -77,7 +79,9 @@ func awaitAskQuestion(t *testing.T, handler http.Handler, askID, question string
 // rather than for a clock. The drain runs the woken loop
 // (docs.Service.RunBlockIndexReconciliationOnWake), which reads and records no period, and wakes
 // it at each poll that finds something owed, so no pass waits out
-// docs.BlockIndexReconcileInterval behind a period an earlier pass served.
+// docs.BlockIndexReconcileInterval behind a period an earlier pass served. A comment or a question is
+// owed its index in refs_forms_owed, whose own loop waits that interval between two passes, so the
+// drain indexes those itself.
 func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)
@@ -93,13 +97,25 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 		<-done
 	}()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the block index to owe nothing (scopes, documents and items owed)", func() (string, bool) {
+		rows, err := database.Pool.Query(ctx, `select kind as "Kind", id::text as "ID" from refs_forms_owed where kind in ('ask', 'comment')`)
+		if err != nil {
+			t.Fatalf("read the questions and the comments owed an index: %v", err)
+		}
+		owed, err := pgx.CollectRows(rows, pgx.RowToStructByName[struct {
+			Kind refs.ItemKind
+			ID   string
+		}])
+		if err != nil {
+			t.Fatalf("list the questions and the comments owed an index: %v", err)
+		}
+		for _, item := range owed {
+			apitest.IndexAsOwed(t, database, item.Kind, item.ID)
+		}
 		var scopes, documents, items int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from refs_grammar_owed where kind = 'scope'),
 			       (select count(*) from document_block_versions where version is null),
-			       (select count(*) from ask_block_state where owed_at is not null)
-			       + (select count(*) from comment_block_state where owed_at is not null)
-			       + (select count(*) from message_block_state where owed_at is not null)
+			       (select count(*) from refs_forms_owed where kind in ('ask', 'comment'))
 		`).Scan(&scopes, &documents, &items); err != nil {
 			t.Fatalf("read what the block index owes: %v", err)
 		}
@@ -193,13 +209,7 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 	requireOneBacklink(t, handler, database, base, "the answer", answer.Key, "/ask/")
 
 	// The drain of the ask's owed index (planAskIfOwed).
-	if _, err := database.Pool.Exec(ctx, `update ask_block_state set owed_at = now() where ask_id = $1::uuid`, ask); err != nil {
-		t.Fatalf("mark the ask's part index owed: %v", err)
-	}
-	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin,
-		refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask}, apitest.TestOrigins); err != nil || !indexed {
-		t.Fatalf("the drain indexed the owed ask = %v (%v), want it indexed", indexed, err)
-	}
+	apitest.IndexAsOwed(t, database, refs.ItemAsk, ask)
 	requireOneBacklink(t, handler, database, base, "the drain of the ask's owed index", question.Key, "/spec#b-")
 	requireOneBacklink(t, handler, database, base, "the drain of the ask's owed index", option.Key, "/spec#b-")
 	requireOneBacklink(t, handler, database, base, "the drain of the ask's owed index", answer.Key, "/ask/")

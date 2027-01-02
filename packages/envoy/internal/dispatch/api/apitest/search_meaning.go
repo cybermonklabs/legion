@@ -198,7 +198,12 @@ func WindowOwedItems(t *testing.T, database *store.Store) {
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit the window arm's transaction: %v", err)
 			}
-			if !written {
+			var unread bool
+			if err := database.Pool.QueryRow(ctx, `select exists (select from refs_forms_owed where kind = $1 and id = $2::uuid)`,
+				string(kind), id).Scan(&unread); err != nil {
+				t.Fatalf("read whether %s %s owes its index: %v", kind, id, err)
+			}
+			if !written && !unread {
 				t.Fatalf("the window arm wrote no window for %s %s", kind, id)
 			}
 		}

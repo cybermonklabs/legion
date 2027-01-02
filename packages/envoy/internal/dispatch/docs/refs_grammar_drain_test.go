@@ -164,7 +164,7 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 
 	tick := reconcileBlockIndex(t, service, "")
 
-	if tick.Texts == 0 || tick.Items != 0 || tick.ItemBlocks != 0 {
+	if tick.Texts == 0 || tick.Items != 0 {
 		t.Fatalf("tick = %#v, want the item edges of it written by the whole grammar's drain", tick)
 	}
 	if tick.OwedTexts != 0 {

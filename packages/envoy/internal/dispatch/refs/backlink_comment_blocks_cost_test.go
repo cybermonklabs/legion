@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -24,7 +25,8 @@ func TestIssueCountReadsNoCommentBlock(t *testing.T) {
 		{"links", `insert into text_links (from_kind,from_id,block_id,kind,to_kind,to_id,created_at)
 			select 'comment',c.id,'b','mentions','issue','IBLOCK-1',now() from comments c where c.issue_key='IBLOCK-2'`},
 	})
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,graph_nodes`); err != nil {
+	refstest.SeedEditions(t, database.Pool)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze text_editions,text_links,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	reader := model.Actor{Kind: "user", ID: "alice"}
@@ -49,8 +51,8 @@ func TestIssueCountReadsNoCommentBlock(t *testing.T) {
 		[]string{`'IBLOCK-1'::text`, textArrayLiteral(nodeKinds), `'` + string(seen) + `'::jsonb`}, args...)
 	t.Logf("the count of 3000 comment block links: %.0f shared buffers", buffers)
 	for _, scan := range explaintest.ScanReads(t, plan) {
-		if scan.Relation == "comment_blocks" {
-			t.Errorf("the count reads comment_blocks (%s), and a link stands only while its block does: %s", scan.Node.Type, plan)
+		if scan.Relation == "comment_blocks" || scan.Relation == "text_editions" {
+			t.Errorf("the count reads %s (%s), and a link stands only while its block does: %s", scan.Relation, scan.Node.Type, plan)
 		}
 	}
 }

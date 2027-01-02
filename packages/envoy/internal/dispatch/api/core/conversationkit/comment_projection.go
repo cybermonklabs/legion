@@ -65,7 +65,7 @@ type CommentEventThread struct {
 }
 
 func (s *Server) CommentEventPayload(ctx context.Context, q core.Queryer, ledger *docs.Ledger, comment *model.Comment, artifactName string, thread CommentEventThread, changes model.ReferenceChanges) (model.CommentEventPayload, error) {
-	if err := HydrateCommentReplyBlocks(core.WithHeldViewer(ctx, *model.ServerViewer), q, core.EveryReader, comment); err != nil {
+	if err := HydrateCommentReplyBlocks(core.WithHeldViewer(ctx, *model.ServerViewer), q, core.EveryReader, s.Deps.Origins, comment); err != nil {
 		return model.CommentEventPayload{}, fmt.Errorf("load the block comment %s answers: %w", comment.ID, err)
 	}
 	projects, err := replyBlockSourceProjects(ctx, q, comment.ReplyBlock)

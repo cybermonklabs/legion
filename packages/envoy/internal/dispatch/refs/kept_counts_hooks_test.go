@@ -156,7 +156,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.truncateAndCopy("text_links", "to_id <> "+store.QuoteLiteral(w.ids.other))
 			})
 			w.change(keptChecks{noStorageCheck: true, noPendingCheck: true}, func() {
-				w.write(`truncate ask_blocks cascade`)
+				w.write(`truncate text_editions cascade`)
 			})
 		}},
 		{"the database's backends ended after a write no worker counted", func(w *keptWorld) {
@@ -229,11 +229,11 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
 					values ('comment', md5('part-citer')::uuid, '', 'mentions', 'block', 'ask/' || $1 || '#p1', now())`, a)
 			})
-			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
-				w.write(`update ask_blocks set position = null, removed_at = now() where ask_id = $1::uuid and block_id = 'p1'`, a)
-			})
-			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
-				w.write(`update ask_blocks set position = 1, removed_at = null where ask_id = $1::uuid and block_id = 'p1'`, a)
+			w.change(marks, func() { w.write(keptParts("p2"), a) })
+			w.change(marks, func() { w.write(keptParts("p1,p2"), a) })
+			w.unchanged("an edition of the same parts with new words", func() {
+				w.write(`select set_config('dispatch.copy_mirrors', 'on', true);
+					update text_editions set part_changed = '{1,2}', text_sha256 = 'other' where ask_id = $1::uuid and words_in = 'item'`, a)
 			})
 			w.change(marks, func() { w.write(`delete from text_links where from_id = md5('part-citer')::uuid`) })
 		}},

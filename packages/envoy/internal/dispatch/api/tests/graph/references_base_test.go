@@ -53,6 +53,7 @@ var seedWriteTimes = []struct{ table, column string }{
 	{"messages", "created_at"},
 	{"message_blocks", "made_at"},
 	{"message_blocks", "changed_at"},
+	{"text_editions", "at"},
 }
 
 func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Time) {

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -87,6 +88,8 @@ func newKeptWorld(t *testing.T) *keptWorld {
 			('block', 'KEPT/doc#b2', 'block', 'project', 'live', '{}', now(), '{}', 0),
 			('comment', $7, 'comment', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
 	`, id.ask, id.other, id.bare, id.source, id.comment, id.reply, id.private, id.artifact)
+	refstest.SeedEditions(t, w.pools[0])
+	refstest.EmptyOldPartTables(t, w.pools[0])
 	w.settle()
 	w.requireAsLive("after the world's first counts")
 	w.requireStored(id.ask, "after the world's first counts")
@@ -106,6 +109,15 @@ func keptSQL(text string, args ...string) string {
 		text = strings.ReplaceAll(text, "$"+strconv.Itoa(n), store.QuoteLiteral(args[n-1]))
 	}
 	return text
+}
+
+// keptParts is the statement that makes ids the parts of the present edition of ask $1. It writes nothing back to
+// ask_blocks, whose own triggers would mark the ask too.
+func keptParts(ids string) string {
+	return `select set_config('dispatch.copy_mirrors', 'on', true);
+		update text_editions set part_ids = '{` + ids + `}', part_types = array_fill('question'::text, array[cardinality('{` + ids + `}'::text[])]),
+			part_made = array_fill(1, array[cardinality('{` + ids + `}'::text[])]), part_changed = array_fill(1, array[cardinality('{` + ids + `}'::text[])])
+		where ask_id = $1::uuid and words_in = 'item'`
 }
 
 func (w *keptWorld) replica(text string, args ...string) {
@@ -398,15 +410,6 @@ func (w *keptWorld) restore(path string, args ...string) {
 	if _, err := os.Stat(path); err != nil {
 		w.t.Fatal(err)
 	}
-}
-
-func (w *keptWorld) functionDefinition(signature string) string {
-	w.t.Helper()
-	var definition string
-	if err := w.pools[0].QueryRow(w.ctx, `select pg_get_functiondef($1::regprocedure)`, signature).Scan(&definition); err != nil {
-		w.t.Fatalf("read %s: %v", signature, err)
-	}
-	return definition
 }
 
 func (w *keptWorld) exec(statement string) {

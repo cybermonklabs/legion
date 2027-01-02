@@ -114,7 +114,7 @@ func cutMainMeaningBody(cut, wordsLists string, scope searchkit.MeaningProjectSc
                    'anchor', k.anchor, 'block_id', `+searchkit.AskBlockNodeSQLForTest+`, 'issue_title', i.title, 'issue_status', i.status,
                    'owner_project', p.key, 'owner_slug', a.slug, 'owner_name', a.name, 'updated_at', coalesce(i.updated_at, k.created_at))`, `
                 from public.asks present_ask`+askThen+`
-                join `+searchkit.SearchAsOfVersionThenForTest("ask", "k", cut)+` on true
+                join `+searchkit.SearchAsOfVersionThenForTest("ask", "k", "n.body, n.project_key", cut)+` on true
                 left join public.issues present_issue on present_issue.key = k.issue_key`+issueThen(true)+`
                 left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
                 left join projects p on p.key = a.project_key, q
@@ -127,7 +127,19 @@ func cutMainMeaningBody(cut, wordsLists string, scope searchkit.MeaningProjectSc
 	arms := searchkit.SearchMeaningUnindexedKindsForTest
 	return "meaning_projects as materialized (select p.key from projects p),\n" +
 		searchkit.JoinMeaningSearchArmsForTest(arms, [...]string{issue, "", "", ask}) +
-		searchkit.SearchMeaningRankedPageForTest(wordsLists, searchkit.SearchFusedSQLForTest, "", searchkit.SearchAsOfTextsForTest, searchkit.SearchAsOfShownForTest, seen, arms)
+		searchkit.SearchMeaningRankedPageForTest(wordsLists, searchkit.SearchFusedSQLForTest, "", cutMainTexts(), searchkit.SearchAsOfShownForTest, seen, arms)
+}
+
+func cutMainTexts() string {
+	texts := searchkit.SearchAsOfTextsForTest
+	for _, kind := range []string{"comment", "issue"} {
+		words := store.TextVersionWordsOf(kind, "tv")
+		if strings.Count(texts, words) != 1 {
+			panic("the texts of a search at a past time do not take the words of kind " + kind + " once")
+		}
+		texts = strings.Replace(texts, words, "tv.body", 1)
+	}
+	return texts
 }
 
 func cutMainWindows(kind, cut, item string, scope searchkit.MeaningProjectScopeForTest, kept, check, limit string) string {
@@ -944,9 +956,20 @@ func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase, ke
 func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepAsk string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
-		update public.search_text_versions set body = body || ' (then)'
-		where hashtext(id) % $1 = 0 and body not like '% (then)'
-		  and not (kind = 'ask' and id = $2)`, every, keepAsk); err != nil {
+		with changed as (
+		  update public.search_text_versions set body = body || ' (then)',
+		    ended_at = case when kind = 'ask' then clock_timestamp() + interval '1 hour' else ended_at end
+		  where hashtext(id) % $1 = 0 and body not like '% (then)'
+		    and not (kind = 'ask' and id = $2)
+		  returning kind, id, event_id),
+		touched as (
+		  update public.issues i set updated_at = clock_timestamp() + interval '1 hour'
+		  from changed where changed.kind = 'issue' and i.key = changed.id)
+		update public.events e set payload = jsonb_set(e.payload, array[case changed.kind when 'issue' then 'title' when 'ask' then 'question' else 'body' end],
+		         to_jsonb(e.payload->>case changed.kind when 'issue' then 'title' when 'ask' then 'question' else 'body' end || ' (then)'))
+		from (select distinct kind, id, case when kind <> 'issue' then event_id end as event_id from changed) changed
+		where case when changed.kind = 'issue' then e.issue_key = changed.id and e.type in ('issue.created', 'issue.updated', 'issue.closed')
+		           else e.id = changed.event_id end`, every, keepAsk); err != nil {
 		t.Fatal(err)
 	}
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.search_text_versions"); err != nil {

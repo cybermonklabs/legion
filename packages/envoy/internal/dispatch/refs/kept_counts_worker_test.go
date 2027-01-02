@@ -290,7 +290,7 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	for table := range named {
 		var count int
 		if err := w.pools[1].QueryRow(w.ctx, `select count(*) from `+table+`
-			where to_id = $1 or to_id in (select node_id from ask_blocks where ask_id = $1::uuid)`, w.ids.ask).Scan(&count); err != nil {
+			where to_id = $1 or starts_with(to_id, 'ask/' || $1 || '#')`, w.ids.ask).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		if count == 0 {

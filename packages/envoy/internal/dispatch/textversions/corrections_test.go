@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -102,14 +103,15 @@ func TestACutBodyIsReadWholeFromThePostsBodyHistory(t *testing.T) {
 
 	t.Run("a later change that kept no history", func(t *testing.T) {
 		comment := writeComment(t, database, broker, long, true)
+		keptEdit := reviseComment(t, database, broker, comment.id, "The plan is short now.")
 		older := "An older build's edit.\n\n" + long
 		olderEdit := editComment(t, database, broker, comment.id, older)
 		laterEdit := correctPost(t, database, broker, kindComment, comment.id, "The plan moved to the issue's spec.", false)
 		var logs logtest.Buffer
-		got := decideAndWrite(t, database, &logs, readLoggedEvents(t, database, comment.event, olderEdit, laterEdit))
-		if v := startedBy(t, got, comment.event); v.BodyFrom != bodyFromBlocks || v.Body == older {
-			t.Fatalf("the comment.created version holds %d bytes from %q; want its own body from %q, its first revision's blocks, and not the one the history kept of the older build's edit",
-				len(v.Body), v.BodyFrom, bodyFromBlocks)
+		got := decideAndWrite(t, database, &logs, readLoggedEvents(t, database, comment.event, keptEdit, olderEdit, laterEdit))
+		if v := startedBy(t, got, comment.event); v.BodyFrom != bodyFromBlocks || v.Body != long {
+			t.Fatalf("the comment.created version holds %d bytes from %q; want its own %d from %q, its first edition, and not the ones the history kept of the older build's edit",
+				len(v.Body), v.BodyFrom, len(long), bodyFromBlocks)
 		}
 		if v := startedBy(t, got, olderEdit); v.BodyFrom != bodyFromCut {
 			t.Fatalf("the older build's edit's version holds %d bytes from %q, want its event's cut text (%q)", len(v.Body), v.BodyFrom, bodyFromCut)
@@ -217,6 +219,9 @@ func correctPost(t *testing.T, database *store.Store, broker *events.Broker, kin
 		}
 		if _, err := tx.Exec(ctx, update, id, body); err != nil {
 			t.Fatalf("write %s %s: %v", kind, id, err)
+		}
+		if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, body, noOrigins, textversionstest.TransactionStart(t, tx), nil, nil); err != nil {
+			t.Fatalf("index the blocks of comment %s: %v", id, err)
 		}
 		event = appendPostEvent(t, tx, broker, eventType, id, body)
 	})

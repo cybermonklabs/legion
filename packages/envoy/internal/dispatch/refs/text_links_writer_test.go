@@ -25,6 +25,9 @@ func requireTextLinks(t *testing.T, tx pgx.Tx, when, id string, want ...string) 
 
 func saveComment(t *testing.T, tx pgx.Tx, id, body string, at time.Time) {
 	t.Helper()
+	if _, err := tx.Exec(t.Context(), `update comments set body = $2 where id = $1`, id, body); err != nil {
+		t.Fatalf("save the words of the comment: %v", err)
+	}
 	located := NewReader(t.Context(), tx, model.Actor{Kind: "user", ID: "alice"}, string(ItemComment), id, testOrigins).Mentions(body)
 	if _, err := IndexItem(t.Context(), tx, ItemComment, id, body, testOrigins, at, located, nil); err != nil {
 		t.Fatalf("index the comment: %v", err)

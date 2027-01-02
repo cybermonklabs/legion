@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -155,6 +156,7 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	if slices.Contains(names, "messages") {
 		carryMessages(t, tx)
 	}
+	refstest.SeedEditions(t, tx)
 	setUserTriggers(t, tx, true, names...)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the fixture: %v", err)

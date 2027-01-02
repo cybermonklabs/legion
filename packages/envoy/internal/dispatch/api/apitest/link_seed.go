@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 )
 
 type linkSeed struct {
@@ -157,6 +158,7 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 		insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, 'an answer', $3::uuid)
 	`, issue, author, cited)
 
+	refstest.SeedEditions(t, tx)
 	return linkSeed{
 		Author: model.Actor{Kind: "user", ID: "alice"},
 		Reader: model.Actor{Kind: "user", ID: "bob"},

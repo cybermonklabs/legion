@@ -43,15 +43,6 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 		wantMentions, wantRefs []string
 	}{
 		{
-			name:       "the owed item blocks reconciliation",
-			storedBody: "First paragraph.\n\nSecond cites dispatch://CORE-2.",
-			editedBody: "First paragraph.",
-			drain: func(ctx context.Context, database *store.Store, comment string, _ time.Time) drainAnswer {
-				indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, OwedItemBlock{Kind: ItemComment, ID: comment}, testOrigins)
-				return drainAnswer{indexed: indexed, err: err}
-			},
-		},
-		{
 			name:       "the grammar re-index",
 			storedBody: "First paragraph.\n\nSecond cites dispatch://CORE-3.",
 			editedBody: "First paragraph cites dispatch://CORE-2.",
@@ -178,7 +169,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 
 			if err := store.RunWrite(ctx, editor, func(b *store.WriteBatch) error {
 				b.Queue("edit the comment", `update comments set body = $2, edited_at = $3 where id = $1::uuid`, comment, drainer.editedBody, editedAt)
-				indexing.Queue(b)
+				indexing.SettlingForms().Queue(b)
 				replacement.Queue(b)
 				return nil
 			}); err != nil {

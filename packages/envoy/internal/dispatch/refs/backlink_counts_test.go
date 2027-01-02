@@ -24,10 +24,12 @@ import (
 )
 
 type backlinkFixture struct {
-	database  *store.Store
-	manyArms  string
-	heldOnce  string
-	heldTwice string
+	database     *store.Store
+	manyArms     string
+	heldOnce     string
+	heldTwice    string
+	askPart      string
+	commentBlock string
 }
 
 func newBacklinkFixture(t *testing.T) backlinkFixture {
@@ -361,6 +363,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, changed.fromKind, changed.fromID)
 	}
 
+	refstest.SeedEditions(t, tx)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
 	}
@@ -368,10 +371,12 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		t.Fatalf("analyze graph_nodes: %v", err)
 	}
 	return backlinkFixture{
-		database:  database,
-		manyArms:  "CORE-1",
-		heldOnce:  "CORE-2",
-		heldTwice: "CORE-3",
+		database:     database,
+		manyArms:     "CORE-1",
+		heldOnce:     "CORE-2",
+		heldTwice:    "CORE-3",
+		askPart:      askPart,
+		commentBlock: commentBlock,
 	}
 }
 
@@ -446,32 +451,45 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheEdges(t *testing.T) {
 		t.Fatalf("%s is pointed at through %d (from_kind, kind) pairs; want at least 3, so a dropped arm changes its count", fixture.manyArms, arms)
 	}
 
+	type edgeCount struct {
+		toKind          string
+		ids, exclusions []string
+		want            map[string]int
+	}
+	var cases []edgeCount
 	for _, toKind := range nodeKinds {
-		t.Run(toKind, func(t *testing.T) {
-			t.Parallel()
-			ids := backlinkTargets(t, pool, toKind)
-			for _, exclusions := range backlinkExclusionCases(toKind) {
-				counts, err := BacklinkCounts(ctx, pool, model.Actor{}, toKind, ids, exclusions)
-				if err != nil {
-					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
+		ids := backlinkTargets(t, pool, toKind)
+		switch toKind {
+		case "comment_block":
+			ids = append(ids, fixture.askPart)
+		case "ask_block":
+			ids = append(ids, fixture.commentBlock)
+		}
+		storedKind, _ := MovedPostTarget(toKind, "")
+		storedIDs := make([]string, len(ids))
+		for index, id := range ids {
+			_, storedIDs[index] = MovedPostTarget(toKind, id)
+		}
+		for _, exclusions := range backlinkExclusionCases(toKind) {
+			want := map[string]int{}
+			for id, count := range refstest.EdgeBacklinkCounts(t, pool, storedKind, storedIDs, nodeKinds, exclusions) {
+				if toKind == ItemMessage.BlockKind() {
+					id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
 				}
-				storedKind, _ := MovedPostTarget(toKind, "")
-				storedIDs := make([]string, len(ids))
-				for index, id := range ids {
-					_, storedIDs[index] = MovedPostTarget(toKind, id)
-				}
-				want := map[string]int{}
-				for id, count := range refstest.EdgeBacklinkCounts(t, pool, storedKind, storedIDs, nodeKinds, exclusions) {
-					if toKind == ItemMessage.BlockKind() {
-						id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
-					}
-					want[id] = count
-				}
-				if !maps.Equal(counts, want) {
-					t.Errorf("%s backlink counts excluding %v = %v; the edges say %v", toKind, exclusions, counts, want)
-				}
+				want[id] = count
 			}
-		})
+			cases = append(cases, edgeCount{toKind: toKind, ids: ids, exclusions: exclusions, want: want})
+		}
+	}
+	refstest.EmptyOldPartTables(t, pool)
+	for _, edges := range cases {
+		counts, err := BacklinkCounts(ctx, pool, model.Actor{}, edges.toKind, edges.ids, edges.exclusions)
+		if err != nil {
+			t.Fatalf("count %s backlinks excluding %v: %v", edges.toKind, edges.exclusions, err)
+		}
+		if !maps.Equal(counts, edges.want) {
+			t.Errorf("%s backlink counts excluding %v = %v; the edges say %v", edges.toKind, edges.exclusions, counts, edges.want)
+		}
 	}
 
 	counts, err := BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{fixture.heldOnce, fixture.heldTwice}, nil)

@@ -321,6 +321,10 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `delete from post_body_history where comment_id = $1`, legacy); err != nil {
 		t.Fatalf("take out the history row of the older build's edit: %v", err)
 	}
+	apitest.SeedExec(t, database, "the first edition as the copy makes it of a comment whose edit kept no words", `
+		update text_editions set words_in = 'event', words = null, correction_id = null, replaced_by = null, replaced_at = null,
+			words_event = (select id from events where type = 'comment.created' and payload ->> 'id' = $1::text)
+		where comment_id = $1::text::uuid and correction_id is not null`, legacy)
 	if _, err := database.Pool.Exec(context.Background(),
 		`update schema_migrations set applied_at = clock_timestamp() where version = 20261110224508`); err != nil {
 		t.Fatalf("begin the history after the older build's edit: %v", err)
@@ -481,6 +485,11 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 		t.Fatalf("begin the history after the edits: %v", err)
 	}
 
+	requireBodyAbsentAtTheCut(t, world, cut, ask, comment, "gannet", "puffin", "cormorant")
+}
+
+func requireBodyAbsentAtTheCut(t *testing.T, world *testserver.AsOfThreadWorld, cut asof.Cut, ask, comment string, words ...string) {
+	t.Helper()
 	issue := "/api/v1/issues/" + world.Issue
 	for _, read := range []struct{ name, target string }{
 		{"the issue's comments", issue + "/comments"},
@@ -491,7 +500,7 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			doc, absent := world.ReadAt(t, read.target, cut)
-			for _, held := range apitest.StringsHolding(doc, "gannet", "puffin", "cormorant") {
+			for _, held := range apitest.StringsHolding(doc, words...) {
 				t.Errorf("%s gives part of a body the comment did not hold at the cut, or that no record holds", held)
 			}
 			posts := apitest.PostsByID(doc)[comment]
@@ -507,6 +516,71 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 			}
 			if post.Object["deleted_at"] != nil {
 				t.Errorf("%s reads as deleted at the cut; nobody deleted it", post.Path)
+			}
+		})
+	}
+}
+
+// TestACommentWhoseCorrectionWaitsForItsIndexNamesItsBodyAbsent: an edit after the cut whose index has not run has left
+// no correction in text_editions, so no read knows the body that it replaced. The answers give neither that edit's words
+// nor an empty body.
+func TestACommentWhoseCorrectionWaitsForItsIndexNamesItsBodyAbsent(t *testing.T) {
+	t.Parallel()
+	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOW")
+	database := api.ServerDepsForTest(world.Served).Store
+	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, "/api/v1/issues/"+world.Issue+"/asks",
+		map[string]any{"question": "Which body did the reply hold?"})).ID
+	comment := world.Comment(t, map[string]any{"body": "The first body: gannet.", "ask_id": ask})
+	cut := takeCut()
+	apitest.AwaitDatabasePast(t, database, cut.Time())
+	apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "The second body: puffin."}, "alice")
+	world.Settle(t)
+	if doc, _ := world.ReadAt(t, "/api/v1/comments/"+comment, cut); len(apitest.StringsHolding(doc, "gannet")) == 0 {
+		t.Fatalf("the read at the cut does not give the first body while its correction stands: %s", apitest.AbbreviateValue(doc))
+	}
+	if _, err := database.Pool.Exec(t.Context(), `delete from text_editions where comment_id = $1 and correction_id is not null`, comment); err != nil {
+		t.Fatalf("take out the comment's correction: %v", err)
+	}
+	requireBodyAbsentAtTheCut(t, world, cut, ask, comment, "gannet", "puffin")
+}
+
+// TestAnEditGivesTheBodyThatItReplacedAtACutAtOnce: the save of an edit keeps the words that it replaced, whether an
+// index of the comment stands, waits or never ran.
+func TestAnEditGivesTheBodyThatItReplacedAtACutAtOnce(t *testing.T) {
+	t.Parallel()
+	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOE")
+	database := api.ServerDepsForTest(world.Served).Store
+	waits := func(t *testing.T, comment string) { apitest.OweItemIndex(t, database, refs.ItemComment, comment) }
+	for _, state := range []struct {
+		name          string
+		before, after func(t *testing.T, comment string)
+	}{
+		{name: "the index stands"},
+		{name: "the index waits before the edit", before: waits},
+		{name: "the index waits after the edit", after: waits},
+		{name: "no index has read the words", before: func(t *testing.T, comment string) {
+			apitest.ForgetCommentParts(t, database, comment)
+			waits(t, comment)
+		}},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			comment := world.Comment(t, map[string]any{"body": "The first body: gannet."})
+			cut := takeCut()
+			apitest.AwaitDatabasePast(t, database, cut.Time())
+			if state.before != nil {
+				state.before(t, comment)
+			}
+			apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "The second body: puffin."}, "alice")
+			if state.after != nil {
+				state.after(t, comment)
+			}
+			doc, absent := world.ReadAt(t, "/api/v1/comments/"+comment, cut)
+			posts := apitest.PostsByID(doc)[comment]
+			if len(posts) != 1 {
+				t.Fatalf("the answer at the cut holds the comment %d times, want once: %s", len(posts), apitest.AbbreviateValue(doc))
+			}
+			if body := posts[0].Object["body"]; body != "The first body: gannet." {
+				t.Errorf("the body at the cut is %v, want the one that the edit replaced; absent are %v", body, absent)
 			}
 		})
 	}
@@ -1312,12 +1386,13 @@ func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 // TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt: the block index keeps no record of
 // the blocks of a comment or a message at a cut, and the block-index reconciliation rewrites them
 // with no event, dating what it writes from the post's own last edit, which is before the cut
-// here (refs.IndexOwedItemBlocks). So a reply to a block of a comment or of a message reads at the
+// here (refs.ReindexOwed). So a reply to a block of a comment or of a message reads at the
 // cut with no text of the block, no word of whether it is removed and, with display trees, no
 // tree of the text, and the answer names the three absent, though no event of the post follows
-// the cut. Each post here is the post as an older build that cut its excerpts another way leaves
-// it, which the reconciliation re-indexes after the cut: the read at the cut gave the older
-// excerpt, and the present read gives the new one. The block's node, id and reference are the
+// the cut. Each post here is the post as an older build leaves it, which the reconciliation
+// re-indexes after the cut: that build swapped its two blocks without an index, so the block's
+// place holds the other's words.
+// The read at the cut gave those, and the present read gives the block's own. The block's node, id and reference are the
 // reply's own, and read at the cut as the read at the cut gave them. A reply to a post deleted
 // after the cut reads its block removed with no text, as the post reads deleted at the cut
 // (decision 14), and the answer names none of the three absent.
@@ -1333,21 +1408,15 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 	message := world.Message(t, map[string]any{"body": "One.\n\nTwo."}, "alice").ID
 	onMessage := world.Message(t, map[string]any{"body": "On two.", "in_reply_to": message, "in_reply_to_block": "b2"}, "bob").ID
 	world.Settle(t)
-	posts := []struct {
-		kind                          refs.ItemKind
-		id, blocks, state, key, older string
-	}{
-		{refs.ItemComment, target, "comment_blocks", "comment_block_state", "comment_id", "Beta, as an older build cut it."},
-		{refs.ItemComment, message, "comment_blocks", "comment_block_state", "comment_id", "Two, as an older build cut it."},
+	posts := []struct{ id, older, swapped string }{
+		{target, "Alpha.", "Beta.\n\nAlpha."},
+		{message, "One.", "Two.\n\nOne."},
 	}
 	for _, post := range posts {
-		if tag, err := database.Pool.Exec(ctx, `update `+post.blocks+` set excerpt = $2 where `+post.key+` = $1::uuid and block_id = 'b2'`,
-			post.id, post.older); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("write b2 of %s %s as an older build cut it: %s, %v", post.kind, post.id, tag, err)
-		}
-		if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set body_sha256 = 'an older build''s sum' where `+post.key+` = $1::uuid`,
-			post.id); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("write the sum of %s %s as an older build wrote it: %s, %v", post.kind, post.id, tag, err)
+		if tag, err := database.Pool.Exec(ctx, `
+			with kept as (insert into post_body_history (comment_id, body, edited_by) select id, body, author from comments where id = $1::uuid)
+			update comments set body = $2 where id = $1::uuid`, post.id, post.swapped); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("leave b2 of %s as an older build does: %s, %v", post.id, tag, err)
 		}
 	}
 	issue := "/api/v1/issues/" + world.Issue
@@ -1370,21 +1439,16 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 	cut := takeCut()
 	apitest.AwaitDatabasePast(t, database, cut.Time())
 	for _, post := range posts {
-		if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set owed_at = now() where `+post.key+` = $1::uuid`, post.id); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("owe %s %s its block index: %s, %v", post.kind, post.id, tag, err)
-		}
-		if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: post.kind, ID: post.id}, apitest.TestOrigins); err != nil || !indexed {
-			t.Fatalf("the reconciliation indexed %s %s = %v (%v), want it indexed", post.kind, post.id, indexed, err)
-		}
+		apitest.IndexAsOwed(t, database, refs.ItemComment, post.id)
 		var excerpt string
 		var changedAt time.Time
-		if err := database.Pool.QueryRow(ctx, `select excerpt, changed_at from `+post.blocks+` where `+post.key+` = $1::uuid and block_id = 'b2'`,
+		if err := database.Pool.QueryRow(ctx, `select excerpt, changed_at from comment_blocks where comment_id = $1::uuid and block_id = 'b2'`,
 			post.id).Scan(&excerpt, &changedAt); err != nil {
-			t.Fatalf("read b2 of %s %s: %v", post.kind, post.id, err)
+			t.Fatalf("read b2 of %s: %v", post.id, err)
 		}
 		if excerpt == post.older || changedAt.After(cut.Time()) {
-			t.Fatalf("the re-index left b2 of %s %s with the excerpt %q, changed at %s; want the excerpt rewritten, changed before the cut %s",
-				post.kind, post.id, excerpt, changedAt, cut)
+			t.Fatalf("the re-index left b2 of %s with the excerpt %q, changed at %s; want the excerpt rewritten, changed before the cut %s",
+				post.id, excerpt, changedAt, cut)
 		}
 	}
 	apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+withdrawn, nil, "alice")

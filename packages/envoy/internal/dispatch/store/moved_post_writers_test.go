@@ -600,7 +600,6 @@ var namesDirectPost = []struct{ name, table, where string }{
 	{"the event of its taking", "events", "type = 'comment.accepted' and payload ->> 'comment_id' = '" + olderPost + "'"},
 	{"its attempt", "comment_deliveries", "comment_id = '" + olderPost + "'"},
 	{"its intent", "delivery_intents", "post_id = '" + olderPost + "'"},
-	{"its older words", "post_body_history", "comment_id = '" + olderPost + "'"},
 	{"the answer kept for the broadcast", "request_keys", "idempotency_key = 'broadcast'"},
 	{"the answer kept for the post", "request_keys", "idempotency_key = 'post'"},
 	{"the request's post", "going_request_posts", "request_id = '" + olderRequest + "'"},

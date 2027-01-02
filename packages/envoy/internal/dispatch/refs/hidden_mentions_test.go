@@ -49,8 +49,7 @@ func TestAWriterMentionsAnIssueThatTheyDoNotSee(t *testing.T) {
 			index    func(tx pgx.Tx, located []text.Located) error
 		}{
 			{"comment", comment, func(tx pgx.Tx, located []text.Located) error {
-				_, err := IndexItem(ctx, tx, ItemComment, comment, body, testOrigins, at, located, nil)
-				return err
+				return indexWritten(ctx, tx, ItemComment, comment, body, testOrigins, at, located)
 			}},
 			{"artifact", document, func(tx pgx.Tx, located []text.Located) error {
 				if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, $3, $4)`, document, number, body, at); err != nil {

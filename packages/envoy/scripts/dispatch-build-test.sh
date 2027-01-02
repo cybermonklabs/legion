@@ -77,12 +77,6 @@ fi
 : "${TEST_SRCDIR:?dispatch-build-test.sh runs as a Bazel test, which sets TEST_SRCDIR}"
 
 for pair in ${declared[@]+"${declared[@]}"}; do
-  variable=${pair%%=*}
-  case "$variable" in
-  DISPATCH_RELEASE_ONE_BASE_BUILD | DISPATCH_RELEASE_ONE_LISTENER_BUILD)
-    [[ ! -v "$variable" ]] || continue
-    ;;
-  esac
   path=$TEST_SRCDIR/${pair#*=}
   [[ -e "$path" ]] || {
     echo "dispatch-build-test.sh: ${pair%%=*} names ${pair#*=}, which the runfiles do not hold" >&2
@@ -208,18 +202,5 @@ if [[ -n "$checked" ]]; then
     names=${dedicated//[,+]/|}${dedicated:+${skipped:+|}}$skipped
     [[ -z "$names" ]] || filter=(-test.skip "^($names)\$")
   fi
-fi
-if ((${TEST_TOTAL_SHARDS:-0} > 1)) && [[ -v DISPATCH_RELEASE_ONE_BASE_BUILD ]]; then
-  lists=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
-  mkdir -p "$lists"
-  export GO_TEST_SHARD_TESTS=$lists/shard-tests.txt GO_TEST_DECLARED_TESTS=$lists/declared-tests.txt
-  GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS" || {
-    echo "dispatch-build-test.sh: $inner -test.list failed, so its tests could not be named and none ran" >&2
-    exit 1
-  }
-  GO_TEST_WRAP=0 "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_SHARD_TESTS" || {
-    echo "dispatch-build-test.sh: $inner -test.list failed as shard $TEST_SHARD_INDEX of $TEST_TOTAL_SHARDS, so its tests could not be named and none ran" >&2
-    exit 1
-  }
 fi
 exec "$wrapper" ${wrapper_args[@]+"${wrapper_args[@]}"} "$inner" ${filter[@]+"${filter[@]}"} "$@"

@@ -1,9 +1,28 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { comparedParts, isPartRead } from "./dispatch-part-reads.ts";
+import { expanded } from "./dispatch-sql-functions.ts";
 
-type Target = "issue" | "document" | "block" | "question" | "part";
+type Target =
+  | "issue"
+  | "document"
+  | "block"
+  | "question"
+  | "comment"
+  | "reply"
+  | "part"
+  | "part of a comment"
+  | "part of a question"
+  | "search";
 type Argument = { type: string; item?: string; value: string | null };
 type Statement = {
   read: string;
@@ -43,14 +62,15 @@ const command = options.psql;
 const state = resolve(options.state);
 mkdirSync(state, { recursive: true });
 
+const migrations = join(import.meta.dir, "../../packages/envoy/internal/dispatch/store/migrations");
+const migrationOf = (name: string) => {
+  const file = readdirSync(migrations).find((one) => one.endsWith(`_${name}.up.sql`));
+  if (!file) throw new Error(`no migration makes ${name}`);
+  return join(migrations, file);
+};
+
 const ties = (() => {
-  const migration = readFileSync(
-    join(
-      import.meta.dir,
-      "../../packages/envoy/internal/dispatch/store/migrations/20270102070000_graph_ties.up.sql"
-    ),
-    "utf8"
-  );
+  const migration = readFileSync(migrationOf("graph_ties"), "utf8");
   const view =
     /create view public\.graph_ties (\([^)]*\))\s+with \(security_invoker = on\) as\n([\s\S]*?);\n/.exec(
       migration
@@ -58,6 +78,11 @@ const ties = (() => {
   if (!view) throw new Error("the migration of graph_ties holds no view");
   return `graph_ties ${view[1]} as not materialized (\n${view[2]})`;
 })();
+
+const withoutFunctions = expanded([
+  migrationOf("text_editions"),
+  migrationOf("text_edition_words"),
+]);
 
 const partKinds = ["ask_block", "comment_block", "lens_block"];
 const linkColumns = "block_id, kind, to_id, created_at, created_version, source_seq, source_event";
@@ -74,7 +99,8 @@ const linksNamingParts = `text_links as not materialized (
 const quoted = (value: string | null) =>
   value === null ? "null" : `'${value.replaceAll("'", "''")}'`;
 
-const withThisBuildsNames = (sql: string) => {
+const withThisBuildsNames = (given: string) => {
+  const sql = withoutFunctions(given);
   const added = [
     /\bgraph_ties\b/.test(sql) ? ties : "",
     /\btext_links\b/.test(sql) && !partsAreBlocks() ? linksNamingParts : "",
@@ -139,10 +165,46 @@ const partsAreBlocks = () => {
 
 const most = Number(options.most);
 const others = Number(options.others);
-const linked = (kind: string, which = "") => `select to_id as key from text_links where to_kind = '${kind}'${which}
+const linked = (
+  kind: string,
+  which = ""
+) => `select to_id as key from text_links where to_kind = '${kind}'${which}
   group by to_id order by count(*) desc, to_id limit ${most}`;
 const ofADocument = " and to_id !~ '^(ask|comment|lens)/'";
 const partsOfQuestions = `select to_id from text_links where to_kind in ('block', 'ask_block') and to_id ~ '^ask/'`;
+const partReads = (
+  kind: string
+) => `select json_build_object('node', node_id, 'item', ${kind}_id, 'part', block_id) from (
+  (select b.* from (select ${kind}_id from ${kind}_blocks group by ${kind}_id order by count(*) desc, ${kind}_id limit ${most}) long
+    cross join lateral (select * from ${kind}_blocks b where b.${kind}_id = long.${kind}_id order by md5(b.block_id) limit 1) b)
+  union (select * from ${kind}_blocks where position is null order by md5(node_id) limit ${others / 2})
+  union (select * from ${kind}_blocks order by md5(node_id) limit ${others / 2})) chosen`;
+const searched = [
+  "alpha",
+  "agent",
+  "answer",
+  "build",
+  "comment",
+  "daemon",
+  "deploy",
+  "document",
+  "error",
+  "index",
+  "issue",
+  "link",
+  "merge",
+  "migration",
+  "part",
+  "plan",
+  "pod",
+  "question",
+  "release",
+  "review",
+  "search",
+  "session",
+  "test",
+  "timeout",
+];
 const itemReads: Record<Target, string> = {
   issue: `with chosen as (
     (${linked("issue")}) union (select key from issues order by md5(key) limit ${others}))
@@ -184,6 +246,17 @@ const itemReads: Record<Target, string> = {
   part: `select jsonb_build_object('part', to_id) from (
     (select to_id from (${partsOfQuestions}) cited group by to_id order by count(*) desc, to_id limit ${most}) union
     (select to_id from (select distinct to_id from (${partsOfQuestions}) cited) named order by md5(to_id) limit ${others})) chosen`,
+  comment: `select json_build_object('comment', id) from (
+    (select comment_id as id from comment_blocks where position is not null group by comment_id order by count(*) desc, comment_id limit ${most})
+    union (select id from comments where edited_at is not null order by md5(id::text) limit ${others / 2})
+    union (select id from comments order by md5(id::text) limit ${others / 2})) chosen`,
+  reply: `select json_build_object('reply', id) from comments where replies_to_block is not null order by md5(id::text) limit ${most + others}`,
+  "part of a comment": partReads("comment"),
+  "part of a question": partReads("ask"),
+  search: `select json_build_object('word', word, 'meaning', coalesce(
+      (select e.embedding::text from embeddings e where e.kind = 'comment_block' and e.embedding is not null and e.id >= md5(word) order by e.id limit 1),
+      (select e.embedding::text from embeddings e where e.embedding is not null order by e.kind, e.id limit 1)))
+    from unnest(array[${searched.map((word) => `'${word}'`).join(", ")}]) word`,
   question: `select jsonb_build_object('question', key) from (
     (${linked("ask")}) union (select id::text from asks order by md5(id::text) limit ${others})) chosen`,
 };
@@ -203,8 +276,15 @@ const statementsOf = (file: string): Map<string, Statement> => {
   const numbered = new Map<string, Statement>();
   const sent = new Map<string, number>();
   for (const statement of JSON.parse(readFileSync(file, "utf8")) as Statement[]) {
+    // One request reads the replies to comments and those to questions, in either order.
+    // A request with no reply to a question still sends the read of one, with nothing to ask for.
+    if (statement.read === "the parts that replies answer") {
+      if (!statement.arguments.some((argument) => argument.item)) continue;
+      statement.read = `the parts of ${/\basks\b/.test(statement.sql) ? "questions" : "comments"} that replies answer`;
+    }
     const number = (sent.get(statement.read) ?? 0) + 1;
     sent.set(statement.read, number);
+    if (!statement.arguments.some((argument) => argument.item)) continue;
     numbered.set(number === 1 ? statement.read : `${statement.read} (${number})`, statement);
   }
   return numbered;
@@ -322,6 +402,11 @@ const keyedComparison = (pair: Pair, item: Item) => {
 };
 
 const comparison = (pair: Pair, item: Item) => {
+  if (isPartRead(pair.name)) {
+    const named = (side: "before" | "after") =>
+      `select * from (${bound(pair[side], item)}) raw (${numbered(pair[side].columns.length).join(", ")})`;
+    return comparedParts(pair.name, item, named("before"), named("after"));
+  }
   const list = listed.get(pair.before.columns.join(" "));
   return list ? listComparison(pair, item, list) : keyedComparison(pair, item);
 };
@@ -415,6 +500,8 @@ type Result = {
   twice?: number;
   gone?: number;
   come?: number;
+  anew?: number;
+  differs?: Record<string, number>;
   changed?: Record<string, number>;
   rows?: unknown[];
   pages?: { before: number; after: number };
@@ -445,11 +532,13 @@ for (const pair of pairs.filter((pair) => pair.name.includes(options.only))) {
       [
         ...prepared,
         ...items.flatMap((item, index) => [
-          ...(["before", "after"] as const).flatMap((side) => [
-            `set plan_cache_mode = :${side}_mode;`,
-            `\\echo @${side} ${index}`,
-            planOf(pair, side, item),
-          ]),
+          ...(index % 2 ? (["after", "before"] as const) : (["before", "after"] as const)).flatMap(
+            (side) => [
+              `set plan_cache_mode = :${side}_mode;`,
+              `\\echo @${side} ${index}`,
+              planOf(pair, side, item),
+            ]
+          ),
           "set plan_cache_mode = force_custom_plan;",
           `\\echo @rows ${index}`,
           comparison(pair, item),
@@ -496,6 +585,12 @@ for (const pair of pairs.filter((pair) => pair.name.includes(options.only))) {
 
 const sum = (list: Result[], of: (result: Result) => number | undefined) =>
   list.reduce((total, result) => total + (of(result) ?? 0), 0);
+const median = (list: Result[], side: "before" | "after") =>
+  list.map((result) => result.ms?.[side] ?? 0).sort((a, b) => a - b)[Math.floor(list.length / 2)];
+const took = (list: Result[]) =>
+  `median ${median(list, "before")} ms before and ${median(list, "after")} now`;
+const differing = (result: Result) =>
+  Object.values(result.differs ?? {}).some((count) => count > 0);
 for (const line of alone) console.log(line);
 for (const pair of pairs) {
   const read = results.filter((result) => result.read === pair.name);
@@ -505,6 +600,24 @@ for (const pair of pairs) {
     if (count > 0) changed.set(column, (changed.get(column) ?? 0) + count);
   const counted = read.filter((result) => result.pages);
   const more = counted.filter((result) => (result.pages?.after ?? 0) > (result.pages?.before ?? 0));
+  if (isPartRead(pair.name)) {
+    const columns = new Map<string, number>();
+    for (const result of read)
+      for (const [name, count] of Object.entries(result.differs ?? {}))
+        columns.set(name, (columns.get(name) ?? 0) + count);
+    const unlike = [...columns]
+      .filter(([, count]) => count > 0)
+      .map(([name, count]) => `${name} ${count}`);
+    console.log(
+      `${pair.name}: ${read.length} items, ${sum(read, (r) => r.before)} rows before and ${sum(read, (r) => r.after)} now; ` +
+        `${sum(read, (r) => r.gone)} gone and ${sum(read, (r) => r.come)} new; ` +
+        `${sum(read, (r) => r.anew)} cut anew from words that no index has read; ` +
+        `rows that differ: ${unlike.join(", ") || "none"}, in ${read.filter(differing).length} items; ` +
+        `${read.filter((r) => r.before === undefined).length} not compared; ` +
+        `${sum(counted, (r) => r.pages?.before)} pages before and ${sum(counted, (r) => r.pages?.after)} now, more for ${more.length} items; ${took(counted)}`
+    );
+    continue;
+  }
   const whole = [...new Set(counted.flatMap((result) => result.whole ?? []))];
   console.log(
     `${pair.name}: ${read.length} items, ${sum(read, (r) => r.before)} rows before and ${sum(read, (r) => r.after)} now; ` +
@@ -516,7 +629,8 @@ for (const pair of pairs) {
         : "") +
       `${read.filter((r) => r.before === undefined).length} not compared; ` +
       `${sum(counted, (r) => r.pages?.before)} pages before and ${sum(counted, (r) => r.pages?.after)} now, more for ${more.length} items` +
-      (whole.length > 0 ? `; now reads the whole of ${whole.join(", ")}` : "")
+      (whole.length > 0 ? `; now reads the whole of ${whole.join(", ")}` : "") +
+      `; ${took(counted)}`
   );
 }
 const unexplained = (result: Result) =>
@@ -525,7 +639,12 @@ const unexplained = (result: Result) =>
   );
 process.exit(
   results.some(
-    (result) => result.gone || result.come || unexplained(result) || result.before === undefined
+    (result) =>
+      result.gone ||
+      result.come ||
+      unexplained(result) ||
+      differing(result) ||
+      result.before === undefined
   )
     ? 1
     : 0

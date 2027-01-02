@@ -98,6 +98,7 @@ const (
 		"The records do not give it for an ask whose newest event at the cut is older than 2026-11-04T16:42Z."
 	reasonBody = "The records at the cut do not give the body. " +
 		"Its event cut the body at 32,000 UTF-16 units and an edit after the cut replaced it before post_body_history began, " +
+		"or an edit after the cut replaced it and the index that keeps the replaced body has not run yet, " +
 		"or the author deleted the post after the cut."
 	ReasonGitHub              = "This field is a GitHub read now. A past-time answer makes no GitHub read."
 	ReasonResultQualification = "This field depends on the program's current deploy or the issue's current workflow steps, plan and role holders. " +

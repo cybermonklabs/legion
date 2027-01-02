@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -129,6 +130,7 @@ func TestAnIssueReadCountsTheLinksThatItsViewerMaySee(t *testing.T) {
 				}
 			}
 		}
+		refstest.SeedEditions(t, database.Pool)
 		for _, who := range viewers {
 			n := count(read(who, "/api/v1/issues/"+key, false, nil))
 			added := 2

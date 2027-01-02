@@ -573,8 +573,8 @@ func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
 		if issue := own(); issue != "" {
 			where = ` and t.issue_key is distinct from ` + issue
 		}
-		return `exists (select 1 from ` + store.RowByKey(tables.items, `t`, `id`, `coalesce(e.item, (select b.`+tables.item+` from `+tables.blocks+` b
-			where b.node_id = e.other_id and `+itemBlockCurrent+`))`) + ` where true` + kind.andOwned("t") + where + ` offset 0)`
+		return `exists (select 1 from ` + store.RowByKey(tables.items, `t`, `id`, `coalesce(e.item, (select b.item from `+standingPartSQL(tables, `e.other_id`)+` b))`) +
+			` where true` + kind.andOwned("t") + where + ` offset 0)`
 	}
 }
 

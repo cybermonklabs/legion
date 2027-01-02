@@ -75,7 +75,7 @@ func TestEachMovedPostIsIndexedOnce(t *testing.T) {
 	for ticks := 1; ; ticks++ {
 		tick := reconcileBlockIndex(t, service, "")
 		forms := reconcileRefsForms(t, service)
-		if !tick.Full && tick.OwedItemBlocks == 0 && tick.OwedItems == 0 && tick.OwedTexts == 0 && forms.OwedTexts == 0 {
+		if !tick.Full && tick.OwedItems == 0 && tick.OwedTexts == 0 && forms.OwedTexts == 0 {
 			break
 		}
 		if ticks == 10 {
