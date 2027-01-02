@@ -460,13 +460,6 @@ func (w *Writer) storeDecision(ctx context.Context, q store.Queryer, head string
 // changed its head repository while the round ran gets none.
 func current(repo, head string, prs []DecidedPR) func(context.Context, store.Queryer) (bool, error) {
 	return func(ctx context.Context, q store.Queryer) (bool, error) {
-		pulls, err := openPullsAt(ctx, q, repo, head)
-		if err != nil {
-			return false, err
-		}
-		if !sameDeciders(decidingPulls(pulls), prs) {
-			return false, nil
-		}
 		for _, decided := range prs {
 			if decided.Issue == "" {
 				return false, nil
