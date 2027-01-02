@@ -63,8 +63,6 @@ func TestAPassCountsOnlyWhereOneStoreGaveAllOfIt(t *testing.T) {
 	}
 }
 
-// The former leader gives the state and the names from before ses_a replaced ses_b, and only the last answer comes from
-// the new one. The process has known of a later state all along.
 func TestAPassTakesNoNamesFromAFormerLeader(t *testing.T) {
 	now, former := recordsState("records-a", 100), recordsState("records-a", 80)
 	s := recordStore(t, now, former, former, former, now)

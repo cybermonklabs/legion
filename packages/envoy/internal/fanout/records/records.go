@@ -26,8 +26,6 @@ import (
 const (
 	sessionReads = 16
 	passReads    = 64
-	// processReads is how many sessions all slices of a process read at one time. A store has 120 places for such reads,
-	// and one that waits a second for a place fails the whole pass. The rest is for the questions around a pass.
 	processReads = 96
 )
 

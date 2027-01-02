@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// slowMessages brings a stored message from a server that much later. The questions about streams and their names, which
-// each slice asks one after another before its pass, have their answers at once, so the passes run beside each other.
 type slowMessages time.Duration
 
 func (by slowMessages) Dial(network, address string) (net.Conn, error) {

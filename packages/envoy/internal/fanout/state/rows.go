@@ -77,9 +77,6 @@ func (s *State) Rows(ctx context.Context, slice int) iter.Seq2[Entry, error] {
 	}
 }
 
-// setBack asks once every resetAsk, since a question from before the reader has a leader never gets an answer. A server
-// that is only slow takes each question, and one that it took during the pass would set the reader back again. So the
-// first answer ends the asking, and the newest question's answer is the one that counts.
 func (s *State) setBack(ctx context.Context, stream, reader string) (*jetstream.ConsumerResetResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.readWait)
 	defer cancel()

@@ -56,9 +56,6 @@ func (c *core) listRead(s *session, list StoredList, m route.Message, work *logW
 	c.takeStart(s)
 }
 
-// movesBy says whether list begins the session's move. Mail for its subagents from before the move went the old way, and
-// from the move's number on the start copies it. A session that comes back later can name its move again, and by then
-// nothing copies what its subagents got in between.
 func (s *session) movesBy(list StoredList) bool {
 	return list.Origin.From.LogID != "" && s.row.FromChange != list.Entry.Change
 }
