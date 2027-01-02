@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,14 +10,6 @@ import (
 
 type mergeWindowLabelsV2 struct {
 	Writes []mergeWindowLabelWriteV2 `json:"writes" nullable:"false"`
-}
-
-type mergeWindowLabelWriteV2 struct {
-	Number    int       `json:"number"`
-	Head      string    `json:"head"`
-	Action    string    `json:"action" enum:"add,remove"`
-	WrittenAt time.Time `json:"written_at"`
-	Outcome   string    `json:"outcome" enum:"written,absent,failed,unknown"`
 }
 
 func (s *Server) getMergeWindowLabels(w http.ResponseWriter, r *http.Request) {

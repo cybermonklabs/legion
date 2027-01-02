@@ -5,11 +5,13 @@ package mergebot
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	wire "github.com/sjawhar/envoy/dispatchwire/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -79,6 +81,13 @@ var (
 	unconfigured      = apicode.Refusal{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff}
 	dayNotKept        = apicode.Refusal{Condition: apicode.MergeBotDayBeforeRetention, Code: apicode.MergeBotDayNotKept}
 )
+
+func recordList(name string, paging resource.Paging, policy routing.Policy) routing.Policy {
+	policy.Resource, policy.Kind, policy.Key = name, routing.KindCollection, "{id}"
+	policy.List, policy.Orders = resource.Bounds, paging.Orders()
+	policy.Refusals = slices.Concat(resource.ListRefusals, paging.Refusals(), policy.Refusals)
+	return policy
+}
 
 type DayInput struct {
 	routing.Chain

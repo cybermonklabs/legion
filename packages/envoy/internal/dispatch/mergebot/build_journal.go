@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	wire "github.com/sjawhar/envoy/dispatchwire/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
@@ -61,12 +62,7 @@ var BuildEventKinds = []string{
 var BuildStartKinds = []string{BuildJobAdmitted, BuildJobWorker, BuildPodSeen, BuildPodEnd}
 
 // BuildObjectRef is one object of a Job's manifest.
-type BuildObjectRef struct {
-	Name       string `json:"name"`
-	Generation int64  `json:"generation"`
-	Size       int64  `json:"size"`
-	SHA256     string `json:"sha256"`
-}
+type BuildObjectRef = wire.BuildObjectRef
 
 // BuildFailedPart is a failed part's evidence as a result event keeps it, so a restart replays it.
 type BuildFailedPart struct {
