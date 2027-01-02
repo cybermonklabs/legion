@@ -422,6 +422,21 @@ test("a deferred copy whose forward to the role's holder was not confirmed is wa
   }
 });
 
+test("a send the relay gave up on after a try is warned what a mode change would do, beside an enabled Retry", () => {
+  const failure =
+    "delivery may already have been delivered; the relay could not settle it within 24 hours of its write";
+  const gaveUp = new Date(Date.now() - 24 * 3_600_000 - 60_000).toISOString();
+  const view = render(card({ attempts: [attempt({ createdAt: gaveUp, error: failure })] }));
+  try {
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(screen.getByText(/^Failed: /).textContent).toContain(
+      "sending in a different mode delivers it again"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a failed attempt past the duplicate window makes no promise and offers no Retry", () => {
   const stale = attempt({
     createdAt: new Date(Date.now() - DELIVERY_DUPLICATE_WINDOW_MS - 60_000).toISOString(),
