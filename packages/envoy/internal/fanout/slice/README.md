@@ -348,7 +348,8 @@ The log keeps its `envoy_stream_id`, and `loss.log.through` is its last number.
 This value is a hash of the value before it and of the mailboxes' identity, so each owner finds the same one and no second one is drawn.
 `Take` writes it before the mailboxes' value and reads the two keys in the other order, so nobody sees the mailboxes' new value without it.
 Before that, `Take` looks whether the log lost messages too.
-It did where a note of it stands, where another message stands at `loss.log.through`, and where its leader lacks the highest number that a place or the newest standing copy names.
+It did where a note of it stands, and where the log no longer holds the same message at `loss.log.through`, at a number of one of the eight places, or at one that the newest 100 copies name.
+Each of these numbers is compared by itself, and a message that has ended by its age is no sign.
 Then `Take` leaves a note and draws neither value until the log has its own new identity, since a new value would end the note.
 
 ## A recovery
