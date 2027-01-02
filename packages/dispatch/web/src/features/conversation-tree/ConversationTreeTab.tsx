@@ -69,6 +69,7 @@ import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
 import { withAnswered } from "./tree-answered";
 import { useReaderFirst, useTreeAfterAsks } from "./tree-first-paint";
+import { freshLines, LinesNowProvider } from "./tree-line-now";
 import {
   drawnItems,
   editedRow,
@@ -104,7 +105,7 @@ import { keepStanding } from "./tree-standing";
 import { treeThreadMarks } from "./tree-thread-read";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
-import { useClosedIssueLines } from "./useClosedIssueLines";
+import { asShown, useClosedIssueLines } from "./useClosedIssueLines";
 import { treeReadError } from "./useConversationTree";
 import { type NodePlace, type Opening, openingBefore, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
@@ -170,6 +171,17 @@ function ReadersTree({
     treeNow,
   });
   const lines = useClosedIssueLines(issueKey, keptLines, isClosed, read);
+  const closedNow = useRef({ isClosed, live: lines.live, sending: lines.sending });
+  closedNow.current = { isClosed, live: lines.live, sending: lines.sending };
+  const fresh = useMemo(
+    () =>
+      freshLines(keptLines.store, (line) => {
+        const { isClosed: closed, ...page } = closedNow.current;
+        return closed ? asShown(line, page) : line;
+      }),
+    [keptLines.store]
+  );
+  const freshOf = useCallback((line: Line) => fresh.lineOf(line.key) ?? line, [fresh]);
   const { drop, holdDatePicker, leave: leaveLine, reopen: reopenLine, write: writeLine } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
   const [cameBack, setCameBack] = useState<string | null>(null);
@@ -270,7 +282,7 @@ function ReadersTree({
   );
   unsavedNow.current = (row) => {
     const line = rowEdits.get(row);
-    return line !== undefined && unsavedRows.has(row) ? wordsOf(line) : undefined;
+    return line !== undefined && unsavedRows.has(row) ? wordsOf(freshOf(line)) : undefined;
   };
   const askedBack = useMemo(() => new Set(asks?.filter(isAskedBack).map((ask) => ask.id)), [asks]);
   const entries = useMemo(
@@ -615,7 +627,7 @@ function ReadersTree({
   typesIn.current = (row) => {
     const { key } = row;
     if (!untyped.current.delete(key)) return;
-    const line = lineOf.get(key) ?? row;
+    const line = fresh.lineOf(key) ?? row;
     const out = line.edit;
     const now = out === undefined && !unsaved(line) ? undefined : openings.current.get(key);
     const before = now === undefined && out !== undefined ? [openingBefore(out)] : now;
@@ -1041,8 +1053,8 @@ function ReadersTree({
   );
   const hands = useSteadyHands(handsNow);
 
-  const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown, zoom });
-  linesNow.current = { itemOf, kindsAt, lineOf, lines, shown, zoom };
+  const linesNow = useRef({ fresh, itemOf, kindsAt, lines, shown, zoom });
+  linesNow.current = { fresh, itemOf, kindsAt, lines, shown, zoom };
 
   const lineHands = useMemo<LineHands>(() => {
     const previousOf = (key: string): string | undefined => {
@@ -1067,8 +1079,8 @@ function ReadersTree({
     return {
       keyDown: (key: string, event: KeyboardEvent<HTMLTextAreaElement>) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing) return;
-        const { itemOf: items, kindsAt: kinds, lineOf: byKey, lines: held } = linesNow.current;
-        const line = byKey.get(key);
+        const { fresh: now, itemOf: items, kindsAt: kinds, lines: held } = linesNow.current;
+        const line = now.lineOf(key);
         const item = items.get(key);
         if (line === undefined || item === undefined) return;
         const typed = line.stored === undefined ? kindsTyped(line.text, reachable(key)) : [];
@@ -1181,7 +1193,11 @@ function ReadersTree({
     },
     next: () => {
       if (editingRow === undefined) return;
-      const draft = rowEdits.get(editingRow)?.text ?? tree.rows.get(editingRow)?.text ?? "";
+      const edit = rowEdits.get(editingRow);
+      const draft =
+        (edit === undefined ? undefined : freshOf(edit).text) ??
+        tree.rows.get(editingRow)?.text ??
+        "";
       if (draft.trim() === "") return;
       const item = itemOf.get(editingRow);
       leaveRow(editingRow);
@@ -1377,7 +1393,7 @@ function ReadersTree({
     return items;
   };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
-  return (
+  const drawnTree = (
     <NoTooltips>
       <TreeRowWordsHeld words={rowWords}>
         <TreeTitlesProvider titles={titles}>
@@ -1513,6 +1529,7 @@ function ReadersTree({
       </TreeRowWordsHeld>
     </NoTooltips>
   );
+  return <LinesNowProvider value={fresh}>{drawnTree}</LinesNowProvider>;
 }
 
 const NO_SERVES: readonly never[] = [];

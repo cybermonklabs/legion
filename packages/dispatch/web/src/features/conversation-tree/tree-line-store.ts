@@ -1386,6 +1386,11 @@ export function treeLineStore(login: string, issueKey: string): TreeLineStore {
   return store;
 }
 
+export function holdsTreeLineStore(login: string, issueKey: string, store: TreeLineStore): boolean {
+  const held = stores.get(keptLinesEntry(login, issueKey));
+  return held === store && !held.ended();
+}
+
 onKeptLinesSignedOut((login) => {
   for (const [name, store] of stores) {
     if (store.login !== login) continue;

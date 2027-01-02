@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A letter typed in a line of the conversation tree, after the first, draws only that line again and no
+  longer draws the whole tree again, so a long tree no longer makes each letter slower.
+time: 2027-01-02T02:00:21Z
+custom:
+    Issue: INFRA-1253

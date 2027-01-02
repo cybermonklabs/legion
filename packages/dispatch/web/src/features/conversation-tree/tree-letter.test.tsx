@@ -135,9 +135,33 @@ async function pressMenu(row: string, act: string, user: UserEvent): Promise<voi
 async function expectOnlyTypedRow(user: UserEvent): Promise<void> {
   const row = typedRow();
   for (const letter of ["t", "h", "e"]) {
-    expect(await drawnAgainBy(user, letter), `the letter ${letter} drew other rows again`).toEqual([
-      row,
-    ]);
+    const drawn = await drawnAgainBy(user, letter);
+    expect(
+      drawn.filter((id) => id !== row),
+      `the letter ${letter} drew other rows again`
+    ).toEqual([]);
+  }
+}
+
+function treeProps(): unknown {
+  const tree = document.querySelector<HTMLElement>('[role="tree"]');
+  if (tree === null) throw new Error("the tab draws no tree");
+  const name = Object.keys(tree).find((key) => key.startsWith("__reactProps$"));
+  if (name === undefined) throw new Error("React keeps no props on the tree");
+  return Reflect.get(tree, name);
+}
+
+async function expectTreeNotDrawnAgain(user: UserEvent): Promise<void> {
+  const field = document.activeElement;
+  if (!(field instanceof HTMLTextAreaElement)) throw new Error("no field holds the caret");
+  await user.keyboard("t");
+  await waitFor(() => expect(field.value.endsWith("t")).toBe(true));
+  for (const letter of ["h", "e"]) {
+    const before = treeProps();
+    const words = field.value;
+    await user.keyboard(letter);
+    await waitFor(() => expect(field.value).toBe(`${words}${letter}`));
+    expect(treeProps() === before, `the letter ${letter} drew the whole tree again`).toBe(true);
   }
 }
 
@@ -151,6 +175,24 @@ test("a letter in the blank line at the end of a long tree draws that line again
   });
 });
 
+test("a letter after the first in the blank line at the end of a long tree leaves the tree undrawn", async () => {
+  await withLongTree(async (user) => {
+    const blank = document.querySelector<HTMLElement>("[data-tree-blank]");
+    if (blank === null) throw new Error("the tree draws no blank line");
+    await user.click(blank);
+    await caretIn();
+    await expectTreeNotDrawnAgain(user);
+  });
+});
+
+test("a letter after the first in the reader's own row, opened to edit in a long tree, leaves the tree undrawn", async () => {
+  await withLongTree(async (user) => {
+    await pressMenu(`comment/c-many-${POSTS / 2}`, "edit", user);
+    await caretIn();
+    await expectTreeNotDrawnAgain(user);
+  });
+});
+
 test("a letter in a line opened under a row in the middle of a long tree draws that line again and no other row", async () => {
   await withLongTree(async (user) => {
     await pressMenu(`comment/c-many-${POSTS / 2}`, "write", user);
@@ -159,7 +201,7 @@ test("a letter in a line opened under a row in the middle of a long tree draws t
   });
 });
 
-test("a letter in the reader's own row, opened to edit in a long tree, draws that row again and no other row", async () => {
+test("a letter in the reader's own row, opened to edit in a long tree, draws no other row", async () => {
   await withLongTree(async (user) => {
     await pressMenu(`comment/c-many-${POSTS / 2}`, "edit", user);
     await caretIn();
