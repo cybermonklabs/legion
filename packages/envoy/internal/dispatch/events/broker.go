@@ -295,71 +295,73 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		storedUnmet = `payload->'unmet_blockers'`
 	}
 	args = append(args, e.Actor.CausedBy)
-	batch.Queue("", `
-		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, caused_by)
-			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				string_to_array(nullif($`+strconv.Itoa(len(args))+`::text, ''), ','))
-			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
-				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
-		)`+b.deliverySQL(`$8::boolean`)+moveEventOwner(e, "appended")+`
-		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers, opened_event_id from appended
-	`, args...).QueryRow(func(row pgx.Row) error {
-		var threadLogins []string
-		var closedAt *time.Time
-		var rankRevision *int64
-		var unmet []string
-		var openedEventID *int64
-		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet, &openedEventID); err != nil {
-			return fmt.Errorf("insert event: %w", err)
-		}
-		if ownerProject != nil {
-			event.Project = *ownerProject
-		}
-		if takesOpenedEventID {
-			refreshed.OpenedEventID = openedEventID
-			event.Payload = refreshed
-		}
-		if logins != nil {
-			withLogins, err := withThreadLogins(event.Payload, threadLogins)
-			if err != nil {
-				return err
+	store.QueueAsOwner(batch, store.OwnerLogsWrites, func(batch *store.WriteBatch) {
+		batch.Queue("", `
+			with appended as (
+				insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, caused_by)
+				values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
+					string_to_array(nullif($`+strconv.Itoa(len(args))+`::text, ''), ','))
+				returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
+					`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
+			)`+b.deliverySQL(`$8::boolean`)+moveEventOwner(e, "appended")+`
+			select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers, opened_event_id from appended
+		`, args...).QueryRow(func(row pgx.Row) error {
+			var threadLogins []string
+			var closedAt *time.Time
+			var rankRevision *int64
+			var unmet []string
+			var openedEventID *int64
+			if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet, &openedEventID); err != nil {
+				return fmt.Errorf("insert event: %w", err)
 			}
-			event.Payload = withLogins
-			opened.ThreadLogins = threadLogins
-		}
-		if carrier, ok := event.Payload.(ownerLastSeqPayload); ok {
-			event.Payload = carrier.WithOwnerLastSeq(event.Seq)
-		}
-		if carrier, ok := event.Payload.(ownerRankRevisionPayload); ok {
-			event.Payload = carrier.WithRankRevision(rankRevision)
-		}
-		if carrier, ok := event.Payload.(ownerClosedAtPayload); ok && takesClosedAt {
-			event.Payload = carrier.WithOwnerClosedAt(closedAt)
-		}
-		if takesEligibility {
-			event.Payload = event.Payload.(ownerEligibilityPayload).WithEligibility(unmet)
-		}
-		if event.Type != "ask.opened" {
-			appended(*event)
-		}
-		return nil
-	})
-	if e.Type == "ask.opened" {
-		batch.Queue("record ask.opened event identity", `
-			update events set payload = jsonb_set(payload, '{opened_event_id}', to_jsonb(id))
-			where id = `+store.LatestEventID+`
-		`).Exec(func(pgconn.CommandTag) error {
-			opened.OpenedEventID = &event.ID
-			event.Payload = opened
-			appended(*event)
+			if ownerProject != nil {
+				event.Project = *ownerProject
+			}
+			if takesOpenedEventID {
+				refreshed.OpenedEventID = openedEventID
+				event.Payload = refreshed
+			}
+			if logins != nil {
+				withLogins, err := withThreadLogins(event.Payload, threadLogins)
+				if err != nil {
+					return err
+				}
+				event.Payload = withLogins
+				opened.ThreadLogins = threadLogins
+			}
+			if carrier, ok := event.Payload.(ownerLastSeqPayload); ok {
+				event.Payload = carrier.WithOwnerLastSeq(event.Seq)
+			}
+			if carrier, ok := event.Payload.(ownerRankRevisionPayload); ok {
+				event.Payload = carrier.WithRankRevision(rankRevision)
+			}
+			if carrier, ok := event.Payload.(ownerClosedAtPayload); ok && takesClosedAt {
+				event.Payload = carrier.WithOwnerClosedAt(closedAt)
+			}
+			if takesEligibility {
+				event.Payload = event.Payload.(ownerEligibilityPayload).WithEligibility(unmet)
+			}
+			if event.Type != "ask.opened" {
+				appended(*event)
+			}
 			return nil
 		})
-	}
-	if !b.recordsRecipients {
-		return nil
-	}
-	return b.queueStaticRecipients(batch, e, payload)
+		if e.Type == "ask.opened" {
+			batch.Queue("record ask.opened event identity", `
+				update events set payload = jsonb_set(payload, '{opened_event_id}', to_jsonb(id))
+				where id = `+store.LatestEventID+`
+			`).Exec(func(pgconn.CommandTag) error {
+				opened.OpenedEventID = &event.ID
+				event.Payload = opened
+				appended(*event)
+				return nil
+			})
+		}
+		if b.recordsRecipients {
+			err = b.queueStaticRecipients(batch, e, payload)
+		}
+	})
+	return err
 }
 
 // deliverySQL is the part of an append's statement that writes, for each row of appended, the event's
@@ -505,37 +507,39 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 		}
 		a.locked[owner] = project
 	}
-	a.batch.Queue("", `
-		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, caused_by)
-			select $1::text, $2::uuid, $3::text, `+nextOwnerSeq+` - 1 + run.ord, run.type, run.actor, run.payload, run.notify,
-				string_to_array(nullif(run.caused_by, ''), ',')
-			from unnest($4::text[], $5::jsonb[], $6::jsonb[], $7::boolean[], $9::text[])
-				with ordinality as run(type, actor, payload, notify, caused_by, ord)
-			order by run.ord
-			returning id, seq, created_at
-		), newest as (
-			select id, seq, created_at from appended order by seq desc limit 1
-		)`+a.broker.deliverySQL(`($8::boolean[])[row_number() over (order by seq)]`)+moveEventOwner(first, "newest")+`
-		select id, seq, created_at from appended order by seq
-	`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify, reachesNobody, causedBy).Query(func(rows pgx.Rows) error {
-		index := 0
-		for rows.Next() {
-			if index == len(written) {
-				return fmt.Errorf("insert event: more rows than the run's %d events", len(written))
+	store.QueueAsOwner(a.batch, store.OwnerLogsWrites, func(batch *store.WriteBatch) {
+		batch.Queue("", `
+			with appended as (
+				insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, caused_by)
+				select $1::text, $2::uuid, $3::text, `+nextOwnerSeq+` - 1 + run.ord, run.type, run.actor, run.payload, run.notify,
+					string_to_array(nullif(run.caused_by, ''), ',')
+				from unnest($4::text[], $5::jsonb[], $6::jsonb[], $7::boolean[], $9::text[])
+					with ordinality as run(type, actor, payload, notify, caused_by, ord)
+				order by run.ord
+				returning id, seq, created_at
+			), newest as (
+				select id, seq, created_at from appended order by seq desc limit 1
+			)`+a.broker.deliverySQL(`($8::boolean[])[row_number() over (order by seq)]`)+moveEventOwner(first, "newest")+`
+			select id, seq, created_at from appended order by seq
+		`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify, reachesNobody, causedBy).Query(func(rows pgx.Rows) error {
+			index := 0
+			for rows.Next() {
+				if index == len(written) {
+					return fmt.Errorf("insert event: more rows than the run's %d events", len(written))
+				}
+				event := written[index]
+				if err := rows.Scan(&event.ID, &event.Seq, &event.CreatedAt); err != nil {
+					return fmt.Errorf("insert event: %w", err)
+				}
+				event.Project = *project
+				appended(event)
+				index++
 			}
-			event := written[index]
-			if err := rows.Scan(&event.ID, &event.Seq, &event.CreatedAt); err != nil {
-				return fmt.Errorf("insert event: %w", err)
+			if rows.Err() == nil && index != len(written) {
+				return fmt.Errorf("insert event: %d rows for the run's %d events", index, len(written))
 			}
-			event.Project = *project
-			appended(event)
-			index++
-		}
-		if rows.Err() == nil && index != len(written) {
-			return fmt.Errorf("insert event: %d rows for the run's %d events", index, len(written))
-		}
-		return nil
+			return nil
+		})
 	})
 	return nil
 }

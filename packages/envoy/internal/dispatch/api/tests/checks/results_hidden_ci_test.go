@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type hiddenCICheck struct {
@@ -103,6 +106,28 @@ func TestAHiddenResultDecidesAWriteOnARequestPoolForEverybody(t *testing.T) {
 				t.Errorf("the writes stored %d fallbacks and %d ordinary results, want %d and %d", fallbacks, ordinary, row.fallbacks, row.ordinary)
 			}
 		})
+	}
+}
+
+func TestAResultOnARequestPoolReachesTheRouteOfItsIssueWithNoRightOnTheRecipients(t *testing.T) {
+	t.Parallel()
+	c := newHiddenCICheck(t, "success")
+	c.seedHiddenPass(t, false, int16(checkkit.CiNeverSupersededForTest))
+	const routed = "session-of-the-route"
+	apitest.SeedExec(t, c.rig.Database, "route the issue to an agent", `update issues set route = $2 where key = $1`, c.owner, "session:"+routed)
+	apitest.SeedExec(t, c.rig.Database, "take every right on the recipients from requests", `revoke all on public.event_recipients from `+store.RequestRole)
+	handler := testserver.RoutesOnRequests(t, c.rig.Database, c.rig.Served, "POST /api/v1/issues/{key}/results")
+	apitest.RequireTaken(t, "record a result", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+c.owner+"/results",
+		apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil), apitest.BrokerTestPerson), http.StatusCreated)
+	var event int64
+	if err := c.rig.Database.Pool.QueryRow(t.Context(), `select id from events where type = 'result.recorded' and issue_key = $1`, c.owner).Scan(&event); err != nil {
+		t.Fatalf("read the event of the result: %v", err)
+	}
+	recorded := storetest.ReadRecipientRows(t, c.rig.Database, []int64{event})[event]
+	if !slices.ContainsFunc(recorded, func(row storetest.RecipientRow) bool {
+		return row.Addressee == routed && row.Reason == model.RecipientReasonRoute
+	}) {
+		t.Errorf("the result's event records %+v, want the agent of its issue's route among them", recorded)
 	}
 }
 
