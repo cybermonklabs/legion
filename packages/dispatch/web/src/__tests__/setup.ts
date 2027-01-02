@@ -179,7 +179,16 @@ afterEach(() => {
 });
 
 afterEach(restoreQuietConsoleError);
-afterEach(resetReplayLedger);
+const reactGlobals = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+afterEach(async () => {
+  const acting = reactGlobals.IS_REACT_ACT_ENVIRONMENT;
+  reactGlobals.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    await resetReplayLedger();
+  } finally {
+    reactGlobals.IS_REACT_ACT_ENVIRONMENT = acting;
+  }
+});
 
 installActMessageRecorder();
 beforeEach(restoreQuietConsoleError);
