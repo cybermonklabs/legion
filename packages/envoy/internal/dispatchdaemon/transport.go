@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 )
 
@@ -90,12 +91,6 @@ func (c Client) processKey() (*ecdsa.PrivateKey, error) {
 	return key, nil
 }
 
-type refusal struct {
-	Code   string `json:"code"`
-	Error  string `json:"error"`
-	Detail string `json:"detail"`
-}
-
 func (c Client) post(ctx context.Context, target daemonTarget, path, readRef string, body any) (json.RawMessage, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -114,7 +109,7 @@ func (c Client) post(ctx context.Context, target daemonTarget, path, readRef str
 			}
 			return result, nil
 		}
-		var problem refusal
+		var problem dispatchwire.Problem
 		_ = json.Unmarshal(result, &problem)
 		if status == http.StatusUnauthorized && problem.Code == nonceCode && nonce == "" && given != "" {
 			nonce = given
@@ -133,7 +128,7 @@ func invalidAnswer(readRef string) *Error {
 	return failure("DAEMON_INVALID_ANSWER", "the Legion daemon took the request, but its response could not be read. Run `dispatch read %s` before running the command again.", readRef)
 }
 
-func responseFailure(server, fallbackCode string, status int, problem refusal) *Error {
+func responseFailure(server, fallbackCode string, status int, problem dispatchwire.Problem) *Error {
 	code := problem.Code
 	if code == "" {
 		code = fallbackCode

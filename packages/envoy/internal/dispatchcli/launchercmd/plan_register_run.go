@@ -12,8 +12,8 @@ func runPlanRegister(cmd *cobra.Command, frame Frame, out *clikit.Output, ref st
 	if !dry {
 		client.DispatchURL = frame.DispatchURL()
 		client.Dispatch = dispatchTransport(frame, cmd, "")
-		client.CheckOperation = func(method, path string) error {
-			if err := frame.CheckOperation(cmd.Context(), "", method, path); err != nil {
+		client.CheckOperation = func(method, path string, queryKeys ...string) error {
+			if err := frame.CheckOperation(cmd.Context(), "", method, path, queryKeys...); err != nil {
 				problem := asProblem(err)
 				return &dispatchdaemon.Error{ExitCode: clikit.Failed, Code: problem.Code, Detail: problem.Detail}
 			}

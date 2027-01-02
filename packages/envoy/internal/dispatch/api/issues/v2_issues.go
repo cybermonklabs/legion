@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	wireissues "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -156,11 +157,11 @@ type IssueReadV2Query struct {
 
 type IssueReadV2 struct {
 	model.Issue
-	Blocks               *[]string                        `json:"blocks,omitempty"`
-	PlanNeeds            *[]model.IssuePlanNeed           `json:"plan_needs,omitempty"`
-	PlanNeededBy         *[]model.IssuePlanNeed           `json:"plan_needed_by,omitempty"`
-	CommentCount         *int                             `json:"comment_count,omitempty"`
-	Artifacts            []documentkit.ArtifactV2         `json:"artifacts,omitzero"`
+	Blocks       *[]string              `json:"blocks,omitempty"`
+	PlanNeeds    *[]model.IssuePlanNeed `json:"plan_needs,omitempty"`
+	PlanNeededBy *[]model.IssuePlanNeed `json:"plan_needed_by,omitempty"`
+	CommentCount *int                   `json:"comment_count,omitempty"`
+	wireissues.IssueArtifacts[documentkit.ArtifactV2]
 	Progress             *model.IssueProgress             `json:"progress,omitempty"`
 	OpenAsks             *[]displaymodel.AskV2            `json:"open_asks,omitempty"`
 	Children             *[]model.IssueChild              `json:"children,omitempty"`

@@ -36,6 +36,33 @@ func TestPlanRegisterResolvesNamedPlan(t *testing.T) {
 	wantCall(t, daemon, planWritePath, basePlanBody+`}`)
 }
 
+func TestPlanRegisterChecksArtifactListQuery(t *testing.T) {
+	cli, _, daemon, dispatch := setupClient(t, nil)
+	dispatch.answer = func(r *http.Request) (int, string) {
+		daemon.check(t, 0, 0)
+		switch r.URL.Path {
+		case "/api/v2/issues/DSP-1":
+			return http.StatusOK, `{"key":"DSP-1","artifacts":[]}`
+		case "/api/v1/issues/DSP-1/artifacts":
+			if len(dispatch.checked) != 2 || dispatch.checked[1] != "GET /api/v1/issues/{key}/artifacts include_deleted" {
+				t.Errorf("artifact list sent without checking include_deleted: %v", dispatch.checked)
+			}
+			if r.URL.RawQuery != "include_deleted=true" {
+				t.Errorf("artifact list query = %q, want include_deleted=true", r.URL.RawQuery)
+			}
+			return http.StatusOK, `[{"id":"` + testArtifact + `","slug":"plan-md","name":"plan.md"}]`
+		default:
+			t.Fatalf("unexpected lookup path %q", r.URL.Path)
+			return 0, ""
+		}
+	}
+	_, err := cli.PlanRegister(t.Context(), PlanRegisterOptions{Ref: testPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCall(t, daemon, planWritePath, basePlanBody+`}`)
+}
+
 func TestPlanRegisterMissingOperation(t *testing.T) {
 	cli, _, daemon, dispatch := setupClient(t, nil)
 	dispatch.checkErr = errors.New("server lacks the issue lookup operation")

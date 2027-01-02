@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
@@ -11,19 +12,15 @@ import (
 // file an agent's conversation owns (SessionID set; IssueKey nil and Project empty, its RefKey
 // `agent/<session id>/<slug>`).
 type Artifact struct {
-	ID        string            `json:"id"`
+	documents.ArtifactLookup
 	IssueKey  *string           `json:"issue_key"`
 	Project   string            `json:"project"`
 	SessionID *string           `json:"session_id"`
 	RefKey    string            `json:"ref_key"`
-	Slug      string            `json:"slug"`
-	Name      string            `json:"name"`
 	Kind      string            `json:"kind"`
-	Primary   bool              `json:"primary"`
 	Role      string            `json:"role,omitempty"`
 	CreatedBy Actor             `json:"created_by"`
 	CreatedAt time.Time         `json:"created_at"`
-	DeletedAt *time.Time        `json:"deleted_at,omitempty"`
 	DeletedBy *Actor            `json:"deleted_by,omitempty"`
 	Retired   bool              `json:"-"`
 	Versions  []Version         `json:"versions"`

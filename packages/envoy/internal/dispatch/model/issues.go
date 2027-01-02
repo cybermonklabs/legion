@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -62,24 +63,24 @@ type Issue struct {
 	BlockedBy        []string `json:"blocked_by"`
 	Needs            []string `json:"needs"`
 	IssueEligibility
-	Advances               []IssueAdvance  `json:"advances"`
-	AdvancesRevision       int64           `json:"advances_revision"`
-	Assignee               *string         `json:"assignee"`
-	Claim                  *IssueClaim     `json:"claim"`
-	Components             IssueComponents `json:"components"`
-	ExternalLinks          []ExternalLink  `json:"external_links"`
-	Route                  *string         `json:"route"`
-	Repo                   *string         `json:"repo"`
-	ResolvedRepo           *string         `json:"resolved_repo"`
-	DueDate                *string         `json:"due_date"`
-	CreatedBy              *Actor          `json:"created_by"`
-	CreatedAt              time.Time       `json:"created_at"`
-	UpdatedAt              time.Time       `json:"updated_at"`
-	ClosedAt               *time.Time      `json:"closed_at"`
-	CancelledCloseSeq      int64           `json:"cancelled_close_seq,omitempty"`
-	PrimaryArtifactID      string          `json:"primary_artifact_id"`
-	VerificationArtifactID string          `json:"verification_artifact_id"`
-	PlanArtifactID         string          `json:"plan_artifact_id"`
+	Advances          []IssueAdvance  `json:"advances"`
+	AdvancesRevision  int64           `json:"advances_revision"`
+	Assignee          *string         `json:"assignee"`
+	Claim             *IssueClaim     `json:"claim"`
+	Components        IssueComponents `json:"components"`
+	ExternalLinks     []ExternalLink  `json:"external_links"`
+	Route             *string         `json:"route"`
+	Repo              *string         `json:"repo"`
+	ResolvedRepo      *string         `json:"resolved_repo"`
+	DueDate           *string         `json:"due_date"`
+	CreatedBy         *Actor          `json:"created_by"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	ClosedAt          *time.Time      `json:"closed_at"`
+	CancelledCloseSeq int64           `json:"cancelled_close_seq,omitempty"`
+	issues.PrimaryArtifact
+	VerificationArtifactID string `json:"verification_artifact_id"`
+	PlanArtifactID         string `json:"plan_artifact_id"`
 	// kept for one release: compat-objects
 	DecisionsArtifactID string `json:"decisions_artifact_id"`
 	LastSeq             int    `json:"last_seq"`

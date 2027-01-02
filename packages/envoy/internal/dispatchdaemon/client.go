@@ -17,7 +17,7 @@ type Client struct {
 	UserAgent      string
 	DispatchURL    string
 	Dispatch       Doer
-	CheckOperation func(method, pathTemplate string) error
+	CheckOperation func(method, pathTemplate string, queryKeys ...string) error
 	Files          FileReader
 }
 
