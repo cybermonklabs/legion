@@ -1,0 +1,49 @@
+{
+  "architect": [
+    {
+      "tool": "legion",
+      "input": {
+        "op": "register_plan",
+        "issue": "${ISSUE}",
+        "artifactId": "plan-md",
+        "version": 1
+      }
+    },
+    {
+      "say": "The steps are done."
+    }
+  ],
+  "implementer": [
+    {
+      "bash": "dispatch task start"
+    },
+    {
+      "tool": "Agent",
+      "input": {
+        "description": "agent-restart-call",
+        "prompt": "Run one command that takes 310 seconds, then say that you are done.",
+        "subagent_type": "general-purpose",
+        "run_in_background": false
+      }
+    },
+    {
+      "bash": "for i in $(seq 45); do date +%s; sleep 1; done",
+      "times": 10
+    },
+    {
+      "bash": "dispatch task start >/dev/null && dispatch report --body '{\"summary\": \"The steps of the issue are done.\"}'"
+    },
+    {
+      "say": "The steps are done."
+    }
+  ],
+  "anyone": [
+    {
+      "bash": "for i in $(seq 310); do date +%s; sleep 1; done",
+      "timeout": 420
+    },
+    {
+      "say": "The command has ended."
+    }
+  ]
+}
