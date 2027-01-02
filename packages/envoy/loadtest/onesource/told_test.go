@@ -1,0 +1,56 @@
+package onesource_test
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/loadtest/onesource"
+)
+
+func TestTheMigrateStepIsRepeatedWithoutAValueOfARow(t *testing.T) {
+	t.Parallel()
+	const said = `config check: OK
+{"message":"pgmigrate: a migration was refused a lock; the runner tries it again","migration":"20270101000020_first.up.sql","reason":"could not obtain lock on relation \"graph_tuples\" a secret"}
+{"message":"pgmigrate: a migration was refused a lock; the runner tries it again","migration":"20270101000020_first.up.sql","reason":"could not obtain lock on relation \"comments\""}
+{"message":"pgmigrate: a migration's statements ran","migration":"20270101000020_first.up.sql","took":"1m2s","longest_wait":"3ms"}
+{"message":"pgmigrate: a migration's statements ran","migration":"20270101000100_second.up.sql","took":"a secret","longest_wait":"0s"}
+{"message":"dispatch: committed a searchable write","took":"1ms","kind":"a secret"}
+{"message":"dispatch: a step of the copy of the moved posts has ended","step":"comments","batches":15,"longest_hold":"506ms"}
+{"message":"dispatch: a step of the copy of the moved posts has ended","step":"A Secret","batches":15,"longest_hold":"506ms"}
+{"message":"dispatch: every step of the copy of the moved posts has ended","batches":18,"rows":850,"duration":"6.225s"}
+`
+	const failed = said + `{"message":"pgmigrate: a migration was refused a lock; the runner tries it again","migration":"20270101000200_third.up.sql","reason":"could not obtain lock on relation \"asks\""}
+migrate: execute migration 20270101000200_third.up.sql: ERROR: new row for relation "asks" violates check constraint "asks_follow_graph": a secret (SQLSTATE 23514)
+{"severity":"ERROR","message":"a secret","error":"DISPATCH_TABLE_COPIES names a secret; relation \"asks\""}
+`
+	ran := []string{
+		`"what":"the statements of a migration ran","build":"older","migration":"20270101000020_first","took":62000,"longest_wait":3,"refused_locks":2,"refused_by":"comments graph_tuples"}`,
+		`"what":"the statements of a migration ran","build":"older","migration":"20270101000100_second","took":"`,
+		`"what":"a step of the copying of the old messages has ended","build":"older","step":"comments","batches":15,"longest_hold":506}`,
+		`"what":"the copying of the old messages has ended","build":"older","batches":18,"rows":850,"took":6225}`,
+	}
+	for _, c := range []struct {
+		name, said string
+		failed     bool
+		want       []string
+	}{
+		{"one that ended well", said, false, ran},
+		{"one that failed", failed, true, append(ran,
+			`"what":"a migration never got its locks","build":"older","migration":"20270101000200_third","refused_locks":1,"refused_by":"asks"}`,
+			`"what":"the migrations of a build failed","build":"older","codes":"23514","migrations":"20270101000200_third","names":"asks asks_follow_graph","settings":"DISPATCH_TABLE_COPIES"}`)},
+	} {
+		var log bytes.Buffer
+		onesource.Told(onesource.NewLog(&log, time.Now), "older", strings.NewReader(c.said), c.failed)
+		lines := strings.Split(strings.TrimSpace(log.String()), "\n")
+		if len(lines) != len(c.want) || strings.Contains(strings.ToLower(log.String()), "a secret") {
+			t.Fatalf("%s: the log has %d lines; want %d and no value:\n%s", c.name, len(lines), len(c.want), log.String())
+		}
+		for i, want := range c.want {
+			if !strings.Contains(lines[i], want) {
+				t.Errorf("%s: line %d is %s; want %s", c.name, i+1, lines[i], want)
+			}
+		}
+	}
+}

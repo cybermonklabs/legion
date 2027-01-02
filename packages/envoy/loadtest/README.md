@@ -1067,6 +1067,10 @@ Each range of `-event-range` events has a transaction of its own, and eight run 
 The default of 500,000 is for a copy at ten times, so give a small database a small number.
 `values-kept` lets the worker do it and waits, so its log says how long a worker takes.
 
+Where a program runs the migrations of a build itself, its log repeats how long the statements of each one ran, which tables refused it a lock, and how long the copying of the old messages took.
+If the migrations fail or a server does not start, the log gives the codes and the names of migrations, tables, constraints and settings in the errors of the build.
+The rest of those words stays in the directory of the run, since it can hold values of a row.
+
 After the start of each build both programs also look at the servers' own upkeep of the search (`search_upkeep_state.activated_at`), which a worker begins once it has counted every window and every issue.
 Dispatch wants that before a newer release runs.
 A release from migration `20270101114500` on then removes what did that work before, and until then each write does the work twice.

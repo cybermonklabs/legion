@@ -16,6 +16,8 @@ const (
 	asServer = "ONESOURCE_TEST_SERVER"
 	migrates = "ONESOURCE_TEST_MIGRATION"
 	works    = "ONESOURCE_TEST_WORK"
+
+	migrateSays = "ONESOURCE_TEST_MIGRATION_SAYS"
 )
 
 func runs(setting string) {
@@ -41,6 +43,7 @@ func TestMain(m *testing.M) {
 				os.Exit(1)
 			}
 			if os.Args[1] == "migrate" {
+				fmt.Println(os.Getenv(migrateSays))
 				runs(migrates)
 			}
 			fmt.Println("versions: schema_migrations records 3 versions: 3 record what this build records of their file, 0 refuse")

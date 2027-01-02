@@ -1,8 +1,8 @@
 package onesource_test
 
 import (
+	"bytes"
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,11 +97,24 @@ func TestTheMigrationOfABuildThatWantsToKnowItsOwnAddressRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var log bytes.Buffer
 	station := &onesource.Station{
-		Dir: t.TempDir(), Settings: []string{asServer + "=says"}, Program: func(onesource.Build) string { return self },
-		Database: database, Log: onesource.NewLog(io.Discard, time.Now),
+		Dir: t.TempDir(), Settings: []string{asServer + "=says", migrateSays + `={"message":"pgmigrate: a migration's statements ran","migration":"20270101000020_first.up.sql","took":"1s","longest_wait":"0s"}`}, Program: func(onesource.Build) string { return self },
+		Database: database, Log: onesource.NewLog(&log, time.Now),
 	}
-	if err := station.Migrate(context.Background(), "head"); err != nil {
-		t.Error(err)
+	for n := 1; n <= 2; n++ {
+		if err := station.Migrate(context.Background(), "head"); err != nil {
+			t.Error(err)
+		}
+		if said := log.String(); strings.Count(said, `"migration":"20270101000020_first","took":1000`) != n {
+			t.Errorf("after the run %d of the migrate step the log says %s", n, said)
+		}
+	}
+	station.Settings = append(station.Settings, works+"=select 1", migrates+"=select 1")
+	if _, err := station.Serve(context.Background(), "head", "all", "postgres://nowhere"); err == nil || !strings.Contains(log.String(), `"what":"a server was not ready","build":"head"`) {
+		t.Errorf("a server that ends at its start: %v, %s", err, log.String())
+	}
+	if err := station.Migrate(context.Background(), "head"); err == nil || !strings.Contains(log.String(), `"what":"the migrations of a build failed","build":"head"`) {
+		t.Errorf("a build whose migrations fail: %v, %s", err, log.String())
 	}
 }

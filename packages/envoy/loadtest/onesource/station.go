@@ -109,7 +109,9 @@ func (s *Station) Serve(ctx context.Context, build Build, role, dsn string) (*Se
 		return nil, err
 	}
 	if err := process.Until(ctx, bootWithin, func(ctx context.Context) bool { return answers(ctx, base+"/readyz") }); err != nil {
-		return nil, errors.Join(err, process.Stop())
+		stopped := process.Stop()
+		s.unready(build, name, from)
+		return nil, errors.Join(err, stopped)
 	}
 	if role != "api" {
 		deferred := func(context.Context) bool { return len(said(passDeferred)) > 0 }
@@ -164,11 +166,14 @@ func (s *Station) logged(name Word, from int64, words string) [][]byte {
 
 // Migrate runs the build's migrations.
 func (s *Station) Migrate(ctx context.Context, build Build) error {
-	process, err := Start("migrate-"+Word(build), s.Dir, s.Program(build), append(s.environment(), "PGAPPNAME="+migrating), "migrate")
+	name := "migrate-" + Word(build)
+	from := s.logSize(name)
+	process, err := Start(name, s.Dir, s.Program(build), append(s.environment(), "PGAPPNAME="+migrating), "migrate")
 	if err != nil {
 		return err
 	}
-	if err := process.Wait(ctx); err != nil {
+	err = process.Wait(ctx)
+	if s.told(build, name, from, err != nil); err != nil {
 		return err
 	}
 	return s.Knows(ctx, build)
