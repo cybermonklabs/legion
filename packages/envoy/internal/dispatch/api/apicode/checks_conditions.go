@@ -51,9 +51,8 @@ var (
 	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
 	CarryWithoutConfirmedRange       = Condition{"carry range not confirmed as destination-only merges"}
 	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
-	// CarryByItsImplementer is a carry whose session filed the accepted report that delivered the
-	// earlier commit to its pull request: the implementer cannot authorize reuse for its own merge.
-	CarryByItsImplementer = Condition{"carry by the session whose report delivered the earlier commit"}
+	// CarryByItsImplementer identifies the author of work at the source head, including an accepted report carried to that head.
+	CarryByItsImplementer = Condition{"carry by the agent whose report delivered the work at the source head"}
 	// ResultPassWithoutNegativeControl is a pass, of a check of any when, whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}

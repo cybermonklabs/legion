@@ -398,7 +398,9 @@ type recordedCheckResult struct {
 
 func (s *Server) recordResultWithFreshWords(ctx context.Context, request *resultRequest) (recordedCheckResult, error) {
 	message := "check %s was reworded at each of %d attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry"
-	if request.check.Pin != 0 {
+	if request.input.CarriedFrom != nil {
+		message = "check %s or its pull request evidence changed at each of %d attempts, so the carry was not recorded. Read the check and the current pull request head before retrying"
+	} else if request.check.Pin != 0 {
 		message = "the index or saved document version of check %s changed at each of %d attempts, so nothing was recorded: read the check and retry"
 	}
 	refusal := core.Errorf(apicode.CheckContended, message, request.check.BlockID, core.ResolutionAttempts)
@@ -579,7 +581,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 		if currentRange != carry {
 			return recordedCheckResult{}, core.ErrStaleResolution
 		}
-		resolved.commitRepo, err = s.prepareResultCarry(ctx, tx, issueKey, actor, current, carry.resultRepo, &input)
+		resolved.commitRepo, err = s.prepareResultCarry(ctx, tx, issueKey, actor, current, carry, &input)
 		if err != nil {
 			return recordedCheckResult{}, err
 		}

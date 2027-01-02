@@ -53,7 +53,7 @@ Use a server that offers it, or run the check and record a fresh result.
 - `CHECK_CANNOT_BE_CARRIED`: A check that reads production or another live system needs a new result.
   Results from tests that declare the check also do not carry to another commit.
 
-- `CARRY_BY_IMPLEMENTER`: The session that filed the accepted report delivering the earlier commit to its pull request does not carry that commit's pass.
+- `CARRY_BY_IMPLEMENTER` means the session belongs to the agent whose accepted report delivered the work at the source head, directly or through an earlier destination merge.
   An implementer does not authorize reuse for its own merge: the tester decides, or the reviewer where there is no tester, or the merger for its merge of the base.
 
 - `RESULT_INPUT`: Dispatch refuses a malformed carry, for example one with the same source and destination commit.

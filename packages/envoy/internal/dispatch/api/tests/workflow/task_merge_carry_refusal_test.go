@@ -56,6 +56,27 @@ func TestTheImplementerCannotCarryAPassToItsOwnMergeOfMain(t *testing.T) {
 	if recorded.CommitSHA != r.forward || recorded.Verdict != "pass" || recorded.Session != "session-approval-tester" {
 		t.Fatalf("the tester's carry is %+v (%s); want a pass at %s by session-approval-tester", recorded, carried.Body, r.forward)
 	}
+
+	t.Run("later_source_keeps_its_implementer", func(t *testing.T) {
+		r.Settle(t)
+		if count, _ := r.sourceCarries(t, r.forward); count == 0 {
+			t.Fatal("the gate did not record the delivered work at the earlier merge")
+		}
+		base := r.h.Origin.Commit(t, r.worktree, r.base, "Move main again", map[string]string{"main-again.txt": "main moved again\n"})
+		tree := r.git(t, "merge-tree", "--write-tree", r.forward, base)
+		head := r.git(t, "commit-tree", tree, "-p", r.forward, "-p", base, "-m", "Merge main again")
+		r.h.Origin.Push(t, r.worktree, base, head)
+		r.readHead(t, head, "main")
+		r.setRangeBase(t, base)
+		carry["commit"], carry["carried_from"] = head, r.forward
+		for _, route := range []string{"/result-carries/dry-run", "/result-carries"} {
+			apitest.RequireRefused(t, f.Call(t, http.MethodPost, route, joiner, carry), http.StatusConflict, "CARRY_BY_IMPLEMENTER")
+		}
+		r.requireRangeResultCount(t, head, 0)
+		apitest.WantStatus(t, "the tester carries the earlier merge's pass",
+			f.Call(t, http.MethodPost, "/result-carries", tester, carry), http.StatusCreated)
+		r.requireRangeResultCount(t, head, 1)
+	})
 }
 
 func TestPossibleAuthorCannotCarryFromAnotherSession(t *testing.T) {

@@ -29,7 +29,7 @@ const resultCarryDescription = "Record a pass carried from an earlier commit. Se
 	"Both distinct commits must be heads or former heads of the same open or merged pull request of the issue (409 CARRY_SOURCE_NOT_IN_PULL_REQUEST). The target must be its current recorded head. " +
 	"The earlier commit must have a standing pass that the caller sees at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). " +
 	"A CI job check is 409 CHECK_PROVED_BY_CI, and a live check is 409 CHECK_CANNOT_BE_CARRIED. " +
-	"The session whose accepted report delivered the earlier commit to its pull request does not carry its pass (409 CARRY_BY_IMPLEMENTER): an implementer does not authorize reuse for its own merge. " +
+	"The agent whose accepted report delivered the work at the source head, directly or through an earlier destination merge, cannot carry its pass (409 CARRY_BY_IMPLEMENTER). " +
 	"The conflict worker must confirm that the range from the earlier commit to the target contains only destination-branch merges (409 CARRY_RANGE_NOT_CONFIRMED). The carry copies the earlier pass's run, surface and negative control. " +
 	"The copied negative_control must be nonblank (400 NEGATIVE_CONTROL_REQUIRED). " +
 	"Dispatch records an ordinary pass at commit, with carried_from and the observed text carried from <earlier commit>: <reason>."
@@ -133,7 +133,7 @@ func (s *Server) confirmResultCarry(ctx context.Context, q core.Queryer, issue s
 	if err != nil {
 		return resultCarryRange{}, err
 	}
-	if _, err := s.prepareResultCarry(ctx, q, issue, actor, check, r.resultRepo, input); err != nil {
+	if _, err := s.prepareResultCarry(ctx, q, issue, actor, check, r, input); err != nil {
 		return resultCarryRange{}, err
 	}
 	if recording {
@@ -207,8 +207,9 @@ func refuseUncarryableCheck(check ResolvedCheck, commit string) error {
 	return nil
 }
 
-func (s *Server) prepareResultCarry(ctx context.Context, q core.Queryer, issueKey string, actor model.Actor, check ResolvedCheck, repo string, input *checkkit.ResultWrite) (*string, error) {
+func (s *Server) prepareResultCarry(ctx context.Context, q core.Queryer, issueKey string, actor model.Actor, check ResolvedCheck, r resultCarryRange, input *checkkit.ResultWrite) (*string, error) {
 	from := *input.CarriedFrom
+	repo := r.resultRepo
 	if repo == "" {
 		return nil, core.Errorf(apicode.CarrySourceNotInPullRequest,
 			"%s and %s are not known heads of the same open or merged pull request of %s; run the check and record a new result", from, input.Commit, check.IssueKey)
@@ -249,7 +250,7 @@ func (s *Server) prepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 		return nil, core.Errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)
 	}
-	if err := refuseCarryByItsImplementer(ctx, q, []string{issueKey, check.IssueKey}, from, core.SessionOf(actor)); err != nil {
+	if err := refuseCarryByItsImplementer(ctx, q, []string{issueKey, check.IssueKey}, r.pull, from, core.SessionOf(actor)); err != nil {
 		return nil, err
 	}
 	var source *displaymodel.CheckResult
@@ -276,7 +277,7 @@ func (s *Server) prepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 	return nil, nil
 }
 
-func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []string, from, session string) error {
+func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []string, pull report.ResultPullRequest, from, session string) error {
 	if session == "" {
 		return nil
 	}
@@ -285,9 +286,22 @@ func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []s
 		if err != nil {
 			return fmt.Errorf("read whether session %s delivered %s on %s: %w", session, from, issue, err)
 		}
+		var carried []string
+		if pull.Number != 0 {
+			rows, err := q.Query(ctx, `select receipt_id::text from workflow_task_carried_heads
+				where issue_key = $1 and repository = lower($2) and pull_request = $3
+				  and head_sha = $4 and not joined_withdrawn`, issue, pull.Repository, pull.Number, from)
+			if err != nil {
+				return err
+			}
+			carried, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return err
+			}
+		}
 		for i := range w.Attempts {
 			a := &w.Attempts[i]
-			if a.Report == nil || !strings.EqualFold(a.Report.Commit, from) {
+			if a.Report == nil || (!strings.EqualFold(a.Report.Commit, from) && !slices.Contains(carried, a.Report.ID)) {
 				continue
 			}
 			same, err := w.ReportAuthorMatches(ctx, q, a, session)

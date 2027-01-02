@@ -13,7 +13,7 @@ var (
 	CarrySourceNotInPullRequest = both("CARRY_SOURCE_NOT_IN_PULL_REQUEST", http.StatusConflict, "The two commits are not known heads of the same open or merged pull request of the issue, so the result does not carry between them.")
 	CarryRangeNotConfirmed      = both("CARRY_RANGE_NOT_CONFIRMED", http.StatusConflict, "Dispatch has no confirmation that the earlier pass reaches the pull request's current head through only destination merges. Run the check again if the range includes ordinary work.")
 	CheckCannotBeCarried        = both("CHECK_CANNOT_BE_CARRIED", http.StatusConflict, "The check's subject is production or graph, which reads a live system, so its pass does not carry. Run it again and record a new result.")
-	CarryByImplementer          = both("CARRY_BY_IMPLEMENTER", http.StatusConflict, "The session that carries the pass filed the accepted report that delivered the earlier commit to its pull request. The implementer does not authorize reuse of a pass for its own merge: the tester decides, or the reviewer where there is no tester, or the merger for its merge of the base.")
+	CarryByImplementer          = both("CARRY_BY_IMPLEMENTER", http.StatusConflict, "The caller's session belongs to the agent whose accepted report delivered the work at the source head, directly or through an earlier destination merge. An independent agent decides whether the pass still applies.")
 	CheckProvedByCI             = both("CHECK_PROVED_BY_CI", http.StatusConflict, "The check names a CI job, so CI proves it: an agent's result is recorded only when the job is absent at that commit, which Dispatch could not confirm here, and its pass does not carry.")
 )
 

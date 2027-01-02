@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  An ordinary new head on a bot's opening pull request or an imported pull request makes the original check stale. After release, Dispatch offers the same plan assignment at the new head.
+  Manual result carry requires the conflict worker to confirm that only merges of the destination branch separate the source result from the current pull request head.
+time: 2027-01-02T07:16:12Z
+custom:
+  Issue: INFRA-3570
