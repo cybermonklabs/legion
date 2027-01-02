@@ -115,10 +115,14 @@ func TestPublishedFailureWithAnExactRetryKeepsAnOlderPassOnlyAsHistory(t *testin
 	exact := *published.EndedAt
 	otherEnd := exact.Add(time.Microsecond)
 	for _, tc := range []struct {
-		name      string
-		ends      []time.Time
-		oldResult bool
+		name        string
+		ends        []time.Time
+		unpublished bool
+		oldResult   bool
 	}{
+		{name: "published-without-any-retry"},
+		{name: "retained-failure-not-yet-published", ends: []time.Time{exact}, unpublished: true},
+		{name: "no-failure-on-either-side", unpublished: true, oldResult: true},
 		{name: "single-exact-retry", ends: []time.Time{exact}},
 		{name: "no-exact-retry", ends: []time.Time{otherEnd}, oldResult: true},
 		{name: "exact-retry-first", ends: []time.Time{exact, otherEnd}},
@@ -143,11 +147,12 @@ func TestPublishedFailureWithAnExactRetryKeepsAnOlderPassOnlyAsHistory(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			in.LegacyTaskSource, err = in.WithDeliveredWork(published.Issue, stage.Generation, []report.StepRecord{published}, nil, nil)
-			if err != nil {
-				t.Fatal(err)
+			var steps []report.StepRecord
+			if !tc.unpublished {
+				steps = []report.StepRecord{published}
 			}
-			imported, err := convertTaskWorkflow(published.Issue, stage, twoGenerationTeam, in, nil)
+			imported, err := convertTaskWorkflowReadingSteps(published.Issue, stage, twoGenerationTeam, in, nil,
+				func() ([]report.StepRecord, error) { return steps, nil }, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -156,5 +161,59 @@ func TestPublishedFailureWithAnExactRetryKeepsAnOlderPassOnlyAsHistory(t *testin
 				t.Fatalf("the published failure acquired imported authority or lost its attempt: %+v", got)
 			}
 		})
+	}
+}
+
+func TestAnUnrelatedEarlierStepCannotRefuseTaskImport(t *testing.T) {
+	t.Parallel()
+	stage, source := twoGenerationSource(t, twoGenerationPassedHead)
+	stage.Tasks = json.RawMessage(`[
+		{"id":"default","block_id":"b-default","role":"planner","generation":4,"legacy_task":"default","legacy_place":1,"merges":true}
+	]`)
+	unrelated, planner := source.Runs[0], source.Runs[1]
+	planner.BlockID = "b-default"
+	older := reason802OlderRuns(unrelated)[0]
+	older.BlockID, unrelated.BlockID = "b-default", "b-previous"
+	unrelated.State, unrelated.Claim = "ended", "previous-block-implementer"
+	unrelated.StartedAt = new(time.Unix(1, 0).UTC())
+	unrelated.Record.Result, unrelated.Record.EndCommit, unrelated.Record.Report, unrelated.Record.Session = "", "", "", ""
+	source.Runs = []store.LegacyTaskRun{older, unrelated, planner}
+	source.Tasks = []store.LegacyTaskState{
+		{Task: older.Task, BlockID: older.BlockID, Generation: older.Generation, State: "done", PassedHead: older.EndCommit},
+		{Task: unrelated.Task, BlockID: unrelated.BlockID, Generation: unrelated.Generation, State: "done"},
+		{Task: planner.Task, BlockID: planner.BlockID, Generation: planner.Generation, State: "running"},
+	}
+	step := report.StepRecord{
+		ID: unrelated.ID(twoGenerationIssue), Issue: twoGenerationIssue, Task: unrelated.Task,
+		Step: unrelated.Place, Kind: unrelated.Kind, Role: unrelated.Role, Agent: unrelated.Claim,
+		Generation: unrelated.Generation, StartedAt: unrelated.StartedAt,
+		EndedAt: new(unrelated.StartedAt.Add(time.Second)), Result: "failed",
+		EndCommit: &unrelated.EndCommit, Repo: new("example/previous-name"), PullRequest: &unrelated.PRNumber,
+	}
+	imported, err := convertTaskWorkflowReadingSteps(step.Issue, stage, twoGenerationTeam, source, nil,
+		func() ([]report.StepRecord, error) { return []report.StepRecord{step}, nil }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireReason802HistoricalAttempt(t, imported.Attempts, older, true)
+	if got := findImportAttempt(imported.Attempts, step.ID); got != nil {
+		t.Fatalf("import added an attempt on a different block: %+v", got)
+	}
+
+	unrelated.BlockID = older.BlockID
+	source.Runs[1] = unrelated
+	source.Tasks[1].BlockID = older.BlockID
+	readSteps := func() ([]report.StepRecord, error) { return []report.StepRecord{step}, nil }
+	if _, err := convertTaskWorkflowReadingSteps(step.Issue, stage, twoGenerationTeam, source, nil, readSteps, nil); err == nil {
+		t.Fatal("a different repository on the selected block was accepted without a confirmed rename")
+	}
+	imported, err = convertTaskWorkflowReadingSteps(step.Issue, stage, twoGenerationTeam, source, nil, readSteps,
+		func(from, to string) bool { return from == "example/previous-name" && to == twoGenerationRepository })
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireReason802HistoricalAttempt(t, imported.Attempts, older, false)
+	if got := findImportAttempt(imported.Attempts, step.ID); got != nil {
+		t.Fatalf("the confirmed failed Step acquired an unproved report or launch: %+v", got)
 	}
 }
