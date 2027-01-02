@@ -766,7 +766,7 @@ test("no priority in a compact head draws its bars in the muted grey under the n
     expect(control.textContent).toBe("");
     expect(within(control).getByRole("img", { name: "No priority" })).toBeTruthy();
     const chevron = control.querySelectorAll("svg")[1];
-    expect(chevron?.getAttribute("class")).toContain("max-md:hidden");
+    expect(chevron?.parentElement?.className).toContain("max-md:hidden");
     expect(view.container.querySelector('[data-priority-control="none"]')).not.toBeNull();
   } finally {
     view.unmount();

@@ -1526,6 +1526,12 @@
   {
     "rule": "feature-cycle",
     "from": "threads",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "threads",
     "to": "refs",
     "owner": "INFRA-7732"
   },
