@@ -1013,6 +1013,7 @@ update comment_fallback_copies set settled_at = now() where settled_at is null;
 Two counters count writes that met another write in Postgres, labelled `route`, the method and the pattern.
 `envoy_dispatch_write_attempts_retried_total` counts each time that Dispatch ran such a write again by itself, which its caller does not see.
 `envoy_dispatch_write_conflicts_total` counts the writes that Dispatch answered `503 WRITE_CONFLICT`, because the third run met another write too, or because no new run could start: an earlier step of the write was already stored, a document that the last run failed did not come back, the request's body could not be kept, the caller had left or the time for the request had ended.
+A write of the command bar runs once in its request, and the bar sends it again, so this counter counts such a write at each try that meets another write, also when a later try succeeds.
 A route whose second counter rises has writes that keep each other from finishing.
 `envoy_dispatch_tree_lock_conflicts_total`, which has no label, counts the writes that got the same answer for another reason: the parents or dependencies that they lock changed in each of three rounds, or an issue was created that they had looked for and not found.
 
