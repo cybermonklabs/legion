@@ -196,3 +196,8 @@ No check was carried. Run again there: the six with ten labels (20270101T210213Z
 - NEW HEAD of #19752: 9d866471cc6f4e1ab78c8477219f820e4ebd9454
 - recorded at e085f9c16bf4: running, mail-order, loss. #19752 stands at 9d866471cc6f4e1ab78c8477219f820e4ebd9454 (5758 + main d4e811494fe6 + two lines Timeline.tsx). Reader CorrectedTexts on private/faults/model.
 - step 5758c9c9 -> 9d866471cc6f read by me: 434 files; in compiled packages only internal/store/interest_return.go (TakeReturn, called by cmd/listener alone, which no test of the six compiles) + test + patches + BUILD visibility; model BUILD files only add lock-order model and way-a visibility; no file of role service/rules/lease/model; no toolchain file. All six carries stand by my reading.
+- all six recorded at e085f9c16bf4 (06:1xZ), nine corrections of CorrectedTexts worked in (gen.before-corrected.py = before)
+- CarryReader-3: all six stand 5758c9c9->9d866471 (manifest.json gains lock-order; role-service entry same). Reason rewritten.
+- #22474 stands at e72c491a4192d8ab9a870741737645f1cf757744 (= c1c03496231e + 9d866471). Since 3d3292e7aba0: three documents, one test's login time (8 s instead of 1 h), main. For lc-v-two-sets judge git diff 3d3292e7aba0 c1c03496231e: the login time touches a stop test? then run both tests once at the new head.
+- carried all six to 9d866471cc6f at 06:12Z; next: handoff_complete
+- 06:13Z handoff_complete PASS at 9d866471cc6f taken. INFRA-9913's tester: the merger runs #22355's listener tests at 9d866471, since ci selects none of the 20 listener_test shards.
