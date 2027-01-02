@@ -18,7 +18,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -51,27 +54,32 @@ type runtimeProvenance struct {
 	EffectiveWindows effectiveWindows `json:"effective_windows"`
 }
 
-// capturedSettings are the settings of the product whose publisher the sampler counts for: how long a role's
-// holder counts as live.
-func capturedSettings(path, commit string, stderr io.Writer) (config productConfig, windows roleresolution.Windows, err error) {
+func capturedSettings(path, commit string, stderr io.Writer) (config productConfig, windows roleresolution.Windows, caller dispatchenvoy.RoleCaller, err error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return productConfig{}, roleresolution.Windows{}, errors.New("read -product-config failed")
+		return productConfig{}, roleresolution.Windows{}, dispatchenvoy.RoleCaller{}, errors.New("read -product-config failed")
 	}
 	if err := json.Unmarshal(raw, &config); err != nil || config.ProductCommit != commit {
-		return productConfig{}, roleresolution.Windows{}, errors.New("-product-config must identify this executable's product commit")
+		return productConfig{}, roleresolution.Windows{}, dispatchenvoy.RoleCaller{}, errors.New("-product-config must identify this executable's product commit")
 	}
 	for _, name := range []string{"ENVOY_SESSION_LIVE_WINDOW", "ENVOY_SESSION_GONE_HORIZON"} {
 		value, present := config.ProductEnvironment[name]
 		if !present {
-			return productConfig{}, roleresolution.Windows{}, fmt.Errorf("-product-config has no captured value for %s", name)
+			return productConfig{}, roleresolution.Windows{}, dispatchenvoy.RoleCaller{}, fmt.Errorf("-product-config has no captured value for %s", name)
 		}
 		if value != nil {
 			duration, err := time.ParseDuration(*value)
 			if err != nil || duration <= 0 {
-				return productConfig{}, roleresolution.Windows{}, fmt.Errorf("-product-config has an invalid positive duration for %s", name)
+				return productConfig{}, roleresolution.Windows{}, dispatchenvoy.RoleCaller{}, fmt.Errorf("-product-config has an invalid positive duration for %s", name)
 			}
 		}
+	}
+	machine := config.ProductEnvironment["ENVOY_MACHINE_ID"]
+	if machine == nil {
+		return productConfig{}, roleresolution.Windows{}, dispatchenvoy.RoleCaller{}, errors.New("-product-config has no captured value for ENVOY_MACHINE_ID")
+	}
+	if caller, err = dispatchenvoy.NewRoleCaller(*machine); err != nil {
+		return productConfig{}, roleresolution.Windows{}, dispatchenvoy.RoleCaller{}, fmt.Errorf("-product-config has an invalid ENVOY_MACHINE_ID: %w", err)
 	}
 	environment := func(name string) (string, bool) {
 		value := config.ProductEnvironment[name]
@@ -81,7 +89,7 @@ func capturedSettings(path, commit string, stderr io.Writer) (config productConf
 		return *value, true
 	}
 	windows.Live, windows.Horizon, err = roleresolution.SessionWindows(slog.New(slog.NewTextHandler(stderr, nil)), environment)
-	return config, windows, err
+	return config, windows, caller, err
 }
 
 type destination struct {
@@ -161,7 +169,7 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	if *configPath == "" {
 		return refuse("needs -product-config with the run's captured product settings")
 	}
-	captured, windows, err := capturedSettings(*configPath, commit, stderr)
+	captured, windows, caller, err := capturedSettings(*configPath, commit, stderr)
 	if err != nil {
 		return refuse(err.Error())
 	}
@@ -214,13 +222,19 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	}
 	defer pool.Close()
 	database := &store.Store{Pool: store.NewPool(pool)}
-	client, err := bus.Connect(strings.Split(*natsURL, ","), bus.WithEnvironment(os.LookupEnv), bus.WithName("outbox-oldest-sampler"), bus.WithConnectInBackground())
+	urls := strings.Split(*natsURL, ",")
+	client, err := bus.Connect(urls, bus.WithEnvironment(os.LookupEnv), bus.WithName("outbox-oldest-sampler"), bus.WithConnectInBackground())
 	if err != nil {
 		return unavailable("open existing run NATS identity failed")
 	}
 	defer client.Close()
-	holders := roleresolution.NewBuckets(client, windows)
-	deps := outbox.Deps{Store: database, UnsentReads: database.Pool, TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources, RoleClaims: holders, Sessions: holders}
+	roleService, err := envoybus.ConnectRoleService("outbox-oldest-sampler", urls, os.LookupEnv, caller.ReplyPrefix, caller.Subject)
+	if err != nil {
+		return unavailable("open the run's NATS identity for the role service failed")
+	}
+	defer roleService.Close()
+	holders := dispatchenvoy.NewRoleReader(caller, roleService, clock.Real(), slog.New(slog.NewTextHandler(stderr, nil)))
+	deps := outbox.Deps{Store: database, UnsentReads: database.Pool, TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources, RoleClaims: holders, Sessions: roleresolution.NewBuckets(client, windows)}
 	read := func() error { return encoder.Encode(readOldest(ctx, deps)) }
 	if err := read(); err != nil {
 		return 1

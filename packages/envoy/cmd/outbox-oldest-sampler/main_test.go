@@ -118,8 +118,8 @@ func TestSamplerProvesTheCapturedProductSettings(t *testing.T) {
 		name, environment string
 		live, horizon     int64
 	}{
-		{"unset", `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}`, int64(5 * time.Minute), int64(time.Hour)},
-		{"overrides", `{"ENVOY_SESSION_LIVE_WINDOW":"30m","ENVOY_SESSION_GONE_HORIZON":"3h"}`, int64(30 * time.Minute), int64(3 * time.Hour)},
+		{"unset", `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch-1"}`, int64(5 * time.Minute), int64(time.Hour)},
+		{"overrides", `{"ENVOY_SESSION_LIVE_WINDOW":"30m","ENVOY_SESSION_GONE_HORIZON":"3h","ENVOY_MACHINE_ID":"dispatch-1"}`, int64(30 * time.Minute), int64(3 * time.Hour)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -173,11 +173,13 @@ func TestSamplerRefusesUnprovedOrInvalidProductSettingsBeforeCredentials(t *test
 	}
 	for _, row := range []struct{ body, refusal string }{
 		{`{}`, "product commit"},
-		{`{"product_commit":"` + strings.Repeat("b", 40) + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}}`, "product commit"},
+		{`{"product_commit":"` + strings.Repeat("b", 40) + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch-1"}}`, "product commit"},
 		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null}`), "no captured value for ENVOY_SESSION_GONE_HORIZON"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":"","ENVOY_SESSION_GONE_HORIZON":null}`), "duration for ENVOY_SESSION_LIVE_WINDOW"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":"bad","ENVOY_SESSION_GONE_HORIZON":null}`), "duration for ENVOY_SESSION_LIVE_WINDOW"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":"0s"}`), "duration for ENVOY_SESSION_GONE_HORIZON"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":"","ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch-1"}`), "duration for ENVOY_SESSION_LIVE_WINDOW"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":"bad","ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch-1"}`), "duration for ENVOY_SESSION_LIVE_WINDOW"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":"0s","ENVOY_MACHINE_ID":"dispatch-1"}`), "duration for ENVOY_SESSION_GONE_HORIZON"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}`), "no captured value for ENVOY_MACHINE_ID"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch.1"}`), "invalid ENVOY_MACHINE_ID"},
 	} {
 		path := filepath.Join(t.TempDir(), "outbox-sampler.json")
 		if err := os.WriteFile(path, []byte(row.body), 0o600); err != nil {

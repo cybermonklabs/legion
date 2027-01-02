@@ -5275,18 +5275,13 @@ The forward is stored on the holder's agent subject (one copy per message and ho
 `Nats-Msg-Id`), so a holder on consumer delivery that was away gets it from its session consumer
 when it is back.
 
-Dispatch's outbox forwards its own role-routed events to the holder itself: it resolves the
-holder through the one resolution the listener's routes and its lane use (`roles.ResolveHolder`,
-`internal/roles`) and sends the envelope, its role topic kept, to the holder's agent subject, or,
-with `DISPATCH_SESSION_COPY_FORM=on`, to Dispatch's own form for the event's project and that
-holder (`notifications.dispatch.agent.<project>.<session>`), so
-Dispatch's events no longer cross `notifications.role.*`. That resolution writes nothing to the
-role bucket here either. A role with no claim, and one whose holder is `gone`, is kept on that
-role's kept lane for one hour for the holder that claims it next, as the listener's own copies
-are, and the `gone` holder's claim is left where it is for the role claim reaper.
+Dispatch's outbox sends each of its role-routed events to Envoy's role service
+(`roleForward.send`, `rolesend.Sender`), so Dispatch's events never cross `notifications.role.*`.
+That service delivers a copy to the role's holder or keeps it.
+Where a listener serves the role, the role service hands the copy to that listener, which keeps it on the role's kept lane for one hour for the next holder, as it keeps its own copies.
 When an outbox copy's hour ends with no session taking it, or the role's live holder does not take its delivery mode inside that hour, the walk that drops it sends no dead letter: it stores an expiry notice on `notifications.envoy.kept.expired.<role>` instead (`bus.KeptCopyExpiry`: the event id, the role, the attempt the copy was kept for, its dedupe key, its stream sequence, when it was kept and dropped, and `forward_unconfirmed`, set when a walk claimed the copy to forward it and no walk confirmed that forward, so the copy may have reached the session that held the role).
 Within either storage form, the stream stores one notice per copy under the logical message id `envoy.kept-expired.<role>.<sequence>`, counted on `envoy_role_kept_expiry_notices_total`.
-Dispatch's outbox reads either end alike, since the notice names no reason: it keeps the event again, or ends it when its three tries are used up and says so in a comment.
+Dispatch's outbox reads either end alike, since the notice names no reason: it ends the event for the role and says so in a comment.
 The walk stores the same notice for a copy of a role publish that names a Dispatch post (`dispatch_post`, above) and that the publish route kept, at the same two ends.
 Its source event id is `dispatch-post:<kind>:<id>`, which names the post and not an outbox event.
 The walk judges the kind of each copy by `bus.ClassifyKeptCopyFor` over the envelope and the keep time read from its header.
@@ -5337,7 +5332,7 @@ stream removes kept-lane messages oldest first by their age alone, since it disc
 its byte limit and, under interest retention, the retention durable (`keep-to-max-age-g<stream
 generation>`) covers `notifications.envoy.kept.>`, so no acknowledgement removes one mid-stream; and
 this assumes it has no per-subject limit, which would remove older messages mid-stream. A
-passed-over notice writes no row, so nothing is kept again and no comment is written.
+passed-over notice writes no row and no comment.
 The outbox reads the copy by its sequence alone (`bus.Client.StoredMessageAt`), so it finds a copy
 on the default lane and on every keep-time lane. A search by a lane's subject from that sequence
 would hold every publish back until it met the lane's next copy. nats-server 2.15.4 gives one answer
@@ -5358,41 +5353,18 @@ of a damaged start of the stream, which never leaves by age and would hold back 
 Any other unreadable copy fails the pass: its notice, and every later one behind it, waits for a next
 pass that can read the copy or finds the first readable message past it. Where another server holds the
 copy whole, that is the first pass after that server leads the stream.
-It records each other notice in `outbox_role_copy_expiries`, keyed by the event, the role and
-the attempt, which is the outbox's own next attempt for that pair (the notice's own attempt is
-logged), so a repeated notice reopens the event's delivery to that role once. A notice writes no row
-either where an earlier expiry of the event under the same dedupe key is settled `forwarded` or
-`skipped`: the role is owed the event no more, and the notice is of a keep that the stream stored while
-its answer to the outbox was lost. It then keeps the
-event again under the next attempt (`bus.KeptAttemptMsgID`), or forwards it to the session that
-holds the role by then (`keepExpiredCopiesAgain`); nothing else of the event is sent again. It
-builds that copy from the event's own row, as the first copy was built, under the dedupe key and
-the role topic of the copy that expired, so what the lane still holds of that copy decides nothing.
-A comment's copy carries the keys of the comment's mentions as they stand by then, and where a
-mention of the role itself was taken meanwhile, nothing is kept and the row is settled `skipped`.
-While a send is still coming for a mention of the comment, nothing is kept, no attempt is counted, and
-the row is looked at again after `mentionPendingDelay`: without that mention's key, its session would
-see the comment twice if it claimed the role later. A first copy that is kept for a role nobody holds
-waits in the same way. Neither waits for an attempt that is sent only after this copy, nor for one that
-a later release sends (`decideRoleIntentCopy`).
-A pass sends its copies in the order in which their notices were recorded. A copy that NATS refuses
-goes once more with its payload left out ("Dispatch's stand-in", below), as a first copy does. The bus client
-refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
-place, before the next event (`refusedAtOnce`).
-When the three-try bound (`maxRoleKeeps`) is used up, the outbox stops and writes one comment that names the event, the role, when the event was first tried, when the outbox stopped, why, and what to do (`rolesend.UndeliveredSend`).
-During mixed clear and keyed writes, each stored copy's expiry can use a try, including both forms of the same keep, so an unclaimed role message can end after two hours rather than three.
-So can each copy of an event that the outbox kept a second time because its first copy was near its end (`bus.KeptCopyMargin`), where both notices come after the event's record.
-The sender's explanation says that the message was kept for the role until its three tries were used up.
-Where any notice carries `forward_unconfirmed`, or any try may have arrived, the comment does not say that the event was not delivered: it says that Dispatch does not know (`rolesend.MayHaveArrived`).
+It records each other notice in `outbox_role_copy_expiries`, keyed by the event, the role and an attempt that the outbox counts for that pair, and that first notice ends the event for the role (`recordExpiry`).
+A later notice for the same pair writes nothing more.
+Nobody sends the event to the role again, and one comment names the event, the role, when the event was first tried, when the outbox stopped, why, and what to do (`rolesend.UndeliveredSend`).
+Where the notice carries `forward_unconfirmed`, or any try may have arrived, the comment does not say that the event was not delivered: it says that Dispatch does not know (`rolesend.MayHaveArrived`).
+An earlier release kept a copy for the role up to three times.
+A row that it left unsettled, to be kept again, ends in the same way (`endLeftCopies`).
 The comment is on the event's issue, on the issue of the document the event is about, or on the project document.
 Its author is a system actor, so it wakes no route and reaches no role.
-The outbox stops the same way, with fewer keeps, when NATS refused the stand-in of a keep or a forward for good too, and the comment then says that Envoy refused it, while a line of the server's log has the refusal.
-Where the bound is reached or no other copy carries its delivery on, every expiry of the event still owed a keep is settled, and its one comment is written, so nothing keeps it again.
-A copy that cannot be kept again ends nothing while another copy of the event carries its delivery on, that is, while another expiry of it is still owed a keep or was kept, forwarded or skipped after this one was recorded; its row is settled `carried`, and nothing else is written.
+The outbox ends the event in the same way where the role service gives its last word on it, or its limit has passed (`endUntakenSend`).
 An event whose project document is deleted, an event of a project alone and an event whose row is gone have nowhere to take a comment: each ends with one Error line.
 Only the publisher hold's holder records a notice or claims an expiry.
-Each write that may end an event's copy - a notice's record, and a record of a copy that cannot be
-kept again - is one holder transaction (`inHolderTransaction`), and the comment is part of it, so
+Each write that ends an event's copy is one holder transaction (`inHolderTransaction`), and the comment is part of it, so
 the end and its comment are stored together or not at all. It reads the hold's row first with
 no lock, and locks it for share only as its last statement before the commit, rolling back when
 the hold is no longer its own. So a takeover of the hold either lands before that lock and makes
@@ -5400,19 +5372,18 @@ the record roll back, or waits for its commit, and the new holder reads every wr
 API's comment writer queues the comment's statements and sends them only as it commits
 (`api.Background.Undelivered`), and they can wait there for the issue's row. The lock of the
 hold comes after them, so the hold's renewal never waits behind a record that is itself waiting on
-an issue's lock. The pass's other writes to `outbox_role_copy_expiries` are single statements that
-check the hold themselves.
+an issue's lock.
 
 Dispatch's stand-in: a message past its size bound goes out once more with its payload left out
 (`model.StandInFrame`), under the same message id, dedupe key and project, and one WARN line names it.
 Only the stand-in of an event's copy that the role service refused takes a new message id ("The role service repeats a refusal", below).
-Each copy that Dispatch addresses to one session or keeps for a role leaves 8 KiB of the max payload
+Each copy that Dispatch addresses to one session leaves 8 KiB of the max payload
 free (`native.OriginHeaderRoomBytes`), so that a later copy of it has room for the subject it was first
 published on (`Envoy-Origin-Subject`). The outbox's bus client holds each send to that by the subject it
 goes on (`leavesOriginRoom`, `internal/bus/payload_size.go`), as does the copy that Dispatch stores for a
 session no store of the listener's holds (`bus.Client.PublishSessionCopy`). The listener's send and publish
 routes hold Dispatch's messages to it, and Dispatch's client answers their 413 with the stand-in, once
-(`envoy.Client.Send`, `envoy.Client.PublishToRole`): a caller that gets `envoy.ErrTooLarge` knows that the
+(`envoy.Client.Send`): a caller that gets `envoy.ErrTooLarge` knows that the
 stand-in was refused too. An event on an owner's topic is held to the max payload alone, and so is the
 forward that hands over a copy the stream holds already (`bus.RequestOptions.LaterCopy`). The stand-in of
 a delivery stays one that each host reads: its body stands there empty and marked cut
@@ -5424,13 +5395,13 @@ The frame rules read there the actor's project and the session it acts through, 
 Each name or list that it keeps whole is held to 32 KiB (`model.StandInWholeFieldBytes`): past that a name is cut, ending in `…`, and a list is left out.
 An actor or an author past that size stays, with each of its long texts cut the same way.
 
-An event's copy for a role ends `model.RoleMaxTryAge` after its first try, whichever way Dispatch sends to roles.
+An event's copy for a role ends `model.RoleMaxTryAge` after its first try.
 That is the stream's duplicate window of 72 hours less `model.RoleSendMargin`, the longest time from a sender's check of the limit to the moment when the stream holds what it sent.
 Each sender proves at compile time that its own waits fit in that margin, and the words of a comment still say 72 hours.
-The outbox judges that before each send, in the batch and in the keep-again, and ends the copy in its place (`errPastRoleLimit`, `pastRoleLimit`).
+The outbox judges that before each send, and ends the copy in its place (`errPastRoleLimit`, `pastRoleLimit`).
 A later send could show the event twice, since the stream drops a repeat for its window only.
 The event's other destinations go on, and an event of the controller feed has no retry limit.
-The role service's own mailbox keeps an unread copy for up to 72 hours from its first store, rather than the listener's one-hour keep.
+The role service's own mailbox keeps an unread copy for up to 72 hours from its first store, where a listener keeps one for an hour.
 Dispatch's retry limit is separate: it prevents another send after the copy's first try is too old, even when Envoy has not answered.
 Before its first send, a batch writes in one statement when its try of each role begins (`openRoleTries`), on the role's row of `event_recipients`: as the copy's first try (`first_tried_at`) where it has none, and as its open try (`open_try_at`).
 A batch that tries no role writes nothing there.
@@ -5441,10 +5412,8 @@ A batch that lost the publisher hold records nothing of its events, and closes o
 A copy that the role service keeps is recorded only under the publisher hold, since a later holder passes over the notice of a kept copy whose event is still open.
 Where the hold is gone by then, the event and the copy's try stay open, and the next holder sends the copy again under the same publication id.
 A reason of `maybe_stored` stays whatever a later try hears, since a session that has gone may have the copy.
-At `listener` only a forward leaves that reason, a kept copy's handover among them: no session reads the outbox's own keep.
-The first expiry notice takes the first try and the doubt over into `outbox_role_copy_expiries`, and each keep-again leaves its reason on its own row there.
-The statement that claims a row to keep its copy again opens that try (`expiryClaimQuery`), and `recordExpiredCopies` closes it.
-The deletion pass keeps each row of a comment for good, and a role's row of any other event for the 72 hours that the role service keeps a copy, and a day more, after the event was published and after it was last kept again for the role (`store.DeleteUnlistedRecipients`): the role service's last word on a copy can come 72 hours after the publication, and the row also holds the newest id that a copy took.
+The expiry notice takes the first try and the doubt over into `outbox_role_copy_expiries`.
+The deletion pass keeps each row of a comment for good, and a role's row of any other event for the 72 hours that the role service keeps a copy, and a day more, after the event was published and after the newest row of its expiries (`store.DeleteUnlistedRecipients`): the role service's last word on a copy can come 72 hours after the publication, and the row also holds the newest id that a copy took.
 The comment gives the first try, or the first keep where none is recorded before it, and says that the time is not known where an older build may have tried the copy (`first_try_unknown`).
 Such a try can have lost its answer, which no column tells, so the comment then says that Dispatch does not know whether the copy arrived.
 The commit's recipient writer sets `first_try_unknown` to false.
@@ -5465,7 +5434,6 @@ An expiry notice ends each attempt without a reply that holds the envelope of th
 There the role's holder was sent the post and gave the role up before it read it, and the listener moved the post to the role's kept lane.
 That session can have the post, and no read was recorded, so the comment says just that, also where the notice carries `forward_unconfirmed` (`rolesend.KeptEnd`).
 The relay does the same where it records the send only after the notice was read (`keptDeliveryExpired`).
-At `DISPATCH_ROLE_DELIVERY=listener` the listener gives no such notice for a post that was sent to a holder, because that send names the role and not the post: the attempt stays `sent`.
 Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
 Dispatch does not know, whatever the last answer was.
 So the intent of a role's post
@@ -5505,20 +5473,20 @@ The listener client asks the relay whether that limit has passed after obtaining
 The relay judges the limit on its process clock; the client's own clock governs only its request window and retry waits.
 It leaves an already-started request its answer window, since ending it at the send limit would make delivery uncertain.
 
-At `DISPATCH_ROLE_DELIVERY=service`, comments, messages and event copies for a role go to Envoy's role service, and never to the outbox's own forwards and keeps.
-Each process knows it by the setting (`RolesAtService` in the API's `Deps`), and the one that relays alone has the sender (`RoleSender`).
+Comments, messages and event copies for a role go to Envoy's role service.
+Only the process that relays has the sender (`RoleSender`).
 A message with a check tied to its resolved session is the exception.
 It keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
 The role service chooses the holder, so what Dispatch reads before a send decides nothing there, and the attempt keeps none of it.
 An attempt names a session from an answer alone: the holder that the role service names, or else the holder that Dispatch had read.
 The second is so after a lost answer, since that session may have the post and may reply to it, and after a refusal that ends the attempt, such as `key_taken`.
-So a stop, or a turn of the setting, never leaves a session named that nobody sent to: the listener's way asks a named session and no other.
+So a stop never leaves a session named that nobody sent to.
 Until the answer is recorded, the role's present holder replies as the role's holder (`roleReply`), and the statement that records its first reply or report names it on the attempt (`answeredBy`).
 A call that records nothing names nobody, since a session that an attempt names may answer it for good.
 After a lost answer a session can have a mention that its attempt does not name in the end, since the retry can reach another holder.
 The mention's intent keeps that cause in `last_error` however it ends, beside what its attempt says of the end (`lastingError`), unless the role service itself says how the post ended (`ended`).
 The cause also stays in the row while a later try is on its way, since a batch can decide another copy of the comment meanwhile (`stampTry`).
-A try at the role service puts that service's own cause (`rolesend.UnconfirmedCause`) in the place of one of the listener's, and a try that sent nothing puts the listener's back.
+A try at the role service puts that service's own cause (`rolesend.UnconfirmedCause`) in the place of one that an earlier release left, and a try that sent nothing puts the earlier one back.
 Where no earlier answer was lost, a try that is on its way has no cause in its row, and neither has one that Dispatch stopped before its record: `loadEventIntents` tells them apart, since it reads the row before the batch's own tries.
 A tried row without a cause means that a send may have begun and that nothing was recorded after it, and nothing else (`rolesend.EarlierCause`).
 So a try that sends nothing, since nobody holds the role or its holder lacks the mode, writes its cause together with its time (`stampTry`).
@@ -5627,7 +5595,7 @@ The endpoint's hand-off to a Legion daemon takes that id too, and the endpoint a
 Where the answer says `stored`, `Direct` stores nothing and reports the message as sent and as a repeat, also for a session that has stopped since and after the send's own limit.
 A message that the endpoint refuses as a request goes once more with its payload left out, and the refusal of that copy ends it: the endpoint gives a message that is too large no code of its own.
 A send for a role stays the listener's route's, since that route alone keeps it, or hands it on where the holder has changed.
-At `DISPATCH_ROLE_DELIVERY=service`, `Direct` and `Client` ask the role service who holds a role (`RoleReader.Holder`), and the outbox's own read of a holder asks it too (`RoleReader.RoleClaim`), so that all of them name one holder under one claim epoch.
+`Direct` and `Client` ask the role service who holds a role (`RoleReader.Holder`), and the outbox's own read of a holder asks it too (`RoleReader.RoleClaim`), so that all of them name one holder under one claim epoch.
 Dispatch refuses no mode by that read.
 The role service refuses a mode that the holder lacks before it stores the message, and never for a message that it has stored, while a refusal of Dispatch's own could end a post as failed whose first try was stored and whose answer was lost.
 The read gives that refusal the name and the title of the holder, as the presence of the process that holds the lease has them, or the newest presence of the session where that process has none.

@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/envoybus/roleservicetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -31,43 +32,30 @@ func execAll(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-// reviewerEpoch is the epoch under which startNATSWithReviewer's holder has the role.
-const reviewerEpoch = 3
-
-// startNATSWithReviewer starts NATS with holder's claim of the role reviewer and its session record, both last
-// renewed at stamp.
-func startNATSWithReviewer(t *testing.T, holder string, stamp time.Time) string {
+func startNATSWithReviewer(t *testing.T, holder string, stamp time.Time) (url string, epoch uint64) {
 	t.Helper()
-	_, url := testnats.Start(t)
+	_, url = testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	roleservicetest.Start(t, roleservicetest.At(url), roleservicetest.ByService)
+	epoch = roleservicetest.NewSession(t, roleservicetest.At(url), holder, "process-1", "TT").Take(t, "TT.reviewer")
 	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
-	at := stamp.UnixMilli()
-	for _, row := range []struct {
-		bucket, key string
-		value       any
-	}{
-		{envoybustest.RoleClaimBucket, "reviewer", roleresolution.RoleClaim{
-			HolderSessionID: holder, GrantID: "grant", BoundGrantID: "grant", BoundEpoch: reviewerEpoch, ClaimedAt: at, RenewedAt: at,
-		}},
-		{envoybustest.SessionBucket, holder, roleresolution.SessionEntry{SessionID: holder, MachineID: "test", SelfSubscribed: true, Capabilities: []string{"steer"}, UpdatedAt: at}},
-	} {
-		bucket := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: row.bucket, Storage: natsgo.MemoryStorage})
-		value, err := json.Marshal(row.value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := bucket.Put(row.key, value); err != nil {
-			t.Fatal(err)
-		}
+	entry, err := json.Marshal(roleresolution.SessionEntry{
+		SessionID: holder, MachineID: "test", SelfSubscribed: true, Capabilities: []string{"steer"}, UpdatedAt: stamp.UnixMilli(),
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	return url
+	bucket := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: envoybustest.SessionBucket, Storage: natsgo.MemoryStorage})
+	if _, err := bucket.Put(holder, entry); err != nil {
+		t.Fatal(err)
+	}
+	return url, epoch
 }
 
-// firstOwedReading runs the sampler with the product environment captured, until it reads something owed.
 func firstOwedReading(t *testing.T, database *store.Store, url, captured string) reading {
 	t.Helper()
 	commit := strings.Repeat("a", 40)
@@ -124,12 +112,12 @@ func TestSamplerAppliesCapturedWindowsToTheActualRead(t *testing.T) {
 	execAll(t, database,
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
 		`insert into issues (key, project_key, number, title, route, created_by, rank)
-		 values ('TT-1', 'TT', 1, 'Test', 'role:reviewer', '{"kind":"user","id":"alice"}', 'U')`,
+		 values ('TT-1', 'TT', 1, 'Test', 'role:TT.reviewer', '{"kind":"user","id":"alice"}', 'U')`,
 		`insert into events (issue_key, seq, type, actor, payload, notify)
 		 values ('TT-1', 1, 'child.status', '{"kind":"session","id":"ses_writer"}', '{"key":"TT-child","status":"done"}', true)`,
 		`update issues set last_seq = 1 where key = 'TT-1'`,
 	)
-	url := startNATSWithReviewer(t, "ses_writer", time.Now().Add(-10*time.Minute))
+	url, _ := startNATSWithReviewer(t, "ses_writer", time.Now().Add(-10*time.Minute))
 	for _, row := range []struct {
 		name, live string
 		roleCopies int
@@ -139,7 +127,7 @@ func TestSamplerAppliesCapturedWindowsToTheActualRead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			got := firstOwedReading(t, database, url, `{"ENVOY_SESSION_LIVE_WINDOW":`+row.live+`,"ENVOY_SESSION_GONE_HORIZON":null}`)
+			got := firstOwedReading(t, database, url, `{"ENVOY_SESSION_LIVE_WINDOW":`+row.live+`,"ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch-1"}`)
 			if got.Error != nil || got.copiesOf("role_forward") != row.roleCopies || got.ReadDuration == nil || got.ReadDuration.Postgres <= 0 {
 				t.Fatalf("sampler's actual reading = %+v, want %d role copies with SQL timing", got, row.roleCopies)
 			}
@@ -150,24 +138,24 @@ func TestSamplerAppliesCapturedWindowsToTheActualRead(t *testing.T) {
 func TestSamplerCountsNoCopyBesideAMentionThatWaitsForItsSessionsRole(t *testing.T) {
 	t.Parallel()
 	const comment = "00000000-0000-0000-0000-000000000001"
+	url, epoch := startNATSWithReviewer(t, "ses_reader", time.Now())
 	database := storetest.Open(t)
 	execAll(t, database,
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
 		`insert into issues (key, project_key, number, title, route, created_by, rank)
 		 values ('TT-1', 'TT', 1, 'Test', 'session:ses_reader', '{"kind":"user","id":"alice"}', 'U')`,
 		`insert into comments (id, issue_key, author, body) values ('`+comment+`', 'TT-1', '{"kind":"user","id":"alice"}', 'Who reads it?')`,
-		`insert into comment_mentions (comment_id, target, delivery) values ('`+comment+`', 'role:reviewer', 'steer')`,
-		`insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ('`+comment+`', 'role:reviewer', 1, 'steer', 'queued')`,
+		`insert into comment_mentions (comment_id, target, delivery) values ('`+comment+`', 'role:TT.reviewer', 'steer')`,
+		`insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ('`+comment+`', 'role:TT.reviewer', 1, 'steer', 'queued')`,
 		`insert into events (issue_key, seq, type, actor, payload, notify)
 		 values ('TT-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"`+comment+`","issue_key":"TT-1","author":{"kind":"user","id":"alice"},
-		 "body":"Who reads it?","mentions":[{"target":"role:reviewer","delivery":"steer"}]}', true)`,
+		 "body":"Who reads it?","mentions":[{"target":"role:TT.reviewer","delivery":"steer"}]}', true)`,
 		`insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, dedupe_id, state, settled_at,
 		 holder_at_send, holder_epoch_at_send)
-		 select 'comment', '`+comment+`', 'role:reviewer', 1, id, 'issue:TT-1', 1, 'reviewer', 'mention', 'steer', '`+comment+`:role:reviewer:steer', 'queued', now(), 'ses_reader', `+strconv.Itoa(reviewerEpoch)+` from events`,
+		 select 'comment', '`+comment+`', 'role:TT.reviewer', 1, id, 'issue:TT-1', 1, 'TT.reviewer', 'mention', 'steer', '`+comment+`:role:TT.reviewer:steer', 'queued', now(), 'ses_reader', `+strconv.FormatUint(epoch, 10)+` from events`,
 		`update issues set last_seq = 1 where key = 'TT-1'`,
 	)
-	url := startNATSWithReviewer(t, "ses_reader", time.Now())
-	got := firstOwedReading(t, database, url, `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}`)
+	got := firstOwedReading(t, database, url, `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch-1"}`)
 	if got.Error != nil || got.copiesOf("owner_topic") != 1 || got.copiesOf("session") != 0 {
 		t.Fatalf("sampler's actual reading = %+v, want the owner's topic and no copy for the session", got)
 	}
