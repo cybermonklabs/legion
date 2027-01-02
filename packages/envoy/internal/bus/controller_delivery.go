@@ -329,7 +329,7 @@ func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, eff
 			ack, sendErr = c.readDeliveryEffect(record, sequence, effect, true)
 		} else if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 			sendErr = errors.Join(ErrUnacknowledged, sendErr, err)
-		} else if storedByAnotherWrite(sendErr) {
+		} else if StoredByAnotherWrite(sendErr) {
 			ack, sendErr = c.readStoredDuplicate(record, session, effect, sendErr)
 		}
 	}
@@ -481,7 +481,9 @@ func (c *Client) publishAutomaticEnvelope(ctx context.Context, session, subject 
 
 const automaticDuplicateProbe = ControllerDeliveryDuplicates + "probe"
 
-func storedByAnotherWrite(err error) bool {
+// StoredByAnotherWrite reports whether err is the refusal of an effect whose message ID the stream
+// holds from another write, with no copy of the effect under it (errStoredByAnotherWrite).
+func StoredByAnotherWrite(err error) bool {
 	return errors.Is(err, errStoredByAnotherWrite)
 }
 

@@ -271,7 +271,7 @@ func TestAnAutomaticCopyIsNoDuplicateOfACopyThatIsNotItsOwn(t *testing.T) {
 				}
 				return
 			}
-			if !storedByAnotherWrite(err) || ack != (StoredAck{}) {
+			if !StoredByAnotherWrite(err) || ack != (StoredAck{}) {
 				t.Fatalf("the copy on %s whose message ID the stream holds on %s at %d was answered %+v, %v; want the stream's refusal of a duplicate message ID",
 					agent, form, held.Sequence, ack, err)
 			}
@@ -300,7 +300,7 @@ func TestAStoredDuplicateOnAnotherSubjectNamesThatCopy(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	rig := startAutomaticCopyRig(t)
-	refusal := &nats.APIError{Code: 400, ErrorCode: jsAtomicPublishContainsDuplicateMessage, Description: "atomic publish batch contains duplicate message id"}
+	refusal := errors.Join(errStoredByAnotherWrite, errors.New("the stream refused the effect's write: wrong last sequence"))
 	names := func(t *testing.T, session string) (string, string, string) {
 		t.Helper()
 		form, topic, err := contracts.DispatchSessionCopyNames("CORE", session)

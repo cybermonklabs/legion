@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -168,8 +169,6 @@ func testAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T, class stri
 	}
 }
 
-const atomicBatchDuplicateMessageID = 10201
-
 func TestARoutineForwardThatNATSNamesAsStoredWhereTheCopyIsGoneIsParked(t *testing.T) {
 	t.Parallel()
 	rig := newPassRig(t)
@@ -197,13 +196,16 @@ func TestARoutineForwardThatNATSNamesAsStoredWhereTheCopyIsGoneIsParked(t *testi
 	rig.goesSilent()
 	rig.send(t, passOf(t, passDispatch(), event)).require(t, "the event again, with no live holder", http.StatusAccepted)
 	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
-	var refused, elsewhere atomic.Int32
+	var refused, elsewhere, calls atomic.Int32
+	var answered sync.Map
 	delivery := *rig.deps.delivery
 	publish := delivery.publishAutomaticEnvelope
 	delivery.publishAutomatic = func(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 		ack, err := publish(ctx, session, subject, item, msgID, keep)
-		var apiErr *natsgo.APIError
-		if errors.As(err, &apiErr) && apiErr.ErrorCode == atomicBatchDuplicateMessageID {
+		answered.Store(calls.Add(1), fmt.Sprint(err))
+		// The stream takes no atomic batches. It names the forward's message ID as stored, and the
+		// copy under it is another write's (bus.StoredByAnotherWrite) or gone (no message found).
+		if bus.StoredByAnotherWrite(err) || errors.Is(err, natsgo.ErrMsgNotFound) {
 			refused.Add(1)
 		}
 		var other *bus.StoredOnAnotherSubjectError
@@ -217,7 +219,13 @@ func TestARoutineForwardThatNATSNamesAsStoredWhereTheCopyIsGoneIsParked(t *testi
 	rig.awaitLaneDrained(t)
 	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
 	if refused.Load() == 0 || elsewhere.Load() != 0 {
-		t.Fatalf("the forward was refused as a duplicate %d times, %d of them naming a copy on another subject; want a refusal that names no copy", refused.Load(), elsewhere.Load())
+		var answers []string
+		answered.Range(func(_, answer any) bool {
+			answers = append(answers, answer.(string))
+			return true
+		})
+		t.Fatalf("the forward was refused as a duplicate %d times, %d of them naming a copy on another subject, in %d publishes that answered %q; want a refusal that names no copy",
+			refused.Load(), elsewhere.Load(), calls.Load(), answers)
 	}
 	var parked []string
 	for _, copy := range rig.copies(t, bus.KeptRoleOrdinarySubject(passRole)) {

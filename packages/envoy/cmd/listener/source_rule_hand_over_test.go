@@ -262,6 +262,10 @@ func TestDispatchsFirstCopyLeavesRoomForItsOriginWhenItsEpochGainsADigit(t *test
 		}
 		oneDigit = size + native.OriginHeaderRoomBytes
 		raw.Header.Set(bus.ControllerDeliveryEpochHeader, widestEpoch)
+		// The stream takes no atomic batches: two headers hold the copy to its permit's seal, and the
+		// check counts the widest seal sequence too (bus payload_size.go, underSeal with math.MaxUint64).
+		raw.Header.Set(natsgo.ExpectedLastSubjSeqHdr, widestEpoch)
+		raw.Header.Set("Nats-Expected-Last-Subject-Sequence-Subject", bus.ControllerDeliveryPermits+"00000000-0000-0000-0000-000000000000")
 		widest = int64(storedBytes(raw.Header, raw.Data)) + native.OriginHeaderRoomBytes
 	}) {
 		return
