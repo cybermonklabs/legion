@@ -124,6 +124,7 @@ const sockets = new Set<WebSocket>()
 let model: Server<undefined> | undefined
 let envoy: EnvoyStack | undefined
 let dispatch: DispatchStack | undefined
+let dispatching: Promise<DispatchStack> | undefined
 let bus: NatsConnection | undefined
 let client: ReturnType<typeof createEnvoyClient>
 let market = ""
@@ -371,7 +372,7 @@ interface Home {
 }
 
 async function makeHome(label: string, binary: string, trustProject: boolean): Promise<Home> {
-  if (envoy === undefined || dispatch === undefined || model === undefined) {
+  if (envoy === undefined || model === undefined) {
     throw new Error("verification stacks have not started")
   }
   const base = join(work, label)
@@ -405,14 +406,6 @@ async function makeHome(label: string, binary: string, trustProject: boolean): P
       ...(trustProject ? [`[projects.${JSON.stringify(cwd)}]`, 'trust_level = "trusted"'] : []),
       "",
     ].join("\n"),
-  )
-  writeFileSync(
-    join(config, "envoy.json"),
-    JSON.stringify({
-      envoy: { enabled: true, url: envoy.envoyUrl, natsUrls: [envoy.natsUrl] },
-      dispatch: { enabled: true, serverUrl: dispatch.url, token: dispatch.token },
-    }),
-    { mode: 0o600 },
   )
   const fixtures: Home = {
     codex: binary,
@@ -1226,7 +1219,27 @@ async function resumeFromCli(home: Home, id: string, prompt: string) {
 async function viaDaemon<T>(body: (home: Home) => Promise<T>, label = "daemon") {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
   const home = await makeHome(label, codex, true)
-  await daemon(home)
+  const before = Date.now()
+  const daemonUp = daemon(home)
+  dispatch = await dispatching
+  if (dispatch === undefined || envoy === undefined) throw new Error("no stack")
+  writeFileSync(
+    join(home.env["HOME"] ?? "", ".config", "legion", "envoy.json"),
+    JSON.stringify({
+      envoy: { enabled: true, url: envoy.envoyUrl, natsUrls: [envoy.natsUrl] },
+      dispatch: { enabled: true, serverUrl: dispatch.url, token: dispatch.token },
+    }),
+    { mode: 0o600 },
+  )
+  await daemonUp
+  const written: [number, number, string][] = []
+  for (const file of new Bun.Glob("**/*").scanSync({ cwd: home.codexHome, dot: true, onlyFiles: false })) {
+    const stat = statSync(join(home.codexHome, file), { throwIfNoEntry: false })
+    if (stat !== undefined && stat.mtimeMs >= before - 50) written.push([stat.birthtimeMs - before, stat.mtimeMs - before, `${file} ${stat.size}`])
+  }
+  for (const [born, changed, file] of written.sort((a, b) => a[0] - b[0]).slice(0, 60)) console.log(`FILE ${born.toFixed(0)} ${changed.toFixed(0)} ${file.slice(0, 120)}`)
+  const daemonLog = join(home.codexHome, "app-server-daemon", "daemon.stderr.log")
+  if (existsSync(daemonLog)) console.log(`DAEMONLOG ${readFileSync(daemonLog, "utf8").split("\n").slice(0, 12).map((l) => l.slice(0, 260)).join("\nDAEMONLOG ")}`)
   console.log(`STEP ${(performance.now() / 1000).toFixed(2)} hooks trusted`)
   const ran = await body(home)
   console.log(`STEP ${(performance.now() / 1000).toFixed(2)} body done`)
@@ -1245,7 +1258,12 @@ async function setup() {
   try {
     envoy = await startEnvoyStack({ work: envoyWork })
     console.log(`STEP ${(performance.now() / 1000).toFixed(2)} Envoy stack started`)
-    dispatch = await startDispatchStack({ work: dispatchWork, env: { ENVOY_URL: envoy.envoyUrl } })
+    dispatching = startDispatchStack({ work: dispatchWork, env: { ENVOY_URL: envoy.envoyUrl } })
+    void dispatching.then(({ log }) => {
+      console.log(`STEP ${(performance.now() / 1000).toFixed(2)} Dispatch up`)
+      const lines = readFileSync(log, "utf8").split("\n")
+      console.log(`DISPATCH ${lines.length} lines: ${lines.filter((_, n) => n < 6 || n > lines.length - 8).map((l) => l.slice(0, 200)).join("\nDISPATCH ")}`)
+    })
   } catch (error) {
     console.error("CODEX_SHARED_SETUP_FAILED")
     throw error
