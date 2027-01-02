@@ -62,7 +62,7 @@ set -euo pipefail
 name="$(date -u +%Y%m%dT%H%M%SZ).tar"
 pattern="^${BACKUP_PREFIX//./\\.}[0-9]{8}T[0-9]{6}Z\\.tar\$"
 
-# json prints what query selects from the JSON on its standard input, one value a line.
+# json prints what query selects from the JSON on its standard input, one row a line.
 json() {
   clickhouse local --input-format JSONAsString --structure 'j String' --query "$1"
 }
@@ -84,9 +84,11 @@ storage() {
 objects="${STORAGE_API}/b/${BACKUP_BUCKET}/o"
 
 # Every backup of the prefix, read a page at a time; nothing is deleted until every page is read.
-# Each parse is a command substitution, so a parse that fails ends the run rather than skip a page,
-# and each page is checked whole before it is read, since ClickHouse reads a field of malformed
-# JSON as its default: a page that is not a listing, items of names and a page token, ends the run.
+# One parse reads each page, a command substitution, so a parse that fails ends the run rather
+# than skip a page. It checks the page whole, since ClickHouse reads a field of malformed JSON as
+# its default, and gives the page's names and page token only if the page is a listing, items of
+# names and a page token: a page that is not ends the run. It prints tab-separated rows, which
+# escape a tab or a newline of a name, so each name is one row.
 backups=()
 page=''
 while :; do
@@ -95,22 +97,32 @@ while :; do
     url+="&pageToken=${page}"
   fi
   body=$(storage -O - "$url")
-  listing=$(json "SELECT isValidJSON(j)
+  rows=$(json "WITH isValidJSON(j)
       AND (NOT JSONHas(j, 'items') OR (JSONType(j, 'items') = 'Array'
         AND arrayAll(x -> JSONType(x, 'name') = 'String', JSONExtractArrayRaw(j, 'items'))))
-      AND (NOT JSONHas(j, 'nextPageToken') OR JSONType(j, 'nextPageToken') = 'String')
-    FROM table" <<<"$body")
-  if [ "$listing" != 1 ]; then
+      AND (NOT JSONHas(j, 'nextPageToken') OR JSONType(j, 'nextPageToken') = 'String') AS listing
+    SELECT field.1, field.2 FROM table ARRAY JOIN arrayConcat([('listing', toString(listing))],
+      if(listing, arrayMap(x -> ('name', x.1), JSONExtract(j, 'items', 'Array(Tuple(name String))')), []),
+      if(listing, [('page', encodeURLComponent(JSONExtractString(j, 'nextPageToken')))], [])) AS field" <<<"$body")
+  listing=()
+  listed=()
+  page=''
+  while IFS=$'\t' read -r kind value; do
+    case $kind in
+    listing) listing+=("$value") ;;
+    name) listed+=("$value") ;;
+    page) page=$value ;;
+    esac
+  done <<<"$rows"
+  if [ "${listing[*]}" != 1 ]; then
     echo "a page of the prefix's listing is not Cloud Storage's listing; nothing is deleted" >&2
     exit 1
   fi
-  listed=$(json "SELECT arrayJoin(JSONExtract(j, 'items', 'Array(Tuple(name String))')).1 FROM table" <<<"$body")
-  while IFS= read -r object; do
+  for object in "${listed[@]}"; do
     if [[ $object =~ $pattern ]]; then
       backups+=("$object")
     fi
-  done <<<"$listed"
-  page=$(json "SELECT encodeURLComponent(JSONExtractString(j, 'nextPageToken')) FROM table" <<<"$body")
+  done
   if [ -z "$page" ]; then
     break
   fi

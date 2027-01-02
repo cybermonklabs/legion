@@ -41,30 +41,16 @@ const (
 const backupTestKeeperSettings = "<coordination_settings><force_sync>false</force_sync><min_time_between_fsyncs_ms>0</min_time_between_fsyncs_ms></coordination_settings>"
 
 func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
-	binary := os.Getenv("EVENTSTORE_CLICKHOUSE")
-	wgetBinary := "wget"
+	binary, wgetBinary := liveTools(t)
 	fixture := os.Getenv("EVENTSTORE_STATE")
-	if runfile := os.Getenv("EVENTSTORE_CLICKHOUSE_RUNFILE"); runfile != "" {
-		root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
-		require.NotEmpty(t, root, "runfiles root for the declared ClickHouse and GNU wget")
-		binary = filepath.Join(root, filepath.FromSlash(runfile))
-		wget := os.Getenv("EVENTSTORE_WGET_RUNFILE")
-		require.NotEmpty(t, wget, "runfile for the GNU wget the backup script calls")
-		wgetBinary = filepath.Join(root, filepath.FromSlash(wget))
+	if os.Getenv("EVENTSTORE_CLICKHOUSE_RUNFILE") != "" {
 		t.Setenv("PATH", filepath.Dir(wgetBinary)+":"+os.Getenv("PATH"))
 		state := os.Getenv("EVENTSTORE_STATE_RUNFILE")
 		require.NotEmpty(t, state, "runfile for //bazel/clickhouse:state_migrated, the store both stores start from")
-		fixture = filepath.Join(root, filepath.FromSlash(state))
+		fixture = filepath.Join(runfilesRoot(t), filepath.FromSlash(state))
 	}
-	require.NotEmpty(t, binary, "EVENTSTORE_CLICKHOUSE names the clickhouse %s static binary", clickhouseRelease)
 	require.NotEmpty(t, fixture, "EVENTSTORE_STATE names the directory //bazel/clickhouse:state_migrated built")
-	version, err := exec.Command(binary, "--version").CombinedOutput()
-	require.NoError(t, err, "%s", version)
-	require.Contains(t, string(version), "version "+clickhouseRelease+" ", "the binary is the release the store runs")
-	wget, err := exec.Command(wgetBinary, "--version").CombinedOutput()
-	require.NoError(t, err, "the backup script calls GNU wget, as the server's image ships it")
-	require.Contains(t, string(wget), "GNU Wget")
-	fixture, err = filepath.EvalSymlinks(fixture)
+	fixture, err := filepath.EvalSymlinks(fixture)
 	require.NoError(t, err)
 	migrations, err := telemetry.EmbeddedSchema()
 	require.NoError(t, err)
@@ -217,6 +203,33 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 			r.query(t, eventstore.ReaderUser, passwords.Reader, "SELECT count() FROM events.legion_schema_versions FINAL"), r.name)
 	}
 	t.Logf("checking both replicas took %s", time.Since(checking))
+}
+
+func liveTools(t *testing.T) (binary, wget string) {
+	t.Helper()
+	binary, wget = os.Getenv("EVENTSTORE_CLICKHOUSE"), "wget"
+	if runfile := os.Getenv("EVENTSTORE_CLICKHOUSE_RUNFILE"); runfile != "" {
+		root := runfilesRoot(t)
+		binary = filepath.Join(root, filepath.FromSlash(runfile))
+		wgetRunfile := os.Getenv("EVENTSTORE_WGET_RUNFILE")
+		require.NotEmpty(t, wgetRunfile, "runfile for the GNU wget the backup script calls")
+		wget = filepath.Join(root, filepath.FromSlash(wgetRunfile))
+	}
+	require.NotEmpty(t, binary, "EVENTSTORE_CLICKHOUSE names the clickhouse %s static binary", clickhouseRelease)
+	version, err := exec.Command(binary, "--version").CombinedOutput()
+	require.NoError(t, err, "%s", version)
+	require.Contains(t, string(version), "version "+clickhouseRelease+" ", "the binary is the release the store runs")
+	wgetVersion, err := exec.Command(wget, "--version").CombinedOutput()
+	require.NoError(t, err, "the backup script calls GNU wget, as the server's image ships it")
+	require.Contains(t, string(wgetVersion), "GNU Wget")
+	return binary, wget
+}
+
+func runfilesRoot(t *testing.T) string {
+	t.Helper()
+	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	require.NotEmpty(t, root, "runfiles root for the declared ClickHouse and GNU wget")
+	return root
 }
 
 const createDatabase = "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated('/clickhouse/databases/events', '{shard}', '{replica}')"
