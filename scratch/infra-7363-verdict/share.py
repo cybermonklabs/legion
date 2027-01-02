@@ -2,7 +2,7 @@
 Down to which share of today's time do the limits still hold, if the search gets faster in the part that both forms need, and the folded form's loss in milliseconds stays?
 First answer: the loss at the upper end of its interval, divided by the limit (10 % for the five rows, 25 % for a single row). No loss at the upper end: any share.
 Second answer, to test the first: each run of a search loses the same milliseconds in both forms, so that today's middle time of that search shrinks to the share, and verdict.py's own limits are read again just above and well below it. Runs that would fall under a fiftieth of today's time are held there and counted.
-A way without a loss is not tested. It decides nothing about the verdict: that is verdict.py on the measured times."""
+This is a forecast and no proof: it takes every search to get faster by the same share. If the searches gain unequally, the limits can break at a higher share. A way without a loss is not tested. It decides nothing about the verdict: that is verdict.py on the measured times."""
 import argparse, os, sys
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from collections import defaultdict
