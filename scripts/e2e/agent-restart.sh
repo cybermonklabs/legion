@@ -707,17 +707,24 @@ self_test_frozen() {
 calls='tool-call-hangs daemon-down model-call-hangs architect-hangs subagent-hangs slow-model own-deadline slow-subagent'
 
 # The launcher counts from the first word of a call, and the conversation has its time from the last one, so a cancel
-# may seem some seconds early.
+# may seem some seconds early. An agent of Oh My Pi waits for its subagent in calls of wait (.call.waits, see talk),
+# none of which may be cancelled. Only a wait that lasts longer than the limit of a tool call can show that the launcher
+# gives it the longer limit of a wait.
 # shellcheck disable=SC2016
 hung_judge='
   def wrong($run):
-    ({"tool-call-hangs": .limits.tool, "daemon-down": .limits.tool, "architect-hangs": .limits.tool, "model-call-hangs": .limits.model, "subagent-hangs": .limits.wait}[$run]) as $limit |
-    ({"slow-model": 180, "own-deadline": 300, "slow-subagent": 300}[$run]) as $long |
+    (.call.waits != null) as $waiting |
+    (if $waiting then null else {"tool-call-hangs": .limits.tool, "daemon-down": .limits.tool, "architect-hangs": .limits.tool,
+      "model-call-hangs": .limits.model, "subagent-hangs": .limits.wait}[$run] end) as $limit |
+    ({"slow-model": 180, "own-deadline": 300, "slow-subagent": 300, "subagent-hangs": (if $waiting then 300 else null end)}[$run]) as $long |
     (if .call.name == "model" then "a call of the model" else .call.name end) as $name | (.call.name | IN("bash", "eval")) as $titled |
     (if .call.name == "model" then "a call of its model" else .call.name end) as $told |
     [
       (if [.limits.tool, .limits.model, .limits.wait] != [120, 240, 480] then "UNKNOWN the limits of the deployment are \(.limits), want 120, 240 and 480 seconds" else empty end),
       (if (.call.began | type) != "number" or ($name // "") == "" then "UNKNOWN the agent did not begin the call" else empty end),
+      (if $waiting and .call.waits == [] then "UNKNOWN the agent did not wait for its subagent with the tool wait" else empty end),
+      (if $waiting and .call.cancelled == null and ([.call.waits[] | (.answered // .began) - .began] | max // 0) <= .limits.tool
+        then "UNKNOWN no call of wait lasted longer than the limit of a tool call, \(.limits.tool) seconds" else empty end),
       (if $long != null and .call.answered != null and .call.answered < .call.began + $long then "UNKNOWN the call took \(.call.answered - .call.began) seconds, want at least \($long)" else empty end),
       (if ($run | IN("model-call-hangs", "slow-model")) and (.met // 0) < 1 then "UNKNOWN the fault met no call of the model" else empty end),
       (if [.prompts, .architect, .others | type] != ["array", "array", "array"] then "UNKNOWN the later turns or who was told is missing" else empty end),
@@ -744,7 +751,7 @@ hung_judge='
       elif .architect[0] | contains($told) | not then "the notice to the architect does not name \($told)" else empty end)
     else
       (if any(.prompts[]; contains("was cancelled")) then "a new turn says that a turn was cancelled" else empty end),
-      (if .call.cancelled != null then "a call that only took long was cancelled"
+      (if .call.cancelled != null then (if $waiting then "a call of wait for the subagent was cancelled" else "a call that only took long was cancelled" end)
         elif .call.answered == null then "the call was not answered" else empty end),
       (if .architect != [] then "the architect was told: \(.architect[0])" else empty end)
     end end;'
@@ -806,7 +813,8 @@ self_test_hung() {
 }
 
 # What the readings of AGENT_STAGING say about the call of a run and about its agent. Both programs write a result for a
-# call that was cancelled too, each with a mark of its own, and that one is no answer. Nor is an answer that Claude Code
+# call that was cancelled too, each with a mark of its own, and that one is no answer: Oh My Pi 19.9 begins the result
+# of a bash call that it cancelled with "[cancelled]". Nor is an answer that Claude Code
 # writes by itself, when it loads a conversation or when a request failed. A message with a name comes from Oh My Pi
 # itself. Oh My Pi tells the launcher the title of a call, which holds its command, and the notice can name either.
 # shellcheck disable=SC2016
@@ -815,17 +823,32 @@ talk='
     "subagent-hangs": ["Agent", "eval"], "slow-subagent": ["Agent", "eval"], "own-deadline": ["Bash", "bash"],
     "paused": ["Bash", "bash"], "tool-call": ["Read", "bash"], "no-daemon": ["Bash", "bash"]}[$run];
   def cut_off: . // "" | test("^The user doesn.t want to proceed with this tool use|^\\[Request interrupted by user");
-  def broken: .name as $name | .text // "" | cut_off or
+  def broken: .name as $name | .text // "" | cut_off or startswith("[cancelled]") or
     ({bash: "[Command cancelled]", eval: "KeyboardInterrupt: Execution interrupted"}[$name // ""] as $mark | $mark != null and startswith($mark));
   def said: .kind == "message" and (.name // "") == "" and (.text | cut_off | not);
   def commands: [.[] | select(.kind == "call" and (.name | IN("Bash", "bash")) and (.text | contains("agent-restart-call")))];
   def acts: .kind == "call" or .kind == "answer" and (.text // "" | test("^(No response requested[.]$|API Error)") | not);
   def cancels: said and (.text | contains("was cancelled, because one call in it did not end"));
   # The place of the call in the conversation. A call of the model begins with the result that its request carries.
+  # Oh My Pi 19.9 answers its tool task at once and moves an eval cell to the background after 60 seconds, so its agent
+  # starts the subagent AgentRestartCall with task and waits for it in calls of wait right after that.
   def place($run): tools($run) as $tools | [to_entries[] | select(.value |
     if $tools == null then .kind == "result" and (.text | contains("agent-restart-ready-42"))
-    else .kind == "call" and (.name | IN($tools[])) and (.text | contains("agent-restart-call")) end) | .key] | first;
-  def call($run): place($run) as $at | if $at == null then {name: null, began: null, answered: null, cancelled: null} else
+    else .kind == "call" and ((.name | IN($tools[])) and (.text | contains("agent-restart-call")) or
+      ($run | IN("subagent-hangs", "slow-subagent")) and .name == "task" and (.text | contains("AgentRestartCall"))) end) | .key] | first;
+  def lasted($later): . as $call | ([$later[] | select(.kind == "result" and .id == $call.id)] | first) as $result |
+    if $result == null then {began: .at, answered: null, cancelled: null}
+    elif $result | broken then {began: .at, answered: null, cancelled: $result.at}
+    else {began: .at, answered: $result.at, cancelled: null} end;
+  # The wait for the subagent ends with the first call after task that is not one of wait: then the agent goes on.
+  def waited($at): .[$at + 1:] as $later | [$later[] | select(.kind == "call")] as $calls |
+    ([$calls | to_entries[] | select(.value.name != "wait") | .key] | first) as $next |
+    [$calls[:$next // ($calls | length)][] | lasted($later)] as $waits |
+    {name: "wait", began: .[$at].at, waits: $waits,
+      cancelled: ([($waits[] | .cancelled // empty), ($later[] | select(cancels) | .at)] | min),
+      answered: (if $next == null or $waits == [] then null else $waits[-1].answered end)};
+  def call($run): place($run) as $at | if $at == null then {name: null, began: null, answered: null, cancelled: null}
+    elif .[$at].name == "task" then waited($at) else
     .[$at] as $call | .[$at + 1:] as $later | (if tools($run) then $call.name else "model" end) as $tool |
     {name: $tool, began: $call.at, cancelled: ([$later[] | select(cancels or broken) | .at] | first),
       answered: ([$later[] | select(if $tool == "model" then acts
@@ -1103,6 +1126,8 @@ self_test_readings() {
     {at: 1125, kind: "message", name: "", text: "A turn of yours was cancelled, because one call in it did not end: the tool call `$ : agent-restart-call; sleep 3600` (a tool)"},
     {at: 1130, kind: "call", id: "3", name: "bash", text: "for"}]' >"$work/conversation.json"
   hung_reading daemon-down implementer X-1 "$work" >"$work/run.json" && judge_hung daemon-down "$work/run.json"
+  jq -c '.[1].text = "[cancelled]\n"' "$work/conversation.json" >"$work/omp.json" && mv "$work/omp.json" "$work/conversation.json"
+  hung_reading daemon-down implementer X-1 "$work" >"$work/run.json" && judge_hung daemon-down "$work/run.json"
   jq -c 'map((.payload.reason? | strings) |= sub("bash$"; "a tool"))' "$work/published.json" >"$work/unnamed.json" && mv "$work/unnamed.json" "$work/published.json"
   hung_reading daemon-down implementer X-1 "$work" >"$work/run.json"
   says "the notice to the architect does not name bash" "$(judge_hung daemon-down "$work/run.json")"
@@ -1113,6 +1138,26 @@ self_test_readings() {
   jq -c '.[2] |= (.at = 1121 | .text = "KeyboardInterrupt: Execution interrupted")' "$work/conversation.json" >"$work/cut.json" && mv "$work/cut.json" "$work/conversation.json"
   hung_reading slow-subagent implementer X-1 "$work" >"$work/run.json"
   says "a call that only took long was cancelled" "$(judge_hung slow-subagent "$work/run.json")"
+  jq -cn '[{at: 1000, kind: "call", id: "1", name: "task", text: "{\"tasks\":[{\"name\":\"AgentRestartCall\"}]}"}, {at: 1001, kind: "result", id: "1", name: "task", text: "started"},
+    {at: 1002, kind: "call", id: "2", name: "wait", text: "{\"i\":\"agent-restart-call\"}"}, {at: 1007, kind: "result", id: "2", name: "wait", text: "runs"},
+    {at: 1008, kind: "call", id: "3", name: "wait", text: "{\"i\":\"agent-restart-call\"}"}, {at: 1248, kind: "result", id: "3", name: "wait", text: "runs"},
+    {at: 1249, kind: "call", id: "4", name: "wait", text: "{\"i\":\"agent-restart-call\"}"}, {at: 1320, kind: "result", id: "4", name: "wait", text: "done"},
+    {at: 1322, kind: "call", id: "5", name: "bash", text: "for"}]' >"$work/waits.json"
+  cp "$work/waits.json" "$work/conversation.json"
+  hung_reading slow-subagent implementer X-1 "$work" >"$work/run.json" && judge_hung slow-subagent "$work/run.json"
+  hung_reading subagent-hangs implementer X-1 "$work" >"$work/run.json" && judge_hung subagent-hangs "$work/run.json"
+  jq -c '.[5].text = "[cancelled]\n"' "$work/waits.json" >"$work/conversation.json"
+  hung_reading subagent-hangs implementer X-1 "$work" >"$work/run.json"
+  says "a call of wait for the subagent was cancelled" "$(judge_hung subagent-hangs "$work/run.json")"
+  jq -c '.[5].at = 1120 | .[6].at = 1121 | .[7].at = 1240 | .[8].at = 1322' "$work/waits.json" >"$work/conversation.json"
+  hung_reading slow-subagent implementer X-1 "$work" >"$work/run.json"
+  says "UNKNOWN no call of wait lasted longer than the limit of a tool call, 120 seconds" "$(judge_hung slow-subagent "$work/run.json")"
+  jq -c '.[:2] + .[-1:]' "$work/waits.json" >"$work/conversation.json"
+  hung_reading slow-subagent implementer X-1 "$work" >"$work/run.json"
+  says "UNKNOWN the agent did not wait for its subagent with the tool wait" "$(judge_hung slow-subagent "$work/run.json")"
+  jq -c '.[:-1]' "$work/waits.json" >"$work/conversation.json"
+  hung_reading subagent-hangs implementer X-1 "$work" >"$work/run.json"
+  says "the call was not answered" "$(judge_hung subagent-hangs "$work/run.json")"
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "Bash", text: ": agent-restart-call; for"},
     {at: 1310, kind: "result", id: "1", name: "Bash", text: "[Command cancelled]\nis what the command printed"}]' >"$work/conversation.json"
   hung_reading own-deadline implementer X-1 "$work" >"$work/run.json" && judge_hung own-deadline "$work/run.json"
