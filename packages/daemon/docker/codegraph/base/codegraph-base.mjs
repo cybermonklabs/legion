@@ -6,6 +6,9 @@
 //                                             local lists do not name (the launcher, before a read without an index)
 //   prepare [<dir>]                           0 ready, 3 base-missing, 4 disk-low, 5 check-failed, 10 unlisted, 2 error
 //   check [<dir>]                             content check of the current index: 0 match, 5 mismatch
+//   index-ready <db>                          0 when db is an index (a database with CodeGraph's schema), 1 when not:
+//                                             intercept's test (check.mjs indexReady), which the launcher asks before
+//                                             a read or a sync
 //   intercept <codegraph command line>        the launcher's full builds, under the pod's build lock: none in a listed
 //                                             checkout, CodeGraph's CLI in any other
 //   build --repo ... --repository-id ... --branch ... (--production-buckets|--test-buckets) <west>,<central> [--backend file://<dir>]
@@ -23,7 +26,7 @@
 //
 // Output names counts, digests and the checkout's own paths; never a path or line of the repository's files.
 import path from "node:path";
-import { checkIndex } from "./lib/check.mjs";
+import { checkIndex, indexReady } from "./lib/check.mjs";
 import { loadConfig } from "./lib/config.mjs";
 import { engineRoot, loadEngine } from "./lib/engine.mjs";
 import { ClassifyError, classify } from "./lib/origin.mjs";
@@ -88,6 +91,7 @@ const COMMANDS = {
       return 2;
     }
   },
+  "index-ready": async (args) => (args[0] && indexReady(args[0]) ? 0 : 1),
   intercept: async (args, env) => (await import("./lib/intercept.mjs")).intercept(args, env),
   async build(args, env) {
     const { code, result } = await (await import("./lib/build.mjs")).build(args, env);

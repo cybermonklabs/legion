@@ -21,10 +21,12 @@
 # build runs: intercept starts the index from the base of the default branch and then runs stock sync. In any other
 # checkout it execs the CLI with the command as given. A read (query, search, callers, callees, impact, node, explore,
 # files, affected, context) or a sync in a checkout without an index asks codegraph-base's classify --refresh, the same
-# decision, and in a listed checkout first runs intercept's init under the build lock, then the read. sync runs after
-# it only once intercept gave the checkout an index (or found it unlisted under the lock); else the command ends with
-# intercept's status, base-missing (3) among them, since stock sync would only say that nothing is initialized. Every
-# other command runs as before; so does every command on an image without codegraph-base.
+# decision, and in a listed checkout first runs intercept's init under the build lock, then the read. An index is what
+# intercept takes for one, a database with CodeGraph's schema (codegraph-base index-ready): a database that an
+# interrupted init left is none. sync runs after it only once intercept gave the checkout an index (or found it
+# unlisted under the lock); else the command ends with intercept's status, base-missing (3) among them, since stock sync
+# would only say that nothing is initialized. Every other command runs as before; so does every command on an image
+# without codegraph-base.
 # codegraph_build_lock_test.py runs this very file with a stub CLI and a stub or the real codegraph-base beside it.
 self=$0
 while [ -L "$self" ]; do
@@ -149,8 +151,13 @@ intercept=$libexec/codegraph-base/intercept
 listed() {
 	[ -x "$base" ] && [ -x "$intercept" ] && "$base" classify --refresh "$1" > /dev/null 2>&1
 }
-# prepare DIR: before a command that reads the index of the checkout at DIR, when its top level has no index and
-# codegraph-base lists it, runs intercept's init of the top level under the build lock, with
+# indexed DB: whether DB is an index as intercept reads one, a database with CodeGraph's schema (codegraph-base
+# index-ready). A file that an interrupted init left is none. Without codegraph-base it is false, and so is listed.
+indexed() {
+	[ -e "$1" ] && [ -x "$base" ] && "$base" index-ready "$1" > /dev/null 2>&1
+}
+# prepare DIR: before a command that reads the index of the checkout at DIR, when its top level has no index (indexed)
+# and codegraph-base lists it, runs intercept's init of the top level under the build lock, with
 # CODEGRAPH_BASE_INTERCEPT_READ: intercept decides again under the lock, and in a checkout that it then finds unlisted
 # runs nothing (10), since a read never builds. Returns intercept's status, or 0 when it did not run.
 prepare() {
@@ -161,7 +168,7 @@ prepare() {
 	case $name in
 	. | *..* | */* | *\\*) name=.codegraph ;;
 	esac
-	if [ -e "$top/$name/codegraph.db" ] || ! command -v python3 > /dev/null || ! listed "$top"; then
+	if indexed "$top/$name/codegraph.db" || ! command -v python3 > /dev/null || ! listed "$top"; then
 		return 0
 	fi
 	CODEGRAPH_BASE_INTERCEPT_READ=1 python3 -I "$libexec/codegraph-build-lock.py" "$intercept" init --yes "$top"

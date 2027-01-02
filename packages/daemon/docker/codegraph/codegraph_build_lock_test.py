@@ -129,8 +129,13 @@ esac
 
 # codegraph-base's classify, as the launcher runs it before a read without an index: a checkout with the file listed is
 # one that its local lists name, and one with the file bucket-listed one that only the buckets' list names, which it
-# reads with --refresh.
+# reads with --refresh. Its index-ready DB, the launcher's test of an index before a read or a sync: a nonempty file
+# stands for a database with CodeGraph's schema, and an empty one for the database that an interrupted init leaves.
 BASE_STUB = """#!/bin/sh
+if [ "$1" = index-ready ]; then
+	[ -s "$2" ]
+	exit
+fi
 [ "$1" = classify ] || exit 2
 shift
 refresh=
@@ -1973,13 +1978,19 @@ class TheImagesCodegraphOnAListedCheckout(unittest.TestCase):
     the CLI. A read without an index in a listed checkout runs intercept's init first. Every other command, and every
     command on an image without codegraph-base, runs as before."""
 
+    # The stub's stand-in for an index: a nonempty codegraph.db (BASE_STUB's index-ready).
+    INDEX = (".codegraph/codegraph.db", "an index\n")
+
     def git_checkout(self, s, name, *files):
+        """A Git checkout under the scene that holds files: each a path, made empty, or (path, text)."""
         checkout = os.path.join(s.tmp, "work", name)
         os.makedirs(checkout)
         subprocess.run(["git", "init", "-q", checkout], check=True)
         for file in files:
+            file, text = file if isinstance(file, tuple) else (file, "")
             os.makedirs(os.path.dirname(os.path.join(checkout, file)), exist_ok=True)
-            touch(os.path.join(checkout, file))
+            with open(os.path.join(checkout, file), "a") as out:
+                out.write(text)
         return os.path.realpath(checkout)
 
     def in_dir(self, s, directory, *args):
@@ -2040,7 +2051,8 @@ class TheImagesCodegraphOnAListedCheckout(unittest.TestCase):
             ("context with -pDIR from elsewhere", ["listed"], "-pDIR", ["context", "Thing"], True),
             ("a base that is missing still runs the read", ["listed", "base-missing"], "cwd", ["impact", "Thing"], True),
             ("a checkout that only the buckets' list names", ["bucket-listed"], "cwd", ["query", "Thing"], True),
-            ("CONTROL: an index is there", ["listed", ".codegraph/codegraph.db"], "cwd", ["query", "Thing"], False),
+            ("a database that an interrupted init left is no index", ["listed", ".codegraph/codegraph.db"], "cwd", ["query", "Thing"], True),
+            ("CONTROL: an index is there", ["listed", self.INDEX], "cwd", ["query", "Thing"], False),
             ("CONTROL: unlisted", [], "cwd", ["query", "Thing"], False),
             ("CONTROL: status", ["listed"], "cwd", ["status"], False),
         ):
@@ -2089,7 +2101,9 @@ class TheImagesCodegraphOnAListedCheckout(unittest.TestCase):
             ("a checkout that only the buckets' list names", ["bucket-listed"], "checkout", ["sync"], "prepared"),
             ("a base that is missing", ["listed", "base-missing"], "checkout", ["sync"], "base-missing"),
             ("a base that is missing, from elsewhere", ["listed", "base-missing"], "elsewhere", ["sync", "@"], "base-missing"),
-            ("CONTROL: an index is there", ["listed", ".codegraph/codegraph.db"], "checkout", ["sync"], "stock"),
+            ("sync over a database that an interrupted init left", ["listed", ".codegraph/codegraph.db"], "checkout", ["sync"], "prepared"),
+            ("a base that is missing, over a database that an interrupted init left", ["listed", "base-missing", ".codegraph/codegraph.db"], "checkout", ["sync"], "base-missing"),
+            ("CONTROL: an index is there", ["listed", self.INDEX], "checkout", ["sync"], "stock"),
             ("CONTROL: unlisted", [], "checkout", ["sync"], "stock"),
             ("CONTROL: sync of elsewhere, which is no checkout", ["listed"], "checkout", ["sync", "@elsewhere"], "stock"),
         ):
@@ -2276,6 +2290,50 @@ class TheImagesCodegraphWithCodegraphBase(unittest.TestCase):
                     code, stderr = self.run_in(s, env, cwd, *argv)
                     if code != 0 or "CodeGraph base:" in stderr or s.read_log() != ["sync"] or s.started():
                         s.error(f"codegraph {argv} exited {code}, ran {s.read_log()} and built {actions(s.started())}, want stock sync alone; stderr:\n{stderr}")
+
+    def database(self, checkout, tables):
+        """A SQLite database at the checkout's .codegraph/codegraph.db with one row in each of tables."""
+        os.makedirs(os.path.join(checkout, ".codegraph"))
+        with contextlib.closing(sqlite3.connect(os.path.join(checkout, ".codegraph", "codegraph.db"))) as db:
+            for table in tables:
+                db.execute(f"CREATE TABLE {table} (x TEXT)")
+                db.execute(f"INSERT INTO {table} VALUES ('a row')")
+            db.commit()
+
+    def test_a_database_without_codegraphs_schema_is_no_index_to_sync_or_a_read(self):
+        """Review 3-5: the launcher tests for an index as intercept does (check.mjs indexReady), so a database without
+        CodeGraph's schema, as an interrupted init leaves, does not take sync or a read past prepare: in a listed
+        checkout with no base, sync reports base-missing (3) and runs no stock sync, and a read reports it and then
+        runs. CONTROL: with no file, sync reports base-missing too; over a database with CodeGraph's schema, sync and
+        the read run stock alone."""
+        state = f"CodeGraph base: base-missing for {LEGION['repo']} "
+        for name, tables, argv, want in (
+            ("sync over a database that an interrupted init left", ["left_behind"], ["sync"], "base-missing"),
+            ("sync CHECKOUT over it from elsewhere", ["left_behind"], ["sync", "@"], "base-missing"),
+            ("query over it", ["left_behind"], ["query", "Thing"], "read after base-missing"),
+            ("CONTROL: sync with no file", None, ["sync"], "base-missing"),
+            ("CONTROL: sync over an index", ["files", "schema_versions", "project_metadata"], ["sync"], "stock"),
+            ("CONTROL: query over an index", ["files", "schema_versions", "project_metadata"], ["query", "Thing"], "stock"),
+        ):
+            with self.subTest(name):
+                s, env = self.scene({"revision": 1, "sources": [LEGION, AGENT_INFRA]})
+                with s:
+                    checkout = self.checkout(s, "repo", LEGION_ORIGIN)
+                    if tables is not None:
+                        self.database(checkout, tables)
+                    command = [checkout if arg == "@" else arg for arg in argv]
+                    code, stderr = self.run_in(s, env, s.tmp if "@" in argv else checkout, *command)
+                    log = s.read_log()
+                    if want == "base-missing" and (code != 3 or state not in stderr or log):
+                        s.error(f"codegraph {command} exited {code} and ran {log}, want 3, {state!r} and no stock command; stderr:\n{stderr}")
+                    elif want == "read after base-missing" and (code != 0 or state not in stderr or log != [" ".join(command)]):
+                        s.error(f"codegraph {command} exited {code} and ran {log}, want 0 after {state!r}, then the read; stderr:\n{stderr}")
+                    elif want == "stock" and (code != 0 or "CodeGraph base:" in stderr or log != [" ".join(command)]):
+                        s.error(f"codegraph {command} exited {code} and ran {log}, want the stock command alone; stderr:\n{stderr}")
+                    if s.started():
+                        s.error(f"codegraph {command} built {actions(s.started())}, want no build")
+                    if tables is None and os.path.exists(os.path.join(checkout, ".codegraph", "codegraph.db")):
+                        s.error(f"codegraph {command} made an index in {checkout}, want none without a base")
 
     def test_builds_nothing_on_the_reviews_four_command_lines_in_a_listed_checkout(self):
         """The review's reproductions of a stock full build in a listed checkout, through the launcher: a path after --,
