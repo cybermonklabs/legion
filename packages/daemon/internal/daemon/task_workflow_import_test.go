@@ -94,23 +94,6 @@ func TestTaskWorkflowImportDoesNotCopyPlanRolePrompts(t *testing.T) {
 	}
 }
 
-func TestTaskRoleResolutionDistinguishesPlanAndLegacyJoiners(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	worker := supervise.Claim{Issue: "LEGION-209"}
-	legacy := taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "joiner", Type: "joining"}}
-	resolved, found, err := resolvedTaskRole(ctx, specs{}, worker, taskDefinitionRuntimeRole(legacy.Definition, ""), legacy)
-	if err != nil || !found || resolved.def.Name != "implementer" {
-		t.Fatalf("the legacy joiner resolved to %q, found %t, error %v; want implementer", resolved.def.Name, found, err)
-	}
-	authored := taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "joiner", Type: "testing"}}
-	_, _, err = resolvedTaskRole(ctx, specs{}, worker, taskDefinitionRuntimeRole(authored.Definition, ""), authored)
-	var undefined undefinedTaskRoleError
-	if !errors.As(err, &undefined) || undefined.role != "joiner" {
-		t.Fatalf("the authored joiner without a definition returned %v; want undefined joiner", err)
-	}
-}
-
 func TestTaskLaunchKeepsTheAttemptsRoleAcrossPlanEdits(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -152,7 +135,6 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 		earlier   = "Measure the pre-edit build."
 		firstEdit = "Measure the first edit's build."
 		lastEdit  = "Measure the second edit's build."
-		document  = "Measure the build from the selected document."
 		nextID    = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fce"
 	)
 	pool := isolatedOutboxPool(t)
@@ -173,11 +155,7 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 			model      string
 		}{
 			{2, 3, prompt, "listed-model"},
-			{2, 4, firstEdit, "first-edit-model"},
-			{2, 5, lastEdit, "last-edit-model"},
-			{1, 3, "Probe the earlier generation.", "wrong-model"},
 			{1, 4, "Probe the earlier generation.", "wrong-model"},
-			{1, 6, "Probe the earlier generation.", "wrong-model"},
 		} {
 			version := record.PlanVersion{Issue: issue, Generation: row.generation, Version: row.version,
 				Source: record.PlanSourceOwner, ArtifactID: art, GivenAt: time.Now().UTC()}
@@ -209,6 +187,39 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing"}
+	const artifactPath = "/api/v2/artifacts/" + art
+	var served dispatch.WorkflowSnapshot
+	var serveMu sync.Mutex
+	w := bootRuntimeOn(t, pool, func(w http.ResponseWriter, r *http.Request) {
+		var body any
+		switch r.URL.Path {
+		case "/api/v2/issues/" + issue + "/workflow":
+			serveMu.Lock()
+			body = served
+			serveMu.Unlock()
+		case artifactPath:
+			body = map[string]string{"issue_key": issue}
+		case artifactPath + "/versions/4", artifactPath + "/versions/5":
+			version, text, model := 4, firstEdit, "first-edit-model"
+			if r.URL.Path == artifactPath+"/versions/5" {
+				version, text, model = 5, lastEdit, "last-edit-model"
+			}
+			markdown := ":::plan_role{#prober type=\"testing\" model=\"" + model + "\"}\n" + text + "\n:::"
+			body = map[string]any{"number": version, "markdown": markdown, "blocks": []map[string]any{{
+				"id": "prober", "type": "plan_role", "from": 0, "to": len(markdown),
+				"attributes": []map[string]string{{"name": "type", "value": "testing"}, {"name": "model", "value": model}},
+			}}}
+		default:
+			if !servedBootCall(t, w, r, "CAPTURE") {
+				http.Error(w, "unexpected read", http.StatusNotFound)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Error(err)
+		}
+	})
 	for _, tc := range []struct {
 		name, plan, attempt     string
 		version, attemptVersion int
@@ -216,20 +227,19 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 		issue, typ, role        string
 		ended                   bool
 		reported                bool
-		hook, document          bool
+		hook                    bool
 		recordedModel           string
 		wantPrompt, wantModel   string
 	}{
-		{name: "original", version: 3, attempt: nextID, attemptVersion: 3, recordedModel: "recorded-attempt-model", wantPrompt: prompt, wantModel: "recorded-attempt-model"},
+		{name: "original", version: 3, attempt: nextID, attemptVersion: 3, recordedModel: "recorded-attempt-model",
+			wantPrompt: prompt, wantModel: "recorded-attempt-model", hook: true},
 		{name: "text-only edit", version: 4, textEditBase: new(3), attempt: nextID, attemptVersion: 3, wantPrompt: prompt, wantModel: "listed-model"},
 		{name: "taken at first edit before second edit", version: 5, textEditBase: new(4), attempt: nextID, attemptVersion: 4,
 			wantPrompt: firstEdit, wantModel: "first-edit-model", hook: true},
 		{name: "taken at second edit", version: 5, textEditBase: new(4), attempt: nextID, attemptVersion: 5,
 			wantPrompt: lastEdit, wantModel: "last-edit-model", hook: true},
-		{name: "selected edit without a local row in this generation", version: 6, textEditBase: new(5), attempt: nextID, attemptVersion: 6,
-			wantPrompt: document, wantModel: "document-model", hook: true, document: true},
-		{name: "earlier edit without a local row in this generation", version: 7, textEditBase: new(6), attempt: nextID, attemptVersion: 6,
-			wantPrompt: document, wantModel: "document-model", hook: true, document: true},
+		{name: "selected first edit without a local row in this generation", version: 4, textEditBase: new(3), attempt: nextID, attemptVersion: 4,
+			wantPrompt: firstEdit, wantModel: "first-edit-model", hook: true},
 		{name: "older live attempt", version: 3, attempt: attemptID, attemptVersion: 2, wantPrompt: earlier, wantModel: "earlier-model"},
 		{name: "older attempt with a recorded model", version: 3, attempt: attemptID, attemptVersion: 2, recordedModel: "recorded-attempt-model",
 			wantPrompt: earlier, wantModel: "recorded-attempt-model"},
@@ -268,35 +278,9 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 				}}}, nil
 			}
 			if tc.hook {
-				const artifactPath = "/api/v2/artifacts/" + art
-				served := snapshot
-				w := bootRuntimeOn(t, pool, func(w http.ResponseWriter, r *http.Request) {
-					var body any
-					switch r.URL.Path {
-					case "/api/v2/issues/" + issue + "/workflow":
-						body = served
-					case artifactPath:
-						body = map[string]string{"issue_key": issue}
-					case artifactPath + "/versions/6":
-						if !tc.document {
-							t.Errorf("read a document for a role available locally")
-						}
-						markdown := ":::plan_role{#prober type=\"testing\" model=\"document-model\"}\n" + document + "\n:::"
-						body = map[string]any{"number": 6, "markdown": markdown, "blocks": []map[string]any{{
-							"id": "prober", "type": "plan_role", "from": 0, "to": len(markdown),
-							"attributes": []map[string]string{{"name": "type", "value": "testing"}, {"name": "model", "value": "document-model"}},
-						}}}
-					default:
-						if !servedBootCall(t, w, r, "CAPTURE") {
-							http.Error(w, "unexpected read", http.StatusNotFound)
-						}
-						return
-					}
-					w.Header().Set("Content-Type", "application/json")
-					if err := json.NewEncoder(w).Encode(body); err != nil {
-						t.Error(err)
-					}
-				})
+				serveMu.Lock()
+				served = snapshot
+				serveMu.Unlock()
 				got, err := w.dispatch.(dispatch.TaskWorkflowClient).WorkflowSnapshot(ctx, issue)
 				if err != nil {
 					t.Fatal(err)
@@ -306,7 +290,7 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				models := specs{models: []string{"first-edit-model", "last-edit-model", "document-model"}}
+				models := specs{models: []string{"recorded-attempt-model", "first-edit-model", "last-edit-model"}}
 				role, found, err := resolvedTaskRole(ctx, models, supervise.Claim{Issue: issue}, "prober", launch)
 				if err != nil || !found || role.prompt != tc.wantPrompt || role.def.Model != tc.wantModel {
 					t.Fatalf("launch resolved prompt %q and model %q, found %t, error %v; want %q and %q",

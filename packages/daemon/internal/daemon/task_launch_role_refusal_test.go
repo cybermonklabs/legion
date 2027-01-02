@@ -534,6 +534,7 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 		corrected dispatch.WorkflowTask
 		acp       bool
 		retained  supervise.ClaimState
+		legacy    bool
 		transient bool
 	}{
 		{name: "a repository role whose model the deployment lists", roleModel: listed,
@@ -566,6 +567,8 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 			task: dispatch.WorkflowTask{ID: "check", Role: "checker"}},
 		{name: "an authored joiner serves its plan role", roleModel: listed,
 			task: dispatch.WorkflowTask{ID: "check", Role: "joiner", Type: "testing", Model: listed, RolePrompt: &probe}},
+		{name: "a legacy joiner still serves as implementer", roleModel: listed, legacy: true,
+			task: dispatch.WorkflowTask{ID: "check", Role: "joiner", Type: "joining", Model: listed}},
 		{name: "an authored joiner without its prompt is undefined", roleModel: listed,
 			task:      dispatch.WorkflowTask{ID: "check", Role: "joiner", Type: "testing", Model: listed},
 			reason:    `task role "joiner" is undefined for ` + custodyTestIssue,
@@ -661,12 +664,17 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 				return
 			}
 			if tc.reason == "" {
-				if launchErr != nil || len(spawned) != 1 || spawned[0].Spec.Role != claim.Role(tc.task.Role) ||
-					spawned[0].Spec.Model != listed || spawned[0].Spec.RoleType != "testing" {
-					t.Fatalf("the checker started %d processes (%+v), error %v; want one on %s with role type testing", len(spawned), spawned, launchErr, listed)
+				role, typ := claim.Role(tc.task.Role), "testing"
+				if tc.legacy {
+					role, typ = claim.RoleImplementer, "implementation"
 				}
-				if sent := client.sent(checkAttempt); len(sent) == 0 || sent[len(sent)-1] != "testing" {
-					t.Fatalf("the launch confirmations sent role types %q, want the last to be testing", sent)
+				if launchErr != nil || len(spawned) != 1 || spawned[0].Spec.Role != role ||
+					spawned[0].Spec.Model != listed || spawned[0].Spec.RoleType != typ {
+					t.Fatalf("the worker started %d processes (%+v), error %v; want one %s on %s with role type %s",
+						len(spawned), spawned, launchErr, role, listed, typ)
+				}
+				if sent := client.sent(checkAttempt); len(sent) == 0 || sent[len(sent)-1] != typ {
+					t.Fatalf("the launch confirmations sent role types %q, want the last to be %s", sent, typ)
 				}
 				return
 			}
