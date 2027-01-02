@@ -227,14 +227,14 @@ var (
 // ("" for none) and slug. It is the one reader of the blocks moved to a node, for a node's results
 // and the tree read's moved_from alike.
 func MovedFromSQL(kind, id string) string {
-	return `with recursive moved (address, hops, path) as (
-		select m.from_id, 1, array[m.from_id]
+	return `with recursive moved (address, ref_key, hops, path) as (
+		select m.from_id, split_part(m.from_id, '#', 1), 1, array[m.from_id]
 		from graph_tuples m
 		where m.to_kind = ` + kind + ` and m.to_id = ` + id + ` and m.kind = '` + graphstore.TupleMovedTo + `'
 		  and m.from_kind = '` + refs.BlockNodeKind + `'
 		  and ` + movedTargetSQL(`m.from_id`) + ` = ` + kind + ` || ' ' || ` + id + `
 		union
-		select m.from_id, moved.hops + 1, moved.path || m.from_id
+		select m.from_id, split_part(m.from_id, '#', 1), moved.hops + 1, moved.path || m.from_id
 		from moved
 		join graph_tuples m on m.to_kind = '` + refs.BlockNodeKind + `' and m.to_id = moved.address
 		  and m.kind = '` + graphstore.TupleMovedTo + `' and m.from_kind = '` + refs.BlockNodeKind + `'
@@ -245,7 +245,7 @@ func MovedFromSQL(kind, id string) string {
 	select distinct on (moved.address) moved.address, a.id::text as artifact,
 	       substr(moved.address, length(a.ref_key) + 2) as block, coalesce(a.issue_key, '') as issue, a.slug
 	from moved
-	join artifacts a on a.ref_key = split_part(moved.address, '#', 1)
+	join artifacts a on a.ref_key = moved.ref_key
 	where not exists (select 1 from document_blocks d where d.node_id = moved.address)
 	order by moved.address`
 }
