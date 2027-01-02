@@ -372,3 +372,83 @@ func (s *Store) FinishRunnerWrite(ctx context.Context, token claim.Token) error 
 		return err
 	})
 }
+
+type AnswerRunnerExit struct {
+	PID        int    `json:"pid"`
+	StartTicks uint64 `json:"start_ticks"`
+	Invocation string `json:"invocation"`
+	Status     int    `json:"status"`
+}
+
+type AnswerWriterEvidence struct {
+	Session                  string
+	Invocations              int
+	ConfirmedExits           int
+	CallbackAdmissions       int
+	CallbackAcknowledgements int
+	ExitedWithoutRequest     bool
+}
+
+func (s *Store) BeginAnswerInvocation(ctx context.Context, question string) (int64, error) {
+	var id int64
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `insert into answer_invocation_evidence (question_id)
+			select id from answer_questions where id=$1 and state='generating' for update
+			returning id`, question).Scan(&id)
+	})
+	return id, err
+}
+
+func (s *Store) RecordAnswerRunnerExit(ctx context.Context, invocation int64, receipt AnswerRunnerExit) error {
+	if receipt.PID < 1 || receipt.StartTicks == 0 || receipt.Invocation == "" {
+		return errors.New("an answer runner receipt lacks the reaped child's identity")
+	}
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, `update answer_invocation_evidence set exit_receipt=$2
+			where id=$1 and (exit_receipt is null or exit_receipt=$2)`, invocation, receipt)
+		if err == nil && result.RowsAffected() != 1 {
+			return errors.New("an answer runner exit has no matching invocation")
+		}
+		return err
+	})
+}
+
+func (s *Store) AdmitAnswerCallback(ctx context.Context, question string, attempt int, keyed bool) (int64, error) {
+	var id int64
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `insert into answer_callback_admissions(question_id,attempt,keyed)
+			select id,$2,$3 from answer_questions where id=$1 and state='appended' for update
+			returning id`, question, attempt, keyed).Scan(&id)
+	})
+	return id, err
+}
+
+func (s *Store) AcknowledgeAnswerCallback(ctx context.Context, admission int64) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, `update answer_callback_admissions set acknowledged=true where id=$1`, admission)
+		if err == nil && result.RowsAffected() != 1 {
+			return errors.New("an answer callback acknowledgement has no matching admission")
+		}
+		return err
+	})
+}
+
+func (s *Store) ReadAnswerWriterEvidence(ctx context.Context, question string) (AnswerWriterEvidence, error) {
+	return ReadOnly(ctx, s.pool, "read answer writer evidence", func(ctx context.Context, tx pgx.Tx) (AnswerWriterEvidence, error) {
+		var evidence AnswerWriterEvidence
+		var terminal bool
+		err := tx.QueryRow(ctx, `select q.session, q.state in ('dropped','passed_on'),
+				(select count(*) from answer_invocation_evidence where question_id=q.id),
+				(select count(exit_receipt) from answer_invocation_evidence where question_id=q.id),
+				(select count(*) from answer_callback_admissions where question_id=q.id),
+				(select count(*) from answer_callback_admissions where question_id=q.id and acknowledged)
+			from answer_questions q where q.id=$1`, question).Scan(&evidence.Session, &terminal,
+			&evidence.Invocations, &evidence.ConfirmedExits, &evidence.CallbackAdmissions, &evidence.CallbackAcknowledgements)
+		if err != nil {
+			return AnswerWriterEvidence{}, err
+		}
+		evidence.ExitedWithoutRequest = terminal && evidence.Invocations > 0 && evidence.Invocations == evidence.ConfirmedExits &&
+			evidence.CallbackAdmissions == 0
+		return evidence, nil
+	})
+}

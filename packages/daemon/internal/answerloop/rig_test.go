@@ -615,3 +615,79 @@ func describe(posts []request) string {
 	}
 	return strings.Join(parts, "; ")
 }
+
+func TestAnswerWriterEvidenceRefusesUnknownRunnerExit(t *testing.T) {
+	r := newRig(t)
+	const session = "ses_answer_exit_unknown"
+	r.conversation(session, testerToken, 0)
+	r.answer = func(answer.Request) (answer.Reply, error) {
+		return answer.Reply{Fault: answer.RunnerExitUnknown}, answer.ErrRunnerExitUnknown
+	}
+	r.receive(messageHandoff(session, "m-exit-unknown", 1, "Is the runner finished?"))
+	r.drain()
+	question := r.only()
+	evidence, err := r.st.ReadAnswerWriterEvidence(r.ctx, question.ID)
+	if err != nil || question.State != store.QuestionPassedOn || evidence.Session != session ||
+		evidence.Invocations != 1 || evidence.ConfirmedExits != 0 || evidence.CallbackAdmissions != 0 || evidence.ExitedWithoutRequest {
+		t.Fatalf("unknown runner exit was treated as terminal evidence: question=%+v evidence=%+v err=%v", question, evidence, err)
+	}
+}
+
+func TestAnswerWriterEvidenceSeparatesAnExitFromAnAdmittedCallback(t *testing.T) {
+	for _, replyKind := range []answer.Kind{answer.None, answer.Answered} {
+		t.Run(string(replyKind), func(t *testing.T) {
+			r := newRig(t)
+			const session = "ses_answer_exit_observed"
+			r.conversation(session, testerToken, 0)
+			r.answer = func(answer.Request) (answer.Reply, error) {
+				return answer.Reply{Kind: replyKind, Text: "Plum.",
+					RunnerExit: &store.AnswerRunnerExit{PID: 123, StartTicks: 456, Invocation: "fixture-runner-invocation", Status: 0}}, nil
+			}
+			r.receive(messageHandoff(session, "m-exit-observed", 1, "What fruit?"))
+			r.drain()
+			question := r.only()
+			evidence, err := r.st.ReadAnswerWriterEvidence(r.ctx, question.ID)
+			if err != nil || evidence.Session != session || evidence.Invocations != 1 || evidence.ConfirmedExits != 1 {
+				t.Fatalf("the runner's proof was not persisted for its invocation: %+v (%v)", evidence, err)
+			}
+			if replyKind == answer.None {
+				if !evidence.ExitedWithoutRequest || evidence.CallbackAdmissions != 0 || question.State != store.QuestionDropped {
+					t.Fatalf("reaped reply-none runner did not settle without a callback: %+v", evidence)
+				}
+				return
+			}
+			if evidence.ExitedWithoutRequest || evidence.CallbackAdmissions != 1 || evidence.CallbackAcknowledgements != 1 {
+				t.Fatalf("the posted answer did not keep its callback receipt: %+v", evidence)
+			}
+		})
+	}
+}
+
+func TestAnswerWriterEvidenceKeepsAdmissionWhenTheCallbackLosesItsResponse(t *testing.T) {
+	r := newRig(t)
+	const session = "ses_answer_callback_lost"
+	r.conversation(session, testerToken, 0)
+	endpoint := newStandIn(t, func(w http.ResponseWriter, req request) {
+		if req.Method != http.MethodPost || req.Path != "/api/v1/messages/m-response-lost/reply" {
+			t.Errorf("unexpected Dispatch request %+v", req)
+			http.NotFound(w, nil)
+			return
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("drop the callback response: %v", err)
+			return
+		}
+		_ = conn.Close()
+	})
+	r.cfg.Dispatch = dispatch.New(endpoint.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+	r.restart()
+	r.receive(messageHandoff(session, "m-response-lost", 1, "Did Dispatch receive this answer?"))
+	r.scheduleOnce()
+	question := r.only()
+	evidence, err := r.st.ReadAnswerWriterEvidence(r.ctx, question.ID)
+	if err != nil || question.State != store.QuestionAppended || evidence.CallbackAdmissions != 1 ||
+		evidence.CallbackAcknowledgements != 0 || evidence.ExitedWithoutRequest || len(endpoint.posts()) != 1 {
+		t.Fatalf("a lost response erased callback admission: state=%s evidence=%+v err=%v", question.State, evidence, err)
+	}
+}

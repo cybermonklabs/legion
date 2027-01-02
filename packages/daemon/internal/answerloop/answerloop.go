@@ -39,6 +39,10 @@ type Store interface {
 	FinishAnswerToolCall(ctx context.Context, question string, seq int, result string, exit *int, at time.Time) error
 	AnswerSpend(ctx context.Context, project string, at time.Time) (float64, error)
 	AddAnswerSpend(ctx context.Context, project string, at time.Time, usd float64) error
+	BeginAnswerInvocation(context.Context, string) (int64, error)
+	RecordAnswerRunnerExit(context.Context, int64, store.AnswerRunnerExit) error
+	AdmitAnswerCallback(context.Context, string, int, bool) (int64, error)
+	AcknowledgeAnswerCallback(context.Context, int64) error
 }
 
 type Dispatch interface {

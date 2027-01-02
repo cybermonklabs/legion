@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 var eventsRead = []string{omprpc.TypeMessageStart, omprpc.TypeMessageEnd, omprpc.TypeToolExecutionEnd, omprpc.TypeThinkingLevelChanged, omprpc.TypeNotice}
@@ -33,6 +34,7 @@ type run struct {
 
 	client   *omprpc.Client
 	runnerExit *answerrunner.ExitWatch
+	reaped     *store.AnswerRunnerExit
 
 	work     string
 	ready    bool
@@ -132,6 +134,7 @@ func (r *run) answer(parent context.Context) Reply {
 	reply := Reply{
 		Model: r.model, Calls: r.calls, Usage: r.usage.plus(r.judgeUsage), WebSearches: r.searches, WebSearchUSD: r.searchUSD,
 		CostUSD: r.modelUSD + r.judgeUSD + r.searchUSD,
+		RunnerExit: r.reaped,
 	}
 	switch {
 	case end.form == nil:
@@ -722,6 +725,7 @@ func (r *run) stop(parent context.Context) error {
 		<-stopCtx.Done()
 		return fmt.Errorf("no matching runner exit frame within %s: %w", answerrunner.ExitWait, err)
 	}
+	r.reaped = &store.AnswerRunnerExit{PID: exit.PID, StartTicks: exit.StartTicks, Invocation: exit.Invocation, Status: exit.Status}
 	r.log.Info("answers: RPC child exited", "question", r.req.Question.ID, "session", r.req.Agent.Session,
 		"child_kind", "omp", "pid", exit.PID, "process_start_ticks", strconv.FormatUint(exit.StartTicks, 10),
 		"exit_status", exit.Status, "runner_invocation", exit.Invocation)

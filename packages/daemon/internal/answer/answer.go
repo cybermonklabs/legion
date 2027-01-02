@@ -149,6 +149,7 @@ type Reply struct {
 	WebSearches  int
 	WebSearchUSD float64
 	CostUSD      float64
+	RunnerExit   *store.AnswerRunnerExit
 }
 
 type Config struct {

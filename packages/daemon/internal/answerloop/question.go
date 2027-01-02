@@ -150,8 +150,23 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 	}
 	var reply answer.Reply
 	ran, err := l.cfg.Gate.Write(conv.Token, conv.Session, func() error {
+		var invocation int64
+		if recordsDispatchCallback(origin) {
+			var err error
+			invocation, err = l.cfg.Store.BeginAnswerInvocation(ctx, q.ID)
+			if err != nil {
+				return fmt.Errorf("record answer invocation before running: %w", err)
+			}
+		}
 		var answerErr error
 		reply, answerErr = l.cfg.Answer(ctx, req)
+		if invocation != 0 && answerErr == nil && reply.RunnerExit != nil {
+			dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := l.cfg.Store.RecordAnswerRunnerExit(dbCtx, invocation, *reply.RunnerExit); err != nil {
+				return fmt.Errorf("record the reaped answer child: %w", err)
+			}
+		}
 		return answerErr
 	})
 	if reply.CostUSD > 0 {
@@ -525,7 +540,7 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 	if origin.Kind == KindEnvoy {
 		err = l.replyEnvoy(q.Session).Send(ctx, notify.Message{Target: origin.Sender, SourceSession: q.Session, Text: body, InReplyTo: origin.EventID, IdempotencyKey: q.ID})
 	} else {
-		err = l.sendThroughNoRoute(ctx, q, func() error { return l.postOnDispatch(ctx, q, origin, body) })
+		err = l.sendThroughNoRoute(ctx, q, func() error { return l.postRecordedDispatchCallback(ctx, q, origin, body) })
 	}
 	refused := refusedForGood
 	if origin.Direct && origin.AnswerOrigin == nil {
@@ -572,6 +587,29 @@ func (l *Loop) finishRefusal(ctx context.Context, q store.AnswerQuestion, origin
 		return err
 	}
 	return l.move(ctx, &q, store.QuestionDropped, store.QuestionAppended)
+}
+
+func recordsDispatchCallback(origin Origin) bool {
+	return origin.Attempt > 0 && (origin.Kind == KindMessage || origin.Kind == KindMention)
+}
+
+func (l *Loop) postRecordedDispatchCallback(ctx context.Context, q store.AnswerQuestion, origin Origin, body string) error {
+	if !recordsDispatchCallback(origin) {
+		return l.postOnDispatch(ctx, q, origin, body)
+	}
+	admission, err := l.cfg.Store.AdmitAnswerCallback(ctx, q.ID, origin.Attempt, origin.AnswerOrigin != nil)
+	if err != nil {
+		return fmt.Errorf("record answer callback before sending: %w", err)
+	}
+	if err := l.postOnDispatch(ctx, q, origin, body); err != nil {
+		return err
+	}
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := l.cfg.Store.AcknowledgeAnswerCallback(dbCtx, admission); err != nil {
+		return fmt.Errorf("record the answer callback acknowledgement: %w", err)
+	}
+	return nil
 }
 
 func (l *Loop) postOnDispatch(ctx context.Context, q store.AnswerQuestion, origin Origin, body string) error {
