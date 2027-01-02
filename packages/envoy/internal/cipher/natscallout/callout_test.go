@@ -77,6 +77,14 @@ func replicaRefusingBound(n int) replicaOption {
 	return func(rs *replicaSettings) { rs.maxRefusing = n }
 }
 
+func replicaOpenings(n int) replicaOption {
+	return func(rs *replicaSettings) { rs.openings = n }
+}
+
+func replicaOpeningBound(n int) replicaOption {
+	return func(rs *replicaSettings) { rs.maxOpening = n }
+}
+
 func replicaLines(letIn, refused int) replicaOption {
 	return func(rs *replicaSettings) { rs.maxLinesLetIn, rs.maxLinesRefused = letIn, refused }
 }

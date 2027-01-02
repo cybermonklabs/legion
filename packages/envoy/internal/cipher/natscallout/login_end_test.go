@@ -611,7 +611,7 @@ func TestAQueuedLoginCountsItsLifeFromReceipt(t *testing.T) {
 		waited <- dialResult{conn, err}
 	}()
 	testwait.Until(t, "the second request waiting for the slot", func() (int64, bool) {
-		n := service.waiting.Load()
+		n := service.sessions.waiting.Load()
 		return n, n == 1
 	})
 	clock.Advance(time.Second)

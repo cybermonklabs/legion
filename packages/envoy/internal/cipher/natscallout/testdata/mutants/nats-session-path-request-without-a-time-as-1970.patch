@@ -3,7 +3,7 @@
 # must fail: TestTheServiceTakesAHubRequestThatNamesNoTime/without_its_time
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -410,9 +410,7 @@
+@@ -376,9 +376,7 @@
  		ServerTags: claims.Server.Tags,
  		Received:   received.now,
  	}
@@ -11,6 +11,6 @@
 -		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
 -	}
 +	req.IssuedAt = time.Unix(claims.IssuedAt, 0)
- 	kind := credentialKind(req)
+ 	kind, serverXKey := credentialKind(req), msg.Header.Get(serverXKeyHeader)
  	var decision Decision
  	var refused *Refusal

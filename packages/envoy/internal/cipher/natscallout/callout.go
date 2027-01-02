@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -38,16 +39,14 @@ const maxWaiting = 1024
 
 const maxRefusing = 1024
 
+const maxOpening = 2048
+
 const maxCommitting = 1024
 
 // maxRequestBytes bounds a request as it arrives, sealed. nats-server writes a client's name into it
 // twice, and JSON takes up to six bytes for one, so a client with no credential could else send about
 // 1 MiB, and those that the replica holds would fill its memory.
 const maxRequestBytes = 32 << 10
-
-func waitingRefusal(bound int) *Refusal {
-	return refuse(labelWaitingBound, fmt.Sprintf("%d requests already wait for a decision slot on this replica, the most it holds", bound))
-}
 
 const decideBudget = 1500 * time.Millisecond
 
@@ -80,10 +79,11 @@ type Service struct {
 	stopLogin            context.CancelFunc
 	loginStopped         chan struct{}
 	answer               *answerer
-	slots, commits       chan struct{}
+	sessions, services   *room
+	opening              *room
+	commits              chan struct{}
 	clock                clock.Clock
 	wait                 sync.WaitGroup
-	waiting, refusing    atomic.Int64
 	beat                 atomic.Int64
 	done                 chan struct{}
 	beaten, counted      chan struct{}
@@ -95,6 +95,7 @@ type Service struct {
 type replicaSettings struct {
 	tick, bound, budget                     time.Duration
 	maxWaiting, maxRefusing, slots, commits int
+	maxOpening, openings                    int
 	maxLinesLetIn, maxLinesRefused          int
 	holdDelivery                            func()
 	refusalWork                             func()
@@ -105,6 +106,7 @@ func deployed() replicaSettings {
 	return replicaSettings{
 		tick: livenessTick, bound: livenessBound, budget: decideBudget,
 		maxWaiting: maxWaiting, maxRefusing: maxRefusing, slots: concurrentDecisions, commits: maxCommitting,
+		maxOpening: maxOpening, openings: runtime.GOMAXPROCS(0),
 		maxLinesLetIn: maxLinesLetIn, maxLinesRefused: maxLinesRefused,
 	}
 }
@@ -125,14 +127,16 @@ func (s *Service) beatWhileTurning() {
 		case <-ticker.C():
 			ticker.Took()
 		}
-		select {
-		case s.slots <- struct{}{}:
-			<-s.slots
-			s.beat.Store(s.clock.Now().UnixNano())
-			ticker.Next()
-		case <-s.done:
-			return
+		for _, room := range s.rooms() {
+			select {
+			case room.slots <- struct{}{}:
+				<-room.slots
+			case <-s.done:
+				return
+			}
 		}
+		s.beat.Store(s.clock.Now().UnixNano())
+		ticker.Next()
 	}
 }
 
@@ -229,7 +233,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		login:        newLoginStatus(clk.Now()),
 		offered:      offered,
 		loginStopped: make(chan struct{}),
-		slots:        make(chan struct{}, rs.slots),
+		sessions:     newRoom("sessions", rs.slots),
+		services:     newRoom("services", rs.slots),
+		opening:      newRoom("opening", rs.openings),
 		commits:      make(chan struct{}, rs.commits),
 		done:         make(chan struct{}),
 		beaten:       make(chan struct{}),
@@ -278,47 +284,6 @@ func connectError(settings Settings, err error) error {
 // Deps.Clock, bounds the decision and is read beside the hub's own times, and now, on Deps.Now,
 // is the clock a decision writes its expiry on, so it measures what a login has left.
 type receipt struct{ at, now time.Time }
-
-func (s *Service) deliver(msg *nats.Msg) {
-	if s.settings.holdDelivery != nil {
-		s.settings.holdDelivery()
-	}
-	if len(msg.Data) > maxRequestBytes {
-		if s.answer.drops.add(dropTooLarge) {
-			s.answer.drops.note(dropTooLarge, fmt.Sprintf("%d bytes, over the limit of %d", len(msg.Data), maxRequestBytes))
-		}
-		return
-	}
-	received := receipt{at: s.clock.Now(), now: s.answer.deps.now()}
-	if s.waiting.Add(1) <= int64(s.settings.maxWaiting) {
-		turn := &turn{deciding: s.slots, committing: s.commits, ends: received.at.Add(s.settings.budget)}
-		ctx, cancel := s.clock.WithDeadline(context.Background(), turn.ends)
-		s.wait.Add(1)
-		go func() {
-			defer s.wait.Done()
-			defer cancel()
-			defer turn.leave()
-			_ = turn.take(ctx, turn.deciding)
-			s.waiting.Add(-1)
-			s.answer.answer(msg, received, s.answer.decideWithin(ctx, turn))
-		}()
-		return
-	}
-	s.waiting.Add(-1)
-	if s.refusing.Add(1) <= int64(s.settings.maxRefusing) {
-		s.wait.Add(1)
-		go func() {
-			defer s.wait.Done()
-			defer s.refusing.Add(-1)
-			s.answer.answer(msg, received, refuseWith(waitingRefusal(s.settings.maxWaiting)))
-		}()
-		return
-	}
-	s.refusing.Add(-1)
-	if s.answer.drops.add(dropPastBounds) {
-		s.answer.drops.note(dropPastBounds, pastBoundsDetail)
-	}
-}
 
 func (s *Service) Close() {
 	s.closeOnce.Do(s.close)
@@ -397,19 +362,7 @@ func (a *answerer) hubGaveUp(claims *jwt.AuthorizationRequestClaims, received ti
 }
 
 func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
-	serverXKey := msg.Header.Get(serverXKeyHeader)
-	data := msg.Data
-	if serverXKey != "" {
-		opened, err := a.xkey.Open(data, serverXKey)
-		if err != nil {
-			if a.drops.add(dropUnopened) {
-				a.drops.note(dropUnopened, "did not open with the service's curve key: "+err.Error())
-			}
-			return
-		}
-		data = opened
-	}
-	claims, err := jwt.DecodeAuthorizationRequestClaims(string(data))
+	claims, err := jwt.DecodeAuthorizationRequestClaims(string(msg.Data))
 	if err != nil {
 		if a.drops.add(dropUnreadable) {
 			a.drops.note(dropUnreadable, "no authorization request JWT: "+err.Error())
@@ -426,7 +379,7 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	if claims.IssuedAt > 0 {
 		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
 	}
-	kind := credentialKind(req)
+	kind, serverXKey := credentialKind(req), msg.Header.Get(serverXKeyHeader)
 	var decision Decision
 	var refused *Refusal
 	switch {

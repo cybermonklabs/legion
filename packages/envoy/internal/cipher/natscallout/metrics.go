@@ -111,7 +111,7 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 			[]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 1.5, 2}),
 		drops: registry.NewCounter("broker_nats_callout_dropped_total",
 			"Authorization requests the auth service dropped unanswered, whose clients the hub refuses at its own timeout, by reason: "+
-				"past_bounds (the replica already held all it bounds), hub_gave_up (the hub had stopped waiting, by its own clock), "+
+				"past_bounds (the request's room, or the line of those that wait to be unsealed, already held all it bounds), hub_gave_up (the hub had stopped waiting, by its own clock), "+
 				"unopened (not sealed to the service's curve key), not_a_request (no authorization request JWT), pending_limit "+
 				"(dropped by the NATS client on arrival, past the subscription's pending limits, but for the time in which the "+
 				"service leaves a queue) and too_large (over the limit on one request)."),

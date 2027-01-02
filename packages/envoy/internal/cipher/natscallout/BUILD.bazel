@@ -227,6 +227,7 @@ go_library(
         "login.go",
         "metrics.go",
         "placement.go",
+        "queue.go",
         "report.go",
         "scope.go",
         "size.go",

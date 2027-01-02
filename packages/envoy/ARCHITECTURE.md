@@ -6103,7 +6103,20 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A batch locks its rows in the order of table and session, and the clean-ups skip locked rows.
   A new statement that locks several of these rows in one transaction has to do one of the two, or it can end in a deadlock with a batch.
 
-- A sign-in asks for its path and its list only in one of the 64 places for decisions, and for 200 ms a question (`logindb.Ask`).
+- The auth service keeps two rooms of places for its decisions (`natscallout/queue.go`), so that after an outage no service waits behind the sessions that sign in at once.
+  One is for sessions and for whoever brings no credential, the other for services, ClickHouse and the operator.
+  Each has 64 places, 1,024 requests that may wait and 1,024 on their way to a refusal, so a room that somebody fills under a wrong name keeps out its own kind alone.
+  A request is unsealed before it enters a room, since only then the auth service knows who asks.
+  As many are unsealed at once as the process has processors, and 2,048 more may wait for that.
+  The rest is dropped sealed.
+  A request whose time runs out in that wait is unsealed at once, without a place, so that it can be refused with its reason.
+  That wait counts against the time of the decision, so `deliver` takes the time of arrival and never blocks.
+  What is read before the room has no checked signature, so it chooses the room and nothing else.
+  The check comes once the request has its place, or once a full room refuses it, and the decision reads only what was checked.
+  Unsealing asks no database and no other program, and a step that does belongs behind the rooms.
+  The heartbeat takes a place in each room, so a process whose services all hang does not look alive.
+
+- A sign-in asks for its path and its list only in one of the 64 places for the decisions of sessions, and for 200 ms a question (`logindb.Ask`).
   Its write waits for the shared commit outside of them (`logindb.Wait`), as one of at most 1,024, so a disk that stands still holds up neither a service nor a session that writes nothing.
   That wait may take what is left of the decision's 1.5 s, less the 200 ms of a list that is still to come and 100 ms for the answer, and never less than a question may.
   Past the bound a write waits in its place, and for no longer than a question.
