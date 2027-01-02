@@ -647,8 +647,8 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     for (const { method, answer, status } of [
       { method: "reviewArtifact", answer: "v2_reviews", status: 201 },
       { method: "planApprove", answer: "v2_plan_reviews", status: 201 },
-      { method: "requestApproval", answer: "v1_approval_requests_open", status: 201 },
-      { method: "requestApproval", answer: "v1_approval_requests_standing", status: 200 },
+      { method: "requestApproval", answer: "v2_approval_requests_open", status: 201 },
+      { method: "requestApproval", answer: "v2_approval_requests_standing", status: 200 },
     ] as const) {
       const row = CASES.find((written) => written.method === method);
       const body = answers[answer];
