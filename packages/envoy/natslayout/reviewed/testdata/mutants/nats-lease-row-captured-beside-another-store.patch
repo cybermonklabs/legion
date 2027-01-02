@@ -3,10 +3,10 @@
 # must fail: TestEachRowNamesTheAccountsOfItsWriters
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -406,7 +406,7 @@
-     "except": [],
-     "class": "never-joins",
-     "writer_accounts": { "first-hold": ["ROLE", "JETSTREAM"], "containment": ["ROLE", "ROLELEASES"] },
+@@ -427,7 +427,7 @@
+       "first-hold": ["ROLE", "JETSTREAM"],
+       "containment": ["ROLE", "ROLELEASES"]
+     },
 -    "capture_account": { "first-hold": "JETSTREAM", "containment": "ROLELEASES" }
 +    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
    },
