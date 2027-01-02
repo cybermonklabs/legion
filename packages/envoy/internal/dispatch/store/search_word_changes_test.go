@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,6 +105,40 @@ func TestAPassOfTheSearchWordChangesWaitsForItsTurn(t *testing.T) {
 	}
 	requirePass("the oldest change is due", SearchWordChangesBatch+1, 0, time.Hour)
 	requireWordCount(t, store, "WORDA", "alpha", SearchWordChangesBatch+1)
+}
+
+// TestApplySearchWordChangesTakesEveryOpenRowWhateverItsAge: the rows are as old as the database's clock
+// says, and that clock stands still in the build of a seeded snapshot. The rows here lie an hour ahead of
+// it, more than one transaction takes, and the call adds them all.
+func TestApplySearchWordChangesTakesEveryOpenRowWhateverItsAge(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := openTestStore(t)
+	seedWordCountProjects(t, store, "WORDA")
+	const rows = 2*SearchWordChangesBatch + 1
+	seedSearchItemsExec(t, store, "changes that are not old yet", `
+		insert into search_word_changes (project_key, items, removed, words, changes, added_at)
+		select 'WORDA', 1, 0, '{alpha}', '{1}', now() + interval '1 hour' from generate_series(1, $1::int)`, rows)
+	applyWordCountChanges(t, store)
+	var open int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from search_word_changes`).Scan(&open); err != nil || open != 0 {
+		t.Errorf("after the call %d changes are open (%v), want none", open, err)
+	}
+	requireWordCount(t, store, "WORDA", "alpha", rows)
+}
+
+// TestApplySearchWordChangesFailsWhereAPassTakesNothing: a pass that takes no row while one is open is an
+// error, and neither an end nor a loop.
+func TestApplySearchWordChangesFailsWhereAPassTakesNothing(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	seedWordCountProjects(t, store, "WORDA")
+	writeWordCountRows(t, store, wordCountRow{"issue", "WORDA-1", "WORDA", "alpha"})
+	seedSearchItemsExec(t, store, "a pass that takes nothing", `
+		create or replace function public.search_word_changes_apply(p_most integer) returns integer language sql as 'select 0'`)
+	if err := store.ApplySearchWordChanges(testwait.Context(t)); err == nil || !strings.Contains(err.Error(), "is still open") {
+		t.Errorf("the call answered %v, want an error that says that a change is still open", err)
+	}
 }
 
 func TestAWalksBatchWaitsForAPassWithoutTheSearchItemsLock(t *testing.T) {

@@ -626,8 +626,12 @@ The triggers on `search_items` and the walk call `search_word_counts_add`, which
 `search_word_changes_apply` adds such rows to the totals in `search_word_counts` and `search_word_projects` and deletes them (migration `20270102060000_search_word_changes`).
 The worker calls it in a loop of its own beside the search items worker, so no text waits for it, and `Store.DrainSearchItemsQueue` calls it after it took rows.
 Until that pass, about ten seconds, the count of a word that the totals already hold is off by the open rows; a word that they do not hold yet is counted in `search_items` itself (`relatedTermSetOf`), so a new item is found by its new words at once.
+`Store.ApplySearchWordChanges` adds every row that was open as it began, by the rows' ids.
+It does not go by their age, because the build of a seeded test database runs PostgreSQL with a clock that stands still.
 Do not add changes to the totals in a writer's own transaction: a frequent word's total then gets a new version with each batch, PostgreSQL can remove none of them while any transaction holds an old snapshot, such as a dump or a build of an index, and each later batch reads through all of them.
-Whatever passes, recounts or takes a project off the list takes the lock `dispatch-search-word-changes` first and the search items lock second, so that it waits for a pass without holding up the writers.
+Whatever passes, walks, recounts or takes a project off the list takes the lock `dispatch-search-word-changes`.
+An ordinary pass takes it alone.
+The walk, a recount and a pass that finds a count below zero take the search items lock second, so that they wait for a pass without holding up the writers.
 While no worker of this release runs, the open rows gather and the totals stand still, and so they do after a rollback to a release from before the pass.
 On the way back to such a release, go in this order:
 

@@ -5714,7 +5714,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A count that the totals do hold can be too high or too low by the changes that are still open.
   No total is too high by more than the sum of `removed` over the project's open changes, and `searchTotalFilledSQL`, which must not take a word for more rows than it has, takes that sum off.
   The counts follow a write when the search items worker takes it, and a total follows it with the next pass: they weigh the words a check searches by, and the number of a project's items chooses how a search reads its one keyword list (`keywordListPath`), and a word that stands in enough of them gives that list's search its total (`searchTotalFilledSQL`), so no answer names or returns an item from them.
-  Whatever adds changes to the totals or sets a project's totals back takes the pass's lock (`dispatch-search-word-changes`) first and the search items lock second, and a recount deletes the project's open changes in the same transaction: a pass that had read them would otherwise count the same rows a second time.
+  Whatever adds changes to the totals or sets a project's totals back takes the pass's lock (`dispatch-search-word-changes`), and an ordinary pass takes it alone.
+  The walk, a recount and a pass that finds a count below zero take the search items lock too, and the pass's lock first.
+  A recount deletes the project's open changes in the same transaction: a pass that had read them would otherwise count the same rows a second time.
 
 - With `DISPATCH_MEANING_VECTOR_ARMS` on and the `meaning_vectors` fill done, the meaning arms of a search, of the related-item check and of its cross-project leg read only the rows of `meaning_vectors` of the projects that their reader may read (`meaningVectorReadProjects`), and walk only graphs of one project and one kind (`store.MeaningGraphKinds`), so a row the reader may not read changes no meaning result.
   The default partition holds the vectors of several projects, each private project's among them: no arm walks it, and each exact read of it names the project keys.
