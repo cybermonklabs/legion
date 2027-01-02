@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/signkey"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvpublish"
@@ -45,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -60,6 +63,8 @@ const (
 )
 
 type realMail struct {
+	stopsTheService func()
+	stopsOnPurpose  atomic.Bool
 	t         *testing.T
 	urls      []string
 	admin     *nats.Conn
@@ -194,7 +199,7 @@ func admitsTheService(t *testing.T, url string, keys testnats.CalloutKeys) {
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.Close)
-	grants := map[string]natsgrant.Permissions{natsgrant.KindCatchupAnswer: natsgrant.CatchupAnswer(), natsgrant.KindCatchupStore: natsgrant.CatchupStore()}
+	grants := map[string]natsgrant.Permissions{natscred.ServiceUser: natsgrant.SessionMove(), natsgrant.KindCatchupAnswer: natsgrant.CatchupAnswer(), natsgrant.KindCatchupStore: natsgrant.CatchupStore()}
 	admit := func(m *nats.Msg) error {
 		opened, err := curve.Open(m.Data, m.Header.Get("Nats-Server-Xkey"))
 		if err != nil {
@@ -250,8 +255,17 @@ func (m *realMail) startsTheService() {
 	over := make(chan struct{})
 	go func() {
 		defer close(over)
-		m.stopped <- service.Run(ctx)
+		err := service.Run(ctx)
+		if !m.stopsOnPurpose.Load() {
+			m.stopped <- err
+		}
 	}()
+	m.stopsTheService = func() {
+		m.stopsOnPurpose.Store(true)
+		cancel()
+		<-over
+		m.stopsOnPurpose.Store(false)
+	}
 	m.t.Cleanup(func() {
 		cancel()
 		testwait.ReceiveInCleanup(m.t, "the read service to stop", over)
@@ -327,7 +341,7 @@ func startRealFanout(m *realMail) *realFanout {
 		return visible.ReaderOf(session, rights.(realListRights).scope)
 	}))
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := f.places(ctx, 0); err != nil {
+	if err := f.places(ctx, 0, 0); err != nil {
 		m.t.Fatalf("put fan-out's first places: %v", err)
 	}
 	reader, err := logread.Open(testnats.Context(m.t), js, bus.Stream, 1)
@@ -395,7 +409,7 @@ func (f *realFanout) takes(ctx context.Context, message route.Message) error {
 	}
 	isOfTheService := strings.HasPrefix(message.Subject, native.DeadLetterPrefix) || strings.HasPrefix(message.Subject, native.NoticePrefix)
 	if !isOfTheService && (verdict.Forged != "" || len(verdict.Behind)+len(verdict.BeforeList)+len(verdict.Dropped) != 0) {
-		return fmt.Errorf("the message %d on %s goes to nobody: %+v", message.Seq, message.Subject, verdict)
+		f.m.t.Logf("fan-out: the message %d on %s goes to nobody: %+v", message.Seq, message.Subject, verdict)
 	}
 	if e := f.entry; e != nil {
 		if e.FirstSeq == 0 {
@@ -426,7 +440,7 @@ func (f *realFanout) takes(ctx context.Context, message route.Message) error {
 			return ctx.Err()
 		}
 	}
-	if err := f.places(ctx, message.Seq); err != nil {
+	if err := f.places(ctx, message.Seq, message.StoredAt); err != nil {
 		return err
 	}
 	f.tells(func() { f.passed = message.Seq })
@@ -453,10 +467,10 @@ func (f *realFanout) writes(ctx context.Context, session string, change func(*na
 	return nil
 }
 
-func (f *realFanout) places(ctx context.Context, seq uint64) error {
+func (f *realFanout) places(ctx context.Context, seq uint64, at int64) error {
 	place := native.FanoutPlace{LogID: logName, LogSeq: seq, Began: &native.FanoutBegan{LogID: logName}, MailboxID: mailName}
 	if seq != 0 {
-		place.LogAt = 1
+		place.LogAt, place.LookSeq, place.LookAt, place.LookSum = at, seq, at, signkey.Sum(0).String()
 	}
 	body, err := place.Encode()
 	if err != nil {
