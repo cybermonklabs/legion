@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -33,11 +34,37 @@ type hubService struct {
 	programRecords               string
 	environment                  func(natsURLs []string, tokenFile string) ([]core.Object, error)
 
+	user, livePath string
+	maximumPercent int
+	moreTokens     []hubServiceToken
+	volumes        []string
+	parts          func(region pulumi.StringOutput) pulumi.Output
+	policies       func(ctx *pulumi.Context, region pulumi.StringOutput, invoke pulumi.InvokeOption) []hubServicePolicy
+
 	clusterArn, securityGroupId, alarmTopicArn, boundary pulumi.StringInput
 	subnetIds                                            pulumi.StringArrayInput
 	region, iamPath, namePrefix                          string
 	baseTags                                             map[string]string
 	logRetentionDays                                     *int
+}
+
+type hubServiceToken struct{ input, container, dir, audience string }
+
+func (t hubServiceToken) file() string { return t.dir + "/token" }
+
+type hubServicePolicy struct {
+	suffix   string
+	document pulumi.StringInput
+}
+
+type hubServiceParts struct {
+	environment, mounts []core.Object
+	first               []hubServiceContainer
+}
+
+type hubServiceContainer struct {
+	name, image string
+	more        core.Object
 }
 
 type hubServiceMade struct {
@@ -48,8 +75,10 @@ func (s hubService) validate(name string) error {
 	if !dispatchImageShape.MatchString(s.image) {
 		return core.InputErrorf("image", "image must be pinned by digest, in the form <repository>@sha256:<64 hex>")
 	}
-	if err := checkListenerAudience("natsAudience", s.audience); err != nil {
-		return err
+	for _, token := range s.tokens() {
+		if err := checkListenerAudience(token.input, token.audience); err != nil {
+			return err
+		}
 	}
 	for _, input := range []struct {
 		name string
@@ -125,9 +154,25 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 	if err != nil {
 		return none, err
 	}
-	mint, err := newInlinePolicy(ctx, name+"-task-mint-role-tokens", taskRole.Name, pulumi.String(awsRoleTokenPolicy(s.audience)), child)
-	if err != nil {
-		return none, err
+	var audiences, volumes []string
+	for _, token := range s.tokens() {
+		audiences, volumes = append(audiences, token.audience), append(volumes, token.container)
+	}
+	if s.programRecords != "" {
+		volumes = append(volumes, s.recordsContainer())
+	}
+	region := resolveRegion(ctx, s.region, pulumi.Parent(comp))
+	policies := []hubServicePolicy{{suffix: "-task-mint-role-tokens", document: pulumi.String(awsRoleTokenPolicy(audiences...))}}
+	if s.policies != nil {
+		policies = append(policies, s.policies(ctx, region, pulumi.Parent(comp))...)
+	}
+	waits := []pulumi.Resource{attachment}
+	for _, policy := range policies {
+		made, err := newInlinePolicy(ctx, name+policy.suffix, taskRole.Name, policy.document, child)
+		if err != nil {
+			return none, err
+		}
+		waits = append(waits, made)
 	}
 	logs, err := newLogGroup(ctx, name+"-log-group", "/ecs/"+physical, orInt(s.logRetentionDays, defaultLogRetentionDays), tags, child)
 	if err != nil {
@@ -136,23 +181,19 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 
 	taskArgs := fargateTask{
 		family: physical, cpu: s.cpu, memory: s.memory, executionRoleArn: execution.Arn, taskRoleArn: taskRole.Arn, tags: tags,
-		containerDefinitions: pulumi.All(s.natsUrls.ToStringArrayOutput(), logs.Name, resolveRegion(ctx, s.region, pulumi.Parent(comp))).
-			ApplyT(func(v []any) (string, error) {
-				return s.containers(v[0].([]string), v[1].(string), v[2].(string))
-			}).(pulumi.StringOutput),
+		containerDefinitions: pulumi.All(s.partsOf(region), logs.Name, region).ApplyT(func(v []any) string {
+			return s.containers(v[0].(hubServiceParts), v[1].(string), v[2].(string))
+		}).(pulumi.StringOutput),
 	}.args()
-	taskArgs.Volumes = scratchVolumes(s.tokenContainer())
-	if s.programRecords != "" {
-		taskArgs.Volumes = scratchVolumes(s.tokenContainer(), s.recordsContainer())
-	}
-	task, err := ecs.NewTaskDefinition(ctx, name+"-task", taskArgs, withOpts(child, pulumi.DependsOn([]pulumi.Resource{attachment, mint}))...)
+	taskArgs.Volumes = scratchVolumes(append(volumes, s.volumes...)...)
+	task, err := ecs.NewTaskDefinition(ctx, name+"-task", taskArgs, withOpts(child, pulumi.DependsOn(waits))...)
 	if err != nil {
 		return none, err
 	}
 	service, err := ecs.NewService(ctx, name+"-service", &ecs.ServiceArgs{
 		Cluster: s.clusterArn, TaskDefinition: task.Arn, DesiredCount: pulumi.Int(s.tasks), LaunchType: pulumi.String("FARGATE"),
 		AvailabilityZoneRebalancing: pulumi.String("DISABLED"),
-		DeploymentMaximumPercent:    pulumi.Int(oneMoreTask(s.tasks)), DeploymentMinimumHealthyPercent: pulumi.Int(100),
+		DeploymentMaximumPercent:    pulumi.Int(cmp.Or(s.maximumPercent, oneMoreTask(s.tasks))), DeploymentMinimumHealthyPercent: pulumi.Int(100),
 		DeploymentCircuitBreaker: ecs.ServiceDeploymentCircuitBreakerArgs{Enable: pulumi.Bool(true), Rollback: pulumi.Bool(true)},
 		WaitForSteadyState:       pulumi.Bool(true),
 		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
@@ -184,7 +225,9 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 
 func oneMoreTask(tasks int) int { return 100 + (100+tasks-1)/tasks }
 
-func (s hubService) tokenContainer() string { return s.container + "-nats-token" }
+func (s hubService) tokens() []hubServiceToken {
+	return append([]hubServiceToken{{"natsAudience", s.container + "-nats-token", hubServiceTokenDir, s.audience}}, s.moreTokens...)
+}
 
 func (s hubService) recordsContainer() string { return s.container + "-program-records" }
 
@@ -196,30 +239,62 @@ func checkProgramRecords(text string) error {
 	return nil
 }
 
-func (s hubService) containers(natsURLs []string, logGroup, region string) (string, error) {
-	if len(natsURLs) == 0 {
-		return "", core.InputErrorf("natsUrls", "natsUrls needs at least one URL")
+func (s hubService) partsOf(region pulumi.StringOutput) pulumi.Output {
+	if s.parts != nil {
+		return s.parts(region)
 	}
-	if err := core.CheckTokenURLs("natsUrls", natsURLs); err != nil {
-		return "", err
+	return s.natsUrls.ToStringArrayOutput().ApplyT(func(natsURLs []string) (hubServiceParts, error) {
+		if len(natsURLs) == 0 {
+			return hubServiceParts{}, core.InputErrorf("natsUrls", "natsUrls needs at least one URL")
+		}
+		if err := core.CheckTokenURLs("natsUrls", natsURLs); err != nil {
+			return hubServiceParts{}, err
+		}
+		env, err := s.environment(natsURLs, hubServiceTokenFile)
+		return hubServiceParts{environment: env}, err
+	})
+}
+
+func (s hubService) containers(parts hubServiceParts, logGroup, region string) string {
+	var mounts, needs, others []core.Object
+	need := func(container, condition string) {
+		needs = append(needs, core.Object{{Key: "containerName", Value: container}, {Key: "condition", Value: condition}})
 	}
-	env, err := s.environment(natsURLs, hubServiceTokenFile)
-	if err != nil {
-		return "", err
+	for _, token := range s.tokens() {
+		mounts = append(mounts, mountAt(token.container, token.dir, true))
+		need(token.container, "HEALTHY")
+		others = append(others, append(awsRoleTokenWriter(s.image, region, logGroup, token.container, token.dir, token.audience, true),
+			core.Field{Key: "healthCheck", Value: core.Object{
+				{Key: "command", Value: []string{"CMD-SHELL", "test -s " + token.file()}},
+				{Key: "interval", Value: 5}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 10}, {Key: "startPeriod", Value: 60},
+			}}))
 	}
-	mounts := []core.Object{mountAt(s.tokenContainer(), hubServiceTokenDir, true)}
-	needs := []core.Object{{{Key: "containerName", Value: s.tokenContainer()}, {Key: "condition", Value: "HEALTHY"}}}
+	first := parts.first
 	if s.programRecords != "" {
 		mounts = append(mounts, mountAt(s.recordsContainer(), programRecordsDir, true))
-		needs = append(needs, core.Object{{Key: "containerName", Value: s.recordsContainer()}, {Key: "condition", Value: "SUCCESS"}})
+		first = append([]hubServiceContainer{{s.recordsContainer(), s.image, core.Object{
+			{Key: "user", Value: "0"},
+			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
+			{Key: "command", Value: []string{writeProgramRecords}},
+			{Key: "environment", Value: []core.Object{environment("PROGRAM_RECORDS", s.programRecords)}},
+			{Key: "mountPoints", Value: []core.Object{mountAt(s.recordsContainer(), programRecordsDir, false)}},
+		}}}, first...)
+	}
+	for _, container := range first {
+		need(container.name, "SUCCESS")
+		others = append(others, append(append(core.Object{
+			{Key: "name", Value: container.name},
+			{Key: "image", Value: container.image},
+			{Key: "essential", Value: false},
+		}, container.more...), core.Field{Key: "logConfiguration", Value: awslogs(logGroup, region, container.name)}))
 	}
 	service := core.Object{
 		{Key: "name", Value: s.container},
 		{Key: "image", Value: s.image},
 		{Key: "essential", Value: true},
 		{Key: "entryPoint", Value: []string{"/usr/local/bin/" + s.program}},
-		{Key: "environment", Value: env},
-		{Key: "mountPoints", Value: mounts},
+		{Key: "environment", Value: parts.environment},
+		{Key: "mountPoints", Value: append(mounts, parts.mounts...)},
 		{Key: "dependsOn", Value: needs},
 		{Key: "healthCheck", Value: core.Object{
 			{Key: "command", Value: []string{"CMD-SHELL", s.health()}},
@@ -230,35 +305,19 @@ func (s hubService) containers(natsURLs []string, logGroup, region string) (stri
 	if s.stopSeconds != 0 {
 		service = append(service, core.Field{Key: "stopTimeout", Value: s.stopSeconds})
 	}
-	writer := append(awsRoleTokenWriter(s.image, region, logGroup, s.tokenContainer(), hubServiceTokenDir, s.audience, true),
-		core.Field{Key: "healthCheck", Value: core.Object{
-			{Key: "command", Value: []string{"CMD-SHELL", "test -s " + hubServiceTokenFile}},
-			{Key: "interval", Value: 5}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 10}, {Key: "startPeriod", Value: 60},
-		}})
-	containers := []core.Object{service, writer}
-	if s.programRecords != "" {
-		containers = append(containers, core.Object{
-			{Key: "name", Value: s.recordsContainer()},
-			{Key: "image", Value: s.image},
-			{Key: "essential", Value: false},
-			{Key: "user", Value: "0"},
-			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-			{Key: "command", Value: []string{writeProgramRecords}},
-			{Key: "environment", Value: []core.Object{environment("PROGRAM_RECORDS", s.programRecords)}},
-			{Key: "mountPoints", Value: []core.Object{mountAt(s.recordsContainer(), programRecordsDir, false)}},
-			{Key: "logConfiguration", Value: awslogs(logGroup, region, s.recordsContainer())},
-		})
+	if s.user != "" {
+		service = append(service, core.Field{Key: "user", Value: s.user})
 	}
-	return core.PyJSON(containers, core.PyJSONOptions{EnsureASCII: true}), nil
+	return core.PyJSON(append([]core.Object{service}, others...), core.PyJSONOptions{EnsureASCII: true})
 }
 
 func (s hubService) health() string {
 	return fmt.Sprintf(`u=http://127.0.0.1:%d; `+
-		`if [ -e /tmp/has-served ]; then curl -sf "$u/healthz" || exit 1; exit 0; fi; `+
+		`if [ -e /tmp/has-served ]; then curl -sf "$u%s" || exit 1; exit 0; fi; `+
 		`curl -sf "$u/readyz" || { rm -f /tmp/ready-since; exit 1; }; `+
 		`[ -e /tmp/ready-since ] || date +%%s > /tmp/ready-since; `+
 		`[ $(($(date +%%s) - $(cat /tmp/ready-since))) -ge %d ] || exit 1; `+
-		`touch /tmp/has-served`, s.healthPort, s.settleSeconds)
+		`touch /tmp/has-served`, s.healthPort, cmp.Or(s.livePath, "/healthz"), s.settleSeconds)
 }
 
 func environmentOf(settings []string) []core.Object {
