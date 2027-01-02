@@ -4,6 +4,7 @@ go_library(
     name = "commentcmd",
     srcs = [
         "add.go",
+        "agent_route.go",
         "comment_create.go",
         "comment_create_run.go",
         "comment_reply.go",
@@ -26,6 +27,7 @@ go_library(
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/posts",
+        "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/advice",
         "//packages/envoy/internal/dispatchcli/docref",
