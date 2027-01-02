@@ -60,10 +60,10 @@ func (rig *budgetRig) oldestPassBegan(ago time.Duration) {
 			passShare.Key).Scan(&oldest, &now); err != nil {
 			return err
 		}
-		if err := githubsend.GiveBack(ctx, tx, oldest, passShare); err != nil {
+		if err := githubsend.GiveBack(ctx, tx, lockSendShares, oldest, passShare); err != nil {
 			return err
 		}
-		return githubsend.Count(ctx, tx, now.Add(-ago), passShare)
+		return githubsend.Count(ctx, tx, lockSendShares, now.Add(-ago), passShare)
 	}); err != nil {
 		rig.t.Fatal(err)
 	}
