@@ -129,8 +129,8 @@ type laneState struct {
 const uncoveredReceipts = `ci_receipt_uncovered where repo = lower(asked.repo) and head_sha = asked.sha`
 
 // receiptsOwedBeforeDeliverySettlement is what ci_receipt_uncovered holds of asked without the
-// delivery's settlement in another copy stream incarnation (its form of 20270101091002, before
-// 20270102010810): a receipt whose delivery an answer in another incarnation settled is still owed
+// delivery's settlement in another copy stream incarnation (its form of 20270102090002, before
+// 20270102101721): a receipt whose delivery an answer in another incarnation settled is still owed
 // here. Only the status backfill's paging set reads it (ReadStatusBackfillContexts), so a settled
 // receipt still hides its context from that set, and the backfill pages no further for the context
 // than it did before the settlement.

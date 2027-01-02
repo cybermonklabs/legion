@@ -1,9 +1,9 @@
 -- ci_receipt_uncovered leaves out a receipt row whose delivery an answer settled in another copy
--- stream incarnation: a row marked so (delivery_settled_at, 20270102010809), and a row of a delivery
+-- stream incarnation: a row marked so (delivery_settled_at, 20270102101720), and a row of a delivery
 -- whose row of the same object in another incarnation is answered by an answer that a receipt of the
 -- row's status version takes (cievents.receiptTakesAnswer), which a build before this one answers
 -- without the mark during the roll. It keeps the columns, the holds and its caller's privileges and
--- row policies of its form in 20270101091002 (security_invoker). The change waits for the open reads
+-- row policies of its form in 20270102090002 (security_invoker). The change waits for the open reads
 -- of the view, and later reads wait behind it, so a try gives up after three seconds and the runner
 -- tries again.
 set local lock_timeout = '3s';

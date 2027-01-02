@@ -300,7 +300,7 @@ func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
 
 // An answered receipt row in one copy stream epoch settles the same delivery's receipt of the same status
 // context in another epoch where its answer proves that receipt's status version, as finishReceipt's
-// version rule reads an answer (ci_receipt_uncovered, 20270102010810). At 72 hours the prune takes the
+// version rule reads an answer (ci_receipt_uncovered, 20270102101721). At 72 hours the prune takes the
 // answers and the receipts they settle, and keeps each receipt no answer settles: an older answer, a lower
 // id in the same second, another context.
 // Mutants: the view's other-epoch clause dropped (all six receipts of epoch 1 owed; fails); an answer of
