@@ -2,8 +2,10 @@ kind: Fixed
 body: |-
   A service login through the auth service's NATS callout whose token read fails now sends the hub nothing, and the
   connection attempt ends with the read's error. Before, it sent the service's user with an empty password, which a
-  hub with no authorization admitted. A service token file is now opened without blocking at each read, and a path
-  that is then no regular file, such as a named pipe put in its place, fails that read at once.
+  hub with no authorization admitted. Each connection keeps the outcome of its own read, so a read that succeeds on
+  one connection does not let another connection's failed login through. A service token file is now opened without
+  waiting at each read: a path that is then no regular file, such as a named pipe put in its place, or a file of more
+  than 64 KiB fails that read at once. A read from a file system that stops answering can still wait.
 time: 2027-01-02T12:24:52Z
 custom:
   Issue: INFRA-10530
