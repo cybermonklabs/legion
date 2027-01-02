@@ -28,11 +28,12 @@ var (
 	ErrFilters = errors.New("keyset: the page token was made with another query")
 )
 
-// Page is the page that a request asks for: at most Limit rows from behind the place After, which is nil on
-// the first page.
+// Page is the page that a request asks for: at most Limit rows from behind the place After, or, where After
+// is nil, from behind the first Offset rows.
 type Page struct {
-	Limit int
-	After Place
+	Limit  int
+	Offset int
+	After  Place
 
 	order Order
 	path  string
@@ -55,6 +56,9 @@ func Open(order Order, path string, query url.Values, limit int) (Page, error) {
 	return page, err
 }
 
+// Order is the order that the page was opened in.
+func (p Page) Order() Order { return p.order }
+
 // Fetch is how many rows the list's query reads for the page: one more than it answers, which shows that
 // another page follows.
 func (p Page) Fetch() int {
@@ -74,21 +78,26 @@ func Cut[T any](page Page, rows []T, place func(T) Place) ([]T, *string) {
 		return rows, nil
 	}
 	rows = rows[:page.Limit]
-	next := page.next(place(rows[page.Limit-1]))
-	return rows, &next
+	return rows, page.Next(place(rows[page.Limit-1]), true)
 }
 
 // Sort answers as Cut does for a list whose rows Go sorts. The rows are all rows of the list, in any order.
 // It sorts them in place.
 func Sort[T any](page Page, rows []T, place func(T) Place) ([]T, *string) {
 	slices.SortFunc(rows, func(a, b T) int { return page.order.Compare(place(a), place(b)) })
+	first := min(page.Offset, len(rows))
 	if page.After != nil {
-		rows = rows[sort.Search(len(rows), func(at int) bool { return page.order.Compare(place(rows[at]), page.After) > 0 }):]
+		first = sort.Search(len(rows), func(at int) bool { return page.order.Compare(place(rows[at]), page.After) > 0 })
 	}
+	rows = rows[first:]
 	return Cut(page, rows[:min(len(rows), page.Fetch())], place)
 }
 
-func (p Page) next(last Place) string {
+// Next is the address of the page behind the row at last, or nil where no row follows or the page holds none.
+func (p Page) Next(last Place, follows bool) *string {
+	if !follows || p.Limit == 0 {
+		return nil
+	}
 	var address strings.Builder
 	address.WriteString(p.path)
 	address.WriteByte('?')
@@ -99,7 +108,8 @@ func (p Page) next(last Place) string {
 	address.WriteString(tokenKey)
 	address.WriteByte('=')
 	address.WriteString(p.token(last))
-	return address.String()
+	next := address.String()
+	return &next
 }
 
 const (

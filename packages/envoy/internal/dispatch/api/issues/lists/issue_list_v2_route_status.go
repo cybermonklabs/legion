@@ -23,14 +23,6 @@ type v2IssueRouteCandidate struct {
 
 func placeOfCandidate(candidate v2IssueRouteCandidate) keyset.Place { return candidate.place }
 
-func cutRouteCandidates(window keyset.Page, offset int, kept []v2IssueRouteCandidate) ([]v2IssueRouteCandidate, *string) {
-	if window.After != nil {
-		return keyset.Sort(window, kept, placeOfCandidate)
-	}
-	rest := kept[min(offset, len(kept)):]
-	return keyset.Cut(window, rest[:min(window.Fetch(), len(rest))], placeOfCandidate)
-}
-
 func scanIssueRouteCandidatesV2(ctx context.Context, q core.Queryer, listQuery string, arguments []any, order v2Order) ([]v2IssueRouteCandidate, error) {
 	rows, err := q.Query(ctx, listQuery, arguments...)
 	if err != nil {
@@ -61,6 +53,37 @@ func (s *Server) ReadListingRoster(ctx context.Context, routeStatus string) (cor
 		return core.RouteRosterOrUnknown(ctx, roster, err), nil
 	}
 	return roster, err
+}
+
+// listingRoster is the listener's answer for one issue list, which takes it before its snapshot begins: a snapshot holds
+// a connection, so no call to the listener may wait inside it. Which agents the reader sees is read in the snapshot.
+type listingRoster struct {
+	roster    core.RouteRoster
+	err       error
+	orUnknown bool
+}
+
+func (s *Server) takeListingRoster(ctx context.Context, routeStatus string) *listingRoster {
+	taken := &listingRoster{orUnknown: routeStatus == "" || routeStatus == model.RouteUnknown}
+	roster, err := s.ReadRouteRosterOnArrival(ctx)
+	taken.err = taken.keep(ctx, roster, err)
+	return taken
+}
+
+func (taken *listingRoster) keep(ctx context.Context, roster core.RouteRoster, err error) error {
+	if taken.orUnknown {
+		roster, err = core.RouteRosterOrUnknown(ctx, roster, err), nil
+	}
+	taken.roster = roster
+	return err
+}
+
+func (s *Server) seeListingAgentsIn(ctx context.Context, tx pgx.Tx, taken *listingRoster, routeStatus string) error {
+	if routeStatus == "" {
+		return nil
+	}
+	roster, err := s.SeeEveryAgentIn(ctx, tx, taken.roster)
+	return taken.keep(ctx, roster, err)
 }
 
 func ListingRosterJudges(roster core.RouteRoster, err error, routeStatus string) bool {
@@ -118,27 +141,25 @@ func routeCandidateKeys(candidates []v2IssueRouteCandidate) []string {
 }
 
 func (s *Server) readRouteStatusPage(
-	w http.ResponseWriter, r *http.Request, routeStatus string, fetched *core.RouteRoster, fetchErr error,
+	w http.ResponseWriter, r *http.Request, routeStatus string, taken *listingRoster,
 	inSnapshot func(ctx context.Context, read func(tx pgx.Tx) error) error,
+	viewerOf func(tx pgx.Tx) (context.Context, error),
 	candidatesOf func(tx pgx.Tx) ([]v2IssueRouteCandidate, error),
 	page func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster core.RouteRoster) ([]issueListItemV2, error),
 ) ([]issueListItemV2, bool) {
 	ctx := r.Context()
-	var roster core.RouteRoster
-	var rosterErr error
-	if fetched != nil {
-		roster, rosterErr = *fetched, fetchErr
-	} else {
-		roster, rosterErr = s.ReadListingRoster(ctx, routeStatus)
-	}
-	judges := ListingRosterJudges(roster, rosterErr, routeStatus)
+	judges := ListingRosterJudges(taken.roster, taken.err, routeStatus)
 	if !judges && ctx.Err() != nil {
-		s.AdmitListingRoster(w, r, roster, rosterErr, routeStatus)
+		s.AdmitListingRoster(w, r, taken.roster, taken.err, routeStatus)
 		return nil, false
 	}
 	var items []issueListItemV2
 	unjudged := false
 	err := inSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, err := viewerOf(tx)
+		if err != nil {
+			return err
+		}
 		candidates, err := candidatesOf(tx)
 		if err != nil {
 			return err
@@ -147,20 +168,18 @@ func (s *Server) readRouteStatusPage(
 			unjudged = true
 			return nil
 		}
-		items, err = page(tx, candidates, roster)
-		return err
+		if items, err = page(tx, candidates, taken.roster); err != nil {
+			return err
+		}
+		return s.enrichIssueListV2(ctx, tx, items, taken)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil, false
 	}
 	if unjudged {
-		s.AdmitListingRoster(w, r, roster, rosterErr, routeStatus)
+		s.AdmitListingRoster(w, r, taken.roster, taken.err, routeStatus)
 		return nil, false
-	}
-	now := s.Clock().Now()
-	for i := range items {
-		roster.Judge(&items[i].IssueSummary, now)
 	}
 	return items, true
 }

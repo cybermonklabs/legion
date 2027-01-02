@@ -20,12 +20,12 @@ func refuseListingFilterAtCut(w http.ResponseWriter, r *http.Request) bool {
 		apiform.RefuseAtCut(r, "pinned", "the pins of a person keeps no history, so a listing at a past time cannot filter by pinned"))
 }
 
-func (s *Server) issueSummariesAtTheCut(ctx context.Context, issues []*displaymodel.IssueSummary, at func(index int) string) error {
+func issueSummariesAtTheCut(ctx context.Context, q core.Queryer, issues []*displaymodel.IssueSummary, at func(index int) string) error {
 	keys := make([]string, len(issues))
 	for index, issue := range issues {
 		keys[index] = issue.Key
 	}
-	tasks, err := apiissues.Of(s.Server).TasksAtTheCut(ctx, keys)
+	tasks, err := apiissues.TasksAtTheCut(ctx, q, keys)
 	if err != nil {
 		return err
 	}

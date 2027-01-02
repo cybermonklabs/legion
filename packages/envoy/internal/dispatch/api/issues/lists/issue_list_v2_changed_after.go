@@ -12,16 +12,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 )
 
-func newChangedAfterPageV2(items []issueListItemV2, query core.PageQuery, through int64, complete bool) IssueListPageV2 {
+func newChangedAfterPageV2(items []issueListItemV2, page keyset.Page, through int64, complete bool) IssueListPageV2 {
 	if items == nil {
 		items = []issueListItemV2{}
 	}
 	return IssueListPageV2{
-		LogPage:         core.LogPage[issueListItemV2]{Items: items, Limit: query.Limit, Offset: query.Offset},
+		LogPage:         core.LogPage[issueListItemV2]{Items: items, Limit: page.Limit, Offset: page.Offset},
 		ChangedThrough:  &through,
 		ChangedComplete: &complete,
 	}
@@ -221,11 +221,11 @@ func changedAfterCursor(examined, largest, horizon int64) (through int64, comple
 }
 
 func (s *Server) writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, items []issueListItemV2, through int64, complete bool) {
-	var link string
+	var next string
 	if !complete {
-		link = changedAfterNextLink(r, through)
+		next = changedAfterNextTarget(r, through)
 	}
-	s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete), read.include, link)
+	s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete), read.include, next)
 }
 
 func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {
@@ -235,19 +235,21 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if cursor >= horizon || (read.filters.Key && len(read.keys) == 0) || read.noProjectSeen {
+	if cursor >= horizon || read.keys != nil && len(read.keys) == 0 {
 		s.writeChangedAfterPageV2(w, r, read, nil, horizon, true)
 		return
 	}
-	if !read.filters.Ancestor && !read.filters.Key && len(read.projects) == 1 {
-		read.filters.ProjectScan = true
-	}
-	examinedText, err := v2IssueListText(v2IssueListTextKey{filters: read.filters, examined: true})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if read.taken == nil {
+		read.taken = s.takeListingRoster(ctx, read.routeStatus)
 	}
 	readExamined := func(tx pgx.Tx) (through int64, complete bool, err error) {
+		if read.holdsNothing() {
+			return horizon, true, nil
+		}
+		examinedText, err := v2IssueListText(v2IssueListTextKey{filters: read.filters, examined: true})
+		if err != nil {
+			return 0, false, err
+		}
 		var examined, largest int64
 		if err := tx.QueryRow(ctx, examinedText, read.examinedArguments(cursor, horizon)...).Scan(&examined, &largest); err != nil {
 			return 0, false, err
@@ -262,45 +264,48 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		var complete bool
 		err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			var err error
-			if ctx, _, err = read.snapshotViewer(r, tx); err != nil {
+			if ctx, _, err = read.snapshotViewer(s, r, tx); err != nil {
 				return err
 			}
-			text, err := read.text(false)
-			if err != nil {
-				return err
-			}
-			if items, err = scanIssueSummariesV2(ctx, tx, text, read.arguments(false, cursor, horizon)); err != nil {
-				return err
-			}
-			if err := s.addListedIssueFields(ctx, tx, items, apiissues.IssueListIncludes{CheckIn: read.include.CheckIn}); err != nil {
-				return err
+			if !read.holdsNothing() {
+				text, err := read.text(false)
+				if err != nil {
+					return err
+				}
+				if items, err = scanIssueSummariesV2(ctx, tx, text, read.arguments(false, cursor, horizon)); err != nil {
+					return err
+				}
 			}
 			if len(items) == read.page.Limit {
 				through = *items[len(items)-1].LastEventID
 				complete = through >= horizon
-				return nil
+			} else if through, complete, err = readExamined(tx); err != nil {
+				return err
 			}
-			through, complete, err = readExamined(tx)
-			return err
+			if err := s.addListedIssueFields(ctx, tx, items, read.include); err != nil {
+				return err
+			}
+			return s.enrichIssueListV2(ctx, tx, items, read.taken)
 		})
-		if err == nil {
-			err = s.enrichIssueListV2(ctx, items, read.known)
-		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.writeChangedAfterPageV2(w, r, read, items, through, complete)
+		s.writeChangedAfterPageV2(w, r.WithContext(ctx), read, items, through, complete)
 		return
 	}
 
 	var through int64
 	var complete bool
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
-		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.taken, s.Deps.Store.Pool.InSnapshot,
+		func(tx pgx.Tx) (context.Context, error) {
 			var err error
-			if ctx, _, err = read.snapshotViewer(r, tx); err != nil {
-				return nil, err
+			ctx, _, err = read.snapshotViewer(s, r, tx)
+			return ctx, err
+		},
+		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+			if read.holdsNothing() {
+				return nil, nil
 			}
 			routesText, err := read.text(true)
 			if err != nil {
@@ -329,10 +334,10 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 				position[candidate.key] = index
 			}
 			slices.SortFunc(items, func(a, b issueListItemV2) int { return position[a.Key] - position[b.Key] })
-			return items, s.addListedIssueFields(ctx, tx, items, apiissues.IssueListIncludes{CheckIn: read.include.CheckIn})
+			return items, s.addListedIssueFields(ctx, tx, items, read.include)
 		})
 	if !ok {
 		return
 	}
-	s.writeChangedAfterPageV2(w, r, read, items, through, complete)
+	s.writeChangedAfterPageV2(w, r.WithContext(ctx), read, items, through, complete)
 }

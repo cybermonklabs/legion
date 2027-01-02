@@ -339,6 +339,13 @@ func TestTheNextPageKeepsTheQueryAndTakesAnotherLimit(t *testing.T) {
 	if none, next := keyset.Sort(open(t, order, address, 0), slices.Clone(rows), place); len(none) != 0 || next != nil {
 		t.Errorf("limit=0 answers %v, next %v", none, next)
 	}
+	behind := open(t, order, path, 2)
+	for offset, want := range map[int][]int64{2: {3, 4}, 3: {4, 5}, 4: {5}, 9: {}} {
+		behind.Offset = offset
+		if got, next := keyset.Sort(behind, slices.Clone(rows), place); !slices.Equal(got, want) || (next != nil) != (offset == 2) {
+			t.Errorf("the page behind the first %d rows is %v, next %v, want %v", offset, got, next, want)
+		}
+	}
 }
 
 func TestAPageWithNoRowsIsEmptyAndNotNil(t *testing.T) {
