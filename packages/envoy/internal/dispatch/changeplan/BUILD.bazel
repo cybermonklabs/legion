@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "changeplan",
     srcs = [
@@ -20,7 +22,9 @@ go_library(
         "options.go",
         "planner.go",
         "reads.go",
+        "scripted_testhooks.go",
         "targets.go",
+        "testhooks.go",
         "unsaid.go",
         "values.go",
         "wants.go",
@@ -53,7 +57,6 @@ go_test(
         "copied_test.go",
         "edits_test.go",
         "empty_test.go",
-        "export_test.go",
         "filing_test.go",
         "lens_records_test.go",
         "line_test.go",
@@ -61,15 +64,11 @@ go_test(
         "messages_test.go",
         "operations_test.go",
         "planner_test.go",
-        "reader_test.go",
         "reads_test.go",
-        "records_walk_test.go",
         "references_test.go",
         "requests_test.go",
-        "route_order_test.go",
         "session_test.go",
         "turns_test.go",
-        "walk_test.go",
         "wants_test.go",
         "writer_test.go",
     ],
@@ -80,7 +79,6 @@ go_test(
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/question",
-        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/goingapi",
     ],
 )

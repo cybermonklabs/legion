@@ -1,4 +1,6 @@
-package changeplan_test
+//go:build testhooks
+
+package going_test
 
 import (
 	"encoding/json"
