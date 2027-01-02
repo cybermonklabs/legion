@@ -2,7 +2,6 @@ package workflowstore
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,56 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const activeClaimPlansStatement = `
-	select n.id, n.attributes->'` + claimPlanKind + `'
-	from workflow_nodes n
-	where n.kind = '` + claimPlanKind + `' and n.id = any($1)
-		and not exists (
-			select 1 from workflow_tuples t join workflow_nodes p on p.kind = t.from_kind and p.id = t.from_id
-			where t.to_kind = '` + KindIssue + `' and t.to_id = n.id and t.kind = '` + RelationPartOf + `'
-				and t.from_kind = '` + KindPlan + `' and t.asserted
-		)`
-
-func scanActiveClaimPlans(rows pgx.Rows) (map[string]ClaimPlan, error) {
-	plans := make(map[string]ClaimPlan)
-	for rows.Next() {
-		var key string
-		var raw []byte
-		if err := rows.Scan(&key, &raw); err != nil {
-			return nil, err
-		}
-		var plan ClaimPlan
-		if err := json.Unmarshal(raw, &plan); err != nil {
-			return nil, err
-		}
-		plans[key] = plan
-	}
-	return plans, rows.Err()
-}
-
-func ReadActiveClaimPlans(ctx context.Context, q store.Queryer, issues []string) (map[string]ClaimPlan, error) {
-	rows, err := q.Query(ctx, activeClaimPlansStatement, issues)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanActiveClaimPlans(rows)
-}
-
-func QueueClaimProgress(batch *pgx.Batch, issue string, progress *model.IssueProgress) {
-	batch.Queue(activeClaimPlansStatement, []string{issue}).Query(func(rows pgx.Rows) error {
-		plans, err := scanActiveClaimPlans(rows)
-		if plan, present := plans[issue]; present {
-			progress.ClaimSteps = new(plan.stepProgress())
-		}
-		return err
-	})
-}
-
-func (plan ClaimPlan) stepProgress() model.ProgressCount {
+// StepProgress counts the recorded steps that still belong to the outline.
+func (plan ClaimPlan) StepProgress() model.ProgressCount {
 	var count model.ProgressCount
 	for _, task := range plan.Tasks {
 		for _, step := range plan.StepsOf(task) {

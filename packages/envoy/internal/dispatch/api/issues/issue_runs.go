@@ -212,11 +212,9 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 		}
 		return read, nil
 	}
-	if len(versions) == 0 {
-		read.ClaimTasks, err = readClaimPlanStepTasks(ctx, tx, key)
-		if err != nil {
-			return IssueRuns{}, err
-		}
+	read.ClaimTasks, err = readClaimPlanStepTasks(ctx, tx, key)
+	if err != nil {
+		return IssueRuns{}, err
 	}
 	if viewer.Restricted {
 		return read, nil

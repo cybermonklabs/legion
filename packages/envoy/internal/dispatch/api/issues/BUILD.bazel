@@ -25,6 +25,7 @@ go_library(
         "broker_token.go",
         "check_in_writes.go",
         "check_ins.go",
+        "claim_plan_reads.go",
         "claim_plan_writer.go",
         "claim_steps.go",
         "close_checks.go",
