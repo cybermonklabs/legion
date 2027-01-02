@@ -3,7 +3,10 @@
 package delivery
 
 import (
+	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -70,6 +73,10 @@ type MergeBotStagingLeftV2ForTest = mergeBotStagingLeftV2
 type MergeBotStagingsV2ForTest = mergeBotStagingsV2
 
 var MergeBotTellBodyForTest = mergeBotTellBody
+
+func MergeBotTellerRepairReadForTest(v *MergeBotTeller) *func(context.Context, pgx.Tx) error {
+	return &v.testHooks.repairRead
+}
 
 var MergeGroupMembersForTest = mergeGroupMembers
 

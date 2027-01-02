@@ -929,9 +929,12 @@ request has no such merger, or its session does not hold the role, the agent is 
 latest launch of the newest work attempt whose report names the pull request at the head that left.
 A launch that ended, retired or had its scope ended is no agent. Dispatch ties a report to the pull
 request by its GitHub IDs where the pull request has them, and by its repository and number only
-where it has none. Where no agent is known, the comment has no delivery. Where the issue's task
-records cannot be read, the bot still writes the comment, with no delivery; where the read also
-leaves the transaction unusable, the bot writes nothing and tries again in its next pass. A
+where it has none. Where no agent is known, the comment has no delivery. Where the read of the
+issue's task records fails in a way that a later read can pass (a cancel or a deadline, a lost
+connection, a rolled-back transaction, too few resources, an operator's stop, a lock it could not
+get or a transaction timeout), the bot writes nothing and tries again in its next pass, and so it
+does where the read leaves the transaction unusable. Where the records cannot be read for any other
+cause, such as a record it cannot decode, the bot still writes the comment, with no delivery. A
 departure after which the bot tests the same head again, or the head waits for another pull
 request, has no delivery: `not_ready`, `cancelled_three_times`, `stalled`, `layer_below_left` and
 `from_fork`. A comment of a stage-mode group, or on a staging that started or ended in stage mode,

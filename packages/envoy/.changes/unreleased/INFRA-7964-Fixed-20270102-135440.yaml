@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When the merge bot cannot read the agents of a pull request that left a land-mode staging because of a cancel, a deadline, a lost connection, a rolled-back transaction, too few resources, an operator's stop, a lock it could not get or a transaction timeout, it no longer writes the departure comment without a delivery. It writes nothing and tries again in its next pass, so the agent gets the steer. A read that fails for another cause, such as a record it cannot decode, still writes the comment with no delivery.
+time: 2027-01-02T13:54:40Z
+custom:
+  Issue: INFRA-7964

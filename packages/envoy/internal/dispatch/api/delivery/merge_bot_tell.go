@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -27,7 +28,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-type MergeBotTeller struct{ s *core.Server }
+type MergeBotTeller struct {
+	s         *core.Server
+	testHooks mergeBotTellerTestHooks
+}
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
@@ -92,10 +96,13 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 			}
 			if mode == mergebot.ModeLand && ran == mergebot.ModeLand && mergeBotRepairs(left) {
 				readErr, lostErr := documentkit.ReadOnSavepoint(ctx, tx, func(read pgx.Tx) (err error) {
+					if err = t.testHooks.beforeRepairRead(ctx, read); err != nil {
+						return err
+					}
 					session, err = mergeBotRepairSession(ctx, read, left)
 					return err
 				})
-				if lostErr != nil {
+				if lostErr != nil || mergeBotReadPasses(readErr) {
 					return errors.Join(readErr, lostErr)
 				}
 				if readErr != nil {
@@ -179,6 +186,13 @@ func mergeBotRepairSession(ctx context.Context, tx pgx.Tx, left mergebot.Staging
 		}
 	}
 	return agents.Reporter, nil
+}
+
+func mergeBotReadPasses(err error) bool {
+	state := store.ReadSQLState(err)
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		state.ConnectionException() || state.TransactionRollback() || state.InsufficientResources() ||
+		state.OperatorIntervention() || state.Is(pgerrcode.LockNotAvailable, store.TransactionTimeout)
 }
 
 func mergeBotTellBody(left mergebot.StagingLeft, mode, commit, session string) (string, error) {
