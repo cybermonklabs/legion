@@ -11,7 +11,8 @@ type passedCall struct {
 
 // PassedOn is the context of a call that a listener passed on, since it goes to no listener again. The function says
 // after the call whether a listener serves the group by now, and by which number of the group's record. The listener
-// that passed the call on then has to read that record again.
+// that passed the call on then has to read that record again. The list of holders is no such call: a listener asks for it
+// in its own name, and a page says itself who serves each group.
 func PassedOn(ctx context.Context) (context.Context, func() (number uint64, changed bool)) {
 	call := &passedCall{}
 	return context.WithValue(ctx, passedKey{}, call), func() (uint64, bool) { return call.number, call.changed }

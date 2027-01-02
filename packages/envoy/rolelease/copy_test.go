@@ -296,6 +296,11 @@ func TestWhatASenderIsToldOfAnEnd(t *testing.T) {
 			t.Errorf("a %s without a session is told %+v", from.Kind, n)
 		}
 	}
+	for _, reason := range []string{rolelease.EndConfirmed, "", "a reason of a later release"} {
+		if n, told := rolelease.NoticeOf(copyOf(t, message(fromSession)), reason); told {
+			t.Errorf("a message that ended with %q tells its sender %+v", reason, n)
+		}
+	}
 }
 
 func TestAWordForWhoCanReadTheTextDecidesNothing(t *testing.T) {
@@ -328,7 +333,7 @@ func TestAWordForWhoCanReadTheTextDecidesNothing(t *testing.T) {
 
 func TestAnOutcomeTellsTheSenderAsItsCopyDoes(t *testing.T) {
 	for _, from := range []rolelease.Sender{fromSession, fromDispatch, fromDaemon, fromOperator, fromUnnamed, {Kind: rolelease.CallerOperator, Principal: "sam", Session: "s7"}} {
-		for _, reason := range []string{rolelease.EndExpired, rolelease.EndRefused} {
+		for _, reason := range []string{rolelease.EndExpired, rolelease.EndRefused, rolelease.EndConfirmed} {
 			c := copyOf(t, message(from))
 			want, told := rolelease.NoticeOf(c, reason)
 			if got, tells := c.Sent("key", "source").Notice(reason); got != want || tells != told {
