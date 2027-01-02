@@ -50,7 +50,9 @@ test("each PATCH under /api/v2 reads a key", () => {
   expect(
     patches.filter(
       ({ parameters }) =>
-        !parameters.some(({ in: place, name }) => place === "header" && name === IDEMPOTENCY_KEY_HEADER)
+        !parameters.some(
+          ({ in: place, name }) => place === "header" && name === IDEMPOTENCY_KEY_HEADER
+        )
     )
   ).toEqual([]);
 });

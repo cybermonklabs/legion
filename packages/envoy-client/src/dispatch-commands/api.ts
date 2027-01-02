@@ -161,9 +161,7 @@ const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTI
       method,
       pattern: entry.write,
       commands: ["config"],
-      ...(entry.write === PROJECT_WRITE
-        ? { fieldsNoCommandWrites: READ_ONLY_PROJECT_FIELDS }
-        : {}),
+      ...(entry.write === PROJECT_WRITE ? { fieldsNoCommandWrites: READ_ONLY_PROJECT_FIELDS } : {}),
     }));
   }
 );

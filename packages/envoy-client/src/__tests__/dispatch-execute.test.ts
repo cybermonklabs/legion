@@ -6046,10 +6046,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect(result.text).toBe([createdIssueLines, architectureComponentsGuidance].join("\n"));
-      expect(requests).toEqual([
-        "POST /api/v2/issues",
-        "GET /api/v2/projects/LEGION",
-      ]);
+      expect(requests).toEqual(["POST /api/v2/issues", "GET /api/v2/projects/LEGION"]);
     }
   );
 
@@ -6088,10 +6085,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toContain(architectureComponentsGuidance);
-    expect(requests).toEqual([
-      "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION",
-    ]);
+    expect(requests).toEqual(["POST /api/v2/issues", "GET /api/v2/projects/LEGION"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -6128,10 +6122,7 @@ describe("executeDispatchTool", () => {
     );
 
     expect(result.text).toBe(createdIssueLines);
-    expect(requests).toEqual([
-      "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION",
-    ]);
+    expect(requests).toEqual(["POST /api/v2/issues", "GET /api/v2/projects/LEGION"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -6147,10 +6138,7 @@ describe("executeDispatchTool", () => {
         "Could not check whether project LEGION has an architecture model: PROJECT_NOT_FOUND: project not found. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.",
       ].join("\n")
     );
-    expect(requests).toEqual([
-      "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION",
-    ]);
+    expect(requests).toEqual(["POST /api/v2/issues", "GET /api/v2/projects/LEGION"]);
   });
 
   test("does not guide a child whose live component attachment comes from its parent", async () => {
@@ -6177,10 +6165,7 @@ describe("executeDispatchTool", () => {
     );
 
     expect(result.text).toBe([createdIssueLines, architectureComponentsGuidance].join("\n"));
-    expect(requests).toEqual([
-      "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION",
-    ]);
+    expect(requests).toEqual(["POST /api/v2/issues", "GET /api/v2/projects/LEGION"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -6191,10 +6176,7 @@ describe("executeDispatchTool", () => {
     );
 
     expect(result.text).toBe([createdIssueLines, architectureSourceUnavailableGuidance].join("\n"));
-    expect(requests).toEqual([
-      "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION",
-    ]);
+    expect(requests).toEqual(["POST /api/v2/issues", "GET /api/v2/projects/LEGION"]);
   });
 
   test("does not fetch an architecture source for a new issue with a live direct attachment", async () => {
