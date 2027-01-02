@@ -137,6 +137,7 @@ class RunnerTest(unittest.TestCase):
         receipt = self.verify("CACHED_RESULT", "absent")
         self.assertEqual((receipt["commands"][0]["cached_locally"], receipt["commands"][0]["cached_remotely"]),
                          ([True], [False]))
+        self.assertEqual([case["end"] for case in receipt["cases"]], ["cached", "fail"])
 
     def test_a_remotely_cached_control_result_does_not_count(self):
         self.proof()
@@ -144,44 +145,24 @@ class RunnerTest(unittest.TestCase):
         receipt = self.verify("CACHED_RESULT", "absent")
         self.assertEqual([(command["cached_locally"], command["cached_remotely"]) for command in receipt["commands"]],
                          [([False], [False]), ([False], [True])])
+        self.assertEqual([case["end"] for case in receipt["cases"]], ["pass", "cached"])
+        self.assertIsNone(receipt["faults"][0]["first_failing_line"])
 
-    def test_whole_target_after_check_does_not_fail_a_filtered_treatment(self):
-        self.proof()
-        self.output("base", "FAILED", PASS + "database-skips-check: usage\n" + AFTER_CHECK + "05:38:01 Test duration: 6s\n", 3)
-        receipt = self.verify()
-        self.assertEqual(receipt["commands"][0]["after_check"],
-                         {"check": "packages/envoy/scripts/database_skips_check", "status": 1})
-        self.assertEqual([case.get("after_check") for case in receipt["cases"]],
-                         ["packages/envoy/scripts/database_skips_check", None])
-
-    def test_after_check_line_does_not_excuse_any_other_red_run(self):
+    def test_a_wrapper_line_in_the_log_never_passes_a_red_target(self):
         named = "=== RUN   TestProof\n--- PASS: TestProof (0.00s)\n"
         planted = {
+            "after-check failed": (named + "PASS\ndatabase-skips-check: usage\n" + AFTER_CHECK, {}, "TARGET_RED"),
+            "line written by the test": (named + "PASS\nTestMain: failed after a passed case\n" + AFTER_CHECK, {}, "TARGET_RED"),
             "no case": ("testing: warning: no tests to run\nPASS\n" + AFTER_CHECK, {}, "ABSENT"),
             "failing inner": (named + "=== RUN   TestOther\n--- FAIL: TestOther (0.00s)\nFAIL\n" + AFTER_CHECK, {}, "TARGET_RED"),
-            "TestMain failure": (named + AFTER_CHECK + "PASS\nTestMain: SQL change was rejected\n", {}, "TARGET_RED"),
             "crash": (named + "PASS\npanic: close of closed channel\n" + AFTER_CHECK, {}, "TARGET_RED"),
-            "another target": (named + "PASS\n" + AFTER_CHECK.replace("/graph/graph_test/", "/other/graph_test/"), {}, "TARGET_RED"),
-            "two lines": (named + "PASS\n" + AFTER_CHECK * 2, {}, "TARGET_RED"),
             "incomplete": (named + "PASS\n" + AFTER_CHECK, {"finished": 1}, "TREATMENT_RED"),
         }
         self.proof()
         for name, (log, fields, reason) in planted.items():
             with self.subTest(name):
                 self.output("base", "FAILED", log, 3, planted=fields)
-                receipt = self.verify(reason, "absent" if reason == "ABSENT" else "failed")
-                self.assertFalse([case for case in receipt["cases"] if "after_check" in case])
-
-    def test_after_check_rule_leaves_controls_as_they_were(self):
-        self.proof()
-        self.output("fault", "FAILED", PASS + AFTER_CHECK, 3)
-        self.verify("CONTROL_CRASH")
-        self.map(self.row(), self.row("control_case", subtests="fault"), complete=True)
-        self.output("base", "FAILED", "=== RUN   TestProof\n=== RUN   TestProof/fault\n--- PASS: TestProof (0.00s)\n"
-                    "    --- PASS: TestProof/fault (0.00s)\nPASS\n" + AFTER_CHECK, 3)
-        receipt = self.verify("TARGET_RED")
-        self.assertIn("(baseline)", receipt["detail"])
-        self.assertIn("TestProof/fault", receipt["detail"])
+                self.verify(reason, "absent" if reason == "ABSENT" else "failed")
 
     def test_unmapped(self):
         self.verify("UNMAPPED", "absent")
@@ -318,9 +299,19 @@ class RunnerTest(unittest.TestCase):
         run = self.invoke("probe", "--checks", "example,another", "--part", "1", "--parts", "1", "--out", str(out))
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         receipt = json.loads((out / "unfinished-1.json").read_text())
-        self.assertEqual(receipt["counts"], {"pass": 2, "fail": 0, "skip": 0, "absent": 0})
+        self.assertEqual(receipt["counts"], {"pass": 2, "fail": 0, "skip": 0, "absent": 0, "cached": 0})
         self.assertEqual(len(receipt["commands"]), 1)
         self.assertIn("--test_arg=-test.run=^(TestProof|TestSecond)$", receipt["commands"][0]["argv"])
+
+    def test_packed_job_does_not_count_a_cached_result(self):
+        self.map(self.row(subtests="-"), check="example")
+        self.output("base", "PASSED", PASS, planted={"result": {"executionInfo": {"cachedRemotely": True}}})
+        out = self.root / "out"
+        run = self.invoke("probe", "--checks", "example", "--part", "1", "--parts", "1", "--out", str(out))
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        receipt = json.loads((out / "unfinished-1.json").read_text())
+        self.assertEqual((receipt["outcome"], receipt["counts"]["cached"], receipt["counts"]["pass"]), ("absent", 1, 0))
+        self.assertEqual([target["reason"] for target in receipt["red_targets"]], ["CACHED_RESULT"])
 
 
 if __name__ == "__main__":
