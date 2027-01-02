@@ -71,9 +71,11 @@ func (read SingleRead) carriedBy(given url.Values) bool {
 }
 
 // ReferenceReadRoutesV2 are the reads under /api/v2 that GET /api/v2/reference-reads takes besides
-// ReferenceReadRoutes.
+// ReferenceReadRoutes. A route stands once for each query that makes a read of it a single read.
 var ReferenceReadRoutesV2 = []SingleRead{
 	{Route: "GET /api/v2/agents/{session_id}/artifacts", Query: "slug={slug}"},
+	{Route: "GET /api/v2/artifacts", Query: "agent={session_id}&slug={slug}"},
+	{Route: "GET /api/v2/artifacts", Query: "project={key}&issue=none&slug={slug}"},
 	{Route: "GET /api/v2/asks/{id}"},
 	{Route: "GET /api/v2/asks", Query: "source={source}"},
 	{Route: "GET /api/v2/comments/{id}"},
@@ -95,15 +97,11 @@ func ReferenceReadNames() []string {
 	return names
 }
 
-func singleReadOf(route string) (SingleRead, bool) {
-	if slices.Contains(ReferenceReadRoutes, route) {
-		return SingleRead{Route: route}, true
-	}
-	index := slices.IndexFunc(ReferenceReadRoutesV2, func(read SingleRead) bool { return read.Route == route })
-	if index < 0 {
-		return SingleRead{}, false
-	}
-	return ReferenceReadRoutesV2[index], true
+func takesRead(route string, query url.Values) bool {
+	return slices.Contains(ReferenceReadRoutes, route) ||
+		slices.ContainsFunc(ReferenceReadRoutesV2, func(read SingleRead) bool {
+			return read.Route == route && read.carriedBy(query)
+		})
 }
 
 const referenceReadsAtOnce = 6
@@ -205,7 +203,7 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 		sub.Header.Del(header)
 	}
 	_, pattern := mux.Handler(sub)
-	if single, taken := singleReadOf(pattern); !taken || !single.carriedBy(target.Query()) {
+	if !takesRead(pattern, target.Query()) {
 		return nil, "", referenceReadRefusal(r, read)
 	}
 	return sub, strings.TrimPrefix(pattern, http.MethodGet+" "), nil

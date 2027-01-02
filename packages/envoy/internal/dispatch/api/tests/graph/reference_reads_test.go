@@ -118,6 +118,10 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 		status int
 	}{
 		{"/api/v2/agents/" + apitest.AgentSession + "/artifacts?slug=" + agentFile, http.StatusOK},
+		{"/api/v2/artifacts?agent=" + apitest.AgentSession + "&slug=" + agentFile, http.StatusOK},
+		{"/api/v2/artifacts?project=CORE&issue=none&slug=" + document.Slug, http.StatusOK},
+		{"/api/v2/artifacts?project=CORE&issue=none&include_deleted=true&slug=" + deletedDocument.Slug, http.StatusOK},
+		{"/api/v2/artifacts?project=NONE&issue=none&slug=" + document.Slug, http.StatusNotFound},
 		{"/api/v2/asks/" + ask, http.StatusOK},
 		{"/api/v2/comments/" + comment.ID, http.StatusOK},
 		{"/api/v2/messages/" + message.ID, http.StatusOK},
@@ -173,6 +177,34 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 	}
 }
 
+func TestAProjectsDocumentByNameAnswersEachCallerInAReadOfSeveralAsAlone(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateReferenceAPIProject(t, handler, "HUSH")
+	document := testserver.CreateProjectDocument(t, handler, "HUSH", "Launch notes", "# Launch notes\n")
+	testserver.MakeProjectPrivate(t, database, deps, "HUSH")
+
+	named := "/api/v2/artifacts?project=HUSH&issue=none&include_deleted=true&slug=" + document.Slug
+	for login, status := range map[string]int{"alice": http.StatusOK, "bob": http.StatusNotFound} {
+		alone := apitest.DispatchRequest(t, handler, http.MethodGet, named, nil, login)
+		several := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ReferenceReadsOf("v2", named), nil, login)
+		apitest.RequireTaken(t, "the read of several records", several, http.StatusOK)
+		members := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, several).Items
+		if len(members) != 1 {
+			t.Fatalf("%s is answered %d members, want one: %s", login, len(members), several.Body.String())
+		}
+		if alone.Code != status || members[0].Status != status {
+			t.Errorf("%s is answered %d alone and %d in the read of several, want %d", login, alone.Code, members[0].Status, status)
+		}
+		if got, want := withoutStatementTime(compactJSON(t, members[0].Body)), withoutStatementTime(compactJSON(t, alone.Body.Bytes())); got != want {
+			t.Errorf("%s is answered\n%s\nin the read of several, and alone\n%s", login, got, want)
+		}
+		if held := strings.Contains(several.Body.String(), document.ID); held != (status == http.StatusOK) {
+			t.Errorf("the answer to %s holds the document's id: %t, want %t", login, held, status == http.StatusOK)
+		}
+	}
+}
+
 func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.BlockIndexHandler(t)
@@ -196,6 +228,14 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 		"/api/v2/asks?source=",
 		"/api/v2/agents/"+apitest.AgentSession+"/artifacts",
 		"/api/v2/agents/"+apitest.AgentSession+"/artifacts?slug=",
+		"/api/v2/artifacts",
+		"/api/v2/artifacts?slug=design-notes",
+		"/api/v2/artifacts?agent="+apitest.AgentSession,
+		"/api/v2/artifacts?agent="+apitest.AgentSession+"&slug=",
+		"/api/v2/artifacts?project=CORE&slug=design-notes",
+		"/api/v2/artifacts?project=CORE&issue=none",
+		"/api/v2/artifacts?project=CORE&issue=none&slug=",
+		"/api/v2/artifacts?issue="+issue.Key+"&slug=spec",
 		"/api/v2/projects/CORE/artifacts",
 		"/api/v2/projects/CORE/artifacts?slug=design-notes",
 		"/api/v2/projects/CORE/artifacts?issue=none",
