@@ -221,7 +221,7 @@ func (w *workflowRuntime) checkRootArchitectStart(ctx context.Context, issue rec
 	}
 	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue.Key)
 	olderWire := dispatch.NoRouteAtV2(err)
-	if err != nil && !olderWire {
+	if err != nil {
 		return fmt.Errorf("read Dispatch eligibility before starting the architect of %s: %w: %w", issue.Key, supervise.ErrLaunchWaits, err)
 	}
 	row, err := w.readPlacementIssue(ctx, issue)
