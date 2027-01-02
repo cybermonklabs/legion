@@ -1724,6 +1724,7 @@ The daemon also does not start with a file that it cannot read, or that has an u
 A value of `environment` can name a variable of the role as `$NAME`, `skills` can also name one of `environment`, and `$$` stands for `$`.
 The roles of a pod share their home directory, and `$XDG_STATE_HOME` is the role's own directory on the pod's volume, so let the program keep its conversations and its skills below that.
 When that volume is gone, the role starts a new conversation.
+Dispatch and Envoy know each conversation by a UUID that Legion gives it, whatever ID the program gives it.
 Legion puts one directory with a `SKILL.md` into the directory of `skills` for each skill of the role.
 
 The program gets its model key from `provider_keys`, or from the shell command in the file that `LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE` names, which is the command of `model_key_command`.

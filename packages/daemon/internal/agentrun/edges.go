@@ -303,6 +303,12 @@ type Forker interface {
 	Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error)
 }
 
+// Translator is a Program that knows a conversation by another ID than Legion does. The runner reads and writes the
+// program through the Process that Translate gives.
+type Translator interface {
+	Translate(Process) Process
+}
+
 // Unmarked is a Program that keeps the runner's ID of a message nowhere, so its conversation shows no message of the
 // runner. The model has the message of a turn once the program sends a word, a thought, a plan or a tool call in that
 // turn, or completes it. No message goes into a turn that runs: nobody could tell whether the model read it.

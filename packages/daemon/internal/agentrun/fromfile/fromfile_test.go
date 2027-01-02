@@ -1,13 +1,19 @@
 package fromfile_test
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"slices"
 	"strings"
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
@@ -106,9 +112,13 @@ func TestTheModelOfTheRoleIsChosenInEachConversation(t *testing.T) {
 			if tc.id != "" {
 				agent.Put(tc.id, "an old message")
 			}
-			of := settings()
+			of, id := onVolume(t), tc.id
+			if id != "" {
+				id = knownAs(t, of, tc.id)
+			}
 			of.Model = tc.model
-			_, err := prepare(t, of).Open(t.Context(), agentruntest.Connect(t, agent), tc.id)
+			program := prepare(t, of)
+			_, err := program.Open(t.Context(), connect(t, program, agent), id)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("Open = %v, want an error with %q", err, tc.want)
 			}
@@ -135,10 +145,125 @@ func TestTheModelOfTheRoleIsChosenInEachConversation(t *testing.T) {
 
 func TestOpenOfAConversationThatTheProgramDoesNotKnow(t *testing.T) {
 	t.Parallel()
-	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
-	if _, err := prepare(t, settings()).Open(t.Context(), agentruntest.Connect(t, agent), conversation); !errors.Is(err, agentrun.ErrConversationGone) {
-		t.Errorf("Open = %v, want ErrConversationGone", err)
+	for name, known := range map[string]bool{"nor does the volume of the role": false, "which the volume of the role names": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+			of, id := onVolume(t), conversation
+			if known {
+				id = knownAs(t, of, conversation)
+			}
+			program := prepare(t, of)
+			if _, err := program.Open(t.Context(), connect(t, program, agent), id); !errors.Is(err, agentrun.ErrConversationGone) {
+				t.Errorf("Open = %v, want ErrConversationGone", err)
+			}
+		})
 	}
+}
+
+func TestLegionKnowsAConversationByAnIDOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const theirs = "20270102_1"
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	agent.Put(theirs, "an old message")
+	of := onVolume(t)
+	ours := knownAs(t, of, theirs)
+	if err := uuid.Validate(ours); err != nil {
+		t.Fatalf("Legion knows the conversation %s as %q: %v", theirs, ours, err)
+	}
+	program := prepare(t, of)
+	session, err := program.Open(t.Context(), connect(t, program, agent), ours)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(session.ID()) != ours {
+		t.Errorf("the open conversation is %s, want %s", session.ID(), ours)
+	}
+	if _, err := session.Prompt(t.Context(), acp.PromptRequest{Prompt: []acp.ContentBlock{acp.TextBlock("Go on.")}}); err != nil {
+		t.Fatal(err)
+	}
+	named := map[string][]string{}
+	for _, request := range agent.Requests() {
+		var asked struct {
+			Session string `json:"sessionId"`
+		}
+		if err := json.Unmarshal(request.Params, &asked); err != nil {
+			t.Fatal(err)
+		}
+		if asked.Session != "" {
+			named[request.Method] = append(named[request.Method], asked.Session)
+		}
+	}
+	for _, method := range []string{acp.AgentMethodSessionLoad, acp.AgentMethodSessionPrompt} {
+		if !slices.Equal(named[method], []string{theirs}) {
+			t.Errorf("%s named %q, want the program's own ID %s", method, named[method], theirs)
+		}
+	}
+}
+
+// onVolume gives the settings of a role whose volume is a directory of the test.
+func onVolume(t *testing.T) fromfile.Settings {
+	t.Helper()
+	of := settings()
+	of.Environment = []string{"PATH=/usr/bin", "XDG_STATE_HOME=" + t.TempDir()}
+	return of
+}
+
+// knownAs gives Legion's ID of the program's conversation, as a run that opened it saved it.
+func knownAs(t *testing.T, of fromfile.Settings, theirs string) string {
+	t.Helper()
+	process := prepare(t, of).Translate(&said{Reader: strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"sessionId":"` + theirs + `"}}` + "\n")})
+	line, err := bufio.NewReader(process).ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer struct {
+		Result struct {
+			Session string `json:"sessionId"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(line, &answer); err != nil {
+		t.Fatal(err)
+	}
+	return answer.Result.Session
+}
+
+// said is a program that says the words of its reader.
+type said struct {
+	agentrun.Process
+	io.Reader
+}
+
+func (s *said) Read(into []byte) (int, error) { return s.Reader.Read(into) }
+
+// piped is a program at the far end of a pipe.
+type piped struct{ net.Conn }
+
+func (piped) Wait() error { return nil }
+
+func (piped) End(context.Context) error { return nil }
+
+// connect connects to the agent through the translation of the program.
+func connect(t *testing.T, program *fromfile.Program, agent *agentruntest.Agent) *acpclient.Conn {
+	t.Helper()
+	near, far := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = agent.Serve(far)
+	}()
+	conn, err := acpclient.Connect(t.Context(), program.Translate(piped{near}), acpclient.Options{
+		Client: acp.Implementation{Name: "legion", Version: "1"}, Handler: agentruntest.Deaf{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close()
+		_ = far.Close()
+		<-done
+	})
+	return conn
 }
 
 func TestEndingOfATurn(t *testing.T) {

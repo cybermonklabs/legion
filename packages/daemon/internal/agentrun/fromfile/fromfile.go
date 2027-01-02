@@ -1,6 +1,6 @@
 // Package fromfile is the agent program that a file of the deployment names: any program that speaks ACP. The package
 // uses what the protocol itself gives and knows nothing of the program beyond the file. The program keeps its own
-// conversations, and says what it can do when it connects.
+// conversations, and says what it can do when it connects. Legion gives each conversation an ID of its own.
 package fromfile
 
 import (
@@ -45,6 +45,7 @@ type Program struct {
 	settings    Settings
 	environment []string
 	skills      string
+	ids         *ids
 	takes       atomic.Pointer[acp.PromptCapabilities]
 }
 
@@ -69,10 +70,19 @@ func Prepare(settings Settings) (*Program, error) {
 	if !filepath.IsAbs(skills) {
 		return nil, fmt.Errorf("the skills of the program's file are in %q, which is no absolute path", skills)
 	}
+	state := shimwire.EnvValue(settings.Environment, "XDG_STATE_HOME")
+	if state == "" {
+		return nil, errors.New("the role has no XDG_STATE_HOME, where the IDs of its conversations are kept")
+	}
+	ids, err := readIDs(filepath.Join(state, conversationsDir))
+	if err != nil {
+		return nil, err
+	}
 	return &Program{
 		settings:    settings,
 		environment: append(environment, file.RoleText+"="+settings.RoleText, launcherwire.SocketVariable+"="+settings.Socket),
 		skills:      skills,
+		ids:         ids,
 	}, nil
 }
 
@@ -125,6 +135,9 @@ func (p *Program) open(ctx context.Context, conn *acpclient.Conn, id string) (*a
 	servers := append([]acp.McpServer{}, p.settings.ToolServers...)
 	if id == "" {
 		return conn.New(ctx, acp.NewSessionRequest{Cwd: p.settings.Directory, McpServers: servers})
+	}
+	if _, known := p.ids.program(id); !known {
+		return nil, fmt.Errorf("%w: the volume of the role keeps no conversation %s", agentrun.ErrConversationGone, id)
 	}
 	session, err := conn.Load(ctx, acp.SessionId(id), acpclient.ReopenRequest{Cwd: p.settings.Directory, McpServers: servers})
 	if errors.Is(err, acpclient.ErrNoSession) {
