@@ -20,7 +20,9 @@ const usage = `agent-roles-client.ts: one call to the agents of the pod that it 
   bun agent-roles-client.ts lines <NOTICES
       the lines that read makes of these notices. It joins no agent
 
-It joins the agent on the socket that Legion's launcher opens for more ACP clients.`;
+It joins the agent on the socket that Legion's launcher opens for more ACP clients, in the directory of the agent's
+home. That is the agent's role, or, for an agent in a free place of the pod, the name of the place or of the task:
+it is what ROLE means above.`;
 
 const space = "dev.theorem.legion";
 const homes = process.env.AGENT_ROLES_HOMES ?? "/var/run/legion/roles/.homes";
