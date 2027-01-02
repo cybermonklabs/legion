@@ -4417,13 +4417,14 @@ describe("a read that gets no answer is asked once more", () => {
     expect(dispatch.asks).toHaveLength(2);
   });
 
-  test("but never where the POST reserves a session's move", async () => {
+  test.each([
+    ["POST", "/api/v2/session-moves"],
+    ["PUT", "/api/internal/session-moves/01a2bc51-bd73-7543-b1ba-33a9a14a88c2"],
+  ] as const)("but never where %s %s reserves a session's move", async (method, path) => {
     const deadlines = holdDeadlines(DISPATCH_TOOL_DEADLINE_MS);
     onTestFinished(deadlines.restore);
     const dispatch = await heldDispatch();
-    const move = dispatch.client
-      .sendRoute("POST", "/api/v2/session-moves", "{}")
-      .catch((error: unknown) => error);
+    const move = dispatch.client.sendRoute(method, path, "{}").catch((error: unknown) => error);
     await dispatch.asked(1);
     expect(dispatch.armed()).toEqual([]);
     deadlines.end();
