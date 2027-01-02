@@ -445,11 +445,7 @@ import {
   joinActorWork,
   watchActorWork,
 } from "../src/actor-work";
-import {
-  AdmissionGate,
-  type AdmissionStatus,
-  serveAdmissionSocket,
-} from "../src/admission-socket";
+import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../src/admission-socket";
 import {
   endsEval,
   PLAN_REREAD_MS,
@@ -8423,8 +8419,7 @@ function installAgentStream(
     const onNative =
       unfinished &&
       stoppedNatively(unfinished, owner).then((messages) => {
-        stop.withdrawn = () =>
-          namesIfAborted(withdrawnAttempts(owner?.seen, withdrawal, messages));
+        stop.withdrawn = () => namesIfAborted(withdrawnAttempts(owner?.seen, withdrawal, messages));
       });
     const taking = [...pendingInputsIn({ owner })].filter(
       (input) => input.state === "reserved" && input.takeEnded === undefined
@@ -12195,7 +12190,10 @@ function installSessionLifecycle(
       logger.warn(text);
       notify(context, text, "warning");
     };
-    if (needsOperatorNotice(error)) return warnOperator(line(messageFor(error)));
+    if (needsOperatorNotice(error)) {
+      warnOperator(line(messageFor(error)));
+      return;
+    }
     if (error instanceof RegistrationError && error.cause instanceof NoRelaySubjectError) {
       const pass = vars.passFailure;
       if (pass === undefined || pass.sessionID !== vars.sessionID) {
@@ -12302,9 +12300,15 @@ function installSessionLifecycle(
     notifyAskNudgeProblems({ notify, askNudge, askNudgeState, askNudgeEnvironmentError, context });
     if (roleTopics.error !== undefined) notify(context, `envoy: ${roleTopics.error}`, "warning");
     if (!inbound) return;
+    const session = context.sessionManager.getSessionId();
     const releasing = Promise.withResolvers<boolean>();
     const registering = registerAtStart(context, () => releasing.resolve(false));
-    if (await Promise.race([registering.then(() => true), releasing.promise])) return;
+    try {
+      if (await Promise.race([registering.then(() => true), releasing.promise])) return;
+    } finally {
+      if (!vars.shuttingDown && context.sessionManager.getSessionId() === session)
+        later.cardWake.resumed(context, session);
+    }
     void registering.catch((error: unknown) =>
       logger.warn("envoy: the start's registration failed after the start ended", {
         error: messageFor(error),
@@ -12355,6 +12359,7 @@ function installSessionLifecycle(
       continuedBy(host)
     );
     if (!inbound) return;
+    if (reason === "resume") cardWake.resumed(context, host);
     const { session } = registrations.visit();
     const releasing = Promise.withResolvers<void>();
     let released = false;

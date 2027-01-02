@@ -185,7 +185,7 @@ func TestARegistrationGivesARoleOfTheServiceBackWhosePrivateProjectItsTokenDoesN
 		call func(r *sidesRig, t *testing.T, path string, fields map[string]any) *httptest.ResponseRecorder
 	}{
 		{"a token of another project", func(r *sidesRig, t *testing.T, path string, fields map[string]any) *httptest.ResponseRecorder {
-			return r.claimRole(t, r.signedIn(t, sidesHolder, "INFRA"), path, fields)
+			return r.claimRole(t, signSidesSession(t, r.broker, r.caller.JKT(), sidesHolder, sidesPerson, "", "INFRA"), path, fields)
 		}},
 		{"the shared token", func(r *sidesRig, t *testing.T, path string, fields map[string]any) *httptest.ResponseRecorder {
 			body, err := json.Marshal(fields)
@@ -302,7 +302,7 @@ func TestASessionThatADamagedRowRefusesAndRenewsGivesItsPrivateRoleBack(t *testi
 			private, public := rig.takes(t, first, sidesHolder, sidesPrivate), rig.takes(t, first, sidesHolder, sidesRole)
 			rig.makePrivate(t, "PRIV")
 			owner := rig.register(t, sidesOther, "epoch-1", "PRIV")
-			token := rig.signedIn(t, sidesHolder, row.after...)
+			token := signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, "", row.after...)
 			rig.startsBesideADamagedRow(t, server, sidesHolder)
 
 			registers := func() { rig.renewsThoughRefused(t, token) }
@@ -400,7 +400,7 @@ func newPrivatelyHeldRig(t *testing.T) (rig *sidesRig, older, newer string, held
 	older = rig.register(t, sidesHolder, "epoch-1", "INFRA")
 	held = rig.takes(t, older, sidesHolder, sidesPrivate)
 	rig.makePrivate(t, "PRIV")
-	return rig, older, rig.signedIn(t, sidesHolder, "INFRA", "PRIV"), held
+	return rig, older, signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, "", "INFRA", "PRIV"), held
 }
 
 func TestANewerRegistrationThatNamesTheProjectBeforeTheReleaseKeepsTheRole(t *testing.T) {
@@ -479,7 +479,7 @@ func TestASessionThatTakesARoleIsJudgedAgainAtItsNextRegistration(t *testing.T) 
 			t.Parallel()
 			rig := onlyService(t)
 			rig.cleansUp(t)
-			older, newer := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.signedIn(t, sidesHolder, "PRIV")
+			older, newer := rig.register(t, sidesHolder, "epoch-1", "INFRA"), signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, "", "PRIV")
 			rig.makePrivate(t, "PRIV")
 			row.takes(rig, t, older, newer)
 			rig.requireHolder(t, "UNKNOWN: before the next registration", later, sidesHolder, "epoch-1")
@@ -580,7 +580,7 @@ func TestAnEdgeListenerGivesARoleOfTheServiceBackWhoseProjectTheTokenDoesNotList
 	rig.passAfter(t, func() { wider = rig.register(t, sidesHolder, "epoch-1", "INFRA", "PRIV") })
 	rig.takes(t, wider, sidesHolder, sidesPrivate)
 	kept := rig.takes(t, wider, sidesHolder, sidesRole)
-	owner := rig.signedIn(t, sidesOther, "PRIV")
+	owner := signSidesSession(t, rig.broker, rig.caller.JKT(), sidesOther, sidesPerson, "", "PRIV")
 
 	rig.endPause(t, roleCleanupPause)
 	rig.passAfter(t, func() { rig.register(t, sidesHolder, "epoch-1", "INFRA") })
@@ -603,7 +603,7 @@ func TestAnEdgeSessionThatARepositoryOutageRefusesAndRenewsGivesItsRoleBack(t *t
 	rig.repositories.failWith(http.StatusServiceUnavailable)
 
 	rig.passAfter(t, func() {
-		rig.renewsThoughRefused(t, rig.signedIn(t, sidesHolder, "INFRA"), "notifications.github.acme.pub.>")
+		rig.renewsThoughRefused(t, signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, "", "INFRA"), "notifications.github.acme.pub.>")
 	})
 	rig.requireGivenBack(t, "after the refused registration", sidesPrivate, owner)
 	rig.requireLease(t, "after the refused registration", sidesRole, sidesHolder, kept)
@@ -613,7 +613,7 @@ func TestAnEdgeListenerLeavesARoleThatItsSessionTookThroughAnotherListener(t *te
 	t.Parallel()
 	rig := newEdgeSidesRig(t, onListener(sidesSmall), onService(), "INFRA", "PRIV")
 	rig.cleansUp(t)
-	token := rig.signedIn(t, sidesHolder, "INFRA")
+	token := signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, "", "INFRA")
 	registers := func() { rig.heartbeat(t, token, sidesHolder, "epoch-1") }
 	held := uint64(0)
 	rig.passWith(t, registers, cleanupStep{call: 1, then: func() {

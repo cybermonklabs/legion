@@ -115,8 +115,9 @@ const TOPIC_GUIDE =
   "A repository-wide wildcard alone does not receive CI copies.\n" +
   "- Dispatch: use `dispatch.issue.<PROJECT>.<KEY>.>` for issue events, `dispatch.document.<PROJECT>.<slug>.>` " +
   "for document events and `dispatch.project.<PROJECT>.>` for project events. " +
-  "`dispatch.record.<PROJECT>.<KEY>.>` carries `plan.recorded` and `step.recorded`, not issue events. " +
-  "Only the Legion controller displays these quiet deliveries. Read `GET /api/v2/issues/<KEY>/steps` for the run state.\n" +
+  "`dispatch.record.<PROJECT>.<KEY>.>` carries `plan.recorded`, `step.recorded`, and `milestone.recorded`. " +
+  "Only the Legion controller displays these quiet deliveries. Read `GET /api/v2/issues/<KEY>/steps` for the run state " +
+  "and `GET /api/v2/issues/<KEY>?include=milestones` for milestones.\n" +
   "- Other topics: `slack.<team>.<channel>.message|mention`, " +
   "`slack.<team>.<channel>.thread.<ts>.message|mention`, `ghostwispr.<session>.<kind>`, " +
   "`whatsapp.<phone>.<jid>.<kind>` and `envoy.exceptions.<original-topic>`. " +

@@ -1,0 +1,15 @@
+# nats-wake-readers-empty-admitted: cipherd starts with a wake-advisories entry while BROKER_NATS_WAKE_READERS is unset or empty, so the subscriber watches no reader.
+# package: ./internal/cipher/config/
+# must fail: TestParseNATSWakeReadersTakesTheHubsWakeReadersAlone
+# must fail: TestLoadReadsTheWakeReadersAgainstTheLegionProjects
+--- a/packages/envoy/internal/cipher/config/nats.go
++++ b/packages/envoy/internal/cipher/config/nats.go
+@@ -94,7 +94,7 @@ const NATSWakeReadersVariable = "BROKER_NATS_WAKE_READERS"
+ func ParseNATSWakeReaders(raw string, projects []string, services []NATSService) ([]string, error) {
+ 	readers := strings.Fields(raw)
+ 	if len(readers) == 0 {
+-		if index := slices.IndexFunc(services, func(entry NATSService) bool { return entry.Kind == NATSWakeAdvisories }); index >= 0 {
++		if index := slices.IndexFunc(services, func(entry NATSService) bool { return false }); index >= 0 {
+ 			return nil, fmt.Errorf("%s lists the %s entry %q and %s is unset or empty: name the wake readers that its grant enrolls", NATSServicesVariable, NATSWakeAdvisories, services[index].Text, NATSWakeReadersVariable)
+ 		}
+ 		return nil, nil

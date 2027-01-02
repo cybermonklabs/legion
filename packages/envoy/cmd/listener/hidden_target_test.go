@@ -1112,10 +1112,10 @@ func TestAListsTitleFilterTellsNothingOfASessionTheRuleCannotJudge(t *testing.T)
 	}
 }
 
-func TestNoSelectorPassesOverAPrivateTopicOfASessionWithNoEntry(t *testing.T) {
-	t.Parallel()
-	const recorded, principal = "ses_infra_recorded_priv_topic", "named:INFRA:fleet@example.com"
-	h := newHiddenTargetRig(t)
+func recordedWithPrivateTopic(t *testing.T) (h *hiddenTargetRig, recorded string) {
+	t.Helper()
+	const principal = "named:INFRA:fleet@example.com"
+	h, recorded = newHiddenTargetRig(t), "ses_infra_recorded_priv_topic"
 	admission, err := h.deps.known.AdmitRegistration(testwait.Context(t), recorded, principal, nil, nil)
 	if err != nil {
 		t.Fatalf("admit %s: %v", recorded, err)
@@ -1130,6 +1130,38 @@ func TestNoSelectorPassesOverAPrivateTopicOfASessionWithNoEntry(t *testing.T) {
 		record, found := h.deps.known.Get(recorded)
 		return found && record.ScopeRecorded() && slices.Contains(record.Topics, privTopic)
 	})
+	return h, recorded
+}
+
+func TestASelectorLeavesOutASessionThatTheListCanJudgeOnlyOnceItHasProbedIt(t *testing.T) {
+	t.Parallel()
+	h, recorded := recordedWithPrivateTopic(t)
+	answering, err := h.tap.Subscribe(bus.DeliverSubject(recorded), func(probe *natsgo.Msg) {
+		h.offset.Store(0)
+		_ = probe.Respond(nil)
+	})
+	if err != nil {
+		t.Fatalf("answer the probes of %s: %v", recorded, err)
+	}
+	t.Cleanup(func() { _ = answering.Unsubscribe() })
+	if err := h.tap.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the answering subscription: %v", err)
+	}
+	for selector, isListed := range map[string]bool{"": true, "&exclude_ids=" + recorded: false, "&machine=another-machine": false, "&untitled=false": false} {
+		h.offset.Store(int64(privateProjectsStale + time.Minute))
+		answer := h.call(t, http.MethodGet, h.outsider, "/v1/sessions?include=unresponsive&ids="+recorded+selector, "")
+		if h.offset.Load() != 0 {
+			t.Errorf("UNKNOWN: the list with the selector %q did not probe %s", selector, recorded)
+		}
+		if row, found := listed(t, answer)[recorded]; found != isListed || slices.Contains(row.Topics, privTopic) {
+			t.Errorf("with the list of private projects back during the probe, the list with the selector %q shows %s %t with topics %v, want it shown %t and without %s", selector, recorded, found, row.Topics, isListed, privTopic)
+		}
+	}
+}
+
+func TestNoSelectorPassesOverAPrivateTopicOfASessionWithNoEntry(t *testing.T) {
+	t.Parallel()
+	h, recorded := recordedWithPrivateTopic(t)
 	h.answerProbes(t, recorded)
 	list := func(selector string) *httptest.ResponseRecorder {
 		return h.call(t, http.MethodGet, h.outsider, "/v1/sessions?include=unresponsive&ids="+recorded+selector, "")

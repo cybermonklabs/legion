@@ -245,6 +245,8 @@ accounts {
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-12"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"}
+      {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.*"}
+      {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["CLIENTS"], "stream": "envoy.live.session.>"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX.>"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy.>"}
@@ -311,6 +313,8 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_fanout.sign.*"}}
       {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}}
       {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"}}
+      {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.*"}}
+      {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.*"}}
       {"stream": {"account": "JETSTREAM", "subject": "envoy.live.session.>"}}
       {"stream": {"account": "JETSTREAM", "subject": "_INBOX.>"}}
       {"stream": {"account": "JETSTREAM", "subject": "_INBOX_envoy.>"}}

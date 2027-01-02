@@ -149,7 +149,7 @@ func TestAMessageThatIsPassedOnNamesItsSendersTitleAndRolesOfBothSides(t *testin
 	const own, title, folder = "INFRA.of-the-sender", "the sender's title", "/the/senders/folder"
 	rig := onlyService(t)
 	epoch := rig.takes(t, rig.register(t, sidesHolder, "epoch-1", "INFRA"), sidesHolder, sidesRole)
-	token := rig.signedIn(t, sidesOther, "INFRA", "PRIV")
+	token := signSidesSession(t, rig.broker, rig.caller.JKT(), sidesOther, sidesPerson, "", "INFRA", "PRIV")
 	requireStatus(t, rig.claimRole(t, token, subscribeRoute, map[string]any{
 		"session_id": sidesOther, "client_instance_id": "epoch-1", "self_subscribed": true, "topics": []string{},
 		"title": title, "dir": folder, "delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
