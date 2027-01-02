@@ -303,6 +303,35 @@ func TestOwnSend_TheSameBytesGoOutAgainAfterEachPauseUntilTheyAreStored(t *testi
 	})
 }
 
+// Whoever knows a message, the number of its try and the time cannot tell where the session waits for the log's
+// answer, so nobody can aim an answer there.
+func TestOwnSend_NobodyCanTellWhereItsAnswerIsAwaited(t *testing.T) {
+	t.Parallel()
+	const tries = 3
+	var first []*post
+	for range 2 {
+		synctest.Test(t, func(t *testing.T) {
+			r, box := newSendRig(t, "ACME")
+			r.start(t)
+			after(time.Second)
+			toAgent(t, r, 1)
+			for len(box.posts()) < tries {
+				after(time.Second)
+			}
+			all := wantPosts(t, box, tries)
+			for i, p := range first {
+				if !p.At.Equal(all[i].At) || p.Body != all[i].Body {
+					t.Fatalf("try %d of the second play is another message: %+v, want %+v", i+1, all[i], p)
+				}
+				if p.Address == all[i].Address {
+					t.Errorf("try %d of the same message waits at %s in both plays", i+1, p.Address)
+				}
+			}
+			first = all
+		})
+	}
+}
+
 // An answer that comes after its time, in the pause before the next try, ends the message without another try.
 func TestOwnSend_ALateAnswerCounts(t *testing.T) {
 	plays(t, func(t *testing.T) {
