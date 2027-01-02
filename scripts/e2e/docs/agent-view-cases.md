@@ -24,6 +24,8 @@ Each wait goes to the tape with its end, and a wait that ran out makes the resul
 `basic` asks the model for an answer that needs thought.
 A model can send no reasoning, and then the view has none to show.
 So the case asks the counter of the deployment, with `--reasoned`, how many answers came with reasoning, and with none the result is not known.
+A model can also send its reasoning together with the first words of the answer, and then no view can show it first.
+So with `--reasoned-first` the counter says how many answers sent it clearly before, and with none that part is not known.
 
 `rewind` takes a message back while the agent writes a long answer, and not while a command runs.
 Codex counts a running command as a background job and then refuses, and Oh My Pi can end a command when the next message comes.

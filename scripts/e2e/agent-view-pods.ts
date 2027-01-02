@@ -284,13 +284,21 @@ function requestsWith(out: string, texts: string[]): string[] {
 }
 
 const askedByBasic = "This is a test of the live view.";
-const reasoning = /"type": ?"(thinking_delta|response\.reasoning(_summary)?_text\.delta)"/;
+const firstBy = 500;
 
-function reasoned(out: string): number {
-  const at = (name: string) => join(out, "answers", name);
-  const kept = requestsWith(out, [askedByBasic]).filter((name) => existsSync(at(name)));
+type Kept = { n: number; reasoned?: number; wentOn?: number };
+
+function reasoned(out: string, first: boolean): number {
+  const own = new Set(requestsWith(out, [askedByBasic]).map(Number));
+  const kept = readFileSync(join(out, "model.jsonl"), "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as Kept)
+    .filter(({ n }) => own.has(n) && existsSync(join(out, "answers", `${n}`)));
   if (kept.length === 0) throw new Unknown("no answer of the model was kept");
-  return kept.filter((name) => reasoning.test(readFileSync(at(name), "utf8"))).length;
+  return kept.filter(
+    ({ reasoned: at, wentOn = Number.POSITIVE_INFINITY }) => at && (!first || wentOn - at >= firstBy)
+  ).length;
 }
 
 const text = { type: "string" } as const;
@@ -316,7 +324,11 @@ const isCase =
   (cases[part] as readonly string[]).includes(settings.name);
 
 if (verb === "requests" && out)
-  console.log(rest[0] === "--reasoned" ? reasoned(out) : requestsWith(out, rest).length);
+  console.log(
+    rest[0]?.startsWith("--reasoned")
+      ? reasoned(out, rest[0] === "--reasoned-first")
+      : requestsWith(out, rest).length
+  );
 else if (verb === "order" && out) await order(out);
 else if (verb === "run" && values.binaries && isCase)
   process.exit(await run(resolve(values.binaries), settings));

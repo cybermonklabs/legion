@@ -54,6 +54,25 @@ function response(model: string, text: string): Response {
   return stream(events.map((each, sequence_number) => ({ ...each, sequence_number })));
 }
 
+const reasons = /"type": ?"(thinking_delta|response\.reasoning(_summary)?_text\.delta)"/;
+const goesOn =
+  /"type": ?"(text_delta|input_json_delta|response\.(output_text|function_call_arguments|custom_tool_call_input)\.delta)"/;
+
+async function keep(answer: ReadableStream<Uint8Array>, file: string) {
+  const decoder = new TextDecoder();
+  const times: { reasoned?: number; wentOn?: number } = {};
+  let text = "";
+  for await (const chunk of answer) {
+    const before = text.length;
+    text += decoder.decode(chunk, { stream: true });
+    const news = text.slice(Math.max(0, before - 200));
+    if (!times.reasoned && reasons.test(news)) times.reasoned = Date.now();
+    if (!times.wentOn && goesOn.test(news)) times.wentOn = Date.now();
+  }
+  await Bun.write(file, text);
+  return times;
+}
+
 /**
  * Stands before the model for agent-view-pods.ts. It keeps the body of each request in OUT/bodies, and answers the
  * many short messages of the case "long" itself: those ask for one word behind the mark "[[fill N]]".
@@ -102,9 +121,9 @@ export function serveModel(gateway: string, out: string): Bun.Server<undefined> 
           given.delete(name);
         const [own, kept] = kind && answer.body ? answer.body.tee() : [answer.body, undefined];
         if (kept)
-          void Bun.write(join(answers, `${n}`), new Response(kept)).catch((error) =>
-            line({ n, unkept: String(error) })
-          );
+          void keep(kept, join(answers, `${n}`))
+            .then((times) => line({ n, ...times }))
+            .catch((error) => line({ n, unkept: String(error) }));
         return new Response(own, { status: answer.status, headers: given });
       } catch (error) {
         line({ n, failed: String(error) });

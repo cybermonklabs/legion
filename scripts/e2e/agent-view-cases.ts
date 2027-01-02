@@ -51,7 +51,8 @@ token of the person. Some cases need more:
   AGENT_VIEW_MODEL_REQUESTS       a program that prints how many requests the agent has made to its model so
                                   far, and with arguments how many of them contain each argument (stop, aside,
                                   command, rewind, sender); with the one argument --reasoned, how many answers
-                                  of the model held reasoning (basic)
+                                  of the model held reasoning, and with --reasoned-first, how many sent it
+                                  before what follows it (basic)
   AGENT_VIEW_ORDER                a program that carries out its first argument: kill, freeze or thaw the agent
                                   program (restart, rewind, frozen), replace the computer of the agent (long),
                                   or claim TEXT, which sends TEXT to the agent as another agent and prints the
@@ -453,6 +454,7 @@ const basic: Case = {
     const id = await stage.say("task", basicText(product));
     await stage.answered(view, id);
     stage.count("answers with reasoning", "--reasoned");
+    stage.count("answers that reason first", "--reasoned-first");
     await stage.shown("first", view);
     await stage.shown("fresh", await stage.watch("fresh"));
   },
@@ -478,7 +480,11 @@ const basic: Case = {
     if (!result) found.push("the result of the tool call does not come to the view");
     if (wrote.length === 0) found.push("the answer does not come to the view");
     if (thought?.message.parts.some(({ type }) => type !== "reasoning"))
-      found.push("the reasoning comes only with what follows it");
+      found.push(
+        counted(tape, "answers that reason first") === 0
+          ? "UNKNOWN the model sent its reasoning together with what follows it"
+          : "the reasoning comes only with what follows it"
+      );
     if (asked && result && result.at - asked.at < (basicSleep - 2) * 1000)
       found.push(
         `the tool call comes ${seconds(result.at - asked.at)} before its result, and it ran for ${basicSleep} s`
@@ -1815,9 +1821,9 @@ const writes = (rows: AgentStreamMessage[]) =>
 
 const basicText = (product: string) =>
   `This is a test of the live view. Do these three steps and nothing else. ` +
-  `1. Think about which of the numbers 391, 397 and 403 is a prime number. ` +
+  `1. Think about how many prime numbers there are between 300 and 400, and check each candidate in your thoughts. ` +
   `2. ${commandText(product, basicSleep)} ` +
-  `3. Write in one answer: that number, the prime number, and then the numbers from one to three hundred in English words, one on each line.`;
+  `3. Write in one answer: that number, how many prime numbers you found, and then the numbers from one to three hundred in English words, one on each line.`;
 const longText =
   "Write the numbers from one to six hundred in English words, one on each line. Use no tool, and do not shorten the list.";
 
