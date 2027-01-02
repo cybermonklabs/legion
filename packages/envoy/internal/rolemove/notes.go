@@ -1,0 +1,418 @@
+package rolemove
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+const laterRelease = "a later release wrote the record of a group"
+
+// start ends an older move first, and then writes step 1.
+func (m *mover) start() Decision {
+	both := []rolelease.Side{rolelease.SideListener, rolelease.SideService}
+	if m.in.Notes == nil {
+		return m.again(true)
+	}
+	if m.Number > 0 && m.Own.Number > 0 {
+		if d, waits := m.settle(); waits {
+			return d
+		}
+		if m.End != "" {
+			return m.ends(m.End, m.Cause)
+		}
+	}
+	notes := m.group()
+	if !m.isNewer() && !answers(notes[m.decides()]) {
+		return m.again(true)
+	}
+	switch end, why := m.noStart(); end {
+	case "":
+	case EndBlocked:
+		return m.blocked(why)
+	default:
+		return m.ends(end, why)
+	}
+	m.Revisions = [2]uint64{notes[0].Revision, notes[1].Revision}
+	asks := RequestOf(m.Group, *m.in.Notes)
+	wasRead := m.side(both[0]) != nil && m.side(both[1]) != nil && slices.Equal(asks.Small, m.Small)
+	m.Small = asks.Small
+	if !m.FirstGone && contradict(notes) {
+		if !wasRead {
+			return m.again(true, both...)
+		}
+		m.Step, m.Leaving = StepRepair, other(m.Goal)
+		m.forget()
+		m.Number = m.nextNumber(max(notes[0].Answer.Group.Number, m.Number, m.highestCutoff()))
+		return m.repair()
+	}
+	g, _ := m.counts(notes)
+	if !m.Own.Equal(g) {
+		wasRead = false
+		m.Own, m.StopAt = g, m.in.Now
+	}
+	if g.Side == roles.GroupMoving {
+		m.Leaving = rolelease.Side(g.From)
+		if !m.isOverdue() {
+			return m.reads(m.StopAt.Add(time.Second), true, both...)
+		}
+		return m.giveUp("the mover of this stop has ended")
+	}
+	if d, waits := m.catchUp(notes); waits {
+		return d
+	}
+	started, goal := !g.StartedAt.IsZero(), roles.GroupSide(m.Goal)
+	switch {
+	case started && g.Goal == g.Side:
+		m.forget()
+		m.Step, m.Leaving, m.Number = StepClean, other(rolelease.Side(g.Side)), g.Number-2
+		return m.clean()
+	case started && m.FirstGone:
+		return m.abandon(EndDone, "")
+	case m.FirstGone:
+		return m.ends(EndDone, "")
+	}
+	m.Leaving = other(m.Goal)
+	switch {
+	case !wasRead:
+		return m.again(true, both...)
+	case g.Side != goal:
+		return m.begin(g)
+	case started:
+		return m.abandon(EndDone, m.leftBehind())
+	}
+	return m.ends(EndDone, m.leftBehind())
+}
+
+// leftBehind says what senders stored on the side that the goal is not, and that waits there unread. Two records that
+// contradicted each other can leave that, if the move that mended them has opened no side.
+func (m *mover) leftBehind() string {
+	count := 0
+	for _, e := range m.side(m.Leaving).Messages {
+		if e.Record.Move == 0 && e.End == nil && !outcomeEnds(e) && !(m.Leaving == rolelease.SideListener && m.Own.Place.Done(e.Sequence, e.At, e.StoredID)) {
+			count++
+		}
+	}
+	if count == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d messages wait unread on the side %s, which does not serve: a move there and back brings them over", count, m.Leaving)
+}
+
+// RequestOf asks a side for what belongs to the group by the records that count. What is done by the lower place of two
+// different ones is done by both.
+func RequestOf(group string, notes NotesRead) ReadRequest {
+	m := &mover{State: State{Group: group}, in: Input{Notes: &notes}}
+	g, _ := m.counts(m.group())
+	small, _ := m.smallRoles()
+	if contradict(m.group()) {
+		g.Place = m.group()[0].Answer.Group.Place.Lower(m.group()[1].Answer.Group.Place)
+	}
+	return ReadRequest{Small: small, Place: g.Place}
+}
+
+// noStart says what in the groups' records keeps a mover from starting, if the store that decides has answered.
+func (m *mover) noStart() (EndReason, string) {
+	notes := m.group()
+	first := notes[m.decides()]
+	_, counts := m.counts(notes)
+	_, known := m.smallRoles()
+	switch a, b := notes[0].Answer.Group, notes[1].Answer.Group; {
+	case m.isNewer():
+		return EndLaterRelease, laterRelease
+	case m.FirstGone && answers(notes[0]):
+		return EndBlocked, "the first store of the groups' records answers, so it is not gone"
+	case !m.FirstGone && !answers(notes[1]):
+		return EndBlocked, "the second store of the groups' records gives no answer"
+	case first.At.Before(m.in.Now.Add(-clockLimit)) || first.At.After(m.in.Now.Add(clockLimit)):
+		return EndBlocked, fmt.Sprintf("the clock here says %s, and that of the store %s", m.in.Now.UTC(), first.At.UTC())
+	case !known:
+		return EndBlocked, "nobody can say which roles the small group has"
+	case !m.FirstGone && contradict(notes) && a.StartedAt.IsZero() && b.StartedAt.IsZero():
+		return EndOperator, "the two stores hold different records under one number, and neither shows a move: an operator names the side that served last, with change-group"
+	case !counts:
+		return EndOperator, "no record of the group counts: an operator writes it again, with change-group"
+	}
+	return "", ""
+}
+
+// Hindrances has all that keeps a start from beginning a move now, by the rules that the steps go by. It needs the
+// records and both sides. Where the start would begin no move, only the records count.
+func Hindrances(state State, in Input) []string {
+	m := &mover{State: state, in: in}
+	m.Leaving = other(m.Goal)
+	notes := m.group()
+	if !m.isNewer() && !answers(notes[m.decides()]) {
+		return []string{"the store of the groups' records that decides gives no answer"}
+	}
+	var all []string
+	if _, why := m.noStart(); why != "" {
+		all = append(all, why)
+	}
+	if g, ok := m.counts(notes); m.FirstGone || ok && g.Side == roles.GroupSide(m.Goal) && !contradict(notes) {
+		return all
+	}
+	if silent := m.silent(); len(silent) > 0 {
+		return append(all, silent...)
+	}
+	return append(all, m.unfit()...)
+}
+
+func (m *mover) silent() []string {
+	var all []string
+	for _, side := range []rolelease.Side{m.Leaving, m.receiving()} {
+		if read := m.side(side); read.State != ReadFound {
+			all = append(all, noAnswer(side, *read))
+		}
+	}
+	return all
+}
+
+func noAnswer(side rolelease.Side, read SideRead) string {
+	return fmt.Sprintf("a store of the side %s gives no answer: %s", side, read.Cause)
+}
+
+func sentences(all []string) string { return strings.Join(all, "; ") }
+
+// blocked ends before a move has begun, and takes the start time out of a record that still has one.
+func (m *mover) blocked(why string) Decision {
+	if g := m.Own; g.Number > 0 && !g.StartedAt.IsZero() && g.Side != roles.GroupMoving {
+		return m.abandon(EndBlocked, why)
+	}
+	return m.ends(EndBlocked, why)
+}
+
+// begin writes step 1 over the record g.
+func (m *mover) begin(g roles.Group) Decision {
+	why := m.silent()
+	if len(why) == 0 {
+		why = m.unfit()
+	}
+	if len(why) > 0 {
+		return m.blocked(sentences(why))
+	}
+	if d, waits := m.checks(m.Leaving, m.receiving()); waits {
+		return d
+	}
+	m.forget()
+	m.Number = m.nextNumber(max(g.Number, m.Number))
+	for _, side := range []rolelease.Side{m.Leaving, m.receiving()} {
+		if _, higher := m.cut(side, m.Number, storesOf(side)...); higher != "" {
+			return m.ends(EndSuperseded, higher)
+		}
+	}
+	g.Side, g.From, g.Number = roles.GroupSide(m.Leaving), "", m.Number
+	g.StartedAt, g.Goal, g.Read = m.now(), roles.GroupSide(m.Goal), nil
+	return m.write(g)
+}
+
+// forget drops what belongs to an earlier try alone.
+func (m *mover) forget() {
+	m.Cuts, m.Empty, m.Unsure, m.Told, m.Late, m.LateAt = nil, nil, nil, nil, nil, Position{}
+	m.Refused, m.Partial, m.CheckedAt = "", false, time.Time{}
+}
+
+func (m *mover) now() time.Time { return m.in.Now.UTC().Truncate(time.Millisecond) }
+
+func (m *mover) nextNumber(highest uint64) uint64 {
+	return max(uint64(m.in.Now.Unix()), highest+1)
+}
+
+func (m *mover) group() [2]NoteRead {
+	if m.Group == bus.RoleGroupSmall {
+		return m.in.Notes.Small
+	}
+	return m.in.Notes.Rest
+}
+
+// decides is the store whose write alone decides.
+func (m *mover) decides() int {
+	if m.FirstGone {
+		return 1
+	}
+	return 0
+}
+
+func (m *mover) isNewer() bool {
+	isNewer := func(n NoteRead) bool { return n.Answer.Said == roles.GroupNewer }
+	return slices.ContainsFunc(m.in.Notes.Small[m.decides():], isNewer) || slices.ContainsFunc(m.in.Notes.Rest[m.decides():], isNewer)
+}
+
+func answers(n NoteRead) bool { return n.State == ReadFound && n.Answer.Said != roles.GroupUnread }
+
+func isGood(n NoteRead) bool { return answers(n) && n.Answer.Said == roles.GroupGood }
+
+func contradict(notes [2]NoteRead) bool {
+	a, b := notes[0].Answer.Group, notes[1].Answer.Group
+	return isGood(notes[0]) && isGood(notes[1]) && a.Number == b.Number && !a.Equal(b)
+}
+
+// counts is the record with the higher number.
+func (m *mover) counts(notes [2]NoteRead) (roles.Group, bool) {
+	newest, found := roles.Group{}, false
+	for _, n := range notes[m.decides():] {
+		if isGood(n) && (!found || n.Answer.Group.Number > newest.Number) {
+			newest, found = n.Answer.Group, true
+		}
+	}
+	return newest, found
+}
+
+func (m *mover) smallRoles() ([]string, bool) {
+	g, ok := m.counts(m.in.Notes.Small)
+	return g.Roles, ok && (m.FirstGone || !contradict(m.in.Notes.Small))
+}
+
+// mended is the record from which step 1 goes on after two that contradict each other. The side that the goal is not
+// counts as the one that serves, since both are cut off: what is unread on either side is unread on the goal then.
+func mended(notes [2]NoteRead, goal rolelease.Side) roles.Group {
+	g, second := notes[0].Answer.Group, notes[1].Answer.Group
+	g.Side, g.Place = roles.GroupSide(other(goal)), g.Place.Lower(second.Place)
+	g.LeasesLostAt = rolelease.Latest(g.LeasesLostAt, second.LeasesLostAt)
+	g.RestoredAt = rolelease.Latest(g.RestoredAt, second.RestoredAt)
+	return g
+}
+
+func withoutMove(g roles.Group) roles.Group {
+	g.From, g.StartedAt, g.Goal, g.Read = "", time.Time{}, "", nil
+	g.Number++
+	return g
+}
+
+// write puts a record with the next number into both stores.
+func (m *mover) write(record roles.Group) Decision {
+	m.Wants = &record
+	return m.plans(m.noteWrites(record, func(int) bool { return true }))
+}
+
+func (m *mover) noteWrites(record roles.Group, into func(store int) bool) []Action {
+	var plan []Action
+	for store := m.decides(); store < len(m.Revisions); store++ {
+		if into(store) {
+			plan = append(plan, Action{Kind: ActionNote, Note: NoteWrite{Group: m.Group, Store: store, Revision: m.Revisions[store], Record: record}})
+		}
+	}
+	return plan
+}
+
+func (m *mover) noteAnswered(w NoteWrite, r WriteResult) (verdict, Decision) {
+	isFirst := w.Store == m.decides() && !w.Record.StartedAt.IsZero() && w.Record.Side != roles.GroupMoving && w.Record.Goal != w.Record.Side
+	switch {
+	case r.State == WriteDone:
+		m.Revisions[w.Store] = r.Revision
+		if w.Store == m.decides() {
+			m.stands(w.Record)
+		}
+		return planGoesOn, Decision{}
+	case isFirst && m.Wants != nil && r.State == WriteRefused:
+		return tryEnds, m.ends(EndSuperseded, "another writer was first: "+r.Cause)
+	case isFirst && m.Wants != nil:
+		m.Step, m.Own, m.Wants = StepStart, roles.Group{}, nil
+	default:
+		m.Unsettled = true
+	}
+	return readAnew, Decision{}
+}
+
+// stands takes a record that counts from now on. It says by itself how far the move is.
+func (m *mover) stands(g roles.Group) {
+	was := m.Own
+	m.Own, m.Wants = g, nil
+	switch {
+	case g.Side == roles.GroupMoving:
+		m.Step = StepCutLeaving
+	case g.StartedAt.IsZero():
+		m.Step = StepStart
+		if was.Side != roles.GroupMoving {
+			return
+		}
+		m.GaveUpAt = m.in.Now
+		if was.Number != m.Number+1 {
+			return
+		}
+		if m.Stops++; m.Stops == stopsAtMost {
+			m.End = EndStops
+		}
+	case g.Goal == g.Side:
+		m.Step = StepClean
+	default:
+		m.Step, m.BeganAt = StepCutReceiving, time.Time{}
+	}
+}
+
+// settle compares the record that stands with the mover's own. It decides where that one is no longer the mover's, where
+// a write of it has to be sent again, and where a store lacks it.
+func (m *mover) settle() (Decision, bool) {
+	if m.in.Notes == nil {
+		return m.again(true), true
+	}
+	notes := m.group()
+	if m.isNewer() {
+		return m.ends(EndLaterRelease, laterRelease), true
+	}
+	if !answers(notes[m.decides()]) {
+		m.Unsettled = true
+		return m.again(true), true
+	}
+	m.Revisions = [2]uint64{notes[0].Revision, notes[1].Revision}
+	g, _ := m.counts(notes)
+	step := m.Step
+	isNext := m.Own.Side == roles.GroupMoving && g.Number == m.Own.Number+1
+	switch {
+	case !m.FirstGone && contradict(notes):
+		return m.ends(EndSuperseded, "the two stores hold different records under one number"), true
+	case g.Equal(m.Own) && m.Wants == nil:
+	case g.Equal(m.Own):
+		if m.Own.Side == roles.GroupMoving && !m.Wants.StartedAt.IsZero() && m.isOverdue() {
+			return m.giveUp("the stop has lasted too long"), true
+		}
+		return m.write(*m.Wants), true
+	case m.Wants != nil && g.Equal(*m.Wants):
+		m.stands(g)
+	case isNext && g.StartedAt.IsZero() && g.Side == m.Own.From:
+		if m.Cause == "" {
+			m.Cause = "a replica of the role service gave the stop up"
+		}
+		m.stands(g)
+	case isNext && g.Goal == g.Side && g.Goal == m.Own.Goal:
+		m.stands(g)
+	default:
+		return m.ends(EndSuperseded, fmt.Sprintf("the group's record has the number %d, and the mover's own %d", g.Number, m.Own.Number)), true
+	}
+	m.Unsettled, m.Looked = false, true
+	if d, waits := m.catchUp(notes); waits {
+		return d, true
+	}
+	if m.BeganAt.IsZero() {
+		m.BeganAt = m.in.Now
+	}
+	if m.Step != step {
+		return m.again(true, rolelease.SideListener, rolelease.SideService), true
+	}
+	if m.End == "" && (m.Step == StepCutReceiving || m.Step == StepAhead) {
+		if small, known := m.smallRoles(); known && !slices.Equal(small, m.Small) {
+			return m.abandon(EndBlocked, "the list of the small group's roles has changed"), true
+		}
+	}
+	return Decision{}, false
+}
+
+// catchUp brings a store that lacks the mover's record up to it, under the same number. No step counts before.
+func (m *mover) catchUp(notes [2]NoteRead) (Decision, bool) {
+	if !answers(notes[1]) {
+		m.Unsettled = true
+		return m.again(true), true
+	}
+	plan := m.noteWrites(m.Own, func(store int) bool {
+		return !isGood(notes[store]) || !notes[store].Answer.Group.Equal(m.Own)
+	})
+	if len(plan) == 0 {
+		return Decision{}, false
+	}
+	return m.plans(plan), true
+}

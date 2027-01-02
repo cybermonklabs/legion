@@ -29,6 +29,10 @@ module role_move_ci {
       acts: Set("claim"), begins: 1, moves: 3, loses: Set("roles") },
     { name: "a lost cutoff of messages", serves: "listener", holder: "a", client: "new", mail: [], messages: Set("m1", "m2"), sessions: Set(),
       acts: Set("send"), begins: 2, moves: 2, loses: Set("mail") },
+    { name: "two records, claims", serves: "both", holder: "a", client: "new", mail: [], messages: Set(), sessions: Set("b", "c"),
+      acts: Set("claim"), begins: 2, moves: 2, loses: Set() },
+    { name: "two records, messages", serves: "both", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
+      acts: Set("end"), begins: 2, moves: 2, loses: Set() },
   )) as M from "./role_move"
   action init = M::init
   action step = M::step
@@ -120,4 +124,25 @@ module role_move_replay {
 
   action init = all { M::init, asked' = NOTHING }
   action step = any { all { M::step, asked' = NOTHING }, ask }
+}
+
+/// The traces for the steps of a mover. Movers step more often here than chance would let them, so that moves end.
+module role_move_replay_mover {
+  import role_move(SETTINGS = Set(
+    { name: "to the service", serves: "listener", holder: "a", client: "new", mail: ["m1"], messages: Set("m2"), sessions: Set("b"),
+      acts: Set("claim", "end", "release", "send"), begins: 4, moves: 3, loses: Set("roles") },
+    { name: "back", serves: "service", holder: "a", client: "today", mail: ["m1", "m2"], messages: Set(), sessions: Set("b"),
+      acts: Set("claim", "end", "release"), begins: 4, moves: 3, loses: Set("roles") },
+    { name: "nobody holds the role", serves: "listener", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set("b"),
+      acts: Set("claim", "end"), begins: 4, moves: 3, loses: Set() },
+    { name: "back while a message ends", serves: "service", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
+      acts: Set("end"), begins: 1, moves: 2, loses: Set() },
+    { name: "two records", serves: "both", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set("b", "c"),
+      acts: Set("claim"), begins: 3, moves: 3, loses: Set() },
+    { name: "two records, nobody at the listener", serves: "both", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set("b"),
+      acts: Set("claim", "end"), begins: 3, moves: 3, loses: Set() },
+  )) as M from "./role_move"
+  action moves: bool = { nondet p = M::movers.oneOf() M::moverStep(p) }
+  action init = M::init
+  action step = any { moves, moves, moves, M::step }
 }

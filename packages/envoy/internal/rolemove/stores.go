@@ -6,6 +6,7 @@ package rolemove
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/roles"
@@ -38,8 +39,13 @@ const (
 // WriteFailure is a refusal that needs no look at its text.
 type WriteFailure string
 
-// FailureWrongSide refuses a write that this side never takes. Nothing was sent.
-const FailureWrongSide WriteFailure = "wrong_side"
+const (
+	// FailureWrongSide refuses a write that this side never takes. Nothing was sent.
+	FailureWrongSide WriteFailure = "wrong_side"
+	// FailureCutoffBusy refuses a write while another one on the same cutoff is still on its way. The same write can go
+	// out again a few milliseconds later. A cutoff that has changed refuses without a name.
+	FailureCutoffBusy WriteFailure = "cutoff_busy"
+)
 
 // WriteResult is the answer to one write. Revision is the sequence that the store gave it. Cause says in words why it was
 // refused or has no answer.
@@ -103,6 +109,19 @@ const (
 type Store struct {
 	Kind   StoreKind
 	Number uint8
+}
+
+// String names the store for a person.
+func (s Store) String() string {
+	switch s.Kind {
+	case StoreLog:
+		return fmt.Sprintf("the log, number %d", s.Number)
+	case StoreMailbox:
+		return fmt.Sprintf("the role mail, number %d", s.Number)
+	case StoreClaims:
+		return "the listeners' holder records"
+	}
+	return "the leases"
 }
 
 // CutoffValue is one value under a cutoff's name. Number is 0 for an empty cutoff, and where Foreign says that no mover
@@ -202,6 +221,20 @@ type Holder struct {
 	NoProcess  bool
 }
 
+// Unreadable is a copy in a stream of role mail that the stream's leader lists and that no server of the set can read. ID
+// and From, the session that sent it, are empty where the outcome of its send is gone too. Ended says that the outcome
+// names an end.
+type Unreadable struct {
+	Role     rolelease.Role
+	StoredID string
+	ID       string
+	From     string
+	Store    Store
+	Sequence uint64
+	Subject  string
+	Ended    bool
+}
+
 // Lane is the record of a lane in the log: up to Through its messages are done. Open says that it also names a gap, or an
 // end that has begun.
 type Lane struct {
@@ -218,16 +251,17 @@ type Lane struct {
 // holders. Messages has each role message of the group that nothing in the stores shows as read, in the order in which
 // they were first stored, also one whose end has begun and one that a mover wrote. Of the listeners' log it leaves out
 // what they stored for the role service. Holders has each record of a holder, also one that names none. Positions has one
-// for each store of messages. Lanes and Gaps are the listeners'.
+// for each store of messages. Lanes and Gaps are the listeners', and Unreadable is the role service's.
 type SideRead struct {
-	State     ReadState
-	Cutoffs   []CutoffRead
-	Messages  []Message
-	Holders   []Holder
-	Positions []Position
-	Lanes     []Lane
-	Gaps      []Gap
-	Cause     string
+	State      ReadState
+	Cutoffs    []CutoffRead
+	Messages   []Message
+	Holders    []Holder
+	Positions  []Position
+	Lanes      []Lane
+	Gaps       []Gap
+	Unreadable []Unreadable
+	Cause      string
 }
 
 // ReadRequest asks for a side. Small is the list of the small group's roles, which says what belongs to either group.
@@ -276,17 +310,20 @@ type LaneWrite struct {
 }
 
 // Side is the listeners' log with their holder records, or the role service's streams of role mail with its leases, each
-// for one group. It says what its stores hold, and carries out one write at a time. It decides nothing, and repeats
-// nothing.
+// for one group. It says what its stores hold, and carries out each write once. It decides nothing, and repeats nothing.
+// It is safe for calls at once. The mover has one write on a cutoff under way at a time, so that the messages behind one
+// keep their order.
 //
 // Read asks the leaders. If a store cannot answer from a point that holds the cutoffs of the request, the reading has the
 // State ReadUnknown.
 //
 // WriteCutoff compares the last value of the cutoff. WriteCopy, WriteNotice and WriteHolder compare the mover's own
 // cutoff alone, whatever they write over. Delete has no condition, and MarkLane the revision of the lane's record.
+// EndUnread writes into the outcome of a copy that it ended unread, and sees to it that its sender and the role's holder
+// hear so. An end that the outcome names already stands.
 //
-// The listeners' side answers Delete with FailureWrongSide, since nobody deletes a single message in the log. The role
-// service's side answers so to WriteNotice and MarkLane: each notice lies in the log.
+// The listeners' side answers Delete and EndUnread with FailureWrongSide, since nobody deletes a single message in the
+// log. The role service's side answers so to WriteNotice and MarkLane: each notice lies in the log.
 //
 // An answer that did not come before ctx ended is WriteUnknown. Nothing else is: a side does not say so of a write that
 // it did not send.
@@ -298,4 +335,5 @@ type Side interface {
 	WriteHolder(ctx context.Context, write HolderWrite) WriteResult
 	Delete(ctx context.Context, write MailDelete) WriteResult
 	MarkLane(ctx context.Context, write LaneWrite) WriteResult
+	EndUnread(ctx context.Context, unread Unreadable) WriteResult
 }

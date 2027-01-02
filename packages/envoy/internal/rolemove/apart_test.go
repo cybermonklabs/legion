@@ -1,0 +1,241 @@
+package rolemove_test
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/rolemove"
+	"github.com/sjawhar/envoy/internal/rolemovetest"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+// apart is a stage where the two stores hold different records under one number, and where each side has served by one of
+// them: "here" waits at the listener and "there" at the service, and each side names another holder.
+func apart(t *testing.T, atListener, atService uint64) *stage {
+	t.Helper()
+	s := newStage(t)
+	s.put(rolelease.SideListener, builder, "here")
+	s.put(rolelease.SideService, builder, "there")
+	hold := func(side rolelease.Side, who string, epoch uint64) {
+		s.w.Side(side).SetHolder(rolemove.Holder{RenewedAt: s.now, Lease: rolelease.Lease{
+			Role: builder, Epoch: epoch, Holder: &rolelease.Holder{Session: who, ClaimedAt: s.now},
+		}}, 0)
+	}
+	hold(rolelease.SideListener, sessionA, atListener)
+	hold(rolelease.SideService, sessionB, atService)
+	s.w.Notes.Put(0, bus.RoleGroupRest, roles.Group{Side: roles.GroupListener, Number: 9})
+	s.w.Notes.Put(1, bus.RoleGroupRest, roles.Group{Side: roles.GroupService, Number: 9, StartedAt: start, Goal: roles.GroupService, Read: []uint64{1}})
+	return s
+}
+
+// isWhole says whether the group is on the side to with everything that lay unread on either one, and with this holder.
+func (s *stage) isWhole(to rolelease.Side, who string) {
+	s.t.Helper()
+	s.stays(to)
+	mail := s.w.Side(to).Mail()
+	var ids []string
+	for _, e := range mail {
+		if to != rolelease.SideListener || !s.group().Place.Done(e.Sequence, e.At, e.StoredID) {
+			ids = append(ids, e.ID)
+		}
+	}
+	slices.Sort(ids)
+	if !slices.Equal(ids, []string{"here", "there"}) {
+		s.fail("at the %s wait %v", to, ids)
+	}
+	if h, _ := s.w.Side(to).Holder(builder); holderOf(h) != who {
+		s.fail("%q holds the role at the %s, and not %q", holderOf(h), to, who)
+	}
+}
+
+var epochs = []struct {
+	atListener, atService uint64
+	holder                string
+}{{5, 4, sessionA}, {4, 5, sessionB}, {5, 5, ""}}
+
+func (s *stage) runs(r *runner) rolemove.Decision {
+	for range 4000 {
+		if s.step(r) {
+			return r.last
+		}
+	}
+	s.fail("the mover does not end")
+	return r.last
+}
+
+func TestTwoDifferentRecordsAreMendedByAMove(t *testing.T) {
+	t.Parallel()
+	for _, to := range sides {
+		for _, c := range epochs {
+			s := apart(t, c.atListener, c.atService)
+			before := [2]rolemove.CutoffValue{}
+			for i, side := range sides {
+				before[i] = s.w.Side(side).Cutoff(s.w.Side(side).MailStore(builder))
+			}
+			r := s.start(to)
+			s.until(r, record(roles.GroupSide(other(to))))
+			for i, side := range sides {
+				if e := rolemovetest.NewMessage(builder, sender, "a late one", s.now); s.w.Side(side).Send(e, before[i].Revision).State != rolemove.WriteRefused {
+					s.fail("the %s takes a late write before step 1", side)
+				}
+			}
+			if d := s.runs(r); d.End != rolemove.EndDone {
+				s.fail("to the %s: %q, %s", to, d.End, d.Cause)
+			}
+			s.isWhole(to, c.holder)
+			if h, _ := s.w.Side(to).Holder(builder); h.Lease.Epoch != max(c.atListener, c.atService) {
+				s.fail("the epoch is %d", h.Lease.Epoch)
+			}
+		}
+	}
+}
+
+func TestAMoverIsKilledWhileItMendsTwoDifferentRecords(t *testing.T) {
+	t.Parallel()
+	for _, to := range sides {
+		for name, fate := range fates {
+			t.Run(fmt.Sprintf("to the %s, the write %s", to, name), func(t *testing.T) {
+				t.Parallel()
+				for _, goal := range sides {
+					for _, c := range epochs {
+						for i := 0; ; i++ {
+							s := apart(t, c.atListener, c.atService)
+							r := s.start(to)
+							for !(r.waits && r.sent == i) && !s.step(r) {
+							}
+							if !r.waits {
+								break
+							}
+							s.fate(fate)
+							s.step(r)
+							s.w.Fate = nil
+							for s.w.Late() > 0 {
+								s.w.Land(0)
+							}
+							s.now = s.now.Add(3 * time.Second)
+							for range 2 {
+								if d := s.runs(s.start(goal)); d.End != rolemove.EndDone {
+									s.fail("killed at write %d, the start to the %s ends with %q: %s", i, goal, d.End, d.Cause)
+								}
+							}
+							if d := s.runs(s.start(other(goal))); d.End != rolemove.EndDone {
+								s.fail("the last start: %q, %s", d.End, d.Cause)
+							}
+							s.isWhole(other(goal), c.holder)
+							if s.failed {
+								return
+							}
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTwoStartsMendTwoDifferentRecordsOnce(t *testing.T) {
+	t.Parallel()
+	for _, goals := range [][2]rolelease.Side{{sides[0], sides[0]}, {sides[0], sides[1]}, {sides[1], sides[0]}, {sides[1], sides[1]}} {
+		t.Run(fmt.Sprintf("to the %s and the %s", goals[0], goals[1]), func(t *testing.T) {
+			t.Parallel()
+			for apartBy := range 80 {
+				for _, c := range epochs {
+					s := apart(t, c.atListener, c.atService)
+					movers := []*runner{s.start(goals[0])}
+					for range apartBy {
+						s.step(movers[0])
+					}
+					movers = append(movers, s.start(goals[1]))
+					late := 0
+					s.w.Fate = func(rolemove.Action) rolemovetest.Fate {
+						if late++; late%17 == 0 {
+							return rolemovetest.Late
+						}
+						return rolemovetest.Arrives
+					}
+					for turn := 0; len(movers) > 0 && turn < 9000; turn++ {
+						if i := turn % len(movers); s.step(movers[i]) {
+							movers = slices.Delete(movers, i, i+1)
+						}
+					}
+					s.w.Fate = nil
+					for s.w.Late() > 0 {
+						s.w.Land(0)
+					}
+					s.now = s.now.Add(3 * time.Second)
+					d := s.runs(s.start(goals[1]))
+					if d.End != rolemove.EndDone || len(movers) > 0 {
+						s.fail("%d steps apart: %q, %s", apartBy, d.End, d.Cause)
+					}
+					if d.Alarm {
+						s.runs(s.start(other(goals[1])))
+						d = s.runs(s.start(goals[1]))
+					}
+					if d.Alarm {
+						s.fail("after a move there and back: %s", d.Cause)
+					}
+					s.isWhole(goals[1], c.holder)
+					if s.failed {
+						return
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestALateWriteOfAHolderDoesNotOutliveItsStart(t *testing.T) {
+	t.Parallel()
+	for _, goal := range sides {
+		s := apart(t, 4, 5)
+		first, second := s.start(rolelease.SideService), s.start(goal)
+		s.until(first, writes(rolemove.ActionHolder))
+		s.fate(rolemovetest.Late)
+		s.act(first)
+		s.w.Fate = nil
+		if d := s.runs(second); d.End != rolemove.EndDone {
+			s.fail("%q: %s", d.End, d.Cause)
+		}
+		if r := s.w.Land(0); r.State != rolemove.WriteRefused {
+			s.fail("the late holder: %+v", r)
+		}
+	}
+}
+
+func TestAnEndInTheLogIsToldWhereTheOtherSideIsLeft(t *testing.T) {
+	t.Parallel()
+	s := apart(t, 4, 5)
+	s.mark("here")
+	if d := s.runs(s.start(rolelease.SideListener)); d.End != rolemove.EndDone {
+		t.Fatalf("%q: %s", d.End, d.Cause)
+	}
+	told := s.w.Listener.Told()
+	if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"there"}) || len(told) != 1 {
+		t.Fatalf("there wait %v, and the senders heard %v", got, told)
+	}
+}
+
+func TestANumberNeverGoesOverALostCutoffOfTheHolders(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, 1)
+	late := s.start(rolelease.SideService)
+	s.until(late, func(d rolemove.Decision) bool {
+		return first(d).Kind == rolemove.ActionCutoff && first(d).Cutoff.Store == s.w.Service.HolderStore()
+	})
+	if d := s.runs(s.start(rolelease.SideService)); d.End != rolemove.EndDone {
+		t.Fatalf("%q: %s", d.End, d.Cause)
+	}
+	for range 3 {
+		s.w.Service.LoseCutoff(s.w.Service.HolderStore())
+	}
+	if d := s.runs(late); d.End != rolemove.EndSuperseded {
+		s.fail("the late mover ends with %q: %s", d.End, d.Cause)
+	}
+	if c := s.w.Service.Cutoff(s.w.Service.HolderStore()); c.Number != 0 {
+		s.fail("the late mover has written its number: %+v", c)
+	}
+}

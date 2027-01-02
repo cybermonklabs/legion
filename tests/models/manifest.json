@@ -1133,6 +1133,18 @@
           "tests": ["slowEmptyingTest"]
         },
         {
+          "name": "emptying-takes-unread-messages",
+          "patch": "tests/models/role-move/faults/emptying-takes-unread-messages.patch",
+          "violates": "noMessageIsLost",
+          "tests": ["unreadOnTheReceivingSideTest"]
+        },
+        {
+          "name": "holder-of-the-leaving-side",
+          "patch": "tests/models/role-move/faults/holder-of-the-leaving-side.patch",
+          "violates": "oneHolder",
+          "tests": ["newerHolderOnTheReceivingSideTest"]
+        },
+        {
           "name": "holder-written-by-its-revision",
           "patch": "tests/models/role-move/faults/holder-written-by-its-revision.patch",
           "violates": "oneHolder",

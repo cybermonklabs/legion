@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
 --- a/tests/models/role-move/role_move.qnt
 +++ b/tests/models/role-move/role_move.qnt
-@@ -104,7 +104,7 @@
+@@ -108,7 +108,7 @@
      else "done"
  
    pure def mayEnd(side: str, byMover: bool, note: Note, cutoff: int): bool = and {

@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
 --- a/tests/models/role-move/role_move.qnt
 +++ b/tests/models/role-move/role_move.qnt
-@@ -262,7 +262,7 @@
+@@ -276,7 +276,7 @@
    action passOver(i: int): bool =
      val e = now.box.get(LISTENER)[i]
      all {

@@ -24,6 +24,7 @@ type step struct {
 	Action string
 	Now    world
 	Acts   []act
+	Movers []mover
 	Said   string
 	Asked  question
 }
@@ -31,12 +32,26 @@ type step struct {
 type world struct {
 	Note, Quiet note
 	Last        byName[uint64]
-	Lost        bool
+	Lost, Apart bool
 	Place       uint64
 	MailCut     byName[cutoff]
 	RoleCut     byName[[]value]
 	Box         byName[[]entry]
 	Ended       []string
+	Stored      []string
+	Holder      byName[holder]
+}
+
+type mover struct {
+	Number            uint64
+	Leaves, At, Phase string
+	Carries           holder
+	Over              value
+}
+
+type holder struct {
+	Who   string
+	Epoch uint64
 }
 
 type note struct {
@@ -51,7 +66,8 @@ type cutoff struct {
 }
 
 type value struct {
-	Number uint64
+	Number  uint64
+	By, Nth int64
 }
 
 type entry struct {
@@ -130,6 +146,14 @@ func (w world) roleCutoff(side string) uint64 {
 		return 0
 	}
 	return values[len(values)-1].Number
+}
+
+func (w world) newest(side string) value {
+	values := w.RoleCut[side]
+	if len(values) == 0 {
+		return value{}
+	}
+	return values[len(values)-1]
 }
 
 func (n note) facts(atLeader bool) rolelease.GroupNote {

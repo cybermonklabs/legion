@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
 --- a/tests/models/role-move/role_move.qnt
 +++ b/tests/models/role-move/role_move.qnt
-@@ -110,7 +110,7 @@
+@@ -114,7 +114,7 @@
    pure def isDone(place: int, e: Entry): bool = e.era < place
  
    /// The store compares the cutoff that a message names with the one that stands.

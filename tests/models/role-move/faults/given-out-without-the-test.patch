@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
 --- a/tests/models/role-move/role_move.qnt
 +++ b/tests/models/role-move/role_move.qnt
-@@ -214,7 +214,6 @@
+@@ -228,7 +228,6 @@
      all {
        h.who != NOBODY, side == SERVICE implies now.setting.client != "today",
        side == SERVICE or e.at == h.who, own(e), e.ends == NO_MARK,

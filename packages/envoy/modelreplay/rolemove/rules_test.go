@@ -26,12 +26,8 @@ var compared = []string{
 // decision with that of the model.
 func TestTheRulesFollowTheModel(t *testing.T) {
 	t.Parallel()
-	opts := modelreplay.RunOptions{
-		Main: "tests/models/role-move/role_move_checks.qnt", Module: "role_move_replay",
-		Seed: "0x8535", Traces: 600, Samples: 600, Steps: 50,
-	}
 	r := replay{t: t, counts: map[string]int{}, wrong: map[string]bool{}}
-	for _, trace := range modelreplay.Quint(t).Run(t, opts) {
+	for _, trace := range slices.Concat(traces(t, "role_move_replay", 50), traces(t, "role_move_replay_mover", 60)) {
 		was := decode(t, trace.States[0])
 		for _, state := range trace.States[1:] {
 			is := decode(t, state)
@@ -50,6 +46,13 @@ func TestTheRulesFollowTheModel(t *testing.T) {
 		}
 	}
 	t.Logf("compared: %v", r.counts)
+}
+
+func traces(t *testing.T, module string, steps int) []modelreplay.Trace {
+	t.Helper()
+	return modelreplay.Quint(t).Run(t, modelreplay.RunOptions{
+		Main: "tests/models/role-move/role_move_checks.qnt", Module: module, Seed: "0x8535", Traces: 600, Samples: 600, Steps: steps,
+	})
 }
 
 type replay struct {
@@ -96,7 +99,7 @@ func (r *replay) step(was, is step) {
 	case "giveUp":
 		after, ok := rolelease.GiveUpStop(w.Note.facts(true), true, time.Second)
 		r.same("step: give up", fmt.Sprint(is.Now.Note.facts(false), true), fmt.Sprint(after, ok))
-	case "moverStep":
+	case "moves", "moverStep":
 		if w.Note.Side == moving && is.Now.Note.Side != moving {
 			r.open(w, is.Now)
 		}

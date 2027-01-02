@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
 --- a/tests/models/role-move/role_move.qnt
 +++ b/tests/models/role-move/role_move.qnt
-@@ -98,8 +98,7 @@
+@@ -102,8 +102,7 @@
      else "now"
  
    pure def lookSays(act: str, sameCutoff: bool, cutoff: int, sameNote: bool, record: str): str =
@@ -11,18 +11,18 @@ diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_
      else if (record == "replaced" or (record == "renewed" and act == "release")) "replaced"
      else "done"
  
-@@ -401,7 +400,7 @@
-     val epoch = if (now.setting.client == "today" and a.kind != "release" and h.who != a.of) h.epoch + 1 else h.epoch
+@@ -418,7 +417,7 @@
+     val epoch = if (counts and a.kind != "release" and h.who != a.of) last + 1 else h.epoch
      val writes = if (a.kind == "release") { who: NOBODY, heard: false, epoch: epoch } else { who: a.of, heard: h.who == a.of and h.heard, epoch: epoch }
      val rest = afterWrite(acts.exclude(Set(a)), a.side, a.kind, a.of)
 -    become(wrote(now, a.side, writes), if (a.cutoff == GONE) rest else rest.union(Set({ ...a, at: "stands" })), movers),
 +    become(wrote(now, a.side, writes), rest.union(Set({ ...a, at: "stands" })), movers),
    }
  
-   /// The record is read before the cutoff and the note, so the three can be one step.
-@@ -454,7 +453,7 @@
+   /// The record is read before the cutoff and the note, so the three can be one step. Where two records stand, a session
+@@ -493,7 +492,7 @@
      roleCutoff(side) <= n,
-     goes(p, at, { ...now, roleCut: now.roleCut.set(side, [{ number: n, by: p.number, nth: 1 }]) },
+     goes(p, at, { ...now, roleCut: now.roleCut.set(side, [{ number: n, by: signs(p), nth: 1 }]) },
        if (canLose) acts
 -      else acts.filter(a => not(isRole(a)) or a.side != side or a.at == "reads")
 +      else acts.filter(a => not(isRole(a)) or a.side != side or true)

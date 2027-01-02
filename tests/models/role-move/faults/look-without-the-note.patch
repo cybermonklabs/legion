@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
 --- a/tests/models/role-move/role_move.qnt
 +++ b/tests/models/role-move/role_move.qnt
-@@ -99,7 +99,6 @@
+@@ -103,7 +103,6 @@
  
    pure def lookSays(act: str, sameCutoff: bool, cutoff: int, sameNote: bool, record: str): str =
      if (not(sameCutoff)) "again"

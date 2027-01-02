@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
 --- a/tests/models/role-move/role_move.qnt
 +++ b/tests/models/role-move/role_move.qnt
-@@ -476,7 +476,7 @@
+@@ -515,7 +515,7 @@
    action cutOffRolesWithCare(p: Mover, side: str, n: int, at: str): bool =
      val values = now.roleCut.get(side)
      val found = newest(values)

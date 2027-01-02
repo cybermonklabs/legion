@@ -9,6 +9,7 @@ module role_move_test {
     acts: Set("send", "claim", "release", "end"), begins: 2, moves: 2, loses: Set(),
   }
   pure val LOSING: Setting = { ...PLAIN, loses: Set("roles") }
+  pure val APART: Setting = { ...PLAIN, serves: BOTH, mail: ["m1", "m2"], sessions: Set("b", "c") }
 
   action rest: bool = become(now, acts, movers)
   /// Where the rules refuse a step, the run goes on without it.
@@ -97,4 +98,16 @@ module role_move_test {
     begin({ ...PLAIN, serves: SERVICE, mail: ["m1", "m2"] }).then(beginMove).then(until("", "copy ahead"))
       .then(goesOnce(movers)).then(goesOnce(movers)).then(endAtService(0)).then(give(SERVICE, 0)).then(until("", OPENED))
       .then(forward).then(ifItCan(givesLast)).expect(noMessageComesLate)
+
+  /// Two records stood under one number, and the service took a message that the listener never had. The move there keeps it.
+  run unreadOnTheReceivingSideTest = begin(APART).then(beginAnew(SERVICE)).then(until("", OPENED)).expect(noMessageIsLost)
+
+  /// The same, and the last one to claim the role did it at the service.
+  run newerHolderOnTheReceivingSideTest =
+    begin({ ...APART, mail: [] }).then(does("claim", "c", SERVICE)).then(beginAnew(SERVICE)).then(until("", OPENED)).expect(oneHolder)
+
+  /// Each side names another holder under one epoch, and no one can say who came last.
+  run sameEpochTest =
+    begin({ ...APART, mail: [] }).then(beginAnew(SERVICE)).then(until("", OPENED))
+      .expect(and { oneHolder, now.holder.get(SERVICE).who == NOBODY })
 }
