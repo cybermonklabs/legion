@@ -26,6 +26,8 @@ type GeneratorMarks struct {
 	ParentGuard    bool
 	onePlan        bool
 	primaryKeyRead bool
+	// wordsStored says that going_requests still has the column words, whose change gives a row its keys again.
+	wordsStored bool
 }
 
 func init() {
@@ -34,7 +36,7 @@ func init() {
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	markOnePlan(RowSecurityClasses, true)
+	markOnePlan(RowSecurityClasses)
 	markPrimaryKeyRead(RowSecurityClasses)
 }
 
@@ -174,8 +176,9 @@ var firstOnePlanFunctions = []string{
 //
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
-var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{"check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
-	"comments_direct_row_security_stamp()"})
+var onePlanFunctions = slices.DeleteFunc(slices.Concat(firstOnePlanFunctions, []string{"check_ins_row_security_stamp()",
+	"check_result_supersessions_row_security_stamp()", "comments_direct_row_security_stamp()"}),
+	func(function string) bool { return slices.Contains(droppedCopyStamps, function) })
 
 // tableOfStamp is the table whose rows a stamp gives their keys. A table of which only some rows have a writer has two stamps.
 func tableOfStamp(function string) (name string, found bool) {
@@ -193,10 +196,10 @@ func stampTables(functions []string) []string {
 	return tables
 }
 
-func markOnePlan(classes RowSecurityList, marked bool) {
+func markOnePlan(classes RowSecurityList) {
 	for _, name := range stampTables(onePlanFunctions) {
 		table := classes[name]
-		table.onePlan = marked
+		table.onePlan = true
 		classes[name] = table
 	}
 }
@@ -254,7 +257,10 @@ const onePlanDownHead = `-- Takes the settings away. The stamps of comments, emb
 // beforeOnePlan is the registry that renders the files older than 20261231060000_one_plan.
 func beforeOnePlan(source RowSecurityList) RowSecurityList {
 	classes := beforeUnseenReaders(beforePrimaryKeyRead(source))
-	markOnePlan(classes, false)
+	for name, table := range classes {
+		table.onePlan = false
+		classes[name] = table
+	}
 	return classes
 }
 

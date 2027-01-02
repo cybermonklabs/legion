@@ -38,9 +38,8 @@ delete from public.schema_migrations where version = 20270102002000;
 `
 
 func beforeLeaving(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
-	for _, name := range leavingTables {
-		table := classes[name]
+	classes := beforeDroppedCopies(source)
+	for name, table := range classes {
 		table.Leaving = false
 		classes[name] = table
 	}
@@ -51,15 +50,15 @@ func contentBeforeLeaving() RowSecurityList {
 	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeLeaving(RowSecurityClasses))))
 }
 
-// RowSecurityLeavingSQL renders the end of the key fill for leavingTables and the functions that pass keys on without them.
+// RowSecurityLeavingSQL renders the end of the key fill for both tables and the functions that pass keys on without them.
 func RowSecurityLeavingSQL() (string, error) {
-	changed, err := changedStatements(contentBeforeLeaving(), contentNewestRegistry())
+	changed, err := changedStatements(contentBeforeLeaving(), contentBeforeDroppedCopies())
 	return leavingHead + changed, err
 }
 
 // RowSecurityLeavingDownSQL puts back the functions that stood before and opens the steps of both tables again.
 func RowSecurityLeavingDownSQL() (string, error) {
-	changed, err := changedStatements(contentNewestRegistry(), contentBeforeLeaving())
+	changed, err := changedStatements(contentBeforeDroppedCopies(), contentBeforeLeaving())
 	again := "--   " + strings.Replace(followersTakeTheirKeys, "\n", "\n--   ", 1)
 	return strings.Replace(leavingDownHead, "@again", again, 1) + changed + leavingDownTail, err
 }
