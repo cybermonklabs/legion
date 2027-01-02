@@ -57,7 +57,6 @@ type workflowRuntime struct {
 	lostRetros                                              sync.Map
 	waitingRetros                                           sync.Map
 	engine                                                  *workflow.Engine
-	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
 	admission                                               *admit.Admission
 	handlers                                                []intake.Handler
 	dispatch                                                dispatch.Client
@@ -106,7 +105,6 @@ type workflowRuntime struct {
 	gatewayClassLane                                        atomic.Pointer[outbox]
 	taskNotices                                             atomic.Pointer[taskwayNotices]
 	stopGatewayClassLane                                    func()
-	stopLaunchMarks                                         func()
 	catchUps                                                *catchUpPacing
 	totalsClock                                             supervise.Clock
 	totalsRead                                              func(agents []claim.Token, reads workflow.FactReads)
@@ -161,6 +159,7 @@ type workflowRuntime struct {
 	followOwed                                              map[string]bool
 	followReadingEvery                                      bool
 	followReading                                           map[string]bool
+	followFresh                                             freshWork
 	recoveringMu                                            sync.Mutex
 	recovering                                              map[string]bool
 	silenced                                                map[string]map[string]bool
@@ -177,6 +176,7 @@ type workflowRuntime struct {
 	issueReconcileMu                                        sync.Mutex
 	issueReconcileOwed                                      issueReconcileOwed
 	issueReconcileReading                                   issueReconcileOwed
+	issueReconcileFresh                                     freshWork
 	issueRepairs                                            atomic.Uint64
 	rereadWake, recoverWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                  sync.Mutex
@@ -332,6 +332,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
 	engineCfg.MessageMarked = w.messageMarked
+	engineCfg.IssueWake = w.issueWake
 	engineCfg.BootRelaunches = w.bootRelaunches
 	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	engineCfg.Clock = clock

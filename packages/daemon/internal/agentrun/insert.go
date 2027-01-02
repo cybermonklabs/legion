@@ -58,6 +58,8 @@ func (r *runner) newWorkspace() error {
 		if err := r.failure(r.journal.SetConversation(opens)); err != nil {
 			return err
 		}
+	} else if r.journal.Message(note.ID).State == journal.MessageStarted {
+		return nil // It was taken back since, and the journal has what of it is still to be said.
 	}
 	return r.failure(r.journal.Hold(note))
 }
@@ -154,6 +156,12 @@ func (r *runner) add(job Job) {
 	r.notify()
 }
 
+func (r *runner) stillWaits(it *item) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Contains(r.items, it)
+}
+
 func (it *item) names(id string) bool {
 	return slices.ContainsFunc(it.jobs, func(job journal.Held) bool { return job.ID == id })
 }
@@ -201,6 +209,7 @@ func (r *runner) lose(items []*item) {
 		r.forget(it)
 	}
 	r.items = append(r.items, lostItem(lost, false)...)
+	r.notify() // The dead program's jobs are items now: the run's work outside a turn changed (tellWork).
 }
 
 func (r *runner) stoppedFromOutside(job string) bool {
@@ -260,16 +269,18 @@ func (r *runner) before(t *turn, unheard []*item) []acp.ContentBlock {
 			items, lines = append(items, it), append(lines, it.blocks[0].Text.Text)
 		}
 	}
-	if len(items) == 0 {
+	if len(items) == 0 && !slices.ContainsFunc(r.shells, r.unreported) {
 		return nil
 	}
-	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
 	t.notes = items
 	for _, it := range items {
 		it.tried = t
 		r.given(it, t, t.id, true)
 	}
-	return note
+	if lines = append(lines, r.shellReports(t)...); len(lines) == 0 {
+		return nil
+	}
+	return []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
 }
 
 func (r *runner) insert(ctx context.Context) {
@@ -291,7 +302,7 @@ func (r *runner) insert(ctx context.Context) {
 }
 
 func (r *runner) nextItem() func() {
-	if r.session == nil || r.closing {
+	if r.session == nil || r.closing || r.rewinding {
 		return nil
 	}
 	items := slices.Clone(r.items)
@@ -321,6 +332,7 @@ func (r *runner) nextItem() func() {
 			// A turn that has not asked the model is no work yet, such as a command that the program answers itself: a word
 			// steered into it would start work, and only starts decides that.
 			session := r.session
+			r.steering++
 			return func() { r.steer(it, t, session) }
 		}
 	}
@@ -359,6 +371,12 @@ func (r *runner) startFor(it *item) {
 }
 
 func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.steering--
+		r.notify()
+	}()
 	if r.holds(it) {
 		return
 	}
@@ -466,7 +484,7 @@ func (r *runner) settled(it *item) bool {
 func (r *runner) seek(it *item, look func() bool) {
 	it.sought = true
 	r.watchers.Go(func() {
-		for wait := firstLook; !look(); wait = min(2*wait, slowestLook) {
+		for wait := firstLook; r.stillWaits(it) && !look(); wait = min(2*wait, slowestLook) {
 			if backoff.Sleep(r.life, wait) != nil {
 				return
 			}
@@ -478,10 +496,18 @@ func (r *runner) seek(it *item, look func() bool) {
 	})
 }
 
+// told notes that the conversation has the item's text. The insert loop calls it on each pass for an item whose
+// message has started, so it wakes tellWork only when the item was not told before: a wake on each pass would wake
+// the loop again at once, and it would never wait.
 func (r *runner) told(it *item) {
+	was := it.told
 	it.told = true
 	if it.untold == nil {
 		r.went(it)
+		return
+	}
+	if !was {
+		r.notify() // A told item that a completed turn read is no result waiting any more (workNow, tellWork).
 	}
 }
 
@@ -490,13 +516,22 @@ func (r *runner) went(it *item) {
 	r.release(it)
 }
 
-// release drops what the journal holds of an item, so that a later start of the launcher does not say it.
+// release drops what the journal holds of an item, so that a later start of the launcher does not say it. What a note
+// said comes again when its message is taken back.
 func (r *runner) release(it *item) {
 	var ids []string
 	for _, job := range it.jobs {
 		ids = append(ids, job.ID)
 	}
-	if err := r.failure(r.journal.Release(ids...)); err != nil {
+	save := func() error { return r.journal.Release(ids...) }
+	if it.quiet || it.lost {
+		told := journal.Told{Message: it.id, Jobs: it.jobs}
+		if it.tried != nil {
+			told.Prompt = it.tried.message
+		}
+		save = func() error { return r.journal.Tell(told) }
+	}
+	if err := r.failure(save()); err != nil {
 		r.log.Error("the journal still holds the job, so a restart says that its result may be lost", "job", it.id, "error", err)
 	}
 }
@@ -514,10 +549,15 @@ func (r *runner) readItems(ending journal.Ending) {
 	}
 }
 
+// forget drops an item. The runner holds r.mu.
 func (r *runner) forget(it *item) {
+	held := len(r.items)
 	r.items = slices.DeleteFunc(r.items, func(other *item) bool { return other == it })
 	for _, job := range it.jobs {
 		r.inserted[job.ID] = true
 	}
 	delete(r.unshown, it.id)
+	if len(r.items) != held {
+		r.notify() // The items changed, and with them the run's work outside a turn (tellWork).
+	}
 }

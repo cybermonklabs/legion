@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -128,8 +127,6 @@ type overrides struct {
 	taskConfirmedApplied    func(token claim.Token, delivery string, err error)
 	beforeAdmissionMove     func(ctx context.Context, issue, operation string) error
 	holdCatchUp             func(ctx context.Context)
-	launchMarkRefused       func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
-	editSandboxOptions      func(*sandbox.Options)
 }
 
 type plan struct {
@@ -173,16 +170,12 @@ type plan struct {
 	waitsOnChildren         func(ctx context.Context, c supervise.Claim) (bool, error)
 	exitAwaits              func(ctx context.Context, c supervise.Claim) (bool, error)
 	cacheRepositories       func() []ghrepo.Repository
-	memoryGuardKills        *memoryGuardKills
 	podFailures             *podFailures
 	agentRuns               *taskwayRuns
 	taskEnds                *taskEnds
 	ownJobPods              *ownJobPods
 	agentRegistry           *taskway.Registry
 	setAgentRuns            func(*taskwayRuns)
-	volumeReports           *volumeTrimReports
-	launchRounds            *launchRounds
-	launchMarks             *launchMarks
 	actorOperators          *actorOperators // the operator route's admission under runtime actors; nil serves no route
 	pauseFlag               *pauseFlag
 	taskConfirmed           func(context.Context, supervise.Claim)
@@ -333,9 +326,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 	if stop == 0 {
 		stop = stopBudget
 	}
-	secretsEnroller, secretsRegistrar, secretsLogin := newSecretsLogin(cfg, log)
-	plugins, pluginsSource := ResolvedPlugins(cfg)
-	pluginRelaunchable := cfg.Runtime.Name == "tmux" || plugins != nil
+	pluginRelaunchable := cfg.Runtime.Name == "tmux"
 	if o.pluginRelaunchable != nil {
 		pluginRelaunchable = *o.pluginRelaunchable
 	}
@@ -347,10 +338,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		commandPrompts: commandComposer,
 		tools:          reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,
 		bootCall: o.bootCall, bootClaimClock: o.bootClaimClock, bootCallBegan: o.bootCallBegan,
-		releaseTiming:   o.releaseTiming,
-		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,
+		releaseTiming:        o.releaseTiming,
 		beforeServingLatched: o.beforeServingLatched,
-		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
+		pluginRelaunchable:   pluginRelaunchable, checkLaunch: o.checkLaunch,
 		release:  &projectRelease{},
 		taskEnds: &taskEnds{}, ownJobPods: &ownJobPods{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, dropConsumedEvent: o.dropConsumedEvent,
@@ -364,9 +354,6 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,
 	}
 	switch cfg.Runtime.Name {
-	case "kubernetes":
-		p.paneActs = ownActs{}
-		err = prepareSandbox(cfg, o, reads.sandbox, p)
 	case config.RuntimeActors:
 		p.paneActs = ownActs{}
 		prepareActors(cfg, o, reads.actors, log, p)

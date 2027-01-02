@@ -75,6 +75,11 @@ A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 
 - `kind` is `file_rename`, `file_split`, `go_decl_extract` or `module_merge`; anything else is refused.
 
+- `moves` is accepted by `module_merge` alone.
+  It names folders that move with the merge, each old path with its new one: `{"packages/envoy/internal/testwait": "internal/testwait"}`.
+  After the merge the carry moves them as a `file_rename` moves its sources, so each import and each path in `non_go_targets` follows, on `main` and on each branch that it carries.
+  `writes` names both paths of each folder.
+
 ### Patches after a kind transform
 
 To recover, resolve any other conflicted paths, and reconcile the choices and the clean hunks of the companion's conflict (and the real path's conflict, if it was not settled) into the real file.
@@ -143,7 +148,7 @@ export LEGION_TEST_BAZEL_GRAPH="$graph"
 go -C tools test ./moves/... -run 'TestBazelFormat|TestRegistryComposedMap' -timeout 60m -p=1 -count=1 -v
 ```
 
-Run this on the permitted native build route, never in an issue pod.
+Run this on the permitted native build route, never where an agent runs.
 Without `bazel`, buildozer, buildifier or the fixture source, the native tests skip with the missing prerequisite and this setup path.
 A verification run must supply all of them and have no FAIL or SKIP.
 

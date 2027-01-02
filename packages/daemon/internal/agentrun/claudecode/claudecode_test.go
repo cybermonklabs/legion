@@ -202,31 +202,43 @@ func TestBusyFollowsTheListOfBackgroundTasks(t *testing.T) {
 	list := func(tasks ...string) string {
 		return `{"type":"system","subtype":"background_tasks_changed","tasks":[` + strings.Join(tasks, ",") + `],"uuid":"u","session_id":"` + conversation + `"}`
 	}
+	notice := func(fields string) string {
+		return `{"type":"system","subtype":"task_notification",` + fields + `,"status":"completed","output_file":"/tmp/o","summary":"done","uuid":"u","session_id":"` + conversation + `"}`
+	}
 	claude, settings := prepare(t)
 	if claude.Busy() {
 		t.Fatal("the program is busy before Claude Code named a task")
 	}
 	for _, step := range []struct {
 		message string
-		busy    bool
+		// busy is the program's state after the message, and jobs whether the message says that its jobs changed:
+		// each list that it reads does, and so does each notice of a task's end.
+		busy, jobs bool
 	}{
-		{list(command), true},
-		{list(command, subagent), true},
-		{list(subagent), true},
-		{list(watcher), false},
-		{list(watcher, subagent), true},
-		{`{"type":"system","subtype":"background_tasks_changed","uuid":"u","session_id":"` + conversation + `"}`, true},
-		{`{"type":"system","subtype":"background_tasks_changed","tasks":null,"uuid":"u","session_id":"` + conversation + `"}`, true},
-		{`{"type":"system","subtype":"background_tasks_changed","tasks":"a1","uuid":"u","session_id":"` + conversation + `"}`, true},
-		{`{"type":"user","subtype":"background_tasks_changed","tasks":[],"uuid":"u","session_id":"` + conversation + `"}`, true},
-		{list(), false},
-		{list("null"), true},
-		{list(), false},
-		{list(unclear), true},
-		{list(), false},
-		{list(command), true},
+		{list(command), true, true},
+		{list(command, subagent), true, true},
+		{list(subagent), true, true},
+		{list(watcher), false, true},
+		{list(watcher, subagent), true, true},
+		{`{"type":"system","subtype":"background_tasks_changed","uuid":"u","session_id":"` + conversation + `"}`, true, false},
+		{`{"type":"system","subtype":"background_tasks_changed","tasks":null,"uuid":"u","session_id":"` + conversation + `"}`, true, false},
+		{`{"type":"system","subtype":"background_tasks_changed","tasks":"a1","uuid":"u","session_id":"` + conversation + `"}`, true, false},
+		{`{"type":"user","subtype":"background_tasks_changed","tasks":[],"uuid":"u","session_id":"` + conversation + `"}`, true, false},
+		{list(), false, true},
+		{list("null"), true, true},
+		{list(), false, true},
+		{list(unclear), true, true},
+		{list(), false, true},
+		{list(command), true, true},
+		{list(), false, true},
+		{notice(`"task_id":"m1","ambient":true`), false, true},
+		{notice(`"task_id":"b1"`), true, true},
 	} {
-		if signal := raw(claude, step.message); !reflect.ValueOf(signal).IsZero() {
+		signal := raw(claude, step.message)
+		if signal.Jobs != step.jobs {
+			t.Errorf("the message %s says that the jobs changed: %t, want %t", step.message, signal.Jobs, step.jobs)
+		}
+		if signal.Jobs = false; !reflect.ValueOf(signal).IsZero() {
 			t.Errorf("the message %s says %+v of the turn, want nothing", step.message, signal)
 		}
 		if got := claude.Busy(); got != step.busy {
@@ -969,6 +981,54 @@ func TestTheUpdatesOfASubagentAreNested(t *testing.T) {
 			}
 			if model := claude.Ending(acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil).Model; model != "claude-of-the-agent" {
 				t.Errorf("the turn has the model %q, want the agent's own", model)
+			}
+		})
+	}
+}
+
+func TestACopyHasNoToolAndRunsNoHook(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		route claudelaunch.ModelRouteSettings
+		want  string
+	}{
+		"the role's own route":    {want: `{"disableAllHooks":true}`},
+		"the route holds the key": {claudelaunch.ModelRouteSettings{Inline: `{"env":{"A":"0"}}`}, `{"disableAllHooks":true,"env":{"A":"0"}}`},
+		"a command gives the key": {claudelaunch.ModelRouteSettings{File: "/tmp/a7/route.json", QuietFile: "/tmp/a7/quiet.json"}, `"/tmp/a7/quiet.json"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, settings := prepare(t)
+			claude.UseModelRoute(tc.route, settings.Environment)
+			agent := &agentruntest.Agent{
+				ConfigDir: settings.ConfigDir,
+				Settings:  map[string]string{"mode": "default", "model": settings.Model},
+				Copies:    func(*agentruntest.Copy) {},
+			}
+			session, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var changed acp.SessionNotification
+			if err := json.Unmarshal([]byte(`{"sessionId":"`+string(session.ID())+`","update":{"sessionUpdate":"config_option_update","configOptions":[
+				{"id":"model","name":"Model","type":"select","currentValue":"haiku","options":[]}]}}`), &changed); err != nil {
+				t.Fatal(err)
+			}
+			claude.Update(acpclient.Update{SessionID: session.ID(), Kind: "config_option_update", Typed: &changed})
+			copied, _, err := claude.Fork(t.Context(), session)
+			if err != nil || copied.ID() == session.ID() {
+				t.Fatalf("got the copy %v (%v)", copied, err)
+			}
+			requests := agent.Requests()
+			asked := requests[len(requests)-1]
+			const want = `{"_meta":{"claudeCode":{"options":{"model":"haiku","permissionPrompts":"none","settings":%s,"strictMcpConfig":true,"tools":[]}},` +
+				`"systemPrompt":{"append":"You are the implementer."}},"cwd":"%s","sessionId":"%s"}`
+			var got any
+			if err := json.Unmarshal(asked.Params, &got); err != nil {
+				t.Fatal(err)
+			}
+			if want := fmt.Sprintf(want, tc.want, settings.Directory, session.ID()); asked.Method != acp.AgentMethodSessionFork || asJSON(t, got) != want {
+				t.Fatalf("the program got %s\n%s\nwant\n%s", asked.Method, asJSON(t, got), want)
 			}
 		})
 	}

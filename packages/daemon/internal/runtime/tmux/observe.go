@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -100,14 +101,6 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 }
 
 func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) bool {
-	for _, loc := range r.displacedLocators() {
-		select {
-		case <-ctx.Done():
-			return false
-		case out <- r.displacedObservation(loc):
-		}
-		r.forgetDisplaced(loc)
-	}
 	for _, obs := range r.endedReplacements() {
 		select {
 		case <-ctx.Done():
@@ -140,17 +133,13 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 }
 
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
-	var located, foreigners []runtime.Locator
+	var located []runtime.Locator
 	var retained []retainedPane
 	for _, entry := range known {
 		if err := entry.Validate(); err != nil {
 			return fmt.Errorf("reconcile orphans: %w", err)
 		}
 		if entry.Locator == nil {
-			continue
-		}
-		if r.foreign(*entry.Locator) {
-			foreigners = append(foreigners, *entry.Locator)
 			continue
 		}
 		pane, inc, err := r.paneOf(*entry.Locator)
@@ -173,7 +162,6 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	if r.paneBroker != nil {
 		r.keepAdoptedPaneSessions(located, known)
 	}
-	r.displaceExactly(foreigners)
 	knownWindows, knownPanes := map[string]bool{}, map[string]bool{}
 	for _, entry := range r.trackedProcesses() {
 		knownWindows[entry.locator.Tmux.Window] = true
@@ -263,6 +251,8 @@ type ownedPane struct {
 	activity   time.Time
 }
 
+var panePrograms = []string{"worker-shim", "pane-host"}
+
 func readUnknownPanes(stdout, owner string, known map[string]bool) []ownedPane {
 	var out []ownedPane
 	for _, line := range strings.Split(stdout, "\n") {
@@ -270,7 +260,8 @@ func readUnknownPanes(stdout, owner string, known map[string]bool) []ownedPane {
 		if len(fields) < 5 || !paneID.MatchString(fields[0]) || fields[1] == "" || known[fields[0]] || fields[2] != owner {
 			continue
 		}
-		if !strings.Contains(strings.Join(fields[3:len(fields)-1], "\t"), "worker-shim") {
+		command := strings.Join(fields[3:len(fields)-1], "\t")
+		if !slices.ContainsFunc(panePrograms, func(program string) bool { return strings.Contains(command, program) }) {
 			continue
 		}
 		activity, ok := unixSeconds(fields[len(fields)-1])

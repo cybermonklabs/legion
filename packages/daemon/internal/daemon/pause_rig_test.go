@@ -474,7 +474,7 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	cfg.WorkerBootTimeout = time.Hour
 	cfg.ProbeInterval = time.Hour
-	cfg.PodUpdateGrace = pauseRigPodUpdateGrace
+	cfg.ProjectReleaseBound = pauseRigPodUpdateGrace
 	cfg.ControllerWakeInterval = time.Second
 	clock := newWaveClock()
 	envoy := newPauseEnvoy(t, clock)

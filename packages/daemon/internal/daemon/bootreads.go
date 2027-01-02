@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -34,13 +33,12 @@ type bootReads struct {
 	variantInstructions    []variantInstructions
 	hookPrompts            map[string]string
 	tmux                   tmuxReads
-	sandbox                sandboxReads
 	actors                 actorReads
 	warnings               []string
 	callerRecords          kubernetes.Interface
 }
 
-const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
+const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane and each agent of a role in acp_roles presents, where every other Oh My Pi pane trades a session of its own)"
 
 type variantInstructions struct {
 	experiment string
@@ -135,13 +133,7 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	if cfg.DispatchURL != "" && !cfg.DispatchTokenBroker {
 		return bootReads{}, errors.New(sharedBearerRefusal)
 	}
-	credential := sandbox.DispatchCredential{Broker: cfg.DispatchTokenBroker}
-	switch {
-	case cfg.DispatchTokenBroker && cfg.DispatchTokenTransitionFile != "":
-		if credential.Transition, err = config.ReadSecretPointer("dispatch_token_transition_file", cfg.DispatchTokenTransitionFile); err != nil {
-			return bootReads{}, err
-		}
-	case cfg.DispatchURL != "" && cfg.Runtime.Name == "tmux" && !runtime.TmuxDispatchUsesOnlyBroker(cfg.Backends()):
+	if cfg.DispatchURL != "" && cfg.Runtime.Name == "tmux" && !cfg.PanesUseOnlyTheBroker() {
 		if r.paneDispatchToken, err = config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile); err != nil {
 			return bootReads{}, err
 		}
@@ -149,16 +141,13 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	switch cfg.Runtime.Name {
 	case "tmux":
 		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP, host, paneLegion, log)
-	case "kubernetes":
-		r.sandbox, err = readSandbox(cfg, r.project, credential, r.paneNatsUser, lookup, log)
-		if ca := r.secrets[workspace.GitOriginCASecret]; ca != "" {
-			r.sandbox.opts.GitCA = []byte(ca)
-		}
-		r.sandbox.opts.GitBaseURL = cfg.GitOrigin.Base
 	case config.RuntimeActors:
 		r.actors, err = readActors(cfg)
+		if ca := r.secrets[workspace.GitOriginCASecret]; ca != "" {
+			r.actors.gitCA = []byte(ca)
+		}
 	default:
-		err = fmt.Errorf("runtime %q is none of tmux, kubernetes and actors", cfg.Runtime.Name)
+		err = fmt.Errorf("runtime %q is neither tmux nor actors", cfg.Runtime.Name)
 	}
 	if err != nil {
 		return bootReads{}, err

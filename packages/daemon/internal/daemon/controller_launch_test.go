@@ -162,7 +162,7 @@ func TestADaemonLaunchedControllerWhoseReviewAppIsInstalledOnNoAccountIsToldItHa
 		runtime func(t *testing.T) config.Runtime
 	}{
 		{name: "tmux"},
-		{name: "kubernetes", runtime: func(t *testing.T) config.Runtime { return kubernetesConfig(t, "https://127.0.0.1:1").Runtime }},
+		{name: "actors", runtime: func(*testing.T) config.Runtime { return actorsRuntime() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := workflowConfig(t, workflowNATS(t))

@@ -8,24 +8,17 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
 const (
-	anthropicByFile         = "    anthropic: {base_url: \"https://gateway.internal.example/anthropic/\", api_key_file: keys/anthropic}\n"
-	openaiByCommand         = "    openai: {base_url: https://gateway.internal.example/openai, api_key_command: printf openai-key}\n"
-	opusPrice               = "    anthropic/claude-opus-5-5: {input: 5, output: 25, cache_write: 6.25, cache_read: 0.5}\n"
-	gptPrice                = "    openai/gpt-6.1: {input: 1.25, output: 10, cache_write: 0, cache_read: 0.125}\n"
-	cloudSQLStore           = "    session_store: cloudsql-iam\n    session_database: {instance: example-project:us-central1:example-instance, name: legion_sessions, user: legion-sessions@example-project.iam}\n"
-	daemonDSNFile           = "  conversation_store: {dsn_file: conversations-dsn}\n"
-	daemonIAMLogin          = "  conversation_store: {user: legion-daemon@example-project.iam}\n"
-	noStoreKey              = "  conversation_store: {}\n"
-	answersOffDSN           = "answers is set, but the answer loop is off: under runtime.kubernetes.session_store postgres, answers.conversation_store.dsn_file names the daemon's connection to the conversation store, and the file sets none, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.conversation_store.dsn_file to the file holding the postgres:// URL of the database the conversations live in"
-	answersOffUser          = "answers is set, but the answer loop is off: under runtime.kubernetes.session_store cloudsql-iam, answers.conversation_store.user names the daemon's connection to the conversation store, and the file sets none, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.conversation_store.user to the IAM login the daemon signs in to runtime.kubernetes.session_database's instance as"
-	answersOffNoModel       = "answers is set, but the answer loop is off: answers.providers names no model provider the loop may call, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.routes_file to the Oh My Pi model-routes file the agents read, answers.providers to at least one of its providers with its base_url and its key, and answers.prices to the price of each model the loop may answer on"
-	answersOffNoStoreEither = ", and answers.conversation_store to the daemon's connection to the conversation store as well"
-	tmuxPostgresStore       = "runtime: {tmux: {session_store: postgres, session_dsn_file: session-dsn}}\n"
+	anthropicByFile   = "    anthropic: {base_url: \"https://gateway.internal.example/anthropic/\", api_key_file: keys/anthropic}\n"
+	openaiByCommand   = "    openai: {base_url: https://gateway.internal.example/openai, api_key_command: printf openai-key}\n"
+	opusPrice         = "    anthropic/claude-opus-5-5: {input: 5, output: 25, cache_write: 6.25, cache_read: 0.5}\n"
+	gptPrice          = "    openai/gpt-6.1: {input: 1.25, output: 10, cache_write: 0, cache_read: 0.125}\n"
+	daemonDSNFile     = "  conversation_store: {dsn_file: conversations-dsn}\n"
+	noStoreKey        = "  conversation_store: {}\n"
+	answersOffNoModel = "answers is set, but the answer loop is off: answers.providers names no model provider the loop may call, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.routes_file to the Oh My Pi model-routes file the agents read, answers.providers to at least one of its providers with its base_url and its key, and answers.prices to the price of each model the loop may answer on"
+	tmuxPostgresStore = "runtime: {tmux: {session_store: postgres, session_dsn_file: session-dsn}}\n"
 )
 
 const (
@@ -68,10 +61,10 @@ func writeRoutesFile(t *testing.T, path, body string) {
 
 func TestNoAnswersBlockLeavesTheLoopOff(t *testing.T) {
 	for name, body := range map[string]string{
-		"tmux, absent":         minimalFile,
-		"tmux, null":           minimalFile + "answers: null\n",
-		"kubernetes, null":     "answers:\n" + kubernetesFile,
-		"kubernetes, postgres": kubernetesFile,
+		"tmux, absent":   minimalFile,
+		"tmux, null":     minimalFile + "answers: null\n",
+		"actors, absent": actorsBase,
+		"actors, null":   actorsBase + "answers: null\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv)
@@ -149,6 +142,12 @@ func TestAnswersBoundsTheFileSetsOverrideTheDefaults(t *testing.T) {
 	}
 }
 
+// Under runtime actors the daemon reads each conversation from the project's session database,
+// where each actor's Oh My Pi keeps its sessions, with the login it sends each role start
+// (runtime.actors.daemon_session_dsn_file), so answers.conversation_store is refused there as under
+// a tmux database store.
+const actorsStoreRefusal = "answers.conversation_store is not used under runtime actors: the daemon reads every conversation from the database runtime.actors.daemon_session_dsn_file names, where each actor's Oh My Pi keeps its sessions; remove it"
+
 func TestAnswersConversationStoreFollowsTheRuntimesStore(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -156,53 +155,6 @@ func TestAnswersConversationStoreFollowsTheRuntimesStore(t *testing.T) {
 		refusal    string
 		warning    string
 	}{
-		{
-			name: "postgres, dsn_file",
-			body: kubernetesFile + answersBlock(anthropicByFile, opusPrice, daemonDSNFile),
-			want: ConversationStore{DSNFile: "conversations-dsn"},
-		},
-		{
-			name:    "postgres, no conversation_store",
-			body:    kubernetesFile + answersBlock(anthropicByFile, opusPrice, ""),
-			warning: answersOffDSN,
-		},
-		{
-			name:    "postgres, an empty conversation_store",
-			body:    kubernetesFile + answersBlock(anthropicByFile, opusPrice, noStoreKey),
-			warning: answersOffDSN,
-		},
-		{
-			name:    "postgres, user alone",
-			body:    kubernetesFile + answersBlock(anthropicByFile, opusPrice, daemonIAMLogin),
-			refusal: "answers.conversation_store.user is not used when runtime.kubernetes.session_store is postgres; remove it",
-		},
-		{
-			name: "cloudsql-iam, user",
-			body: withSessionStore(cloudSQLStore) + answersBlock(anthropicByFile, opusPrice, daemonIAMLogin),
-			want: ConversationStore{Database: ompsessions.Database{
-				Instance: "example-project:us-central1:example-instance", Name: "legion_sessions", User: "legion-daemon@example-project.iam",
-			}},
-		},
-		{
-			name:    "cloudsql-iam, no conversation_store",
-			body:    withSessionStore(cloudSQLStore) + answersBlock(anthropicByFile, opusPrice, ""),
-			warning: answersOffUser,
-		},
-		{
-			name:    "cloudsql-iam, an empty conversation_store",
-			body:    withSessionStore(cloudSQLStore) + answersBlock(anthropicByFile, opusPrice, noStoreKey),
-			warning: answersOffUser,
-		},
-		{
-			name:    "cloudsql-iam, dsn_file",
-			body:    withSessionStore(cloudSQLStore) + answersBlock(anthropicByFile, opusPrice, "  conversation_store: {dsn_file: conversations-dsn, user: legion-daemon@example-project.iam}\n"),
-			refusal: "answers.conversation_store.dsn_file is not used when runtime.kubernetes.session_store is cloudsql-iam; remove it",
-		},
-		{
-			name:    "cloudsql-iam, dsn_file alone",
-			body:    withSessionStore(cloudSQLStore) + answersBlock(anthropicByFile, opusPrice, daemonDSNFile),
-			refusal: "answers.conversation_store.dsn_file is not used when runtime.kubernetes.session_store is cloudsql-iam; remove it",
-		},
 		{
 			name: "tmux, no conversation_store",
 			body: minimalFile + answersBlock(anthropicByFile, opusPrice, ""),
@@ -231,6 +183,21 @@ func TestAnswersConversationStoreFollowsTheRuntimesStore(t *testing.T) {
 			name: "tmux files named, no conversation_store",
 			body: minimalFile + "runtime: {tmux: {session_store: files}}\n" + answersBlock(anthropicByFile, opusPrice, ""),
 		},
+		{
+			name: "actors, no conversation_store",
+			body: actorsFile(t, "", "") + answersBlock(anthropicByFile, opusPrice, ""),
+			want: ConversationStore{DSNFile: "/etc/legion/actor-store/dsn"},
+		},
+		{
+			name:    "actors, a conversation_store",
+			body:    actorsFile(t, "", "") + answersBlock(anthropicByFile, opusPrice, daemonDSNFile),
+			refusal: actorsStoreRefusal,
+		},
+		{
+			name:    "actors, an empty conversation_store",
+			body:    actorsFile(t, "", "") + answersBlock(anthropicByFile, opusPrice, noStoreKey),
+			refusal: actorsStoreRefusal,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeAnswersFile(t, tc.body)
@@ -257,7 +224,7 @@ func TestAnswersConversationStoreFollowsTheRuntimesStore(t *testing.T) {
 				t.Errorf("Warnings = %#v, want none for a block that names its store", cfg.Warnings)
 			}
 			want := tc.want
-			if want.DSNFile != "" {
+			if want.DSNFile != "" && !filepath.IsAbs(want.DSNFile) {
 				want.DSNFile = filepath.Join(filepath.Dir(path), want.DSNFile)
 			}
 			if cfg.Answers.ConversationStore != want {
@@ -269,8 +236,7 @@ func TestAnswersConversationStoreFollowsTheRuntimesStore(t *testing.T) {
 
 func TestAnswersWithNoConversationStoreStillRefusesAMalformedBlock(t *testing.T) {
 	for _, store := range []struct{ name, file string }{
-		{"postgres", kubernetesFile},
-		{"cloudsql-iam", withSessionStore(cloudSQLStore)},
+		{"actors", actorsBase},
 	} {
 		for _, tc := range []struct{ name, block, want string }{
 			{"a provider with no key", answersBlock("    anthropic: {base_url: https://gateway.internal.example/anthropic}\n", opusPrice, ""),
@@ -291,35 +257,11 @@ func TestAnswersWithNoConversationStoreStillRefusesAMalformedBlock(t *testing.T)
 	}
 }
 
-func TestAnswersUnderAFileSessionStoreIsRefusedAsWithoutTheBlock(t *testing.T) {
-	for _, tc := range []struct{ name, file string }{
-		{"session_store omitted", withSessionStore("")},
-		{"session_store pvc", kubernetesWith("    session_store: postgres\n", "    session_store: pvc\n")},
-	} {
-		for name, block := range map[string]string{
-			"with answers, no store":          answersBlock(anthropicByFile, opusPrice, ""),
-			"with answers and a dsn_file":     answersBlock(anthropicByFile, opusPrice, daemonDSNFile),
-			"with answers and an empty store": answersBlock(anthropicByFile, opusPrice, noStoreKey),
-		} {
-			t.Run(tc.name+", "+name, func(t *testing.T) {
-				_, err := LoadForValidation(writeAnswersFile(t, tc.file+block), noEnv)
-				if err == nil || err.Error() != sessionStoreRefusal {
-					t.Fatalf("LoadForValidation = %v, want %q", err, sessionStoreRefusal)
-				}
-			})
-		}
-	}
-}
-
 func TestAnswersThatNameNoProviderLeaveTheLoopOff(t *testing.T) {
 	type runtimeFile struct{ name, file, store, want string }
 	runtimes := []runtimeFile{
 		{"tmux", minimalFile, "", answersOffNoModel},
-		{"postgres, no conversation_store", kubernetesFile, "", answersOffNoModel + answersOffNoStoreEither},
-		{"postgres, an empty conversation_store", kubernetesFile, noStoreKey, answersOffNoModel + answersOffNoStoreEither},
-		{"postgres, dsn_file", kubernetesFile, daemonDSNFile, answersOffNoModel},
-		{"cloudsql-iam, no conversation_store", withSessionStore(cloudSQLStore), "", answersOffNoModel + answersOffNoStoreEither},
-		{"cloudsql-iam, user", withSessionStore(cloudSQLStore), daemonIAMLogin, answersOffNoModel},
+		{"actors", actorsBase, "", answersOffNoModel},
 	}
 	blocks := map[string]string{
 		"providers absent":                 "answers:\n  bounds: {concurrent: 2}\n",
@@ -347,7 +289,7 @@ func TestAnswersThatNameNoProviderLeaveTheLoopOff(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, body, want string }{
 		{"tmux, an empty block", minimalFile + "answers: {}\n", answersOffNoModel},
-		{"postgres, an empty block", kubernetesFile + "answers: {}\n", answersOffNoModel + answersOffNoStoreEither},
+		{"actors, an empty block", actorsBase + "answers: {}\n", answersOffNoModel},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
@@ -359,9 +301,9 @@ func TestAnswersThatNameNoProviderLeaveTheLoopOff(t *testing.T) {
 }
 
 func TestAnswersBesideTheDispatchTokenBrokerLeaveTheLoopOff(t *testing.T) {
-	const answersOffBroker = "answers is set, but the answer loop is off: dispatch_token_broker is set, so the daemon's Dispatch credential acts only as legion-daemon:LEGSMOKE; Dispatch refuses a reply written in a stopped agent's name with it, and the loop's dispatch tool has no Dispatch token for an agent's session; a message to a stopped agent is handled as it is without answers"
-	broker := kubernetesWith(dispatchTokenLine, brokerOn) + exchangeAudienceBlock
-	complete := answersBlock(anthropicByFile, opusPrice, daemonDSNFile)
+	const answersOffBroker = "answers is set, but the answer loop is off: dispatch_token_broker is set, so the daemon's Dispatch credential acts only as legion-daemon:DEMO; Dispatch refuses a reply written in a stopped agent's name with it, and the loop's dispatch tool has no Dispatch token for an agent's session; a message to a stopped agent is handled as it is without answers"
+	broker := actorsBase + brokerOn
+	complete := answersBlock(anthropicByFile, opusPrice, "")
 	for name, block := range map[string]string{
 		"a complete block":                      complete,
 		"a block with no provider and no store": "answers:\n  providers: {}\n",
@@ -380,7 +322,7 @@ func TestAnswersBesideTheDispatchTokenBrokerLeaveTheLoopOff(t *testing.T) {
 		})
 	}
 	t.Run("control, dispatch_token_file in place of the broker", func(t *testing.T) {
-		cfg, err := LoadForValidation(writeAnswersFile(t, kubernetesFile+exchangeAudienceBlock+complete), noEnv)
+		cfg, err := LoadForValidation(writeAnswersFile(t, actorsBase+complete), noEnv)
 		if err != nil {
 			t.Fatalf("LoadForValidation: %v", err)
 		}
@@ -394,30 +336,27 @@ func TestAnswersBesideTheDispatchTokenBrokerLeaveTheLoopOff(t *testing.T) {
 func TestAnswersThatNameNoProviderStillRefuseAMalformedBlock(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"providers not a mapping", minimalFile + "answers:\n  providers: [anthropic]\n", providersNoMapping},
-		{"a provider written with no value", kubernetesFile + "answers:\n" + routesFileLine + "  providers: {anthropic: null}\n", noEndpoint},
+		{"a provider written with no value", actorsBase + "answers:\n" + routesFileLine + "  providers: {anthropic: null}\n", noEndpoint},
 		{"a provider no routes file names, written with no value", minimalFile + "answers:\n  providers: {gemini: null}\n", noEndpoint},
 		{"a routes file that cannot be read", minimalFile + "answers:\n  routes_file: absent.yml\n",
 			"answers.routes_file names a file that could not be read: it does not exist"},
-		{"a routes file with no providers mapping", kubernetesFile + "answers:\n  routes_file: legion.yaml\n  providers: null\n", routesNoProviders},
-		{"an unknown key", kubernetesFile + "answers:\n  model: anthropic/claude-opus-5-5\n", "unknown key answers.model"},
-		{"a model priced", kubernetesFile + "answers:\n  prices:\n" + opusPrice,
+		{"a routes file with no providers mapping", actorsBase + "answers:\n  routes_file: legion.yaml\n  providers: null\n", routesNoProviders},
+		{"an unknown key", actorsBase + "answers:\n  model: anthropic/claude-opus-5-5\n", "unknown key answers.model"},
+		{"a model priced", actorsBase + "answers:\n  prices:\n" + opusPrice,
 			"answers.prices.anthropic/claude-opus-5-5 prices a model of anthropic, which answers.providers does not name, so the loop never calls it; remove it or configure the provider"},
 		{"a model priced under an empty providers", minimalFile + "answers:\n  providers: {}\n  prices:\n" + gptPrice,
 			"answers.prices.openai/gpt-6.1 prices a model of openai, which answers.providers does not name, so the loop never calls it; remove it or configure the provider"},
 		{"a price for no model id", minimalFile + "answers:\n  prices:\n    claude-opus-5-5: {input: 5, output: 25, cache_write: 6.25, cache_read: 0.5}\n",
 			`answers.prices names "claude-opus-5-5", which is no model id: <provider>/<model>, its provider one answers.providers names`},
-		{"prices not a mapping", kubernetesFile + "answers:\n  prices: [anthropic/claude-opus-5-5]\n",
+		{"prices not a mapping", actorsBase + "answers:\n  prices: [anthropic/claude-opus-5-5]\n",
 			"answers.prices must be a mapping of model id (<provider>/<model>) to its prices"},
-		{"a zero daily limit", kubernetesFile + "answers:\n  bounds: {daily_usd: 0}\n", "answers.bounds.daily_usd must be a positive number"},
+		{"a zero daily limit", actorsBase + "answers:\n  bounds: {daily_usd: 0}\n", "answers.bounds.daily_usd must be a positive number"},
 		{"an unknown bound", minimalFile + "answers:\n  providers: null\n  bounds: {retries: 2}\n", "unknown key answers.bounds.retries"},
-		{"an unknown conversation_store key", kubernetesFile + "answers:\n  conversation_store: {password: hunter2}\n",
+		{"an unknown conversation_store key", actorsBase + "answers:\n  conversation_store: {password: hunter2}\n",
 			"unknown key answers.conversation_store.password"},
 		{"tmux, a conversation_store", minimalFile + "answers:\n  providers: {}\n" + daemonDSNFile,
 			"answers.conversation_store is not used under runtime tmux: every conversation is a file on the daemon's own host, which it reads where the pane wrote it; remove it"},
-		{"postgres, user", kubernetesFile + "answers:\n  providers: {}\n" + daemonIAMLogin,
-			"answers.conversation_store.user is not used when runtime.kubernetes.session_store is postgres; remove it"},
-		{"cloudsql-iam, dsn_file", withSessionStore(cloudSQLStore) + "answers:\n" + daemonDSNFile,
-			"answers.conversation_store.dsn_file is not used when runtime.kubernetes.session_store is cloudsql-iam; remove it"},
+		{"actors, a conversation_store", actorsBase + "answers:\n  providers: {}\n" + daemonDSNFile, actorsStoreRefusal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)

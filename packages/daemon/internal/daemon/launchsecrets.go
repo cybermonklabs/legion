@@ -5,11 +5,9 @@ import (
 	"os"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -68,22 +66,7 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 			return nil, fmt.Errorf("provider_keys names %s, the launch secret every launch carries behind its %s_FILE pointer: a provider key may not name a launch secret", key.Env, key.Env)
 		}
 	}
-	if cfg.Runtime.Kubernetes == nil {
-		return nil, nil
-	}
-	audience := ""
-	if broker := cfg.Runtime.Kubernetes.AgentSecrets; broker != nil {
-		audience = broker.ExchangeAudience
-	}
-	pod := sandbox.Pod(cfg.Runtime.Kubernetes.Pod)
-	roles := slices.Clone(claim.Roles)
-	microVM := cfg.Runtime.Kubernetes.Sandbox.MicroVM
-	blockWork := microVM != nil && microVM.BlockWork != nil
-	if err := sandbox.CheckPod(pod, roles, providerSecretKeys(cfg.ProviderKeys), workerImageTools, names, providersSecrets(cfg, lookup),
-		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker), blockWork); err != nil {
-		return nil, err
-	}
-	return sandbox.PodVolumeWarnings(pod, roles), nil
+	return nil, nil
 }
 
 func environLookup(environ []string) func(string) (string, bool) {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/quiet"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -79,6 +80,10 @@ type taskwayRuns struct {
 	refusals      *taskCustodyRefusals
 	decideClaim   func(ctx context.Context, token claim.Token, ev supervise.Event) error
 	opening       agentOpening
+	quiet         *quiet.Decider
+	quietOwe      quietOwe
+
+	controllerOpened chan struct{}
 }
 
 // agentOpening is what follows when the daemon registers the conversation of an agent and says that it is
@@ -110,7 +115,9 @@ type agentStateOfPod struct {
 	state  taskway.AgentState
 }
 
-func newTaskwayRuns() *taskwayRuns { return &taskwayRuns{refusals: &taskCustodyRefusals{}} }
+func newTaskwayRuns() *taskwayRuns {
+	return &taskwayRuns{refusals: &taskCustodyRefusals{}, controllerOpened: make(chan struct{}, 1)}
+}
 
 type taskCustodyRefusals struct {
 	mu       sync.Mutex
@@ -311,7 +318,7 @@ func (t *taskwayRuns) keep(token claim.Token, podUID string, state taskway.Agent
 // AgentStateTold reads the agent of a run from the state its launcher sent, and gives the claim's
 // machine the events a shim makes on its own connection.
 func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild) {
-	state := taskway.AgentState{Connection: connection, Generation: child.Generation}
+	state := taskway.AgentState{Connection: connection, Generation: child.Generation, Thumbprint: child.ProcessKey}
 	if child.Agent != nil {
 		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
 		state.EndsUnsent = child.Agent.EndsUnsent
@@ -326,6 +333,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	if issue, ok := token.Issue(); ok && reread != nil {
 		reread(issue)
 	}
+	t.quietTold(token, podUID, connection, child)
 	if child.Generation == 0 {
 		return
 	}
@@ -800,14 +808,18 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 
 type agentWay struct{ program, oldPod string }
 
+// agentPrograms gives the program that the launcher runs for a role that moves to the way of agent programs, and none
+// for a role that keeps its start.
 func agentPrograms(moves func(claim.Role) bool, backendFor func(claim.Role) runtime.Backend) func(claim.Role) string {
 	return func(role claim.Role) string {
-		if role == claim.RoleController || moves == nil || !moves(role) {
+		if moves == nil || !moves(role) {
 			return ""
 		}
 		return runtime.Backends[runtime.Of(backendFor(role))].AgentProgram
 	}
 }
+
+func hasOldWay(program string) bool { return program != shimwire.AgentProgramCodex }
 
 func nextAgentWay(programOf func(claim.Role) string, rt runtime.Runtime, token claim.Token, role claim.Role) agentWay {
 	if programOf == nil {
@@ -817,7 +829,7 @@ func nextAgentWay(programOf func(claim.Role) string, rt runtime.Runtime, token c
 	if program == "" {
 		return agentWay{}
 	}
-	if pods, ok := rt.(runtime.IssuePodPrograms); ok {
+	if pods, ok := rt.(runtime.IssuePodPrograms); ok && hasOldWay(program) {
 		if pod, lacks := pods.PodLacksProgram(token, program); lacks {
 			return agentWay{oldPod: pod}
 		}
@@ -875,9 +887,15 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		}()
 	})
 	p.agentRuns.decide(st)
-	opening := agentOpening{publish: w.roleHoldersChanged, ready: func(_ context.Context, c supervise.Claim) { w.claimReady(c) }}
-	if w.taskIssues == nil {
-		opening.registered = func(_ context.Context, c supervise.Claim) { w.prepareReport(c) }
+	opening := agentOpening{publish: w.roleHoldersChanged, ready: func(_ context.Context, c supervise.Claim) {
+		w.claimReady(c)
+		p.agentRuns.opensController(c)
+	}}
+	opening.registered = func(_ context.Context, c supervise.Claim) {
+		if w.taskIssues == nil {
+			w.prepareReport(c)
+		}
+		p.agentRuns.opensController(c)
 	}
 	p.agentRuns.opens(opening)
 	_, registry, _ := p.agentRuns.held()

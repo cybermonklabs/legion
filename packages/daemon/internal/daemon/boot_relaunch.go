@@ -283,7 +283,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	}
 	if readErr == nil && found && slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
 		pod := preparedTaskPod(c, l)
-		return pod != nil && (loc.Claim != pod.Claim || loc.Incarnation != pod.Incarnation || loc.Sandbox == nil || *loc.Sandbox != *pod.Sandbox)
+		return pod != nil && (loc.Claim != pod.Claim || loc.Incarnation != pod.Incarnation || !loc.SameLauncherRun(*pod))
 	}) {
 		found = false
 		readErr = fmt.Errorf("the process %s of %s is in a different pod than its prepared start", loc.Incarnation, c.Token)
@@ -393,7 +393,11 @@ func (s *supervision) preparedTaskExit(ctx context.Context, loc runtime.Locator,
 		return runtime.Observation{}, err
 	}
 	if !ended {
-		return runtime.Observation{}, fmt.Errorf("pod %s has not proved the end of launch %s", loc.Sandbox.PodUID, loc.Incarnation)
+		place := loc.Label()
+		if loc.Sandbox != nil {
+			place = "pod " + loc.Sandbox.PodUID
+		}
+		return runtime.Observation{}, fmt.Errorf("%s has not proved the end of launch %s", place, loc.Incarnation)
 	}
 	observed, err := s.runtime.Probe(ctx, loc)
 	if err == nil && observed.Kind == runtime.Gone && !observed.Displaced {
@@ -406,8 +410,10 @@ func preparedTaskPod(c supervise.Claim, l store.SavedTaskLaunch) *runtime.Locato
 	pod := l.PreparedPod
 	if l.Claim != c.Token || l.Issue != c.Issue ||
 		l.ProcessGeneration != c.Generation && (l.ProcessGeneration != 0 || c.State != supervise.StateQueued) ||
-		l.ProcessLocator != nil || l.EndedAt != nil || pod == nil || pod.OutsideTask ||
-		pod.Claim != c.Token || pod.Sandbox == nil || pod.Sandbox.Generation != c.Generation {
+		l.ProcessLocator != nil || l.EndedAt != nil || pod == nil || pod.OutsideTask || pod.Claim != c.Token {
+		return nil
+	}
+	if generation, launched := pod.LauncherGeneration(); !launched || generation != c.Generation {
 		return nil
 	}
 	return pod
@@ -430,8 +436,11 @@ func (s *supervision) readPreparedTaskStarts(ctx context.Context, c supervise.Cl
 		pod := preparedTaskPod(c, launch)
 		if pod == nil {
 			prior := launch.PreparedPod
-			older := prior != nil && !prior.OutsideTask && prior.Claim == c.Token && prior.Sandbox != nil &&
-				prior.Sandbox.Generation > 0 && prior.Sandbox.Generation < c.Generation
+			older := false
+			if prior != nil && !prior.OutsideTask && prior.Claim == c.Token {
+				generation, launched := prior.LauncherGeneration()
+				older = launched && generation > 0 && generation < c.Generation
+			}
 			if legacyMiss && (prior == nil || older) && launch.Issue == c.Issue &&
 				launch.ProcessGeneration == c.Generation && launch.ProcessLocator == nil && launch.EndedAt == nil {
 				if !readLegacy {

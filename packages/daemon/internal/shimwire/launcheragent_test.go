@@ -71,6 +71,8 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7"}},
 		{"a token request of one run", `{"type":"agent-secrets-token","id":"tok-1","generation":9}`, AgentSecretsToken{ID: "tok-1", Generation: 9}},
 		{"a token request of a shim", `{"type":"agent-secrets-token","id":"tok-1"}`, AgentSecretsToken{ID: "tok-1"}},
+		{"a state of a pane's agent with its key", `{"type":"launcher_state","child":{"generation":9,"pid":42,"processKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, ProcessKey: strings.Repeat("A", 43)}}},
 		{"a state with an open turn", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-1"}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-1"}}}},
 		{"a state whose agent is compacted", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-2","compacting":true}}}`,
@@ -184,6 +186,12 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 	for name, err := range map[string]error{
 		"an order":                 order(func(*LauncherStart) {}),
 		"an order without a model": order(func(f *LauncherStart) { f.Agent.Model = "" }),
+		"an order with a gateway and the file of its key": order(func(f *LauncherStart) {
+			f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/run/token"}
+		}),
+		"an order with a gateway and the command of its key": order(func(f *LauncherStart) {
+			f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1", CommandFile: "/run/7/key-command"}
+		}),
 		"an order of a new conversation of the controller": order(func(f *LauncherStart) { f.Agent.Conversation, f.Agent.Issue = "", "" }),
 		"an end": end(func(*LauncherTurnEnded) {}),
 		"a failed end with a next try": end(func(f *LauncherTurnEnded) {
@@ -224,6 +232,10 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"an order with a negative limit", "newTries", order(func(f *LauncherStart) { f.Agent.NewTries = -1 })},
 		{"an order with a negative limit of a call", "callLimits", order(func(f *LauncherStart) { f.Agent.CallLimits.WaitSeconds = -1 })},
 		{"an order whose providers directory is relative", "providerEnvDir", order(func(f *LauncherStart) { f.Agent.ProviderEnvDir = "providers" })},
+		{"an order with a gateway without a key", "modelGateway", order(func(f *LauncherStart) { f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1"} })},
+		{"an order with a gateway with two keys", "modelGateway", order(func(f *LauncherStart) {
+			f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/run/token", CommandFile: "/run/7/key-command"}
+		})},
 		{"an order with an empty command beside the agent", "beside", order(func(f *LauncherStart) { f.Agent.Beside = [][]string{{"/opt/envoy"}, nil} })},
 		{"an end without an id", "id", end(func(f *LauncherTurnEnded) { f.ID = "" })},
 		{"an end without a generation", "generation", end(func(f *LauncherTurnEnded) { f.Generation = 0 })},
@@ -278,14 +290,22 @@ func TestAnAdmissionOrderAndItsAnswerRoundTripTheirWireLine(t *testing.T) {
 	}{
 		{"a hello that takes the order", `{"type":"launcher_hello","token":"t","sandbox":"s","role":"r","podUid":"u","launcherId":"l","orders":["cancel-turn","compact","admission"]}`,
 			LauncherHello{Token: "t", Sandbox: "s", Role: "r", PodUID: "u", LauncherID: "l", Orders: []string{LauncherOrderCancelTurn, LauncherOrderCompact, LauncherOrderAdmission}}},
+		{"a hello that takes the release", `{"type":"launcher_hello","token":"t","sandbox":"s","role":"r","podUid":"u","launcherId":"l","orders":["admission","admission-release"]}`,
+			LauncherHello{Token: "t", Sandbox: "s", Role: "r", PodUID: "u", LauncherID: "l", Orders: []string{LauncherOrderAdmission, LauncherOrderRelease}}},
 		{"a close", `{"type":"launcher_admission","id":"adm-1","generation":9,"op":"close"}`, LauncherAdmission{ID: "adm-1", Generation: 9, Op: AdmissionOpClose}},
 		{"an open", `{"type":"launcher_admission","id":"adm-2","generation":9,"op":"open"}`, LauncherAdmission{ID: "adm-2", Generation: 9, Op: AdmissionOpOpen}},
 		{"a question", `{"type":"launcher_admission","id":"adm-3","generation":9,"op":"status"}`, LauncherAdmission{ID: "adm-3", Generation: 9, Op: AdmissionOpStatus}},
-		{"the status after a close", `{"type":"launcher_admission_answer","id":"adm-1","status":{"closed":true,"turnOpen":true,"jobsRunning":false,"resultWaiting":true,"workOwed":false,"inputSinceClose":true}}`,
+		{"a release", `{"type":"launcher_admission","id":"adm-4","generation":9,"op":"release"}`, LauncherAdmission{ID: "adm-4", Generation: 9, Op: AdmissionOpRelease}},
+		{"a closed gate that holds what is still to send, after a release", `{"type":"launcher_admission_answer","id":"adm-4","status":{"closed":true,"turnOpen":false,"jobsRunning":false,"resultWaiting":false,"workOwed":false,"inputSinceClose":false,"endsUnsent":true,"waitsUnsent":true,"reportsUnsent":true,"released":true}}`,
+			LauncherAdmissionAnswer{ID: "adm-4", Status: &LauncherAdmissionStatus{Closed: true, EndsUnsent: true, WaitsUnsent: true, ReportsUnsent: true, Released: true}}},
+		{"a status with an own-job wait, work of the launcher and a deadline", `{"type":"launcher_admission_answer","id":"adm-5","status":{"closed":true,"turnOpen":false,"jobsRunning":false,"resultWaiting":false,"workOwed":false,"inputSinceClose":false,"endsUnsent":false,"waitsUnsent":false,"reportsUnsent":false,"released":true,"ownJobWait":true,"launcherWork":"role tester runs 1 command of the launcher","earliestDeadline":"2027-01-01T12:00:00Z"}}`,
+			LauncherAdmissionAnswer{ID: "adm-5", Status: &LauncherAdmissionStatus{Closed: true, Released: true, OwnJobWait: true,
+				LauncherWork: "role tester runs 1 command of the launcher", EarliestDeadline: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)}}},
+		{"the status after a close", `{"type":"launcher_admission_answer","id":"adm-1","status":{"closed":true,"turnOpen":true,"jobsRunning":false,"resultWaiting":true,"workOwed":false,"inputSinceClose":true,"endsUnsent":false,"waitsUnsent":false,"reportsUnsent":false,"released":false}}`,
 			LauncherAdmissionAnswer{ID: "adm-1", Status: status}},
-		{"an open gate with a job and owed work", `{"type":"launcher_admission_answer","id":"adm-3","status":{"closed":false,"turnOpen":false,"jobsRunning":true,"resultWaiting":false,"workOwed":true,"inputSinceClose":false}}`,
+		{"an open gate with a job and owed work", `{"type":"launcher_admission_answer","id":"adm-3","status":{"closed":false,"turnOpen":false,"jobsRunning":true,"resultWaiting":false,"workOwed":true,"inputSinceClose":false,"endsUnsent":false,"waitsUnsent":false,"reportsUnsent":false,"released":false}}`,
 			LauncherAdmissionAnswer{ID: "adm-3", Status: &LauncherAdmissionStatus{JobsRunning: true, WorkOwed: true}}},
-		{"an open gate with nothing in it", `{"type":"launcher_admission_answer","id":"adm-2","status":{"closed":false,"turnOpen":false,"jobsRunning":false,"resultWaiting":false,"workOwed":false,"inputSinceClose":false}}`,
+		{"an open gate with nothing in it", `{"type":"launcher_admission_answer","id":"adm-2","status":{"closed":false,"turnOpen":false,"jobsRunning":false,"resultWaiting":false,"workOwed":false,"inputSinceClose":false,"endsUnsent":false,"waitsUnsent":false,"reportsUnsent":false,"released":false}}`,
 			LauncherAdmissionAnswer{ID: "adm-2", Status: &LauncherAdmissionStatus{}}},
 		{"a launcher without a runner", `{"type":"launcher_admission_answer","id":"adm-1","unsupported":true}`, LauncherAdmissionAnswer{ID: "adm-1", Unsupported: true}},
 		{"an order for a replaced run", `{"type":"launcher_admission_answer","id":"adm-1","error":{"code":"stale","message":"Generation 9 does not run."}}`,
@@ -324,6 +344,7 @@ func TestAnAdmissionOrderAndItsAnswerRefuseTheirMalformedForms(t *testing.T) {
 		"a close":                         order(AdmissionOpClose).Validate(),
 		"an open":                         order(AdmissionOpOpen).Validate(),
 		"a question":                      order(AdmissionOpStatus).Validate(),
+		"a release":                       order(AdmissionOpRelease).Validate(),
 		"a status":                        (LauncherAdmissionAnswer{ID: "adm-1", Status: &LauncherAdmissionStatus{Closed: true}}).Validate(),
 		"a launcher without a runner":     (LauncherAdmissionAnswer{ID: "adm-1", Unsupported: true}).Validate(),
 		"a run that has not opened":       (LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: OrderNotKnown}}).Validate(),

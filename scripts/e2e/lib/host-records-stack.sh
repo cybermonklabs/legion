@@ -54,6 +54,9 @@ build envoy-dispatch packages/envoy ./cmd/dispatch -tags testhooks
 build dev-oidc-issuer packages/envoy ./cmd/dev-oidc-issuer
 build legion packages/daemon ./cmd/legion
 selected_hosts=,${HOST_RECORDS_HOSTS:?expected the selected packed hosts},
+if [[ $selected_hosts == *,pi,* || $selected_hosts == *,codex,* ]]; then
+  build cipher-fake packages/envoy ./cmd/cipher-fake
+fi
 if [[ $selected_hosts == *,codex,* ]]; then
   build calloutd packages/envoy ./internal/testnats/cmd/calloutd
 fi
@@ -135,7 +138,7 @@ access_broker_pid=
 calloutd_pid=
 broker_listener_env=()
 if [[ $selected_hosts == *,pi,* || $selected_hosts == *,codex,* ]]; then
-  FAKE_BROKER_PORT='' start_process access_broker bun "$root/packages/dispatch/e2e/fake-broker.ts"
+  FAKE_BROKER_PORT='' start_process access_broker "$work/bin/cipher-fake"
   await_start access_broker "$access_broker_pid" 120 'the scoped broker fixture to report its port' report_port "$work/logs/access_broker.log" 'fake broker listener on 127\.0\.0\.1:'
   access_broker="http://127.0.0.1:$(report_port "$work/logs/access_broker.log" 'fake broker listener on 127\.0\.0\.1:')"
   broker_listener_env=(ENVOY_AGENT_SECRETS_URL="$access_broker" ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/dispatch-listener-token")

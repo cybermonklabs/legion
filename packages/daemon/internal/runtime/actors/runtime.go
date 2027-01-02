@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -70,6 +71,9 @@ type Options struct {
 	// MergedHeads reads the merged heads of an issue for the read of its workspace before cleanup
 	// deletes its actor; nil reads none.
 	MergedHeads func(ctx context.Context, issue string) ([]string, error)
+	// OriginTips reads the tips of the refs origin names for a repository, so that a workspace read
+	// leaves out the commits origin already holds (leaveOutOriginHeld); nil leaves them in.
+	OriginTips workspace.OriginTips
 	// OwnJobWaits says whether an agent of the issue's actor has an open declared wait for its own
 	// job (`task_wait.own_job`), from the daemon's one read of such waits, which also keeps a Legion
 	// v2 pod from sleep; SuspendHold reads it. Nil holds every actor from a suspend.
@@ -128,6 +132,7 @@ type Runtime struct {
 
 	issueRoles     []claim.Role
 	mergedHeads    func(ctx context.Context, issue string) ([]string, error)
+	originTips     workspace.OriginTips
 	ownJobWaits    func(issue string) bool
 	alerts         AlertSender
 	probeInterval  time.Duration
@@ -201,7 +206,7 @@ func New(opts Options) (*Runtime, error) {
 		project: opts.Project, projectToken: projectToken, atespace: atespace,
 		substrate: opts.Substrate, owners: opts.Owners, verifier: opts.Verifier, actors: opts.Actors, rules: rules,
 		start: opts.Start, stopGrace: opts.StopGrace,
-		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
+		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, originTips: opts.OriginTips, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
 		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, tokens: opts.Tokens, leakCheck: opts.LeakCheck, github: opts.GitHub,
 		renames: opts.RepositoryRenames, planAgents: opts.PlanAgents, heldSlots: opts.HeldSlots, roleApps: opts.RoleApps, taskBranches: opts.TaskBranches,
 		rescue: opts.Rescue, log: opts.Log, now: opts.Now, claimProcess: opts.ClaimProcess,

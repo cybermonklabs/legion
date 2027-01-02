@@ -72,7 +72,7 @@ func newProjectReleaseCustodyFixture(t *testing.T, withPod, outage bool) *projec
 	t.Cleanup(dispatchServer.Close)
 	fixture.client = dispatch.New(dispatchServer.URL, 1, dispatchServer.Client().Transport)
 	mark := &projectRelease{}
-	s := &supervision{cfg: config.Config{Project: "LEGION", PodUpdateGrace: time.Second, WorkerStopTimeout: 2 * time.Second},
+	s := &supervision{cfg: config.Config{Project: "LEGION", ProjectReleaseBound: time.Second, WorkerStopTimeout: 2 * time.Second},
 		log: quietLogger(), plan: plan{project: rig.project, release: mark}, supervisor: rig.sup,
 		runtime: releasePodRuntime{Runtime: rig.rt, releasePods: pods}}
 	w := &workflowRuntime{bootStore: st, dispatch: fixture.client, projectID: rig.project, dispatchProject: "LEGION",

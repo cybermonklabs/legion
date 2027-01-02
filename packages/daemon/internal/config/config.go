@@ -33,17 +33,16 @@ import (
 )
 
 type Runtime struct {
-	Name       string
-	Kubernetes *Kubernetes
-	Tmux       *Tmux
-	Actors     *Actors
+	Name   string
+	Tmux   *Tmux
+	Actors *Actors
 }
 
 // RunsLaunchers says whether the runtime's roles run under a launcher that dials the daemon's worker
-// stream and answers its frames: true for kubernetes, where each pod's PID 1 is the launcher, and for
-// actors, where each actor's is. Under tmux each pane's worker shim dials the daemon itself.
+// stream and answers its frames: true for actors, where each actor's PID 1 is the launcher. Under tmux
+// each pane's worker shim dials the daemon itself.
 func (r Runtime) RunsLaunchers() bool {
-	return r.Name == "kubernetes" || r.Name == RuntimeActors
+	return r.Name == RuntimeActors
 }
 
 type ControllerLaunch string
@@ -65,7 +64,6 @@ type Config struct {
 	Port                    int
 	Bind                    string
 	TLSCertFile, TLSKeyFile string
-	AdvertiseHost           string
 	PostgresDSN             string
 	ConfigFile              string
 	StateDir                string
@@ -115,38 +113,35 @@ type Config struct {
 	NatsDaemonNkeySeedFile     string
 	NatsDaemonServiceTokenFile string
 
-	DispatchURL                 string
-	DispatchTokenFile           string
-	DispatchTokenBroker         bool
-	DispatchTokenTransitionFile string
-	Projects                    map[string]Project
-	Gates                       Gates
-	GitHubApps                  GitHubApps
-	Linger                      time.Duration
-	ProductionCheckBound        time.Duration
-	PodUpdateGrace              time.Duration
-	GoalCheckInterval           time.Duration
-	StalledTreeNotice           time.Duration
-	PodUpdateMaxOpenRounds      *int
-	PodUpdateRoundsPerMinute    *int
-	ControllerWakeInterval      time.Duration
-	ControllerLaunch            ControllerLaunch
-	ControllerP0                bool
-	ControllerSessionMaxAge     time.Duration
-	Capabilities                Capabilities
-	RoleTypes                   []plan.Type
-	WorkerBackends              map[claim.Role]runtime.Backend
-	ACPRoles                    []claim.Role
-	CodexIssues                 []string
-	Answers                     *Answers
-	RoleConfigFiles             map[claim.Role][]string
-	Models                      []string
-	RepositoryRenames           ghrepo.Renames
-	LeakCheck                   leakguard.Setting
-	ScopedNATSIntake            bool
-	RoleService                 bool
-	Hooks                       []Hook
-	Warnings                    []string
+	DispatchURL             string
+	DispatchTokenFile       string
+	DispatchTokenBroker     bool
+	Projects                map[string]Project
+	Gates                   Gates
+	GitHubApps              GitHubApps
+	Linger                  time.Duration
+	ProductionCheckBound    time.Duration
+	ProjectReleaseBound     time.Duration
+	GoalCheckInterval       time.Duration
+	StalledTreeNotice       time.Duration
+	ControllerWakeInterval  time.Duration
+	ControllerLaunch        ControllerLaunch
+	ControllerP0            bool
+	ControllerSessionMaxAge time.Duration
+	Capabilities            Capabilities
+	RoleTypes               []plan.Type
+	WorkerBackends          map[claim.Role]runtime.Backend
+	ACPRoles                []claim.Role
+	CodexIssues             []string
+	Answers                 *Answers
+	RoleConfigFiles         map[claim.Role][]string
+	Models                  []string
+	RepositoryRenames       ghrepo.Renames
+	LeakCheck               leakguard.Setting
+	ScopedNATSIntake        bool
+	RoleService             bool
+	Hooks                   []Hook
+	Warnings                []string
 }
 
 // APITLSRequested treats a partial pair as TLS so the daemon cannot fall back to plaintext.
@@ -165,9 +160,9 @@ const (
 	maxTimerSeconds = 2_147_483
 	maxTimerMinutes = maxTimerSeconds / 60
 
-	DefaultGoalCheckInterval = time.Hour
-	DefaultStalledTreeNotice = 6 * time.Hour
-	defaultPodUpdateGrace    = 30 * time.Minute
+	DefaultGoalCheckInterval   = time.Hour
+	DefaultStalledTreeNotice   = 6 * time.Hour
+	defaultProjectReleaseBound = 30 * time.Minute
 
 	defaultControllerSessionMaxAge = 72 * time.Hour
 )
@@ -215,13 +210,11 @@ type fileConfig struct {
 	Project          *string
 	Port             *int
 	Bind             *string
-	AdvertiseHost    *string
 	PostgresDSN      *string
 	StateDir         *string
 	AdmissionCap     *int
 	AdmissionP0Bound *int
 	FactScope        *string
-	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	CallerRecords    *CallerRecordsConfig
 	Actors           *Actors
@@ -236,51 +229,47 @@ type fileConfig struct {
 	PlanGuidance     *string
 	WorkerStreamPort *int
 
-	WorkerWakesPerMinute        *int
-	OperatorTokenFile           *string
-	StateTokenFile              *string
-	EnvoyURL                    *string
-	NatsURLs                    []string
-	NativeNatsURLs              []string
-	EnvoyTokenFile              *string
-	NatsNkeySeedFile            *string
-	GitBaseURL                  *string
-	GitCAFile                   *string
-	NatsDaemonNkeySeedFile      *string
-	NatsDaemonServiceTokenFile  *string
-	DispatchURL                 *string
-	DispatchTokenFile           *string
-	DispatchTokenBroker         *bool
-	DispatchTokenTransitionFile *string
-	Projects                    map[string]Project
-	Gates                       *Gates
-	GitHubApps                  *GitHubApps
-	Linger                      *time.Duration
-	PodUpdateGrace              *time.Duration
-	GoalCheckInterval           *time.Duration
-	StalledTreeNotice           *time.Duration
-	ControllerSessionMaxAge     *time.Duration
-	PodUpdateMaxOpenRounds      *int
-	PodUpdateRoundsPerMinute    *int
-	Controller                  *string
-	ConsumerNames               *string
-	ScopedNATSIntake            *bool
-	RoleService                 *bool
-	ControllerP0                *bool
-	Capabilities                *Capabilities
-	Durations                   map[string]int
-	Counts                      map[string]int
-	RoleTypes                   []plan.Type
-	WorkerBackends              map[claim.Role]runtime.Backend
-	ACPRoles                    []claim.Role
-	CodexIssues                 []string
-	Answers                     *answersFile
-	RoleConfigFiles             map[claim.Role][]string
-	Models                      []string
-	RepositoryRenames           []ghrepo.Rename
-	LeakCheck                   *fileLeakCheck
-	Hooks                       *[]Hook
-	Warnings                    []string
+	WorkerWakesPerMinute       *int
+	OperatorTokenFile          *string
+	StateTokenFile             *string
+	EnvoyURL                   *string
+	NatsURLs                   []string
+	NativeNatsURLs             []string
+	EnvoyTokenFile             *string
+	NatsNkeySeedFile           *string
+	GitBaseURL                 *string
+	GitCAFile                  *string
+	NatsDaemonNkeySeedFile     *string
+	NatsDaemonServiceTokenFile *string
+	DispatchURL                *string
+	DispatchTokenFile          *string
+	DispatchTokenBroker        *bool
+	Projects                   map[string]Project
+	Gates                      *Gates
+	GitHubApps                 *GitHubApps
+	Linger                     *time.Duration
+	GoalCheckInterval          *time.Duration
+	StalledTreeNotice          *time.Duration
+	ControllerSessionMaxAge    *time.Duration
+	Controller                 *string
+	ConsumerNames              *string
+	ScopedNATSIntake           *bool
+	RoleService                *bool
+	ControllerP0               *bool
+	Capabilities               *Capabilities
+	Durations                  map[string]int
+	Counts                     map[string]int
+	RoleTypes                  []plan.Type
+	WorkerBackends             map[claim.Role]runtime.Backend
+	ACPRoles                   []claim.Role
+	CodexIssues                []string
+	Answers                    *answersFile
+	RoleConfigFiles            map[claim.Role][]string
+	Models                     []string
+	RepositoryRenames          []ghrepo.Rename
+	LeakCheck                  *fileLeakCheck
+	Hooks                      *[]Hook
+	Warnings                   []string
 }
 
 type loadPurpose uint8
@@ -467,43 +456,35 @@ func memberField(key, name, place string) string {
 	return key + "." + name
 }
 
-func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, *Actors, []string, error) {
+func readRuntime(value *yaml.Node) (*Tmux, *Actors, error) {
 	if value.Tag == "!!null" {
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil
 	}
 	if value.Kind == yaml.ScalarNode {
 		switch value.Value {
 		case "tmux":
-			return nil, nil, nil, nil, nil
-		case "kubernetes":
-			return nil, nil, nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
+			return nil, nil, nil
 		case RuntimeActors:
-			return nil, nil, nil, nil, errors.New("runtime.actors is required when runtime is actors")
+			return nil, nil, errors.New("runtime.actors is required when runtime is actors")
 		}
-		return nil, nil, nil, nil, errors.New("runtime must be 'tmux', 'kubernetes' or 'actors'")
+		return nil, nil, errors.New("runtime must be 'tmux' or 'actors'")
 	}
-	shape := errors.New("runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes, tmux or actors")
+	shape := errors.New("runtime accepts tmux, or a mapping with the single key tmux or actors")
 	if value.Kind != yaml.MappingNode || len(value.Content) != 2 {
-		return nil, nil, nil, nil, shape
+		return nil, nil, shape
 	}
 	switch value.Content[0].Value {
-	case "kubernetes":
-		k, err := readKubernetes(value.Content[1])
-		if err != nil {
-			return nil, nil, nil, nil, err
-		}
-		return k, nil, nil, retiredKubernetesWarnings(value.Content[1]), nil
 	case "tmux":
 		t, err := readTmux(value.Content[1])
-		return nil, t, nil, nil, err
+		return t, nil, err
 	case RuntimeActors:
 		a, err := readActors(value.Content[1])
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, err
 		}
-		return nil, nil, a, nil, nil
+		return nil, a, nil
 	}
-	return nil, nil, nil, nil, shape
+	return nil, nil, shape
 }
 
 func readString(value *yaml.Node, key string) (*string, error) {
@@ -968,7 +949,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		Gates:                   Gates{Design: DesignGateRootIssues.Steps()},
 		Linger:                  72 * time.Hour,
 		ProductionCheckBound:    336 * time.Hour,
-		PodUpdateGrace:          defaultPodUpdateGrace,
+		ProjectReleaseBound:     defaultProjectReleaseBound,
 		GoalCheckInterval:       DefaultGoalCheckInterval,
 		StalledTreeNotice:       DefaultStalledTreeNotice,
 		ControllerSessionMaxAge: defaultControllerSessionMaxAge,
@@ -1026,24 +1007,10 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if strings.TrimSpace(cfg.Bind) == "" {
 		return Config{}, errors.New("bind must not be empty")
 	}
-	if file.AdvertiseHost != nil {
-		switch {
-		case file.Actors != nil:
-			return Config{}, errors.New("advertise_host is not used when runtime is actors: an actor's launcher dials runtime.actors.worker_stream_host; remove advertise_host")
-		case file.Kubernetes == nil:
-			return Config{}, errors.New("advertise_host is not used when runtime is tmux: every pane dials the daemon's own unix socket; remove advertise_host")
-		}
-		cfg.AdvertiseHost = *file.AdvertiseHost
-	}
 	if err := resolveDispatchTokenBroker(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
 
-	if file.Kubernetes != nil {
-		if err := resolveKubernetes(file, configDir, &cfg); err != nil {
-			return Config{}, err
-		}
-	}
 	if file.Actors != nil {
 		cfg.Runtime = Runtime{Name: RuntimeActors, Actors: file.Actors}
 	}
@@ -1158,11 +1125,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := cfg.CheckCodex(); err != nil {
 		return Config{}, err
 	}
-	if cfg.Runtime.Name == "kubernetes" {
-		if err := checkPodReachable(cfg); err != nil {
-			return Config{}, err
-		}
-	}
 	if cfg.Runtime.RunsLaunchers() && cfg.WorkerStopTimeout < shim.MinStopGrace {
 		return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is %s: a role's stop gives its agent %s to exit, drains its output for %s and waits %s for the CodeGraph warm-up to release its lease (%s + %s + %s = %s)",
 			int(shim.MinStopGrace/time.Second), cfg.Runtime.Name, shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain,
@@ -1170,6 +1132,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	if cfg.Runtime.Name == RuntimeActors && !cfg.APITLSRequested() {
 		return Config{}, errors.New("runtime actors needs tls_cert_file and tls_key_file: an actor's launcher dials the worker stream over WSS, and the daemon serves the stream only on its TLS API listener")
+	}
+	if a := cfg.Runtime.Actors; a != nil && a.ModelRoutesFile == "" {
+		return Config{}, errors.New(actorsModelRoutesKey + " is required under runtime actors: Oh My Pi reads its model routes only from models.yml in its agent directory, which a pod mounts from the operator's file, and each Oh My Pi start in an actor writes its copy of the file this key names. Every project runs Oh My Pi, whatever worker_backends says: the architect's loop and the controller's are proven only there")
 	}
 	return cfg, nil
 }
@@ -1190,12 +1155,6 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 			}
 			return fmt.Errorf("controller must be 'operator' or 'daemon' (got %q)", *file.Controller)
 		}
-	}
-	if k := file.Kubernetes; k != nil && cfg.ControllerLaunch != ControllerLaunchDaemon && k.controllerNamed {
-		return errors.New("runtime.kubernetes.resources.controller sizes the pod of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key")
-	}
-	if k := file.Kubernetes; k != nil && cfg.ControllerLaunch != ControllerLaunchDaemon && k.Pod.ControllerServiceAccount != "" {
-		return errors.New("runtime.kubernetes.pod.controller_service_account names the ServiceAccount of the pod of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key")
 	}
 	return nil
 }
@@ -1224,25 +1183,10 @@ func checkProviderKeyFiles(file fileConfig) error {
 	if file.Actors != nil && len(file.ProviderKeys) != 0 {
 		return errors.New("provider_keys is not used when runtime is actors: an actor's model calls go to the model gateway with its actor token, and no provider key reaches an actor; remove provider_keys")
 	}
-	if file.Kubernetes == nil {
-		return nil
-	}
-	for index, key := range file.ProviderKeys {
-		if key.File != "" {
-			field := "provider_keys." + key.Env
-			if tokenShaped(key.Env) {
-				field = fmt.Sprintf("provider_keys entry %d", index+1)
-			}
-			return fmt.Errorf("%s names a file, which only runtime tmux reads: under runtime kubernetes a provider key is a key of the providers Secret", field)
-		}
-	}
 	return nil
 }
 
 func checkTmuxProviderKeyNames(file fileConfig) error {
-	if file.Kubernetes != nil {
-		return nil
-	}
 	for _, key := range file.ProviderKeys {
 		if why := runtime.PaneVariableRefusal(key.Env, ""); why != "" {
 			return fmt.Errorf("provider_keys names %s: %s", key.Env, why)

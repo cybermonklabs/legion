@@ -18,9 +18,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 )
 
 const sessionsImportUsage = "usage: legion sessions import --dsn-file <file> --claims <file|-> [--tree <KEY>] [--tree-volume <dir>]"
@@ -148,6 +149,33 @@ func runSessionsImport(ctx context.Context, input sessionsInput, tree, treeVolum
 	return 0
 }
 
+// sessionsSubPath is the directory of a tree volume that holds its roles' Oh My Pi sessions, and
+// ompSessionsDir is where a role's Oh My Pi keeps them, the path each claim records.
+const (
+	sessionsSubPath = "sessions"
+	ompSessionsDir  = launcher.Home + "/.omp/profiles/legion/agent/sessions"
+)
+
+// sessionOnVolume is where the recorded session file is on a tree volume mounted at root.
+func sessionOnVolume(file, root string) (string, error) {
+	rest, ok := strings.CutPrefix(file, ompSessionsDir+"/")
+	if !ok || rest == "" || filepath.Clean(rest) != rest || strings.HasPrefix(rest, "../") {
+		return "", fmt.Errorf("recorded OMP session file %s is not under %s, the only directory a role keeps sessions in; it names no place on a tree volume",
+			file, ompSessionsDir)
+	}
+	return filepath.Join(root, sessionsSubPath, rest), nil
+}
+
+// sessionFromVolume is the recorded path of a session file found on a tree volume mounted at root.
+func sessionFromVolume(file, root string) (string, error) {
+	sessions := filepath.Join(root, sessionsSubPath)
+	relative, err := filepath.Rel(sessions, filepath.Clean(file))
+	if err != nil || relative == "." || !filepath.IsLocal(relative) {
+		return "", fmt.Errorf("session file %s is not under %s", file, sessions)
+	}
+	return filepath.Join(ompSessionsDir, relative), nil
+}
+
 type sessionFileAmbiguityError struct {
 	session string
 	files   []string
@@ -167,7 +195,7 @@ func importClaimSession(ctx context.Context, conn *ompsessions.Conn, c importedC
 	}
 	volume := treeVolume
 	if volume == "" {
-		volume = sandbox.TreeRoot
+		volume = rolestart.TreeRoot
 	}
 	source, err := sessionFileForID(c.Session, volume)
 	if err != nil {
@@ -183,9 +211,9 @@ func sessionFileForID(session, treeVolume string) (string, error) {
 	}
 	root := treeVolume
 	if root == "" {
-		root = sandbox.TreeRoot
+		root = rolestart.TreeRoot
 	}
-	sessions := filepath.Join(root, sandbox.SessionsSubPath)
+	sessions := filepath.Join(root, sessionsSubPath)
 	suffix := "_" + session + ".jsonl"
 	var files []string
 	folders, _ := os.ReadDir(sessions)
@@ -202,7 +230,7 @@ func sessionFileForID(session, treeVolume string) (string, error) {
 	case 0:
 		return "", fmt.Errorf("recorded session %s was not found under %s", session, sessions)
 	case 1:
-		return sandbox.SessionFromVolume(files[0], root)
+		return sessionFromVolume(files[0], root)
 	default:
 		return "", &sessionFileAmbiguityError{session: session, files: files}
 	}
@@ -258,7 +286,7 @@ type importedSession struct {
 func importSession(ctx context.Context, conn *ompsessions.Conn, file, treeVolume string) (importedSession, error) {
 	source, root := file, ""
 	if treeVolume != "" {
-		onVolume, err := sandbox.SessionOnVolume(file, treeVolume)
+		onVolume, err := sessionOnVolume(file, treeVolume)
 		if err != nil {
 			return importedSession{}, err
 		}
@@ -296,7 +324,7 @@ func openNoFollow(parent int, name string) (int, error) {
 }
 
 func openSessionFileBeneath(volume, relative string) (*os.File, error) {
-	sessions := filepath.Join(volume, sandbox.SessionsSubPath)
+	sessions := filepath.Join(volume, sessionsSubPath)
 	if !filepath.IsLocal(relative) {
 		return nil, fmt.Errorf("%s is not under the sessions directory %s", filepath.Join(sessions, relative), sessions)
 	}
@@ -311,7 +339,7 @@ func openSessionFileBeneath(volume, relative string) (*os.File, error) {
 	}); err != nil {
 		return nil, fmt.Errorf("the tree volume %s cannot be opened: %w", volume, err)
 	}
-	components := append(strings.Split(sandbox.SessionsSubPath, string(filepath.Separator)), strings.Split(relative, string(filepath.Separator))...)
+	components := append(strings.Split(sessionsSubPath, string(filepath.Separator)), strings.Split(relative, string(filepath.Separator))...)
 	walked := volume
 	for _, name := range components[:len(components)-1] {
 		walked = filepath.Join(walked, name)
@@ -354,7 +382,7 @@ func readSessionFile(source, root string) ([]byte, os.FileInfo, error) {
 			return nil, nil, errors.New("refuses a symbolic link")
 		}
 	} else {
-		sessions := filepath.Join(root, sandbox.SessionsSubPath)
+		sessions := filepath.Join(root, sessionsSubPath)
 		var relative string
 		relative, err = filepath.Rel(sessions, source)
 		if err != nil {

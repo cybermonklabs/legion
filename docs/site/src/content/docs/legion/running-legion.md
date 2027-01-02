@@ -1113,11 +1113,13 @@ What each part is for:
   `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the root's architect, default 6. An invalid value uses the default and logs a warning),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
-  absent key is no limit at all, `controller_wake_interval_seconds` (3600), and the supervision
+  absent key is no limit at all and refused unless the runtime is `kubernetes`, the one runtime
+  with pods to replace, `controller_wake_interval_seconds` (3600), and the supervision
   budgets `launch_failure_limit` (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2).
   For the roles in `acp_roles`, `tool_call_limit_seconds` (3600), `wait_call_limit_seconds` (14400: a
   call that waits for a subagent or a job) and `model_call_limit_seconds` (7200) say how long one call
   of an agent may take before the launcher cancels the turn.
+  A tool call that gives a longer time limit of its own may take that long and five minutes more.
   `launch_failure_limit` also
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
   more, and takes no turn of the wake pacing, until the oldest of them is an hour old, whatever the
@@ -1128,11 +1130,6 @@ What each part is for:
 - **`production_check_hours`** is accepted and ignored. The loader warns once when the key is set.
   `legion start` logs the warning, and `legion config check` prints it after `Config OK` and exits 0.
   Remove the unused key.
-- **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a project release
-  waits for the roles of each issue before it cuts the turns that still run; decimals are allowed.
-  It does not end the release's wait for a started agent whose task is unfinished, which has no
-  time limit.
-  Pod update rounds do not read it: a round waits, with no time limit, until nothing holds its issue.
 - **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
   `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
   trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the
@@ -1217,10 +1214,11 @@ What each part is for:
   each refused by name. What the pacing is holding right now is in the state's `wakesWaiting`
   ([Observe](#observe)).
 - **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:
-  `worker_backends: {implementer: claude}`. Each key is an issue role, each value `omp` (the
+  `worker_backends: {implementer: claude}`. Each key is an issue role or `controller`, each value `omp` (the
   default) or `claude`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
-  `reviewer` and `merger`) under either runtime; the loader refuses `claude` for the architect, naming
-  why, and refuses any other value. The controller always runs on Oh My Pi. A tmux daemon running a
+  `reviewer` and `merger`) under either runtime, and the architect and the `controller` where
+  `acp_roles` names them. Else the loader refuses `claude` for these two, naming why. It refuses any
+  other value. A controller that a person starts runs on Oh My Pi. A tmux daemon running a
   Claude Code role resolves `claude` from `LEGION_CLAUDE_PATH` (else `PATH`), the `bun` its MCP
   server runs on from `LEGION_BUN_PATH` (else `PATH`), and a built `packages/claude-envoy` from
   `LEGION_CLAUDE_PLUGIN_DIR`, and refuses to boot without any of them. Under `runtime: actors`, give
@@ -1404,7 +1402,7 @@ Exposure checks: the date any arm left the file
   `legion config check` and `legion probe-image` refuse the file, with:
 
   ```text
-  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own)
+  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane and each agent of a role in acp_roles presents, where every other Oh My Pi pane trades a session of its own)
   ```
 
   A tmux daemon needs the setting, never `dispatch_token_file` alone, and
@@ -1522,7 +1520,9 @@ Set `controller: daemon` in `legion.yaml` (it needs `dispatch_url`) and restart 
 a window of its own, `controller`. It relaunches the controller when it dies, and resumes the same
 session, unless two launches of that session in a row end before it
 finishes another turn, or the session is older than `controller_session_max_age_hours` (72 by
-default) when the daemon relaunches it: then the daemon starts a fresh session instead. The
+default) when the daemon relaunches it: then the daemon starts a fresh session instead. The daemon
+reads the age from the session's ID. Where the ID tells no time, as with Claude Code, it counts from
+the session's first registration. The
 daemon's retry of a controller that failed to start or was stopped also starts a fresh session when a name of the
 recorded session is held for another claim, or for none. The daemon stops no live controller for
 its age. You start nothing, and
@@ -2142,6 +2142,11 @@ alerts for the first ten facts of each kind, using the same event key across boo
 (`supervise:<claim>:<launch>:<state>` or `launch-started:<claim>:<launch>`) so the receiver can
 deduplicate them. One alert keyed `<kind>/more` reports any remaining facts. The ERROR lines
 name each one. File a fact that fails at each boot with the alert's text and the daemon's log.
+
+A `conversation-unsaved` alert says that the conversation of the project's controller is not saved
+outside its pod, where `acp_roles` names the controller. The architect of an issue hears this for an
+agent of the issue, and the controller has no architect. Its key names the agent and the first save
+that failed. An agent causes at most one such alert an hour.
 
 A failure that is the store's and not the fact's is not one of these. One the store may clear (a
 failover, a deadlock or serialization failure, a server starting or stopping, a write pgx knows

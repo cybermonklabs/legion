@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -117,7 +118,8 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
 	spec.KeepIssueVolume = kept
-	if spec.Backend == runtime.BackendClaude && s.modelKeyCommand != "" {
+	runsProgram := s.runsAgentProgram(c, spec.Backend)
+	if s.modelKeyCommand != "" && (spec.Backend == runtime.BackendClaude || spec.Backend == runtime.BackendCodex && runsProgram) {
 		if spec.Secrets == nil {
 			spec.Secrets = make(map[string]string)
 		}
@@ -136,7 +138,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		spec.Prompt.RolePromptPaths = append(spec.Prompt.RolePromptPaths, part)
 	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
-	if s.runsAgentProgram(c, spec.Backend) {
+	if runsProgram {
 		spec.AgentProgram = runtime.Backends[runtime.Of(spec.Backend)].AgentProgram
 	}
 	return spec, nil
@@ -162,7 +164,7 @@ func (s specs) wayOfStart(ctx context.Context, c supervise.Claim) agentWay {
 	var way agentWay
 	if task, exact := taskLaunchFrom(ctx); exact && task.Way != nil {
 		way = *task.Way
-	} else if c.Role != claim.RoleController {
+	} else {
 		way = nextAgentWay(programOf, s.runtime, c.Token, c.ServedRole())
 	}
 	if way.oldPod != "" && s.oldPods != nil {
@@ -584,7 +586,7 @@ var stallLimitVariables = []string{
 }
 
 func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *runtime.PluginInstall {
-	if runtime.Of(backend) != runtime.BackendOmp || s.runtimeName != "kubernetes" || s.plugins == nil {
+	if runtime.Of(backend) != runtime.BackendOmp || s.runtimeName != "kubernetes" && s.runtimeName != config.RuntimeActors || s.plugins == nil {
 		return nil
 	}
 	if (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
@@ -595,10 +597,11 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 }
 
 func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
-	if s.prompts == nil {
-		return runtime.SpawnSpec{}, errors.New("the daemon prompt bundle was not constructed at boot")
-	}
 	resolved, err := s.resolveRole(ctx, c)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	composer, err := s.roleComposer(c, runtime.Backend(resolved.def.Backend))
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -606,7 +609,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	paths, err := ControllerPromptPaths(s.prompts, true, repositoryRole.Mode)
+	paths, err := ControllerPromptPaths(composer, true, repositoryRole.Mode)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}

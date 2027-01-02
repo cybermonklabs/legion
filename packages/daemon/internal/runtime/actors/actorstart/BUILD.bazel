@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "actorstart",
-    srcs = ["actorstart.go"],
+    srcs = [
+        "actorstart.go",
+        "ompmodels.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -11,6 +14,7 @@ go_library(
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/launcherconn",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/omprules",
@@ -18,7 +22,10 @@ go_library(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream/transport",
+        "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
+        "//packages/daemon/internal/yamlerr",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
@@ -28,6 +35,7 @@ go_test(
     srcs = [
         "actorstart_test.go",
         "golden_test.go",
+        "ompmodels_test.go",
     ],
     data = glob(["testdata/**"]),
     deps = [
@@ -37,6 +45,7 @@ go_test(
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/launcherconn",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/omprules",
         "//packages/daemon/internal/runtime/rolestart",
@@ -44,5 +53,6 @@ go_test(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/workspace",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

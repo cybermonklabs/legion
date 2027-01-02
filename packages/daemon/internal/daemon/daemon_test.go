@@ -192,7 +192,7 @@ func randomSuffix(t *testing.T) string {
 func TestThePortsHandedToADaemonCannotBeTakenBeforeItBinds(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
-	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
+	cfg.Runtime = actorsRuntime()
 	address := net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port))
 	if thief, err := net.Listen("tcp", address); err == nil {
 		_ = thief.Close()
@@ -2503,6 +2503,19 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 	return []string{"acme"}, nil
 }
 
+func publishesDesignGates(t *testing.T, r *http.Request) bool {
+	t.Helper()
+	if r.Method != http.MethodPatch || !strings.HasPrefix(r.URL.Path, "/api/v2/issues/") {
+		return false
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Errorf("read the body of %s %s: %v", r.Method, r.URL.Path, err)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return bytes.Contains(body, []byte(`"design_gates"`))
+}
+
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
 	t.Helper()
 	if sharedScratchBroker().servesBrokerDaemon(w, r) {
@@ -2515,8 +2528,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
-		strings.HasSuffix(r.URL.Path, "/design-gates") {
+	if publishesDesignGates(t, r) {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
@@ -2535,7 +2547,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	}
 	var body any
 	switch {
-	case strings.HasPrefix(r.URL.Path, "/api/v2/repositories/") && strings.HasSuffix(r.URL.Path, "/app-installation"):
+	case strings.HasPrefix(r.URL.Path, "/api/internal/repositories/"):
 		body = map[string]bool{"installed": true}
 	case strings.HasPrefix(r.URL.Path, "/api/v2/artifacts/") &&
 		!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/"), "/"):
@@ -2582,20 +2594,6 @@ func workflowNATS(t *testing.T) string {
 	}
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	return url
-}
-
-func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
-	t.Parallel()
-	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{TakeOver: config.TakeOverKubernetes}}}
-	if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion").TakeOver; got != tmux.TakeOverKubernetes {
-		t.Errorf("TakeOver = %q, want %q", got, tmux.TakeOverKubernetes)
-	}
-	for _, block := range []*config.Tmux{nil, {}} {
-		cfg.Runtime.Tmux = block
-		if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion").TakeOver; got != "" {
-			t.Errorf("TakeOver with block %+v = %q, want none", block, got)
-		}
-	}
 }
 
 func TestTheDaemonSuppliesThePaneLegionExecutable(t *testing.T) {

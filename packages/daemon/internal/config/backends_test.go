@@ -36,20 +36,13 @@ func TestWorkerBackendsChooseClaudePerRole(t *testing.T) {
 	}
 }
 
-func TestCodexImplementerConfigOnBothRuntimes(t *testing.T) {
+func TestCodexImplementerConfigOnTmux(t *testing.T) {
 	const selected = "worker_backends: {implementer: codex}\n"
 	for name, fixture := range map[string]struct{ config, projection, missing string }{
 		"tmux": {
 			minimalFile + "runtime:\n  tmux:\n    pane_env:\n      LEGION_CODEX_BASE_URL: https://models.example/v1\n      LEGION_CODEX_MODEL: codex-example\n",
 			"      LEGION_CODEX_TOKEN_FILE: /var/run/operator/token\n",
 			"LEGION_CODEX_TOKEN_FILE",
-		},
-		"kubernetes": {
-			brokeredCodexKubernetes + "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, keep_volume: true}}\n" +
-				"    pod:\n      env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example}\n",
-			"      volumes: [{name: gateway, projected: {sources: [{service_account_token: {audience: model.example, path: token}}]}}]\n" +
-				"      volume_mounts: [{volume: gateway, mount_path: /var/run/operator}]\n",
-			"rotating service account token",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -106,158 +99,17 @@ func TestCodexImplementerConfigOnTheActorsRuntime(t *testing.T) {
 	}
 }
 
-var brokeredCodexKubernetes = strings.Replace(kubernetesWith(dispatchTokenLine, brokerOn),
-	"envoy_token_file: /var/run/legion/ENVOY_TOKEN\n", "", 1) + exchangeAudienceBlock
-
-func TestKubernetesCodexRequiresItsOwnBrokerIdentity(t *testing.T) {
-	const selected = "worker_backends: {implementer: codex}\n"
-	const pod = `    sandbox: {type: microvm, microvm: {compute_class: example-microvm, keep_volume: true}}
-    pod:
-      service_account: example-worker
-      env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example}
-      volumes: [{name: gateway, projected: {sources: [{service_account_token: {audience: model.example, path: token}}]}}]
-      volume_mounts: [{volume: gateway, mount_path: /var/run/operator}]
-`
-	for _, tc := range []struct{ name, body, selection, want string }{
-		{"broker and projected identity", brokeredCodexKubernetes, selected, ""},
-		{"no exchange identity", strings.Replace(kubernetesWith(dispatchTokenLine, brokerOn)+exchangeAudienceBlock,
-			"      exchange_audience: legion-broker-exchange\n", "", 1), selected,
-			"dispatch_token_broker needs runtime.kubernetes.agent_secrets.exchange_audience"},
-		{"false broker setting with shared bearer", kubernetesWith(dispatchTokenLine, dispatchTokenLine+"dispatch_token_broker: false\n") + exchangeAudienceBlock,
-			selected, "Kubernetes Codex requires dispatch_token_broker: true for its role's own Dispatch credential"},
-		{"gateway projection has no stable mount", brokeredCodexKubernetes, selected,
-			"rotating service account token projected"},
-		{"legacy Claude with shared bearer", kubernetesFile, "worker_backends: {implementer: claude}\n", ""},
-		{"legacy Oh My Pi with shared bearer", kubernetesFile, "", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			podYAML := pod
-			if tc.name == "gateway projection has no stable mount" {
-				podYAML = strings.ReplaceAll(podYAML, "path: token", "path: operator/token")
-				podYAML = strings.ReplaceAll(podYAML, "mount_path: /var/run/operator", "mount_path: /var/run")
-			}
-			cfg, err := LoadForValidation(writeConfigFile(t, tc.body+podYAML+tc.selection), noEnv)
-			if tc.want != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Fatalf("LoadForValidation = %v, want a refusal naming %q", err, tc.want)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.selection == selected && (!cfg.DispatchTokenBroker || !cfg.ListenerPresentsBrokerToken() ||
-				cfg.DispatchTokenFile != "" || cfg.Runtime.Kubernetes.AgentSecrets.ExchangeAudience != "legion-broker-exchange") {
-				t.Fatal("the validated configuration must use the projected role identity and no shared Dispatch or Envoy bearer")
-			}
-		})
-	}
-}
-
-func TestKubernetesCodexRequiresKeepVolume(t *testing.T) {
-	path := writeConfigFile(t, kubernetesFile+
-		"    sandbox: {type: microvm, microvm: {compute_class: example-microvm}}\n"+
-		"    pod: {env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example}}\n"+
-		"worker_backends: {implementer: codex}\n")
-	if _, err := LoadForValidation(path, noEnv); err == nil || !strings.Contains(err.Error(), "keep_volume: true") {
-		t.Fatalf("Codex on a pod whose volume goes with it: %v", err)
-	}
-}
-
-func TestKubernetesCodexRefusesAKeptVolumeLimit(t *testing.T) {
-	path := writeConfigFile(t, kubernetesFile+
-		"    sandbox: {type: microvm, microvm: {compute_class: example-microvm, keep_volume: true, keep_volume_limit: 5}}\n"+
-		"    pod: {env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example}}\n"+
-		"worker_backends: {implementer: codex}\n")
-	if _, err := LoadForValidation(path, noEnv); err == nil || !strings.Contains(err.Error(), "keep_volume_limit would make some issue Sandboxes without one") {
-		t.Fatalf("Codex for every issue beside a kept volume limit: %v", err)
-	}
-}
-
-func TestTheKeepVolumeLimitKey(t *testing.T) {
-	const key = "runtime.kubernetes.sandbox.microvm.keep_volume_limit"
-	var row *ConfigNestedKey
-	for _, entry := range ConfigReference() {
-		for i, nested := range entry.Nested {
-			if nested.Path+"."+nested.Name == key {
-				row = &entry.Nested[i]
-			}
-		}
-	}
-	if row == nil || row.Default != "no limit" {
-		t.Errorf("the config reference row of %s = %+v, want one whose default is no limit", key, row)
-	}
-	for _, tc := range []struct {
-		name, microVM string
-		want          *int
-		refusal       string
-	}{
-		{name: "absent: no limit", microVM: "keep_volume: true"},
-		{name: "0", microVM: "keep_volume: true, keep_volume_limit: 0", want: new(0)},
-		{name: "585", microVM: "keep_volume: true, keep_volume_limit: 585", want: new(585)},
-		{name: "negative", microVM: "keep_volume: true, keep_volume_limit: -1", refusal: key + " must be a non-negative integer"},
-		{name: "not an integer", microVM: "keep_volume: true, keep_volume_limit: some", refusal: key + " must be an integer"},
-		{name: "without keep_volume", microVM: "keep_volume_limit: 3", refusal: key + " limits kept volumes and needs runtime.kubernetes.sandbox.microvm.keep_volume: true"},
-		{name: "with keep_volume false", microVM: "keep_volume: false, keep_volume_limit: 0", refusal: key + " limits kept volumes and needs runtime.kubernetes.sandbox.microvm.keep_volume: true"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := writeConfigFile(t, kubernetesFile+
-				"    sandbox: {type: microvm, microvm: {compute_class: example-microvm, "+tc.microVM+"}}\n")
-			cfg, err := LoadForValidation(path, noEnv)
-			if tc.refusal != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
-					t.Fatalf("LoadForValidation = %v, want the refusal %q", err, tc.refusal)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := cfg.Runtime.Kubernetes.Sandbox.MicroVM.KeepVolumeLimit
-			if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
-				t.Errorf("%s settled %v, want %v", key, got, tc.want)
-			}
-		})
-	}
-}
-
-const scopedCodexMicroVM = `    sandbox:
-      type: microvm
-      microvm: {compute_class: example-microvm, keep_volume: false}
-`
-
-const scopedCodexPod = `    pod:
-      env:
-        LEGION_CODEX_BASE_URL: https://models.example/v1
-        LEGION_CODEX_MODEL: openai/gpt-example:xhigh
-      volumes:
-        - {name: gateway, projected: {sources: [{service_account_token: {audience: model.example, path: token}}]}}
-        - {name: role-overlays, config_map: {name: role-overlays}}
-      volume_mounts:
-        - {volume: gateway, mount_path: /var/run/operator}
-        - {volume: role-overlays, mount_path: /etc/legion-roles}
-`
-
-const scopedCodexIssues = "codex_issues: [LEGSMOKE-123, LEGSMOKE-124]\n"
-
+// A Config that holds codex_issues runs the implementer of exactly those issues on Codex, and every
+// other role and issue on its own backend. TestScopedCodexOnTheActorsRuntime loads such a list from a
+// file; the Config is built here to name a Claude reviewer beside it.
 func TestScopedCodexConfigPreservesTheOmpImplementer(t *testing.T) {
-	const overlay = "/etc/legion-roles/implementer.yml"
-	cfg, err := LoadForValidation(writeConfigFile(t, brokeredCodexKubernetes+scopedCodexMicroVM+scopedCodexPod+scopedCodexIssues+
-		"role_config_files: {implementer: ["+overlay+"]}\nmodels: [openai/gpt-example:xhigh, anthropic/example]\n"), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-	if cfg.Runtime.Kubernetes.Sandbox.MicroVM.KeepVolume {
-		t.Fatal("scoped Codex enabled global microVM volume retention")
-	}
-	if got := cfg.RoleConfigFiles[claim.RoleImplementer]; !slices.Equal(got, []string{overlay}) {
-		t.Errorf("implementer overlays = %v, want [%s]", got, overlay)
-	}
+	cfg := Config{Project: "LEGSMOKE", CodexIssues: []string{"LEGSMOKE-123", "LEGSMOKE-124"},
+		WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleReviewer: runtime.BackendClaude}}
 	if got := cfg.BackendFor(claim.RoleImplementer); got != runtime.BackendOmp {
 		t.Errorf("BackendFor(implementer) = %s, want omp", got)
 	}
-	if got := cfg.Backends(); !slices.Equal(got, []runtime.Backend{runtime.BackendOmp, runtime.BackendCodex}) {
-		t.Errorf("Backends() = %v, want [omp codex]", got)
+	if got := cfg.Backends(); !slices.Equal(got, []runtime.Backend{runtime.BackendOmp, runtime.BackendClaude, runtime.BackendCodex}) {
+		t.Errorf("Backends() = %v, want [omp claude codex]", got)
 	}
 	for _, tc := range []struct {
 		issue   string
@@ -269,6 +121,7 @@ func TestScopedCodexConfigPreservesTheOmpImplementer(t *testing.T) {
 		{"LEGSMOKE-124", claim.RoleImplementer, true, runtime.BackendCodex},
 		{"LEGSMOKE-123", claim.RoleArchitect, true, runtime.BackendOmp},
 		{"LEGSMOKE-123", claim.RoleController, true, runtime.BackendOmp},
+		{"LEGSMOKE-123", claim.RoleReviewer, true, runtime.BackendClaude},
 		{"LEGSMOKE-123", claim.Role("custom-implementer"), true, runtime.BackendOmp},
 		{"LEGSMOKE-1230", claim.RoleImplementer, false, runtime.BackendOmp},
 		{"legsmoke-123", claim.RoleImplementer, false, runtime.BackendOmp},
@@ -283,18 +136,6 @@ func TestScopedCodexConfigPreservesTheOmpImplementer(t *testing.T) {
 	}
 }
 
-func TestScopedCodexOnMicroVMCanaries(t *testing.T) {
-	sandbox := strings.Replace(scopedCodexMicroVM, "type: microvm\n", "type: gvisor\n      canary_issues: [LEGSMOKE-123, LEGSMOKE-124]\n", 1)
-	cfg, err := LoadForValidation(writeConfigFile(t, brokeredCodexKubernetes+sandbox+scopedCodexPod+scopedCodexIssues+
-		"worker_backends: {implementer: omp, reviewer: claude}\n"), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-	if got := cfg.BackendForIssue("LEGSMOKE-123", claim.RoleReviewer); got != runtime.BackendClaude {
-		t.Errorf("BackendForIssue(LEGSMOKE-123, reviewer) = %s, want claude", got)
-	}
-}
-
 func TestEmptyScopedCodexListNeedsNoCodexRuntime(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"codex_issues: []\n"), noEnv)
 	if err != nil {
@@ -305,46 +146,39 @@ func TestEmptyScopedCodexListNeedsNoCodexRuntime(t *testing.T) {
 	}
 }
 
+const scopedCodexIssues = "codex_issues: [DEMO-123, DEMO-124]\n"
+
+// scopedCodexActors is an actors file whose block's env names the Codex gateway that codex_issues needs.
+var scopedCodexActors = strings.Replace(actorsBase, "      LEGION_MODEL_ROUTE: gateway\n",
+	"      LEGION_MODEL_ROUTE: gateway\n      LEGION_CODEX_BASE_URL: https://models.example/v1\n      LEGION_CODEX_MODEL: openai/gpt-example:xhigh\n", 1)
+
 func TestScopedCodexConfigRefusals(t *testing.T) {
-	base := brokeredCodexKubernetes + scopedCodexMicroVM + scopedCodexPod
-	virtual := func(issue string) string {
-		return brokeredCodexKubernetes + scopedCodexMicroVM + "      virtual: {issues: [" + issue + "], git_cache: 'https://git-cache.example.test'}\n" + scopedCodexPod + scopedCodexIssues
+	base := scopedCodexActors
+	if _, err := LoadForValidation(writeConfigFile(t, base+scopedCodexIssues), noEnv); err != nil {
+		t.Fatalf("control: codex_issues under actors with its gateway: %v", err)
 	}
-	t.Run("disjoint virtual issue", func(t *testing.T) {
-		if _, err := LoadForValidation(writeConfigFile(t, virtual("LEGSMOKE-125")), noEnv); err != nil {
-			t.Fatalf("virtual issue outside the Codex selection: %v", err)
-		}
-	})
 	for _, tc := range []struct{ name, body, want string }{
-		{"scalar", base + "codex_issues: LEGSMOKE-123\n", "must be a list"},
+		{"scalar", base + "codex_issues: DEMO-123\n", "must be a list"},
 		{"null", base + "codex_issues: null\n", "must be a list"},
-		{"mapping", base + "codex_issues: {LEGSMOKE-123: true}\n", "must be a list"},
-		{"alias key", base + "models: &codex_issues [openai/gpt-example]\n*codex_issues: [LEGSMOKE-123]\n", "must be a literal key"},
-		{"tagged key", base + "!custom codex_issues: [LEGSMOKE-123]\n", "must be a literal key"},
+		{"mapping", base + "codex_issues: {DEMO-123: true}\n", "must be a list"},
+		{"alias key", base + "models: &codex_issues [openai/gpt-example]\n*codex_issues: [DEMO-123]\n", "must be a literal key"},
+		{"tagged key", base + "!custom codex_issues: [DEMO-123]\n", "must be a literal key"},
 		{"integer item", base + "codex_issues: [123]\n", "must be a string"},
 		{"boolean item", base + "codex_issues: [true]\n", "must be a string"},
 		{"null item", base + "codex_issues: [null]\n", "must be a string"},
-		{"list item", base + "codex_issues: [[LEGSMOKE-123]]\n", "must be a string"},
-		{"alias item", base + "codex_issues: [&issue LEGSMOKE-123, *issue]\n", "must be a string"},
-		{"wildcard", base + "codex_issues: ['LEGSMOKE-*']\n", "must be an exact issue key"},
-		{"lowercase", base + "codex_issues: [legsmoke-123]\n", "must be an exact issue key"},
-		{"with space", base + "codex_issues: [' LEGSMOKE-123']\n", "must be an exact issue key"},
-		{"zero", base + "codex_issues: [LEGSMOKE-0]\n", "must be an exact issue key"},
-		{"leading zero", base + "codex_issues: [LEGSMOKE-0123]\n", "must be an exact issue key"},
-		{"another project", base + "codex_issues: [OTHER-123]\n", "must belong to project LEGSMOKE"},
-		{"duplicate item", base + "codex_issues: [LEGSMOKE-123, 'LEGSMOKE-123']\n", "names LEGSMOKE-123 twice"},
+		{"list item", base + "codex_issues: [[DEMO-123]]\n", "must be a string"},
+		{"alias item", base + "codex_issues: [&issue DEMO-123, *issue]\n", "must be a string"},
+		{"wildcard", base + "codex_issues: ['DEMO-*']\n", "must be an exact issue key"},
+		{"lowercase", base + "codex_issues: [demo-123]\n", "must be an exact issue key"},
+		{"with space", base + "codex_issues: [' DEMO-123']\n", "must be an exact issue key"},
+		{"zero", base + "codex_issues: [DEMO-0]\n", "must be an exact issue key"},
+		{"leading zero", base + "codex_issues: [DEMO-0123]\n", "must be an exact issue key"},
+		{"another project", base + "codex_issues: [OTHER-123]\n", "must belong to project DEMO"},
+		{"duplicate item", base + "codex_issues: [DEMO-123, 'DEMO-123']\n", "names DEMO-123 twice"},
 		{"duplicate field", base + "codex_issues: []\n" + scopedCodexIssues, "codex_issues is set twice"},
 		{"project-wide Codex", base + scopedCodexIssues + "worker_backends: {implementer: codex}\n", "requires worker_backends.implementer to be omp"},
 		{"project-wide Claude", base + scopedCodexIssues + "worker_backends: {implementer: claude}\n", "requires worker_backends.implementer to be omp"},
-		{"project block", kubernetesWith("  LEGSMOKE: {}\n", "  LEGSMOKE: {codex_issues: [LEGSMOKE-123]}\n") + scopedCodexMicroVM + scopedCodexPod, "Unknown key"},
-		{"tmux", minimalFile + "codex_issues: [DEMO-123]\n", "requires Kubernetes"},
-		{"gVisor", kubernetesFile + scopedCodexPod + scopedCodexIssues, "needs a microVM"},
-		{"gVisor canary", kubernetesFile + scopedCodexMicroVM + "      canary_issues: [LEGSMOKE-124]\n" + scopedCodexPod + scopedCodexIssues, "needs a microVM"},
-		{"virtual issue", virtual("LEGSMOKE-124"), "needs a retained disk workspace"},
-		{"shared Dispatch bearer", kubernetesFile + scopedCodexMicroVM + scopedCodexPod + scopedCodexIssues, "requires dispatch_token_broker: true"},
-		{"no gateway projection", strings.ReplaceAll(base, "/var/run/operator", "/var/run/wrong") + scopedCodexIssues, "rotating service account token"},
-		{"invalid model", strings.ReplaceAll(base, "openai/gpt-example:xhigh", "anthropic/example") + scopedCodexIssues, "LEGION_CODEX_MODEL"},
-		{"invalid gateway URL", strings.ReplaceAll(base, "https://models.example/v1", "relative/v1") + scopedCodexIssues, "LEGION_CODEX_BASE_URL"},
+		{"tmux", minimalFile + "codex_issues: [DEMO-123]\n", "requires actors"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
@@ -352,6 +186,62 @@ func TestScopedCodexConfigRefusals(t *testing.T) {
 				t.Errorf("LoadForValidation error = %v, want codex_issues and %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// codex_issues under actors: an issue's actor keeps its volume, and the Codex thread on it, for the
+// issue's life, so a listed issue needs nothing more of its own. The listed issues' implementers run on Codex, and every
+// other issue's on the configured Oh My Pi. The refusals that hold on any runtime still hold, and so
+// do the actors case's Codex checks: the block's env names an https gateway and a model Codex runs.
+// tmux, which keeps no volume of an issue, still refuses the key.
+func TestScopedCodexOnTheActorsRuntime(t *testing.T) {
+	t.Parallel()
+	const route = "      LEGION_MODEL_ROUTE: gateway\n"
+	const listed = "codex_issues: [DEMO-123, DEMO-124]\n"
+	gateway := func(base, model string) string {
+		return route + "      LEGION_CODEX_BASE_URL: " + base + "\n      LEGION_CODEX_MODEL: " + model + "\n"
+	}
+	actors := func(env, tail string) string { return actorsFile(t, route, env) + tail }
+	served := gateway("https://models.example/v1", "openai/gpt-example:xhigh")
+	cfg, err := LoadForValidation(writeConfigFile(t, actors(served, listed)), noEnv)
+	if err != nil {
+		t.Fatalf("codex_issues beside an Oh My Pi implementer under actors: %v", err)
+	}
+	if cfg.Runtime.Name != RuntimeActors || cfg.BackendFor(claim.RoleImplementer) != runtime.BackendOmp {
+		t.Fatalf("runtime = %s, implementer %s; want actors and omp", cfg.Runtime.Name, cfg.BackendFor(claim.RoleImplementer))
+	}
+	if got := cfg.Backends(); !slices.Equal(got, []runtime.Backend{runtime.BackendOmp, runtime.BackendCodex}) {
+		t.Errorf("Backends() = %v, want [omp codex]", got)
+	}
+	for _, tc := range []struct {
+		issue string
+		role  claim.Role
+		want  runtime.Backend
+	}{
+		{"DEMO-123", claim.RoleImplementer, runtime.BackendCodex},
+		{"DEMO-124", claim.RoleImplementer, runtime.BackendCodex},
+		{"DEMO-125", claim.RoleImplementer, runtime.BackendOmp},
+		{"DEMO-123", claim.RoleArchitect, runtime.BackendOmp},
+		{"DEMO-123", claim.RoleReviewer, runtime.BackendOmp},
+	} {
+		if got := cfg.BackendForIssue(tc.issue, tc.role); got != tc.want {
+			t.Errorf("BackendForIssue(%s, %s) = %s, want %s", tc.issue, tc.role, got, tc.want)
+		}
+	}
+	for _, tc := range []struct{ name, file, want string }{
+		{"another project", actors(served, "codex_issues: [OTHER-123]\n"), "must belong to project DEMO"},
+		{"project-wide Codex", actors(served, listed+"worker_backends: {implementer: codex}\n"), "requires worker_backends.implementer to be omp"},
+		{"no gateway", actors(route, listed), runtime.CodexURLVariable},
+		{"an http gateway", actors(gateway("http://models.example/v1", "openai/gpt-example:xhigh"), listed), "https"},
+		{"a model Codex cannot run", actors(gateway("https://models.example/v1", "anthropic/example"), listed), runtime.CodexModelVariable},
+		{"tmux", minimalFile + "runtime:\n  tmux:\n    pane_env:\n      LEGION_CODEX_BASE_URL: https://models.example/v1\n" +
+			"      LEGION_CODEX_MODEL: openai/gpt-example:xhigh\n      LEGION_CODEX_TOKEN_FILE: /var/run/operator/token\n" + listed,
+			"requires actors"},
+	} {
+		if _, err := LoadForValidation(writeConfigFile(t, tc.file), noEnv); err == nil ||
+			!strings.Contains(err.Error(), codexIssuesKey) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: LoadForValidation = %v, want a codex_issues refusal naming %q", tc.name, err, tc.want)
+		}
 	}
 }
 
@@ -424,17 +314,21 @@ func TestWorkerBackendsRefusals(t *testing.T) {
 		name, line, want string
 	}{
 		{"a list", "worker_backends: [implementer]",
-			"worker_backends must be a mapping of an issue role to its backend (claude, codex, omp), e.g. {implementer: claude}"},
+			"worker_backends must be a mapping of a Legion role to its backend (claude, codex, omp), e.g. {implementer: claude}"},
 		{"the architect on claude", "worker_backends: {architect: claude}",
 			"worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
-				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
-		{"the controller", "worker_backends: {controller: omp}",
-			`worker_backends names "controller", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`},
+				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code. " +
+				"The architect and the controller run on it where acp_roles names them"},
+		{"the controller on claude", "worker_backends: {controller: claude}",
+			"worker_backends.controller is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
+				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code. " +
+				"The architect and the controller run on it where acp_roles names them"},
 		{"the sub-owner", "worker_backends: {sub-owner: omp}",
-			`worker_backends names "sub-owner", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`},
+			`worker_backends names "sub-owner", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`},
 		{"an unknown role on claude", "worker_backends: {coder: claude}",
 			"worker_backends.coder is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
-				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
+				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code. " +
+				"The architect and the controller run on it where acp_roles names them"},
 		{"an unknown backend", "worker_backends: {implementer: unknown}",
 			`worker_backends.implementer must be one of claude, codex, omp (got "unknown")`},
 		{"a backend that is not a scalar", "worker_backends: {implementer: [claude]}",

@@ -51,7 +51,7 @@ func readRoleTypes(value *yaml.Node, key string) ([]plan.Type, error) {
 }
 
 func checkDeploymentRoleKeys(cfg Config) error {
-	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", claim.Roles); err != nil {
+	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "a Legion role", claim.RolesByCommand); err != nil {
 		return err
 	}
 	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", RoleConfigRoles); err != nil {
@@ -153,12 +153,5 @@ func (c Config) Deployment() plan.Deployment {
 		role.Backend = string(c.BackendFor(claim.Role(name)))
 		roles[name] = role
 	}
-	d := plan.Deployment{Roles: roles, Models: c.ListedModels(), ModelsShown: c.ModelsShown(), GHDirBesideFiles: c.Runtime.Kubernetes == nil}
-	if c.Runtime.Kubernetes != nil {
-		d.PodSlots = true
-		for _, volume := range c.Runtime.Kubernetes.Pod.Volumes {
-			d.PodVolumes = append(d.PodVolumes, volume.Name)
-		}
-	}
-	return d
+	return plan.Deployment{Roles: roles, Models: c.ListedModels(), ModelsShown: c.ModelsShown(), GHDirBesideFiles: true}
 }

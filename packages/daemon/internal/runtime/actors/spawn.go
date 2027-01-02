@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -120,6 +121,9 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	if spec.TaskPodUID != "" && owner.UID != spec.TaskPodUID {
 		return fail("keep the selected team actor", runtime.ErrTaskPodHeld)
 	}
+	if reason := codexHomeLost(owner, spec); reason != "" {
+		return fail("keep the Codex session home", fmt.Errorf("its issue volume cannot be reused: %s", reason))
+	}
 	link, err := r.ensureRunning(provisioning, owner)
 	if err != nil {
 		return fail("run its actor", err)
@@ -182,10 +186,36 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	}
 	loc = r.locatorFor(spec.Claim, spec.Role, owner, spec.Generation)
 	loc.OutsideTask = spec.TaskScope
+	prepared := loc
 	if spec.PrepareTaskPodStart != nil {
-		if err := spec.PrepareTaskPodStart(starting, loc); err != nil {
+		// The start is prepared with the connection of the role's launcher, as a pod's is: after a restart,
+		// or after a start that failed once sent, the same launcher on a later connection that holds no
+		// start of the generation can then prove that nothing of it was left (ReadPreparedTaskStart).
+		connection := session.ConnectionIdentity()
+		connection.PreparedAt = r.now().UTC()
+		prepared.PreparedOn = &connection
+		if err := spec.PrepareTaskPodStart(starting, prepared); err != nil {
 			return fail("confirm the task in its selected role slot", errors.Join(runtime.ErrTaskPreparation, err))
 		}
+	}
+	if spec.CheckProcessStart != nil {
+		if err := spec.CheckProcessStart(starting); err != nil {
+			return fail("check the issue before starting its role", err)
+		}
+	}
+	var taken atomic.Bool
+	var unresolved func(context.Context) error
+	if spec.OrderProcessStart != nil {
+		finish, err := spec.OrderProcessStart(starting, spec.Issue, func(context.Context) (bool, error) {
+			return taken.CompareAndSwap(false, true), nil
+		})
+		if err != nil {
+			return fail("order its start with the issue's stop", err)
+		}
+		defer func() { finish(unresolved) }()
+	}
+	if spec.OrderProcessStart != nil && !taken.CompareAndSwap(false, true) {
+		return fail("start through its launcher", runtime.ErrProcessStartStopped)
 	}
 	issued = true
 	if err := r.launchers.Start(starting, spec.Claim, session, frame); err != nil {
@@ -197,11 +227,56 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchBound+r.stopGrace)
 		defer cancel()
 		stopErr := r.launchers.Stop(stopping, spec.Claim, owner.UID, r.stopFrame(spec.Generation))
+		if stopErr != nil && spec.OrderProcessStart != nil {
+			unresolved = r.retryIssuedStop(spec.Claim, owner.UID, spec.Generation)
+		}
+		if prepared.PreparedOn != nil && !errors.Is(err, runtime.ErrNoProcessStarted) {
+			// The start may have reached the launcher. Its next connection is a later one than the start
+			// was prepared on, so the daemon can prove the start's end there.
+			session.Close()
+		}
 		return fail("start through its launcher", errors.Join(err, stopErr))
 	}
 	r.record(loc)
 	r.nameSession(loc, spec, in.Session)
 	return loc, nil
+}
+
+// retryIssuedStop is the stop that the issue's stop order sends again when a start it ordered got
+// no answer and the stop after it failed too, so the generation may run: the same stop with a new
+// ID. Only a closed owner record settles it with no stop, since the actor it named is deleted; a
+// suspended actor keeps its processes in its snapshot, so its stop waits for its launcher.
+func (r *Runtime) retryIssuedStop(token claim.Token, uid string, generation uint64) func(context.Context) error {
+	return func(ctx context.Context) error {
+		stopping, cancel := context.WithTimeout(ctx, launchBound+r.stopGrace)
+		defer cancel()
+		if _, connected := r.launchers.State(token, uid); !connected {
+			_, live, err := r.owners.ByUID(stopping, uid)
+			if err != nil {
+				return err
+			}
+			if !live {
+				return nil
+			}
+		}
+		stop := r.stopFrame(generation)
+		stop.ID += "-" + uuid.NewString()
+		return r.launchers.Stop(stopping, token, uid, stop)
+	}
+}
+
+// codexHomeLost is why a Codex start that continues its session home cannot run in the owner's
+// actor, or "" when it can. A resume from a session file, or a start whose Codex home an earlier
+// generation made, reads that home from the actor's volume. An actor that never ran, as one whose
+// record this spawn or an earlier one just created, has an empty volume: its record names no
+// volume and no worker, which Agent Substrate names at its first resume. The Agent Sandbox runtime
+// refuses such a start into a pod on a new volume with the same error (sandbox relaunch).
+func codexHomeLost(owner Owner, spec runtime.SpawnSpec) string {
+	continues := spec.ResumeSessionFile != "" || (spec.CodexHomeGeneration != 0 && spec.CodexHomeGeneration < spec.Generation)
+	if runtime.Of(spec.Backend) != runtime.BackendCodex || !continues || len(owner.Volumes) != 0 || owner.WorkerPool != "" {
+		return ""
+	}
+	return fmt.Sprintf("actor %s was just created and has never run, so its volume holds no Codex session home", owner.Name)
 }
 
 // LeakCheckReader reads the shared public leak check at a tag: its body, its manifest digest and

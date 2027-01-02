@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -105,15 +103,12 @@ type source struct {
 	now             func() time.Time
 	secretsLogin    *cipher.Client
 	dispatchSession string
-	dispatchTokens  func() sandbox.DispatchTokens
-	deployment      func([]sandbox.CacheStatus) capabilities.Deployment
+	deployment      func() capabilities.Deployment
 	reports         func() map[claim.Token]capabilities.Report
 	wakes           func() []supervise.WaitingWake
 	catchUps        *catchUpPacing
 	registrations   func() []supervise.RegistrationWatch
 	repositories    *repositories
-	caches          func() []sandbox.CacheStatus
-	keptVolumes     func() (sandbox.KeptVolumes, bool)
 	gatedSteps      []record.DesignStep
 	experiments     []config.Experiment
 	settings        api.Settings
@@ -139,14 +134,12 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		startedAt:       startedAt,
 		now:             p.clock.Now,
 		secretsLogin:    p.secretsLogin,
-		deployment:      s.deploymentWith,
+		deployment:      s.deployment,
 		reports:         s.capabilityReports,
 		wakes:           s.waitingWakes,
 		catchUps:        catchUps,
 		registrations:   s.registrationWatches,
 		repositories:    p.repositories,
-		caches:          s.cacheStatuses,
-		keptVolumes:     keptVolumesOf(s.runtime),
 		gatedSteps:      cfg.Gates.Steps(),
 		experiments:     cfg.ExperimentsDeclared(),
 		settings:        api.SettingsOf(cfg),
@@ -154,7 +147,6 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		stateRun:        stateRun,
 		standalone:      standalone,
 		dispatchSession: dispatch.DaemonSession(cfg.Project),
-		dispatchTokens:  dispatchTokensOf(cfg, s.runtime),
 	}
 }
 
@@ -254,23 +246,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.secretsLogin != nil {
 		state.AgentSecretsLogin = &api.AgentSecretsLoginView{State: s.secretsLogin.LoginStatus().State}
 	}
-	if s.dispatchTokens != nil {
-		tokens := s.dispatchTokens()
-		credential := &api.DispatchCredentialView{
-			Session: s.dispatchSession, TransitionLaunches: tokens.TransitionLaunches,
-			LiveLaunchesWithDispatchToken: tokens.LiveLaunches, LiveLaunchesComplete: new(tokens.Complete),
-		}
-		if !tokens.LastTransitionLaunch.IsZero() {
-			at := tokens.LastTransitionLaunch.UTC()
-			credential.LastTransitionLaunchAt = &at
-		}
-		state.DispatchCredential = credential
-	}
-	var caches []sandbox.CacheStatus
-	if s.caches != nil {
-		caches = s.caches()
-	}
-	state.Capabilities = api.CapabilityStatesOf(s.deployment(caches).Report())
+	state.Capabilities = api.CapabilityStatesOf(s.deployment().Report())
 	if s.repositories != nil {
 		issues, err := s.records.LiveIssues(ctx, tx, s.project)
 		if err != nil {
@@ -280,7 +256,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		if err != nil {
 			return api.State{}, nil, err
 		}
-		state.Repositories = s.repositories.view(live, caches)
+		state.Repositories = s.repositories.view(live)
 	}
 	release, found, err := s.store.ReadProjectReleaseTx(ctx, tx, s.projectToken)
 	if err != nil {
@@ -293,19 +269,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		}
 		state.ProjectRelease = &view
 	}
-	state.KeptVolumes = s.keptVolumesView()
 	return state, claims, nil
-}
-
-func (s *source) keptVolumesView() *api.KeptVolumesView {
-	if s.keptVolumes == nil {
-		return nil
-	}
-	kept, keeps := s.keptVolumes()
-	if !keeps {
-		return nil
-	}
-	return &api.KeptVolumesView{Claims: kept.Claims, Limit: kept.Limit, Refusals: kept.Refusals}
 }
 
 func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, error) {
@@ -440,27 +404,6 @@ func (s *source) daemonInfo(version, boots int, firstBootAt time.Time, published
 		StateID:       published.StateID,
 		StateRun:      s.stateRun,
 	}
-}
-
-func repositoryCachesOf(rt runtime.Runtime) func() []sandbox.CacheStatus {
-	if keeper, ok := rt.(*sandbox.Runtime); ok {
-		return keeper.RepositoryCaches
-	}
-	return nil
-}
-
-func keptVolumesOf(rt runtime.Runtime) func() (sandbox.KeptVolumes, bool) {
-	if kept, ok := rt.(*sandbox.Runtime); ok {
-		return kept.KeptVolumes
-	}
-	return nil
-}
-
-func dispatchTokensOf(cfg config.Config, rt runtime.Runtime) func() sandbox.DispatchTokens {
-	if counter, ok := rt.(*sandbox.Runtime); ok && cfg.DispatchTokenBroker {
-		return counter.DispatchTokens
-	}
-	return nil
 }
 
 func (s *source) flowState(ctx context.Context, tx pgx.Tx, at time.Time) (*api.FlowAdmission, error) {

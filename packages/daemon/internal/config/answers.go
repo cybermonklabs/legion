@@ -106,14 +106,14 @@ func defaultAnswerBounds() AnswerBounds {
 }
 
 type answersFile struct {
-	routesFile    string
-	providers     map[AnswerProvider]AnswerEndpoint
-	providerKeys  []providerKey
-	prices        map[string]AnswerPrice
-	bounds        AnswerBounds
-	webSearch     *AnswerWebSearch
-	storeSet      bool
-	dsnFile, user string
+	routesFile   string
+	providers    map[AnswerProvider]AnswerEndpoint
+	providerKeys []providerKey
+	prices       map[string]AnswerPrice
+	bounds       AnswerBounds
+	webSearch    *AnswerWebSearch
+	storeSet     bool
+	dsnFile      string
 }
 
 type providerKey struct {
@@ -151,7 +151,7 @@ func readAnswers(value *yaml.Node, key string) (*answersFile, error) {
 	}
 	if store := fields["conversation_store"]; store != nil {
 		read.storeSet = true
-		if read.dsnFile, read.user, err = readConversationStore(store, key+".conversation_store"); err != nil {
+		if read.dsnFile, err = readConversationStore(store, key+".conversation_store"); err != nil {
 			return nil, err
 		}
 	}
@@ -348,21 +348,15 @@ func readAnswerWebSearch(value *yaml.Node, key string, providers map[AnswerProvi
 	return &AnswerWebSearch{Model: model, PricePerSearch: *price}, nil
 }
 
-func readConversationStore(value *yaml.Node, key string) (dsnFile, user string, err error) {
+func readConversationStore(value *yaml.Node, key string) (dsnFile string, err error) {
 	if value.Kind != yaml.MappingNode {
-		return "", "", fmt.Errorf("%s must be a mapping", key)
+		return "", fmt.Errorf("%s must be a mapping", key)
 	}
 	fields, err := describedMembers(value, key, conversationStoreKey)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	if dsnFile, err = optionalString(fields["dsn_file"], key+".dsn_file"); err != nil {
-		return "", "", err
-	}
-	if user, err = optionalString(fields["user"], key+".user"); err != nil {
-		return "", "", err
-	}
-	return dsnFile, user, nil
+	return optionalString(fields["dsn_file"], key+".dsn_file")
 }
 
 func readAnswerBounds(value *yaml.Node, key string) (AnswerBounds, error) {
@@ -438,19 +432,16 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 			return err
 		}
 	}
-	store, off, err := conversationStoreOf(read, configDir, cfg.Runtime)
+	store, err := conversationStoreOf(read, cfg.Runtime)
 	if err != nil {
 		return err
 	}
+	off := ""
 	switch {
 	case cfg.DispatchTokenBroker:
 		off = answersOffUnderBroker(cfg.Project)
 	case len(read.providers) == 0:
-		if off != "" {
-			off = answersOffWithNoProvider + answersOffAndNoStore
-		} else {
-			off = answersOffWithNoProvider
-		}
+		off = answersOffWithNoProvider
 	}
 	if off != "" {
 		cfg.Warnings = append(cfg.Warnings, off)
@@ -528,50 +519,24 @@ func checkRoutesFile(path string, keys []providerKey) error {
 	return nil
 }
 
-func conversationStoreOf(read *answersFile, configDir string, rt Runtime) (store ConversationStore, off string, err error) {
-	k := rt.Kubernetes
-	if k == nil {
+func conversationStoreOf(read *answersFile, rt Runtime) (ConversationStore, error) {
+	if a := rt.Actors; a != nil {
+		// Each actor's Oh My Pi keeps its sessions in the project's session database, at the login
+		// the daemon reads from daemon_session_dsn_file and sends with each role start; the daemon
+		// reads the conversations there with the same login.
 		if read.storeSet {
-			if rt.Tmux.InDatabase() {
-				return ConversationStore{}, "", fmt.Errorf("%s is not used under runtime tmux: the daemon reads every conversation from the database %s names; remove it", conversationStoreKey, tmuxSessionDSNFileKey)
-			}
-			return ConversationStore{}, "", fmt.Errorf("%s is not used under runtime tmux: every conversation is a file on the daemon's own host, which it reads where the pane wrote it; remove it", conversationStoreKey)
+			return ConversationStore{}, fmt.Errorf("%s is not used under runtime actors: the daemon reads every conversation from the database %s names, where each actor's Oh My Pi keeps its sessions; remove it",
+				conversationStoreKey, actorsDaemonDSNKey)
 		}
-		return ConversationStore{DSNFile: rt.Tmux.SessionDSN()}, "", nil
+		return ConversationStore{DSNFile: a.DaemonDSNFile}, nil
 	}
-	switch kind := k.SessionStore.Kind; kind {
-	case ompsessions.StorePostgres:
-		if read.user != "" {
-			return ConversationStore{}, "", inertSessionKey(conversationStoreKey+".user", kind)
+	if read.storeSet {
+		if rt.Tmux.InDatabase() {
+			return ConversationStore{}, fmt.Errorf("%s is not used under runtime tmux: the daemon reads every conversation from the database %s names; remove it", conversationStoreKey, tmuxSessionDSNFileKey)
 		}
-		if read.dsnFile == "" {
-			return ConversationStore{}, answersOff(conversationStoreKey+".dsn_file", kind,
-				"the file holding the postgres:// URL of the database the conversations live in"), nil
-		}
-		dsnFile, err := absoluteUnderConfig(read.dsnFile, configDir, conversationStoreKey+".dsn_file")
-		if err != nil {
-			return ConversationStore{}, "", err
-		}
-		return ConversationStore{DSNFile: dsnFile}, "", nil
-	case ompsessions.StoreCloudSQLIAM:
-		if read.dsnFile != "" {
-			return ConversationStore{}, "", inertSessionKey(conversationStoreKey+".dsn_file", kind)
-		}
-		if read.user == "" {
-			return ConversationStore{}, answersOff(conversationStoreKey+".user", kind,
-				"the IAM login the daemon signs in to "+sessionDatabaseKey+"'s instance as"), nil
-		}
-		database := k.SessionStore.Database
-		database.User = read.user
-		return ConversationStore{Database: database}, "", nil
-	default:
-		return ConversationStore{}, "", fmt.Errorf("%s cannot read conversations under %s %q", answersKey, sessionStoreKey, kind)
+		return ConversationStore{}, fmt.Errorf("%s is not used under runtime tmux: every conversation is a file on the daemon's own host, which it reads where the pane wrote it; remove it", conversationStoreKey)
 	}
-}
-
-func answersOff(key string, kind ompsessions.StoreKind, what string) string {
-	return fmt.Sprintf("%s is set, but the answer loop is off: under %s %s, %s names the daemon's connection to the conversation store, and the file sets none, so a message to a stopped agent is refused and dropped as it is without %s; to turn the loop on, set %s to %s",
-		answersKey, sessionStoreKey, kind, key, answersKey, key, what)
+	return ConversationStore{DSNFile: rt.Tmux.SessionDSN()}, nil
 }
 
 const answersOffWithNoProvider = answersKey + " is set, but the answer loop is off: " + answersKey +
@@ -579,8 +544,6 @@ const answersOffWithNoProvider = answersKey + " is set, but the answer loop is o
 	answersKey + "; to turn the loop on, set " + routesFileKey + " to the Oh My Pi model-routes file the agents read, " +
 	answersKey + ".providers to at least one of its providers with its base_url and its key, and " +
 	answersKey + ".prices to the price of each model the loop may answer on"
-
-const answersOffAndNoStore = ", and " + conversationStoreKey + " to the daemon's connection to the conversation store as well"
 
 func answersOffUnderBroker(project string) string {
 	return fmt.Sprintf("%s is set, but the answer loop is off: dispatch_token_broker is set, so the daemon's Dispatch credential acts only as legion-daemon:%s; Dispatch refuses a reply written in a stopped agent's name with it, and the loop's dispatch tool has no Dispatch token for an agent's session; a message to a stopped agent is handled as it is without %s",

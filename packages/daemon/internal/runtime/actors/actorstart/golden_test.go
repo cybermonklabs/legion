@@ -63,16 +63,17 @@ func frameShapes() []struct {
 
 // TestAnActorsStartFramesAreTheCommittedOnes renders the whole start frame of each backend's fresh
 // and resumed start in an actor, of an agent program and of the controller, and holds each to the
-// bytes in testdata/start-frames. A change to what an actor's role starts with shows there as a
-// change of a file. With LEGION_TEST_ACTOR_START_FRAMES naming a directory it writes the frames
-// there instead of comparing; the committed files were written that way.
+// bytes in testdata/start-frames. Each start enrolls as the daemon's starts do (enrolled). A change
+// to what an actor's role starts with shows there as a change of a file. With
+// LEGION_TEST_ACTOR_START_FRAMES naming a directory it writes the frames there instead of
+// comparing; the committed files were written that way.
 func TestAnActorsStartFramesAreTheCommittedOnes(t *testing.T) {
 	t.Parallel()
 	out := os.Getenv(actorStartFramesVariable)
 	for _, shape := range frameShapes() {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
-			frame, err := actorstart.Frame(input(t, shape.spec(t)))
+			frame, err := actorstart.Frame(enrolled(input(t, shape.spec(t))))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,4 +104,11 @@ func TestAnActorsStartFramesAreTheCommittedOnes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// enrolled is in as the daemon gives every actor role (daemon actorStartInput): enrolled with the
+// secrets broker, whose clients trade the actor token for their Dispatch token.
+func enrolled(in actorstart.Input) actorstart.Input {
+	in.AgentSecretsURL, in.AgentSecretsKeyDir, in.DispatchBroker = "https://cipher.legion.example:8443", "/var/run/legion/agent-secrets", true
+	return in
 }

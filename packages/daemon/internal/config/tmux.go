@@ -24,11 +24,8 @@ type Tmux struct {
 	PaneEnv        map[string]string
 	PaneUser       string
 	PiConfigFiles  []string
-	TakeOver       string
 	SessionDSNFile string
 }
-
-const TakeOverKubernetes = "kubernetes"
 
 func (t *Tmux) SessionDSN() string {
 	if t == nil {
@@ -86,21 +83,6 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 	if node, ok := fields["pi_config_files"]; ok {
 		if block.PiConfigFiles, err = readStrings(node, tmuxKey+".pi_config_files"); err != nil {
 			return nil, err
-		}
-	}
-	if node, ok := fields["take_over"]; ok {
-		takeOver, err := readString(node, tmuxKey+".take_over")
-		if err != nil {
-			return nil, err
-		}
-		if takeOver != nil {
-			if *takeOver != TakeOverKubernetes {
-				if !keyShape(*takeOver) {
-					return nil, shapelessWord(lineOf(tmuxKey+".take_over", node), TakeOverKubernetes)
-				}
-				return nil, fmt.Errorf(tmuxKey+".take_over is %q: the one runtime whose claims the tmux runtime takes over is %s", *takeOver, TakeOverKubernetes)
-			}
-			block.TakeOver = *takeOver
 		}
 	}
 	if err := readTmuxSessionStore(fields, block); err != nil {
@@ -174,7 +156,7 @@ func resolveTmux(block *Tmux, configDir string) (*Tmux, error) {
 	if block == nil {
 		return nil, nil
 	}
-	settled := &Tmux{PaneEnv: block.PaneEnv, PaneUser: block.PaneUser, TakeOver: block.TakeOver}
+	settled := &Tmux{PaneEnv: block.PaneEnv, PaneUser: block.PaneUser}
 	if block.SessionDSNFile != "" {
 		dsnFile, err := absoluteUnderConfig(block.SessionDSNFile, configDir, tmuxSessionDSNFileKey)
 		if err != nil {

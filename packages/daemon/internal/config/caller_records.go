@@ -12,10 +12,9 @@ const callerRecordsKey = "caller_records"
 
 // CallerRecordsConfig is where the daemon writes its project's caller record, which the model
 // gateway reads for a call's class (caller_records). The block names no runtime: the daemon keeps the
-// record for the runtime that tells it its callers. Issuer is the exact iss of the projected
-// ServiceAccount tokens of the project's pods. Kubeconfig and Context reach the record's cluster;
-// with no kubeconfig the daemon uses its own in-cluster credentials, whatever cluster
-// runtime.kubernetes.kubeconfig names for the pods. Where the file sets no block,
+// record for the runtime that tells it its callers. Issuer is the exact iss of the tokens the
+// project's agents present to the model gateway. Kubeconfig and Context reach the record's cluster;
+// with no kubeconfig the daemon uses its own in-cluster credentials. Where the file sets no block,
 // Config.CallerRecords is nil and the daemon reads and writes no record: the gateway stops counting
 // the record's entries a few minutes after its last write.
 type CallerRecordsConfig struct {
@@ -37,7 +36,7 @@ func readCallerRecords(value *yaml.Node, key string) (*CallerRecordsConfig, erro
 	}
 	settled := &CallerRecordsConfig{}
 	if settled.Issuer, err = requiredString(fields["issuer"], key+".issuer",
-		": it is the iss of the pods' own ServiceAccount tokens, which the deployment knows and the daemon does not derive"); err != nil {
+		": it is the iss of the tokens the project's agents present to the model gateway, which the deployment knows and the daemon does not derive"); err != nil {
 		return nil, err
 	}
 	if err := checkCallerIssuer(key+".issuer", settled.Issuer); err != nil {

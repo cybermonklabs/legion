@@ -25,7 +25,6 @@ type Settings struct {
 	Project                                 string                     `json:"project"`
 	Port                                    int                        `json:"port"`
 	Bind                                    string                     `json:"bind"`
-	AdvertiseHost                           string                     `json:"advertise_host,omitempty"`
 	StateDir                                string                     `json:"state_dir"`
 	Runtime                                 RuntimeSettings            `json:"runtime"`
 	AdmissionCap                            int                        `json:"admission_cap"`
@@ -60,10 +59,7 @@ type Settings struct {
 	GitHubApps                              *GitHubAppsSettings        `json:"github_apps,omitempty"`
 	LingerHours                             float64                    `json:"linger_hours"`
 	ProductionCheckHours                    float64                    `json:"production_check_hours"`
-	PodUpdateGraceMinutes                   float64                    `json:"pod_update_grace_minutes"`
 	GoalCheckIntervalMinutes                float64                    `json:"goal_check_interval_minutes,omitempty"`
-	PodUpdateMaxOpenRounds                  *int                       `json:"pod_update_max_open_rounds"`
-	PodUpdateRoundsPerMinute                *int                       `json:"pod_update_rounds_per_minute"`
 	Controller                              config.ControllerLaunch    `json:"controller"`
 	ControllerSessionMaxAgeHours            float64                    `json:"controller_session_max_age_hours"`
 	ConsumerNames                           consumernames.Mode         `json:"consumer_names"`
@@ -98,123 +94,13 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 }
 
 type RuntimeSettings struct {
-	Name       string              `json:"name"`
-	Kubernetes *KubernetesSettings `json:"kubernetes,omitempty"`
-	Tmux       *TmuxSettings       `json:"tmux,omitempty"`
+	Name string        `json:"name"`
+	Tmux *TmuxSettings `json:"tmux,omitempty"`
 }
 
 type TmuxSettings struct {
 	PaneEnv       []string `json:"pane_env"`
 	PiConfigFiles []string `json:"pi_config_files"`
-	TakeOver      string   `json:"take_over,omitempty"`
-}
-
-type KubernetesSettings struct {
-	Namespace              string                  `json:"namespace"`
-	Image                  string                  `json:"image"`
-	StorageClass           string                  `json:"storage_class"`
-	IssueVolume            string                  `json:"issue_volume"`
-	Scheduling             SchedulingSettings      `json:"scheduling"`
-	Resources              PodResourcesSettings    `json:"resources"`
-	SessionStore           string                  `json:"session_store"`
-	CaptureSessionEvidence bool                    `json:"capture_session_evidence,omitempty"`
-	AgentSecrets           *AgentSecretsSettings   `json:"agent_secrets,omitempty"`
-	Plugins                *PluginsSettings        `json:"plugins,omitempty"`
-	Setup                  []string                `json:"setup"`
-	TestPostgres           bool                    `json:"test_postgres"`
-	TestPostgresDisk       string                  `json:"test_postgres_disk,omitempty"`
-	RepositoryCache        RepositoryCacheSettings `json:"repository_cache"`
-	MemoryGuard            MemoryGuardSettings     `json:"memory_guard"`
-	VolumeTrim             VolumeTrimSettings      `json:"volume_trim"`
-	Sandbox                SandboxSettings         `json:"sandbox"`
-}
-
-type SandboxSettings struct {
-	Type         string           `json:"type"`
-	CanaryIssues []string         `json:"canary_issues"`
-	MicroVM      *MicroVMSettings `json:"microvm,omitempty"`
-}
-
-type MicroVMSettings struct {
-	ComputeClass    string            `json:"compute_class,omitempty"`
-	RuntimeClass    string            `json:"runtime_class"`
-	DefaultMemory   int               `json:"default_memory"`
-	StorageClass    string            `json:"storage_class"`
-	KeepVolume      bool              `json:"keep_volume"`
-	KeepVolumeLimit *int              `json:"keep_volume_limit,omitempty"`
-	Metadata        *MetadataSettings `json:"metadata,omitempty"`
-}
-
-type MetadataSettings struct {
-	WorkloadPool     string `json:"workload_pool"`
-	IdentityProvider string `json:"identity_provider"`
-}
-
-type MemoryGuardSettings struct {
-	IssuePods     MemoryGuardPodSettings `json:"issue_pods"`
-	ControllerPod MemoryGuardPodSettings `json:"controller_pod"`
-}
-
-type MemoryGuardPodSettings struct {
-	Enabled              bool `json:"enabled"`
-	ActPercent           int  `json:"act_percent"`
-	FloorPercent         int  `json:"floor_percent"`
-	WaitSeconds          int  `json:"wait_seconds"`
-	IntervalMilliseconds int  `json:"interval_milliseconds"`
-}
-
-type VolumeTrimSettings struct {
-	Enabled         bool `json:"enabled"`
-	HighPercent     int  `json:"high_percent"`
-	LowPercent      int  `json:"low_percent"`
-	MinAgeMinutes   int  `json:"min_age_minutes"`
-	IntervalSeconds int  `json:"interval_seconds"`
-}
-
-type SchedulingSettings struct {
-	NodeSelector  map[string]string    `json:"node_selector"`
-	Tolerations   []TolerationSettings `json:"tolerations"`
-	PriorityClass string               `json:"priority_class,omitempty"`
-}
-
-type TolerationSettings struct {
-	Key      string `json:"key"`
-	Operator string `json:"operator"`
-	Value    string `json:"value,omitempty"`
-	Effect   string `json:"effect"`
-}
-
-type PodResourcesSettings struct {
-	Issue      ReservationSettings `json:"issue"`
-	Controller ReservationSettings `json:"controller"`
-}
-
-type ReservationSettings struct {
-	CPU                     string `json:"cpu"`
-	CPURequest              string `json:"cpu_request"`
-	Memory                  string `json:"memory"`
-	MemoryRequest           string `json:"memory_request"`
-	EphemeralStorage        string `json:"ephemeral_storage"`
-	EphemeralStorageRequest string `json:"ephemeral_storage_request"`
-}
-
-type RepositoryCacheSettings struct {
-	Volume         string              `json:"volume"`
-	RefreshMinutes int                 `json:"refresh_minutes"`
-	RetainHours    int                 `json:"retain_hours"`
-	Resources      ReservationSettings `json:"resources"`
-}
-
-type AgentSecretsSettings struct {
-	URL                string `json:"url"`
-	Audience           string `json:"audience"`
-	TokenExpirySeconds int    `json:"token_expiry_seconds"`
-	ExchangeAudience   string `json:"exchange_audience,omitempty"`
-}
-
-type PluginsSettings struct {
-	PiLegion string `json:"pi_legion"`
-	PiEnvoy  string `json:"pi_envoy"`
 }
 
 type ProjectSettings struct {
@@ -314,9 +200,8 @@ func SettingsOf(cfg config.Config) Settings {
 		Project:                                 cfg.Project,
 		Port:                                    cfg.Port,
 		Bind:                                    cfg.Bind,
-		AdvertiseHost:                           cfg.AdvertiseHost,
 		StateDir:                                cfg.StateDir,
-		Runtime:                                 RuntimeSettings{Name: cfg.Runtime.Name, Kubernetes: kubernetesSettingsOf(cfg.Runtime.Kubernetes), Tmux: tmuxSettingsOf(cfg.Runtime.Tmux)},
+		Runtime:                                 RuntimeSettings{Name: cfg.Runtime.Name, Tmux: tmuxSettingsOf(cfg.Runtime.Tmux)},
 		AdmissionCap:                            cfg.AdmissionCap,
 		AdmissionP0Bound:                        cfg.AdmissionP0Bound,
 		DaemonURL:                               endpointOf(cfg.DaemonURL),
@@ -347,10 +232,7 @@ func SettingsOf(cfg config.Config) Settings {
 		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},
 		LingerHours:                             cfg.Linger.Hours(),
 		ProductionCheckHours:                    cfg.ProductionCheckBound.Hours(),
-		PodUpdateGraceMinutes:                   cfg.PodUpdateGrace.Minutes(),
 		GoalCheckIntervalMinutes:                cfg.GoalCheckInterval.Minutes(),
-		PodUpdateMaxOpenRounds:                  cfg.PodUpdateMaxOpenRounds,
-		PodUpdateRoundsPerMinute:                cfg.PodUpdateRoundsPerMinute,
 		Controller:                              cfg.ControllerLaunch,
 		ControllerSessionMaxAgeHours:            cfg.ControllerSessionMaxAge.Hours(),
 		ConsumerNames:                           consumernames.ModeFixed,
@@ -441,89 +323,7 @@ func tmuxSettingsOf(block *config.Tmux) *TmuxSettings {
 	if block == nil {
 		return nil
 	}
-	return &TmuxSettings{PaneEnv: stringsOf(slices.Sorted(maps.Keys(block.PaneEnv))), PiConfigFiles: stringsOf(block.PiConfigFiles), TakeOver: block.TakeOver}
-}
-
-func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
-	if block == nil {
-		return nil
-	}
-	settings := &KubernetesSettings{
-		Namespace:    block.Namespace,
-		Image:        block.Image,
-		StorageClass: block.StorageClass,
-		IssueVolume:  block.IssueVolume,
-		Scheduling: SchedulingSettings{
-			NodeSelector:  make(map[string]string, len(block.Scheduling.NodeSelector)),
-			Tolerations:   make([]TolerationSettings, len(block.Scheduling.Tolerations)),
-			PriorityClass: block.Scheduling.PriorityClass,
-		},
-		Resources: PodResourcesSettings{
-			Issue:      reservationSettingsOf(block.Resources.Issue),
-			Controller: reservationSettingsOf(block.Resources.Controller),
-		},
-		SessionStore:           string(block.SessionStore.Kind),
-		CaptureSessionEvidence: block.CaptureSessionEvidence,
-		Setup:                  stringsOf(block.Setup),
-		TestPostgres:           block.TestPostgres,
-		TestPostgresDisk:       block.TestPostgresDisk,
-		RepositoryCache: RepositoryCacheSettings{
-			Volume:         block.RepositoryCache.Volume,
-			RefreshMinutes: block.RepositoryCache.RefreshMinutes,
-			RetainHours:    block.RepositoryCache.RetainHours,
-			Resources:      reservationSettingsOf(block.RepositoryCache.Resources),
-		},
-		Sandbox: SandboxSettings{
-			Type:         string(block.Sandbox.Type),
-			CanaryIssues: stringsOf(block.Sandbox.CanaryIssues),
-		},
-		MemoryGuard: MemoryGuardSettings{
-			IssuePods:     memoryGuardPodSettingsOf(block.MemoryGuard.IssuePods),
-			ControllerPod: memoryGuardPodSettingsOf(block.MemoryGuard.ControllerPod),
-		},
-		VolumeTrim: VolumeTrimSettings{
-			Enabled:         block.VolumeTrim.Enabled,
-			HighPercent:     block.VolumeTrim.HighPercent,
-			LowPercent:      block.VolumeTrim.LowPercent,
-			MinAgeMinutes:   block.VolumeTrim.MinAgeMinutes,
-			IntervalSeconds: block.VolumeTrim.IntervalSeconds,
-		},
-	}
-	maps.Copy(settings.Scheduling.NodeSelector, block.Scheduling.NodeSelector)
-	for i, toleration := range block.Scheduling.Tolerations {
-		settings.Scheduling.Tolerations[i] = TolerationSettings{Key: toleration.Key, Operator: toleration.Operator, Value: toleration.Value, Effect: toleration.Effect}
-	}
-	if broker := block.AgentSecrets; broker != nil {
-		settings.AgentSecrets = &AgentSecretsSettings{URL: broker.URL, Audience: broker.Audience, TokenExpirySeconds: broker.TokenExpirySeconds, ExchangeAudience: broker.ExchangeAudience}
-	}
-	if plugins := block.Plugins; plugins != nil {
-		settings.Plugins = &PluginsSettings{PiLegion: PluginSourceOf(plugins.PiLegion), PiEnvoy: PluginSourceOf(plugins.PiEnvoy)}
-	}
-	if microVM := block.Sandbox.MicroVM; microVM != nil {
-		settings.Sandbox.MicroVM = &MicroVMSettings{
-			ComputeClass: microVM.ComputeClass, RuntimeClass: microVM.RuntimeClass, DefaultMemory: microVM.DefaultMemory,
-			StorageClass: microVM.StorageClass, KeepVolume: microVM.KeepVolume, KeepVolumeLimit: microVM.KeepVolumeLimit,
-		}
-		if metadata := microVM.Metadata; metadata != nil {
-			settings.Sandbox.MicroVM.Metadata = &MetadataSettings{WorkloadPool: metadata.WorkloadPool, IdentityProvider: metadata.IdentityProvider}
-		}
-	}
-	return settings
-}
-
-func reservationSettingsOf(reservation config.Reservation) ReservationSettings {
-	return ReservationSettings{
-		CPU: reservation.CPU, CPURequest: reservation.CPURequest,
-		Memory: reservation.Memory, MemoryRequest: reservation.MemoryRequest,
-		EphemeralStorage: reservation.EphemeralStorage, EphemeralStorageRequest: reservation.EphemeralStorageRequest,
-	}
-}
-
-func memoryGuardPodSettingsOf(guard config.MemoryGuardPodConfig) MemoryGuardPodSettings {
-	return MemoryGuardPodSettings{
-		Enabled: guard.Enabled, ActPercent: guard.ActPercent, FloorPercent: guard.FloorPercent,
-		WaitSeconds: guard.WaitSeconds, IntervalMilliseconds: guard.IntervalMilliseconds,
-	}
+	return &TmuxSettings{PaneEnv: stringsOf(slices.Sorted(maps.Keys(block.PaneEnv))), PiConfigFiles: stringsOf(block.PiConfigFiles)}
 }
 
 func gitHubAppSettingsOf(app config.GitHubApp) GitHubAppSettings {

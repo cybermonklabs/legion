@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -53,35 +52,30 @@ func (c Config) Backends() []runtime.Backend {
 	return backends
 }
 
+// CheckCodex checks the settings of each role on Codex. The launcher runs Codex for a role in acp_roles, and the
+// daemon's own bridge runs it for the implementer alone.
 func (c Config) CheckCodex() error {
-	field := "worker_backends.implementer"
-	scoped := len(c.CodexIssues) != 0
-	if scoped {
-		field = codexIssuesKey
+	if len(c.CodexIssues) != 0 {
 		if err := c.checkScopedCodex(); err != nil {
 			return err
 		}
-	} else if c.BackendFor(claim.RoleImplementer) != runtime.BackendCodex {
-		return nil
+		return c.checkCodexRole(codexIssuesKey, true, false)
 	}
+	for _, role := range claim.RolesByCommand {
+		if c.BackendFor(role) != runtime.BackendCodex {
+			continue
+		}
+		field := "worker_backends." + string(role)
+		if err := c.checkCodexRole(field, false, c.ACPRole(role)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c Config) checkCodexRole(field string, scoped, launched bool) error {
 	var env map[string]string
 	switch {
-	case c.Runtime.Kubernetes != nil:
-		block := c.Runtime.Kubernetes
-		env = block.Pod.Env
-		sandbox := block.Sandbox
-		if !scoped && (!sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume) {
-			return fmt.Errorf("%s: Kubernetes Codex needs a microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true", field)
-		}
-		if !scoped && sandbox.MicroVM.KeepVolumeLimit != nil {
-			return fmt.Errorf("%s: Kubernetes Codex needs a kept volume for every issue, and runtime.kubernetes.sandbox.microvm.keep_volume_limit would make some issue Sandboxes without one", field)
-		}
-		if err := c.CheckKubernetesCodexIdentity(); err != nil {
-			return fmt.Errorf("%s: %w", field, err)
-		}
-		if !codexGatewayProjection(block.Pod) {
-			return fmt.Errorf("%s: Kubernetes Codex needs a rotating service account token projected at %s", field, runtime.CodexPodTokenFile)
-		}
 	case c.Runtime.Tmux != nil:
 		env = c.Runtime.Tmux.PaneEnv
 		if path := env[runtime.CodexTokenFileVariable]; !filepath.IsAbs(path) || path != filepath.Clean(path) {
@@ -105,58 +99,30 @@ func (c Config) CheckCodex() error {
 	return nil
 }
 
+// checkScopedCodex checks that each listed issue can keep its implementer's Codex thread, which
+// lives on the issue's volume beside its workspace, for the issue's whole life. Under actors each
+// issue's actor keeps its volume, and the workspace on it, from the actor's create until the issue's
+// cleanup or an operator's rescue, and no launch deletes it, so only the project of each entry is
+// checked. A Kubernetes issue Sandbox keeps its volume only on a microVM with a disk workspace. A tmux
+// pane runs on the daemon's host and has no volume of the issue to keep.
 func (c Config) checkScopedCodex() error {
 	if c.BackendFor(claim.RoleImplementer) != runtime.BackendOmp {
 		return fmt.Errorf("%s requires worker_backends.implementer to be omp", codexIssuesKey)
 	}
-	if c.Runtime.Kubernetes == nil {
-		return fmt.Errorf("%s requires Kubernetes to retain the selected issue's workspace", codexIssuesKey)
+	for _, role := range claim.RolesByCommand {
+		if c.BackendFor(role) == runtime.BackendCodex {
+			return fmt.Errorf("%s runs Codex in a way of its own, and worker_backends.%s is %s: take one of the two settings out", codexIssuesKey, role, runtime.BackendCodex)
+		}
 	}
-	sandbox := c.Runtime.Kubernetes.Sandbox
+	if c.Runtime.Actors == nil {
+		return fmt.Errorf("%s requires actors, whose issue actor keeps the selected issue's workspace", codexIssuesKey)
+	}
 	for index, issue := range c.CodexIssues {
-		entry := index + 1
-		switch {
-		case claim.ProjectOfKey(issue) != c.Project:
-			return fmt.Errorf("%s entry %d must belong to project %s", codexIssuesKey, entry, c.Project)
-		case sandbox.MicroVM == nil || !sandbox.runsInMicroVM(issue):
-			return fmt.Errorf("%s entry %d needs a microVM. Check %s.type and %s.canary_issues", codexIssuesKey, entry, sandboxKey, sandboxKey)
-		case sandbox.VirtualWorkspace(issue, ""):
-			return fmt.Errorf("%s entry %d needs a retained disk workspace and is named in %s.issues", codexIssuesKey, entry, virtualKey)
+		if claim.ProjectOfKey(issue) != c.Project {
+			return fmt.Errorf("%s entry %d must belong to project %s", codexIssuesKey, index+1, c.Project)
 		}
 	}
 	return nil
-}
-
-// CheckKubernetesCodexIdentity checks the broker settings required by a Codex role pod.
-func (c Config) CheckKubernetesCodexIdentity() error {
-	if !c.DispatchTokenBroker {
-		return errors.New("Kubernetes Codex requires dispatch_token_broker: true for its role's own Dispatch credential")
-	}
-	k := c.Runtime.Kubernetes
-	if k == nil || k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience == "" {
-		return errors.New("Kubernetes Codex requires runtime.kubernetes.agent_secrets.exchange_audience for its role pod's projected broker identity")
-	}
-	return nil
-}
-
-func codexGatewayProjection(pod PodConfig) bool {
-	for _, mount := range pod.VolumeMounts {
-		if mount.MountPath != filepath.Dir(runtime.CodexPodTokenFile) || mount.SubPath != "" || mount.SubPathExpr != "" {
-			continue
-		}
-		for _, volume := range pod.Volumes {
-			if volume.Name != mount.Name || volume.Projected == nil {
-				continue
-			}
-			for _, source := range volume.Projected.Sources {
-				if token := source.ServiceAccountToken; token != nil &&
-					token.Path == filepath.Base(runtime.CodexPodTokenFile) {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 func readCodexIssues(value *yaml.Node, key string, file *fileConfig) error {
@@ -184,20 +150,24 @@ func readCodexIssues(value *yaml.Node, key string, file *fileConfig) error {
 	return nil
 }
 
+func roleNotRun(key string, role claim.Role, backend runtime.Backend, info runtime.BackendInfo) error {
+	return fmt.Errorf("%s.%s is %s (%s), which runs only %s: %s", key, role, backend, info.Name, info.RunsWhat(), info.Why)
+}
+
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
 	}
 	names := strings.Join(runtime.BackendNames(), ", ")
 	if value.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("%s must be a mapping of an issue role to its backend (%s), e.g. {implementer: claude}", key, names)
+		return nil, fmt.Errorf("%s must be a mapping of a Legion role to its backend (%s), e.g. {implementer: claude}", key, names)
 	}
 	backends := map[claim.Role]runtime.Backend{}
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		roleNode, backendNode := value.Content[i], value.Content[i+1]
 		role := claim.Role(roleNode.Value)
 		if !nameShape(roleNode.Value) {
-			return nil, fmt.Errorf("%s: it must be an issue role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(claim.Roles))
+			return nil, fmt.Errorf("%s: it must be a Legion role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(claim.RolesByCommand))
 		}
 		if _, seen := backends[role]; seen {
 			return nil, fmt.Errorf("%s names %s twice", key, role)
@@ -213,10 +183,31 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 			return nil, shapelessWord(lineOf(key+"."+string(role), backendNode), "one of "+names)
 		case !ok:
 			return nil, fmt.Errorf("%s.%s must be one of %s (got %q)", key, role, names, name)
-		case claim.IsRole(role) && !info.Runs(role):
-			return nil, fmt.Errorf("%s.%s is %s (%s), which runs only %s: %s", key, role, backend, info.Name, info.RunsWhat(), info.Why)
+		case (claim.IsRole(role) || claim.ByCommand(role)) && !info.RunsOrdered(role):
+			return nil, roleNotRun(key, role, backend, info)
 		}
 		backends[role] = backend
 	}
 	return backends, nil
+}
+
+func readIssueKeys(value *yaml.Node, key string) ([]string, error) {
+	named, err := readStrings(value, key)
+	if err != nil {
+		return nil, err
+	}
+	var issues []string
+	for index, issue := range named {
+		earlier := slices.Index(issues, issue)
+		switch {
+		case !claim.IsIssueKey(issue):
+			return nil, fmt.Errorf("%s is not an issue key, such as LEGION-208", entryNamed(key, index, issue))
+		case earlier >= 0 && tokenShaped(issue):
+			return nil, fmt.Errorf("%s entry %d names the issue entry %d names: an issue is named once", key, index+1, earlier+1)
+		case earlier >= 0:
+			return nil, fmt.Errorf("%s names %s twice", key, issue)
+		}
+		issues = append(issues, issue)
+	}
+	return issues, nil
 }

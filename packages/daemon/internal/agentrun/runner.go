@@ -48,7 +48,6 @@ const (
 	savedTimeout = 4 * time.Second
 	leaveTimeout = 5 * time.Second
 
-	// commandTry is how long the dispatch command has for the one send of its own.
 	commandTry = time.Minute
 )
 
@@ -140,6 +139,7 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		inserted: make(map[string]bool),
 		gave:     make(map[string]*turn),
 		messages: make(map[string]*message),
+		copies:   make(map[string]*acpclient.Session),
 		writers:  make(map[part]written),
 		saved:    make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
@@ -173,6 +173,16 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	r := newRunner(settings, kept)
 	r.program, r.host, r.daemon, r.dispatch = program, host, daemon, dispatch
 	r.readWriters()
+	if err := r.readShells(); err != nil {
+		return fmt.Errorf("read which shell commands ran: %w", err)
+	}
+	if taking := kept.Taking(); len(taking) > 0 {
+		r.items = r.unsaidAfter(taking)
+		if err := r.takeBack(taking); err != nil {
+			return fmt.Errorf("save which messages were being taken back: %w", err)
+		}
+		r.items = nil
+	}
 	if err := r.completeProofs(); err != nil {
 		return err
 	}
@@ -206,6 +216,7 @@ type runner struct {
 	reading sync.Mutex
 	sending sync.Mutex
 	telling sync.Mutex
+	setting sync.Mutex
 
 	tries sync.Map
 
@@ -231,6 +242,8 @@ type runner struct {
 	work         *turn
 	unread       []*turn
 	deaf         bool
+	steering     int
+	rewinding    bool
 	failed       *turn
 	ended        []journal.End
 	unshown      map[string]*turn
@@ -241,6 +254,10 @@ type runner struct {
 	inserted     map[string]bool
 	commands     map[string]bool
 	messages     map[string]*message
+	copies       map[string]*acpclient.Session
+	shells       []*shellRun
+	shell        *shellRun
+	serving      context.Context
 	running      []journal.Held
 	listed       []journal.Held
 	cancelled    []journal.Held
@@ -249,11 +266,20 @@ type runner struct {
 	gotAt        map[string]time.Time
 	gave         map[string]*turn
 	halted       bool
+
+	// waitsUnsent and reportsUnsent are what the last send of the saved requests left unanswered, as the daemon
+	// was last told.
+	waitsUnsent, reportsUnsent bool
+	// workTold is the run's work outside a turn, as the daemon was last told.
+	workTold runWork
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
 	life, end := context.WithCancel(context.WithoutCancel(ctx))
 	r.life = life
+	var closing context.CancelFunc
+	r.serving, closing = context.WithCancel(life)
+	defer closing()
 	defer r.watchers.Wait()
 	var work sync.WaitGroup
 	defer work.Wait()
@@ -279,6 +305,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.readUnread(life) })
 	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
+	work.Go(func() { r.tellWork(life) })
 	work.Go(func() { r.watchCalls(life) })
 
 	process, conn, exited, err := r.start(ctx)
@@ -293,6 +320,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	r.programEnded.Store(true)
 	r.notify()
 	r.mu.Unlock()
+	closing()
 	if process != nil {
 		r.kill(process, conn)
 	}
@@ -398,13 +426,15 @@ func (r *runner) failure(err error) error {
 }
 
 func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan error, error) {
-	kind, directory := r.program.Skills()
-	if err := r.host.Run(ctx, Command{
-		Argv:        []string{r.settings.SkillInstaller, "--role", r.settings.RoleType, "--host", kind, "--target", directory},
-		Environment: r.settings.Environment,
-		Directory:   r.settings.Directory,
-	}); err != nil {
-		return nil, nil, nil, fmt.Errorf("install the skills of the role: %w", err)
+	if r.settings.SkillInstaller != "" {
+		kind, directory := r.program.Skills()
+		if err := r.host.Run(ctx, Command{
+			Argv:        []string{r.settings.SkillInstaller, "--role", r.settings.RoleType, "--host", kind, "--target", directory},
+			Environment: r.settings.Environment,
+			Directory:   r.settings.Directory,
+		}); err != nil {
+			return nil, nil, nil, fmt.Errorf("install the skills of the role: %w", err)
+		}
 	}
 	process, err := r.host.Start(ctx, r.program.Command())
 	if err != nil {
@@ -418,6 +448,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
 		Client:       acp.Implementation{Name: "legion", Version: "1"},
 		Capabilities: capabilities,
+		Cursors:      true,
 		Handler:      handler{r},
 		Log:          r.log,
 	})
@@ -432,6 +463,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 }
 
 func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
+	r.findWriters(r.settings.Conversation)
 	session, err := r.program.Open(ctx, conn, r.settings.Conversation)
 	if err != nil {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
@@ -444,12 +476,16 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 			return err
 		}
 	}
+	if err := r.chooseAgain(ctx, session); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation, r.reopened = session, opened.ID, true
 	r.addCancelled()
 	r.daemon.Opened(r)
-	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions(), sourcesOf(opened))
+	r.hub.Open(opened.ID, r.agent(conn), r.withoutPlan(session.ConfigOptions()), sourcesOf(opened))
+	r.loseShells()
 	switch {
 	case r.interrupted():
 		for i := range r.calls {
@@ -541,12 +577,33 @@ func (r *runner) announce() {
 		return
 	}
 	r.endsUnsent = len(r.journal.Unconfirmed()) > 0
-	state := State{Conversation: r.conversation, EndsUnsent: r.endsUnsent}
+	r.workTold = r.workNow()
+	state := State{Conversation: r.conversation, EndsUnsent: r.endsUnsent,
+		WaitsUnsent: r.waitsUnsent, ReportsUnsent: r.reportsUnsent,
+		JobsRunning: r.workTold.jobs, ResultWaiting: r.workTold.result, WorkOwed: r.workTold.owed}
 	if r.turn != nil {
 		open, _ := r.journal.OpenTurn()
 		state.Turn, state.Compacting, state.Unasked = r.turn.id, r.turn.kind == journal.KindCompact, open.Unasked
 	}
 	r.daemon.Changed(state)
+}
+
+// tellWork tells the daemon the state of the run again each time its work outside a turn changes: a job that
+// starts or ends, a result that comes or is read, work that becomes owed or is done. Each such change calls notify.
+func (r *runner) tellWork(ctx context.Context) {
+	for {
+		r.mu.Lock()
+		if r.conversation != "" && r.workNow() != r.workTold {
+			r.announce()
+		}
+		changed := r.changed
+		r.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 func (r *runner) current() string {

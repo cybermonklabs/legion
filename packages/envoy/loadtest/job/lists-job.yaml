@@ -151,8 +151,8 @@ spec:
         resources:
           # cpu: [placeholder] request = limit (timed run). An 8-CPU-quota Job of INFRA-592 peaked at
           # 3.3 to 3.4 cores of the server side and 1.4 to 1.5 of
-          # loadgen; this run sends 508.8 requests and 20.6 writes a second against its 1x's 60 and
-          # 4, of which 151.2 read a page of the ten-times agents list. No run has measured the CPU
+          # loadgen; this run sends 370.7 requests and 20.6 writes a second against its 1x's 60 and
+          # 4, of which 1.5 read a page of the ten-times agents list. No run has measured the CPU
           # these need.
           # memory: [placeholder] Postgres's 1 GB of shared buffers and up to 800 connections
           # (stack.sh initdb), Dispatch's resident memory, cmd/dispatch-seed's plan of the scale-1

@@ -63,7 +63,6 @@ type Options struct {
 	RoleConfigFiles         map[claim.Role][]string
 	LeakCheckManifestSHA256 string
 	ExperimentVariants      []runtime.Variant
-	TakeOver                string
 	CommandTimeout          time.Duration
 	Conns                   runtime.Conns
 	AgentRuns               launcherconn.AgentRuns
@@ -120,7 +119,6 @@ type Runtime struct {
 	operatorEnv             map[string]string
 	piConfigFiles           []string
 	roleConfigFiles         map[claim.Role][]string
-	takeOver                string
 	leakCheckManifestSHA256 string
 	paneBroker              *paneBroker
 	paneMu                  sync.Mutex
@@ -135,7 +133,6 @@ type Runtime struct {
 
 	trackedMu    sync.Mutex
 	tracked      map[string]*trackedProcess
-	displaced    map[claim.Token]runtime.Locator
 	paneReplaced map[string]paneReplacement
 
 	conversationUnknown map[string]bool
@@ -183,14 +180,8 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: a GitHub bundle source needs the daemon's record of each claim's role (ClaimRole)")
 	case opts.SessionDSNFile != "" && !filepath.IsAbs(opts.SessionDSNFile):
 		return nil, fmt.Errorf("tmux runtime: session database URL file %q is not an absolute path", opts.SessionDSNFile)
-	case opts.TakeOver != "" && opts.TakeOver != TakeOverKubernetes:
-		return nil, fmt.Errorf("tmux runtime: take_over %q is not a runtime it takes claims over from (%s)", opts.TakeOver, TakeOverKubernetes)
 	case opts.PaneUser != nil && !opts.PaneUser.Whole():
 		return nil, errors.New("tmux runtime: a pane user that is not whole: paneuser.NewDeployment builds the pane user whole, and a deployment that names none has no pane user at all")
-	}
-	takeOver := ""
-	if opts.TakeOver == TakeOverKubernetes {
-		takeOver = runtime.RuntimeSandbox
 	}
 	environ := opts.Environ
 	if environ == nil {
@@ -278,13 +269,11 @@ func New(opts Options) (*Runtime, error) {
 		operatorEnv:             opts.PaneEnv,
 		piConfigFiles:           opts.PiConfigFiles,
 		roleConfigFiles:         opts.RoleConfigFiles,
-		takeOver:                takeOver,
 		leakCheckManifestSHA256: opts.LeakCheckManifestSHA256,
 		readProc:                os.ReadFile,
 		listProc:                procchildren.Names,
 		writeBundle:             ghconfig.WriteBundle,
 		tracked:                 map[string]*trackedProcess{},
-		displaced:               map[claim.Token]runtime.Locator{},
 		conversationUnknown:     map[string]bool{},
 		paneReplaced:            map[string]paneReplacement{},
 		paneBroker:              broker,
@@ -306,10 +295,6 @@ func New(opts Options) (*Runtime, error) {
 	r.Agents = r.paneLaunchers.Agents()
 	r.environ = daemonClientEnvironment(paneEnv, environ)
 	r.run = r.runTmux
-	if r.takeOver != "" {
-		r.log.Warn("tmux runtime: runtime.tmux.take_over is set, so this runtime resumes the other runtime's claims without waiting out their processes; remove the key once the move is done",
-			"takeOver", opts.TakeOver, "takesOver", r.takeOver)
-	}
 	return r, nil
 }
 
@@ -438,10 +423,6 @@ func (r *Runtime) paneOf(loc runtime.Locator) (string, incarnation, error) {
 		return "", incarnation{}, err
 	}
 	if loc.Runtime != runtime.RuntimeTmux {
-		if r.takeOver == "" && loc.Runtime == runtime.RuntimeSandbox {
-			return "", incarnation{}, fmt.Errorf("tmux runtime cannot act on a %q locator (%s): a daemon that ran the project under runtime kubernetes recorded it; once every pod of that daemon is stopped, runtime.tmux.take_over: %s lets this daemon take the claim over",
-				loc.Runtime, loc.Claim, TakeOverKubernetes)
-		}
 		return "", incarnation{}, fmt.Errorf("tmux runtime cannot act on a %q locator (%s): its process is no pane of this daemon's tmux server", loc.Runtime, loc.Claim)
 	}
 	inc, err := parseIncarnation(loc.Incarnation)
@@ -450,19 +431,6 @@ func (r *Runtime) paneOf(loc runtime.Locator) (string, incarnation, error) {
 	}
 	inc.launcher = loc.Tmux.Generation != 0
 	return loc.Tmux.Pane, inc, nil
-}
-
-const TakeOverKubernetes = "kubernetes"
-
-func (r *Runtime) foreign(loc runtime.Locator) bool {
-	return r.takeOver != "" && loc.Runtime == r.takeOver && loc.Validate() == nil
-}
-
-func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation {
-	return runtime.Observation{
-		Locator: loc, Kind: runtime.Gone, At: r.now(), Displaced: true,
-		Detail: fmt.Sprintf("its %s is another runtime's (%s) process, no pane of this daemon's tmux server: this daemon takes the claim over (runtime.tmux.take_over) and relaunches it here", loc.Label(), loc.Runtime),
-	}
 }
 
 func (r *Runtime) TrackTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
@@ -559,11 +527,6 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 }
 
 func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
-	if r.foreign(loc) {
-		r.log.Info("tmux runtime: nothing to stop for a process another runtime recorded", "claim", loc.Claim, "process", loc.Label())
-		r.forgetDisplaced(loc)
-		return nil
-	}
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
 		return err

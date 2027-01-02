@@ -83,7 +83,7 @@ func brokerReason(cfg config.Config) string {
 		reasons = append(reasons, "dispatch_token_broker is set")
 	}
 	if cfg.ListenerPresentsBrokerToken() {
-		reasons = append(reasons, "envoy_token_file is unset beside runtime.kubernetes.agent_secrets.exchange_audience")
+		reasons = append(reasons, "envoy_token_file is unset under runtime actors")
 	}
 	return strings.Join(reasons, " and ")
 }
@@ -142,11 +142,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 		}
 		return nil, nil, fmt.Errorf("check read access to Dispatch project %s: %w", cfg.Project, err)
 	}
-	attrs := []any{"credential", "broker", "session", dispatch.DaemonSession(cfg.Project)}
-	if cfg.DispatchTokenTransitionFile != "" {
-		attrs = append(attrs, "transitionFile", cfg.DispatchTokenTransitionFile)
-	}
-	log.Info(dispatchCredentialLine, attrs...)
+	log.Info(dispatchCredentialLine, "credential", "broker", "session", dispatch.DaemonSession(cfg.Project))
 	return transport, daemonDispatch, nil
 }
 
@@ -158,13 +154,13 @@ func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, releas
 	return dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), transport, options...)
 }
 
-const listenerCredentialLine = "legion daemon's Envoy listener credential"
-
 type listenerCredential struct {
 	bearer        string
 	transport     http.RoundTripper
 	sourceSession string
 }
+
+const listenerCredentialLine = "legion daemon's Envoy listener credential"
 
 func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken string, brokerClient *cipherclient.Client, log *slog.Logger) (listenerCredential, error) {
 	if !cfg.ListenerPresentsBrokerToken() {

@@ -244,7 +244,7 @@ func defaultsFor(port int) Config {
 		},
 		Linger:                  72 * time.Hour,
 		ProductionCheckBound:    336 * time.Hour,
-		PodUpdateGrace:          30 * time.Minute,
+		ProjectReleaseBound:     30 * time.Minute,
 		GoalCheckInterval:       time.Hour,
 		StalledTreeNotice:       6 * time.Hour,
 		ControllerLaunch:        ControllerLaunchOperator,
@@ -454,26 +454,22 @@ hooks:
 }
 
 const (
-	brokerOn              = "dispatch_token_broker: true\n"
-	dispatchTokenLine     = "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n"
-	exchangeAudienceBlock = "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
-		"      exchange_audience: legion-broker-exchange\n"
+	brokerOn          = "dispatch_token_broker: true\n"
+	dispatchTokenLine = "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n"
 )
 
 func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
-	broker := kubernetesWith(dispatchTokenLine, brokerOn)
-	noURL := strings.Replace(broker, "dispatch_url: https://dispatch.internal.example\n", "", 1)
+	broker := strings.Replace(actorsBase, dispatchTokenLine, brokerOn, 1)
+	if broker == actorsBase {
+		t.Fatal("the actors file names no dispatch_token_file to take out")
+	}
+	noURL := strings.Replace(broker, "dispatch_url: http://127.0.0.1:8080\n", "", 1)
 	if noURL == broker {
 		t.Fatal("the broker file names no dispatch_url to take out")
 	}
-	const noAudience = "dispatch_token_broker needs runtime.kubernetes.agent_secrets.exchange_audience: under the setting a launch carries no Dispatch token, and each role trades its pod's exchange identity for its own, which no pod carries while exchange_audience is unset"
 	for name, tc := range map[string]struct{ body, want string }{
-		"beside dispatch_token_file": {kubernetesWith(dispatchTokenLine, dispatchTokenLine+brokerOn) + exchangeAudienceBlock,
-			"dispatch_token_file and dispatch_token_broker are both set: under runtime kubernetes the daemon's Dispatch credential is its own pod identity traded at the secrets broker, and each role trades its pod's identity for its own, so nothing reads the file; remove dispatch_token_file"},
-		"without dispatch_url":                          {noURL + exchangeAudienceBlock, "dispatch_token_broker is set but dispatch_url is not"},
-		"with a broker that names no exchange_audience": {broker + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile, noAudience},
-		"with no broker block at all":                   {broker, noAudience},
-		"a setting that is no boolean":                  {kubernetesWith(dispatchTokenLine, "dispatch_token_broker: yes please\n") + exchangeAudienceBlock, "dispatch_token_broker must be true or false"},
+		"without dispatch_url":         {noURL, "dispatch_token_broker is set but dispatch_url is not"},
+		"a setting that is no boolean": {strings.Replace(actorsBase, dispatchTokenLine, "dispatch_token_broker: yes please\n", 1), "dispatch_token_broker must be true or false"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
@@ -483,13 +479,13 @@ func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 		})
 	}
 
-	cfg, err := LoadForValidation(writeConfigFile(t, broker+exchangeAudienceBlock), noEnv)
+	cfg, err := LoadForValidation(writeConfigFile(t, broker), noEnv)
 	if err != nil {
 		t.Fatalf("LoadForValidation: %v", err)
 	}
-	if !cfg.DispatchTokenBroker || cfg.DispatchTokenFile != "" || cfg.DispatchTokenTransitionFile != "" || cfg.DispatchURL != "https://dispatch.internal.example" {
-		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenFile = %q, DispatchTokenTransitionFile = %q, DispatchURL = %q; want the setting on, no token file, no transition file and the URL",
-			cfg.DispatchTokenBroker, cfg.DispatchTokenFile, cfg.DispatchTokenTransitionFile, cfg.DispatchURL)
+	if !cfg.DispatchTokenBroker || cfg.DispatchTokenFile != "" || cfg.DispatchURL != "http://127.0.0.1:8080" || !cfg.ListenerPresentsBrokerToken() {
+		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenFile = %q, DispatchURL = %q, ListenerPresentsBrokerToken = %t; want the setting on, no token file, the URL and the daemon's pod identity at the listener",
+			cfg.DispatchTokenBroker, cfg.DispatchTokenFile, cfg.DispatchURL, cfg.ListenerPresentsBrokerToken())
 	}
 }
 
@@ -512,7 +508,7 @@ func TestATmuxDaemonTakesTheBrokerBesideTheClaudeCodePanesBearer(t *testing.T) {
 		t.Fatal("minimalFile names no dispatch_url to take out")
 	}
 	for name, tc := range map[string]struct{ body, want string }{
-		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane presents to Dispatch, where each Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token"},
+		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane and each agent of a role in acp_roles presents to Dispatch, where every other Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token"},
 		"without dispatch_url":        {withoutURL, "dispatch_token_broker is set but dispatch_url is not"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -532,31 +528,6 @@ func TestBrokeredTmuxWithCodexNeedsASharedDispatchFileOnlyForClaude(t *testing.T
 	}
 	if _, err := LoadForValidation(writeConfigFile(t, base+"worker_backends: {implementer: codex, reviewer: claude}\n"), noEnv); err == nil || !strings.Contains(err.Error(), "needs dispatch_token_file") {
 		t.Fatalf("combined Claude and Codex tmux without the Claude bearer's path: %v", err)
-	}
-}
-
-func TestDispatchTokenTransitionFileNeedsTheBroker(t *testing.T) {
-	const transition = "dispatch_token_transition_file: tokens/DISPATCH_TOKEN\n"
-	const refusal = "dispatch_token_transition_file is set but dispatch_token_broker is not true: the file holds the shared Dispatch token a pod built before dispatch_token_broker gets, so the daemon reads it only under that setting"
-	for name, body := range map[string]string{
-		"without dispatch_token_broker":    kubernetesWith(dispatchTokenLine, dispatchTokenLine+transition) + exchangeAudienceBlock,
-		"with dispatch_token_broker false": kubernetesWith(dispatchTokenLine, dispatchTokenLine+"dispatch_token_broker: false\n"+transition) + exchangeAudienceBlock,
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, body), noEnv)
-			if err == nil || err.Error() != refusal {
-				t.Fatalf("LoadForValidation error = %v, want %q", err, refusal)
-			}
-		})
-	}
-
-	path := writeConfigFile(t, kubernetesWith(dispatchTokenLine, brokerOn+transition)+exchangeAudienceBlock)
-	cfg, err := LoadForValidation(path, noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-	if want := filepath.Join(filepath.Dir(path), "tokens", "DISPATCH_TOKEN"); !cfg.DispatchTokenBroker || cfg.DispatchTokenTransitionFile != want {
-		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenTransitionFile = %q; want the setting on and %q", cfg.DispatchTokenBroker, cfg.DispatchTokenTransitionFile, want)
 	}
 }
 
@@ -2340,8 +2311,8 @@ func TestLoadReadsRuntimeAsItsDiscriminator(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
-			if cfg.Runtime.Name != tc.want || cfg.Runtime.Kubernetes != nil {
-				t.Errorf("Runtime = %+v, want %q and no kubernetes block", cfg.Runtime, tc.want)
+			if cfg.Runtime.Name != tc.want || cfg.Runtime.Actors != nil {
+				t.Errorf("Runtime = %+v, want %q and no actors block", cfg.Runtime, tc.want)
 			}
 		})
 	}
@@ -2363,7 +2334,6 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 	}{
 		{key: "port", line: "port: 13370", class: modelled},
 		{key: "bind", line: "bind: 127.0.0.1", class: modelled},
-		{key: "advertise_host", line: "advertise_host: legion-daemon.legion.svc", class: kubernetesOnly, want: "advertise_host is not used when runtime is tmux: every pane dials the daemon's own unix socket; remove advertise_host"},
 		{key: "runtime", line: "runtime: tmux", class: modelled},
 		{key: "admission_cap", line: "admission_cap: 4", class: modelled},
 
@@ -2398,13 +2368,14 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "dispatch_url", line: "dispatch_url: https://dispatch.example", class: modelled},
 		{key: "dispatch_token_file", line: "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN", class: modelled},
 		{key: "dispatch_token_broker", line: "dispatch_token_broker: true", class: modelled},
-		{key: "dispatch_token_transition_file", line: "dispatch_token_transition_file: /var/run/legion/DISPATCH_TOKEN_TRANSITION", class: kubernetesOnly, want: "dispatch_token_transition_file is not used when runtime is tmux: it holds the shared Dispatch token a pod built before dispatch_token_broker gets, and a tmux daemon starts no pod; remove dispatch_token_transition_file"},
 		{key: "projects", line: "projects: {DEMO: {}}", class: modelled},
 		{key: "gates", line: "gates: {design: off}", class: modelled},
 		{key: "github_apps", line: "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}}", class: modelled},
 		{key: "linger_hours", line: "linger_hours: 72", class: modelled},
 		{key: "production_check_hours", line: "production_check_hours: 336", class: warned},
-		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
+		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: kubernetesOnly, want: "pod_update_grace_minutes is not used when runtime is tmux: it bounds a project release, which moves the pods of runtime.kubernetes, and a daemon under runtime tmux runs no pod; remove pod_update_grace_minutes"},
+		{key: "pod_update_max_open_rounds", line: "pod_update_max_open_rounds: 3", class: kubernetesOnly, want: "pod_update_max_open_rounds is not used when runtime is tmux: it limits the pod-update rounds, which replace the issue pods of runtime.kubernetes, and a daemon under runtime tmux runs no pod; remove pod_update_max_open_rounds"},
+		{key: "pod_update_rounds_per_minute", line: "pod_update_rounds_per_minute: 1", class: kubernetesOnly, want: "pod_update_rounds_per_minute is not used when runtime is tmux: it limits the pod-update rounds, which replace the issue pods of runtime.kubernetes, and a daemon under runtime tmux runs no pod; remove pod_update_rounds_per_minute"},
 		{key: "goal_check_interval_minutes", line: "goal_check_interval_minutes: 0.05", class: modelled},
 		{key: "stalled_tree_notice_hours", line: "stalled_tree_notice_hours: 5.5", class: modelled},
 		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
@@ -2507,56 +2478,6 @@ func TestAWarnedKeyLoadsWithEveryOtherValueIntact(t *testing.T) {
 	}
 }
 
-func TestAdvertiseHostMustBeABareHost(t *testing.T) {
-	const refused = "advertise_host must be an IP address or a DNS name, with no scheme, port, path or brackets: the daemon adds worker_stream_port itself"
-	for _, tc := range []struct{ name, yaml, want string }{
-		{"a scheme", "http://legion-daemon.legion.svc", refused},
-		{"a port", "legion-daemon.legion.svc:13371", refused},
-		{"brackets", `"[::1]"`, refused},
-		{"an underscore", "legion_daemon.legion.svc", refused},
-		{"a path", "legion-daemon.legion.svc/x", refused},
-		{"a trailing slash", "legion-daemon.legion.svc/", refused},
-		{"a user", "legion@legion-daemon.legion.svc", refused},
-		{"a query", `"legion-daemon.legion.svc?x"`, refused},
-		{"a fragment", `"legion-daemon.legion.svc#x"`, refused},
-		{"a space", `"legion daemon"`, refused},
-		{"a space inside a DNS name", `"legion daemon.legion.svc"`, refused},
-		{"a zoned IPv6 address", `"fe80::1%eth0"`, refused},
-		{"a URL with a made-up user name and password", `"http://madeUpHostUser0123:` + `madeUpHostPassword0123@legion-daemon.legion.svc"`, refused},
-		{"a dotted capital I", "nas.\u0130nternal.example", `advertise_host must be an IP address or an ASCII DNS name; it holds a character that is not ASCII`},
-		{"a Kelvin sign", "\u212Aube.example", `advertise_host must be an IP address or an ASCII DNS name; it holds a character that is not ASCII`},
-		{"a non-ASCII URL with userinfo", `"https://madeUpAsciiUser0123:` + `madeUpAsciiPassword0123@dash.ex` + "\u00e4" + `mple"`,
-			`advertise_host must be an IP address or an ASCII DNS name; it holds a character that is not ASCII`},
-		{"blank", `""`, "advertise_host must not be empty"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"advertise_host: "+tc.yaml+"\n"), noEnv)
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("LoadForValidation error = %v, want %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func TestAdvertiseHostAcceptsABareHostOrIPAddress(t *testing.T) {
-	for _, tc := range []struct{ name, value string }{
-		{"a DNS name", "legion-daemon.legion.svc"},
-		{"a mixed-case DNS name", "Legion-Daemon.Legion.SVC"},
-		{"an IPv4 address", "192.0.2.10"},
-		{"a bare IPv6 address", "2001:db8::1"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"advertise_host: "+tc.value+"\n"), noEnv)
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			if cfg.AdvertiseHost != tc.value {
-				t.Errorf("AdvertiseHost = %q, want %q", cfg.AdvertiseHost, tc.value)
-			}
-		})
-	}
-}
-
 func TestLoadNamesAFileItCannotRead(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "absent.yaml")
 
@@ -2633,13 +2554,12 @@ func TestAnUnknownKeyOfNoKeyShapeIsNamedByItsLine(t *testing.T) {
 			body, under string
 		}{
 			"the root":                     {load, minimalFile + token + ": 1\n", ", whose name"},
-			"a described mapping":          {validate, kubernetesFile + "    " + token + ": 1\n", " under runtime.kubernetes, whose name"},
+			"a described mapping":          {validate, actorsBase + "    " + token + ": 1\n", " under runtime.actors, whose name"},
 			"a project":                    {load, strings.Replace(minimalFile, "DEMO: {}", "DEMO: { "+token+": 1 }", 1), " under projects.DEMO, whose name"},
 			"capabilities.decided":         {load, minimalFile + "capabilities: {decided: {" + token + ": because}}\n", " under capabilities.decided, whose name"},
 			"the controller configuration": {controller, requiredControllerKeys + token + ": 1\n", ", whose name"},
 			"worker_backends":              {load, minimalFile + "worker_backends: {" + token + ": claude}\n", " under worker_backends, whose name"},
 			"role_config_files":            {load, minimalFile + "role_config_files: {" + token + ": [/etc/a.yml]}\n", " under role_config_files, whose name"},
-			"runtime.kubernetes.resources": {validate, kubernetesFile + "    resources: {" + token + ": {cpu: 1}}\n", " under runtime.kubernetes.resources, whose name"},
 			"an experiment":                {load, strings.Replace(minimalFile, "DEMO: {}", "DEMO: { experiments: {"+token+": {variants: [{name: only}]}} }", 1), " under projects.DEMO.experiments, whose name"},
 			"a project's key":              {load, strings.Replace(minimalFile, "DEMO: {}", token+": {}", 1), " under projects, whose name"},
 		} {

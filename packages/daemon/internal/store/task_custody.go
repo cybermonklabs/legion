@@ -524,6 +524,13 @@ func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTa
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = $2`, issue, task)
 }
 
+// PodPlaceLaunches reads the issue's launches whose claim has the name of a free place of its pod (claim.PodPlace),
+// the newest launch of each claim first.
+func (s *Store) PodPlaceLaunches(ctx context.Context, issue string) ([]SavedTaskLaunch, error) {
+	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.claim_token ~ '-place-[1-9][0-9]*$'
+		order by l.claim_token, l.ended_at is null and l.process_generation = 0 desc, l.process_generation desc, l.attempt, l.launch desc`, issue)
+}
+
 func (s *Store) ActiveTaskLaunches(ctx context.Context, issue string) ([]SavedTaskLaunch, error) {
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.ended_at is null`, issue)
 }
@@ -691,6 +698,42 @@ func (s *Store) TaskClaimsHeld(ctx context.Context, tokens []claim.Token) (map[c
 			custody[claim.Token(token)] = true
 		}
 		return custody, nil
+	})
+}
+
+// RetroAgent names the agent of an open retro on one issue.
+type RetroAgent struct {
+	Issue string
+	Agent claim.Token
+}
+
+// OpenRetroAgents reads which of tokens are the agent of an open retro, a retro after the close or the retro of a plan
+// task that has not ended, on each issue, from the open retros the workflow reads (retro_lifecycles). It maps each
+// such issue and agent to the time that its first open retro there opened. Only the failure fact of the agent's claim
+// ends such a retro without its report, and the workflow ends only the open retros of the claim's own issue
+// (endRetroOfFailedClaim).
+func (s *Store) OpenRetroAgents(ctx context.Context, tokens []claim.Token) (map[RetroAgent]time.Time, error) {
+	names := make([]string, len(tokens))
+	for i, token := range tokens {
+		names[i] = string(token)
+	}
+	return ReadOnly(ctx, s.pool, "read the claims that work an open retro", func(ctx context.Context, tx pgx.Tx) (map[RetroAgent]time.Time, error) {
+		rows, err := tx.Query(ctx, `select issue, agent, min(opened_at) from retro_lifecycles
+			where agent = any($1::text[]) and opened_at is not null and ended_at is null group by issue, agent`, names)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		agents := map[RetroAgent]time.Time{}
+		for rows.Next() {
+			var issue, agent string
+			var opened time.Time
+			if err := rows.Scan(&issue, &agent, &opened); err != nil {
+				return nil, err
+			}
+			agents[RetroAgent{Issue: issue, Agent: claim.Token(agent)}] = opened
+		}
+		return agents, rows.Err()
 	})
 }
 
@@ -959,23 +1002,54 @@ func (s *Store) BindTaskProcessSeen(ctx context.Context, saved SavedTaskLaunch, 
 	return s.bindTaskProcess(ctx, saved, generation, seen, nil)
 }
 
+// BindTaskProcessAt binds the launch to the process loc names, the run of a launcher in a pod or an
+// actor, at that run's generation.
 func (s *Store) BindTaskProcessAt(ctx context.Context, saved SavedTaskLaunch, loc runtime.Locator) error {
+	generation, launched := loc.LauncherGeneration()
+	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || !launched {
+		return ErrTaskCustodyChanged
+	}
+	return s.bindTaskProcess(ctx, saved, generation, &loc, nil)
+}
+
+// BindTaskProcessBeforeBrief binds the launch to the live process that takes it, before its brief is written.
+// The empty branch says that the brief is still to come, where no branch at all would say that the task ran
+// before the daemon recorded branches.
+func (s *Store) BindTaskProcessBeforeBrief(ctx context.Context, saved SavedTaskLaunch, loc runtime.Locator) error {
 	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || loc.Sandbox == nil {
 		return ErrTaskCustodyChanged
 	}
-	return s.bindTaskProcess(ctx, saved, loc.Sandbox.Generation, &loc, nil)
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockTaskClaim(ctx, tx, saved.Claim); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update task_agent_launches set branch = ''
+			where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid and claim_token = $5
+			  and branch is null and session = '' and process_generation = 0 and process_locator is null`,
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Claim); err != nil {
+			return err
+		}
+		return bindTaskProcess(ctx, tx, saved, loc.Sandbox.Generation, &loc, nil)
+	})
 }
 
+// BindPreparedTaskPod binds the launch to the generation of the launcher's run that loc names, in a
+// pod or an actor, and keeps loc as the start prepared there until the claim records its process.
 func (s *Store) BindPreparedTaskPod(ctx context.Context, saved SavedTaskLaunch, loc runtime.Locator) error {
-	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || loc.Runtime != runtime.RuntimeSandbox || loc.OutsideTask {
+	generation, launched := loc.LauncherGeneration()
+	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || !launched || loc.OutsideTask {
 		return ErrTaskCustodyChanged
 	}
-	return s.bindTaskProcess(ctx, saved, loc.Sandbox.Generation, nil, &loc)
+	return s.bindTaskProcess(ctx, saved, generation, nil, &loc)
 }
 
 func (s *Store) RestorePreparedTaskBinding(ctx context.Context, saved SavedTaskLaunch) error {
 	pod := saved.PreparedPod
-	if pod == nil || pod.Runtime != runtime.RuntimeSandbox || pod.OutsideTask || pod.Claim != saved.Claim || pod.Validate() != nil {
+	if pod == nil || pod.OutsideTask || pod.Claim != saved.Claim || pod.Validate() != nil {
+		return ErrTaskCustodyChanged
+	}
+	generation, launched := pod.LauncherGeneration()
+	if !launched {
 		return ErrTaskCustodyChanged
 	}
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -989,7 +1063,7 @@ func (s *Store) RestorePreparedTaskBinding(ctx context.Context, saved SavedTaskL
 			  and team.issue = c.issue and team.team_run = l.team_run
 			  and l.process_generation = 0 and l.prepared_pod = $4::jsonb
 			  and l.process_locator is null and l.ended_at is null`,
-			saved.BindingID, saved.Claim, pod.Sandbox.Generation, pod)
+			saved.BindingID, saved.Claim, generation, pod)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
@@ -1108,8 +1182,9 @@ func (s *Store) MarkTaskRecoveryNotice(ctx context.Context, saved SavedTaskLaunc
 			       and prior.process_locator->>'incarnation' = c.process_ended_incarnation
 			       and (prior.process_generation = c.generation
 			            or (prior.process_generation = 0 and prior.session = '' and prior.recovery_notice = $8
-			                and c.locator->>'runtime' = 'sandbox' and c.locator->>'claim' = c.token
-			                and c.locator#>'{sandbox,generation}' = to_jsonb(c.generation)
+			                and c.locator->>'claim' = c.token
+			                and (c.locator->>'runtime' = 'sandbox' and c.locator#>'{sandbox,generation}' = to_jsonb(c.generation)
+			                     or c.locator->>'runtime' = 'actors' and c.locator#>'{actor,roleGeneration}' = to_jsonb(c.generation))
 			                and c.ended_work->>'death' = $9 and c.ended_work->'generation' = to_jsonb(c.generation)))
 			       or prior.recovery_notice = $8 and prior.ended_at is not null and prior.process_generation = 0
 			       and prior.process_locator is null and prior.session = '')
@@ -1148,6 +1223,13 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 		err := tx.QueryRow(ctx, `select token from claims where token = $1 and generation = $2 and locator is null for update`,
 			c.Token, c.Generation).Scan(&held)
 		if errors.Is(err, pgx.ErrNoRows) {
+			stored, err := lockedClaim(ctx, tx, c)
+			if err != nil {
+				return false, err
+			}
+			if c.Generation < stored.generation {
+				return false, staleWriter(c, stored)
+			}
 			return false, ErrTaskCustodyChanged
 		}
 		if err != nil {
@@ -1308,10 +1390,11 @@ func recordOutsideTaskScopeEnd(ctx context.Context, tx pgx.Tx, saved SavedTaskLa
 
 func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation) error {
 	prepared, loc := saved.PreparedPod, observed.Locator
+	generation, launched := loc.LauncherGeneration()
 	if observed.Kind != runtime.Gone || observed.Displaced || observed.At.IsZero() || loc.OutsideTask ||
-		prepared == nil || prepared.OutsideTask || prepared.Sandbox == nil || loc.Sandbox == nil ||
+		prepared == nil || prepared.OutsideTask || !launched ||
 		loc.Claim != saved.Claim || prepared.Claim != saved.Claim || loc.Incarnation != prepared.Incarnation ||
-		*loc.Sandbox != *prepared.Sandbox || loc.Sandbox.Generation != saved.ProcessGeneration {
+		!loc.SameLauncherRun(*prepared) || generation != saved.ProcessGeneration {
 		return ErrTaskCustodyChanged
 	}
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -1365,8 +1448,9 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		return ErrTaskCustodyChanged
 	}
 	checkoutMismatch := observed.Cause.Kind == runtime.DeathMissingCheckout
-	if checkoutMismatch && (observed.Kind != runtime.Gone || observed.Displaced || observed.Locator.Sandbox == nil ||
-		observed.Locator.Sandbox.Generation != saved.ProcessGeneration || !reflect.DeepEqual(&observed.Locator, saved.ProcessLocator)) {
+	generation, launched := observed.Locator.LauncherGeneration()
+	if checkoutMismatch && (observed.Kind != runtime.Gone || observed.Displaced || !launched ||
+		generation != saved.ProcessGeneration || !reflect.DeepEqual(&observed.Locator, saved.ProcessLocator)) {
 		return ErrTaskCustodyChanged
 	}
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

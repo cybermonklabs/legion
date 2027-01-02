@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -27,15 +25,6 @@ func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 	}
 	if cfg.Runtime.RunsLaunchers() {
 		place = rolestart.WorkspaceDir
-		if k := cfg.Runtime.Kubernetes; k != nil && k.Sandbox.Virtual != nil {
-			place = func(repo ghrepo.Repository, name string) (string, error) {
-				issue, _, task := strings.Cut(name, ".")
-				if !task && k.Sandbox.VirtualWorkspace(issue, repo.String()) {
-					return sandbox.VirtualWorkspaceDir(repo, name)
-				}
-				return rolestart.WorkspaceDir(repo, name)
-			}
-		}
 	}
 	return func(key string, repo ghrepo.Repository) string {
 		dir, err := place(repo, key)
@@ -51,24 +40,6 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 		return d.Task, d.News, nil
 	}
 	rewrite := func(task string) string { return w.engine.WorkingCopyAtSend(task, c.Issue, *c.WorkingRepository) }
-	if c.Locator != nil && c.Locator.Sandbox != nil && w.virtualWorkspaceOf != nil {
-		virtual, err := w.virtualWorkspaceOf(*c.Locator)
-		if err != nil {
-			return "", nil, fmt.Errorf("read the receiving pod's workspace: %w", err)
-		}
-		dir := func(name string, repo ghrepo.Repository) string {
-			_, _, task := strings.Cut(name, ".")
-			place := rolestart.WorkspaceDir
-			if virtual && !task {
-				place = sandbox.VirtualWorkspaceDir
-			}
-			path, _ := place(repo, name)
-			return path
-		}
-		rewrite = func(task string) string {
-			return w.engine.WorkingCopyAtSendIn(task, c.Issue, *c.WorkingRepository, dir)
-		}
-	}
 	task := rewrite(d.Task)
 	if len(d.News) == 0 {
 		return task, d.News, nil

@@ -5,15 +5,17 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -26,9 +28,6 @@ type issuePods interface {
 	runtime.IssuePodReader
 	runtime.IssueVolumeReader
 }
-
-var _ issuePods = (*sandbox.Runtime)(nil)
-var _ runtime.IssuePodRoles = (*sandbox.Runtime)(nil)
 
 func podRepository(ctx context.Context, rt runtime.Runtime, claims iter.Seq[supervise.Claim]) (string, error) {
 	var current, awaited supervise.Claim
@@ -158,7 +157,10 @@ func (w *workflowRuntime) workerOfClosedIssueStands(ctx context.Context, issue s
 		return false, err
 	}
 	workers, err := w.heldTaskCloseWorkers(ctx, snapshot, local.verifiedClose)
-	return len(workers) != 0, err
+	return slices.ContainsFunc(workers, func(worker intake.TaskCloseWorker) bool {
+		attempt, _ := taskAttemptOf(snapshot, worker.Attempt)
+		return !strings.HasPrefix(worker.Task, claim.RetroTaskPrefix) || teamHoldsPlan(snapshot, attempt, w.dispatchProject)
+	}), err
 }
 
 func (w *workflowRuntime) closedLeftPod(ctx context.Context, issue string, decision workflow.IdleDecision, holding bool) error {

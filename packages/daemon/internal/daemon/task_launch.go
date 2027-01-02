@@ -241,8 +241,9 @@ func (w *workflowRuntime) retroLostToCleanup(ctx context.Context, issue, attempt
 }
 
 type waitingRetro struct {
-	issue  string
-	worker claim.Token
+	issue   string
+	attempt string
+	worker  claim.Token
 }
 
 func (w *workflowRuntime) keepWaitingRetro(retro waitingRetro, unpin func()) {
@@ -251,9 +252,23 @@ func (w *workflowRuntime) keepWaitingRetro(retro waitingRetro, unpin func()) {
 	}
 }
 
-func (w *workflowRuntime) letWaitingRetrosGo(issue string) {
-	w.waitingRetros.Range(func(retro, _ any) bool {
-		if retro.(waitingRetro).issue != issue {
+func (w *workflowRuntime) letWithdrawnRetrosGo(snapshot dispatch.WorkflowSnapshot) {
+	if snapshot.Open {
+		return
+	}
+	standing := make(map[string]bool)
+	for _, slot := range snapshot.Tasks {
+		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found {
+			standing[attempt.ID] = retroStandsAfterClose(snapshot, slot, attempt, w.dispatchProject)
+		}
+	}
+	w.letWaitingRetrosGo(snapshot.Issue, func(attempt string) bool { return !standing[attempt] })
+}
+
+func (w *workflowRuntime) letWaitingRetrosGo(issue string, goes func(attempt string) bool) {
+	w.waitingRetros.Range(func(key, _ any) bool {
+		retro := key.(waitingRetro)
+		if retro.issue != issue || !goes(retro.attempt) {
 			return true
 		}
 		if unpin, kept := w.waitingRetros.LoadAndDelete(retro); kept {
@@ -312,7 +327,11 @@ func ownRetro(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot
 
 func retroStandsAfterClose(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, project string) bool {
 	return !snapshot.Open && snapshot.Status == record.DoneStatus && ownRetro(snapshot, slot, attempt) && attempt.Current &&
-		(attempt.TeamIssue == "" || ownPlanStands(snapshot, project, attempt.TeamRun))
+		teamHoldsPlan(snapshot, attempt, project)
+}
+
+func teamHoldsPlan(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, project string) bool {
+	return attempt.TeamIssue == "" || ownPlanStands(snapshot, project, attempt.TeamRun)
 }
 
 func taskStartOf(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, project string) supervise.TaskStart {
@@ -667,7 +686,7 @@ func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLa
 }
 
 func taskSlotName(agent string) string {
-	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) {
+	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) || claim.IsPodPlace(claim.Agent(agent)) {
 		sum := sha256.Sum256([]byte(agent))
 		return fmt.Sprintf("task-%x", sum[:12])
 	}
@@ -677,17 +696,26 @@ func taskSlotName(agent string) string {
 // expectPlanAgents records the slots that the issue's own team runs the open tasks of its plan in, taken or not,
 // as runSelectedTask names them (store.ExpectPlanAgents). The first pod replacement of the issue then gives every
 // planned task its slot, rather than one replacement for each new task agent.
-func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
+func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot, taken takenPodPlaces) {
 	if w.bootStore == nil {
 		return
 	}
+	agents := map[claim.Agent]claim.Role{}
+	for agent, role := range plannedTaskAgents(snapshot) {
+		agents[taken.slotOf(agent)] = role
+	}
+	w.bootStore.ExpectPlanAgents(snapshot.Issue, agents)
+	w.bootStore.ExpectPlanRoles(snapshot.Issue, definedRoles(snapshot))
+}
+
+func plannedTaskAgents(snapshot dispatch.WorkflowSnapshot) map[string]claim.Role {
 	planned := map[string]dispatch.WorkflowTask{}
 	if snapshot.Plan != nil {
 		for _, task := range snapshot.Plan.Tasks {
 			planned[task.ID] = task
 		}
 	}
-	agents := map[claim.Agent]claim.Role{}
+	agents := map[string]claim.Role{}
 	for _, slot := range snapshot.Tasks {
 		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
 		if definition, ok := planned[slot.ID]; !found && ok {
@@ -703,10 +731,9 @@ func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
 		if agent == string(claim.RoleArchitect) {
 			continue
 		}
-		agents[claim.Agent(taskSlotName(agent))] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+		agents[agent] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
 	}
-	w.bootStore.ExpectPlanAgents(snapshot.Issue, agents)
-	w.bootStore.ExpectPlanRoles(snapshot.Issue, definedRoles(snapshot))
+	return agents
 }
 
 func definedRoles(snapshot dispatch.WorkflowSnapshot) []store.PlannedRole {
@@ -857,6 +884,23 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		worker = launch.Claim
 	} else if queued.ID != "" {
 		worker = claim.Token(queued.Claim)
+	} else if !outsideTask {
+		name, err := w.slotForTaskAgent(ctx, snapshot, agent)
+		if errors.Is(err, errIssuePodStarts) && w.taskIssues != nil {
+			w.log.Info("task launch: the start of an agent waits for the slots of its issue's new pod", "issue", snapshot.Issue, "task", slot.Key, "agent", agent)
+			w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+			return nil
+		}
+		if errors.Is(err, errPodPlacesBusy) {
+			w.deferTaskRead(snapshot.Issue, snapshot.Revision, "its agent has no place in the pod yet", err, "task", slot.Key, "agent", agent)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if worker, err = claim.AgentToken(w.projectID, issue, name); err != nil {
+			return err
+		}
 	}
 	s := &taskStart{
 		w: w, client: client, snapshot: snapshot, slot: slot, attempt: attempt, worker: worker, launch: launch, found: found, queued: queued,
@@ -916,11 +960,14 @@ func taskRecoveryEndGeneration(c supervise.Claim, ended store.SavedTaskLaunch, n
 	}
 	loc := ended.ProcessLocator
 	if notice == "" || ended.RecoveryNotice != notice || ended.Session != "" || loc == nil ||
-		loc.Runtime != runtime.RuntimeSandbox || loc.Claim != ended.Claim || loc.Validate() != nil ||
-		c.EndedWork.Death != runtime.DeathMissingCheckout || c.EndedWork.Generation != loc.Sandbox.Generation {
+		loc.Claim != ended.Claim || loc.Validate() != nil || c.EndedWork.Death != runtime.DeathMissingCheckout {
 		return 0
 	}
-	return loc.Sandbox.Generation
+	generation, launched := loc.LauncherGeneration()
+	if !launched || c.EndedWork.Generation != generation {
+		return 0
+	}
+	return generation
 }
 
 // waitsForTheSamePod says whether the claim's start waits for the update round of the issue's pod, and that pod
@@ -2378,16 +2425,7 @@ func (w *workflowRuntime) formerAgentStays(ctx context.Context, former store.Sav
 	if now.Sub(since) < formerAgentNoticeAfter {
 		return stays
 	}
-	var wayOut string
-	switch loc := former.ProcessLocator; {
-	case loc != nil && loc.Sandbox != nil:
-		wayOut = fmt.Sprintf(" If the task still waits, and the pod %s/%s still has the UID %s, delete that pod to go on. "+
-			"A pod with another UID is a later one: leave it. The delete ends every agent in the pod. "+
-			"Do not force it while the node of the pod runs, because then the work can go on unseen.", loc.Sandbox.Namespace, loc.Sandbox.Name, loc.Sandbox.PodUID)
-	case loc != nil && loc.Actor != nil:
-		wayOut = fmt.Sprintf(" If the task still waits, and the issue's work is saved elsewhere, `legion actor delete --issue %s --rescued` deletes the actor %s/%s (UID %s) and its volume to go on. "+
-			"The delete ends every agent in the actor.", former.Issue, loc.Actor.Atespace, loc.Actor.Name, loc.Actor.UID)
-	}
+	wayOut := heldEndWayOut("the task", former.ProcessLocator)
 	slot, _ := former.Claim.Slot()
 	if err := noticeKeeper(w.bootStore)(ctx, former.Issue, fmt.Sprintf("former-agent/%s/%d", former.Attempt, former.Launch),
 		fmt.Sprintf("The task %s of %s has waited since %s for the end of its former agent %s (attempt %s, launch %d). "+

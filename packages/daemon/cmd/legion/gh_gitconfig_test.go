@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -117,7 +117,7 @@ func gitConfigPairsOf(t *testing.T, block []string) [][2]string {
 
 func TestGhChildGitConfigKeepsOnlyTheRuntimesPairs(t *testing.T) {
 	t.Parallel()
-	runtime := sandbox.GitConfigPairs()
+	runtime := rolestart.GitConfigPairs()
 	cased := slices.Clone(runtime)
 	cased[2][0] = "CREDENTIAL.https://github.com.USEHTTPPATH"
 	foreign := [][2]string{
@@ -168,7 +168,7 @@ func TestGhChildGitConfigKeepsPersistedCloneMaintenance(t *testing.T) {
 		t.Skip("no git on this machine")
 	}
 	repo := repositoryWith(t, []string{"gc.auto", "0"}, []string{"maintenance.auto", "false"})
-	pairs := append(sandbox.GitConfigPairs(), [2]string{"gc.auto", "1"}, [2]string{"maintenance.auto", "true"})
+	pairs := append(rolestart.GitConfigPairs(), [2]string{"gc.auto", "1"}, [2]string{"maintenance.auto", "true"})
 	caller := append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, gitConfigEnviron(pairs)...)
 	env := ghChildEnviron(caller, nil)
 	for key, want := range map[string]string{"gc.auto": "0", "maintenance.auto": "false"} {
@@ -225,7 +225,7 @@ func TestGhChildGitReadsNoConfigurationOfTheCallers(t *testing.T) {
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"GIT_CONFIG_GLOBAL=" + filepath.Join(home, "global.gitconfig"), "GIT_CONFIG_NOSYSTEM=",
 		"GIT_CONFIG_PARAMETERS='http.proxy'='http://127.0.0.1:2' 'submodule.recurse'='true'",
-	}, gitConfigEnviron(append(sandbox.GitConfigPairs(), [2]string{"http.proxy", "http://127.0.0.1:3"}, [2]string{"fetch.recurseSubmodules", "true"}))...)
+	}, gitConfigEnviron(append(rolestart.GitConfigPairs(), [2]string{"http.proxy", "http://127.0.0.1:3"}, [2]string{"fetch.recurseSubmodules", "true"}))...)
 	cmd := exec.Command("git", "config", "--show-scope", "--get-regexp", ".*")
 	cmd.Dir = repo
 	cmd.Env = ghChildEnviron(caller, nil)
@@ -248,7 +248,7 @@ func TestGhChildGitReadsNoConfigurationOfTheCallers(t *testing.T) {
 		}
 	}
 	var want []string
-	for _, pair := range append(sandbox.GitConfigPairs(), ghForcedGitConfig...) {
+	for _, pair := range append(rolestart.GitConfigPairs(), ghForcedGitConfig...) {
 		want = append(want, strings.TrimSpace(gitConfigKey(pair[0])+" "+pair[1]))
 	}
 	for i, entry := range command {

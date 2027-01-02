@@ -18,7 +18,7 @@ func TestAProjectReleaseCutsShortAClaimLaunchingIntoItsTask(t *testing.T) {
 		configure: func(cfg *config.Config) {
 			cfg.ControllerLaunch = config.ControllerLaunchDaemon
 			cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 1200, 1
-			cfg.PodUpdateGrace = 30 * time.Minute
+			cfg.ProjectReleaseBound = 30 * time.Minute
 		},
 	}, idleRigSeed{name: "launching", roles: []claim.Role{claim.RoleImplementer}, heldBack: true})
 	issue := rig.issue("launching")

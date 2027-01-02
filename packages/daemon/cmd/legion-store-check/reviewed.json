@@ -542,12 +542,22 @@
     },
     {
       "name": "actor_owner_create_request",
-      "sha256": "c5ad395549e31d7afc6cbff4a643502a65bd284523a71f3332913b0565c192d8",
+      "sha256": "05d70b7fcf780dca2cef40593b2a151e201705a999cf26cc674e8efb9c91f1a1",
       "effect": "adds"
     },
     {
       "name": "actor_owner_worker_pool",
       "sha256": "23363007bd540ef9ce664c7304a3c9366460346ea677d4a749b8278e079bd318",
+      "effect": "adds"
+    },
+    {
+      "name": "actor_owner_quiet_opens",
+      "sha256": "955dce918b6a77e2737666c7ffcfd0c847cd574b23ba87c94edc00dd83f28a27",
+      "effect": "adds"
+    },
+    {
+      "name": "sandbox_moves",
+      "sha256": "1d9ce1f93e7fe31d051471963ec01d2456914168731612e22c4a10e6201ecb6d",
       "effect": "adds"
     }
   ],
@@ -2024,6 +2034,22 @@
       "basis": "source",
       "cites": "packages/daemon/internal/record/outbox_notice_kinds.go, RetiredNoticeOf: the daemon settles both kinds unsent, and still sends a checks-red of an issue in accepting, where the architect waits for the reviewer's approval of the merged head.",
       "evidence": "the reviewer's approval of the merged head, or the architect of the issue told."
+    },
+    {
+      "id": "boot.outbox.architect-own-escalation",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "notice",
+        "notice": "held"
+      },
+      "after": "coalesce(old#>>'{payload,escalation}', '') <> ''",
+      "migration": "boot: SettleRetiredControllerNotice",
+      "reason": "It gives the architect back the words of its own escalation. It asks the architect for nothing, and the new daemon deletes it unsent. The same words go to the controller in a message of its own, which stays.",
+      "verdict": "no longer needed",
+      "basis": "source",
+      "cites": "packages/daemon/internal/record/outbox_notice_kinds.go, RetiredNoticeOf: the daemon settles an architect's held unsent when it carries an escalation, and still sends one that carries none. packages/daemon/internal/record/outbox_validate.go, validateNoticeEscalation: only an architect's own escalation fills that field.",
+      "evidence": "the hold seen ended, or the controller told of the escalation."
     },
     {
       "id": "boot.outbox.hold-with-no-reason",

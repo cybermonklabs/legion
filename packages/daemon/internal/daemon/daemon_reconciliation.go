@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -150,33 +149,14 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
-	if caches, ok := s.runtime.(runtime.RepositoryCacheSweeper); ok {
-		s.plan.release.sweep(func() { s.sweepRepositoryCaches(ctx, caches) })
-	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-		case <-s.supervisor.podRounds:
-			s.podRoundPass(ctx)
-			continue
 		}
 		s.sweepOnce(ctx)
 	}
-}
-
-// podRoundPass walks the pod updates between sweeps, when a start waits for its pod's round, a round opened or
-// a worker answered one, so that the round opens or completes at once rather than at the next tick.
-func (s *supervision) podRoundPass(ctx context.Context) {
-	claims, _, err := s.sweepClaims(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Error("supervise: read the claims for a pod update walk between sweeps", "error", err)
-		}
-		return
-	}
-	s.plan.release.sweep(func() { s.reconcilePodUpdates(ctx, claims) })
 }
 
 func (s *supervision) sweepOnce(ctx context.Context) {
@@ -191,22 +171,9 @@ func (s *supervision) sweepOnce(ctx context.Context) {
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims, unread), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
-		if caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper); hasCaches {
-			s.sweepRepositoryCaches(ctx, caches)
-		}
 		s.reconcilePodReplacementHolds(ctx, claims)
 		s.refreshStalePlugins(ctx, claims, "sweep")
-		s.reconcilePodUpdates(ctx, claims)
 	})
-}
-
-func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.RepositoryCacheSweeper) {
-	pass, cancel := context.WithTimeout(ctx, s.plan.orphanSweep)
-	defer cancel()
-	if err := caches.SweepRepositoryCaches(pass); err != nil && ctx.Err() == nil {
-		s.log.Error("reconcile orphans: the repository cache pass ran out of its bound",
-			"bound", s.plan.orphanSweep, "error", err)
-	}
 }
 
 func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, map[claim.Token]bool, error) {

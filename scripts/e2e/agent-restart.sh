@@ -310,7 +310,7 @@ self_test_restart() {
   jq -rn "$restart_judge"'
     def good:
       {chain: [{pid: 40, start: 900, name: "bash", command: "bash -c end=... date +%s.%N >>/tmp/a/turn"},
-          {pid: 30, start: 800, name: "claude", command: "claude"}, {pid: 20, start: 700, name: "legion", command: "legion worker-shim launcher"},
+          {pid: 30, start: 800, name: "claude", command: "claude"}, {pid: 20, start: 700, name: "legion", command: "legion pane-host launcher"},
           {pid: 10, start: 100, name: "tmux: server", command: "/usr/bin/tmux -L legion-x new-session"}],
         alive: ["40:900", "30:800", "20:700", "10:100"], daemon: {before: "5:50", after: "6:1071"}, mark: 1061,
         killed: 1000, started: 1060, answered: 1070, lines: [range(0; 141) | 990.5 + .],
@@ -569,8 +569,9 @@ reached() {
 [ ! -e "$dir" ] || unknown "$dir is there already"
 issue=''
 finish() {
-  local status=$?
   trap '' INT TERM HUP
+  trap - EXIT
+  local status=$1
   if [ -n "$sender" ]; then
     kill -TERM -- "-$sender" 2>/dev/null || :
     wait "$sender" 2>/dev/null || :
@@ -584,12 +585,19 @@ finish() {
     rm -rf -- "$turn_dir"
   fi
   if [ -e "$dir/manifest.json" ]; then
-    runner capture --label end >/dev/null || true
+    # A signal can end staging-run.ts before it removes its lock, and each later command then fails.
+    rmdir "$dir/.lock" 2>/dev/null || true
+    timeout --signal=KILL 120 bun "$root/scripts/e2e/staging-run.ts" capture --run-dir "$dir" --label end >/dev/null ||
+      rmdir "$dir/.lock" 2>/dev/null || true
     runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$dir/manifest.json" >&2
   fi
   exit "$status"
 }
-trap finish EXIT
-# Without this, a Ctrl-C during a command that succeeds ends the script with 0.
-trap 'exit 130' INT
+trap 'finish $?' EXIT
+# Without these, a signal can end bash before the EXIT trap has run, so the daemon stays down, and a Ctrl-C during a
+# command that succeeds ends the script with 0. They call finish and not exit, since an exit in a signal's trap ends an
+# EXIT trap that has just begun.
+trap 'finish 129' HUP
+trap 'finish 130' INT
+trap 'finish 143' TERM
 restart_on_tmux

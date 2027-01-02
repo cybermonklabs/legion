@@ -21,7 +21,7 @@ const unsavedTurns = 100
 
 var errTooManyTurns = errors.New("the program started more turns than the journal could take")
 
-func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 }
+func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 && !r.rewinding }
 
 func (r *runner) heard(signal Signal) {
 	r.mu.Lock()
@@ -60,6 +60,9 @@ func (r *runner) modelAsked(t *turn) {
 	}
 	t.asked = true
 	r.announce()
+	if r.endsUnsent {
+		r.poke()
+	}
 }
 
 func (r *runner) apply(signal Signal) {
@@ -70,11 +73,11 @@ func (r *runner) apply(signal Signal) {
 		if signal.Died {
 			r.came()
 			r.cut, r.dead = append(r.cut, r.cutOff(running(signal.Lost)...)...), true
-			r.notify()
 		}
 		for _, job := range signal.Ended {
 			r.add(job)
 		}
+		r.notify() // The jobs that run changed, and with them the run's work (tellWork).
 		return
 	}
 	if t := r.work; signal.Result && t != nil && t.ending != nil && slices.Contains(t.took, signal.Took) {
@@ -442,6 +445,9 @@ func (r *runner) saveEnd(t *turn) error {
 		}
 	}
 	r.ended = append(r.ended, end)
+	if t.shown || t.ending.Reason == launcherwire.EndReasonCompleted {
+		r.readShellsIn(t.id)
+	}
 	r.turn, r.waiting = nil, waiting
 	if ending.Silent != nil && r.left.Attempt == "" {
 		r.anew = false // The question about some task that waits was this one.

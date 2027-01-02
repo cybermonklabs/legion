@@ -19,18 +19,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervise.ClaimState) bool {
+// taskClaimCustody reads whether the task custody holds the claim, and returns the error of a custody it could not
+// read. When the claim stands in state out of its work, it wakes the task claim's slot, or the outside tasks of the
+// claim's team that the custody does not hold.
+func (w *workflowRuntime) taskClaimCustody(c supervise.Claim, state supervise.ClaimState) (bool, error) {
 	if c.Issue == "" || w.bootStore == nil || w.life == nil {
-		return false
+		return false, nil
 	}
 	ctx := pg.Worker(w.life, pg.ClassSupervise)
 	exact, err := w.bootStore.HasTaskClaim(ctx, c.Token)
 	if err != nil {
-		w.log.Warn("read task custody for the claim's observation", "claim", c.Token, "error", err)
-		return true
+		return false, fmt.Errorf("read the task custody of claim %s: %w", c.Token, err)
 	}
 	endedTaskProcess := state == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
-	if supervise.IsGone(state) || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess {
+	// An over claim (supervise.ClaimOver) runs no process either: a stop, an own exit or the daemon's end of the
+	// session leaves it so on a done issue, and reports it (supervise's endReportsOver).
+	over := state == supervise.StateQueued && c.Over
+	if supervise.IsGone(state) || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess || over {
 		if exact {
 			go w.wakeTaskClaimSlot(ctx, c)
 		} else if w.taskIssues != nil {
@@ -40,7 +45,7 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 			}
 		}
 	}
-	return exact
+	return exact, nil
 }
 
 func (w *workflowRuntime) wakeTaskClaimSlot(ctx context.Context, c supervise.Claim) {
@@ -125,19 +130,31 @@ func (w *workflowRuntime) noticeUnprovedTaskEnd(ctx context.Context, launch stor
 	return w.noticeTaskLaunchOnce(ctx, c.Issue, "task-end-unproved", launch.BindingID, record.Notice{Kind: "worker-died", Role: c.Role,
 		Reason: fmt.Sprintf("Task %s of %s, attempt %s, launch %d: Legion has asked since %s what became of this start, and nothing proves that it left no process. "+
 			"Nothing takes its place before that proof, and Legion goes on asking.%s The last try: %s",
-			launch.Task, launch.Issue, launch.Attempt, launch.Launch, since.UTC().Format(time.RFC3339), deletePodToGoOn(launch.ProcessLocator),
+			launch.Task, launch.Issue, launch.Attempt, launch.Launch, since.UTC().Format(time.RFC3339), heldEndWayOut("that place", launch.ProcessLocator),
 			storetext.FarSideError(cause.Error()))})
 }
 
-// deletePodToGoOn is the way out for a person when a pod does not prove the end of what ran in it.
-func deletePodToGoOn(loc *runtime.Locator) string {
-	if loc == nil || loc.Sandbox == nil {
-		return ""
+// heldEndWayOut is the way out for a person when the pod or the actor that loc names does not prove
+// the end of what ran in it, and what is held ("the task", "that place") still waits for that end. A
+// pane, or no locator, has none. An actor's names the issue of the claim, the issue whose actor the
+// claim runs in: an outside task's claim is one of its team's issue, and it runs in that issue's
+// actor, not in the actor of the task's own issue.
+func heldEndWayOut(held string, loc *runtime.Locator) string {
+	switch {
+	case loc == nil:
+	case loc.Sandbox != nil:
+		return fmt.Sprintf(" If %s still waits, and the pod %s/%s still has the UID %s, delete that pod to go on. "+
+			"A pod with another UID is a later one: leave it. The delete ends every agent in the pod. "+
+			"Do not force it while the node of the pod runs, because then the work can go on unseen.",
+			held, loc.Sandbox.Namespace, loc.Sandbox.Name, loc.Sandbox.PodUID)
+	case loc.Actor != nil:
+		if issue, ok := loc.Claim.Issue(); ok {
+			return fmt.Sprintf(" If %s still waits, and the work of %s is saved elsewhere, `legion actor delete --issue %s --rescued` deletes its actor %s/%s (UID %s) and the actor's volume to go on. "+
+				"The delete ends every agent in the actor. The daemon refuses it (409 ACTOR_HELD), and names why, while a role runs in the actor or a launcher of the actor is not connected.",
+				held, issue, issue, loc.Actor.Atespace, loc.Actor.Name, loc.Actor.UID)
+		}
 	}
-	return fmt.Sprintf(" If that place still waits, and the pod %s/%s still has the UID %s, delete that pod to go on. "+
-		"A pod with another UID is a later one: leave it. The delete ends every agent in the pod. "+
-		"Do not force it while the node of the pod runs, because then the work can go on unseen.",
-		loc.Sandbox.Namespace, loc.Sandbox.Name, loc.Sandbox.PodUID)
+	return ""
 }
 
 func (w *workflowRuntime) noticeTaskLaunchOnce(ctx context.Context, issue, source, key string, notice record.Notice) error {

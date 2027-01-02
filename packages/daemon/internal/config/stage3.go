@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
@@ -778,27 +780,15 @@ func commandError(field string, err error) error {
 
 func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) error {
 	broker := file.DispatchTokenBroker != nil && *file.DispatchTokenBroker
-	kubernetes := file.Kubernetes != nil
 	switch {
-	case file.DispatchTokenTransitionFile != nil && !kubernetes:
-		return errors.New("dispatch_token_transition_file is not used when runtime is tmux: it holds the shared Dispatch token a pod built before dispatch_token_broker gets, and a tmux daemon starts no pod; remove dispatch_token_transition_file")
-	case file.DispatchTokenTransitionFile != nil && !broker:
-		return errors.New("dispatch_token_transition_file is set but dispatch_token_broker is not true: the file holds the shared Dispatch token a pod built before dispatch_token_broker gets, so the daemon reads it only under that setting")
 	case !broker:
 		return nil
 	case file.DispatchURL == nil:
 		return errors.New("dispatch_token_broker is set but dispatch_url is not")
-	case kubernetes && file.DispatchTokenFile != nil:
-		return errors.New("dispatch_token_file and dispatch_token_broker are both set: under runtime kubernetes the daemon's Dispatch credential is its own pod identity traded at the secrets broker, and each role trades its pod's identity for its own, so nothing reads the file; remove dispatch_token_file")
-	case kubernetes && (file.Kubernetes.AgentSecrets == nil || file.Kubernetes.AgentSecrets.ExchangeAudience == ""):
-		return errors.New("dispatch_token_broker needs runtime.kubernetes.agent_secrets.exchange_audience: under the setting a launch carries no Dispatch token, and each role trades its pod's exchange identity for its own, which no pod carries while exchange_audience is unset")
-	case !kubernetes && file.DispatchTokenFile == nil && !runtime.TmuxDispatchUsesOnlyBroker(slices.Collect(maps.Values(file.WorkerBackends))):
-		return errors.New("dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane presents to Dispatch, where each Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token")
+	case file.DispatchTokenFile == nil && !runtime.TmuxDispatchUsesOnlyBroker(slices.Collect(maps.Values(file.WorkerBackends))):
+		return errors.New("dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane and each agent of a role in acp_roles presents to Dispatch, where every other Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token")
 	}
 	cfg.DispatchTokenBroker = true
-	if file.DispatchTokenTransitionFile != nil {
-		cfg.DispatchTokenTransitionFile = underConfig(*file.DispatchTokenTransitionFile, configDir)
-	}
 	return nil
 }
 
@@ -846,20 +836,34 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	if file.Linger != nil {
 		cfg.Linger = *file.Linger
 	}
-	if file.PodUpdateGrace != nil {
-		cfg.PodUpdateGrace = *file.PodUpdateGrace
-	}
 	if file.GoalCheckInterval != nil {
 		cfg.GoalCheckInterval = *file.GoalCheckInterval
 	}
 	if file.StalledTreeNotice != nil {
 		cfg.StalledTreeNotice = *file.StalledTreeNotice
 	}
-	if file.PodUpdateMaxOpenRounds != nil {
-		cfg.PodUpdateMaxOpenRounds = file.PodUpdateMaxOpenRounds
-	}
-	if file.PodUpdateRoundsPerMinute != nil {
-		cfg.PodUpdateRoundsPerMinute = file.PodUpdateRoundsPerMinute
-	}
 	return nil
+}
+
+// ProxylessLoopback reports whether net/http sends a plain http request for host to this machine itself.
+// It sends one for a localhost not in lower case, or with a trailing dot, to HTTP_PROXY.
+func ProxylessLoopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
+}
+
+func refuseNonASCIIHost(key string, u *url.URL) error {
+	if isASCII(u.Hostname()) {
+		return nil
+	}
+	return fmt.Errorf("%s must be an IP address or an ASCII DNS name; it holds a character that is not ASCII", key)
+}
+
+func isASCII(s string) bool {
+	for _, r := range s {
+		if r > unicode.MaxASCII {
+			return false
+		}
+	}
+	return true
 }

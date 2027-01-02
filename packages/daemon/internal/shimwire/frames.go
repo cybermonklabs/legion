@@ -168,10 +168,13 @@ type LauncherHello struct {
 	// DispatchTaskStart says that the image of this launcher has the command `dispatch task start`, by which an
 	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
 	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
-	DispatchTaskStart bool     `json:"dispatchTaskStart,omitempty"`
-	ActivationUID     string   `json:"activationUid,omitempty"`
-	AdoptedIssue      string   `json:"adoptedIssue,omitempty"`
-	AdoptedRoles      []string `json:"adoptedRoles,omitempty"`
+	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
+	// EnvoyProgram says that this launcher can run Envoy's own program (envoy-agent) beside an agent: its image has
+	// the program, and the agent cannot reach the launcher's socket. The daemon orders the program only then.
+	EnvoyProgram  bool     `json:"envoyProgram,omitempty"`
+	ActivationUID string   `json:"activationUid,omitempty"`
+	AdoptedIssue  string   `json:"adoptedIssue,omitempty"`
+	AdoptedRoles  []string `json:"adoptedRoles,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -473,11 +476,17 @@ const (
 	VolumeReportFaults       = 3
 )
 
+// LauncherChild is the agent that a launcher runs. LauncherWork names work of the launcher itself in any of its
+// slots, as the admission answer does (a command that it runs for a role, or reports that an earlier run left),
+// and is empty when there is none; the launcher sends its state again each time it changes. A launcher from before
+// this field leaves it out.
 type LauncherChild struct {
 	Generation   uint64             `json:"generation"`
 	PID          int                `json:"pid"`
 	Agent        *LauncherAgent     `json:"agent,omitempty"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
+	LauncherWork string             `json:"launcherWork,omitempty"`
+	ProcessKey   string             `json:"processKey,omitempty"`
 }
 
 type LauncherExit struct {
@@ -562,6 +571,10 @@ type LauncherGitHubCredential struct {
 func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(generation, 10) }
 
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
+
+// ProcessKeyFileVariable names the private key with which the agent of a pane signs its requests to the daemon.
+// It is not AGENT_SECRETS_KEY_DIR, because on a box that has a sign-in of its own that one promises an enrolment.
+const ProcessKeyFileVariable = "LEGION_PROCESS_KEY_FILE"
 
 type SessionRefusal string
 
@@ -1350,6 +1363,9 @@ func (f Hello2) Validate() error {
 func (f LauncherState) Validate() error {
 	if f.Child == nil {
 		return nil
+	}
+	if key := f.Child.ProcessKey; key != "" && !thumbprintShape.MatchString(key) {
+		return fmt.Errorf("%w: launcher_state child processKey is not a base64url SHA-256", ErrMalformedFrame)
 	}
 	return validateAgentSecrets("launcher_state child", f.Child.AgentSecrets)
 }

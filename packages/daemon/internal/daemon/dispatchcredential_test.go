@@ -381,67 +381,12 @@ func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
 	}
 }
 
-func TestTheDaemonNeverSendsTheTransitionToken(t *testing.T) {
-	t.Parallel()
-	const transitionToken = "shared-transition-token-3a9f"
-	broker := newCredentialBroker(t, mintsTheDaemonsToken)
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	cfg.EnvoyTokenFile = writeSecret(t, "envoy-token", "envoy-bearer")
-	cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
-	dispatchServer := newCredentialDispatch(t, daemonWhoami(cfg.Project))
-	cfg.DispatchURL, cfg.DispatchTokenBroker = dispatchServer.URL, true
-	cfg.DispatchTokenTransitionFile = writeSecret(t, "dispatch-transition-token", transitionToken)
-	env := podIdentity(t, broker.url)
-	var environ []string
-	for name, value := range env {
-		environ = append(environ, name+"="+value)
-	}
-
-	if _, err := prepare(cfg, quietLogger(), overrides{environ: tmuxBootEnviron(cfg.StateDir, environ...)}); err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	transport, err := settledDispatch(t.Context(), cfg, getenvOf(env), quietLogger())
-	if err != nil {
-		t.Fatalf("dispatchCredential: %v", err)
-	}
-	client := dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), transport)
-	issue := cfg.Project + "-1"
-	if _, err := client.ListIssues(context.Background(), cfg.Project, nil); err != nil {
-		t.Fatalf("list the project's issues: %v", err)
-	}
-	if _, err := client.IssueRow(context.Background(), issue); err != nil {
-		t.Fatalf("read an issue: %v", err)
-	}
-	if err := client.PostComment(context.Background(), issue, "a notice", ""); err != nil {
-		t.Fatalf("post a notice: %v", err)
-	}
-
-	requests := dispatchServer.received()
-	if len(requests) != 5 {
-		t.Errorf("Dispatch received %d requests, want the boot's two reads and the three calls", len(requests))
-	}
-	for _, request := range requests {
-		if request.header.Get("Authorization") != "DPoP "+daemonBrokerToken || request.header.Get("DPoP") == "" {
-			t.Errorf("%s %s carried Authorization %q and DPoP %q, want the broker's token under DPoP beside a proof",
-				request.method, request.target, request.header.Get("Authorization"), request.header.Get("DPoP"))
-		}
-		carried := request.target + "\n" + request.body
-		for name, values := range request.header {
-			carried += "\n" + name + ": " + strings.Join(values, ", ")
-		}
-		if strings.Contains(carried, transitionToken) {
-			t.Errorf("%s %s carried the transition token:\n%s", request.method, request.target, carried)
-		}
-	}
-}
-
 func TestTheBootLogNamesTheDispatchCredential(t *testing.T) {
 	t.Parallel()
 	const fileToken = "dispatch-file-token-4e7a"
 	broker := newCredentialBroker(t, mintsTheDaemonsToken)
 	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
 	tokenFile := writeSecret(t, "dispatch-token", fileToken)
-	transitionFile := writeSecret(t, "dispatch-transition-token", "shared-transition-token-3a9f")
 	for name, tc := range map[string]struct {
 		cfg  config.Config
 		want map[string]any
@@ -453,10 +398,6 @@ func TestTheBootLogNamesTheDispatchCredential(t *testing.T) {
 		"dispatch_token_broker": {
 			cfg:  config.Config{Project: "EXAMPLE", DispatchURL: dispatchServer.URL, DispatchTokenBroker: true},
 			want: map[string]any{"credential": "broker", "session": "legion-daemon:EXAMPLE"},
-		},
-		"dispatch_token_broker with a transition file": {
-			cfg:  config.Config{Project: "EXAMPLE", DispatchURL: dispatchServer.URL, DispatchTokenBroker: true, DispatchTokenTransitionFile: transitionFile},
-			want: map[string]any{"credential": "broker", "session": "legion-daemon:EXAMPLE", "transitionFile": transitionFile},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -483,7 +424,7 @@ func TestTheBootLogNamesTheDispatchCredential(t *testing.T) {
 			if got, _ := json.Marshal(lines[0]); string(got) != mustJSON(t, tc.want) {
 				t.Fatalf("the Dispatch credential line carries %s, want %s", got, mustJSON(t, tc.want))
 			}
-			for _, token := range []string{fileToken, daemonBrokerToken, daemonSubjectToken, "shared-transition-token-3a9f"} {
+			for _, token := range []string{fileToken, daemonBrokerToken, daemonSubjectToken} {
 				if strings.Contains(logged.String(), token) {
 					t.Fatalf("the boot log carries the token %q:\n%s", token, logged.String())
 				}

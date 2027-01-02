@@ -2,9 +2,13 @@ package config
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const actorsBlock = `runtime:
@@ -17,6 +21,7 @@ const actorsBlock = `runtime:
     worker_stream_ca_file: /etc/legion/worker-stream-ca.pem
     session_dsn_file: /var/run/legion/session-store/dsn
     daemon_session_dsn_file: /etc/legion/actor-store/dsn
+    model_routes_file: /etc/legion/operator-route/models.yml
     env:
       PI_CONFIG_FILES: /etc/legion/operator.json
       LEGION_MODEL_ROUTE: gateway
@@ -52,10 +57,13 @@ tls_cert_file: /etc/legion/tls/tls.crt
 tls_key_file: /etc/legion/tls/tls.key
 `
 
+// actorsBase is a whole actors file: the TLS API, the minimal file and the actors block.
+const actorsBase = actorsTLS + minimalFile + actorsBlock
+
 func actorsFile(t *testing.T, old, new string) string {
 	t.Helper()
 	if old == "" {
-		return actorsTLS + minimalFile + actorsBlock
+		return actorsBase
 	}
 	if !strings.Contains(actorsBlock, old) {
 		t.Fatalf("the actors block holds no %q to replace", old)
@@ -78,6 +86,7 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 		WorkerStreamCAFile: "/etc/legion/worker-stream-ca.pem",
 		SessionDSNFile:     "/var/run/legion/session-store/dsn",
 		DaemonDSNFile:      "/etc/legion/actor-store/dsn",
+		ModelRoutesFile:    "/etc/legion/operator-route/models.yml",
 		Env:                map[string]string{"PI_CONFIG_FILES": "/etc/legion/operator.json", "LEGION_MODEL_ROUTE": "gateway"},
 		ActorTokenIssuers: []ActorTokenIssuer{
 			{URL: "https://issuer.staging.example", CAFile: "/etc/legion/issuer-ca.pem"},
@@ -99,7 +108,7 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 			BuildEndpoints: []ActorEndpoint{{"build.cluster.internal", 443}},
 		},
 	}
-	if cfg.Runtime.Name != RuntimeActors || cfg.Runtime.Kubernetes != nil || cfg.Runtime.Tmux != nil {
+	if cfg.Runtime.Name != RuntimeActors || cfg.Runtime.Tmux != nil {
 		t.Fatalf("Runtime = %+v, want actors and no other block", cfg.Runtime)
 	}
 	if !reflect.DeepEqual(cfg.Runtime.Actors, want) {
@@ -145,6 +154,60 @@ func TestTheActorsRuntimeRefusesProviderKeys(t *testing.T) {
 	}
 }
 
+// The actors block always needs model_routes_file: each Oh My Pi start in an actor writes its copy
+// as models.yml, where Oh My Pi reads its model routes, and every project runs Oh My Pi whatever
+// worker_backends says, since only Oh My Pi may run the architect (runtime.Backends). The control is
+// the same file with the key, under the same worker_backends, which loads.
+func TestTheActorsModelRoutesFileIsRequiredOfEveryProject(t *testing.T) {
+	t.Parallel()
+	// Claude Code runs only the phase workers (runtime.Backends): the architect and the controller,
+	// which claim.RolesByCommand also holds, are not among its roles.
+	var entries []string
+	for _, role := range runtime.Backends[runtime.BackendClaude].Roles {
+		entries = append(entries, string(role)+": claude")
+	}
+	if len(entries) == 0 {
+		t.Fatal("runtime.Backends names no role that Claude Code runs, so the control would put no worker on it")
+	}
+	for _, role := range claim.Roles {
+		if role != claim.RoleArchitect && !runtime.Backends[runtime.BackendClaude].Runs(role) {
+			t.Fatalf("Claude Code does not run the %s, so the control would not put every phase worker on it", role)
+		}
+	}
+	claudeWorkers := "worker_backends: {" + strings.Join(entries, ", ") + "}\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+claudeWorkers), noEnv)
+	if err != nil {
+		t.Fatalf("control: the block with the model routes file while every phase worker runs Claude Code: %v", err)
+	}
+	if !slices.Contains(cfg.Backends(), runtime.BackendOmp) {
+		t.Fatalf("Backends() = %v with every phase worker on Claude Code; want Oh My Pi among them, for the architect", cfg.Backends())
+	}
+	withoutRoutes := actorsFile(t, "    model_routes_file: /etc/legion/operator-route/models.yml\n", "")
+	if _, err := LoadForValidation(writeConfigFile(t, withoutRoutes+claudeWorkers), noEnv); err == nil ||
+		!strings.Contains(err.Error(), "runtime.actors.model_routes_file is required under runtime actors") {
+		t.Fatalf("a block with no model routes file while every phase worker runs Claude Code: %v, want the refusal naming the key", err)
+	}
+	if _, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"worker_backends: {architect: claude}\n"), noEnv); err == nil ||
+		!strings.Contains(err.Error(), "worker_backends.architect is claude") {
+		t.Fatalf("a block that runs the architect on Claude Code: %v, want the refusal naming the architect, which is why every project runs Oh My Pi", err)
+	}
+}
+
+// Runtime actors refuses dispatch_token_transition_file by its own name: the file holds the shared
+// Dispatch token of a pod built before dispatch_token_broker, and an actors daemon starts no pod.
+// The control is the same actors file without the key, which loads.
+func TestTheActorsRuntimeRefusesTheDispatchTokenTransitionFileByName(t *testing.T) {
+	t.Parallel()
+	if _, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")), noEnv); err != nil {
+		t.Fatalf("control: the actors file with no transition file: %v", err)
+	}
+	const want = "dispatch_token_transition_file is not used when runtime is actors: it holds the shared Dispatch token a pod built before dispatch_token_broker gets, and a daemon under runtime actors starts no pod; remove dispatch_token_transition_file"
+	file := actorsFile(t, "", "") + "dispatch_token_transition_file: /var/run/legion/DISPATCH_TOKEN_TRANSITION\n"
+	if _, err := LoadForValidation(writeConfigFile(t, file), noEnv); err == nil || err.Error() != want {
+		t.Fatalf("LoadForValidation of an actors file with dispatch_token_transition_file = %v, want %q", err, want)
+	}
+}
+
 // The daemon starts under runtime actors with its API on TLS, and refuses the block without it:
 // each actor's launcher dials the worker stream over WSS, which only the TLS API listener serves.
 // The control is the same file's validation, which has no TLS either.
@@ -166,11 +229,11 @@ func TestTheDaemonRunsTheActorsRuntimeOnlyWithItsAPIOnTLS(t *testing.T) {
 	}
 }
 
-// RunsLaunchers is true for the runtimes whose roles run under a launcher on the worker stream,
-// kubernetes and actors, and false for tmux.
+// RunsLaunchers is true for the runtime whose roles run under a launcher on the worker stream,
+// actors, and false for tmux.
 func TestRunsLaunchersNamesTheRuntimesWithALauncher(t *testing.T) {
 	t.Parallel()
-	for name, want := range map[string]bool{"tmux": false, "kubernetes": true, RuntimeActors: true} {
+	for name, want := range map[string]bool{"tmux": false, RuntimeActors: true} {
 		if got := (Runtime{Name: name}).RunsLaunchers(); got != want {
 			t.Errorf("Runtime{Name: %q}.RunsLaunchers() = %t, want %t", name, got, want)
 		}
@@ -217,6 +280,10 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"a session DSN file outside the fixed root", "/var/run/legion/session-store/dsn", "/work/session-store/dsn", "which is not a file in a directory of its own directly under /var/run/legion"},
 		{"no daemon session DSN file", "    daemon_session_dsn_file: /etc/legion/actor-store/dsn\n", "", "runtime.actors.daemon_session_dsn_file is required"},
 		{"a daemon session DSN file that is relative", "/etc/legion/actor-store/dsn", "actor-store/dsn", "daemon_session_dsn_file is \"actor-store/dsn\", which is not a clean absolute path in the daemon's pod"},
+		{"no model routes file", "    model_routes_file: /etc/legion/operator-route/models.yml\n", "",
+			"runtime.actors.model_routes_file is required under runtime actors"},
+		{"a model routes file that is relative", "/etc/legion/operator-route/models.yml", "operator-route/models.yml",
+			"runtime.actors.model_routes_file must be a clean absolute path"},
 		{"an env that is no mapping", "    env:\n      PI_CONFIG_FILES: /etc/legion/operator.json\n      LEGION_MODEL_ROUTE: gateway\n", "    env: [PI_CONFIG_FILES]\n", "runtime.actors.env must be a mapping of variable to value"},
 		{"an env that sets a credential", "      LEGION_MODEL_ROUTE: gateway", "      LEGION_MODEL_ROUTE: gateway\n      GITHUB_TOKEN: ghp_x", "runtime.actors.env entry 3 sets a credential-shaped variable: an actor's roles sign in with its actor token"},
 		{"an env that names a variable twice", "      LEGION_MODEL_ROUTE: gateway", "      LEGION_MODEL_ROUTE: gateway\n      PI_CONFIG_FILES: /etc/other.json", "runtime.actors.env entry 3 names a variable an earlier entry names"},
@@ -427,5 +494,49 @@ func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 				t.Fatalf("LoadForValidation = %v, want an error naming %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestAnActorsDaemonWithNoEnvoyBearerPresentsItsBrokerToken: an actors daemon runs in its own pod and
+// trades that pod's identity at the secrets broker, so with no envoy_token_file it presents its broker
+// token to the Envoy listener.
+//
+// Control: the same daemon with envoy_token_file presents the file's bearer, and a tmux daemon with
+// neither presents no broker token.
+func TestAnActorsDaemonWithNoEnvoyBearerPresentsItsBrokerToken(t *testing.T) {
+	t.Parallel()
+	actors := Config{Runtime: Runtime{Name: RuntimeActors, Actors: &Actors{}}}
+	if !actors.ListenerPresentsBrokerToken() {
+		t.Fatal("an actors daemon with no envoy_token_file presents no broker token to the listener; want its broker token: it holds no other credential the listener takes")
+	}
+	actors.EnvoyTokenFile = "/var/run/legion/ENVOY_TOKEN"
+	if actors.ListenerPresentsBrokerToken() {
+		t.Fatal("an actors daemon with envoy_token_file presents its broker token; want the file's bearer")
+	}
+	if (Config{Runtime: Runtime{Name: "tmux", Tmux: &Tmux{}}}).ListenerPresentsBrokerToken() {
+		t.Fatal("a tmux daemon with no envoy_token_file presents a broker token; want none: it has no pod identity to trade")
+	}
+}
+
+// TestTheActorsBlockReadsThePluginPair: runtime.actors.plugins names the exact pi-legion and pi-envoy
+// pair a stale-plugin relaunch installs into an actor's role.
+//
+// Control: a dist-tag is refused.
+func TestTheActorsBlockReadsThePluginPair(t *testing.T) {
+	t.Parallel()
+	const pair = "    plugins:\n      pi_legion: 9.7.0\n      pi_envoy: https://cache.example/pi-envoy-9.6.1.tgz\n    env:\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "    env:\n", pair)), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if got, want := cfg.Runtime.Actors.Plugins, (&PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "https://cache.example/pi-envoy-9.6.1.tgz"}); got == nil || *got != *want {
+		t.Fatalf("Plugins = %+v, want %+v", got, want)
+	}
+	if cfg.Runtime.Actors.PluginsFromBinary {
+		t.Fatal("the file's pair settled as the binary's")
+	}
+	_, err = LoadForValidation(writeConfigFile(t, actorsFile(t, "    env:\n", "    plugins:\n      pi_legion: latest\n      pi_envoy: 9.6.1\n    env:\n")), noEnv)
+	if want := "runtime.actors.plugins.pi_legion must be an exact version"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a dist-tag loaded with err %v, want %q", err, want)
 	}
 }

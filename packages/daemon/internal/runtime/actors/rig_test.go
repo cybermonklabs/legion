@@ -169,6 +169,8 @@ type rig struct {
 	workspace map[string]shimwire.WorkspaceWorkResult
 	drains    map[string][]string
 	deleted   map[string]bool
+	// lines holds, for each actor, each line the runtime sent to one of its launchers.
+	lines map[string][]string
 	// reads counts the GetActor and ListActors calls, reads of actor state, on the runtime's own
 	// connection (runtimeConn); the tests read on a connection of their own.
 	reads       atomic.Int64
@@ -179,6 +181,16 @@ type rig struct {
 	// rolesUp holds, for each actor since its last launch, a channel closed once each role of
 	// its first adoption has said hello.
 	rolesUp map[string]chan struct{}
+	// admit, when set, plays the admission of each role launcher's agent run: each role launcher
+	// takes the admission orders and answers them from admit, reports an agent session for the
+	// generation it runs, and, as the same process, connects again with that generation when its
+	// actor resumes (running).
+	admit   runtime.AgentAdmitter
+	running map[claim.Token]uint64
+	// late holds the first state of each role launcher of the slot that says hello from then on until the channel
+	// closes, as a launcher that connects again late after its actor resumes: until that state, the daemon does not
+	// count it connected.
+	late map[claim.Agent]<-chan struct{}
 	// firstRoles holds, for each actor since its last launch, the claims of the roles of its first
 	// adoption, whose launchers rolesConnected waits for.
 	firstRoles map[string][]claim.Token
@@ -197,6 +209,9 @@ type rig struct {
 	options      Options
 	tokens       *fakeTokens
 	leakCheckTag string
+	// answer, when set, answers a role launcher's start, stop or workspace read in place of the
+	// rig's own answer where it returns true, with the frames it returns.
+	answer func(token claim.Token, command shimwire.Frame) ([]shimwire.Frame, bool)
 }
 
 type fakeTokens struct {
@@ -343,7 +358,8 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
-		firstRoles: map[string][]claim.Token{},
+		running:    map[claim.Token]uint64{},
+		firstRoles: map[string][]claim.Token{}, lines: map[string][]string{},
 	}
 	g.runtimeConn, err = grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithChainUnaryInterceptor(g.countReads))
@@ -416,22 +432,54 @@ func (g *rig) launch(actor substrate.Actor) {
 	g.launched[actor.UID] = true
 	rolesUp := make(chan struct{})
 	g.rolesUp[actor.UID] = rolesUp
+	prior, reconnects := g.adoptions[actor.UID], g.admit != nil
 	g.mu.Unlock()
+	adoptedRoles, adoptedIssue := g.adoptedRoles, ""
+	if reconnects && len(prior) > 0 {
+		// A resumed actor's launcher says hello again with the issue and the roles of its last adoption, as the
+		// launcher's pool does (poolLink.provisionedIssue and adoptedRoles): a slot that a later adoption added, as a
+		// plan agent's, is among them, and the runtime admits its role hellos on the link at once.
+		adoptedRoles, adoptedIssue = slices.Sorted(maps.Keys(prior[len(prior)-1].Roles)), prior[len(prior)-1].Issue
+	}
 	token := g.issuer.actorToken(g.t, actor, g.actors.LauncherAudience())
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
-		ActivationUID: actor.ActivationUID, AdoptedRoles: g.adoptedRoles})
+		ActivationUID: actor.ActivationUID, AdoptedIssue: adoptedIssue, AdoptedRoles: adoptedRoles})
 	if refusal != "" {
 		g.t.Errorf("the actor hello of %s was refused: %s", actor.Name, refusal)
 		return
 	}
+	adopted, started := false, map[string]bool{}
+	if reconnects && len(prior) > 0 {
+		// A resumed actor's role launchers are the processes that ran before its suspend: they connect
+		// again on their own, with the agent each runs, and an adoption after it starts none of them again.
+		// They connect while ResumeActor answers, so the runtime may not yet have recorded the activation
+		// that the resume answered; role says hello again until it has, as a launcher does.
+		last := prior[len(prior)-1]
+		slots := slices.Sorted(maps.Keys(last.Roles))
+		tokens := make([]claim.Token, 0, len(slots))
+		for _, slot := range slots {
+			started[slot] = true
+			tokens = append(tokens, g.claimOf(last.Issue, claim.Agent(slot)))
+		}
+		g.mu.Lock()
+		g.firstRoles[actor.UID] = tokens
+		g.mu.Unlock()
+		adopted = true
+		go func() {
+			defer close(rolesUp)
+			for _, slot := range slots {
+				g.role(actor, token, last.Issue, claim.Agent(slot))
+			}
+		}()
+	}
 	go func() {
 		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
-		adopted, started := false, map[string]bool{}
 		for {
 			line, err := reader.ReadLine()
 			if err != nil {
 				return
 			}
+			g.heard(actor.UID, line)
 			frame, err := shimwire.Decode(line)
 			if err != nil {
 				return
@@ -507,28 +555,70 @@ func (g *rig) rolesConnected(uid string) {
 	}
 }
 
+// heard keeps a line the runtime sent to one of the actor's launchers, as it crossed the link.
+func (g *rig) heard(uid string, line []byte) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.lines[uid] = append(g.lines[uid], string(line))
+}
+
 // role plays one role launcher of the actor: it reports no child, then answers each start and
 // stop as a launcher does, and each workspace read with the rig's answer for the actor.
 func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent) {
 	claimToken := g.claimOf(issue, slot)
 	g.mu.Lock()
+	admit, running, late := g.admit, g.running[claimToken], g.late[slot]
 	leakCheckTag := g.leakCheckTag
 	g.mu.Unlock()
-	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
-		LauncherID: "role-" + string(slot) + "-" + actor.UID, ActivationUID: actor.ActivationUID, LeakCheckTag: leakCheckTag, CredentialWait: true})
+	hello := shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
+		LauncherID: "role-" + string(slot) + "-" + actor.UID, ActivationUID: actor.ActivationUID, LeakCheckTag: leakCheckTag, CredentialWait: true}
+	if admit != nil {
+		hello.Orders = []string{shimwire.LauncherOrderAdmission, shimwire.LauncherOrderRelease}
+		hello.AgentPrograms = []string{g.agent}
+	} else {
+		running = 0
+	}
+	conn, refusal := g.hello(hello)
+	// A launcher whose hello is refused says it again after a pause (serveUntil): a role launcher of a resumed
+	// actor is refused until the runtime has recorded the activation that the resume answered.
+	for again := time.Now().Add(30 * time.Second); refusal == refuseRecorded && time.Now().Before(again) && g.ctx.Err() == nil; {
+		time.Sleep(20 * time.Millisecond)
+		conn, refusal = g.hello(hello)
+	}
 	if refusal != "" {
 		g.t.Errorf("the role hello of %s in %s was refused: %s", slot, actor.Name, refusal)
 		return
 	}
+	// withAgent gives a state of a role that runs an agent run the agent's session, as a launcher
+	// that runs it reports, when the rig plays admission.
+	withAgent := func(state shimwire.LauncherState) shimwire.LauncherState {
+		if admit != nil && state.Child != nil {
+			child := *state.Child
+			child.Agent = &shimwire.LauncherAgent{Session: fmt.Sprintf("session-%s-%d", slot, child.Generation), Conversation: "conversation-" + string(slot)}
+			state.Child = &child
+		}
+		return state
+	}
 	go func() {
 		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
-		_ = writer.WriteFrame(shimwire.LauncherState{})
-		var running uint64
+		first := shimwire.LauncherState{}
+		if running != 0 {
+			first.Child = &shimwire.LauncherChild{Generation: running, PID: 42}
+		}
+		if late != nil {
+			select {
+			case <-late:
+			case <-g.ctx.Done():
+				return
+			}
+		}
+		_ = writer.WriteFrame(withAgent(first))
 		for {
 			line, err := reader.ReadLine()
 			if err != nil {
 				return
 			}
+			g.heard(actor.UID, line)
 			frame, err := shimwire.Decode(line)
 			if err != nil {
 				return
@@ -536,17 +626,58 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 			g.mu.Lock()
 			g.commands[claimToken] = append(g.commands[claimToken], frame)
 			workspace := g.workspace[actor.UID]
+			answer := g.answer
 			g.mu.Unlock()
 			switch frame := frame.(type) {
 			case shimwire.LauncherStart, shimwire.LauncherStop:
-				for _, answer := range answerGeneration(frame, &running) {
-					_ = writer.WriteFrame(answer)
+				answers, answered := []shimwire.Frame(nil), false
+				if answer != nil {
+					answers, answered = answer(claimToken, frame)
 				}
+				if !answered {
+					answers = answerGeneration(frame, &running)
+				}
+				for _, reply := range answers {
+					if state, ok := reply.(shimwire.LauncherState); ok {
+						reply = withAgent(state)
+					}
+					_ = writer.WriteFrame(reply)
+				}
+				g.mu.Lock()
+				g.running[claimToken] = running
+				g.mu.Unlock()
+			case shimwire.LauncherAdmission:
+				answer := shimwire.LauncherAdmissionAnswer{ID: frame.ID}
+				var status shimwire.LauncherAdmissionStatus
+				err := errors.New("the rig plays no admission")
+				if admit != nil {
+					status, err = admit.AgentAdmission(g.ctx, claimToken, actor.UID, frame.Generation, frame.Op)
+				}
+				var orderErr *shimwire.LauncherOrderError
+				switch {
+				case errors.Is(err, runtime.ErrOrderNotTaken) || admit == nil:
+					answer.Unsupported = true
+				case errors.As(err, &orderErr):
+					answer.Error = orderErr
+				case err != nil:
+					answer.Error = &shimwire.LauncherOrderError{Code: shimwire.OrderNotKnown, Message: err.Error()}
+				default:
+					answer.Status = &status
+				}
+				_ = writer.WriteFrame(answer)
 			case shimwire.LauncherLeakCheck:
 				_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: frame.ID, Index: frame.Index, OK: true, Installed: frame.Index == frame.Count-1})
 			case shimwire.LauncherRefreshGitHub:
 				_ = writer.WriteFrame(shimwire.LauncherRefreshGitHubResult{ID: frame.ID, OK: true})
 			case shimwire.WorkspaceWork:
+				if answer != nil {
+					if answers, answered := answer(claimToken, frame); answered {
+						for _, reply := range answers {
+							_ = writer.WriteFrame(reply)
+						}
+						continue
+					}
+				}
 				workspace.ID, workspace.OK, workspace.AllHeads = frame.ID, true, true
 				if workspace.Head == "" {
 					workspace.Head = testHead
@@ -647,6 +778,19 @@ func (g *rig) spec(issue string, role claim.Role, generation uint64) runtime.Spa
 		Prompt:     runtime.PromptParts{RolePromptPaths: []string{rolePrompt}, Addressing: "Legion addressing: notifications.role." + string(token)},
 		Repository: ghrepo.MustParse("sjawhar/legion-smoke"), DefaultBranch: "main",
 	}
+}
+
+// controllerSpec is the spec of the project's controller at generation: its claim is on no issue and no tree, and it
+// works no repository.
+func (g *rig) controllerSpec(generation uint64) runtime.SpawnSpec {
+	g.t.Helper()
+	spec := g.spec(testIssue, claim.RoleTester, generation)
+	spec.Claim = claim.ControllerToken(spec.Project)
+	spec.Role, spec.Issue, spec.Tree = claim.RoleController, "", ""
+	spec.Repository, spec.DefaultBranch = ghrepo.Repository{}, ""
+	spec.BootToken = fmt.Sprintf("boot-%s-g%d", spec.Claim, generation)
+	spec.Prompt.Addressing = "Legion addressing: notifications.role." + string(spec.Claim)
+	return spec
 }
 
 // owner is the live owner record of the issue's actor.

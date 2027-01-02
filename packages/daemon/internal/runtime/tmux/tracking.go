@@ -58,7 +58,6 @@ func (r *Runtime) untrackClaim(token claim.Token) {
 			delete(r.tracked, incarnation)
 		}
 	}
-	delete(r.displaced, token)
 	for incarnation, replacement := range r.paneReplaced {
 		if replacement.locator.Claim == token {
 			delete(r.paneReplaced, incarnation)
@@ -66,34 +65,6 @@ func (r *Runtime) untrackClaim(token claim.Token) {
 	}
 	r.trackedMu.Unlock()
 	r.endPaneSession(token, "")
-}
-
-func (r *Runtime) displaceExactly(foreigners []runtime.Locator) {
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	r.displaced = make(map[claim.Token]runtime.Locator, len(foreigners))
-	for _, loc := range foreigners {
-		r.displaced[loc.Claim] = loc
-	}
-}
-
-func (r *Runtime) forgetDisplaced(loc runtime.Locator) {
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	if held, ok := r.displaced[loc.Claim]; ok && held.Incarnation == loc.Incarnation {
-		delete(r.displaced, loc.Claim)
-	}
-}
-
-func (r *Runtime) displacedLocators() []runtime.Locator {
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	out := make([]runtime.Locator, 0, len(r.displaced))
-	for _, loc := range r.displaced {
-		out = append(out, loc)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Claim < out[j].Claim })
-	return out
 }
 
 func (r *Runtime) trackedProcesses() []trackedProcess {

@@ -20,13 +20,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+// applyLinkedPlugins gives an actors daemon whose file names no plugin pair the pair the release
+// workflow linked into this binary, which a stale-plugin relaunch installs.
 func applyLinkedPlugins(cfg *config.Config) {
-	k := cfg.Runtime.Kubernetes
-	if k == nil || k.Plugins != nil || piLegionVersion == "" || piEnvoyVersion == "" {
+	if piLegionVersion == "" || piEnvoyVersion == "" {
 		return
 	}
-	k.Plugins = &config.PluginsConfig{PiLegion: piLegionVersion, PiEnvoy: piEnvoyVersion}
-	k.PluginsFromBinary = true
+	if a := cfg.Runtime.Actors; a != nil && a.Plugins == nil {
+		a.Plugins = &config.PluginsConfig{PiLegion: piLegionVersion, PiEnvoy: piEnvoyVersion}
+		a.PluginsFromBinary = true
+	}
 }
 
 func pluginsSourceWords(source string) string {
@@ -37,7 +40,7 @@ func pluginsSourceWords(source string) string {
 }
 
 func pluginsLine(cfg config.Config) string {
-	line := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract"
+	line := "plugins: none — set runtime.actors.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract"
 	if pair, source := daemon.ResolvedPlugins(cfg); pair != nil {
 		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
 			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
@@ -57,9 +60,6 @@ func pluginsLine(cfg config.Config) string {
 
 func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	cfg, err := config.LoadForConfigCheck(configPath, nil)
-	if err == nil {
-		applyLinkedPlugins(&cfg)
-	}
 	var paneLegion string
 	if err == nil && cfg.Runtime.Name == "tmux" && cfg.Runtime.Tmux != nil && cfg.Runtime.Tmux.PaneUser != "" {
 		paneLegion, err = clikit.Sibling("legion")
@@ -110,20 +110,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	if line, derived := intakelimit.IntakeHandlerLimitLine(cfg); derived {
 		_, _ = fmt.Fprintln(stdout, line)
 	}
-	if cfg.Runtime.Name == "kubernetes" {
-		if line := deployment.BurstableLine(); line != "" {
-			_, _ = fmt.Fprintln(stdout, "resources: "+line)
-		}
-		if line, derived := daemon.ProbeBudgetLine(cfg); derived {
-			_, _ = fmt.Fprintln(stdout, line)
-		}
-		if pod := cfg.Runtime.Kubernetes.Pod; pod.ControllerServiceAccount != "" {
-			_, _ = fmt.Fprintln(stdout, controllerAccountLine(pod, cfg.Runtime.Kubernetes.RepositoryCache))
-		}
-		cache := cfg.Runtime.Kubernetes.RepositoryCache
-		_, _ = fmt.Fprintf(stdout, "repository cache: a %s volume for each repository a live record names, fetched from GitHub every %d minutes, kept %d hours after no live record names it; its container reserves cpu %s, memory %s, ephemeral storage %s under %s\n",
-			cache.Volume, cache.RefreshMinutes, cache.RetainHours, reservedUnder(cache.Resources.CPURequest, cache.Resources.CPU),
-			reservedUnder(cache.Resources.MemoryRequest, cache.Resources.Memory), cache.Resources.EphemeralStorageRequest, cache.Resources.EphemeralStorage)
+	if cfg.Runtime.Name == config.RuntimeActors {
 		_, _ = fmt.Fprintln(stdout, pluginsLine(cfg))
 	}
 	return 0
@@ -155,28 +142,7 @@ func modelsLine(cfg config.Config) string {
 	return "models: " + strings.Join(models, ", ")
 }
 
-func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheConfig) string {
-	others := pod.ServiceAccount + " (runtime.kubernetes.pod.service_account)"
-	if pod.ServiceAccount == "" {
-		others = "the namespace's default (runtime.kubernetes.pod.service_account is unset)"
-	}
-	line := "controller service account: the controller's pod runs as " + pod.ControllerServiceAccount +
-		" (runtime.kubernetes.pod.controller_service_account); "
-	if cache.Bucket == "" {
-		return line + "every other pod runs as " + others
-	}
-	return line + "every other pod but a repository cache's runs as " + others +
-		"; a repository cache's pod runs as " + cache.ServiceAccount + " (runtime.kubernetes.repository_cache.service_account)"
-}
-
 func defaultStepsLine(key string, project config.Project) string {
 	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead, and one opened from a pull request gets only its owner's acceptance, which merges that pull request",
 		key, strings.Join(plan.Written(project.RunsByDefault()), ", "))
-}
-
-func reservedUnder(request, limit string) string {
-	if request == limit {
-		return limit
-	}
-	return request + " under " + limit
 }

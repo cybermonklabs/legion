@@ -369,6 +369,22 @@ func (f *fakeOwners) setSleep(uid string, sleep Sleep) {
 	}
 }
 
+// oweResume plays the write of a wake into the record of uid, as the daemon's OweActorResume does in the wake's
+// transaction: a live record that holds its actor suspended or in a transition owes a resume, at a new revision. It
+// says whether the record owes it.
+func (f *fakeOwners) oweResume(uid string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row, sleep := f.byUID(uid), f.sleeps[uid]
+	if row == nil || row.closed || row.Deleting() || !sleep.Suspended && sleep.Transition == "" {
+		return false
+	}
+	sleep.ResumeOwed = true
+	f.sleeps[uid] = sleep
+	row.Revision = f.next()
+	return true
+}
+
 // record is the record of the name, live or closed, for a test that reads what a delete left.
 func (f *fakeOwners) record(name string) (fakeRow, bool) {
 	f.mu.Lock()

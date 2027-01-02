@@ -103,7 +103,7 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 		agentRuns: s.plan.agentRuns, taskEnds: s.plan.taskEnds,
 		noWorkflow:   w == nil,
 		taskWorkflow: w,
-		defaultBound: s.cfg.PodUpdateGrace, stopTimeout: s.cfg.WorkerStopTimeout,
+		defaultBound: s.cfg.ProjectReleaseBound, stopTimeout: s.cfg.WorkerStopTimeout,
 		reread: projectReleaseReread, poll: projectReleasePoll, retry: projectReleaseRetry, listPause: projectReleaseListPause,
 		now: time.Now, log: s.log,
 	}

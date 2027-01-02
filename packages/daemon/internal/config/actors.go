@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
@@ -29,6 +30,10 @@ const (
 	// The rescue placement of one worker class, and one of its tolerations.
 	actorsPlacementsKey  = actorsOpsKey + ".rescue_placements.<CLASS>"
 	actorsTolerationsKey = actorsPlacementsKey + ".tolerations[]"
+	// The operator's Oh My Pi model-routes file, which every Oh My Pi start in an actor copies.
+	actorsModelRoutesKey = actorsKey + ".model_routes_file"
+	// The daemon's login for the project's session database, which it sends with each role start.
+	actorsDaemonDSNKey = actorsKey + ".daemon_session_dsn_file"
 
 	// ModelGatewayAudience is the audience of the actor token the model gateway takes, one string
 	// on both stacks.
@@ -57,7 +62,12 @@ const (
 // start and sends it with the start. TokenRoutes are the HTTPS origins of the actor-token routes,
 // one for each audience, which the gateway inspects, and Egress names the other hosts an actor
 // reaches. Env is the operator's plain variables that every role of an actor is told, the model
-// route's PI_CONFIG_FILES among them, as runtime.kubernetes.pod.env is a pod's.
+// route's PI_CONFIG_FILES among them, as runtime.kubernetes.pod.env is a pod's. ModelRoutesFile is
+// the file in the daemon's own pod that holds the operator's Oh My Pi model-routes file
+// (models.yml), which a pod mounts in Oh My Pi's agent directory: the daemon reads it at boot, and
+// each Oh My Pi start in an actor writes its own copy there, with the actor's model-gateway token
+// command as each provider's key. Every actors project names it: only Oh My Pi may run the
+// architect, so every project runs Oh My Pi whatever worker_backends says.
 type Actors struct {
 	APIAddress         string
 	APITokenFile       string
@@ -67,10 +77,17 @@ type Actors struct {
 	WorkerStreamCAFile string
 	SessionDSNFile     string
 	DaemonDSNFile      string
+	ModelRoutesFile    string
 	ActorTokenIssuers  []ActorTokenIssuer
 	TokenRoutes        ActorTokenRoutes
 	Egress             ActorEgress
 	Env                map[string]string
+	// Plugins is the exact pi-legion and pi-envoy pair a stale-plugin relaunch installs into an
+	// actor's role; nil installs the pair the release workflow linked into the binary, which
+	// `legion start` settles before the daemon reads the block. PluginsFromBinary says the pair
+	// came from the binary rather than from the file.
+	Plugins           *PluginsConfig
+	PluginsFromBinary bool
 	// Operators sets up the operator route beside the worker stream; nil serves no route.
 	Operators *ActorOperators
 }
@@ -239,8 +256,16 @@ func readActors(value *yaml.Node) (*Actors, error) {
 		return nil, fmt.Errorf("%s.session_dsn_file is %q, which is not a file in a directory of its own directly under %s: role-init mounts a memory filesystem of the role's own over that directory",
 			actorsKey, block.SessionDSNFile, actorFixedRoot)
 	}
+	if fields["model_routes_file"] != nil {
+		if block.ModelRoutesFile, err = cleanAbsolutePath(fields["model_routes_file"], actorsModelRoutesKey); err != nil {
+			return nil, err
+		}
+	}
 	if block.Env, err = readOperatorEnv(fields["env"], actorsKey+".env",
 		"an actor's roles sign in with its actor token, and the block's env carries no credential"); err != nil {
+		return nil, err
+	}
+	if block.Plugins, err = readPlugins(fields["plugins"], actorsPluginsKey); err != nil {
 		return nil, err
 	}
 	if block.ActorTokenIssuers, err = readActorTokenIssuers(fields["actor_token_issuers"]); err != nil {
@@ -649,4 +674,47 @@ func parseActorEndpoint(raw, key string) (ActorEndpoint, error) {
 
 func dnsName(host string) bool {
 	return host != "" && net.ParseIP(host) == nil && len(validation.IsDNS1123Subdomain(host)) == 0
+}
+
+// readOperatorEnv reads a runtime block's `env`: the operator's plain variables, by name, that every
+// role of the runtime is told. A credential-shaped name is refused, for the reason credential gives.
+func readOperatorEnv(value *yaml.Node, key, credential string) (map[string]string, error) {
+	if value == nil {
+		return nil, nil
+	}
+	if value.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s must be a mapping of variable to value", key)
+	}
+	env := map[string]string{}
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		nameNode, entry := value.Content[i], value.Content[i+1]
+		name := nameNode.Value
+		if nameNode.Kind != yaml.ScalarNode || !envVarName.MatchString(name) {
+			return nil, envNameRefusal(key, i/2+1)
+		}
+		var text string
+		if entry.Kind != yaml.ScalarNode || entry.Tag == "!!null" || entry.Decode(&text) != nil {
+			return nil, fmt.Errorf("%s entry %d: its value must be a string", key, i/2+1)
+		}
+		switch _, twice := env[name]; {
+		case twice:
+			return nil, fmt.Errorf("%s entry %d names a variable an earlier entry names", key, i/2+1)
+		case runtime.HoldsSecretValue(name):
+			return nil, fmt.Errorf("%s entry %d sets a credential-shaped variable: %s", key, i/2+1, credential)
+		}
+		if name == runtime.SpendAttributesVariable {
+			if why := spendAttributesRefusal(text); why != "" {
+				return nil, fmt.Errorf("%s sets %s to %s: %s", key, name, spendAttributesRule, why)
+			}
+		}
+		env[name] = text
+	}
+	return env, nil
+}
+
+// ListenerPresentsBrokerToken reports whether the daemon presents its own broker token to the Envoy
+// listener: it holds no envoy_token_file, and it runs under runtime actors, in its own pod, whose
+// identity it trades at the secrets broker.
+func (c Config) ListenerPresentsBrokerToken() bool {
+	return c.EnvoyTokenFile == "" && c.Runtime.Actors != nil
 }

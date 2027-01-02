@@ -128,9 +128,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer quota.close()
 	}
 	logLeakCheck(log, cfg.LeakCheck)
-	if cfg.Runtime.Name == "kubernetes" {
+	if cfg.Runtime.Name == config.RuntimeActors {
 		logPlugins(log, plan.plugins, plan.pluginsSource)
-		logProbeBudget(log, cfg)
 	}
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "prompts")
@@ -420,15 +419,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if plan.podFailures != nil {
 			plan.podFailures.workflow.Store(workflow)
 		}
-		if plan.memoryGuardKills != nil {
-			plan.memoryGuardKills.bind(workflow.pool, workflow.handlers)
-		}
-		if plan.volumeReports != nil {
-			plan.volumeReports.bind(workflow.pool, workflow.handlers)
-		}
-		if plan.launchMarks != nil {
-			workflow.stopLaunchMarks = plan.launchMarks.bind(ctx, workflow.enqueueGatewayClass, log)
-		}
 	}
 	planRole = planRole.withOpenPlans(st)
 	if cfg.Runtime.Name == "tmux" {
@@ -490,9 +480,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	if o.bootSupervisor != nil {
 		o.bootSupervisor(s.supervisor)
-	}
-	if plan.launchRounds != nil {
-		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook)
 	}
 	if plan.probe != nil {
 		report, err := plan.probe(ctx, s.runtime)

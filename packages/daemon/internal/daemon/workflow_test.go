@@ -47,7 +47,7 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 		t.Run(string(review), func(t *testing.T) {
 			t.Parallel()
 			comment := review == prompts.ReviewComment
-			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+			cfg := actorsConfig(t)
 			cfg.EnvoyTokenFile = writeSecret(t, "envoy-token", "envoy-bearer")
 			cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
 			cfg.Projects = map[string]config.Project{cfg.Project: {CommentReviews: comment}}

@@ -102,7 +102,8 @@ type ActorDeleter interface {
 }
 
 // ErrNoActor is the refusal of DeleteRescuedIssueActor for an issue that has no actor and no volume
-// of one, as for a key that was typed wrong.
+// of one, as for a key that was typed wrong. IssueSleeper answers it too, for a key or an actor that no
+// live owner record names: the quiet decision then drops the actor.
 var ErrNoActor = errors.New("the issue has no actor")
 
 // ActorHeldError is the refusal of DeleteRescuedIssueActor: the issue's actor keeps its volume. Keys
@@ -357,6 +358,14 @@ type IssuePodRoles interface {
 // The start waits for that launcher, and then refuses a program that is missing with ErrProgramMissing.
 type IssuePodPrograms interface {
 	PodLacksProgram(token claim.Token, program string) (pod string, lacks bool)
+}
+
+// IssuePodSlots names the slots of the issue's live pod, its free places (claim.PodPlace) too, or the slots that
+// the pod that is being made gets. While a launch builds that pod and its slots are not known yet, it names none
+// and answers building: the launch may have read the issue's agents before the newest plan. Otherwise it names
+// none where the issue has no live pod, and the next launch reads the agents anew.
+type IssuePodSlots interface {
+	IssuePodSlots(issue string) (slots []claim.Agent, building bool)
 }
 
 type PlanSlotsDrift interface {
@@ -812,7 +821,7 @@ type SpawnSpec struct {
 	Role            claim.Role
 	RoleType        string
 	// ServesAs is the built-in role whose program and skills a role of a plan or a repository takes. It is
-	// empty for a built-in role, and for a role of a plan or a repository that runs on Oh My Pi.
+	// empty for a built-in role, and for a role of a plan or a repository that the worker shim runs.
 	ServesAs      claim.Role
 	Generation    uint64
 	BootToken     string

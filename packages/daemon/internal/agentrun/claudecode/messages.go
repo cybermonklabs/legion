@@ -74,6 +74,18 @@ func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch update.Kind {
+	case "config_option_update":
+		if update.Typed != nil {
+			for _, option := range update.Typed.Update.ConfigOptionUpdate.ConfigOptions {
+				switch {
+				case option.Select == nil:
+				case option.Select.Id == modeOption:
+					c.mode = string(option.Select.CurrentValue)
+				case option.Select.Id == modelOption:
+					c.model = string(option.Select.CurrentValue)
+				}
+			}
+		}
 	case "subagent_update", "compaction_update", "usage_update":
 		var params struct {
 			Update struct {
@@ -245,6 +257,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 				c.unread = append(c.unread, job)
 			}
 		}
+		return agentrun.Signal{Jobs: true}
 	case message.Type == "system" && message.Subtype == "task_notification":
 		var ended struct {
 			Reason  any `json:"reason"`
@@ -255,6 +268,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		if err != nil || ended.Ambient != true && reason == "" {
 			c.taskEnded = true
 		}
+		return agentrun.Signal{Jobs: true}
 	case message.Type == "result":
 		var ended result
 		if json.Unmarshal(raw.Message, &ended) != nil {

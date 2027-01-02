@@ -23,7 +23,7 @@ const callerRecordsKey = "caller_records"
 // when a request ends: its own oidc plugin refreshes a token with context.Background and an
 // http.Client with no timeout.
 func callerRecordsClient(cfg config.Config) (kubernetes.Interface, error) {
-	if cfg.Runtime.Name != "kubernetes" {
+	if cfg.Runtime.Name != config.RuntimeActors {
 		return nil, fmt.Errorf("%s is set, but the runtime %s tells the daemon no caller a record can list", callerRecordsKey, cfg.Runtime.Name)
 	}
 	block := *cfg.CallerRecords

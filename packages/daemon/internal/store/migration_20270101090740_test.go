@@ -177,7 +177,7 @@ func headerLines(t *testing.T) (string, []string) {
 // the rule, which Postgres must take.
 func TestTheActorOwnersTableRefusesARowThatBreaksARule(t *testing.T) {
 	t.Parallel()
-	// Each row holds a create request ID, which an open row with no actor UID needs (actor_owners_create_request).
+	// Each row holds a create request ID, as the store writes one with each new record.
 	const columns = `insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template, intended_state, delete_reason,
 		deleted_at, actor_uid, create_request_id) values `
 	for _, rule := range []struct {
@@ -213,9 +213,6 @@ func TestTheActorOwnersTableRefusesARowThatBreaksARule(t *testing.T) {
 		{"a row closed for rescued holds its actor UID", "actor_owners_bound",
 			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'rescued', clock_timestamp(), null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`,
 			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'rescued', clock_timestamp(), 'uid-1', '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`},
-		{"an open row with no actor UID holds its create request ID", "actor_owners_create_request",
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'running', '', null, null, null)`,
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'running', '', null, null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`},
 	} {
 		t.Run(rule.name, func(t *testing.T) {
 			t.Parallel()

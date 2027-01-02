@@ -69,6 +69,7 @@ type Config struct {
 	SessionDatabase                                   ompsessions.Database
 	SessionDialer                                     func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error)
 	LeakCheckDir                                      string
+	EnvoyProgram                                      string
 	ProbeAddress                                      string
 	Workspace                                         string
 	StateHome                                         string
@@ -394,6 +395,9 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 		}
 		managers = append(managers, m)
 	}
+	for _, m := range managers {
+		m.slots = managers
+	}
 	return managers, nil
 }
 
@@ -499,7 +503,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	hello := shimwire.LauncherHello{
 		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
-		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true,
+		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true, EnvoyProgram: m.runsEnvoyProgram(),
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if m.cfg.Actor && m.cfg.actorActivation != nil {
@@ -554,10 +558,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	commands := newCommandQueue()
 	admissions := m.answerAdmissions(writer)
 	defer admissions.end()
-	go func() {
-		commands.read(reader, m.frameDecoded, m.agentAnswerFrame(calls))
-		m.agentCallsEnded(calls)
-	}()
+	go m.readCommands(commands, reader, calls, admissions)
 	defer func() {
 		_ = conn.Close()
 		<-commands.ended
@@ -602,6 +603,18 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			return true, fmt.Errorf("answer %T: %w", answer, err)
 		}
 	}
+}
+
+// readCommands reads the connection's commands until it ends. Then no agent call and no admission order of the
+// connection goes on, also while the teardown of the connection still runs: an order that was handed out and has not
+// applied, also one that waits for the order before it, never applies. The line ends first, before the end of the
+// agent calls takes the manager's lock, so no order applies while that lock is held elsewhere. The daemon counts an
+// order whose answer never came as not applied.
+func (m *manager) readCommands(commands *commandQueue, reader *shimwire.Reader, calls *agentCalls, admissions *admissions) {
+	commands.read(reader, m.frameDecoded, m.agentAnswerFrame(calls))
+	admissions.stop() // The line ends with its reader.
+	m.agentCallsEnded(calls)
+	admissions.end()
 }
 
 type readCommand struct {
@@ -879,6 +892,7 @@ type child struct {
 	ends         time.Duration // how long the agent program may take to end before it is killed
 	forcedExit   *int
 	beside       *besidePrograms
+	released     bool // a release gave back the agent's roles and registration, and no open has come since
 	waited       func() error
 	cmd          *exec.Cmd
 	process      *os.Process
@@ -968,6 +982,8 @@ type manager struct {
 	reportTries map[string]error
 	reportTried chan struct{} // Closed at the next result. See nextTry.
 	child       *child
+	// slots are the managers of every slot of the launcher, itself among them; nil for a launcher of one role.
+	slots []*manager
 	// spaces are the namespaces of the role-inits of the run in a microVM.
 	spaces             map[*roleSpace]bool
 	lastExit           *shimwire.LauncherExit
@@ -1013,6 +1029,10 @@ type manager struct {
 	endOwed   bool
 	reporting *child
 	sender    *reportSender
+
+	// admitting is held while an admission order changes the gate or the programs beside the agent, and by the
+	// end of an order line, so that no order of a line that has ended applies after one of the next line.
+	admitting sync.Mutex
 }
 
 func (m *manager) applyAck(writer *shimwire.Writer, conn io.Closer, ack shimwire.LauncherHelloAck) *agentCalls {
@@ -1095,7 +1115,10 @@ func (m *manager) state() error {
 	writer := m.writer
 	m.mu.Unlock()
 	if login != nil {
-		state.Child.AgentSecrets = login.Identity()
+		state.Child.AgentSecrets, state.Child.ProcessKey = login.Identity(), login.ProcessKey()
+	}
+	if state.Child != nil {
+		state.Child.LauncherWork = m.commandWork()
 	}
 	m.told, state.LateReports = m.countReports()
 	if m.told.unknown != "" {
@@ -1189,8 +1212,13 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return uncertain(err.Error())
 	}
 	if command.Agent != nil {
-		if err := m.agentFilesOfTheImage(*command.Agent, command.Argv); err != nil {
+		if err := m.agentFilesOfTheImage(*command.Agent, command.Argv, command.Generation); err != nil {
 			return refuse(err)
+		}
+		var missing []string
+		if command, missing = withoutMissingPlugins(command, imageFiles); len(missing) > 0 {
+			m.logf("launcher: generation %d of role %s: the image of this pod does not have %s, so the agent starts without it",
+				command.Generation, m.role, strings.Join(missing, ", "))
 		}
 	}
 	if err := CheckLaunchRules(command, m.roleGenerationDir(command.Generation)); err != nil {
