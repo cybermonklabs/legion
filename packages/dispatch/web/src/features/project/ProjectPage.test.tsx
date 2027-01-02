@@ -1676,8 +1676,8 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
 
   const failed = renderPage("/projects/CORE/issues", undefined, "alice", 0, new ApiError(500, {}));
   try {
-    const alert = await screen.findByText(/^Could not check for an architecture\./);
-    expect(alert).toHaveAttribute("role", "alert");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not check for an architecture.");
     failed.listProjectArchitectureSources.mockResolvedValue([coreSource]);
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("tab", { name: "Architecture" })).toBeInTheDocument();
@@ -1697,7 +1697,8 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
     appQueryClient()
   );
   try {
-    const alert = await screen.findByText(/^Could not check for an architecture\./);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not check for an architecture.");
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     const { queryKey } = projectArchitectureSourcesQuery("CORE");
     refused.listProjectArchitectureSources.mockImplementation(() => new Promise(() => {}));
@@ -1723,7 +1724,8 @@ test.each([
     const page = renderPage("/projects/CORE/issues", undefined, "alice", 0, new ApiError(500, {}));
     const online = onlineManager.isOnline();
     try {
-      const alert = await screen.findByText(/^Could not check for an architecture\./);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Could not check for an architecture.");
       const retry = within(alert).getByRole("button", { name: "Retry" });
       const answer = Promise.withResolvers<ArchitectureSource[]>();
       page.listProjectArchitectureSources.mockImplementation(() => answer.promise);

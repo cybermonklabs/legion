@@ -328,6 +328,35 @@ test("a next page that fails keeps the documents, and Retry reads it", async () 
   }
 });
 
+test.each([
+  { offers: true, page: 503, refresh: 403 },
+  { offers: false, page: 403, refresh: 503 },
+])(
+  "a next page that fails with $page offers Retry by its own answer after a refresh of the list fails with $refresh: $offers",
+  async ({ offers, page, refresh }) => {
+    layOutRows();
+    const { listProjectArtifacts, queryClient, view } = renderList(others(120));
+    const failure = (status: number) => new ApiError(status, { code: "TEST", error: "no" });
+
+    try {
+      await screen.findByRole("list", { name: "120 project documents" });
+      listProjectArtifacts.mockRejectedValueOnce(failure(page));
+      act(() => scrollToRow(40));
+      await screen.findByText("Could not load more documents.");
+      listProjectArtifacts.mockRejectedValue(failure(refresh));
+      await act(() => queryClient.refetchQueries({ type: "active" }));
+      await screen.findByText("Could not load documents.");
+      const line = screen.getByText("Could not load more documents.").parentElement;
+      expect(within(line as HTMLElement).queryAllByRole("button", { name: "Retry" })).toHaveLength(
+        offers ? 1 : 0
+      );
+    } finally {
+      view.unmount();
+      listProjectArtifacts.mockRestore();
+    }
+  }
+);
+
 test("when the last page takes Retry away, the focus goes to that page's first document", async () => {
   layOutRows();
   const user = userEvent.setup();
