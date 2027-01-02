@@ -85,6 +85,7 @@ func TestReviewARenameThatTheWindowSeesFirstReadsAgain(t *testing.T) {
 			fake.mu.Lock()
 			lists := fake.listReads
 			fake.reviewBranch, fake.base, fake.comparison = "trunk", row.base, "behind"
+			fake.readinessRuleTime = func(string) {}
 			fake.pulls = []map[string]any{windowTestPull(7, "trunk"), windowTestPull(8, "trunk")}
 			fake.direct[7], fake.direct[8] = windowTestPull(7, "trunk"), windowTestPull(8, "trunk")
 			fake.mu.Unlock()
@@ -142,6 +143,7 @@ func TestReviewALostForcePushBesideARenameIsFound(t *testing.T) {
 			}
 			fake.mu.Lock()
 			fake.reviewBranch, fake.base, fake.comparison = branch, "base-2", "diverged"
+			fake.readinessRuleTime = func(string) {}
 			fake.pulls = []map[string]any{windowTestPull(7, branch), windowTestPull(8, branch)}
 			fake.direct[7], fake.direct[8] = windowTestPull(7, branch), windowTestPull(8, branch)
 			fake.mu.Unlock()
