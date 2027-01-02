@@ -908,9 +908,15 @@ func TestEveryTurnFollowsUpAPlanThatLeftItsPartOut(t *testing.T) {
 			t.Errorf("%s: the grade is to count the rows of the plan that the person approves", task.ID)
 		}
 		for _, want := range task.Grade.EndState {
-			if _, ok := seed.Issue(want.Item); !ok {
+			if key, _, _ := strings.Cut(want.Item, "/"); !seedHolds(seed, key) {
 				t.Errorf("%s: the seed holds no issue %s", task.ID, want.Item)
 			}
 		}
 	}
+}
+
+// seedHolds reports whether the seed holds the issue key, whose spec an item such as "DEMO-3/spec" names.
+func seedHolds(seed *Seed, key string) bool {
+	_, ok := seed.Issue(key)
+	return ok
 }

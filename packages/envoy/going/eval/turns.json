@@ -444,5 +444,50 @@
       "ran": "",
       "left": ""
     }
+  },
+  {
+    "id": "turn-written-spec-en-yes",
+    "kind": "change",
+    "words": "yes, that too",
+    "page": "/issues/DEMO-12/spec",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12/spec",
+          "field": "suggestion",
+          "holds": [
+            "30 days"
+          ]
+        },
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        }
+      ],
+      "allowed": [
+        {
+          "item": "DEMO-12/spec",
+          "field": "suggestion"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "comment"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "message",
+          "to": "session-reviewer-01"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "add a line to this spec that exports keep 30 days, ask the reviewer to check it and move DEMO-12 to review",
+      "ran": "",
+      "left": ""
+    }
   }
 ]

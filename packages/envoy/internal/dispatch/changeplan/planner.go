@@ -177,7 +177,7 @@ func (r Request) whole() (words, said string, done []string) {
 		if last := r.Earlier[open-1]; last.Done && len(last.Left) != 0 {
 			fmt.Fprintf(&b, "Earlier the person asked: %s\n\nA plan of that request was carried out. It made all of it but what the bar "+
 				"then said it left out, and what it made is done and is not to be planned again.", last.Words)
-			own, asked = append(own, last.Words), offered(last.Left)
+			own, asked = append(own, last.Words), leftSaid(last.Left)
 		}
 	}
 	add := func(words string) {
@@ -202,7 +202,7 @@ func (r Request) whole() (words, said string, done []string) {
 			asked = ""
 		}
 		if len(turn.Left) != 0 {
-			asked = strings.TrimSpace(asked + " " + offered(turn.Left))
+			asked = strings.TrimSpace(asked + " " + leftSaid(turn.Left))
 		}
 	}
 	add(r.Words)
@@ -214,8 +214,8 @@ func (r Request) whole() (words, said string, done []string) {
 	return words, strings.Join(own, "\n"), done
 }
 
-// offered is what the bar said a plan left out, in one line.
-func offered(left []string) string {
+// leftSaid is what the bar said a plan left out, in one line.
+func leftSaid(left []string) string {
 	return strings.Join(left, " ")
 }
 
