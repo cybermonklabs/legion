@@ -102,7 +102,7 @@ func annotateCIAttesters(ctx context.Context, q core.Queryer, results map[string
 					return err
 				}
 				if basis.plan != nil && basis.plan.Document != nil {
-					basis.roleTypes, err = ciPlanRoleTypes(ctx, q, *basis.plan.Document, core.IssueKeySeen(ctx)(result.IssueKey))
+					basis.roleTypes, err = ciPlanRoleTypes(ctx, q, *basis.plan.Document)
 					if err != nil {
 						return err
 					}
@@ -139,17 +139,15 @@ func annotateCIAttesters(ctx context.Context, q core.Queryer, results map[string
 	return nil
 }
 
-func ciPlanRoleTypes(ctx context.Context, q core.Queryer, doc workflowstore.PlanDocument, seen bool) (map[string]string, error) {
+func ciPlanRoleTypes(ctx context.Context, q core.Queryer, doc workflowstore.PlanDocument) (map[string]string, error) {
 	stored, err := versions.Text(ctx, q, doc.ArtifactID, doc.Version)
 	if err != nil {
 		return nil, fmt.Errorf("read the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)
 	}
 	tree, err := stored.Tree()
-	if err != nil && !seen {
-		return nil, fmt.Errorf("read roles of the selected plan %s at version %d: %v", doc.ArtifactID, doc.Version, err)
-	}
 	if err != nil {
-		return nil, docs.StoredVersionFault(fmt.Errorf("read roles of the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err))
+		return nil, core.SelectedPlanFault(ctx, q, doc,
+			docs.StoredVersionError(fmt.Errorf("read roles of the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)))
 	}
 	var roles map[string]string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
