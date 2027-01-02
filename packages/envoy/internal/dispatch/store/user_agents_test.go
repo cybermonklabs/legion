@@ -2,12 +2,14 @@ package store_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const userAgentsVersion = 20270102043727
@@ -32,8 +34,8 @@ func writeAgentMark(t *testing.T, database *store.Store, statement string, args 
 	}
 }
 
-func TestAgentMarksOfTwoSpellingsBecomeOneRow(t *testing.T) {
-	t.Parallel()
+func openWithAgentMarksOfTwoSpellings(t *testing.T) *store.Store {
+	t.Helper()
 	database := store.OpenMigratedTestStoreForTest(t, storetest.MigrationBefore(t, userAgentsVersion))
 	for _, old := range []struct{ table, column string }{
 		{"user_agent_read", "read_through"}, {"user_agent_state", "cleared_before"}, {"user_agent_pin", "pinned_at"},
@@ -42,6 +44,12 @@ func TestAgentMarksOfTwoSpellingsBecomeOneRow(t *testing.T) {
 			('bob', 's1', '2026-12-02Z'), ('Bob', 's1', '2026-12-01Z'), ('bob', 's2', '2026-12-01Z'), ('Bob', 's2', '2026-12-02Z')`)
 	}
 	writeAgentMark(t, database, `insert into user_agent_pin (login, session_id, pinned_at) values ('Bob', 's3', '2026-12-03Z')`)
+	return database
+}
+
+func TestAgentMarksOfTwoSpellingsBecomeOneRow(t *testing.T) {
+	t.Parallel()
+	database := openWithAgentMarksOfTwoSpellings(t)
 	if err := database.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +66,47 @@ func TestAgentMarksOfTwoSpellingsBecomeOneRow(t *testing.T) {
 	}
 	if apart := storetest.AgentMarksApart(t, database); len(apart) != 0 {
 		t.Errorf("the older tables differ from user_agents for %q", apart)
+	}
+}
+
+func TestAWrongCopyOfAgentMarksStopsTheMigration(t *testing.T) {
+	t.Parallel()
+	database := openWithAgentMarksOfTwoSpellings(t)
+	writeAgentMark(t, database, `insert into user_agent_read (login, session_id, read_through) values ('bob', 's4', '2026-12-04Z')`)
+	const older = `select concat_ws(' ', 'read', login, session_id, read_through) from user_agent_read
+		union all select concat_ws(' ', 'cleared', login, session_id, cleared_before) from user_agent_state
+		union all select concat_ws(' ', 'pinned', login, session_id, pinned_at) from user_agent_pin order by 1`
+	before := agentMarksText(t, database, older)
+	for _, copied := range []struct{ name, right, wrong string }{
+		{"the earlier read time", `max(read_through), max(cleared_before)`, `min(read_through), max(cleared_before)`},
+		{"the earlier clear", `max(read_through), max(cleared_before)`, `max(read_through), min(cleared_before)`},
+		{"the earlier pin", `max(cleared_before), max(pinned_at)`, `max(cleared_before), min(pinned_at)`},
+		{"no read time of one agent", `as pinned_at from public.user_agent_read`, `as pinned_at from public.user_agent_read where session_id <> 's4'`},
+		{"no clear", `null, cleared_before, null from public.user_agent_state`, `null, cleared_before, null from public.user_agent_state where false`},
+		{"no pin", `null, null, pinned_at from public.user_agent_pin`, `null, null, pinned_at from public.user_agent_pin where false`},
+		{"a pin that nobody set", `null::timestamptz as pinned_at`, `read_through as pinned_at`},
+	} {
+		_, err := database.MigrateLoaded(t.Context(), func() ([]pgmigrate.Migration, error) {
+			set, err := store.EmbeddedMigrations()
+			for i := range set {
+				if set[i].Version == userAgentsVersion {
+					if found := strings.Count(set[i].SQL, copied.right); found != 1 {
+						t.Fatalf("the migration holds %q %d times, want once", copied.right, found)
+					}
+					set[i].SQL = strings.Replace(set[i].SQL, copied.right, copied.wrong, 1)
+				}
+			}
+			return set, err
+		}, func(version int) bool { return version == userAgentsVersion })
+		if err == nil || !strings.Contains(err.Error(), "user_agents does not hold the marks") {
+			t.Fatalf("a copy with %s ends the migration with %v, want its comparison to stop it", copied.name, err)
+		}
+		if after := agentMarksText(t, database, older); !slices.Equal(after, before) {
+			t.Errorf("a copy with %s leaves the older tables with %q, want %q", copied.name, after, before)
+		}
+	}
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Errorf("the migration as it is: %v", err)
 	}
 }
 

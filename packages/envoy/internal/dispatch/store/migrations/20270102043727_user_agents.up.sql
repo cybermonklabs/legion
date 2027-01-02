@@ -71,6 +71,46 @@ create policy dispatch_row_security on "public"."user_agents" to dispatch_app us
 create policy dispatch_other_roles on "public"."user_agents" using (not (select public.dispatch_request_role()));
 create policy dispatch_open_role on "public"."user_agents" to dispatch_open using (true) with check (true);
 
+-- A person has two rows where an older build wrote their login in two spellings. The later time wins.
+insert into public.user_agents (login, session_id, read_through, cleared_before, pinned_at)
+select login, session_id, max(read_through), max(cleared_before), max(pinned_at)
+from (
+  select public.user_threads_login(login) as login, session_id, read_through,
+    null::timestamptz as cleared_before, null::timestamptz as pinned_at from public.user_agent_read
+  union all
+  select public.user_threads_login(login), session_id, null, cleared_before, null from public.user_agent_state
+  union all
+  select public.user_threads_login(login), session_id, null, null, pinned_at from public.user_agent_pin
+) marks
+group by login, session_id;
+
+-- The migration stops unless user_agents holds each mark of the older tables and no other. No trigger stands yet, so the older
+-- tables still hold what they held before the copy.
+do $$
+begin
+  if exists (
+    select from (
+      select public.user_threads_login(login) as login, session_id, 'read' as mark, max(read_through) as marked_at
+      from public.user_agent_read group by 1, 2
+      union all
+      select public.user_threads_login(login), session_id, 'cleared', max(cleared_before)
+      from public.user_agent_state group by 1, 2
+      union all
+      select public.user_threads_login(login), session_id, 'pinned', max(pinned_at)
+      from public.user_agent_pin group by 1, 2
+    ) older
+    full join (
+      select kept.login, kept.session_id, marks.mark, marks.marked_at
+      from public.user_agents kept
+      cross join lateral (values ('read', kept.read_through), ('cleared', kept.cleared_before), ('pinned', kept.pinned_at)) marks (mark, marked_at)
+      where marks.marked_at is not null
+    ) held using (login, session_id, mark)
+    where held.marked_at is distinct from older.marked_at
+  ) then
+    raise exception 'user_agents does not hold the marks of user_agent_read, user_agent_state and user_agent_pin';
+  end if;
+end $$;
+
 -- The triggers that carry each mark to the older tables and back.
 create function public.user_agents_to_old_tables() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -102,19 +142,20 @@ revoke all on function public.user_agents_to_old_tables() from public;
 create trigger user_agents_to_old_tables after insert or delete or update of read_through, cleared_before, pinned_at
   on public.user_agents for each row execute function public.user_agents_to_old_tables();
 
--- A person has two rows where an older build wrote their login in two spellings. The later time wins. The trigger above writes
--- it to the older row in the one spelling, and then the other spellings go.
-insert into public.user_agents (login, session_id, read_through, cleared_before, pinned_at)
-select login, session_id, max(read_through), max(cleared_before), max(pinned_at)
-from (
-  select public.user_threads_login(login) as login, session_id, read_through,
-    null::timestamptz as cleared_before, null::timestamptz as pinned_at from public.user_agent_read
-  union all
-  select public.user_threads_login(login), session_id, null, cleared_before, null from public.user_agent_state
-  union all
-  select public.user_threads_login(login), session_id, null, null, pinned_at from public.user_agent_pin
-) marks
-group by login, session_id;
+-- Where an older table holds a login in another spelling, the trigger above writes the later time to the row in the one
+-- spelling. Then the other spellings go.
+update public.user_agents held
+set read_through = held.read_through, cleared_before = held.cleared_before, pinned_at = held.pinned_at
+where exists (
+  select from (
+    select login, session_id from public.user_agent_read
+    union all
+    select login, session_id from public.user_agent_state
+    union all
+    select login, session_id from public.user_agent_pin
+  ) older
+  where older.login <> held.login and public.user_threads_login(older.login) = held.login and older.session_id = held.session_id
+);
 delete from public.user_agent_read where login <> public.user_threads_login(login);
 delete from public.user_agent_state where login <> public.user_threads_login(login);
 delete from public.user_agent_pin where login <> public.user_threads_login(login);
