@@ -168,7 +168,8 @@ func TestAFormerHolderIsRefused(t *testing.T) {
 }
 
 // While its group is with the listener, the service grants no role, stores no message, says of no holder,
-// gives out no mail, and hands the send over. Without the small group's record it serves neither group.
+// gives out no mail, and hands the send over. It still takes a receipt and a refusal, since a copy from before can lie
+// here, and one that is gone is done. Without the small group's record it serves neither group.
 func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -192,12 +193,13 @@ func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 		t.Errorf("a page of its mail hears %+v", got)
 	}
 	given := native.RoleMailCopy{Copy: strings.Repeat("0", 64), Seq: 1}
-	for what, got := range map[string]native.RoleEndAnswer{
-		"receipt": a.triesToConfirm(given), "refusal": a.triesToRefuse(given), "release": a.triesToRelease(native.RoleReleaseModeRelease),
-	} {
-		if got.Result != native.RoleEndResultUnavailable {
-			t.Errorf("the %s of its holder hears %+v", what, got)
+	for what, got := range map[string]native.RoleEndAnswer{"receipt": a.triesToConfirm(given), "refusal": a.triesToRefuse(given)} {
+		if got.Result != native.RoleEndResultDone {
+			t.Errorf("the %s for a copy that is gone hears %+v", what, got)
 		}
+	}
+	if got := a.triesToRelease(native.RoleReleaseModeRelease); got.Result != native.RoleEndResultUnavailable {
+		t.Errorf("the release of its holder hears %+v", got)
 	}
 	r.aListenerHoldsNothing()
 	if got := r.send(a.by, reviewer, "one", "one"); got.Outcome != rolelease.SendRefused || got.Reason != rolelease.SendUnclaimed {
