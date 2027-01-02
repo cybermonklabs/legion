@@ -523,6 +523,11 @@ func (r Reads) BranchHead(ctx context.Context, repo, branch string) (string, err
 	return r.client.Branch(ctx, token, owner, name, branch)
 }
 
+// WorkflowsTree reads the tree object id of .github/workflows at the commit sha.
+func (r Reads) WorkflowsTree(context.Context, string, string) (string, error) {
+	return "", errors.New("the workflows directory is not read")
+}
+
 func (r Reads) checkApp() (int64, error) {
 	app := r.client.AppID()
 	if r.writer != nil {

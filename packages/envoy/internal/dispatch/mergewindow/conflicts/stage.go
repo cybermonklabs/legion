@@ -70,6 +70,17 @@ func (e *StaleStackError) Error() string {
 
 const staleStackCode = "stale_stack"
 
+// WorkflowsRefusedError is a staging push that GitHub refused for the workflows permission: the
+// App's token may not create or update a file under .github/workflows, or GitHub could not tell
+// in time whether it may. Detail is GitHub's line that says so.
+type WorkflowsRefusedError struct {
+	Ref, Detail string
+}
+
+func (e *WorkflowsRefusedError) Error() string {
+	return fmt.Sprintf("GitHub refused the push of staging ref %s for the workflows permission: %s", e.Ref, e.Detail)
+}
+
 type stagingRefusal struct {
 	Code   string `json:"code"`
 	Number int    `json:"number"`
