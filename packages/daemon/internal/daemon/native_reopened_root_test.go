@@ -1100,6 +1100,9 @@ func seedReopenRetro(t *testing.T, w *workflowRuntime, issue record.Issue, worke
 		if err := records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, at, false); err != nil {
 			return err
 		}
+		if err := records.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, at); err != nil {
+			return err
+		}
 		return records.OpenRetroAfterClose(ctx, tx, issue.Key, issue.Generation, issue.Tree, at, worker, 1)
 	})
 }
@@ -2197,6 +2200,9 @@ deciding:
 			if err := q.applyTaskCloseObservation(ctx, hint, view, wire.IssueEvent); err != nil {
 				t.Fatalf("SETUP: apply the new close of %s: %v", key, err)
 			}
+		}
+		if err := pass("matrix-finished-run"); err != nil {
+			t.Fatalf("SETUP: settle admission after the new closes: %v", err)
 		}
 		closed := read()
 		if r := readIssue(t, w.pool, rootKey); !r.Readmittable() || closed.Child.Status != record.DoneStatus ||
