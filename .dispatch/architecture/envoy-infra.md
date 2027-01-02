@@ -17,7 +17,7 @@ depends_on:
   dispatch-platform: runtime
   dispatch-push: runtime
   dispatch-store: runtime
-  dispatch-telemetry: build
+  dispatch-telemetry: runtime
   envoy: build
   envoy-fanout: build
   envoy-intake: build

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 )
 
 func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
@@ -115,7 +116,7 @@ func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
 						}
 						return
 					}
-					got := apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, answer)
+					got := apitest.DecodeBody[plans.IssueRoleHoldersForTest](t, answer)
 					if got.Issue != issue || len(got.Holders) != 1 ||
 						got.Holders[0].Role != next.Role || got.Holders[0].Session != next.Session {
 						t.Errorf("%s answered %+v, want issue %s with holder %+v", stage, got, issue, next)

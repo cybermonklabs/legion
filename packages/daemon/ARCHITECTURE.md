@@ -110,7 +110,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One function says that a wait is over (`whyOver`), from the files, the journal and the time at the moment of each use, and nothing keeps its answer.
   The number in each file gives the order of the saves, and the clock only the order of two files without a number or with the same one.
 
-- When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
+- When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer, and how many of them and of the waits hold the launch open.
   When a report has no final answer 30 minutes after its save, the launcher names it in its state with the reason of the last try, and the daemon tells the architect of the issue once for each key.
   In a tmux pane the launcher uses the login of the pane, the file that `DISPATCH_TOKEN_FILE` names, which the agent's own `dispatch` command uses too.
   That login lasts longer than a run, and the launcher ends with its pane, so a report that is left then goes at the next start of the role.
@@ -131,6 +131,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
 
 - A report counts only until Dispatch has the end of its launch, so the daemon tells that end only when the launcher of the agent names no report without an answer (`unansweredReports` in its state).
+  A declared wait that is not over counts there as a report does, because the daemon would otherwise start the next agent at once, and that launch ends the wait.
   This matters when the launcher started again, or when the daemon ordered the end of the run: an agent that ends by itself has its answer before the launcher tells its end.
   An answer that can still change holds no launch open, because the next agent has to repair what it names.
   While that launcher is away, the daemon waits for five minutes at most, and it does not wait when the pod is gone.
@@ -230,14 +231,17 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The journal has each setting that a client chose in this conversation, in order, and the runner sets them again at each start, before the clients see the session, because the program forgets them.
   Plan mode is refused, because an agent of Legion has no tool to leave it.
   A side question (`copies.go`) goes to a copy of the conversation that can only read: Codex runs it in its read-only sandbox, and Claude Code gives it no tool, no tool server and no hook.
+  Oh My Pi answers it in an aside, as its `/btw` does, and only a version that says so is asked: an older one opens a whole second agent.
   A copy is of the whole conversation, so one that names a cursor is refused.
   What the copy says reaches only the client that asked, and the program deletes the copy when that client leaves.
   A line of a session that the program did not name yet waits in the hub, and 1 MiB of such lines is the limit.
 
-- A client that may write can also take a message back (`rewind.go`), when the program sent a cursor for the place before it, which it does not for the first message of a conversation or for one that went into a turn that ran.
+- A client that may write can also take a message back (`rewind.go`), when the program sent a cursor for the place before it, which none does for one that went into a turn that ran, and only Oh My Pi does for the first message of a conversation.
   When somebody else wrote since the last line that the client had, the answer says so and nothing stops.
   The answer is `busy`, and nothing stops, while another turn runs and nobody knows yet whether a stopped message is in the conversation.
   Otherwise the runner holds every new turn back, stops the turn that runs, and lets the program take the message and all after it out of the conversation.
+  A message that Oh My Pi kept from an earlier turn went to the model behind the next prompt, so it goes with that prompt, and the runner names it too.
+  What went stays where Oh My Pi keeps its conversation, in the database or in a file, so the launcher reads only the rows from the first one to the present end of the conversation.
   The journal keeps the ID of each message that went, so none of them goes in again, and the launcher owes nothing more for their turns.
   It also keeps what each note of the launcher's own said, such as that the workspace is new or which jobs died, until that note is taken back.
   Such a note then comes again with the next prompt, and so does the end of a job that no message told of yet (`unsaidAfter`).
@@ -716,7 +720,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - `internal/core` holds pure decisions.
   A transition reads no clock, database, network or random source and starts no goroutine.
   The packages under `internal/core` import no other package of this repository, so tests can exercise each step as a function of its state and event.
-  Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, whose `leancopy` build imports `internal/testwait`.
+  Test files are outside that rule, and so is the test helper `core/lean/leanlink`, which imports `internal/testwait`.
+  `core/lean` holds no decisions: it holds the tools for the Lean copies of the cores, and depends on none of them.
 
 - `internal/corerun` applies each core event under its subject's lock, commits the next state with the effects in one transaction and delivers declared wait points through the `corerun.Core` interface.
   The cores define the decisions.
@@ -743,7 +748,16 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
+  The root architect's ready launch and a recovered handout queue one tree catch-up per launch and issue generation.
+  An answered wait queues its own catch-up once for that entry.
+  The workflow records each notice key in the transaction that queues the notice, not when supervision records readiness.
+  A restored launch without a notice key can receive another catch-up.
   Launcher warnings about a worker's overdue call, unsaved conversation or unanswered report wait for the executing team's architect when the team has that role.
+
+- A worker stream belongs to one launch generation.
+  `internal/stream` tells a bound older generation to stop when the current process says hello, and `internal/supervise` fences the older connection's close, holds the current launch's registration deadline while it waits, and runs that deadline from the lock-out's end.
+  The daemon passes its shared `internal/fleetalert` writer to the stream so a lock-out that needs a person writes one durable alert per claim.
+  `internal/store` archives replaced boot-token hashes with their generations; `internal/api` resolves them so a stale shim is told to stop even after a daemon restart.
 
 - The settings list (`PI_CONFIG_FILES`) of a role that the daemon starts on Oh My Pi is never empty, and neither is that of a check that reads the settings of these roles.
   Oh My Pi fills an empty list from an `.env` file, the checkout's among them, so a repository could name settings that count as the operator's.

@@ -31,7 +31,7 @@ func (a rankAcross) keys() []string {
 
 func (b *rankBoardRig) across(keys ...string) rankAcross {
 	b.t.Helper()
-	const path = "/api/v1/delivery-rank"
+	const path = "/api/v2/delivery-rank"
 	status, body := dispatchAnswerWith(b.t, b.server.base, http.MethodPost, path, map[string][]string{"issues": keys}, bearing(b.server.token))
 	var answer rankAcross
 	if err := json.Unmarshal(body, &answer); status != http.StatusOK || err != nil || answer.ReadAt.IsZero() {

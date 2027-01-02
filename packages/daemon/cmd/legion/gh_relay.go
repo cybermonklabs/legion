@@ -284,6 +284,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	if upstream.Context().Err() != nil {
 		panic(http.ErrAbortHandler)
 	}
+	// arch: sends id=agent-github-api-relay in="Agents (their plugins and worker shim)" to="GitHub" via="HTTP over a local Unix socket, then HTTPS" crosses="GitHub API reads and writes sent by the worker’s GitHub CLI through its local relay" direction="two-way"
 	response, err := r.roundTrip(upstream)
 	if err != nil {
 		r.failed(upstream, err)

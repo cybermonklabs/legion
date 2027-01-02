@@ -54,7 +54,14 @@ const LiftDefaultStatementTimeout = `select pg_catalog.set_config('statement_tim
 	`then '0' else pg_catalog.current_setting('statement_timeout') end ` +
 	`else (select case when setting OPERATOR(pg_catalog.=) reset_val then '0' else setting end ` +
 	`from pg_catalog.pg_settings where name OPERATOR(pg_catalog.=) 'statement_timeout') end, true), ` +
-	`pg_catalog.set_config('client_connection_check_interval', ` +
+	LockWaitClientCheck
+
+// LockWaitClientCheck is the set_config call, with no select before it, that sets a
+// client_connection_check_interval of 1s, transaction-local, where the one in force is 0, and leaves
+// a shorter or longer one of the session or the transaction as it is. LiftDefaultStatementTimeout
+// ends with it, and a lock wait that a bound of its own ends sends it beside that bound
+// (store.QueueBoundedLockWait).
+const LockWaitClientCheck = `pg_catalog.set_config('client_connection_check_interval', ` +
 	`case when pg_catalog.current_setting('client_connection_check_interval') OPERATOR(pg_catalog.=) '0' ` +
 	`then '1s' else pg_catalog.current_setting('client_connection_check_interval') end, true)`
 

@@ -122,6 +122,7 @@ func (n *NATS) Disconnected(string) <-chan struct{} {
 }
 
 func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) {
+	// arch: receives id=agent-dispatch-stream-frames at="Dispatch server"
 	subscription, err := n.conn.Subscribe(contracts.AgentStreamFramesSubject(sessionID), func(message *nats.Msg) {
 		frame := make(Frame, len(message.Data))
 		copy(frame, message.Data)
@@ -253,6 +254,7 @@ func (n *NATS) sendOrder(send context.Context, sessionID, reply string, body []b
 		stop()
 		return nil, nil, err
 	}
+	// arch: sends id=dispatch-agent-stream-control in="Dispatch server" to="Agents (their plugins and worker shim)" via="NATS (Core)" crosses="Agent history requests, action controls, and replies" direction="two-way" when="ENVOY_NATS_URL or envoy.natsUrls on the agent"
 	if err := n.conn.PublishRequest(contracts.AgentStreamControlSubject(sessionID), reply, body); err != nil {
 		stop()
 		return nil, nil, err

@@ -24,6 +24,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -374,29 +375,20 @@ func (s *Server) provenStepWriter(w http.ResponseWriter, r *http.Request, suppli
 // mode (writeIssueStep): the writer's proof, the assignee check of a person, the store's checks of
 // the run's maker and its fields, in a transaction they roll back.
 func (s *Server) authorizeStoredStep(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
-	return keptIf(stored, s.putIssueStepV2As(w, r, true))
+	return issuekit.KeptIf(stored, s.putIssueStepV2As(w, r, true))
 }
 
 func (s *Server) authorizeStoredStepCommits(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
-	return keptIf(stored, s.putIssueStepCommitsAs(w, r, true))
+	return issuekit.KeptIf(stored, s.putIssueStepCommitsAs(w, r, true))
 }
 
 func (s *Server) authorizeStoredStepExperiment(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
-	return keptIf(stored, s.putIssueStepExperimentV2As(w, r, true))
+	return issuekit.KeptIf(stored, s.putIssueStepExperimentV2As(w, r, true))
 }
 
 func (s *Server) authorizeStoredAttestation(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	_, ok := s.provenRecordWriter(w, r, core.V2Body[attestationInput](r).Actor, attestationRecordProof)
-	return keptIf(stored, ok)
-}
-
-// keptIf is the answer of an AuthorizeStoredSuccess hook that changes no kept answer: the kept
-// answer to a caller the hook admits, and nothing after the refusal it wrote.
-func keptIf(stored []byte, ok bool) ([]byte, bool) {
-	if !ok {
-		return nil, false
-	}
-	return stored, true
+	return issuekit.KeptIf(stored, ok)
 }
 
 func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {

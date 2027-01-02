@@ -158,20 +158,20 @@ func settledOnTheNextLoad(t *testing.T, ctx context.Context, p *dispatchProcess,
 
 func latestMarkdown(t *testing.T, p *dispatchProcess, artifactID string) (int, string) {
 	t.Helper()
-	var artifact struct {
-		Versions []struct {
+	var newest struct {
+		Items []struct {
 			Number int `json:"number"`
-		} `json:"versions"`
+		} `json:"items"`
 	}
-	readJSON(t, p, "/api/v1/artifacts/"+artifactID, &artifact)
-	number := 0
-	for _, version := range artifact.Versions {
-		number = max(number, version.Number)
+	readJSON(t, p, "/api/v2/artifacts/"+artifactID+"/versions?sort=-number&limit=1", &newest)
+	if len(newest.Items) != 1 {
+		t.Fatalf("document %s lists %d newest versions, want one", artifactID, len(newest.Items))
 	}
+	number := newest.Items[0].Number
 	var version struct {
 		Markdown string `json:"markdown"`
 	}
-	readJSON(t, p, "/api/v1/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), &version)
+	readJSON(t, p, "/api/v2/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), &version)
 	return number, version.Markdown
 }
 
@@ -219,7 +219,7 @@ func approvalOf(t *testing.T, p *dispatchProcess, artifactID string) documentApp
 	var artifact struct {
 		Approval documentApproval `json:"approval"`
 	}
-	readJSON(t, p, "/api/v1/artifacts/"+artifactID, &artifact)
+	readJSON(t, p, "/api/v2/artifacts/"+artifactID, &artifact)
 	return artifact.Approval
 }
 
@@ -281,7 +281,7 @@ func askNodeHolds(t *testing.T, ctx context.Context, database *pgx.Conn, askID s
 func insertAskBlock(t *testing.T, p *dispatchProcess, issueKey, artifactID, blockID, question string) string {
 	t.Helper()
 	block := ":::ask{#" + blockID + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
+	p.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits",
 		encodeJSON(t, map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": block}}}), http.StatusOK)
 	return blockAskOf(t, p, issueKey, blockID)
 }
@@ -772,9 +772,9 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 	requireKeptForm(t, ctx, database, fmt.Sprintf("%s: the copy's version %d", c.what, copyNumber), copyMarkdown, copied)
 	servedWithoutAttributes := func(when string) servedText {
 		t.Helper()
-		text := servedTextOf(t, current, "/api/v1/artifacts/"+copyDocument+"/text")
+		text := servedTextOf(t, current, "/api/v2/artifacts/"+copyDocument+"?include=text")
 		if opener := blockOpener(text.Markdown, c.sourceBlock); opener == "" || askServerAttribute.MatchString(opener) {
-			t.Errorf("%s: %s, GET /api/v1/artifacts/{id}/text read with Dispatch-Asks: 1 opens the copy's block %q, want it holding none of the server-owned attributes:\n%s",
+			t.Errorf("%s: %s, GET /api/v2/artifacts/{id}?include=text read with Dispatch-Asks: 1 opens the copy's block %q, want it holding none of the server-owned attributes:\n%s",
 				c.what, when, opener, text.Markdown)
 		}
 		return text

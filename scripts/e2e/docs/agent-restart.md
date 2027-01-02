@@ -70,7 +70,8 @@ The case does not show the other groups of the check `c-daemon-restart`; [`agent
 `frozen-pod` needs `--program claude-code`, because it has no texts for Oh My Pi.
 `AGENT_STAGING` is the absolute path of the staging side of these three cases, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout` and `no-daemon` end the daemon of the whole project, so run them alone.
-[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases but `architect-hangs`, one run a line, and `alone` in front of those four.
+On a copy whose model is [`lib/scripted-model.ts`](lib/scripted-model.md), `agent-restart-steps/RUN-PROGRAM.json` has the steps of each role in that run.
+[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases, one run a line, and `alone` in front of those four.
 When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, ends the fault and moves an issue that is not done to `backlog`.
 
 For `save-failure`, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.

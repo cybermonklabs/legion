@@ -76,6 +76,7 @@ func (b *Buckets) read(ctx context.Context, what, bucket, key string) (nats.KeyV
 			if err != nil {
 				return nil, err
 			}
+			// arch: receives id=listener-dispatch-role-holder at="Dispatch server"
 			entry, err := reader.Get(key)
 			eventline.APIError("Buckets.read", "DIRECT.GET", err)
 			return entry, err

@@ -103,7 +103,6 @@
     "AskFollower": "type",
     "AskFollowerEventPayload": "type",
     "AskFollowerEventPayloadSchema": "schema:tolerant",
-    "AskFollowersRead": "type",
     "AskLastReply": "type",
     "AskOption": "type",
     "AskRead": "type",

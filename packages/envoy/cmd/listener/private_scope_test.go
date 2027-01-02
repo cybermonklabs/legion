@@ -28,8 +28,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// listedCopy is a list that never grows old: nothing reads it again, and a row that waits for a parallel
+// slot can start later than privateProjectsStale after its table was built.
 func listedCopy(projects ...string) *privateProjects {
+	at := time.Now()
 	copied := newPrivateProjects(nil, logging.New("test"))
+	copied.now = func() time.Time { return at }
 	copied.recordRead(projects, "", copied.now())
 	return copied
 }

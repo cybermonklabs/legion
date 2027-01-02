@@ -256,20 +256,25 @@ func unboundRegistrationAuthority(ctx context.Context, r *http.Request, sessions
 	return nil
 }
 
+func unboundRecordAuthority(r *http.Request, hold *edgeTopicHold, admission session.Admission) error {
+	if _, bound := brokerCaller(r); bound || hold == nil {
+		return nil
+	}
+	refused, err := hold.private.refusesAny(admission.Received())
+	if refused {
+		return errRegistrationContinuity
+	}
+	return err
+}
+
 var errPrivateScopeLoss = errors.New("the claim or registration would remove a stored private project while the known-session store is unavailable")
 
 func entryAdmittedWithoutKnownSessions(hold *privateHold, entry session.SessionEntry) error {
-	hold = hold.asIssued()
-	for _, project := range entry.Projects {
-		refused, err := hold.refuses(project)
-		if err != nil {
-			return err
-		}
-		if refused {
-			return errPrivateScopeLoss
-		}
+	refused, err := hold.asIssued().refusesAny(entry.Projects)
+	if refused {
+		return errPrivateScopeLoss
 	}
-	return nil
+	return err
 }
 
 func sessionMutationHidden(ctx context.Context, r *http.Request, private *privateProjects, sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, *entryRule, error) {

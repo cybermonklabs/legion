@@ -477,6 +477,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		endedSignOff = c.SignOffMarkRow
 	}
 	var over bool
+	// arch: sends id=daemon-pg-claims in="Legion daemon" to="Postgres" via="Postgres wire protocol" crosses="Claims, role sessions, steps and workspace lifecycle state" direction="two-way"
 	err = tx.QueryRow(ctx, `with launched as (insert into claim_launches (claim, generation, role_profile)
 		select $1::text, $6::bigint, nullif($87::text, '') where $10::jsonb is not null and $6::bigint > 0 on conflict do nothing)
 		insert into claims (token, project, tree, issue, role, generation, operator_tree,

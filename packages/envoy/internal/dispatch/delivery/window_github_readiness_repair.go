@@ -53,6 +53,12 @@ const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers +
 			or f.github_readiness->>'base_behind_read' = 'true'
 			or f.github_readiness->>'conflict' = 'UNKNOWN'))`
 
+const wakeReadinessRepairOfOpenedHead = `select pg_notify('` + MergeWindowRefreshChannel + `', '') where exists (
+	select from merge_window_repositories w
+	join pull_request_window_facts f on f.repo = w.repo and f.number = $2
+	join pull_request_heads h on h.repo = $1 and h.number = $2 and h.state = 'open'
+	where lower(w.repo) = lower($1) and f.github_readiness_fence->>'retry' = 'true')`
+
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
 	ordinary, readiness := make(chan struct{}, 1), make(chan struct{}, 1)
 	go func() {

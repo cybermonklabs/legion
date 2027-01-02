@@ -239,9 +239,9 @@ func TestANamedVersionOfARetiredDocumentIsRefusedAndWritesNoVersion(t *testing.T
 
 	named := map[string]any{"summary": "Named once the document was retired."}
 	refusedOnRetired(t, handler, database, []retiredRefusal{
-		{what: "a named version of the retired notes.md by its id", route: "/api/v1/artifacts/" + notes.ID + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED"},
+		{what: "a named version of the retired notes.md by its id", route: "/api/v2/artifacts/" + notes.ID + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED"},
 		{what: "a named version of the retired notes.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/" + notes.Slug + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED"},
-		{what: "a named version of the retired decisions.md by its id", route: "/api/v1/artifacts/" + decisions + "/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name()},
+		{what: "a named version of the retired decisions.md by its id", route: "/api/v2/artifacts/" + decisions + "/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name()},
 		{what: "a named version of the retired decisions.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/decisions-md/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name()},
 		{what: "a named version of the retired project document by its slug", route: "/api/v1/projects/CORE/artifacts/" + design.Slug + "/versions", body: named, document: design.ID, code: "DOCUMENT_RETIRED"},
 	})
@@ -268,8 +268,8 @@ func TestARebuildOfARetiredDocumentIsRefusedAndWritesNothing(t *testing.T) {
 	failLoad := func(document string) func() { return func() { broken.FailNextLoad(document) } }
 	supplied := map[string]any{"markdown": "Rebuilt once the document was retired.\n"}
 	refusedOnRetired(t, handler, database, []retiredRefusal{
-		{what: "a rebuild of the retired notes.md from its latest version", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: map[string]any{}, document: notes.ID, code: "DOCUMENT_RETIRED", beforeRequest: failLoad(notes.ID)},
-		{what: "a rebuild of the retired notes.md from supplied markdown", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: supplied, document: notes.ID, code: "DOCUMENT_RETIRED", beforeRequest: failLoad(notes.ID)},
-		{what: "a rebuild of the retired decisions.md from supplied markdown", route: "/api/v1/artifacts/" + decisions + "/rebuild", body: supplied, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), beforeRequest: failLoad(decisions)},
+		{what: "a rebuild of the retired notes.md from its latest version", route: "/api/v2/artifacts/" + notes.ID + "/rebuilds", body: map[string]any{}, document: notes.ID, code: "DOCUMENT_RETIRED", beforeRequest: failLoad(notes.ID)},
+		{what: "a rebuild of the retired notes.md from supplied markdown", route: "/api/v2/artifacts/" + notes.ID + "/rebuilds", body: supplied, document: notes.ID, code: "DOCUMENT_RETIRED", beforeRequest: failLoad(notes.ID)},
+		{what: "a rebuild of the retired decisions.md from supplied markdown", route: "/api/v2/artifacts/" + decisions + "/rebuilds", body: supplied, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), beforeRequest: failLoad(decisions)},
 	})
 }
