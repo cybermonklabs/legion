@@ -49,6 +49,38 @@ func TestCampaignClonesAndMovesAtThePollThatReadsThePreparedCopyReady(t *testing
 	}
 }
 
+func TestCampaignMovesOnlyOnceTheRunsOfThePreparedCopyHaveTheirClones(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	tc.cluster.cloneTakes = 20 * time.Minute
+	table := testShapeTable()
+	alone, n4, cache := testTableShapeAt(table, 2), testTableShapeAt(table, 3), testTableShapeAt(table, 5)
+	n4["derive"].(map[string]any)["after_clones"] = true
+	table["shapes"] = []any{alone, n4, cache}
+	table["ladders"] = map[string]any{"shared": []any{}, "alone": []any{}}
+	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
+	tc.start = dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args")
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	var move *fakeCampaignJob
+	for _, cp := range st.Dumps[0].Copies {
+		if cp.Role == campaignRoleDerive {
+			move = tc.cluster.jobs[cp.Job]
+		}
+	}
+	if move == nil || jobOfState(st, "n4-48", shapeKindFirst) == nil {
+		t.Fatalf("the campaign made no move, or no run of n4-48 after it: %v", tc.cluster.creates)
+	}
+	for _, shape := range []string{"alone-32", "ep-32-cache"} {
+		first := tc.cluster.jobs[jobOfState(st, shape, shapeKindFirst).Name]
+		if cloned := first.createdAt.Add(tc.cluster.cloneTakes); move.createdAt.Before(cloned) {
+			t.Errorf("the move was made at %s, want it after %s's clone, which stood at %s", move.createdAt, shape, cloned)
+		}
+	}
+}
+
 func TestCampaignStartsTheSharedCasesSecondRunAndControlsWhileAWaveRunIsInStepFour(t *testing.T) {
 	t.Parallel()
 	long := []string{"last-ends-after-measured"}

@@ -2037,9 +2037,9 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 	}
 	for _, cp := range d.Copies {
 		j := c.job(cp.Job)
-		if cp.Role == campaignRoleDerive && j == nil && cp.Dead == "" && !c.searchIndexHolds(d, cp) && !c.firstMoveHeld(cp) {
+		if cp.Role == campaignRoleDerive && j == nil {
 			var err error
-			if j, err = c.copyJob(ctx, d, cp); err != nil {
+			if j, err = c.startMove(ctx, d, cp); err != nil {
 				return err
 			}
 		}
@@ -2053,6 +2053,46 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 		return c.endDump(d, fmt.Sprintf("every copy of dump %d is gone, so it makes no run: the next dump owes them, counting toward no stop and no hold", d.Index))
 	}
 	return nil
+}
+
+// startMove makes a move's Job, or none while something holds the move.
+func (c *campaign) startMove(ctx context.Context, d *campaignDump, cp *campaignCopy) (*campaignJob, error) {
+	if cp.Dead != "" || c.searchIndexHolds(d, cp) || c.firstMoveHeld(cp) {
+		return nil, nil
+	}
+	if waits, err := c.waitsForClones(ctx, d, cp); err != nil || waits {
+		return nil, err
+	}
+	return c.copyJob(ctx, d, cp)
+}
+
+func (c *campaign) movesAfterClones(cp *campaignCopy) bool {
+	if cp.Role != campaignRoleDerive {
+		return false
+	}
+	s, _ := c.table.shape(cp.Shapes[0])
+	return s.Derive != nil && s.Derive.AfterClones
+}
+
+// waitsForClones is whether a move that the table puts after the clones has to wait for one: a move holds
+// the prepared copy until its end, for hours in which no run could be cloned from it.
+func (c *campaign) waitsForClones(ctx context.Context, d *campaignDump, cp *campaignCopy) (bool, error) {
+	if !c.movesAfterClones(cp) {
+		return false, nil
+	}
+	prepared, _ := c.copyOf(d, "")
+	if prepared.Instance == "" {
+		return true, nil
+	}
+	for _, shape := range prepared.Shapes {
+		made := slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
+			return j.Role == campaignRoleShape && j.Dump == d.Index && j.Shape == shape && j.State != jobQueued
+		})
+		if !made && !c.firstHolds(shape) {
+			return true, nil
+		}
+	}
+	return c.cloning(ctx, prepared.Instance)
 }
 
 var campaignCopyJobName = regexp.MustCompile(`^(c[0-9a-f]{4})-d1-c1$`)
@@ -3241,6 +3281,19 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 			}
 			if made {
 				busy++
+			}
+		}
+		d := c.st.Dumps[len(c.st.Dumps)-1]
+		for _, cp := range d.Copies {
+			if !c.movesAfterClones(cp) || c.job(cp.Job) != nil {
+				continue
+			}
+			j, err := c.startMove(ctx, d, cp)
+			if err != nil {
+				return err
+			}
+			if j != nil {
+				jobs = append(jobs, j)
 			}
 		}
 		if err := c.yield(ctx, jobs); err != nil {

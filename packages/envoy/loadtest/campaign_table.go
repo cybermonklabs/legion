@@ -95,6 +95,7 @@ type tableDerive struct {
 	DiskType        string `json:"disk_type"`
 	IOPS            int64  `json:"iops,omitempty"`
 	ThroughputMiBps int64  `json:"throughput_mibps,omitempty"`
+	AfterClones     bool   `json:"after_clones,omitempty"`
 }
 
 type tableFleet struct {
