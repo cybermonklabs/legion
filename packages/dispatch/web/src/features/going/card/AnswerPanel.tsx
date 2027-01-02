@@ -196,7 +196,9 @@ function footWords(answer: GoingAnswer): string | undefined {
   if (answer.end === undefined) return undefined;
   const { given } = answer.end;
   const read =
-    given === undefined || given === 0 ? "" : ` · read ${given === 1 ? "1 item" : `${given} items`}`;
+    given === undefined || given === 0
+      ? ""
+      : ` · read ${given === 1 ? "1 item" : `${given} items`}`;
   const took =
     answer.tookMs === undefined ? "" : ` · in ${Math.max(1, Math.round(answer.tookMs / 1000))} s`;
   return `Short answer${read}${took}`;
