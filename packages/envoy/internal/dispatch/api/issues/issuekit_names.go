@@ -12,15 +12,11 @@ import (
 )
 
 // These names go when their last user names them in issues/issuekit.
-type (
-	issueRoleHolder = issuekit.IssueRoleHolder
-)
-
 const (
 	CheckResultsReadBound  = issuekit.CheckResultsReadBound
 	DependencyConflictText = issuekit.DependencyConflictText
-	assigneeQuery          = issuekit.AssigneeQuery
 	goingWriteLegionRecord = issuekit.GoingWriteLegionRecord
+	issueKeyQuery          = issuekit.IssueKeyQuery
 )
 
 var (
@@ -37,6 +33,10 @@ func IssueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 
 func RedactVisiblePlanVersions(ctx context.Context, q store.Queryer, versions []workflowstore.MadePlan) error {
 	return issuekit.RedactVisiblePlanVersions(ctx, q, versions)
+}
+
+func TextsForViewer[T any](ctx context.Context, everyRow T, limited T) (T, []any) {
+	return issuekit.TextsForViewer[T](ctx, everyRow, limited)
 }
 
 func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDoneAt bool) (issuekit.IssueStepsFacts, error) {

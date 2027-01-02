@@ -18,3 +18,5 @@ func LockFoundIssueAndRead(ctx context.Context, tx pgx.Tx, key, read string, des
 	}
 	return store.LockOwnerAndRead(ctx, tx, store.IssueOwner(key), read, []any{key}, dest...)
 }
+
+const IssueKeyQuery = `select key from issues where key = $1`

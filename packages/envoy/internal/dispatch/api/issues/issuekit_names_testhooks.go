@@ -8,5 +8,10 @@ import (
 
 // These names go when their last user names them in issues/issuekit.
 type (
-	IssueRoleHolderForTest = issuekit.IssueRoleHolderForTest
+	ConstraintReadForTest   = issuekit.ConstraintReadForTest
+	IssueRoleHolderForTest  = issuekit.IssueRoleHolderForTest
+	LensFindingForTest      = issuekit.LensFindingForTest
+	LensInvokedForTest      = issuekit.LensInvokedForTest
+	NodeStateWrittenForTest = issuekit.NodeStateWrittenForTest
+	RiskWrittenForTest      = issuekit.RiskWrittenForTest
 )

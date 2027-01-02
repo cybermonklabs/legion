@@ -79,3 +79,13 @@ var WriteReasoningNodesForTest = WriteReasoningNodes
 // names has a package of its own.
 
 type IssueRoleHolderForTest = IssueRoleHolder
+
+type ConstraintReadForTest = ConstraintRead
+
+type LensFindingForTest = LensFinding
+
+type LensInvokedForTest = LensInvoked
+
+type NodeStateWrittenForTest = NodeStateWritten
+
+type RiskWrittenForTest = RiskWritten

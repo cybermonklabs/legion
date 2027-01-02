@@ -601,7 +601,7 @@ func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) 
 	apitest.WantStatus(t, "write the plan that the import replaces", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, plan), http.StatusOK)
 	rig.WriteEarlierTester(t, nil, nil)
 	path := "/api/v2/issues/" + rig.Issue.Key + "/runs"
-	before, unimported := readAs[apiissues.IssueRuns](t, rig.Handler, path, "alice"), cutNow()
+	before, unimported := readAs[plans.IssueRuns](t, rig.Handler, path, "alice"), cutNow()
 	if len(before.Tasks) != 1 || !slices.ContainsFunc(before.Tasks[0].Planned, func(step model.PlannedStep) bool {
 		return step.Step == 2 && step.State == contracts.PlannedStepRunning
 	}) {
@@ -627,7 +627,7 @@ func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) 
 	letGo := map[string][]string{run: {"ended_at", "model", "result"}}
 	requireRunsOfThen(t, held, runs(rig.Issue.Key, recorded), letGo)
 	requireRunsOfThen(t, held, runs(rig.Issue.Key, unimported), letGo)
-	if past := readAs[apiissues.IssueRuns](t, rig.Handler, path+unimported, "alice").Tasks; !reflect.DeepEqual(past, before.Tasks) {
+	if past := readAs[plans.IssueRuns](t, rig.Handler, path+unimported, "alice").Tasks; !reflect.DeepEqual(past, before.Tasks) {
 		t.Errorf("at a time before the import the tasks are %+v, want those of then %+v", past, before.Tasks)
 	}
 	again := rig.Take(t, task, team)
