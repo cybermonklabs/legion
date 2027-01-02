@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Each issue that holds a requirement or a check node has a spec revision and a spec digest: two
+  values of the issue's own graph node, `spec_revision` and `spec_digest`. Every write of the
+  issue's requirement or check nodes takes the issue's node row in its own node statement (and
+  makes that node from the issue's row when it has none), then appends a `spec_revision` value one
+  above the last, and a `spec_digest` value only when the digest changes: `sha256:` and the
+  SHA-256 of the record `spec-query/1` of the issue's settled requirements and settled checks. A
+  proposal, or a change of a tuple the record does not hold, advances the revision and leaves the
+  digest. The node-operations route takes the issue's node before the row of the node it reads. A
+  server of the release before this one writes nodes without these values; once every live process
+  serves one build, the maintenance sweep brings each issue's values to its nodes. A write of
+  either kind queued on a caller's own batch (`graphstore.QueueWrite`) is now refused, as a write
+  in the arms of a caller's statement already was, since it cannot advance the revision.
+time: 2026-12-31T23:44:51Z
+custom:
+  Issue: INFRA-1253

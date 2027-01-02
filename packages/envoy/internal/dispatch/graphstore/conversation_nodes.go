@@ -139,12 +139,16 @@ func (e *ConversationLinkError) Error() string {
 		e.Kind, e.ID, e.ToKind, e.ToID)
 }
 
+func storedIssueOfSQL(kind, id string) string {
+	return `(select o.to_id from graph_tuples o
+		where o.from_kind = ` + kind + ` and o.from_id = ` + id + ` and o.kind = '` + TupleOfIssue + `'
+		  and o.to_kind = '` + KindIssue + `' and o.asserted
+		order by o.seq desc limit 1)`
+}
+
 var conversationHeldSQL = `
 	select key.kind, key.id, held.state, held.made_by,
-	       (select o.to_id from graph_tuples o
-	        where o.from_kind = key.kind and o.from_id = key.id and o.kind = '` + TupleOfIssue + `'
-	          and o.to_kind = '` + KindIssue + `' and o.asserted
-	        order by o.seq desc limit 1),
+	       ` + storedIssueOfSQL("key.kind", "key.id") + `,
 	       (select s.to_id from graph_tuples s
 	        where s.from_kind = key.kind and s.from_id = key.id and s.kind = '` + AttributeState + `'
 	          and s.to_kind = '` + KindValue + `' and s.to_id <> '` + StateGone + `'
@@ -292,6 +296,18 @@ type conversationChange struct {
 	node     *Node
 	writer   model.Actor
 	content  bool
+	touch    *conversationTouch
+}
+
+type conversationTouch struct {
+	issues  []string
+	settled bool
+}
+
+func (t *conversationTouch) of(issue string) {
+	if issue != "" && !slices.Contains(t.issues, issue) {
+		t.issues = append(t.issues, issue)
+	}
 }
 
 type conversationLink struct {
@@ -313,7 +329,7 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 		if !held {
 			index = len(changes)
 			at[key] = index
-			changes = append(changes, conversationChange{kind: kind, id: id, writer: writer})
+			changes = append(changes, conversationChange{kind: kind, id: id, writer: writer, touch: &conversationTouch{}})
 		}
 		return &changes[index]
 	}
@@ -340,6 +356,7 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 				return nil, nil, fmt.Errorf("the %s %s names its issue once, by an of_issue to an issue", tuple.FromKind, tuple.FromID)
 			}
 			issues[[2]string{tuple.FromKind, tuple.FromID}] = tuple.ToID
+			held.touch.of(tuple.ToID)
 		case AttributeState:
 			if !restatesSettled(held.node, tuple) {
 				return nil, nil, fmt.Errorf("the %s %s takes no state tuple from its writer but one naming settled beside its own node "+
@@ -421,9 +438,12 @@ func judgeConversationChanges(changes []conversationChange, held map[[2]string]C
 		var from *ConversationHeld
 		if found {
 			from = &stored
+			change.touch.of(stored.Issue)
+			change.touch.settled = stored.State == StateSettled
 		}
 		if change.node != nil {
 			to := storedState(stored.State, change.node.State, change.node.Restates)
+			change.touch.settled = change.touch.settled || to == StateSettled
 			if err := ConversationStateRefusal(change.kind, change.id, from, to, change.writer, change.content); err != nil {
 				return err
 			}
@@ -537,15 +557,8 @@ var checksUnservedSQL = `
 var conversationStrandedSQL = `
 	select issue.key, stranded.id
 	from (
-		select distinct named.to_id as key
+		select distinct ` + storedIssueOfSQL("written.kind", "written.id") + ` as key
 		from unnest($1::text[], $2::text[]) as written(kind, id)
-		cross join lateral (
-			select n.to_id from graph_tuples n
-			where n.from_kind = written.kind and n.from_id = written.id and n.kind = '` + TupleOfIssue + `'
-			  and n.to_kind = '` + KindIssue + `' and n.asserted
-			order by n.seq desc
-			limit 1
-		) named
 	) issue
 	cross join lateral (
 		select o.from_id as id
@@ -663,11 +676,7 @@ func conversationLinksFrom(linked string) string {
 	select linked.kind, linked.id, linked.link, linked.to_kind, linked.to_id
 	from ` + linked + `
 	cross join lateral (
-		select coalesce(nullif(linked.issue, ''), (
-			select o.to_id from graph_tuples o
-			where o.from_kind = linked.kind and o.from_id = linked.id and o.kind = '` + TupleOfIssue + `'
-			  and o.to_kind = '` + KindIssue + `' and o.asserted
-			order by o.seq desc limit 1)) as key
+		select coalesce(nullif(linked.issue, ''), ` + storedIssueOfSQL("linked.kind", "linked.id") + `) as key
 	) issue
 	where not coalesce(case
 		when linked.kind = '` + KindSupersession + `' then case

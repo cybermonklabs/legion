@@ -2627,6 +2627,7 @@ linters:
             - "!**/internal/dispatch/refs/refstest/*.go"
             - "!**/internal/dispatch/reviewer/*.go"
             - "!**/internal/dispatch/specgraph/*.go"
+            - "!**/internal/dispatch/specquery/*.go"
             - "!**/internal/dispatch/store/*.go"
             - "!**/internal/dispatch/store/accessrule/*.go"
             - "!**/internal/dispatch/store/cmd/baseline/*.go"

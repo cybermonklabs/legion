@@ -142,6 +142,9 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 	if !open {
 		return nil, refuse(apicode.IssueClosed, "issue %s is closed, and a closed issue takes no change to its requirements and checks", issue)
 	}
+	if err := graphstore.TakeIssueNodes(ctx, tx, []string{issue}); err != nil {
+		return nil, fmt.Errorf("take the node of the issue %s: %w", issue, err)
+	}
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&b.at); err != nil {
 		return nil, fmt.Errorf("read the time of the write: %w", err)
 	}

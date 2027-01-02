@@ -179,7 +179,7 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		nested    bool
 	}{
 		{"siblingsSQL", explaintest.Statement{SQL: siblingsSQL, Args: []any{KindComment, probeSource}}, []string{"t.to_id = $2::text"}, false},
-		{"conversationStrandedSQL", explaintest.Statement{SQL: conversationStrandedSQL, Args: keys}, []string{"n.from_id = written.id", "o.to_id = issue.key"}, false},
+		{"conversationStrandedSQL", explaintest.Statement{SQL: conversationStrandedSQL, Args: keys}, []string{"o.from_id = written.id", "o.to_id = issue.key"}, false},
 		{"checksUnservedSQL", explaintest.Statement{SQL: checksUnservedSQL, Args: []any{[]string{probeCheck}}}, []string{"t.from_id = key.id", "s.from_id = key.id"}, false},
 		{"NodeRevisionSQL", explaintest.Statement{SQL: `select ` + NodeRevisionSQL("$1::text", "$2::text"), Args: checkKey}, []string{"revision.from_id = $2::text"}, false},
 		{"CurrentValuesSQL", explaintest.Statement{SQL: CurrentValuesSQL, Args: checkKey}, []string{"t.from_id = $2"}, false},
