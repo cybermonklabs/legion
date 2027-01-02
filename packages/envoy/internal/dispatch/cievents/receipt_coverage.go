@@ -95,6 +95,36 @@ func WithReceiptReadStart(ctx context.Context, started time.Time) context.Contex
 	return context.WithValue(ctx, receiptReadStartKey{}, started)
 }
 
+type receiptWaitKey struct{}
+
+type sharedReceiptWait struct {
+	once sync.Once
+	end  time.Time
+}
+
+// WithSharedReceiptWait makes the receipt coverage waits under ctx share one bound. The first wait
+// sets it. A later wait ends there too: past it, the wait takes one look at the latest fetch
+// outcome and does not wait again. Give each judgement its own context, as with
+// WithReceiptReadStart.
+func WithSharedReceiptWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, receiptWaitKey{}, &sharedReceiptWait{})
+}
+
+// receiptWaitEnd is when a wait for receipt coverage that begins at now stops waiting: its own
+// bound, or the earlier bound that ctx shares (WithSharedReceiptWait).
+func receiptWaitEnd(ctx context.Context, now time.Time) time.Time {
+	end := now.Add(receiptCoverageWait)
+	shared, _ := ctx.Value(receiptWaitKey{}).(*sharedReceiptWait)
+	if shared == nil {
+		return end
+	}
+	shared.once.Do(func() { shared.end = end })
+	if shared.end.Before(end) {
+		return shared.end
+	}
+	return end
+}
+
 // NewServingReader requires a fresh, committed receipt watermark for a whole CI record.
 func NewServingReader(q store.Queryer, wake *ReceiptCoverageWake) StoreReader {
 	return StoreReader{Queryer: q, receiptBoundary: func(ctx context.Context) (receiptCheckpoint, error) {
@@ -103,8 +133,11 @@ func NewServingReader(q store.Queryer, wake *ReceiptCoverageWake) StoreReader {
 }
 
 func awaitReceiptCoverage(ctx context.Context, q store.Queryer, wake *ReceiptCoverageWake) (receiptCheckpoint, error) {
-	bounded, cancel := context.WithTimeout(ctx, receiptCoverageWait)
+	now := time.Now()
+	bounded, cancel := context.WithDeadline(ctx, now.Add(receiptCoverageWait))
 	defer cancel()
+	waiting, stopWaiting := context.WithDeadline(bounded, receiptWaitEnd(ctx, now))
+	defer stopWaiting()
 	started, _ := ctx.Value(receiptReadStartKey{}).(time.Time)
 	useNotice := !started.IsZero() && wake != nil
 	if !useNotice {
@@ -146,7 +179,7 @@ func awaitReceiptCoverage(ctx context.Context, q store.Queryer, wake *ReceiptCov
 			return receiptCheckpoint{}, nil
 		}
 		select {
-		case <-bounded.Done():
+		case <-waiting.Done():
 			return receiptCheckpoint{}, ctx.Err()
 		case <-changed:
 		case <-poll:
