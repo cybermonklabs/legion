@@ -34,7 +34,6 @@ type taskLaunchSpec struct {
 	PreparePod          func(context.Context, runtime.Locator, string) error
 	DefaultBranch       string
 	RepositoryRole      *stepplan.PlanRole
-	Way                 *agentWay
 }
 
 func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
@@ -91,16 +90,13 @@ func (e undefinedTaskRoleError) Error() string {
 	return fmt.Sprintf("task role %q is undefined for %s", e.role, e.issue)
 }
 
-// serveByCommand gives a role of the plan or the repository the program of the built-in role that it serves
-// as, where that role's agents get their tasks by command. Every other such role runs on Oh My Pi.
-func (s specs) serveByCommand(c supervise.Claim, serves claim.Role, resolved *claimRole) {
+// serveByType gives a role of the plan or the repository the program of the built-in role that it serves as.
+func (s specs) serveByType(serves claim.Role, resolved *claimRole) {
 	if resolved.source != stepplan.SourcePlan || serves == "" || s.backendFor == nil {
 		return
 	}
 	resolved.typeServes = serves
-	if backend := s.backendFor(serves); s.runsAgentProgram(c, backend) {
-		resolved.servesAs, resolved.def.Backend = serves, string(backend)
-	}
+	resolved.servesAs, resolved.def.Backend = serves, string(s.backendFor(serves))
 }
 
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
@@ -150,10 +146,7 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		// The skills of the implementer hold the one that a retro follows.
 		serves = claim.RoleImplementer
 	}
-	if task.Way != nil {
-		s.way = *task.Way
-	}
-	s.serveByCommand(c, serves, &resolved)
+	s.serveByType(serves, &resolved)
 	if task.Definition.Model != "" {
 		resolved.def.Model = task.Definition.Model
 	}

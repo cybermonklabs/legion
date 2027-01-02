@@ -212,7 +212,7 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 		_ func() bool) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log, paneLegion)
-		opts.StreamAddress, opts.Conns, opts.LaunchGate, opts.AgentRuns = streamAddress, listener, launchGate, *runs
+		opts.StreamAddress, opts.LaunchGate, opts.AgentRuns = streamAddress, launchGate, *runs
 		opts.ProvisionTask = p.provisionTask
 		if tokens != nil {
 			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, roleApps, log), reads.tools["gh"]

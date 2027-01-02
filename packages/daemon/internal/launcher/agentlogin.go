@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"golang.org/x/sys/unix"
 )
@@ -103,9 +102,6 @@ type AgentLogin struct {
 // NewAgentLogin makes the login of the run that command orders. A start of today's way, which has a
 // shim of its own, gets none.
 func NewAgentLogin(m *manager, command shimwire.LauncherStart) *AgentLogin {
-	if command.Agent == nil {
-		return nil
-	}
 	path := cmp.Or(shimwire.EnvValue(command.Env, "PATH"), os.Getenv("PATH"))
 	return &AgentLogin{
 		generation: command.Generation,
@@ -477,7 +473,7 @@ func (l *AgentLogin) providerEnv(env []string) ([]string, error) {
 	if l.providers == "" {
 		return env, nil
 	}
-	keys, err := shim.ReadProviderEnv(l.providers, func(name string) (string, bool) {
+	keys, err := ReadProviderEnv(l.providers, func(name string) (string, bool) {
 		for _, set := range env {
 			if value, ok := strings.CutPrefix(set, name+"="); ok {
 				return value, true

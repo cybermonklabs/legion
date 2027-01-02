@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon/foreground"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -33,7 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
-	workershim "github.com/sjawhar/legion/daemon/internal/shim"
 )
 
 //go:embed probe.mjs
@@ -100,7 +100,7 @@ func gateEnvironment(environ []string, providerEnvDir string, block *config.Tmux
 	if providerEnvDir == "" {
 		return env, nil
 	}
-	pairs, err := workershim.ReadProviderEnv(providerEnvDir, func(name string) (string, bool) {
+	pairs, err := launcher.ReadProviderEnv(providerEnvDir, func(name string) (string, bool) {
 		value, ok := env[name]
 		return value, ok
 	})

@@ -49,7 +49,7 @@ func (by *controllerByCommand) look(c supervise.Claim) {
 
 func (k *controllerKeeper) openByCommand(ctx context.Context, m *supervise.Machine) error {
 	by := k.byCommand
-	if by == nil || !m.TakesTasksByCommand() {
+	if by == nil {
 		return nil
 	}
 	c, err := by.record(ctx, k.project, m)

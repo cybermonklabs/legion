@@ -610,10 +610,9 @@ var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the wor
 var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its workspace")
 
 type NoWorkspaceReaderError struct {
-	Issue       string
-	PodUID      string
-	Evidence    []string
-	ShimRefused bool
+	Issue    string
+	PodUID   string
+	Evidence []string
 }
 
 func (e *NoWorkspaceReaderError) Error() string {

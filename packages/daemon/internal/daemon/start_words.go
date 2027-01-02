@@ -119,24 +119,6 @@ func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseR
 	return &finishedWith{successor: message}
 }
 
-// takesTasksByCommand answers from the record, because the look at the news holds the tree lock and may take no machine's.
-func (r *outbox) takesTasksByCommand(agent record.OwedHolder) bool {
-	held := agent.Run.Claim
-	if held == nil {
-		return false
-	}
-	c := supervise.Claim{Token: agent.Token, Role: held.Role, Generation: held.Launch, Pending: held.Pending}
-	if !r.claimByCommand(c) && !supervise.RunsNothingState(held.State) {
-		// A process that still runs keeps its way when its role leaves the setting.
-		c.Locator = &runtime.Locator{}
-	}
-	return r.claimByCommand(c)
-}
-
-func (r *outbox) claimByCommand(c supervise.Claim) bool {
-	return r.supervisor != nil && r.supervisor.deps.TaskByCommand != nil && r.supervisor.deps.TaskByCommand(c)
-}
-
 // waitingStarts says of the messages of an agent's starts, beside message row: whether one that carries news is not
 // written yet, and whether one has to end before row is written, because it is older or written already.
 func waitingStarts(ctx context.Context, tx pgx.Tx, issue string, agent claim.Token, row int64) (news, before bool, err error) {

@@ -281,34 +281,16 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		s.files[name] = arms
 		s.env = append(s.env, runtime.SystemPromptArmsVariable+"="+s.dir+"/"+name)
 	}
-	if spec.AgentProgram != "" {
-		agent = slices.Clone(agentAdapterArgv)
-	}
+	agent = slices.Clone(agentAdapterArgv)
 	agentArgv := rolestart.StartArgv(s.stateHome, spec.Generation, spec.Plugins, claudeDir, in.Setup,
 		agent, rolestart.InstallLockWait(in.BootTimeout, in.RegistrationIntervals))
 	frame.Argv = append(s.shimArgv(), append([]string{"--"}, agentArgv...)...)
 	frame.Files = s.files
-	if spec.AgentProgram != "" {
-		frame.Argv = agentArgv
-		if frame.Agent, err = s.agentOrder(claude); err != nil {
-			return shimwire.LauncherStart{}, err
-		}
-		frame.Env = append(s.env, shimwire.WarmCodegraphEnv+"=1")
-		return s.finished(frame)
+	frame.Argv = agentArgv
+	if frame.Agent, err = s.agentOrder(claude); err != nil {
+		return shimwire.LauncherStart{}, err
 	}
-	frame.Env = append(s.env, transport.CAFileEnv+"="+in.StreamCAFile)
-	if runtime.Of(spec.Backend) != runtime.BackendCodex {
-		frame.ResumeFile = spec.ResumeSessionFile
-		if !spec.ResumeByAgent {
-			frame.ResumeSession = spec.ResumeSession
-		}
-	}
-	if runtime.Of(spec.Backend) == runtime.BackendOmp {
-		frame.AgentExecutable = agent[0]
-		if frame.ResumeFile != "" {
-			frame.ResumeSessionID = spec.ResumeSessionID
-		}
-	}
+	frame.Env = append(s.env, shimwire.WarmCodegraphEnv+"=1")
 	return s.finished(frame)
 }
 
@@ -358,9 +340,9 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 	case runtime.Of(spec.Backend) != runtime.BackendCodex && !filepath.IsAbs(in.SessionDSNFile):
 		return spec, fmt.Errorf("the session store's DSN file %q is not an absolute path: Oh My Pi and Claude Code keep their sessions in the store, and the actor's launcher resumes a session only from there",
 			in.SessionDSNFile)
-	case spec.AgentProgram != "" && runtime.Of(spec.Backend) != runtime.BackendClaude:
+	case runtime.Of(spec.Backend) != runtime.BackendClaude:
 		return spec, fmt.Errorf("its agent program %q runs Claude Code behind its adapter, and its backend is %q", spec.AgentProgram, spec.Backend)
-	case spec.AgentProgram != "" && !claim.ByCommand(spec.Role):
+	case !claim.ByCommand(spec.Role):
 		return spec, fmt.Errorf("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s",
 			spec.Role, runtime.JoinRoles(claim.RolesByCommand))
 	}
@@ -568,8 +550,6 @@ func (s *start) claude() (claudeStart, error) {
 			return claudeStart{}, err
 		}
 		c.resume = true
-	case spec.ResumeSession != "" && spec.AgentProgram == "":
-		return claudeStart{}, fmt.Errorf("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 	case spec.ResumeSession != "":
 		c.session, c.resume = spec.ResumeSession, true
 	}

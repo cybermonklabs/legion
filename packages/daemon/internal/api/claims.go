@@ -40,108 +40,26 @@ type Supervisor interface {
 	Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error)
 }
 
+// register takes the session of a controller that a person starts. An agent that the daemon starts has no registration of its own.
 func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	var req claim.RegisterRequest
 	if !s.readRegisterBody(w, r, &req) || !s.requireFields(w, r,
 		field{"bootToken", req.BootToken}, field{"sessionId", req.SessionID},
-		field{"agentId", req.AgentID},
+		field{"agentId", req.AgentID}, field{"ompSessionFile", req.OmpSessionFile},
 	) {
 		return
 	}
-	launch, known, err := s.bootTokens.Resolve(r.Context(), req.BootToken)
+	_, known, err := s.bootTokens.Resolve(r.Context(), req.BootToken)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: resolve a registration's boot token")
 		s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not resolve the boot token")
 		return
 	}
-	if !known {
-		if s.controllerLaunched {
-			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
-			return
-		}
-		if !s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile}) {
-			return
-		}
-		s.registerController(w, r, req)
-		return
-	}
-	if req.OmpSessionFile == "" && (s.agentRun == nil || !s.agentRun(launch.Claim, launch.Generation)) {
-		if s.agentRun != nil {
-			s.refuse(w, r, http.StatusConflict, fmt.Sprintf("register refused: this registration supplies no transcript, and the daemon does not hold agent run generation %d of %s. A legacy process must supply its native transcript.", launch.Generation, launch.Claim))
-		} else {
-			s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile})
-		}
-		return
-	}
-	m, supervised := s.supervisor.Machine(launch.Claim)
-	if !supervised {
-		c, found, err := s.supervisor.ClaimOfProject(r.Context(), launch.Claim)
-		if err != nil {
-			s.logRequestFailure(r, err, "api: read a registration's claim")
-			s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not read the claim")
-			return
-		}
-		if found && c.State == supervise.StateQueued {
-			if c.Role == claim.RoleController && !s.controllerLaunched {
-				s.refuseOperatorControllerLaunch(w, r, launch, req.SessionID)
-				return
-			}
-			if c.Role != claim.RoleController && s.refusedPlanRole(w, r, c, launch, req.PluginContract) {
-				return
-			}
-			if refusal, retired := supervise.RetiredRegistrationRefusal(&c, launch.Generation, req.SessionID); retired {
-				s.claimFailure(w, r, "register", launch.Claim, refusal)
-				return
-			}
-		}
+	if known || s.controllerLaunched {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
-	if m.Claim().Role == claim.RoleController {
-		if !s.controllerLaunched {
-			s.refuseOperatorControllerLaunch(w, r, launch, req.SessionID)
-			return
-		}
-		s.registerLaunchedController(w, r, req, launch, m)
-		return
-	}
-	if s.refusedPlanRole(w, r, m.Claim(), launch, req.PluginContract) {
-		return
-	}
-	secret := rand.Text()
-	ctx, decided := s.decision(r, launch.Claim)
-	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
-		Claim:          launch.Claim,
-		Generation:     launch.Generation,
-		Session:        req.SessionID,
-		SessionFile:    req.OmpSessionFile,
-		CapabilityHash: capabilityHash(secret),
-		PluginContract: req.PluginContract,
-	})
-	if !ended {
-		return
-	}
-	defer decided()
-	if err != nil {
-		s.claimFailure(w, r, "register", launch.Claim, err)
-		return
-	}
-	c := m.Claim()
-	if s.claimRegistered != nil {
-		s.claimRegistered(c)
-	}
-	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
-		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
-	s.writeAnswer(w, r, AnswerRegister, http.StatusOK, claim.RegisterResponse{
-		ClaimToken:   c.Token,
-		Tree:         c.Tree,
-		Issue:        c.Issue,
-		Role:         c.Role,
-		Generation:   launch.Generation,
-		Secret:       secret,
-		PromptAgents: s.promptAgentsList(),
-		Replaces:     replacedSession(c, req.SessionID),
-	})
+	s.registerController(w, r, req)
 }
 
 func (s *server) registration(ctx context.Context, w http.ResponseWriter, r *http.Request, decided func(), m *supervise.Machine,

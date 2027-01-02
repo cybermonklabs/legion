@@ -111,7 +111,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 	if err != nil {
 		return refuse("%v", err)
 	}
-	if serves := cmp.Or(spec.ServesAs, spec.Role); !backend.Runs(serves) && (spec.AgentProgram == "" || !backend.RunsOrdered(serves)) {
+	if serves := cmp.Or(spec.ServesAs, spec.Role); !backend.Runs(serves) && !backend.RunsOrdered(serves) {
 		return refuse("the %s does not run on %s (%s), which runs only %s: %s", spec.Role, Of(spec.Backend), backend.Name, backend.RunsWhat(), backend.Why)
 	}
 	for _, name := range slices.Sorted(maps.Keys(spec.Env)) {

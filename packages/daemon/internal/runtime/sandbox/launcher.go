@@ -119,32 +119,20 @@ func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, 
 func (r *Runtime) podLauncherRead(ctx context.Context, issue, pod string, heads *requestHeads) (runtime.WorkspaceWork, error) {
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
-		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
+		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent)
 	}
 	return r.launcherRead(ctx, issue, pod, session, false, heads)
 }
 
-func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, unasked []claim.Token) error {
-	switch {
-	case len(silent) == 0:
-		err := fmt.Errorf("read %s's workspace: no launcher of pod %s is connected and ready, so the daemon cannot tell yet if the pod has a reader", issue, pod)
-		if len(shims) > 0 {
-			err = fmt.Errorf("%w: %s", err, strings.Join(shims, "; "))
-		}
-		return err
-	case len(shims) == 0 && len(unasked) > 0:
-		names := make([]string, 0, len(unasked))
-		for _, token := range unasked {
-			names = append(names, string(token))
-		}
-		return fmt.Errorf("read %s's workspace: no launcher of pod %s reads a workspace, and the shim of %s in that pod could not be asked, so the daemon cannot tell yet if the pod has a reader",
-			issue, pod, strings.Join(names, ", "))
+func noLauncherRead(issue, pod string, silent []claim.Token) error {
+	if len(silent) == 0 {
+		return fmt.Errorf("read %s's workspace: no launcher of pod %s is connected and ready, so the daemon cannot tell yet if the pod has a reader", issue, pod)
 	}
-	evidence := slices.Clone(shims)
+	evidence := make([]string, 0, len(silent))
 	for _, token := range silent {
 		evidence = append(evidence, fmt.Sprintf("launcher %s of pod %s did not say in its hello that it reads a workspace", token, pod))
 	}
-	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: evidence, ShimRefused: len(shims) > 0}
+	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: evidence}
 }
 
 func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherconn.Session, allHeads bool, heads *requestHeads) (runtime.WorkspaceWork, error) {
@@ -444,16 +432,6 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 
 func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	dir := generationDir(l.spec.Generation)
-	shim := []string{r.tools.Legion, "worker-shim", connectFlag, r.streamURL, "--boot-token-file", dir + "/" + bootTokenKey, "--pod-safety", "--stop-grace", r.terminationGrace.String()}
-	if l.spec.Role != claim.RoleController {
-		shim = append(shim, "--warm-codegraph")
-	}
-	if r.mountsProviders() {
-		shim = append(shim, "--provider-env-dir", ProvidersDir)
-	}
-	if l.enrolls(r) {
-		shim = append(shim, "--agent-secrets-key-dir", AgentSecretsKeyDir, "--pod-token-file", AgentSecretsTokenDir+"/"+AgentSecretsTokenFile, "--"+shimwire.AgentSecretsBinFlag, r.tools.AgentSecrets)
-	}
 	_, values := r.launchEnvironment(l)
 	values = append(values, bootTokenKey+"_FILE="+dir+"/"+bootTokenKey)
 	if l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil {
@@ -464,9 +442,6 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	if task := l.spec.TaskWorktree; task != nil {
 		values = append(values, workspace.TaskWorktreeNameVariable+"="+task.Name, workspace.TaskWorktreeHeadVariable+"="+task.Revision)
-	}
-	if r.captureSessionEvidence && l.runsOMPBridge() {
-		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)
 	}
 	files := maps.Clone(l.secrets)
 	if files == nil {
@@ -499,57 +474,19 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	claudeDir, stateHome := "", launcher.RoleStateHome(string(slot))
 	if l.runsClaude() {
 		claudeDir = rolestart.ClaudeConfigDir(slot)
-		files[claudeMCPFile] = l.claude.mcp
 	}
-	agent := l.agentArgv(r.agent)
-	if l.spec.AgentProgram != "" && !l.runsOMP() {
-		agent = slices.Clone(agentAdapterArgv)
-	}
-	agentArgv := rolestart.StartArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
-		agent, rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation, Claim: string(l.spec.Claim),
 		TaskScope: l.spec.TaskScope,
-		Argv:      append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
+		Argv: rolestart.StartArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
+			l.agentArgv(r.agent), rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals)),
+		Env: values, Files: files, Agent: agentOrder(l, r),
 		GitHubCredential: l.gitHubCredential,
 	}
-	if l.spec.AgentProgram != "" {
-		command.Argv = agentArgv
-		command.Agent = agentOrder(l, r)
-		if l.spec.Role != claim.RoleController {
-			command.Env = append(command.Env, shimwire.WarmCodegraphEnv+"=1")
-		}
-		return command
-	}
-	switch {
-	case l.runsClaude() && l.spec.ResumeSessionFile == "" && l.spec.ResumeSession != "":
-		command.ResumeFile = l.claudeTranscript()
-	case !l.runsCodex():
-		command.ResumeFile = l.spec.ResumeSessionFile
-		if !l.spec.ResumeByAgent {
-			command.ResumeSession = l.spec.ResumeSession
-		}
-	}
-	if l.spec.PrepareTaskPodStart != nil && (command.ResumeSession != "" || command.ResumeFile != "") {
-		command.ID += "-resume"
-	}
-	if l.runsOMP() {
-		command.AgentExecutable = agent[0]
-		if command.ResumeFile != "" {
-			command.ResumeSessionID = l.spec.ResumeSessionID
-		}
+	if l.spec.Role != claim.RoleController {
+		command.Env = append(command.Env, shimwire.WarmCodegraphEnv+"=1")
 	}
 	return command
-}
-
-func (l launch) claudeTranscript() string {
-	dir := l.workspace
-	if task := l.spec.TaskWorktree; task != nil {
-		if taskDir, err := workspace.TaskDir(l.workspace, task.Name); err == nil {
-			dir = taskDir
-		}
-	}
-	return claudelaunch.TranscriptPath(rolestart.ClaudeConfigDir(l.slot()), dir, l.spec.ResumeSession)
 }
 
 func (l launch) checkStartFrame(command shimwire.LauncherStart) error {

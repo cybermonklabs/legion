@@ -40,8 +40,6 @@ type supervisor struct {
 	beforeDecision  func(claim.Token, supervise.Event)
 	claimCall       func(ctx context.Context, call string) (context.Context, context.CancelFunc)
 	finals          pendingFinals
-	streamPassed    func() <-chan struct{}
-	pumping         atomic.Bool
 
 	mu               sync.RWMutex
 	stopped          bool
@@ -478,74 +476,7 @@ func (s *supervisor) drained(token claim.Token, done chan<- struct{}) {
 	m.inbox.mark(done)
 }
 
-func (s *supervision) pump() {
-	for ev := range s.stream.Events() {
-		if mark, ok := ev.(stream.Drained); ok {
-			s.supervisor.drained(mark.Claim, mark.Done)
-			continue
-		}
-		if mark, ok := ev.(stream.Passed); ok {
-			close(mark.Done)
-			continue
-		}
-		if final, ok := ev.(stream.FinalTotals); ok {
-			s.keepFinal(final)
-			continue
-		}
-		mapped, err := superviseEvent(ev)
-		if err != nil {
-			s.log.Error("worker stream: an event no machine can take", "error", err)
-			continue
-		}
-		s.supervisor.post(claimOf(mapped), mapped)
-	}
-}
-
 const keepFinalBound = 30 * time.Second
-
-func (s *supervision) keepFinal(final stream.FinalTotals) {
-	key := record.LaunchKey{Claim: final.Claim, Generation: final.Generation}
-	read := record.LaunchRead{Totals: final.Totals, At: final.ObservedAt, StableSince: final.StableSince}
-	profile := ""
-	if m, ok := s.supervisor.supervisedMachine(final.Claim); ok {
-		profile = m.LaunchProfileAt(final.Generation)
-	}
-	done := s.supervisor.finals.begin(key, read)
-	go func() {
-		if s.writeFinal(final, key, read, profile, done) {
-			s.countLateFinal(key)
-		}
-	}()
-}
-
-func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey, read record.LaunchRead, profile string, done func()) bool {
-	defer done()
-	if s.plan.beforeKeepFinal != nil {
-		s.plan.beforeKeepFinal(final)
-	}
-	ctx, cancel := context.WithTimeout(pg.Worker(s.supervisor.ctx, pg.ClassSupervise), keepFinalBound)
-	defer cancel()
-	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().KeepFinal(ctx, tx, key, read, profile)
-	}); err != nil {
-		s.log.Warn("worker stream: a launch's final totals were not kept, so a step it ended in does not know its counts",
-			"claim", string(final.Claim), "generation", final.Generation, "error", err)
-		return false
-	}
-	return true
-}
-
-func (s *supervision) countLateFinal(key record.LaunchKey) {
-	if s.finalKept == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(pg.Worker(s.supervisor.ctx, pg.ClassFacts), keepFinalBound)
-	defer cancel()
-	if err := store.TransactScoped(ctx, s.supervisor.store.Pool(), "count a late final", treelock.Exclusive(), s.finalKept); err != nil {
-		s.log.Warn("worker stream: the pass triggered by a kept final over this project's late counts failed, so the steps awaiting final totals are not counted yet; a later kept final or the boot retries it",
-			"trigger_claim", string(key.Claim), "trigger_generation", key.Generation, "error", err)
-	}
-}
 
 type pendingFinals struct {
 	mu     sync.Mutex
@@ -639,27 +570,6 @@ func (p *pendingFinals) entryLocked(key record.LaunchKey) *finalWrite {
 
 const streamDrainBound = 5 * time.Second
 
-func (s *supervision) awaitStream(ctx context.Context, token claim.Token) {
-	s.awaitStreamWithin(ctx, token, streamDrainBound)
-}
-
-func (s *supervision) awaitStreamWithin(ctx context.Context, token claim.Token, bound time.Duration) {
-	started := time.Now()
-	done := s.stream.Drain(token)
-	if s.plan.streamWaitBegan != nil {
-		s.plan.streamWaitBegan(token)
-	}
-	timer := time.NewTimer(bound)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-ctx.Done():
-	case <-timer.C:
-		s.log.Warn("supervise: an agent's request waited out its bound for the claim's machine to handle what the stream read before it, and goes on",
-			"claim", token, "waited", time.Since(started).Round(time.Millisecond))
-	}
-}
-
 func (s *supervisor) count() int {
 	return len(s.supervised())
 }
@@ -735,94 +645,6 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 		}
 		return launch.Claim, launch.Generation, launch.Stale, true, nil
 	}
-}
-
-func (s *supervisor) recordTaskScopeEnd(ctx context.Context, token claim.Token, generation uint64, pid int) error {
-	verifier, ok := s.deps.Runtime.(interface {
-		VerifyTaskScopePeer(context.Context, runtime.Locator, int) error
-	})
-	if !ok {
-		return errors.New("the runtime cannot verify the task scope's Unix peer")
-	}
-	ctx = pg.Worker(ctx, pg.ClassSupervise)
-	launches, err := s.store.TaskProcessLaunches(ctx, token, generation)
-	if err != nil {
-		return err
-	}
-	recorded := false
-	for _, launch := range launches {
-		if launch.ProcessLocator == nil || !isOutsideTaskLaunch(launch) {
-			continue
-		}
-		loc := *launch.ProcessLocator
-		if err := verifier.VerifyTaskScopePeer(ctx, loc, pid); err != nil {
-			return err
-		}
-		if err := s.store.RecordTaskScopeEnd(ctx, launch, runtime.Observation{
-			Locator: loc, Kind: runtime.Gone, At: s.deps.Clock.Now(),
-		}); err != nil {
-			return err
-		}
-		recorded = true
-	}
-	if !recorded {
-		return store.ErrTaskCustodyChanged
-	}
-	return nil
-}
-
-func superviseEvent(ev stream.Event) (supervise.Event, error) {
-	switch ev := ev.(type) {
-	case stream.Hello:
-		hello := supervise.StreamHello{Claim: ev.Claim, Generation: ev.Generation, TurnEnds: ev.TurnEnds}
-		if ev.AgentSecrets != nil {
-			hello.AgentSecrets = &supervise.AgentSecretsIdentity{Thumbprint: ev.AgentSecrets.Thumbprint, PodToken: ev.AgentSecrets.PodToken}
-		}
-		return hello, nil
-	case stream.TurnStart:
-		return supervise.StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID}, nil
-	case stream.TurnEnd:
-		return supervise.StreamTurnEnd{Claim: ev.Claim, Number: ev.Number, Generation: ev.Generation}, nil
-	case stream.ToolStep:
-		return supervise.StreamToolStep{Claim: ev.Claim, Tool: ev.Tool, CallID: ev.CallID,
-			ArgsBytes: ev.ArgsBytes, ArgsHash: ev.ArgsHash, End: ev.End, ConnSequence: ev.ConnSequence}, nil
-	case stream.PromptResult:
-		return supervise.StreamPromptResult{Claim: ev.Claim, DeliveryID: ev.DeliveryID, SendID: ev.SendID,
-			AgentInvoked: ev.AgentInvoked, Status: ev.Status, Error: ev.Error, Retryable: ev.Retryable,
-			HTTPStatus: ev.HTTPStatus, Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome,
-			TurnSequence: ev.TurnSequence, Generation: ev.Generation}, nil
-	case stream.LateRefusal:
-		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, SendID: ev.SendID, Error: ev.Error, Outcome: ev.Outcome,
-			Replayed: ev.Replayed, Unanswered: ev.Unanswered, ConnSequence: ev.ConnSequence}, nil
-	case stream.Answered:
-		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model),
-			Generation: ev.Generation, ConnSequence: ev.ConnSequence}, nil
-	case stream.Closed:
-		return supervise.StreamClosed{Claim: ev.Claim}, nil
-	}
-	return nil, fmt.Errorf("worker stream: no supervise event for a %T", ev)
-}
-
-func claimOf(ev supervise.Event) claim.Token {
-	switch ev := ev.(type) {
-	case supervise.StreamHello:
-		return ev.Claim
-	case supervise.StreamTurnStart:
-		return ev.Claim
-	case supervise.StreamTurnEnd:
-		return ev.Claim
-	case supervise.StreamToolStep:
-		return ev.Claim
-	case supervise.StreamPromptResult:
-		return ev.Claim
-	case supervise.StreamLateRefusal:
-		return ev.Claim
-	case supervise.StreamAnswered:
-		return ev.Claim
-	case supervise.StreamClosed:
-		return ev.Claim
-	}
-	return ""
 }
 
 func knownClaims(claims []supervise.Claim, unread map[claim.Token]bool) []runtime.Known {

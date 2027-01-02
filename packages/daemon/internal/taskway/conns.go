@@ -8,8 +8,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 )
+
+// ErrClosed says that the launcher of a run is not connected.
+var ErrClosed = errors.New("the launcher is not connected")
+
+// ErrNoModelTotals says that the count of a run's model calls is not read over its connection.
+var ErrNoModelTotals = errors.New("a launcher does not count the model calls of its agent")
 
 // Run is a claim's run that was ordered with an agent program. A launcher refuses a request that
 // does not name the run it has now.
@@ -33,14 +38,12 @@ type Launcher interface {
 	AgentCompact(ctx context.Context, token claim.Token, podUID string, generation uint64, instructions string) (compacted bool, reason string, err error)
 }
 
-// Conns answers for a claim whose present run was ordered with an agent program, and leaves every
-// other claim to the connections beneath it.
-func Conns(inner runtime.Conns, runs Runs, launcher Launcher) runtime.Conns {
-	return agentConns{inner: inner, runs: runs, launcher: launcher}
+// Conns answers for a claim whose present run was ordered, over the connection of its launcher.
+func Conns(runs Runs, launcher Launcher) runtime.Conns {
+	return agentConns{runs: runs, launcher: launcher}
 }
 
 type agentConns struct {
-	inner    runtime.Conns
 	runs     Runs
 	launcher Launcher
 }
@@ -48,11 +51,11 @@ type agentConns struct {
 func (c agentConns) Conn(token claim.Token) (runtime.Conn, bool) {
 	run, ok := c.runs.AgentRun(token)
 	if !ok {
-		return c.inner.Conn(token)
+		return nil, false
 	}
 	sequence, connected := c.launcher.AgentConnection(token, run.PodUID, run.Generation)
 	if !connected {
-		return c.inner.Conn(token)
+		return nil, false
 	}
 	return agentConn{token: token, run: run, sequence: sequence, launcher: c.launcher}, true
 }
@@ -84,29 +87,13 @@ func (c agentConn) Shutdown(context.Context) error { return c.refusal("shut down
 func (c agentConn) GetState(context.Context) (runtime.ConnState, error) {
 	turn, connected := c.launcher.AgentTurn(c.token, c.run.PodUID, c.run.Generation)
 	if !connected {
-		return runtime.ConnState{}, fmt.Errorf("read whether %s is in a turn: %w", c.token, stream.ErrClosed)
+		return runtime.ConnState{}, fmt.Errorf("read whether %s is in a turn: %w", c.token, ErrClosed)
 	}
 	return runtime.ConnState{IsStreaming: turn != ""}, nil
 }
 
-// ErrLauncherReadsWorkspace marks a read this layer leaves to the launcher of the pod. A caller that
-// has no fall back of its own for ErrShimCannotReadWorkspace reads it to ask the launcher instead.
-var ErrLauncherReadsWorkspace = errors.New("the launcher of this run reads its pod's workspace")
-
-func (c agentConn) workspaceRefusal() error {
-	return fmt.Errorf("%w: %w of %s", runtime.ErrShimCannotReadWorkspace, ErrLauncherReadsWorkspace, c.token)
-}
-
-func (c agentConn) WorkspaceWork(context.Context, string, time.Duration, []string) (runtime.WorkspaceWork, error) {
-	return runtime.WorkspaceWork{}, c.workspaceRefusal()
-}
-
-func (c agentConn) ReadUnpushed(context.Context, runtime.UnpushedRead, time.Duration) (runtime.UnpushedWork, error) {
-	return runtime.UnpushedWork{}, c.workspaceRefusal()
-}
-
 func (c agentConn) ModelTotals(context.Context) (runtime.LaunchTotals, error) {
-	return runtime.LaunchTotals{Generation: c.run.Generation}, fmt.Errorf("read the model totals of %s: %w", c.token, stream.ErrNoModelTotals)
+	return runtime.LaunchTotals{Generation: c.run.Generation}, fmt.Errorf("read the model totals of %s: %w", c.token, ErrNoModelTotals)
 }
 
 func (c agentConn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error {

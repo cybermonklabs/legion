@@ -49,7 +49,6 @@ type Options struct {
 	ConsumerLag          func(ctx context.Context) []intake.ConsumerLag
 	Intake               GiveUps
 	Supervisor           Supervisor
-	AwaitStream          func(ctx context.Context, token claim.Token)
 	PodUpdateRounds      func() PodUpdateRounds
 	RequestPodUpdate     func(ctx context.Context, issue string) (PodUpdateResponse, error)
 	DeleteIssuePod       func(ctx context.Context, issue, end string) (pod string, err error)
@@ -145,7 +144,6 @@ type server struct {
 	consumerLag          func(ctx context.Context) []intake.ConsumerLag
 	giveUps              GiveUps
 	supervisor           Supervisor
-	awaitStream          func(ctx context.Context, token claim.Token)
 	podUpdateRounds      func() PodUpdateRounds
 	requestPodUpdate     func(ctx context.Context, issue string) (PodUpdateResponse, error)
 	deletePodOf          func(ctx context.Context, issue, end string) (pod string, err error)
@@ -256,7 +254,6 @@ func newServer(opts Options) *server {
 		consumerLag:          opts.ConsumerLag,
 		giveUps:              opts.Intake,
 		supervisor:           opts.Supervisor,
-		awaitStream:          opts.AwaitStream,
 		podUpdateRounds:      opts.PodUpdateRounds,
 		requestPodUpdate:     opts.RequestPodUpdate,
 		deletePodOf:          opts.DeleteIssuePod,
@@ -348,7 +345,6 @@ func newServer(opts Options) *server {
 		s.decisions = NewRouteDecisions()
 	}
 
-	completion.waitForRequester = s.waitForRequester
 	s.reportCompletion = completion
 	return s
 }
@@ -377,23 +373,9 @@ func (s *server) routes() []route {
 		{"GET /readyz", s.readyz},
 
 		{"POST /legion/v1/claims/register", s.register},
-		{"POST /legion/v1/claims/ready", s.ready},
-		{"POST /legion/v1/claims/ready-for-update", s.readyForUpdate},
-		{"POST /legion/v1/claims/exit", s.exit},
-		{"POST /legion/v1/claims/turn-outcome", s.turnOutcome},
-		{"POST /legion/v1/claims/activity", s.activity},
-		{"POST /legion/v1/claims/owed", s.claimOwed},
-		{"POST /legion/v1/claims/task", s.claimTask},
-		{"POST /legion/v1/claims/wait", s.wait},
-		{"POST /legion/v1/claims/wait-news", s.waitNews},
-		{"POST /legion/v1/claims/release-records", s.removedReleaseRecordsRoute},
-		{"POST /legion/v1/repositories/visibility", s.removedVisibilityRoute},
 		{"POST /legion/v1/grants", s.grant},
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},
-		{"POST /legion/v1/controller/notice", s.controllerNoticeRead},
-		{"POST /legion/v1/handoff/complete", s.handoffComplete},
-		{"POST /legion/v1/reviews/submit", s.submitReview},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST " + issueRetryPath, s.retryIssues},
 		{"POST " + issuePodDeletePath, s.deleteIssuePod},
@@ -402,25 +384,6 @@ func (s *server) routes() []route {
 		{"POST " + cancelTurnPath, s.claimCancelTurn},
 		{"POST /legion/v1/agents/stop", s.stopAgent},
 		{"POST /legion/v1/agents/retry", s.retryAgent},
-		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},
-		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
-		{"POST /legion/v1/gates/register", s.removedGateRoute},
-		{"POST /legion/v1/plans/register", s.byProof(s.registerPlan)},
-		{"POST " + taskTakePath, s.byProof(s.takeTask)},
-		{"POST /legion/v1/tasks/stop", s.removedTaskStopRoute},
-		{"POST /legion/v1/phase/backward", s.phaseBackward},
-		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
-		{"POST /legion/v1/escalations", s.escalate},
-		{"POST /legion/v1/stall/stopped", s.stallStopped},
-		{"POST /legion/v1/signoff", s.signOff},
-		{"POST /legion/v1/roots/close", s.byProof(s.closeRoot)},
-		{"POST /legion/v1/defects/report", s.reportDefect},
-		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
-		{"POST /legion/v1/children/park", s.removedChildRoute},
-		{"POST /legion/v1/issues/status", s.removedStatusRoute},
-		{"POST /legion/v1/waves/release", s.removedWaveReleaseRoute},
-		{"POST /legion/v1/children/rerun", s.removedChildRerunRoute},
-		{"POST /legion/v1/reviews/assign", s.reviewAssign},
 		{"POST /legion/v1/intake/replay", s.intakeReplay},
 		{"POST /legion/v1/intake/discard", s.intakeDiscard},
 		{"POST /legion/v1/project/pause", s.projectPause},
@@ -431,13 +394,9 @@ func (s *server) routes() []route {
 
 		{"POST /legion/v1/operator/claims", s.operator(s.spawn)},
 		{"GET /legion/v1/operator/claims", s.operator(s.list)},
-		{"POST /legion/v1/operator/claims/{token}/deliver", s.operator(s.claimRequest("deliver", s.deliverEvent, s.startedStatus))},
-		{"POST /legion/v1/operator/claims/{token}/suspend", s.removedSuspensionRoute},
-		{"POST /legion/v1/operator/claims/{token}/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/operator/claims/{token}/stop", s.operator(s.claimRequest("stop", stopEvent, s.answeredStatus))},
 		{"POST /legion/v1/operator/claims/{token}/retry", s.operator(s.retryClaim)},
 		{"POST /legion/v1/operator/claims/{token}/compact", s.operator(s.compactClaim)},
-		{"POST /legion/v1/operator/claims/{token}/forget-session", s.removedSuspensionRoute},
 		{"POST /legion/v1/operator/claims/{token}/release-names", s.operator(s.releaseNames)},
 		{"POST /legion/v1/operator/claims/{token}/close", s.operator(s.closeTree)},
 		{"POST /legion/v1/operator/intake/replay", s.operator(s.operatorIntakeReplay)},

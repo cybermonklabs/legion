@@ -80,15 +80,7 @@ func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*
 		p.launcherOnly = true
 		return p, nil
 	}
-	if command.Agent != nil {
-		p.overACP, p.agent = true, agent
-		return p, nil
-	}
-	shim, err := m.cfg.ownExecutable()
-	if err != nil {
-		return nil, fmt.Errorf("read the launcher's own executable, which a role's shim runs: %v", err)
-	}
-	p.shim, p.agent = shim, agent
+	p.overACP, p.agent = true, agent
 	return p, nil
 }
 

@@ -201,7 +201,6 @@ type Options struct {
 	GitHubRepositoryCredential               appauth.RepositoryCredential
 	ControllerCredential                     runtime.ControllerCredential
 	GitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
-	Conns                                    runtime.Conns
 	LaunchersClosed                          <-chan struct{}
 	AgentRuns                                launcherconn.AgentRuns
 	RepositoryCache                          RepositoryCache

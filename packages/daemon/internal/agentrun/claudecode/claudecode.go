@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
-	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
@@ -162,10 +161,7 @@ func (c *Claude) Busy() bool {
 
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
-	env := slices.DeleteFunc(slices.Clone(c.settings.Environment), func(entry string) bool {
-		return strings.HasPrefix(entry, claudebridge.InboxVariable+"=")
-	})
-	env = append(env, claudelaunch.Environment(c.settings.ConfigDir)...)
+	env := append(slices.Clone(c.settings.Environment), claudelaunch.Environment(c.settings.ConfigDir)...)
 	return agentrun.Command{
 		Argv: c.settings.Adapter,
 		Environment: append(env,

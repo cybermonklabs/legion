@@ -245,9 +245,6 @@ func (k *claudeKeeper) newWorkspace(parent context.Context, env []string, log io
 
 func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string, log io.Writer) (*claudeKeeper, error) {
 	order := command.Agent
-	if order == nil {
-		return newClaudeKeeper(env, command.ResumeFile, clientURL, log)
-	}
 	if order.Program != shimwire.AgentProgramClaudeCode {
 		return nil, nil // The other programs have no file of Claude Code to keep.
 	}
@@ -274,15 +271,6 @@ func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string,
 	k.nameTranscript(claudelaunch.TranscriptPath(k.configDir, claudelaunch.Resolved(order.Directory), k.session))
 	k.ordered = true
 	return k, nil
-}
-
-func claudeResumeInWorkspace(command shimwire.LauncherStart, env []string) string {
-	session, configDir, dir := shimwire.EnvValue(env, claudelaunch.SessionVariable), shimwire.EnvValue(env, "CLAUDE_CONFIG_DIR"), shimwire.EnvValue(env, "LEGION_WORKSPACE")
-	if command.Agent != nil || command.ResumeFile == "" || session == "" || configDir == "" || dir == "" ||
-		command.ResumeFile != claudelaunch.TranscriptPath(configDir, dir, session) {
-		return command.ResumeFile
-	}
-	return claudelaunch.TranscriptPath(configDir, claudelaunch.Resolved(dir), session)
 }
 
 func (k *claudeKeeper) keep(session string) {

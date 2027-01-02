@@ -19,14 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// GrantRequest asks for a grant of a claim (all four fields), of the controller's registered session
-// (SessionID and Secret), of the controller by the secret that it was started with (Secret alone), or of
+// GrantRequest asks for a grant of the controller's registered session (SessionID and Secret), of the controller by the secret that it was started with (Secret alone), or of
 // the operator, whose bearer is in the header (none).
 type GrantRequest struct {
 	SessionID string `json:"sessionId"`
 	Secret    string `json:"secret"`
-	Tree      string `json:"tree"`
-	Issue     string `json:"issue"`
 }
 
 type GrantResponse struct {
@@ -68,10 +65,6 @@ func (s *server) grant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case req.Tree != "" || req.Issue != "":
-		if s.requireFailureFields(w, r, field{"sessionId", req.SessionID}, field{"secret", req.Secret}, field{"tree", req.Tree}, field{"issue", req.Issue}) {
-			s.claimGrant(w, r, req)
-		}
 	case req.SessionID == "" && req.Secret != "":
 		s.controllerStartGrant(w, r, req.Secret)
 	case req.SessionID != "" || req.Secret != "":
@@ -84,24 +77,6 @@ func (s *server) grant(w http.ResponseWriter, r *http.Request) {
 		grant, err := s.grants.MintOperatorController(0)
 		s.writeControllerGrant(w, r, grant, err)
 	}
-}
-
-func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantRequest) {
-	machine, c, authenticated, err := s.claimForGrant(r.Context(), req.SessionID, req.Secret, req.Tree, req.Issue)
-	if err != nil {
-		s.logRequestFailure(r, err, "api: list claims to mint grant")
-		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
-		return
-	}
-	if !authenticated {
-		s.writeFailure(w, r, http.StatusForbidden, "INVALID_SESSION_SECRET", claim.InvalidSecret.Message)
-		return
-	}
-	grant, ok := s.mintFor(w, r, machine, c)
-	if !ok {
-		return
-	}
-	s.writeAnswer(w, r, AnswerGrant, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
 }
 
 func (s *server) mintFor(w http.ResponseWriter, r *http.Request, machine *supervise.Machine, c supervise.Claim) (credential.Grant, bool) {
@@ -242,30 +217,12 @@ func lingerKeeps(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 	return err == nil && slices.Contains(workers, token), err
 }
 
-func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, issue string) (*supervise.Machine, supervise.Claim, bool, error) {
-	current, found, err := s.supervisor.GrantClaim(ctx, issue, tree, sessionID)
-	if err != nil || !found {
-		return nil, supervise.Claim{}, false, err
-	}
-	m, held, ok := s.authenticated(current.Token, secret)
-	return m, held, ok, nil
-}
-
 func (s *server) grantIdentityCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	var id GrantRequest
 	if json.Unmarshal(body, &id) != nil {
 		return false
 	}
 	switch {
-	case id.Tree != "" || id.Issue != "":
-		if id.SessionID == "" || id.Secret == "" {
-			return false
-		}
-		_, held, authenticated, err := s.claimForGrant(r.Context(), id.SessionID, id.Secret, id.Tree, id.Issue)
-		if err != nil || !authenticated {
-			return false
-		}
-		return s.refuseIfStaleClaimFailure(w, r, held)
 	case id.SessionID != "" || id.Secret != "":
 		return s.refuseIfStaleControllerSession(w, r, id.SessionID, id.Secret)
 	default:

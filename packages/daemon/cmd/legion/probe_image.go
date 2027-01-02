@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -225,7 +224,7 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		environ = podsafety.Apply(environ)
 	}
 	if f.providerEnvDir != "" {
-		providerEnv, err := shim.ReadProviderEnv(f.providerEnvDir, os.LookupEnv)
+		providerEnv, err := launcher.ReadProviderEnv(f.providerEnvDir, os.LookupEnv)
 		if err != nil {
 			fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
 			return 1
