@@ -43,6 +43,25 @@ export const EXIT = {
 };
 const RESERVE = 4 * 1024 ** 3;
 
+// Bounds that keep a cold prepare within R16's 5 minutes (300 s from the start of the pod step). The base of HEAD, the
+// case R16 names, is tried first and needs no fetch; an older candidate's commit may need one.
+// - FETCH_TIMEOUT_MS: one `git fetch` of one commit. A fetch of one commit from GitHub takes a few seconds; 20 s cuts a
+//   hung connection.
+// - FETCH_BUDGET_MS: all fetches of one prepare together. Past 40 s, a candidate whose commit the checkout lacks is
+//   refused as commit-missing, with no fetch.
+// - LOCK_WAIT_S: the wait for the repository's store lock, which another prepare in this pod holds while it downloads
+//   and installs its base. 120 s; the store's copy, the sync and the reads of the lists, the metadata server and the
+//   indexes take the rest of the 300 s.
+// CODEGRAPH_BASES_FETCH_TIMEOUT_MS, CODEGRAPH_BASES_FETCH_BUDGET_MS and CODEGRAPH_BASES_LOCK_WAIT_S replace them (tests).
+const FETCH_TIMEOUT_MS = 20_000;
+const FETCH_BUDGET_MS = 40_000;
+const LOCK_WAIT_S = 120;
+
+function bound(value, fallback) {
+  const n = Number(value);
+  return value !== undefined && value !== "" && Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
 // CodeGraph 1.6.4's .gitignore for its directory (directory.js GITIGNORE_CONTENT).
 export const GITIGNORE = `# CodeGraph data files — local to each machine, not for committing.
 # Ignore everything in .codegraph/ except this file itself, so transient
@@ -125,14 +144,45 @@ function git(root, args, options = {}) {
   });
 }
 
-// Whether commit is an ancestor of HEAD, fetching it from origin once when the checkout lacks it.
-function isAncestor(root, commit) {
-  let result = git(root, ["merge-base", "--is-ancestor", commit, "HEAD"]);
+// A fetcher of base commits for the checkout at root: fetch(commit) is whether the checkout holds commit, after at most
+// one `git fetch` from origin within the per-fetch bound and what is left of the budget.
+function fetcher(root, env) {
+  const timeout = bound(env.CODEGRAPH_BASES_FETCH_TIMEOUT_MS, FETCH_TIMEOUT_MS);
+  let left = bound(env.CODEGRAPH_BASES_FETCH_BUDGET_MS, FETCH_BUDGET_MS);
+  return (commit) => {
+    if (hasCommit(root, commit)) return true;
+    if (left <= 0) return false;
+    const started = Date.now();
+    // No pipes: a child of git that outlives a killed fetch then holds none of ours open.
+    spawnSync(
+      "git",
+      ["-C", root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit],
+      { stdio: "ignore", timeout: Math.min(timeout, left), killSignal: "SIGKILL" }
+    );
+    left -= Date.now() - started;
+    return hasCommit(root, commit);
+  };
+}
+
+// Whether commit is an ancestor of HEAD, fetching it when the checkout lacks it.
+function isAncestor(root, commit, fetch) {
+  const result = git(root, ["merge-base", "--is-ancestor", commit, "HEAD"]);
   if (result.status === 0) return true;
-  if (result.status === 1) return false;
-  git(root, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit]);
-  result = git(root, ["merge-base", "--is-ancestor", commit, "HEAD"]);
-  return result.status === 0;
+  if (result.status === 1 || !fetch(commit)) return false;
+  return git(root, ["merge-base", "--is-ancestor", commit, "HEAD"]).status === 0;
+}
+
+// The order to try candidates (newest first): those whose commit is HEAD, with no ancestry test and no fetch; then
+// each whose commit is an ancestor of HEAD, tested only when the ones before it have failed; then the others.
+function* tryOrder(list, head, root, fetch) {
+  yield* list.filter((c) => c.entry.commit === head);
+  const others = [];
+  for (const c of list) {
+    if (c.entry.commit === head) continue;
+    if (isAncestor(root, c.entry.commit, fetch)) yield c;
+    else others.push(c);
+  }
+  yield* others;
 }
 
 function hasCommit(root, commit) {
@@ -273,9 +323,8 @@ function storedMatches(base, entry, bucket) {
 // The candidates newest first, one per generation, each with its sources in the order to try them: the store's base
 // when its record matches the selected entry (the first bucket's, regional first, that lists the generation), then the
 // generation's entry in each bucket that lists it, regional first. An object failure in one source moves on to the
-// next. A generation that a readable index withdraws is no candidate. Those whose commit is an ancestor of HEAD come
-// before the others.
-async function candidates({ backend, order, repo, repositoryId, engineHash, repoDir, root }) {
+// next. A generation that a readable index withdraws is no candidate. tryOrder puts them in the order to try.
+async function candidates({ backend, order, repo, repositoryId, engineHash, repoDir }) {
   const name = indexName(repo, repositoryId, engineHash);
   const indexes = [];
   for (const o of order) {
@@ -315,15 +364,11 @@ async function candidates({ backend, order, repo, repositoryId, engineHash, repo
         sources: [{ kind: "store", base, bucket: base.bucket, region: null, entry: base.entry }],
       });
   }
-  const all = [...byGeneration.values()].sort(
+  return [...byGeneration.values()].sort(
     (a, b) =>
       (b.entry.runSequence ?? 0) - (a.entry.runSequence ?? 0) ||
       Date.parse(b.entry.created) - Date.parse(a.entry.created)
   );
-  const ancestors = [];
-  const others = [];
-  for (const c of all) (isAncestor(root, c.entry.commit) ? ancestors : others).push(c);
-  return [...ancestors, ...others];
 }
 
 function acquireWriteHolder(indexDir) {
@@ -466,104 +511,100 @@ export async function prepare(dir, env = process.env) {
     const repoDir = repositoryDir(root, engine.hash, where.repo, where.repositoryId);
     const refused = [];
     receipt.refused = refused;
-    return await withLock(path.join(repoDir, ".lock"), async () => {
-      const list = await t.step("select", () =>
-        candidates({
-          backend,
-          order,
-          repo: where.repo,
-          repositoryId: where.repositoryId,
-          engineHash: engine.hash,
-          repoDir,
-          root: where.root,
-        })
-      );
-      if (list.length === 0) return { ...receipt, state: "base-missing", timesMs: t.total() };
-      for (const c of list) {
-        if (!hasCommit(where.root, c.entry.commit))
-          git(where.root, [
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "origin",
-            c.entry.commit,
-          ]);
-        if (!hasCommit(where.root, c.entry.commit)) {
-          refused.push({ generation: c.generation, reason: "commit-missing" });
-          continue;
-        }
-        for (const s of c.sources) {
-          const reserve = env.CODEGRAPH_BASES_RESERVE_BYTES
-            ? Number(env.CODEGRAPH_BASES_RESERVE_BYTES)
-            : RESERVE;
-          const need = s.entry.raw.size + reserve;
-          const volumes = s.kind === "store" ? [where.root] : [where.root, repoDir];
-          if (volumes.some((v) => freeBytes(v) < need))
-            return { ...receipt, state: "disk-low", needBytes: need, timesMs: t.total() };
-          try {
-            const stored =
-              s.kind === "store"
-                ? s.base
-                : await t.step("download", () =>
-                    download({
-                      backend,
-                      bucket: s.bucket,
-                      repo: where.repo,
-                      engineHash: engine.hash,
-                      entry: s.entry,
-                      repoDir,
-                    })
-                  );
-            const names = objectNames(where.repo, where.repositoryId, engine.hash, c.generation);
-            const ready = await install({
-              c,
-              where: stored,
-              env,
-              t,
-              root: where.root,
-              indexDir: where.indexDir,
-              finish: (fields) => {
-                Object.assign(receipt, {
-                  state: "ready",
-                  source: s.kind,
-                  bucket: s.bucket,
-                  region: s.region,
-                  object: names.database,
-                  objectGeneration: s.entry.database.objectGeneration,
-                  compressedSha256: s.entry.database.sha256,
-                  rawSha256: s.entry.raw.sha256,
-                  rawSize: s.entry.raw.size,
-                  generation: c.generation,
-                  baseCommit: c.entry.commit,
-                  ...fields,
-                });
-                receipt.timesMs = t.total();
-                return receipt;
-              },
-            });
-            retainNewest(repoDir, { protect: [c.generation] });
-            return ready;
-          } catch (error) {
-            if (!(error instanceof Outcome)) throw error;
-            if (error.state !== "refused")
-              return { ...receipt, state: error.state, ...error.fields, timesMs: t.total() };
-            refused.push({
-              generation: c.generation,
-              source: s.kind,
-              bucket: s.bucket,
-              ...error.fields,
-            });
+    const lockWait = bound(env.CODEGRAPH_BASES_LOCK_WAIT_S, LOCK_WAIT_S);
+    return await withLock(
+      path.join(repoDir, ".lock"),
+      async () => {
+        const list = await t.step("select", () =>
+          candidates({
+            backend,
+            order,
+            repo: where.repo,
+            repositoryId: where.repositoryId,
+            engineHash: engine.hash,
+            repoDir,
+          })
+        );
+        if (list.length === 0) return { ...receipt, state: "base-missing", timesMs: t.total() };
+        const fetch = fetcher(where.root, env);
+        for (const c of tryOrder(list, head, where.root, fetch)) {
+          if (!fetch(c.entry.commit)) {
+            refused.push({ generation: c.generation, reason: "commit-missing" });
+            continue;
+          }
+          for (const s of c.sources) {
+            const reserve = env.CODEGRAPH_BASES_RESERVE_BYTES
+              ? Number(env.CODEGRAPH_BASES_RESERVE_BYTES)
+              : RESERVE;
+            const need = s.entry.raw.size + reserve;
+            const volumes = s.kind === "store" ? [where.root] : [where.root, repoDir];
+            if (volumes.some((v) => freeBytes(v) < need))
+              return { ...receipt, state: "disk-low", needBytes: need, timesMs: t.total() };
+            try {
+              const stored =
+                s.kind === "store"
+                  ? s.base
+                  : await t.step("download", () =>
+                      download({
+                        backend,
+                        bucket: s.bucket,
+                        repo: where.repo,
+                        engineHash: engine.hash,
+                        entry: s.entry,
+                        repoDir,
+                      })
+                    );
+              const names = objectNames(where.repo, where.repositoryId, engine.hash, c.generation);
+              const ready = await install({
+                c,
+                where: stored,
+                env,
+                t,
+                root: where.root,
+                indexDir: where.indexDir,
+                finish: (fields) => {
+                  Object.assign(receipt, {
+                    state: "ready",
+                    source: s.kind,
+                    bucket: s.bucket,
+                    region: s.region,
+                    object: names.database,
+                    objectGeneration: s.entry.database.objectGeneration,
+                    compressedSha256: s.entry.database.sha256,
+                    rawSha256: s.entry.raw.sha256,
+                    rawSize: s.entry.raw.size,
+                    generation: c.generation,
+                    baseCommit: c.entry.commit,
+                    ...fields,
+                  });
+                  receipt.timesMs = t.total();
+                  return receipt;
+                },
+              });
+              retainNewest(repoDir, { protect: [c.generation] });
+              return ready;
+            } catch (error) {
+              if (!(error instanceof Outcome)) throw error;
+              if (error.state !== "refused")
+                return { ...receipt, state: error.state, ...error.fields, timesMs: t.total() };
+              refused.push({
+                generation: c.generation,
+                source: s.kind,
+                bucket: s.bucket,
+                ...error.fields,
+              });
+            }
           }
         }
-      }
-      return {
-        ...receipt,
-        state: "check-failed",
-        reason: "no candidate passed its digest checks",
-        timesMs: t.total(),
-      };
-    });
+        return {
+          ...receipt,
+          state: "check-failed",
+          reason: "no candidate passed its digest checks",
+          timesMs: t.total(),
+        };
+      },
+      { waitSeconds: lockWait }
+    );
   } catch (error) {
     return {
       ...receipt,
