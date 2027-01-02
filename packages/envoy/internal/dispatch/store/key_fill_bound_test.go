@@ -315,6 +315,10 @@ func slowFirstRun(t *testing.T, database *Store, table, when string) {
 		begin
 			if not exists (select from pg_locks where locktype = 'advisory' and pid = pg_backend_pid() and objid = %[1]d) then
 				perform pg_advisory_lock_shared(%[1]d), nextval('slow_first_runs');
+				if current_setting('statement_timeout')::interval > interval '0'
+					and current_setting('statement_timeout')::interval < current_setting('transaction_timeout')::interval then
+					raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+				end if;
 				perform pg_sleep(%[2]f);
 			end if;
 			return new;

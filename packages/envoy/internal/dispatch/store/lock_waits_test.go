@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -264,9 +265,13 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 // prepared: ExecLockWait and a LockBatch's QueueLockWait sent through SendBatch. A write phase
 // queues two table-naming locks in the same lifted part, whose prepares both outwait the default
 // before either lock executes. An advisory wait before a row-lock wait does not protect that
-// row-lock's prepare until its own lift ends the unlifted part. The session-level row names no
-// relation and waits behind an advisory lock instead. Each wait answers nil, both write-phase
-// rows are locked afterwards, and the bound afterwards is the role's default.
+// row-lock's prepare until its own lift ends the unlifted part. The session-level rows name no
+// relation and wait behind an advisory lock instead. Each connection first runs once, with the
+// default off (testdb.Warm), the statements it sends under the default other than a waiter's
+// lock, among them the lift that a session-level wait sends before its lock; a new connection
+// runs the query that records its default once with the default off before it records it. Each
+// wait answers nil, both write-phase rows are locked afterwards, and the bound afterwards is the
+// role's default.
 //
 //nolint:paralleltest // every statement of each row runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
@@ -281,7 +286,15 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 		t.Fatalf("create the tables the holders lock: %v", err)
 	}
 	setLockWaitRoleDefault(t, s, lockWaitRoleDefault)
-	opened, err := pgxpool.NewWithConfig(ctx, s.Pool.Config())
+	atDefault := s.Pool.Config()
+	connected := atDefault.ConnConfig.AfterConnect
+	atDefault.ConnConfig.AfterConnect = func(ctx context.Context, conn *pgconn.PgConn) error {
+		if _, err := conn.Exec(ctx, "set statement_timeout = 0; "+RecordDefaultStatementTimeoutQuery+"; reset statement_timeout").ReadAll(); err != nil {
+			return err
+		}
+		return connected(ctx, conn)
+	}
+	opened, err := pgxpool.NewWithConfig(ctx, atDefault)
 	if err != nil {
 		t.Fatalf("open a pool at the role's default: %v", err)
 	}
@@ -381,16 +394,16 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			}
 			t.Cleanup(opened.Close)
 			waiting := lockWaitConnection(t, NewPool(opened))
-			testdb.Warm(t, holding, func(_ context.Context, tx pgx.Tx) error {
-				lockWaitQueued(t, tx, 0)
-				return nil
-			})
-			testdb.Warm(t, waiting, warmHelpers)
-			holder := beginLockWaitSide(t, holding, "hold the table")
 			hold := row.hold
 			if hold == nil {
 				hold = holdTable
 			}
+			testdb.Warm(t, holding, func(ctx context.Context, tx pgx.Tx) error {
+				lockWaitQueued(t, tx, 0)
+				return hold(ctx, tx)
+			})
+			testdb.Warm(t, waiting, warmHelpers)
+			holder := beginLockWaitSide(t, holding, "hold the table")
 			if err := hold(ctx, holder); err != nil {
 				t.Fatalf("hold the table: %v", err)
 			}
@@ -409,6 +422,7 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 	const sessionLock = `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext('dispatch-test-session-wait'))`
 	for _, row := range []struct {
 		name, hold, letGo, unlock string
+		ready                     func(context.Context, pgx.Tx) error
 		wait                      func(context.Context, *pgx.Conn) error
 	}{
 		{
@@ -421,14 +435,32 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			name: "a meaning graph build's session lock (readyMeaningGraphBuildSession)", hold: fmt.Sprintf(`select pg_advisory_lock(%d)`, MeaningGraphBuildsKey),
 			letGo:  fmt.Sprintf(`select pg_advisory_unlock(%d)`, MeaningGraphBuildsKey),
 			unlock: fmt.Sprintf(`select pg_advisory_unlock_shared(%d)`, MeaningGraphBuildsKey),
-			wait:   readyMeaningGraphBuildSession,
+			ready: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, indexBuildSession, IndexBuildApplication)
+				return err
+			},
+			wait: readyMeaningGraphBuildSession,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			holding, waiting := lockWaitConnection(t, slow), lockWaitConnection(t, slow)
-			testdb.Warm(t, holding, func(_ context.Context, tx pgx.Tx) error {
+			testdb.Warm(t, holding, func(ctx context.Context, tx pgx.Tx) error {
 				lockWaitQueued(t, tx, 0)
-				return nil
+				if _, err := tx.Exec(ctx, row.hold); err != nil {
+					return err
+				}
+				return tx.QueryRow(ctx, row.letGo).Scan(new(bool))
+			})
+			testdb.Warm(t, waiting, func(ctx context.Context, tx pgx.Tx) error {
+				if err := warmHelpers(ctx, tx); err != nil {
+					return err
+				}
+				if row.ready != nil {
+					if err := row.ready(ctx, tx); err != nil {
+						return err
+					}
+				}
+				return tx.QueryRow(ctx, row.unlock).Scan(new(bool))
 			})
 			holder := beginLockWaitSide(t, holding, "hold the advisory lock")
 			if _, err := holder.Exec(ctx, row.hold); err != nil {
@@ -481,10 +513,14 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 	}
 	t.Run("two lock waits of a write phase (WriteBatch.QueueLockWait)", func(t *testing.T) {
 		holdingFirst, holdingSecond, waiting := lockWaitConnection(t, slow), lockWaitConnection(t, slow), lockWaitConnection(t, slow)
-		for _, holding := range []*pgxpool.Conn{holdingFirst, holdingSecond} {
-			testdb.Warm(t, holding, func(_ context.Context, tx pgx.Tx) error {
+		holdSecond := func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `lock table lock_wait_prepare_second in access exclusive mode`)
+			return err
+		}
+		for holding, hold := range map[*pgxpool.Conn]func(context.Context, pgx.Tx) error{holdingFirst: holdTable, holdingSecond: holdSecond} {
+			testdb.Warm(t, holding, func(ctx context.Context, tx pgx.Tx) error {
 				lockWaitQueued(t, tx, 0)
-				return nil
+				return hold(ctx, tx)
 			})
 		}
 		testdb.Warm(t, waiting, warmHelpers)
@@ -493,7 +529,7 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			t.Fatalf("hold the first table: %v", err)
 		}
 		second := beginLockWaitSide(t, holdingSecond, "hold the second table")
-		if _, err := second.Exec(ctx, `lock table lock_wait_prepare_second in access exclusive mode`); err != nil {
+		if err := holdSecond(ctx, second); err != nil {
 			t.Fatalf("hold the second table: %v", err)
 		}
 		waiter := beginLockWaitSide(t, waiting, "wait")
