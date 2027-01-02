@@ -283,7 +283,7 @@ func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 		t.Fatalf("%s holds no spec document", under)
 	}
 	rootOf := func(login string) string {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/spec-form", nil, login)
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"/spec-form", nil, login)
 		if read.Code != http.StatusOK {
 			t.Fatalf("GET the spec form of %s as %s: %d %s", document, login, read.Code, read.Body.String())
 		}
@@ -322,7 +322,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 	}
 	testserver.AwaitSettled(t, f.Rig.Database, document)
 	read := func(login string) (documents.SpecFormReadForTest, string) {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/spec-form", nil, login)
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"/spec-form", nil, login)
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET the spec form of %s as %s: %d %s", document, login, response.Code, response.Body.String())
 		}
@@ -622,7 +622,7 @@ func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 		login string
 		sees  bool
 	}{{apitest.SightControl, true}, {apitest.SightOutsider, false}} {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+requested.PrimaryArtifactID+"/spec-form", nil, asked.login)
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+requested.PrimaryArtifactID+"/spec-form", nil, asked.login)
 		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+requested.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
 		for _, answer := range []struct {
 			what     string
@@ -672,7 +672,7 @@ func TestAHiddenTermLineDefinitionIsNamedNowhere(t *testing.T) {
 		login string
 		sees  bool
 	}{{apitest.SightControl, true}, {apitest.SightOutsider, false}} {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+glossary.PrimaryArtifactID+"/spec-form", nil, asked.login)
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+glossary.PrimaryArtifactID+"/spec-form", nil, asked.login)
 		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+glossary.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
 		for _, answer := range []struct {
 			what     string
