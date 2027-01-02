@@ -73,6 +73,10 @@ func holdsMoreThanItsFirst(nodes []*Node) bool {
 }
 
 func (r *renderer) keepingLiterals(textblock string, nodes []*Node, prefix string, opensLine bool, write func(nodes []*Node)) {
+	if !slices.ContainsFunc(nodes, holdsLiteralLineBreak) {
+		write(nodes)
+		return
+	}
 	from := r.b.Len()
 	nodes = codeOpeningNoFence(nodes, opensLine)
 	write(nodes)
@@ -88,6 +92,13 @@ func (r *renderer) keepingLiterals(textblock string, nodes []*Node, prefix strin
 			return
 		}
 	}
+}
+
+func holdsLiteralLineBreak(node *Node) bool {
+	if node.Type == "html" {
+		return strings.Contains(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
+	}
+	return strings.Contains(node.Text, "\n") && isCodeText(node)
 }
 
 func lineOpensNoBlock(line string) bool {

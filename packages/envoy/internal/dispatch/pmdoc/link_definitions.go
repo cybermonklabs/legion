@@ -195,7 +195,7 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 		return read, err
 	}
 	root.SetAttribute(linesAfterTextAttr, linesAfterText(uses.definitions, source))
-	settleDefinitions(uses.definitions, source, func(definition *ast.LinkReferenceDefinition) bool { return spelled[definition] })
+	settleDefinitions(root, uses.definitions, source, func(definition *ast.LinkReferenceDefinition) bool { return spelled[definition] })
 	return read, nil
 }
 
@@ -258,7 +258,10 @@ func (u definitionUses) spelledInline() map[*ast.LinkReferenceDefinition]bool {
 	return spelled
 }
 
-func settleDefinitions(definitions []*ast.LinkReferenceDefinition, source []byte, spelled func(*ast.LinkReferenceDefinition) bool) {
+func settleDefinitions(root ast.Node, definitions []*ast.LinkReferenceDefinition, source []byte, spelled func(*ast.LinkReferenceDefinition) bool) {
+	if len(definitions) > 0 {
+		settleOpenFences(root, source)
+	}
 	for _, definition := range definitions {
 		if spelled(definition) {
 			definition.Parent().RemoveChild(definition.Parent(), definition)

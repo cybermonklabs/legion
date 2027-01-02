@@ -17,6 +17,7 @@ func TestRefusesAListThatADefinitionWouldSplit(t *testing.T) {
 		{"an item after two definitions in a quote", "[b] [c]\n\n> - a\n>   - x\n>   -\n>\n>   [b]: /u\n>   [c]: /v\n> - d\n", true},
 		{"nothing after the definition", "[b]\n\n- -\n\n  [b]: /u\n", false},
 		{"a paragraph after the list", "[b]\n\n- -\n\n  [b]: /u\n\nc\n", false},
+		{"an ordered item after the definition", "1. -\n\n   [b]: /u\n2. [b]\n", true},
 		{"a list of another kind", "[b]\n\n- -\n\n  [b]: /u\n\n1. c\n", false},
 	} {
 		if _, err := ParseForWrite(row.markdown, nil); errors.Is(err, errEndedOuterItem) != row.refused {
@@ -70,6 +71,7 @@ func TestReadsAsTheEditor(t *testing.T) {
 		{"a used definition that a line without its indentation follows", "- [x]: /u\n[y]\n\n- b\n\n[x]\n", "- \\[y]\n\n- b\n\n[x](/u)\n"},
 		{"a used definition in nested items that a line without its indentation follows", "> - - [x]: /u\n>   a\n>\n> - z\n\n[x]\n", "> - - a\n> - z\n\n[x](/u)\n"},
 		{"a table headed by a line without its item's indentation", "- a\nI\n  | - |\n\n- b\n", "- a\n  | I |\n  | - |\n\n- b\n"},
+		{"an open fence before a definition and a list", "- ```\n  a\n\n[x]: /u\n\n* b [x]\n", "- ```\n  a\n  ```\n\n* b [x](/u)\n"},
 		{"an open fence before two empty items", "- ~~~\n\n-\n\n-\n", "- ```\n  \n  ```\n\n-\n\n-\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

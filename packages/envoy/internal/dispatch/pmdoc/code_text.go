@@ -29,6 +29,16 @@ func fencedCodeTextPieces(code *ast.FencedCodeBlock, source []byte, pieces *[]so
 	return []*Node{{Type: "text", Text: value}}
 }
 
+func settleOpenFences(root ast.Node, source []byte) {
+	for node := root; node != nil; node = nextInTree(root, node) {
+		if code, ok := node.(*ast.FencedCodeBlock); ok {
+			if _, closed := code.Attribute(fenceClosedAttr); !closed && blankTaker(code, source) != nil {
+				code.SetAttribute(fenceEndsEmptyAttr, true)
+			}
+		}
+	}
+}
+
 func blankTaker(code ast.Node, source []byte) ast.Node {
 	for container := code.Parent(); container != nil; container = container.Parent() {
 		switch container := container.(type) {

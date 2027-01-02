@@ -16,6 +16,8 @@ func TestWritesReadBack(t *testing.T) {
 	}
 	comment := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<!-- b\nc -->")}}}
 	code := func(text string) *Node { return typedText(text, Mark{Type: "inlineCode"}) }
+	emphasis := Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
+	strong := Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
 	spreadTask := func(children ...*Node) *Node {
 		item := taskItem(false, children...)
 		setListSpread(item, Some(true))
@@ -44,6 +46,11 @@ func TestWritesReadBack(t *testing.T) {
 		{"an empty task in an item", []*Node{bulletList(true, listItem(false, paragraph("a"), bulletList(false, taskItem(false, paragraph("")))), listItem(false, paragraph("b")))}},
 		{"two empty tasks apart", []*Node{bulletList(true, taskItem(false, paragraph("")), taskItem(false, paragraph("")))}},
 		{"an empty task after a paragraph", []*Node{paragraph("a"), bulletList(false, taskItem(false, paragraph("")))}},
+		{"a mark on a space that does not break a line", []*Node{paragraphOf(plainText("a"), typedText("\u00a0", emphasis), plainText("b"))}},
+		{"bold words that end in a space that does not break a line", []*Node{paragraphOf(plainText("a "), typedText("b\u00a0", strong), plainText("c"))}},
+		{"struck words that begin with a wide space", []*Node{paragraphOf(plainText("a"), typedText("\u3000b", Mark{Type: "strike_through"}), plainText(" c"))}},
+		{"bold words that begin with a byte order mark", []*Node{paragraphOf(plainText("a"), typedText("\ufeffb", strong), plainText(" c"))}},
+		{"a quote under a list that ends a footnote of a quote", []*Node{{Type: "blockquote", Children: []*Node{footnoteDefinition("g", paragraph("g"), bulletList(false, listItem(false, paragraph("x")))), {Type: "blockquote", Children: []*Node{paragraph("q")}}}}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -106,6 +113,8 @@ func TestAnEmptyParagraphSpacesNoList(t *testing.T) {
 		{"between a list and a paragraph of a quote", "> - a\n>\n> [](/a)\n>\n> b\n", "> - a\n>\n> b\n"},
 		{"the end of a quote after a list", "> - a\n>\n> [](/a)\n", "> - a\n"},
 		{"between a list and a quote of a footnote", "x[^f]\n\n[^f]: y\n\n    - a\n\n    [](/a)\n\n    > b\n", "x[^f]\n\n[^f]: y\n\n    - a\n    > b\n"},
+		{"a footnote's list before a list of its quote", "> [^n]: -\n> -\n", "> [^n]: - \n> - \n"},
+		{"a footnote's list before a numbered list of its quote", "> [^n]: *\n> 10. text x[^n]\n", "> [^n]: - \n> 10. text x[^n]\n"},
 		{"between two lists", "- a\n\n[](/a)\n\n- b\n", "- a\n\n\n\n* b\n"},
 		{"after a spaced list of a quote", "> - a\n>\n> - a\n>\n> [](/a)\n>\n> b\n", "> - a\n>\n> - a\n>\n> \n>\n> b\n"},
 	} {
@@ -190,6 +199,8 @@ func TestWritesALineBreakThatNoFormHoldsAsASpace(t *testing.T) {
 		{"a line of code that opens a heading", paragraphOf(plainText("x "), code("a\n# b")), "x `a # b`\n"},
 		{"a line of code that underlines a heading", paragraphOf(plainText("x "), code("a\n---\nb")), "x `a ---\nb`\n"},
 		{"a line of code that reads as a directive", paragraphOf(plainText("x "), code("a\n:b{c}")), "x `a :b{c}`\n"},
+		{"a line of code that opens a list in an item under words", bulletList(false, listItem(false, paragraphOf(plainText("x")), bulletList(false, listItem(false, paragraphOf(code("a\n1.\nb")))))), "- x\n  - `a 1.\nb`\n"},
+		{"a line of code that opens a list in a quote under words", bulletList(false, listItem(false, paragraphOf(plainText("x")), quote(paragraphOf(code("a\n+\nb"))))), "- x\n  > `a +\nb`\n"},
 		{"a blank line in code", paragraphOf(plainText("x "), code("a\n\nb")), "x `a \nb`\n"},
 		{"a blank line in code of a heading", heading(2, plainText("x "), code("a\n\nb")), "x `a \nb`\n---\n"},
 		{"a blank line in a comment after words", paragraphOf(plainText("x "), html("<!-- a\n\nb -->")), "x <!-- a \nb -->\n"},

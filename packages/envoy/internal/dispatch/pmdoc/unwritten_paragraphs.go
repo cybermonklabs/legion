@@ -42,12 +42,21 @@ func (r *renderer) spacedAsItsLists(block *Node) *Node {
 
 func leavesLinesBesideAList(block *Node) bool {
 	list, unwritten := false, false
-	Walk(block, func(node *Node) bool {
-		list = list || isList(node)
-		unwritten = unwritten || holdsUnwritten(node)
-		return !list || !unwritten
+	walkContainers(block, func(container *Node) {
+		list = list || isList(container)
+		unwritten = unwritten || holdsUnwritten(container)
 	})
 	return list && unwritten
+}
+
+func walkContainers(block *Node, visit func(*Node)) {
+	if isTextblock(block.Type) {
+		return
+	}
+	visit(block)
+	for _, child := range block.Children {
+		walkContainers(child, visit)
+	}
 }
 
 func withoutUnwrittenLines(container *Node) *Node {
@@ -67,13 +76,12 @@ func settledBesideUnwritten(doc *Node) *Node {
 	out := doc
 	for index, block := range doc.Children {
 		spaced := map[*Node]bool{}
-		Walk(block, func(node *Node) bool {
-			for _, child := range node.Children {
-				if child.Type == "list_item" && holdsUnwritten(child) {
-					spaced[node], spaced[child] = true, true
+		walkContainers(block, func(container *Node) {
+			for _, child := range container.Children {
+				if child.Type == "list_item" && holdsUnwritten(child) && (listSpread(container).Value() || listSpread(child).Value()) {
+					spaced[container], spaced[child] = true, true
 				}
 			}
-			return true
 		})
 		if len(spaced) == 0 {
 			continue

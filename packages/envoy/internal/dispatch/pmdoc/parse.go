@@ -648,7 +648,7 @@ func readBlockAlone(block *Node) (alone, back *Node, err error) {
 	}
 	countBlockWork(len(markdown))
 	countBlockWork(len(markdown))
-	if back, err = ParseRendering(markdown); err != nil {
+	if back, err = parseUnstamped(markdown, readBackBudget()); err != nil {
 		return alone, nil, renderedNesting(block, err)
 	}
 	return alone, back, nil

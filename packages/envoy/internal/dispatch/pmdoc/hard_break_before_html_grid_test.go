@@ -541,7 +541,7 @@ func hardBreakGridLater(t *testing.T, before, prefix, indent string, value hardB
 		html = later[len(later)-1].readAfter(html)
 	}
 	if want := value.joinsALine(prefix); joins != want {
-		t.Fatalf("%s: a later line that joins the one before it behind %q: %t, want %t (%q)", value, prefix, joins, want, later)
+		t.Fatalf("%s: a later line that joins the one before it behind %q: %t, want %t (%+v)", value, prefix, joins, want, later)
 	}
 	return later
 }

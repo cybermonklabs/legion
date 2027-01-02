@@ -21,6 +21,14 @@ func (r *renderer) blanksAfterList(list, next *Node) (blanks int, exact bool) {
 	return 1, false
 }
 
+func (r *renderer) noteKeepsItsListClose(note, next *Node) bool {
+	if note.Type != "footnote_definition" || r.scope().quotes == 0 || !quoteListOrDefinition(next) {
+		return false
+	}
+	list := note.Children[len(note.Children)-1]
+	return isList(list) && !listSpread(spacedAfter(list, true)).Value() && (opensAfterParagraphAlone(next) || !endsInParagraph(list))
+}
+
 func (r *renderer) blanksAfterDefinitionItem(item, next *Node) int {
 	if listSpread(item).Value() && !spreadByItsOwnLines(item, true, r.scope().items > 0) {
 		return definitionSpreadBlanks(next)
@@ -169,7 +177,7 @@ func blockEndsInParagraph(block *Node) bool {
 	switch {
 	case isList(block):
 		return endsInParagraph(block)
-	case block.Type == "blockquote":
+	case block.Type == "blockquote" || block.Type == "footnote_definition":
 		return blockEndsInParagraph(block.Children[len(block.Children)-1])
 	default:
 		return block.Type == "paragraph" && len(block.Children) > 0

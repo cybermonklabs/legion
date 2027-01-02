@@ -124,6 +124,11 @@ func (p tildeParser) Parse(parent ast.Node, block text.Reader, pc parser.Context
 		return nil
 	}
 	countScanWork(node.OriginalLength)
+	after := ' '
+	if node.OriginalLength < len(line) {
+		after = util.ToRune(line, node.OriginalLength)
+	}
+	node.CanOpen, node.CanClose = flanks(before, after)
 	if node.OriginalLength > 2 {
 		return nil
 	}

@@ -251,6 +251,8 @@ func (r *renderer) blocksNoTrailing(nodes []*Node, prefix string) {
 			blanks := 1
 			if previous := nodes[i-1]; isList(previous) {
 				blanks, _ = r.blanksAfterList(previous, n)
+			} else if r.noteKeepsItsListClose(previous, n) {
+				blanks = 0
 			}
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + prefix)
 		}

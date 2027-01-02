@@ -795,7 +795,8 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		width := utf8.RuneLen(char)
 		context.textLineStart = textLineStart
 		context.afterMarker = position.afterMarker
-		escape := mayNeedEscape(char) && needsInlineEscape(value, byteOffset, char, context) || char == '<' && r.escapesOpener(node, byteOffset)
+		escape := mayNeedEscape(char) && needsInlineEscape(value, byteOffset, char, context) || char == '<' && r.escapesOpener(node, byteOffset) ||
+			spaceAtMark(char, byteOffset == 0 && context.opener != 0 || byteOffset+width == len(value) && context.closer != 0)
 		if r.addresses != nil {
 			escape = r.escapesTyped(node, byteOffset, char, value[segmentStart:byteOffset], escape)
 		}

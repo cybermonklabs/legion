@@ -108,13 +108,18 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	}
 }
 
+func spaceAtMark(char rune, beside bool) bool {
+	return beside && char != '\n' && jsWhitespace(char) && numericReferenceCharacter(int(char)) == char
+}
+
 func escaped(char rune) string {
 	switch char {
 	case '&':
 		return "&amp;"
-	case ' ', '\t', '\r':
-		return numericEntity(char)
 	default:
+		if jsWhitespace(char) {
+			return numericEntity(char)
+		}
 		return "\\" + string(char)
 	}
 }

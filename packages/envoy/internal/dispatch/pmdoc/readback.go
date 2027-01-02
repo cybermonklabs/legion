@@ -479,9 +479,9 @@ func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
 func writtenChildren(node *Node) []*Node {
 	only := len(node.Children) == 1
 	fills := node.Type == "list_item" || opensWithAParagraph(node.Type)
+	next := firstWritten(node.Children)
 	written := make([]*Node, 0, len(node.Children))
 	for index, child := range node.Children {
-		next := firstWritten(node.Children)
 		readFirst := fills && index == 0 && (isTask(node) || next != nil && next.Type != "paragraph")
 		if only || readFirst || child.Type != "paragraph" || len(child.Children) != 0 {
 			written = append(written, child)

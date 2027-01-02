@@ -61,12 +61,20 @@ func refuseListEndedByDefinition(root ast.Node, source []byte, spelled map[*ast.
 		if next == nil || next.Parent() != parent {
 			continue
 		}
-		list, isList := next.(*ast.List)
-		if isList && list.Marker == outer.Parent().(*ast.List).Marker || lines.reachesContent(next, outer) {
+		if lines.opensItemOf(next, outer.Parent().(*ast.List)) || lines.reachesContent(next, outer) {
 			return errEndedOuterItem
 		}
 	}
 	return nil
+}
+
+func (l sourceLines) opensItemOf(block ast.Node, list *ast.List) bool {
+	if other, ok := block.(*ast.List); ok {
+		return other.Marker == list.Marker
+	}
+	opening := l.source[startOf(block):]
+	marker := listMarker.Find(opening)
+	return isParagraph(block) && listMarkerStart.Match(opening) && marker[len(marker)-1] == list.Marker
 }
 
 func (l sourceLines) reachesContent(block ast.Node, item *ast.ListItem) bool {

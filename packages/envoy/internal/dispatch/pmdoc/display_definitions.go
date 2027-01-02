@@ -102,7 +102,7 @@ func (d displayDefinitions) settle(root ast.Node, source []byte, lines sourceLin
 		return used
 	}
 	settled := readSettledItems(root, lines, spelled)
-	settleDefinitions(definitionUsesIn(root, source).definitions, source, spelled)
+	settleDefinitions(root, definitionUsesIn(root, source).definitions, source, spelled)
 	settled.space(root, false, false)
 	count := countedElements(context)
 	count.weighAgain(root, source)
