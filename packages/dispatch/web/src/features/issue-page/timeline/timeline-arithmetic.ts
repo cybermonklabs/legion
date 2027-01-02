@@ -882,7 +882,7 @@ function agentSpans(
     }
   }
   for (const { session, span } of outside) {
-    if (span.to > span.from) spans.push({ role: "outside", session, span });
+    if (span.to >= span.from) spans.push({ role: "outside", session, span });
   }
   return spans;
 }
@@ -896,15 +896,19 @@ function agentMoments(
   const points = [...new Set(spans.flatMap(({ span }) => [span.from, span.to]))].sort(
     (a, b) => a - b
   );
+  const lasts = (index: number) => (spans[index]?.span.to ?? 0) > (spans[index]?.span.from ?? 0);
   const starts = spans
     .map((_span, index) => index)
+    .filter(lasts)
     .sort(
       (one, other) => (spans[one]?.span.from ?? 0) - (spans[other]?.span.from ?? 0) || one - other
     );
   const ending = new Map<number, number[]>();
+  const single = new Map<number, number[]>();
   for (const [index, { span }] of spans.entries()) {
-    const held = ending.get(span.to);
-    if (held === undefined) ending.set(span.to, [index]);
+    const by = lasts(index) ? ending : single;
+    const held = by.get(span.to);
+    if (held === undefined) by.set(span.to, [index]);
     else held.push(index);
   }
   const active = new Map<string, number[]>();
@@ -935,28 +939,39 @@ function agentMoments(
       count(after, 1);
     }
   };
+  const enter = (index: number): string => {
+    const session = spans[index]?.session ?? "";
+    const held = active.get(session);
+    if (held === undefined) active.set(session, [index]);
+    else held.push(index);
+    return session;
+  };
+  const leave = (index: number): string => {
+    const session = spans[index]?.session ?? "";
+    const held = active.get(session) ?? [];
+    const at = held.indexOf(index);
+    if (at >= 0) held.splice(at, 1);
+    if (held.length === 0) active.delete(session);
+    return session;
+  };
   const moments: AgentMoment[] = [];
   let next = 0;
   for (const [place, from] of points.entries()) {
     const touched = new Set<string>();
-    for (const index of ending.get(from) ?? []) {
-      const session = spans[index]?.session ?? "";
-      const held = active.get(session) ?? [];
-      const at = held.indexOf(index);
-      if (at >= 0) held.splice(at, 1);
-      if (held.length === 0) active.delete(session);
-      touched.add(session);
-    }
+    for (const index of ending.get(from) ?? []) touched.add(leave(index));
     while (next < starts.length && (spans[starts[next] ?? 0]?.span.from ?? 0) === from) {
-      const index = starts[next] ?? 0;
-      const session = spans[index]?.session ?? "";
-      const held = active.get(session);
-      if (held === undefined) active.set(session, [index]);
-      else held.push(index);
-      touched.add(session);
+      touched.add(enter(starts[next] ?? 0));
       next += 1;
     }
     for (const session of touched) choose(session);
+    const writes = single.get(from) ?? [];
+    if (writes.length > 0) {
+      const writers = new Set(writes.map(enter));
+      for (const session of writers) choose(session);
+      moments.push({ from, roles: new Map(roles), to: from, total: chosen.size });
+      for (const index of writes) leave(index);
+      for (const session of writers) choose(session);
+    }
     const to = points[place + 1];
     if (to !== undefined) moments.push({ from, roles: new Map(roles), to, total: chosen.size });
   }
@@ -988,15 +1003,16 @@ export function agentsAtOnce(
   for (let index = 0; index < count; index += 1) {
     const start = from + index * width;
     const end = start + width;
-    while (first < moments.length && (moments[first]?.to ?? end) <= start) first += 1;
+    while (first < moments.length && endsBefore(moments[first], start)) first += 1;
     let highest: AgentMoment | undefined;
     for (let at = first; at < moments.length; at += 1) {
       const moment = moments[at];
       if (moment === undefined || moment.from >= end) break;
-      if (
-        Math.min(end, moment.to) > Math.max(start, moment.from) &&
-        moment.total > (highest?.total ?? 0)
-      ) {
+      const inside =
+        moment.to === moment.from
+          ? moment.from >= start
+          : Math.min(end, moment.to) > Math.max(start, moment.from);
+      if (inside && moment.total > (highest?.total ?? 0)) {
         highest = moment;
       }
     }
@@ -1008,6 +1024,11 @@ export function agentsAtOnce(
     });
   }
   return { hours, most, open, slices };
+}
+
+function endsBefore(moment: AgentMoment | undefined, start: number): boolean {
+  if (moment === undefined) return false;
+  return moment.to < start || (moment.to === start && moment.to > moment.from);
 }
 
 function agentHours(tasks: readonly TimelineTask[], now: number): number {

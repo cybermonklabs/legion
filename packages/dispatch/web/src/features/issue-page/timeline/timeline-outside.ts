@@ -3,7 +3,6 @@ import type {
   TimelineOutput,
   TimelineOutsideWrites,
 } from "@legion/contracts/dispatch-api-v2";
-import { MINUTE } from "../plan-filter/gantt-time";
 import { type AgentPresence, instant, outputTimes, type Span } from "./timeline-arithmetic";
 
 export const OUTSIDE_WORDS = {
@@ -84,7 +83,7 @@ export function outputsIn(
 
 /**
  * Every outside span the read holds, as the agents at once count them: the issue's, its
- * children's and the folded ones. A span of one write has no length, so it counts for a minute.
+ * children's and the folded ones.
  */
 export function outsidePresence(read: IssueTimeline): readonly AgentPresence[] {
   return [
@@ -93,14 +92,7 @@ export function outsidePresence(read: IssueTimeline): readonly AgentPresence[] {
     ...(read.folded_outside_writes ?? []),
   ].flatMap((write) => {
     const span = spanOf(write);
-    return span === undefined
-      ? []
-      : [
-          {
-            session: write.session_id,
-            span: { from: span.from, to: Math.max(span.to, span.from + MINUTE) },
-          },
-        ];
+    return span === undefined ? [] : [{ session: write.session_id, span }];
   });
 }
 

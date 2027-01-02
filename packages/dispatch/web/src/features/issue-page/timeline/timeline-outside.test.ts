@@ -83,7 +83,7 @@ test("a span holds the documents and pull requests whose times fall in it, its e
   ).toEqual([inside]);
 });
 
-test("the agents at once count the issue's outside agents, its children's and the folded ones, a single write for a minute", () => {
+test("the agents at once count the issue's outside agents, its children's and the folded ones, a single write at its own moment", () => {
   const read = timelineRead([], {
     child_issues: [
       childIssue("C-1", "in_progress", {
@@ -103,7 +103,7 @@ test("the agents at once count the issue's outside agents, its children's and th
       (span.to - TIMELINE_NOW) / MINUTE,
     ])
   ).toEqual([
-    ["own", -180, -179],
+    ["own", -180, -180],
     ["own", -165, -135],
     ["child", -180, -120],
     ["folded", -180, -150],
@@ -128,6 +128,34 @@ test("an outside agent counts at once beside Legion's agents under its own name,
     ["implement", 1],
     ["outside", 1],
   ]);
+});
+
+test("a single write counts at its own moment: two a half minute apart are one at once, one inside a run is two, and it stands in the slice it falls in", () => {
+  const at = (minutes: number) => TIMELINE_NOW + minutes * MINUTE;
+  const single = (session: string, minutes: number) => ({
+    session,
+    span: { from: at(minutes), to: at(minutes) },
+  });
+  const apart = agentsAtOnce([], at(-240), at(0), at(0), [
+    single("first", -60),
+    single("second", -59.5),
+  ]);
+  expect(apart.most).toBe(1);
+  const inRun = agentsAtOnce(
+    [timelineTask("t1", { runs: [timelineRun("implement", -3, -1)] })],
+    at(-240),
+    at(0),
+    at(0),
+    [single("writer", -120)]
+  );
+  expect(inRun.most).toBe(2);
+  const onEdge = agentsAtOnce([], at(-240), at(0), at(0), [single("writer", -120)]);
+  expect(onEdge.most).toBe(1);
+  expect(
+    onEdge.slices
+      .filter((slice) => slice.total > 0)
+      .map((slice) => [(slice.from - TIMELINE_NOW) / MINUTE, [...slice.roles]])
+  ).toEqual([[-120, [["outside", 1]]]]);
 });
 
 test("what the read left out or could not read of the outside writes is said once, and makes the count an at least one", () => {
