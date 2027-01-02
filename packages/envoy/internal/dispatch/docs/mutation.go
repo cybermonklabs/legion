@@ -105,15 +105,18 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 	return margin, err
 }
 
+func (s *Service) treeAfterWrite(op *liveOperation, edit *batchWrite, wroteOnce bool) (pmdoc.ValidDocument, error) {
+	if edit != nil && edit.edited.Node() != nil && wroteOnce {
+		return edit.edited, nil
+	}
+	return s.readForkTree(op.fork)
+}
+
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered *pmdoc.RenderedDocument, contentChanged bool, rendering publishedRendering) error {
 	var update []byte
 	var version persistence.Version
-	if op.write.cold && !op.write.rebuilt && needsDecodeCapCheck(op.fork) {
-		fork, err := s.rebuildFork(ctx, op.write, op.updates)
-		if err != nil {
-			return err
-		}
-		op.fork = fork
+	if needsDecodeCapCheck(op.fork) {
+		op.fork = op.write.joinTypedText()
 	}
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
 		if op.capRebuild == capRebuildNone {
@@ -263,6 +266,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.asRead != nil {
 		*opts.asRead = nil
 	}
+	if opts.refuse != nil {
+		opts.refuse.edited = pmdoc.ValidDocument{}
+	}
 	read := write.prepared
 	var startErr error
 	if read.tree.Node() == nil {
@@ -318,12 +324,10 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	}
 	s.serviceSeams.runAfterLiveChange()
 	schema := pmdoc.ServedSchema()
-	tree, err := s.readForkTree(fork)
-	var markdown string
-	var offsets []pmdoc.BlockOffset
-	var layout *pmdoc.Layout
+	tree, err := s.treeAfterWrite(op, opts.refuse, len(op.updates) == placed+1)
+	var written renderedTree
 	if err == nil {
-		markdown, offsets, layout, err = writtenRendering(opts.rendered, tree)
+		written, err = writtenRendering(opts.rendered, tree)
 	}
 	if err != nil {
 		return writtenOperation{}, joinedSchemaError(err, start)
@@ -342,11 +346,11 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if err == nil {
 		beforeMarkdown = was.Markdown
 	}
-	unchanged := beforeMarkdown == markdown
+	unchanged := beforeMarkdown == written.markdown
 	if unchanged {
-		markdown = beforeMarkdown
+		written.markdown = beforeMarkdown
 		if err == nil && opts.marksAlone != nil && *opts.marksAlone {
-			layout = layout.WithReading(was.Layout.Reading())
+			written.layout = written.layout.WithReading(was.Layout.Reading())
 		}
 	}
 	if err == nil {
@@ -369,10 +373,6 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		}}, was, written, opts.refuse)
 	}
 	previous := renderedTree{tree: weighedFrom, markdown: beforeMarkdown}
-	written := renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets, layout: layout}
-	if opts.rendered != nil && layout != nil && layout == opts.rendered.layout {
-		written.runs, written.token = opts.rendered.runs, opts.rendered.token
-	}
 	if opts.rendered != nil {
 		written.droppedLinks = opts.rendered.droppedLinks
 	}
@@ -406,7 +406,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	}
 	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, newAsks: newAsks, excused: excused, readTree: readTree, places: places}
 	if op.read.warm() {
-		made.rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
+		made.rendering = publishedRendering{forkReadMark: op.read, tree: written.tree, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
 	}
 	return made, nil
 }
@@ -631,15 +631,23 @@ func (s *Service) logExcusedBlocks(room string, excused []pmdoc.StoredMisread) {
 	}
 }
 
-func writtenRendering(written *renderedTree, tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	if written != nil && written.tree != nil && written.tree.EqualWithBlockIDs(tree.Node()) {
-		return written.markdown, written.offsets, written.layout, nil
+func writtenRendering(written *renderedTree, tree pmdoc.ValidDocument) (now renderedTree, err error) {
+	now.tree = tree.Node()
+	if written != nil && written.tree != nil {
+		same := written.tree.EqualWithBlockIDs(now.tree)
+		if same {
+			now.runs, now.token = written.runs, written.token
+		}
+		if same || written.tree.RendersAs(now.tree) {
+			now.markdown, now.offsets, now.layout = written.markdown, written.offsets, written.layout
+			return now, nil
+		}
 	}
-	markdown, offsets, layout, err := documentRenderingValidWithLayout(tree)
-	if written != nil && markdown == written.markdown {
-		layout = layout.WithReading(written.layout.Reading())
+	now.markdown, now.offsets, now.layout, err = documentRenderingValidWithLayout(tree)
+	if written != nil && now.markdown == written.markdown {
+		now.layout = now.layout.WithReading(written.layout.Reading())
 	}
-	return markdown, offsets, layout, err
+	return now, err
 }
 
 func (s *Service) applyMargin(ctx context.Context, artifactID string, actor model.Actor, markID string, record MarkRecord) error {

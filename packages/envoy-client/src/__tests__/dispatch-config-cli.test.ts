@@ -60,12 +60,17 @@ beforeEach(() => {
         );
       }
       if (request.method !== "GET" && refusal) {
+        const text = "project-scoped credential cannot write deployment settings";
         return Response.json(
           {
+            type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_scope_deployment",
+            title: "Forbidden",
+            status: 403,
+            detail: text,
             code: "PROJECT_SCOPE_DEPLOYMENT",
-            error: "project-scoped credential cannot write deployment settings",
+            error: text,
           },
-          { status: 403 }
+          { status: 403, headers: { "Content-Type": "application/problem+json" } }
         );
       }
       if (request.method === "PUT" && writeReply === "html")
@@ -432,6 +437,9 @@ describe("dispatch config through the CLI", () => {
     );
     expect(result.code).toBe(1);
     expect(result.stdout + result.stderr).toContain("PROJECT_SCOPE_DEPLOYMENT");
+    expect(result.stdout + result.stderr).toContain(
+      "project-scoped credential cannot write deployment settings"
+    );
     expect(current).toBeNull();
   });
 });

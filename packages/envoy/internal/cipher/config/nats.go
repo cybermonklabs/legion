@@ -88,6 +88,38 @@ func splitServerNames(setting, raw string) ([]string, error) {
 	return names, nil
 }
 
+// NATSWakeReadersVariable names the wake readers that the wake-advisories subscriber's grant enrolls
+// (natsgrant.WakeAdvisories), separated by spaces.
+const NATSWakeReadersVariable = "BROKER_NATS_WAKE_READERS"
+
+// ParseNATSWakeReaders reads raw, the value of NATSWakeReadersVariable: the wake readers, separated by
+// spaces, each a wake reader of one of projects, the hub's Legion projects, or the session watch's
+// reader (natsgrant.WakeReaders), and none listed twice. While raw names no reader it refuses a
+// wake-advisories entry of services, whose grant would then enroll none. Like
+// NATSServerNamesVariable's, its refusals name an entry by its place and do not print it.
+func ParseNATSWakeReaders(raw string, projects []string, services []NATSService) ([]string, error) {
+	readers := strings.Fields(raw)
+	if len(readers) == 0 {
+		if index := slices.IndexFunc(services, func(entry NATSService) bool { return entry.Kind == NATSWakeAdvisories }); index >= 0 {
+			return nil, fmt.Errorf("%s lists the %s entry %q and %s is unset or empty: name the wake readers that its grant enrolls", NATSServicesVariable, NATSWakeAdvisories, services[index].Text, NATSWakeReadersVariable)
+		}
+		return nil, nil
+	}
+	enrollable, err := natsgrant.WakeReaders(projects)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", NATSWakeReadersVariable, err)
+	}
+	for index, reader := range readers {
+		if !slices.Contains(enrollable, reader) {
+			return nil, fmt.Errorf("%s entry %d is no wake reader of a project of BROKER_NATS_LEGION_PROJECTS and not the session watch's %s", NATSWakeReadersVariable, index+1, natsgrant.SessionWatchDurable)
+		}
+		if earlier := slices.Index(readers[:index], reader); earlier >= 0 {
+			return nil, fmt.Errorf("%s entry %d names the reader that entry %d names", NATSWakeReadersVariable, index+1, earlier+1)
+		}
+	}
+	return readers, nil
+}
+
 // NativeNATSURLsVariable names the new servers, a set of their own beside those of BROKER_NATS_URLS.
 const NativeNATSURLsVariable = "BROKER_NATIVE_NATS_URLS"
 
@@ -249,6 +281,9 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 				}
 			}
 		}
+	}
+	if settings.WakeReaders, err = ParseNATSWakeReaders(getenv(NATSWakeReadersVariable), listedProjects, services); err != nil {
+		return NATSCallout{}, err
 	}
 	for _, file := range []struct {
 		setting, path string

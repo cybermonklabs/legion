@@ -12,9 +12,11 @@ export const OpenedLabelsContext = createContext<OpenedGroups | undefined>(undef
 export function LabelsGroup({
   className,
   issue,
+  max,
 }: {
   className: string;
   issue: Pick<IssueSummary, "key" | "labels">;
+  max?: number;
 }): ReactNode {
   const held = useContext(OpenedLabelsContext);
   const labels = issue.labels ?? [];
@@ -26,12 +28,14 @@ export function LabelsGroup({
       data-list-part="labels"
       data-list-form="group"
       label="labels"
+      max={max}
       name="labels"
+      title={max === undefined ? undefined : labels.join(", ")}
       {...openState}
     >
       {labels.map((label) => (
         <LabelPill key={label}>
-          <TruncatedText className="min-w-0" title={label}>
+          <TruncatedText className="min-w-0" title={max === undefined ? label : undefined}>
             {label}
           </TruncatedText>
         </LabelPill>

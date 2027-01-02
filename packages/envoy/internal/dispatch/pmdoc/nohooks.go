@@ -36,6 +36,8 @@ func countFindWork(int) {}
 
 func countDisplayTreeBuild() {}
 
+func countDisplayNode() {}
+
 func beforeInlineReadBack(string, inlineReader) {}
 
 type readingHooks struct{}

@@ -238,7 +238,7 @@ function navigationCases() {
         await retrySent.promise;
         await expect(button).toBeFocused();
         await expect(button).toHaveAttribute("aria-busy", "true");
-        await expect(section.getByRole("status")).toBeVisible();
+        await expect(section.getByRole("alert")).toBeVisible();
       } finally {
         release.resolve();
       }
@@ -247,7 +247,6 @@ function navigationCases() {
       if (label === "Projects")
         await expect(section.locator('a[href="/projects/CORE"]')).toBeVisible();
       await expect(button).toHaveCount(0);
-      await expect(section.getByRole("status")).toHaveCount(0);
       await expect(loading).toHaveCount(0);
       await expect(section.getByRole("alert")).toHaveCount(0);
       expect(reads).toBeGreaterThan(before);
@@ -611,3 +610,35 @@ test("an account menu whose code cannot load leaves the second Enter on the prof
   await page.getByRole("button", { name: "Dispatch", exact: true }).press("Enter");
   await expect(page.getByRole("menuitem", { name: "alice", exact: true })).toBeFocused();
 });
+
+for (const hasTouch of [true, false]) {
+  test.describe(hasTouch ? "first load by touch" : "first load with a mouse", () => {
+    test.use({ hasTouch, isMobile: false, viewport: { width: 390, height: 844 } });
+    test("the top bar of the first load is as high as the real one, with its word in the same place", async ({
+      page,
+    }) => {
+      const answer = Promise.withResolvers<void>();
+      await page.route("**/auth/whoami", async (route) => {
+        await answer.promise;
+        await route.continue();
+      });
+      const bar = page.locator("header").filter({ hasText: /^Dispatch/ });
+      const drawn = () =>
+        bar.evaluate((node) => {
+          const word = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode();
+          const range = document.createRange();
+          if (word !== null) range.selectNodeContents(word);
+          const { left, top } = range.getBoundingClientRect();
+          return { height: node.getBoundingClientRect().height, left, top };
+        });
+      const arrival = page.goto("/agents").catch(() => undefined);
+      await expect(page.getByRole("status", { name: "Loading Dispatch" })).toBeVisible();
+      const first = await drawn();
+
+      answer.resolve();
+      await arrival;
+      await expect(bar.getByRole("link", { name: "Dispatch", exact: true })).toBeVisible();
+      expect(await drawn()).toEqual(first);
+    });
+  });
+}

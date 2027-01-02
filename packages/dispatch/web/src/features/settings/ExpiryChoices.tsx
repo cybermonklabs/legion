@@ -6,8 +6,8 @@ import { armHeldClick } from "../../components/held-press";
 import { useLateLoad } from "../../components/late-parts";
 import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
 import { QueryError } from "../../components/QueryError";
+import { dialogGroupLegend } from "../../theme/settings-classes";
 import { EXPIRY_CHOICES, type ExpiryChoice } from "./agent-token-expiry";
-import { dialogGroupLegend } from "./classes";
 
 export function ExpiryChoices({
   choice,

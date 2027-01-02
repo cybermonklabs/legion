@@ -1,5 +1,6 @@
 # TYPE envoy_fanout_forged_messages_total counter
 # TYPE envoy_fanout_hub_refused gauge
+# TYPE envoy_fanout_hub_unlisted gauge
 # TYPE envoy_fanout_openings_refused_total counter
 # TYPE envoy_fanout_ownership_lost_total counter
 # TYPE envoy_fanout_partition_copies_refused_total counter
@@ -80,6 +81,9 @@ envoy_fanout_forged_messages_total{partition="other",reason="private_name"}
 envoy_fanout_hub_refused{login="fanout"}
 envoy_fanout_hub_refused{login="fanout-answer"}
 envoy_fanout_hub_refused{login="other"}
+envoy_fanout_hub_unlisted{servers="log"}
+envoy_fanout_hub_unlisted{servers="mailboxes"}
+envoy_fanout_hub_unlisted{servers="other"}
 envoy_fanout_openings_refused_total{login="fanout",reason="hub"}
 envoy_fanout_openings_refused_total{login="fanout",reason="no_end"}
 envoy_fanout_openings_refused_total{login="fanout",reason="other"}

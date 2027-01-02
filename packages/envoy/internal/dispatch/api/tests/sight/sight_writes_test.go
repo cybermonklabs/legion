@@ -80,6 +80,10 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 	if nobodys != nil && (write.pair || write.twin != "" || writer.who == w.outsider.who && !taken(response)) {
 		w.judge.tells(route, writer.who, call, response, nobodys())
 	}
+	if closedToLimitedMembers(route, writer.login) {
+		w.wantOneRefusal(route, writer, call, response)
+		return response
+	}
 	if member := w.told[name+step]; member != nil && (writer.who == w.outsider.who || response.Code >= http.StatusInternalServerError) {
 		w.judge.status(route, writer.who, call, member, response, nobodys)
 	}
@@ -373,7 +377,7 @@ func (w *sightWalk) sent(part int) {
 	var unplaced []string
 	for _, name := range slices.Sorted(maps.Keys(w.routes)) {
 		route := w.routes[name]
-		if route.Method == http.MethodGet || strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
+		if route.Method == http.MethodGet || sightTestHook(route) {
 			continue
 		}
 		_, tried := w.judge.proving[name]

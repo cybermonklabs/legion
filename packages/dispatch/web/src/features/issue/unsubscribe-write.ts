@@ -1,6 +1,6 @@
 import { unsubscribeArtifactRequest, unsubscribeIssueRequest } from "../../api/client";
+import { defineWriteKind } from "../writes/write-kind";
 import type { KeptWrite } from "../writes/write-storage";
-import { defineWriteKind } from "../writes/write-store";
 import {
   UNSUBSCRIBE_NOT_TAKEN,
   UNSUBSCRIBE_RETRY_WORDS,

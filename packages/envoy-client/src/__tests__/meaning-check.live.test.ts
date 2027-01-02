@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Suggestions, WriteSuggestion } from "@legion/contracts";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { until } from "@legion/test-fixtures/wait";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -31,30 +31,26 @@ function vectorOf(text: string): number[] {
 }
 
 class HeldModel {
-  #cut = Promise.withResolvers<void>();
+  #release = Promise.withResolvers<void>();
 
   readonly #server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch: async (request) => {
       const { input_type, texts } = (await request.json()) as EmbedRequest;
-      if (input_type === "search_query") {
-        request.signal.addEventListener("abort", () => this.#cut.resolve(), { once: true });
-        await this.#cut.promise;
-      }
+      if (input_type === "search_query") await this.#release.promise;
       return Response.json({ embeddings: { float: texts.map(vectorOf) } });
     },
   });
 
   readonly url = `http://127.0.0.1:${this.#server.port}`;
 
-  holdUntilARequestIsCut(): Promise<void> {
-    this.#cut = Promise.withResolvers<void>();
-    return this.#cut.promise;
+  hold(): void {
+    this.#release = Promise.withResolvers<void>();
   }
 
   answerAtOnce(): void {
-    this.#cut.resolve();
+    this.#release.resolve();
   }
 
   async stop(): Promise<void> {
@@ -108,11 +104,16 @@ describe.skipIf(!dispatchStackEnabled)(
       command: string,
       args: readonly string[]
     ): Promise<readonly string[]> {
-      const cut = model.holdUntilARequestIsCut();
-      const { code, stdout, stderr } = await runAs(SESSION, command, args);
-      expect({ code, stderr }, stdout).toEqual({ code: 0, stderr: "" });
-      await settled("Dispatch gives up on the model within the write", cut);
-      return stdout.trimEnd().split("\n");
+      model.hold();
+      try {
+        const { code, stdout, stderr } = await runAs(SESSION, command, args, () =>
+          model.answerAtOnce()
+        );
+        expect({ code, stderr }, stdout).toEqual({ code: 0, stderr: "" });
+        return stdout.trimEnd().split("\n");
+      } finally {
+        model.answerAtOnce();
+      }
     }
 
     beforeAll(async () => {
@@ -156,7 +157,6 @@ describe.skipIf(!dispatchStackEnabled)(
     });
 
     test("a new question on an issue lists the earlier issue, and not the issue it is on", async () => {
-      model.answerAtOnce();
       const { key } = await createIssue("ASKS", "Billing retries a card");
       await untilTheQuestionFinds("ASKS", (owner) => owner.key === key);
 
@@ -168,13 +168,15 @@ describe.skipIf(!dispatchStackEnabled)(
       ]);
 
       expect(lines[0]).toEndWith(`: ${SAME_AS_A_QUESTION}`);
-      expect(lines[1]).toBe(MEANING_HEADER);
+      expect(lines[1]).toBe(
+        "Not compared with earlier answers: the comparison is switched off on this Dispatch server."
+      );
+      expect(lines[2]).toBe(MEANING_HEADER);
       expect(lines.join("\n")).toContain(`- ASKS-1 [in_progress] ${EARLIER} → `);
       expect(lines.join("\n")).not.toContain(`- ${key} [`);
     });
 
     test("a new question in a project document lists the earlier issue, and not the document it is in", async () => {
-      model.answerAtOnce();
       const { artifact } = await asPerson<{ artifact: { id: string; slug: string } }>(
         "POST",
         "/api/v1/projects/DOCS/artifacts",

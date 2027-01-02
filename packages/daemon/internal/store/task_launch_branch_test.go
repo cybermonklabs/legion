@@ -39,17 +39,16 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 		t.Fatalf("the migration up applied %d migrations, want one", applied)
 	}
 	worker := tmuxClaim("legion-LEGION-209-implementer")
-	take, err := st.ReserveTaskTake(ctx, worker.Issue, "after", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
 	after := SavedTaskLaunch{
-		TaskLaunch:      claim.TaskLaunch{Issue: worker.Issue, Task: "after", Attempt: uuid.NewString(), Launch: 1},
-		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: take.TeamRun},
-		Claim:           worker.Token,
+		TaskLaunch: claim.TaskLaunch{Issue: worker.Issue, Task: "after", Attempt: uuid.NewString(), Launch: 1},
+		Claim:      worker.Token,
 	}
-	if err := st.RecordTaskTake(ctx, take, after.Attempt); err != nil {
-		t.Fatal(err)
+	if err := st.Pool().QueryRow(ctx, `insert into task_take_requests
+		(issue, task_key, team_run, readiness_revision, attempt, reserved_outbox_row)
+		select issue, $2::text, team_run, 1, $3::uuid, nextval(pg_get_serial_sequence('outbox', 'id')::regclass)
+		from task_issue_custody where issue = $1
+		returning team_run::text`, after.Issue, after.Task, after.Attempt).Scan(&after.TeamRun); err != nil {
+		t.Fatalf("seed the recorded take for %s: %v", after.Task, err)
 	}
 	if err := st.Pool().QueryRow(ctx, `insert into task_agent_launches
 		(issue, task_key, team_run, attempt, launch, claim_token)
@@ -79,6 +78,9 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 			t.Errorf("task %s reads %+v, want no branch and ran before the upgrade = %t", tc.saved.Task, got, tc.before)
 		}
 	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.RecordTaskLaunchBranch(ctx, after, "legion/LEGION-209.after"); err != nil {
 		t.Fatal(err)
 	}
@@ -96,5 +98,10 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 	}
 	if got := read(ran); got.Branch != nil || !got.RanBefore {
 		t.Errorf("the launch that ran before the upgrade reads %+v after a record, want no branch and the mark kept", got)
+	}
+	upgraded, err := st.ReadTaskLaunch(ctx, ran.TaskLaunch, ran.TeamRun)
+	if err != nil || upgraded.BindingID != ran.BindingID || upgraded.PreparedPod != nil {
+		t.Fatalf("read the pre-upgrade launch after migration: got %+v, error %v, want binding %s without a prepared pod",
+			upgraded, err, ran.BindingID)
 	}
 }

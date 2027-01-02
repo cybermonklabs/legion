@@ -158,6 +158,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 		nativeLogin(l, natsgrant.KindTopology, natscred.ServiceUser, natsgrant.Topology()),
 		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natslayout.OperatorAtNative()),
 		nativeLogin(l, natsgrant.KindStepDown, natscred.StepDownUser, natsgrant.StepDown()),
+		nativeLogin(l, natsgrant.KindSessionMove, natscred.ServiceUser, natsgrant.SessionMove()),
 	}
 	admins := map[string]*rigStatic{}
 	users := slices.Clone(programs)
@@ -313,6 +314,30 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 			require.Empty(t, conn.errs.String(), "the server refused %s", program.name)
 		})
 	}
+}
+
+func TestTheReadServiceAnswersTheMoveToolAtNative(t *testing.T) {
+	t.Parallel()
+	h := newNativeHub(t)
+	l := h.layout(t, nil)
+	tool := nativeLogin(l, natsgrant.KindSessionMove, natscred.ServiceUser, natsgrant.SessionMove())
+	service := nativeLogin(l, natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, natsgrant.CatchupAnswer())
+	c := startRigCluster(t, withStatic(t, h.text(t, l), tool, service))
+	answering := service.connect(t, c.servers[0].url)
+	asking := static(t, c.servers[1].url, tool.name, tool.seed, natsgo.CustomInboxPrefix(natsgrant.CatchupSessionMoveInbox))
+	_, err := answering.QueueSubscribe(native.CatchupMoveEndPrefix+"*", natsgrant.CatchupQueue, func(m *natsgo.Msg) {
+		_ = answering.Publish(m.Reply, []byte(m.Subject))
+	})
+	require.NoError(t, err)
+	require.NoError(t, answering.Flush())
+	subject, err := native.CatchupMoveEndSubject("ses_a")
+	require.NoError(t, err)
+	answer := testwait.Until(t, "the read service answers the move tool", func() (*natsgo.Msg, bool) {
+		answer, err := asking.Request(subject, nil, noAnswer)
+		return answer, err == nil
+	})
+	require.Equal(t, subject, string(answer.Data))
+	require.Empty(t, asking.errs.String()+answering.errs.String(), "the server refused the call or its answer")
 }
 
 func requireHeard(t *testing.T, sender *rigClient, heard *natsgo.Subscription, subject string) {

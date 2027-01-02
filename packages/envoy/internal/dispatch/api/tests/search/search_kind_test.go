@@ -87,9 +87,9 @@ func TestSearchByKindRanksAndCountsThatKindAlone(t *testing.T) {
 			if len(body.Results) != 1 || body.Results[0].Kind != kind || body.Results[0].ID != id {
 				t.Fatalf("results = %v, want the one %s %s", resultKinds(body.Results), kind, id)
 			}
-			if body.Total != 1 || body.Reachable != 1 || body.Limit != searchkit.SearchDefaultLimitForTest || body.Offset != 0 {
+			if body.Total != 1 || body.Reachable != 1 || body.Limit != searchkit.SearchDefaultLimit || body.Offset != 0 {
 				t.Fatalf("total=%d reachable=%d limit=%d offset=%d, want 1, 1, %d and 0",
-					body.Total, body.Reachable, body.Limit, body.Offset, searchkit.SearchDefaultLimitForTest)
+					body.Total, body.Reachable, body.Limit, body.Offset, searchkit.SearchDefaultLimit)
 			}
 		})
 	}

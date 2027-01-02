@@ -48,6 +48,8 @@ const (
 	stepDowns   = "$JS.API.STREAM.LEADER.STEPDOWN."
 	byDay       = "2026-12-30T10:00:00Z"
 	byNight     = "2026-12-30T04:00:00Z"
+
+	operatorsToken, moversToken = "operators-token", "movers-token"
 )
 
 // kubeAPI is the Kubernetes API of one namespace: its StatefulSets and its one ConfigMap. between is another
@@ -129,8 +131,9 @@ func (k *kubeAPI) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	})
 }
 
-// rig is a hub with one or two sets of three servers, where the operator signs in with its released grant. On
-// the second set it has the grant of the layout native, and the login stepdown moves the leads.
+// rig is a hub with one or two sets of three servers, or with one server that stands alone, where the operator
+// signs in with its released grant. On the second set it has the grant of the layout native, and the login
+// stepdown moves the leads.
 // Each set has the namespace of its own name. kube is that of the log's set, and mailKube that of the
 // mailboxes' set where it is another.
 type rig struct {
@@ -154,9 +157,43 @@ func user(name, token string, grant natsgrant.Permissions) string {
 		name, token, quoted(grant.Publish), quoted(grant.PublishDeny), quoted(grant.Subscribe))
 }
 
+func logins(users ...string) string {
+	return fmt.Sprintf(`
+no_auth_user: admin
+authorization { users: [
+	{ user: admin, password: admin }
+%s] }
+`, strings.Join(users, ""))
+}
+
+func fileOf(t *testing.T, text string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+	return path
+}
+
+// startLoneRig starts a hub outside Kubernetes whose one server stands alone.
+func startLoneRig(t *testing.T, name string) *rig {
+	t.Helper()
+	operator := user(natscred.ServiceUser, operatorsToken, natsgrant.Operator(natsgrant.OperatorPhaseReleased))
+	server, url := testnats.StartConfig(t, fmt.Sprintf("server_name: %q\njetstream {}\n", name)+logins(operator), nil, true)
+	r := &rig{
+		clusters: []*testnats.Cluster{{Servers: []*testnats.Server{server}}},
+		env:      map[string]string{logURLsSetting: url},
+		args:     []string{"--token-file", fileOf(t, operatorsToken)},
+	}
+	r.createStores(t)
+	return r.outsideKubernetes(name)
+}
+
+// outsideKubernetes is the hub of r for runs that name its servers and no Kubernetes.
+func (r *rig) outsideKubernetes(servers ...string) *rig {
+	return &rig{clusters: r.clusters, env: r.env, args: []string{r.args[0], r.args[1], "--servers", strings.Join(servers, ",")}}
+}
+
 func startRig(t *testing.T, statefulSets ...string) *rig {
 	t.Helper()
-	const token, moversToken = "operators-token", "movers-token"
 	r := &rig{}
 	namespaces := http.NewServeMux()
 	for _, name := range statefulSets {
@@ -170,39 +207,35 @@ func startRig(t *testing.T, statefulSets ...string) *rig {
 			r.mailKube = kube
 			grant, mover = natslayout.OperatorAtNative(), user(natscred.StepDownUser, moversToken, natsgrant.StepDown())
 		}
-		r.clusters = append(r.clusters, testnats.StartStatefulSetCluster(t, name, 3, fmt.Sprintf(`
-no_auth_user: admin
-authorization { users: [
-	{ user: admin, password: admin }
-%s%s] }
-`, user(natscred.ServiceUser, token, grant), mover)))
+		r.clusters = append(r.clusters, testnats.StartStatefulSetCluster(t, name, 3, logins(user(natscred.ServiceUser, operatorsToken, grant), mover)))
 	}
-	r.on(bus.Stream).CreateStream(t, nats.StreamConfig{
-		Name: bus.Stream, Subjects: []string{"notifications.envoy.issue.>", native.SessionListPrefix + ">"}, Replicas: 3,
-		Metadata: map[string]string{bus.StreamIDMetadataKey: "log"},
-	})
-	mail := r.on(native.MailboxStream)
-	mail.CreateStream(t, nats.StreamConfig{Name: native.MailboxStream, Subjects: []string{"notifications.envoy.mailbox.>"}, Replicas: 3})
-	conn := testnats.Connect(t, mail.Servers[0].URL())
-	defer conn.Close()
-	mail.CreateKeyValue(t, conn, &nats.KeyValueConfig{Bucket: native.FanoutBucket, Replicas: 3})
+	r.createStores(t)
 
 	api := httptest.NewServer(namespaces)
 	t.Cleanup(api.Close)
-	dir := t.TempDir()
-	tokenFile, moversFile, kubeconfig := filepath.Join(dir, "token"), filepath.Join(dir, "movers-token"), filepath.Join(dir, "kubeconfig")
-	require.NoError(t, os.WriteFile(tokenFile, []byte(token), 0o600))
-	require.NoError(t, os.WriteFile(moversFile, []byte(moversToken), 0o600))
-	require.NoError(t, os.WriteFile(kubeconfig, fmt.Appendf(nil, `{"apiVersion":"v1","kind":"Config","current-context":"hub",
+	kubeconfig := fileOf(t, fmt.Sprintf(`{"apiVersion":"v1","kind":"Config","current-context":"hub",
 "clusters":[{"name":"hub","cluster":{"server":%q}}],"users":[{"name":"operator","user":{"token":"x"}}],
-"contexts":[{"name":"hub","context":{"cluster":"hub","user":"operator"}}]}`, api.URL), 0o600))
-	r.args = []string{"--token-file", tokenFile, "--kubeconfig", kubeconfig, "--namespace", statefulSets[0], "--statefulset", statefulSets[0]}
+"contexts":[{"name":"hub","context":{"cluster":"hub","user":"operator"}}]}`, api.URL))
+	r.args = []string{"--token-file", fileOf(t, operatorsToken), "--kubeconfig", kubeconfig, "--namespace", statefulSets[0], "--statefulset", statefulSets[0]}
 	r.env = map[string]string{logURLsSetting: r.clusters[0].URL()}
 	if len(statefulSets) == 2 {
-		r.args = append(r.args, "--native-namespace", statefulSets[1], "--native-statefulset", statefulSets[1], "--native-stepdown-token-file", moversFile)
+		r.args = append(r.args, "--native-namespace", statefulSets[1], "--native-statefulset", statefulSets[1], "--native-stepdown-token-file", fileOf(t, moversToken))
 		r.env[nativeURLsSetting] = r.clusters[1].URL()
 	}
 	return r
+}
+
+func (r *rig) createStores(t *testing.T) {
+	t.Helper()
+	log, mail := r.on(bus.Stream), r.on(native.MailboxStream)
+	log.CreateStream(t, nats.StreamConfig{
+		Name: bus.Stream, Subjects: []string{"notifications.envoy.issue.>", native.SessionListPrefix + ">"}, Replicas: len(log.Servers),
+		Metadata: map[string]string{bus.StreamIDMetadataKey: "log"},
+	})
+	mail.CreateStream(t, nats.StreamConfig{Name: native.MailboxStream, Subjects: []string{"notifications.envoy.mailbox.>"}, Replicas: len(mail.Servers)})
+	conn := testnats.Connect(t, mail.Servers[0].URL())
+	defer conn.Close()
+	mail.CreateKeyValue(t, conn, &nats.KeyValueConfig{Bucket: native.FanoutBucket, Replicas: len(mail.Servers)})
 }
 
 func (r *rig) on(stream string) *testnats.Cluster {
@@ -227,7 +260,7 @@ func (r *rig) store(t *testing.T, stream string, msg *nats.Msg) (seq, storedAt u
 	js := r.jetStream(t, stream)
 	ack, err := js.PublishMsg(msg)
 	require.NoError(t, err)
-	r.on(stream).AwaitStreamStored(t, "$G", stream, 3, ack.Sequence)
+	r.on(stream).AwaitStreamStored(t, "$G", stream, len(r.on(stream).Servers), ack.Sequence)
 	stored, err := js.GetMsg(stream, ack.Sequence)
 	require.NoError(t, err)
 	return ack.Sequence, uint64(stored.Time.UnixMilli())

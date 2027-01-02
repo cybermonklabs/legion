@@ -144,7 +144,7 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
         const back = await bootRecordedHost(`${label}-back`, kept, { dispatch });
         await comesBack(back, mails, [1, 2]);
         expect(back.typed).toEqual([]);
-        expect(back.shown("")).toEqual([]);
+        expect(back.shownBesideWakes()).toEqual([]);
       })()
   );
 
@@ -168,7 +168,7 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
         const unanswered = back.relay(order[0], mails[order[0]], { delivered: 2 });
         await settlement(back, unanswered);
         expect(back.settled(unanswered)).toEqual(["nak"]);
-        expect(back.shown("")).toEqual([]);
+        expect(back.shownBesideWakes()).toEqual([]);
 
         later.silent = false;
         await comesBack(back, mails, order);
@@ -225,7 +225,7 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
         const back = await bootRecordedHost(`${label}-back`, kept, { dispatch: later });
         await comesBack(back, mails, order);
         expect(back.typed).toEqual([]);
-        expect(back.shown("")).toEqual([]);
+        expect(back.shownBesideWakes()).toEqual([]);
         expect(typedRows(kept)).toHaveLength(1);
       })()
   );

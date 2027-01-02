@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Artifact, Ask, Comment } from "@legion/contracts";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -22,7 +23,6 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
@@ -31,7 +31,6 @@ import { sentRequest } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import { requireEventReload } from "../../api/event-compatibility";
 import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
 import { useIssuePageChoice } from "../issue-page/choice";
@@ -868,9 +867,11 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
 
     await user.keyboard("?");
     await user.click(screen.getByRole("heading", { name: "Keyboard shortcuts" }));
-    expect(document.activeElement, "a press on the list's text kept the focus").toBe(document.body);
+    expect(document.activeElement, "a press on the list's text took the focus out of it").toBe(
+      list()
+    );
     await user.keyboard("{Escape}");
-    expect(list(), "Escape with the focus on the page left the list open").toBeNull();
+    expect(list(), "Escape with the focus on the list itself left it open").toBeNull();
     expect(details.hasAttribute("hidden"), "that Escape closed Details under the list").toBe(false);
   } finally {
     view.unmount();

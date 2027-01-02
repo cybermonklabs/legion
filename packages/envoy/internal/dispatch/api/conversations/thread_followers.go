@@ -25,6 +25,13 @@ func ThreadRootless(commentID string) error {
 		"comment %s's thread has no root comment within %d replies above it", commentID, recipients.MaxDepth)
 }
 
+// SetThreadFollow stores that a session follows a thread, or left it, and answers whether it did. It
+// stores nothing where that is so already, with the comments of the session counted: a session that
+// wrote in the thread follows it with no link, and a comment after a leave ends the leave. The
+// trigger comment_thread_follows_link turns the stored row into the session's next link, and takes
+// who and why from the session's last event in the thread. So the caller appends that event, and then
+// runs linkThreadFollow: at the commit the link would come too late for a read of the followers in
+// the same transaction.
 func SetThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool) (bool, error) {
 	state, err := conversationkit.ReadThreadFollowState(ctx, tx, root, sessionID)
 	if err != nil {
@@ -41,6 +48,13 @@ func SetThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, fol
 		return false, fmt.Errorf("record session %s's place in the thread of comment %s: %w", sessionID, root, err)
 	}
 	return true, nil
+}
+
+func linkThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string) error {
+	if _, err := tx.Exec(ctx, `set constraints comment_thread_follows_link immediate`); err != nil {
+		return fmt.Errorf("link session %s to the thread of comment %s: %w", sessionID, root, err)
+	}
+	return nil
 }
 
 type CommentThreadFollower struct {
@@ -222,6 +236,12 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
+	if follow {
+		if err := apiasks.RefuseUnreachedFollower(r, tx, sessionID, s.ProjectOfComment); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return false
+		}
+	}
 	changed, err := SetThreadFollow(ctx, tx, root, sessionID, follow)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -243,6 +263,9 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event(actor), actor, model.ThreadFollowerEventPayload{
 		CommentID: root, SessionID: sessionID, By: actor,
 	}))
+	if err == nil {
+		err = linkThreadFollow(ctx, tx, root, sessionID)
+	}
 	if err == nil && read != nil {
 		err = read(ctx, tx, root, sessionID, titleStoredAtCommit(actor, sessionID))
 	}

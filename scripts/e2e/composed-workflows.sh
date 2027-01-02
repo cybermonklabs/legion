@@ -79,7 +79,7 @@ else
   for item in "${selected_cases[@]}"; do
     case "$item" in
       readers) readers_case=1 ;;
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close) ;;
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task) ;;
       upgrade) upgrade_case=1 ;;
       index|identity|views|disposition)
         refuse_input "case $item is not available in this driver" ;;
@@ -158,11 +158,9 @@ export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
 if [[ -n "$readers_case" && -n "$upgrade_case" ]]; then
   combined_status=0
-  bash "$0" --cases readers --seed writers --evidence-dir "$evidence/readers" >"$evidence/readers.log" 2>&1 &
-  readers_run=$!
-  bash "$0" --cases upgrade --seed writers --evidence-dir "$evidence/upgrade" || combined_status=$?
-  wait "$readers_run" || combined_status=$?
-  cat "$evidence/readers.log"
+  for combined in readers upgrade; do
+    bash "$0" --cases "$combined" --seed writers --evidence-dir "$evidence/$combined" || combined_status=$?
+  done
   exit "$combined_status"
 fi
 
@@ -179,7 +177,7 @@ if [[ -n "$readers_case$upgrade_case" && -n "${LEGION_E2E_COVERED_MIGRATIONS_DIS
 elif [[ -n "$readers_case$upgrade_case" ]]; then
   # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
   . "$root/scripts/e2e/lib/merge-base.sh"
-  covered_commit=175e90fbc9c371544dd8a0ee3032ca1a0b3d7705
+  covered_commit=9e0815693078eba7e6fe1b0866ff832db26866f0
   fetch_base_commit "$root" "$covered_commit"
   mkdir "$scratch/covered"
   git -C "$root" archive "$covered_commit" | tar -xf - -C "$scratch/covered"
@@ -590,7 +588,7 @@ else
     jq -e --arg item "$item" '.case == $item and .complete == true' "$evidence/$item-complete.json" >/dev/null ||
       fail "incomplete case $item"
     case "$item" in
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close)
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task)
         jq -e '. as $case |
           ($case.starts | length > 0) and ($case.reports | length > 0) and
           all($case.reports[]; . as $report |

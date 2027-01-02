@@ -57,8 +57,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	f := testserver.SeedProjectAccess(t, true)
 	deps := api.ServerDepsForTest(f.Served)
 	testserver.SeedMember(t, f.Database, *deps, rita, "restricted", "OPEN")
-	apitest.SeedExec(t, f.Database, "the meaning vector fill done",
-		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, f.Database)
 	deps.MeaningVectorArms = true
 	testserver.SetVaultVisibility(t, f, model.ProjectPublic)
 	graphs(t, f.Database)
@@ -256,8 +255,7 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 	deps := api.ServerDepsForTest(f.Served)
 	deps.MeaningVectorArms = true
 	deps.Embedder.(*apitest.FakeEmbedder).Vectors[words] = apitest.QueryVector()
-	apitest.SeedExec(t, f.Database, "the meaning vector fill done",
-		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, f.Database)
 	apitest.SeedExec(t, f.Database, "take away the vectors of no issue", `delete from embeddings where kind = 'issue' and text_snapshot = 'an issue vector of VAULT'`)
 	apitest.SeedExec(t, f.Database, "label VAULT-1's vector", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id = 'VAULT-1'`)
 	ensure := func(t *testing.T) {
@@ -334,7 +332,7 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 			moved := make(chan error, 1)
 			f.Served.Hooks.MeaningQueueHelpers, f.Served.MeaningArmsAcquire = 1, time.Minute
 			f.Served.Hooks.MeaningFirstHelperOffShared, f.Served.Hooks.MeaningConn0OffShared = !atItsItem, atItsItem
-			f.Served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+			f.Served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 				if ended > 0 || (core.MeaningItemSeenRoleForTest(&seen) == searchkit.MeaningFirstHelperForTest) != atItsItem {
 					return nil
 				}

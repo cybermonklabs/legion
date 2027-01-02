@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package storetest
 
 import (
@@ -39,6 +41,16 @@ func (roles *RequestRoles) Watch(ctx context.Context, request string) context.Co
 			roles.runs[run] = sql
 		}
 	})
+}
+
+// Take returns what the watched requests ran until now, and roles starts again. So a test that stands between two statements
+// of one request requires the role of each.
+func (roles *RequestRoles) Take() *RequestRoles {
+	roles.mu.Lock()
+	defer roles.mu.Unlock()
+	taken := &RequestRoles{runs: roles.runs}
+	roles.runs = nil
+	return taken
 }
 
 // Require fails t unless the watched requests ran as role: store.OpenRole, store.RequestRole, or Login's for a pool of

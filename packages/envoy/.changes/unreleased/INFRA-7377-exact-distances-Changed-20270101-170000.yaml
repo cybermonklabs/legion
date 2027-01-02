@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A search by meaning at a past time reads less from `embeddings`: it reads the full vector of an ask, an
+  issue or a message only where the smaller one in `meaning_vectors` cannot tell its place in the answer. It
+  also compares no stored text of a message that nobody edited since that time. It finds the same texts in
+  the same order as before.
+time: 2027-01-01T17:00:00Z
+custom:
+  Issue: INFRA-7377

@@ -5,6 +5,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -21,6 +24,11 @@ type ServerSearchState struct {
 	MeaningShareReserve    time.Duration                    `json:"-" dispatch:"private"`
 	MeaningSlots           MeaningSlots                     `json:"-" dispatch:"private"`
 	MeaningSlotsOnce       sync.Once                        `json:"-" dispatch:"private"`
+	NearestAsks            compare.Finder                   `json:"-" dispatch:"private"`
+	NearestTurns           *semaphore.Weighted              `json:"-" dispatch:"private"`
+	NearestTurnsOnce       sync.Once                        `json:"-" dispatch:"private"`
+	AskTurns               *semaphore.Weighted              `json:"-" dispatch:"private"`
+	AskTurnsOnce           sync.Once                        `json:"-" dispatch:"private"`
 	SuggestionTimeout      time.Duration                    `json:"-" dispatch:"private"`
 	CrossProjectWait       time.Duration                    `json:"-" dispatch:"private"`
 	MeaningBound           time.Duration                    `json:"-" dispatch:"private"`

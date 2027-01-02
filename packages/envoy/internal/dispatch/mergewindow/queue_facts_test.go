@@ -70,8 +70,8 @@ func TestAHigherQueueEntryAtAnOlderCommitLeavesTheSubjectNotJudged(t *testing.T)
 // names #2's state as the fact that decides whether #2 holds it, also beside a third pull request
 // whose unread checks decide another hold. That wait is for another pull request's GitHub read
 // (PeerReadDeferred), so the held label keeps to the check. #2 outside the queue, last read as a
-// draft with its state not read now, holds nobody, as a draft whose state was not read does. Where
-// #2 ranks below #1, #2 holds nothing.
+// draft with its state not read now, may have left draft since, so #1 is Not judged on #2's state
+// there too. Where #2 ranks below #1, #2 holds nothing.
 func TestAQueuedPullRequestWhoseDraftStateIsUnreadLeavesTheSubjectNotJudged(t *testing.T) {
 	t.Parallel()
 	const fact = "the GitHub facts of #2 at its current head and base"
@@ -90,7 +90,7 @@ func TestAQueuedPullRequestWhoseDraftStateIsUnreadLeavesTheSubjectNotJudged(t *t
 		{"queued, draft read", []func(*mergewindow.PullRequest){queued, draft}, mergewindow.Free, fact},
 		{"queued, last read as draft, state now unread", []func(*mergewindow.PullRequest){queued, stateUnread}, mergewindow.NotJudged, fact},
 		{"queued, last read as draft, a read of it owed past the bound", []func(*mergewindow.PullRequest){queued, owed}, mergewindow.NotJudged, owedFact},
-		{"not queued, last read as draft, state now unread", []func(*mergewindow.PullRequest){stateUnread}, mergewindow.Free, fact},
+		{"not queued, last read as draft, state now unread", []func(*mergewindow.PullRequest){stateUnread}, mergewindow.NotJudged, fact},
 	} {
 		for _, place := range []int{10, 40} {
 			s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", place), row.change...))

@@ -413,7 +413,7 @@ async function expectCardRow(
   for (const part of [head, kind, byline, asker, time, words, column]) {
     await expect(part).toBeVisible();
   }
-  await expect(head.locator("[data-ask-more-menu] [data-copy-ref]")).toHaveCount(1);
+  await expect(head.locator("[data-copy-ref]")).toHaveCount(1);
   await expect(body.locator("[data-ask-card-row], [data-ask-card-asked]")).toHaveCount(0);
   const {
     first,
@@ -1428,6 +1428,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const issueRead = `${issue}?artifacts=documents&versions=latest&referenced_by_count=none`;
   const issuePage = new Set([
     issueRead,
+    `/api/v2/issues/${data.key}?include=check_in&exclude=artifacts`,
     `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
     `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
     `${api}/me/state`,

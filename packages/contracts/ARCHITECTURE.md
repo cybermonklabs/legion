@@ -24,6 +24,7 @@ The side that defines a shape holds its source; the other side is generated from
   It holds at most 1,024 keys over all its entries, and a writer with more than that writes `login:` alone, which no login fulfils, so the copy goes to nobody rather than to everybody.
   The list is always written, so a body without it is refused and never read as one that nothing protects.
   Its reader and its bound are written by hand in both languages: `readProtectedProjects` in `src/envoy-native-forms.ts` and `protected_projects.go`, which the vectors of `fixtures/envoy-native/fanout.json` hold together.
+  `source_projects` lists the projects that the text speaks of and does not name, and a body can be without it: then the writer did not know all of them, and a reader shows nothing that they would open.
   `src/envoy-native-forms.ts` also holds the one rule that both languages follow for where a field stands and which numbers it holds (`standingsOf`, `numberRange`): TypeScript reads it by the presence of the fields it names, the generator by their zero values, and it refuses a table that the two readings would split.
   A `uint` holds 1 to 2^53 − 1, an `int` the same as a JSON number or 1 to its `max`, and a `time` 1 to the int64 bound, unless a field's `zero` attribute cites the part of the contract that lets it hold 0.
   `numberRange` gives TypeScript both ends and the generator the least; `forms.go` holds Go's upper ends by hand, and the generator that of an `int`.
@@ -41,6 +42,9 @@ The side that defines a shape holds its source; the other side is generated from
   One Go copy stands in `packages/envoy/rolecaller`: `rolecaller.go` of `envoy-native-role-question.ts`, for the rule which callers may ask who holds a role as a service.
 
 - Written twice by hand in the same way: a session's heartbeat to the read service, its answer, and that service's record of itself, in `src/envoy-native-heartbeat.ts` and in `heartbeat.go`.
+
+- Written twice by hand in the same way: the form in which a session sends a message itself and reads what became of it, in `src/envoy-native-session-send.ts` and in `session_send.go`.
+  A reader of the log or of a mailbox sees no difference between such a message and the listener's, so a rule that changes here changes in the listener's `contracts.MessageEnvelope` too.
 
 - `fixtures/envoy-native/role-mail-runs.json` holds fault runs for role mail that a client library in either language can play on a runner of its own: the scripts, the faults, how the role service and the host behave, in `statements` what each runner's judge refuses, and in `words` how a runner makes every order of the host's words.
   A runner judges its library from outside alone, so one file serves both languages.
@@ -96,6 +100,8 @@ The side that defines a shape holds its source; the other side is generated from
   `fixtures/claude-pane/moved-sources.ndjson` holds a list with that line: a Go test compares it with what the session table and a new disk get, and a test of the plugin reads it as `incomplete`.
   The keeper fences each owner by adding empty lines to the database row and strips them before writing the source list locally.
   A missing last newline or an entry with `complete: false` still makes the list `incomplete`, retaining each known source.
+
+- Which label is an issue's own imported repository label is decided by the Dispatch server (`ownRepoLabel` in `internal/dispatch/api/issues/issuekit`); `ownRepoLabel` in `src/own-repo-label.ts` copies it by hand for the `dispatch` command and the web app, held to it by `fixtures/own-repo-label.json`, which a test in each language reads.
 
 - Which `PUT` and `DELETE` routes of `/api/v2` read no `Idempotency-Key` is decided by the route rows of the Dispatch server; `UNKEYED_V2_ROUTES` in `src/dispatch-api-constants.ts` copies them by hand, so that a client promises no single write where the server drops the key.
   `src/request-keys.test.ts` holds the copy to the server's OpenAPI document.

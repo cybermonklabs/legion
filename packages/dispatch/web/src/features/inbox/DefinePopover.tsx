@@ -1,17 +1,19 @@
 import type { Definition } from "@legion/contracts/dispatch-api-v2";
+import { Skeleton } from "@legion/design/ui";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { sameRead } from "../../api/read-purpose";
 import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
 import { PanelCard } from "../../components/PanelCard";
+import { whenDialogOpens } from "../../components/panel-nesting";
 import { PagePalette, useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
-import { pageHairBg, pageHairBorder } from "../../theme/classes";
+import { pageHairBorder } from "../../theme/classes";
 import {
   borderDefault,
   linkHoverText,
@@ -21,7 +23,6 @@ import {
   pageMutedText,
   pageQuietText,
   pageSegmentDoneBg,
-  skeletonBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -55,7 +56,6 @@ const ON_PAGE = {
   link: `${pageInkText} underline max-w-full [overflow-wrap:anywhere]`,
   prose: `${pageMutedText} max-w-full [overflow-wrap:anywhere]`,
   quiet: pageQuietText,
-  skeleton: pageHairBg,
 } as const;
 
 const AGENT_POLL_MS = 1_000;
@@ -71,8 +71,6 @@ export interface SelectedWords {
   column: { left: number; right: number };
 }
 
-/** The words selected in `root`, or in its question's words where the page draws them outside it
- *  (`question`), or from those words on into `root`; the popover keeps to `root`'s column. */
 export function selectedWordsIn(
   root: HTMLElement | null,
   question: HTMLElement | null = null
@@ -288,11 +286,17 @@ export function DefinePopover({
     };
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", onPointer, true);
+    const stopHearing = whenDialogOpens(() => close.current());
     return () => {
+      stopHearing();
       document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("pointerdown", onPointer, true);
     };
   }, []);
+  useLayoutEffect(() => {
+    const opened = shownBox(range);
+    if (opened !== null) setScrolled({ box: opened, press: rect });
+  }, [range, rect]);
   useEffect(() => {
     const follow = (event: Event) => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
@@ -309,7 +313,7 @@ export function DefinePopover({
   }, [range, rect]);
 
   const tooltips = useTooltips();
-  const prose = `text-[13px] leading-5 ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
+  const prose = `text-sm leading-prose ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
   const failure =
     definition === undefined
       ? answer?.failure
@@ -357,12 +361,8 @@ export function DefinePopover({
         ) : (
           <div aria-label={defining} className="space-y-2" role="status">
             <p className={prose}>{defining}</p>
-            <div
-              className={`h-3 w-full animate-pulse rounded-md ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
-            <div
-              className={`h-3 w-4/5 animate-pulse rounded-md ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
+            <Skeleton />
+            <Skeleton className="w-4/5" />
           </div>
         )
       ) : meaning === undefined ? (

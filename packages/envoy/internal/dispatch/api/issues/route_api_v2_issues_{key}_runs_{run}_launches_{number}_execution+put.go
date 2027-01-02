@@ -21,7 +21,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}/execution", Caller: routing.Caller{Kind: routing.CallerTaskExecutionDaemon}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: "Record execution observations for an exact task launch, even after it retires. The proven executing daemon supplies " +
 			"the stored team run and binding ID. Outside task release requires distinct scope evidence: an exact stopped generation or a fenced launch that never started. " +
 			"Repeating the same observation succeeds; replacing it is refused.",
@@ -57,7 +57,7 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			input.EndedAt = new(input.EndedAt.UTC().Truncate(time.Microsecond))
 		}
 		ctx := r.Context()
-		task, changed, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.Issue, write.Run, number, write.writer.CallerProject.Key(), input)
+		task, changed, ended, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.Issue, write.Run, number, write.writer.CallerProject.Key(), input)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return nil, legionkit.ErrReportMissing
@@ -82,8 +82,9 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 		}
 		// The issue's readers need a wake. A private executing daemon's identity is not part of it.
 		actor := model.Actor{Kind: "system", ID: "legion-launch-execution"}
-		if input.EndedAt != nil || input.ScopeEnd != nil {
-			released, err := s.settleEndedMergerCI(ctx, write.tx, write.Issue, write.Run, write.writer.CallerProject, actor)
+		if ended {
+			end := report.LaunchEnd{Attempt: write.Run, Number: number}
+			released, err := s.settleEndedMergerCI(ctx, write.tx, write.Issue, end, write.writer.CallerProject, actor)
 			if err != nil {
 				return nil, err
 			}

@@ -82,7 +82,7 @@ func TestTheOneListOfAConditionIsTheExhaustiveOneWhereverItsLookupEnds(t *testin
 		for _, search := range searches {
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 				name := search.name + ", where the lookup " + way
-				engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
+				engine, err := searchkit.ReadSearchEngine(ctx, tx, search.fields.Text)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -115,7 +115,7 @@ func TestTheLookupOfAConditionMayTakeWorkers(t *testing.T) {
 		"with filters": {Viewer: readerOf("HOME"), Text: `"aurora tidewater"`, Project: "HOME", Status: "todo", Author: "alice", Since: &since, Until: &since},
 	} {
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-			engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, fields.Text)
+			engine, err := searchkit.ReadSearchEngine(ctx, tx, fields.Text)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -267,7 +267,7 @@ func TestAConditionStillNeedsARankedWordWhereTheSearchLeavesSomeOut(t *testing.T
 // conditionLookup is the lookup's first statement for a search of text, in one process.
 func conditionLookup(t *testing.T, ctx context.Context, tx pgx.Tx, text string) (settings []string, statement string, arguments []any) {
 	t.Helper()
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, text)
+	engine, err := searchkit.ReadSearchEngine(ctx, tx, text)
 	if err != nil {
 		t.Fatal(err)
 	}
