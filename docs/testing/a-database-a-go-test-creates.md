@@ -203,6 +203,7 @@ The size split applies to every open: a test's tables stay at or below the bound
 `DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1` gives a test a database as a deployment's is while the background job still owes the indexes of the marked builds (`store.Store.OwableIndexes`), so the server's reads of their tables, and the migrations after them, run without those indexes.
 Only a test binary built with `-tags testhooks` honours it, as every Bazel target of the module is; one built without the tag ends at its start when the variable is set.
 Under it each template `storetest` builds drops each of those indexes once it is built: Open's after its search indexes and retirements, the store package's newest (`storetest.ServerTemplate`) after its search indexes, and each `OpenFrom`, `Filled` and `Built` template after its migrate, `Fill` or `Build`.
+Where such an index replaces a retired one (`store.RetiredIndexes`), the retired one is built again first, since a deployment's stands until its replacement is built.
 Each writes one line to stderr, `storetest: dropped <n> of the <m> owable indexes from <name>`.
 The name of each such template of Open's and of the store package's newest version ends in `_no_owable`, so it never stands in for one that holds the indexes, and neither kind's sweep drops the other.
 Each database `Open`, `OpenFrom`, `OpenFilled` and `OpenBuilt` hand out is read once opened, and its test fails, naming the index, where an owable index stands on it; `storetest.DropOwableIndexes` drops them again after a test applies more migrations.

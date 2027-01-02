@@ -447,6 +447,18 @@ func (w *buildWatched) dropLocked(token string) {
 	delete(w.manager, token)
 }
 
+func (t *BuildTester) forgetEarlierPushes(s Staging) {
+	if len(s.Pushes) < 2 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	w := t.watchedLocked()
+	for _, push := range s.Pushes[:len(s.Pushes)-1] {
+		w.forgetLocked(buildRunKey(s.Repo, s.ID, push.N))
+	}
+}
+
 func (t *BuildTester) retire(s Staging) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

@@ -162,7 +162,7 @@ func TestBuildJournalTakesEveryKindTheTesterWrites(t *testing.T) {
 // run with no result whose staging is in flight or whose main build is recorded, and no others.
 func TestUnfinishedBuildIntentsListTheRunsANewProcessWatches(t *testing.T) {
 	t.Parallel()
-	s, _ := openStore(t)
+	s, p := openStore(t)
 	ctx := t.Context()
 	flight := pushedBuildStaging(t, s, "acme/widgets", false)
 	landed := confirmedBuildLanding(t, s, "acme/landed")
@@ -176,11 +176,11 @@ func TestUnfinishedBuildIntentsListTheRunsANewProcessWatches(t *testing.T) {
 	intent := func(g mergebot.Staging, push int, token string) mergebot.BuildEvent {
 		return mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: push, Kind: mergebot.BuildJobIntent, Job: token + "-plan", Token: token, Role: mergebot.BuildRolePlan}
 	}
+	appendAged(t, p, intent(flight, 1, "decided"), "1 hour")
+	appendAged(t, p, intent(landed, 2, "ended"), "1 hour")
 	for _, e := range []mergebot.BuildEvent{
-		intent(flight, 1, "decided"),
 		{Repo: flight.Repo, Staging: flight.ID, Push: 1, Kind: mergebot.BuildResult, Result: "none"},
 		intent(flight, 2, "in-flight"),
-		intent(landed, 2, "ended"),
 		intent(landed, mainRun.Push, "main"),
 	} {
 		if err := s.AppendBuildEvent(ctx, e); err != nil {

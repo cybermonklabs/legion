@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  `dispatch result --project` and `dispatch results --project` use
+  `/api/v2/projects/{key}/spec-check-results` in place of `/api/v1/projects/{key}/results`. They print
+  a stored result as before, and `dispatch results` still lists every result of the commit. Three
+  failures read in another way:
+  - `dispatch results` for a project that does not exist ends with `PROJECT_NOT_FOUND` and exit 1.
+    Before, it said that no result is stored.
+  - `dispatch result` names `GITHUB_UNREADABLE` where GitHub does not answer Dispatch's read of the
+    commit's spec files or of its workflow file. Before, it named `FILES_UNREADABLE` or
+    `WORKFLOW_UNREADABLE`.
+  - `dispatch results` of 200 or more results exits 1 and says so if the list changes during each of
+    three readings.
+
+  A CI job writes its result through the secrets broker. Before a job takes this release, the
+  `allow` list of the broker's profile `DISPATCH_RESULTS_TOKEN` must allow
+  `POST /api/v2/projects/<KEY>/spec-check-results`. Otherwise the broker refuses the write.
+time: 2027-01-01T21:10:00Z
+custom:
+  Issue: INFRA-10471

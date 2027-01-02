@@ -152,6 +152,17 @@ The other, in a search for one word, is a text of more than 65,536 words: the in
 No row that is left unread can be better than the index says, so the hundred that count prove the place of the last one.
 So the scan reads the hundred rows, those that score as the last one does, and the rows of those two kinds that stand among them.
 The scan over every kind reads on to 1,001 rows instead, or to its end, because it also counts them.
+It reads 350 rows (`searchKeywordListShort`) where the total is known before it: where one word of the search stands in more than 1,000 rows, the total is "1,000 or more" whatever the other words hold.
+The search asks the kept word counts for that (`search_word_counts`, `searchTotalFilledSQL`), over the projects that the reader may read and the search asks for.
+Those counts can be too high by three sorts of row: one that waits for the search items worker, a deleted document, whose row stays in `search_items`, and a status comment, whose stored words can name an issue that the reader may not see.
+So the search first counts the rows of these sorts in the same projects, and the word must stand in more than 1,000 rows besides all of them.
+For a reader who sees every row, it counts the waiting rows and the deleted documents of every project, which costs less.
+Where there are more than 1,000 such rows (`searchKeywordListUnsure`), no total is known and the scan reads to 1,001.
+While a project's counts are being filled they are too low, never too high, so they can only send the scan to 1,001.
+`DISPATCH_SEARCH_KEYWORD_MEAN=live` changes neither scan: the index's mean length chooses the rows of the list, and the live mean only orders them.
+Both scans give the same list, and no row that the reader may not read chooses between them.
+They give the same total too, but for one case: the index cuts a text at 262,144 bytes that have no white space among them, and a word at that cut is in the counts and not in the index.
+A search with exactly 1,000 results can then answer "1,000 or more".
 Where a row that it did not reach could still belong to the list, the search scans once more, and that scan ends by the same rule.
 So a search whose last place falls among many thousands of rows of one score reads all of them.
 The scan of a kind names no limit to pg_textsearch, which then scores the 1,000 best rows first, and scores the whole index again for twice as many each time the scan goes on.
@@ -519,7 +530,7 @@ An image rollback needs no schema change, but go back only to a release that hol
 - An issue or a window whose text changed and then changed back gets that text back in its `embeddings` row, whichever step finds that its vector already holds the text: the queue's settlement, the repair of issues, search upkeep's own pass or the repair of window ages.
   A release that lacks this fix in any of those steps can leave the text of the change in the row, and embeds that text after a change of embedder.
 
-The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) of 91.0.0 holds search upkeep, both fixes and `20261230232000_search_upkeep_switch_functions`.
+The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) holds search upkeep, both fixes and `20261230232000_search_upkeep_switch_functions`.
 
 A release from before search upkeep looks for changed issue text in `embeddings`, where nothing writes it after the switch, so it never embeds that text.
 Once a server has begun to remove the older objects, the release must hold that migration too.
@@ -531,7 +542,7 @@ Remove the window repair's tables only after every process that uses them has st
 Once search upkeep is active on a switched database, a `worker` process removes the older triggers with their functions, tables, columns and indexes, in the background after it serves (`store.RetireSearchUpkeep`).
 No migration does it, because the drop of a trigger or a column waits for every open write of its table.
 
-Deploy this release only after `legion-envoy-v91.0.0`, whose newest search upkeep migration is `20261230232000_search_upkeep_switch_functions`, has served and has activated search upkeep.
+Deploy this release only after `legion-envoy-v91.0.0`, whose newest search upkeep migration is `20261230232000_search_upkeep_switch_functions`, has served and has activated search upkeep: the steps to upgrade a database with events ask for it ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 Every server that still runs, and every release that a rollback may go back to, must hold that migration.
 Such a release holds a removal off while it uses these objects: its transaction takes `search_upkeep_switched` in `row share` mode before it locks or reads a table that the removal locks.
 The removal does not check which builds run.
@@ -551,7 +562,8 @@ The refusal is an error in the log that names the release to run first.
 Until then no new text gets a vector, but search by keywords answers as before.
 The coverage route answers from the counts that the database holds.
 On an old copy whose counts were never recounted these can be too low until the named release has run.
-Run the named release until `select activated_at from search_upkeep_state` answers a time, then start this one again.
+The migration `20270101230811_older_search_work_refused` fails while such work waits, so a database that this release has migrated holds some only where a restore of single tables brought it.
+Run the named release on the database that the rows came from until `select activated_at from search_upkeep_state` answers a time, and restore from that database again: the named release cannot write on the schema of this one.
 An issue whose text waits only in `embeddings` causes no refusal, because the coverage repair queues it again from its title and its primary spec.
 
 A dump from before the removal restores with the older objects, and the first `worker` process on the copy removes them.
@@ -844,7 +856,7 @@ Keep both parts, though they cancel out in one build: a build that does not judg
 Do not remove the addition alone: a search for `OPEN-1` that names eleven other projects would then count 11 against the ten it lists and the key's own, and a reader who may not see the eleventh would get its record.
 Remove them only together, and only once no build without the rule by the key can serve or be rolled back to.
 The stamp of the record's access keys (`dispatch_stamp_search_record`) takes the key's projects off the count as the rule does, and puts each of them that exists among the keys, so the row policy of search records gives such a record to the readers that the rule lists it to.
-The policy also gives it to some readers that the rule leaves out: a restricted member who may see the key's project, for their own search, and, to a full member, the search of an agent that has worked in a project the reader may not see, which the policy judges by the project of the agent's session when the record's keys were stamped (`maker_project_key`) and the rule by every project that the agent has worked in since.
+The policy also gives it to some readers that the rule leaves out: a restricted member who may see the key's project, for their own search, and, to a full member, the search of an agent that has worked in a project the reader may not see, which the policy judges only by the project of the agent's session when the record's keys were stamped (`maker_project_key`), and the rule by that project and by every project that the agent has worked in since.
 That project is the one that the agent had when it searched, or, for a record that `20270101164657` or the key fill stamps, the one that it has at that stamp.
 None of these shows anybody a record: the list of search records keeps the server's rule in its page and its count when it reads on the request role, and the policy is the second protection on top of it.
 The stamp reads the projects when it stores the record, so a project that the key can name and that is made later is not among the keys: the rule then leaves the record out for a reader who may not see that project, and the policy still gives it, though that project had no issue when the search ran.
@@ -880,6 +892,7 @@ Keep `searchRecordsWindowMax` small, because each page tests every record of its
 Retry an opened-hit report that arrived before its search record under a new key so a stored `404` is not replayed.
 An opened hit of a search record that the caller may not list gets the same `404 SEARCH_RECORD_NOT_FOUND` as an id that no record has, so neither a `403` nor a `409` tells the caller that such a search exists or what it found.
 The hit's read also takes a search with no project filter, neither `project` nor `number_project`, when the caller is the session that made it, the person who made it at their own sign-in, or the personal token or service account that made it, though the list leaves that search out for a restricted member or while a private project is hidden from its maker, because its maker saw its answer; a search that read an issue key directly still has to name only projects the caller sees, and a search that named a project its maker may no longer see still gets the `404`.
+The row policy of search records gives such a search to a restricted member, and to their agent for its own search and for one that it made for them, as the hit's read does, so their hit is still recorded once the policies hold requests; it does not give a service account its own such search while a project is hidden from it, so that service's hit then gets the `404`.
 A record does not say which personal token made it, so another personal token of the same person can also record a hit on that search; each hit is still checked against what that token may read now.
 
 ### Snippets

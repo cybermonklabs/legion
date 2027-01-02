@@ -54,6 +54,12 @@ var BuildEventKinds = []string{
 	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobRefused, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence, BuildMainIntent,
 }
 
+// BuildStartKinds are the kinds that show that a Job of a push started: the manager admitted it, or
+// a worker holds a copy of it or a pod of it. A stalled end refuses a push whose journal holds one
+// (mergebotstore.Store.EndStalledStaging), and the store writes each of them for a staging in flight
+// only while no end holds the staging's row.
+var BuildStartKinds = []string{BuildJobAdmitted, BuildJobWorker, BuildPodSeen, BuildPodEnd}
+
 // BuildObjectRef is one object of a Job's manifest.
 type BuildObjectRef struct {
 	Name       string `json:"name"`
@@ -117,6 +123,17 @@ type BuildEvent struct {
 
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
+
+	Limits *BuildJobLimits `json:"limits,omitempty"`
+}
+
+// BuildJobLimits are the limits a Job was created under, which its intent records: the admission
+// limit, the deadline (activeDeadlineSeconds) and the end grace. A bot counts a started build's test
+// limit from each Job's own limits, whatever its own settings, or where it has no build tester.
+type BuildJobLimits struct {
+	AdmitLimit time.Duration `json:"admit_limit"`
+	Deadline   time.Duration `json:"deadline"`
+	EndGrace   time.Duration `json:"end_grace"`
 }
 
 // MarshalJSON writes the event as the journal keeps it. The journal is PostgreSQL jsonb, which
@@ -132,6 +149,11 @@ func (e BuildEvent) MarshalJSON() ([]byte, error) {
 }
 
 var ErrBuildJobIntentExists = errors.New("the plan or part already has a build job intent")
+
+// ErrBuildRunEnded is a Job intent or create that the journal refused because its push's run
+// ended: the push's lost work is stored, a newer push replaced it, or its staging ended. A Job of
+// that push would run beside the next push's, or after its staging.
+var ErrBuildRunEnded = errors.New("build service: the push's run ended, so no Job of it starts")
 
 // BuildJournal is the build-service tester's journal.
 type BuildJournal interface {
@@ -150,6 +172,8 @@ type buildJobState struct {
 	uid                              string
 	unknown                          bool
 	createdAt                        time.Time
+	intentAt                         time.Time
+	limits                           *BuildJobLimits
 	admitted                         bool
 	admittedAt                       time.Time
 	worker                           string
@@ -208,6 +232,7 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		switch e.Kind {
 		case BuildJobIntent:
 			j.token, j.role, j.part, j.arch = e.Token, e.Role, e.Part, e.Arch
+			j.intentAt, j.limits = e.At, e.Limits
 		case BuildJobCreated:
 			j.created, j.jobName, j.uid, j.createdAt = true, e.Name, e.UID, e.At
 		case BuildJobUnknown:

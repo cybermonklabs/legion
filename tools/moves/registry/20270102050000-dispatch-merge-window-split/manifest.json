@@ -1,0 +1,47 @@
+{
+  "id": "20270102050000-dispatch-merge-window-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/mergewindow/window.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/mergewindow/judge.go",
+    "packages/envoy/internal/dispatch/mergewindow/questions.go",
+    "packages/envoy/internal/dispatch/mergewindow/stack_ranks.go",
+    "packages/envoy/internal/dispatch/mergewindow/unread_facts.go",
+    "packages/envoy/internal/dispatch/mergewindow/verdict.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/mergewindow/window.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/mergewindow/window.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/mergewindow/window.go",
+    "packages/envoy/internal/dispatch/mergewindow/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/mergewindow/window.go",
+    "packages/envoy/internal/dispatch/mergewindow/judge.go",
+    "packages/envoy/internal/dispatch/mergewindow/questions.go",
+    "packages/envoy/internal/dispatch/mergewindow/stack_ranks.go",
+    "packages/envoy/internal/dispatch/mergewindow/unread_facts.go",
+    "packages/envoy/internal/dispatch/mergewindow/verdict.go",
+    "packages/envoy/internal/dispatch/mergewindow/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "8554e13212b35e2d0c717cbf13a273d91225400c"
+}
