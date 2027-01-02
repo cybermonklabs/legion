@@ -222,7 +222,8 @@ func comparedTextsStatement(tables itemTables) string {
 		edits = `'comment.created', 'comment.edited'`
 		history = `(select json_agg(json_build_object('id', h.id, 'edited_by', h.edited_by, 'edited_at', h.edited_at,
 			'sum', encode(sha256(convert_to(h.body, 'UTF8')), 'hex')) order by h.edited_at, h.id) from post_body_history h where h.comment_id = t.id)`
-		firstEdit = `(select min((v.payload ->> 'edited_at')::timestamptz) from comments i join events v on v.type = 'comment.edited' and v.payload ->> 'id' = t.id::text
+		firstEdit = `(select min((v.payload ->> 'edited_at')::timestamptz) filter (where v.type = 'comment.edited')
+			from comments i join events v on v.type in (` + edits + `) and v.payload ->> 'id' = t.id::text
 			where i.id = t.id and i.moved)`
 	}
 	return `
