@@ -13,12 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
 func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	w.endSessionlessTaskLaunches(ctx, snapshot)
 	launches, err := w.bootStore.ActiveTaskLaunches(ctx, snapshot.Issue)
 	if err != nil {
 		return err
@@ -93,6 +95,53 @@ func (w *workflowRuntime) dropTurnsOf(ctx context.Context, snapshot dispatch.Wor
 		}
 	}
 	return nil
+}
+
+func (w *workflowRuntime) endSessionlessTaskLaunches(ctx context.Context, snapshot dispatch.WorkflowSnapshot) {
+	if w.outbox == nil {
+		return
+	}
+	launches, err := w.bootStore.EndedSessionlessTaskLaunches(ctx, snapshot.Issue)
+	if err != nil {
+		w.logSessionlessEnd("read the ended task launches without a session", "issue", snapshot.Issue, "err", err)
+		return
+	}
+	for _, launch := range launches {
+		if err := w.endSessionlessTaskLaunch(ctx, snapshot, launch); err != nil {
+			w.logSessionlessEnd("the end of a task launch without a session did not reach Dispatch", "issue", launch.Issue,
+				"task", launch.Task, "attempt", launch.Attempt, "launch", launch.Launch, "err", err)
+		}
+	}
+}
+
+func (w *workflowRuntime) endSessionlessTaskLaunch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) error {
+	a, found := taskAttemptOf(snapshot, launch.Attempt)
+	if !found {
+		return nil
+	}
+	i := slices.IndexFunc(a.Launches, func(held dispatch.WorkflowLaunch) bool { return held.Number == launch.Launch })
+	if i < 0 || a.Launches[i].BindingID != "" && a.Launches[i].BindingID != launch.BindingID {
+		return nil
+	}
+	byCommand, err := w.ranByCommand(ctx, launch)
+	if err != nil {
+		return err
+	}
+	if why := w.awaitsReport(launch, byCommand); why != "" {
+		return nil
+	}
+	if err := w.bootStore.RecordSessionlessTaskExecutionEnd(ctx, launch); err != nil {
+		return err
+	}
+	w.formerWaits.Delete(reportWait{launch.TaskLaunch})
+	w.wakeOutbox(launch.Issue, record.OutboxKindTaskLaunchExecution)
+	return nil
+}
+
+func (w *workflowRuntime) logSessionlessEnd(msg string, args ...any) {
+	if w.log != nil {
+		w.log.Warn(msg, args...)
+	}
 }
 
 // saveReportedSession saves the session, and where it is missing the process, of a launch that Dispatch confirmed

@@ -600,25 +600,19 @@ func TestGitHubReadinessBoundLogsAFailedCount(t *testing.T) {
 // TestGitHubReadinessStampOutlastsTheBound: another transaction holds the repository row while the
 // read stamps its completion. In "bound" the read's bound runs out during that wait: the stamp has
 // a limit of its own, waits for the row and renews the completion. In the control "shutdown" the
-// read is cancelled for another reason during the wait: the read ends while the row is still held.
-// In "bound, then the sweep ends" the bound runs out first, and then the sweep that started the
-// read ends, as at shutdown or at the end of a sweep's first reads: the read ends while the row
-// is still held.
+// sweep that started the read ends during the wait, as at shutdown: the read ends while the row
+// is still held. TestGitHubReadinessSweepEndCutsShortAStampPastItsBound runs a sweep that ends
+// after the bound has run out.
 //
 // Fails where the stamp shares the read's bound, so a bound that runs out while the stamp waits for
-// a lock loses the completion, or where a stamp past its read's bound ignores the end of its sweep,
-// which holds the sweep and its lease for the stamp's whole limit.
+// a lock loses the completion, or where the stamp ignores the end of its sweep, which holds the
+// sweep and its lease for the stamp's whole limit.
 func TestGitHubReadinessStampOutlastsTheBound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		cause       error
-		waits, ends bool
-	}{
-		{"bound", context.DeadlineExceeded, true, false},
-		{"shutdown", context.Canceled, false, false},
-		{"bound, then the sweep ends", context.DeadlineExceeded, true, true},
-	} {
+		name     string
+		shutdown bool
+	}{{"bound", false}, {"shutdown", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			r, fake := newReadinessTestReconcile(t)
@@ -652,28 +646,21 @@ func TestGitHubReadinessStampOutlastsTheBound(t *testing.T) {
 					and wait_event_type = 'Lock' and query like '%set github_readiness_complete_at = $2%')`).Scan(&waiting)
 				return err, err == nil && waiting
 			})
-			stop(tc.cause)
-			if tc.waits {
-				select {
-				case err := <-done:
-					t.Fatalf("the read ended with %v while its stamp waited for the row; want the stamp to wait", err)
-				case <-time.After(time.Second):
-				}
-			} else {
-				testwait.Receive(t, "the end of the cancelled read while the row is held", done)
-			}
-			if tc.ends {
+			if tc.shutdown {
 				endSweep()
 				if err := testwait.Receive(t, "the end of the read at the end of its sweep while the row is held", done); !errors.Is(err, context.Canceled) {
 					t.Errorf("the read returned %v at the end of its sweep; want its stamp cancelled", err)
 				}
 				return
 			}
+			stop(context.DeadlineExceeded)
+			select {
+			case err := <-done:
+				t.Fatalf("the read ended with %v while its stamp waited for the row; want the stamp to wait", err)
+			case <-time.After(time.Second):
+			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatal(err)
-			}
-			if !tc.waits {
-				return
 			}
 			if err := testwait.Receive(t, "the end of the read", done); err != nil {
 				t.Errorf("the read returned %v; want its stamp to succeed", err)

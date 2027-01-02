@@ -64,7 +64,7 @@ func answeredByRow(query Query) (string, bool) {
 	if query.Direction == "out" {
 		return `held.other_id = (select c.answers::text from comments c where c.id = $2::uuid` + besideHead + `)`, true
 	}
-	return `held.other_id in (select c.id::text from comments c where c.answers::text = ` + nodeIDParam + besideHead + `)`, true
+	return `held.other_id in (select c.id::text from comments c where c.answers = $2::uuid` + besideHead + `)`, true
 }
 
 func readsAnswersAlone(query Query) bool {
