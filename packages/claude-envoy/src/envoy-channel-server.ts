@@ -4,7 +4,6 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promises"
 import {
-  AGENT_STREAM_LIMITS,
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   type LegacyAgentSubject,
@@ -2800,24 +2799,13 @@ function recordedTurnStop(context: RecordedTurnStopContext): ChannelTurnStop | u
         async stopTurn(turn) {
           const records = vars.recordDelivery
           const outcome = await stopHost.stopTurn(turn)
-          const results = vars.native?.stopResults()
-          const onNative = vars.native?.stopped(
-            outcome,
-            async (known) => (await records?.namesOf(known)) ?? [],
+          const isStopped = outcome.outcome === "stopped"
+          const withdrawn = await records?.savedWithdrawals(
+            isStopped ? outcome.withdrawn : undefined,
+            vars.native?.stopped(),
           )
-          if (outcome.outcome !== "stopped" || options.hostRecords === undefined) {
-            await onNative
-            return outcome
-          }
-          const named = await Promise.all([
-            onNative,
-            records?.savedWithdrawals(outcome.withdrawn, results),
-          ])
-          const withdrawn = [...new Set(named.flatMap((ids) => ids ?? []))]
-          return {
-            outcome: "stopped",
-            withdrawn: withdrawn.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages),
-          }
+          if (!isStopped || options.hostRecords === undefined) return outcome
+          return { outcome: "stopped", withdrawn: withdrawn ?? [] }
         },
       }
 }
@@ -5599,8 +5587,8 @@ function nativeChannelHost(
       log,
     }),
     recordOf: native.recordOf ?? scope.recordOf,
-    left: async (sessionID) =>
-      vars.resumed === sessionID ? [] : await readLeftSessions(options.stateDirectory, sessionID),
+    isResumed: (sessionID) => vars.resumed === sessionID,
+    left: async (sessionID) => await readLeftSessions(options.stateDirectory, sessionID),
     async openRelay(runtime, link) {
       await vars.replayWriters.get(link.sessionId)?.idle()
       const view = await runtime.read()
@@ -5651,12 +5639,6 @@ function nativeChannelHost(
     asks: (names) => void userTopics.ask(names),
     pathMoved: scope.requestHeartbeat,
     awaitsRole: ({ project, role }) => scope.awaitsRole(roleClaimKey(project, role)),
-    async tell(runtime, delivery, error) {
-      const told = await runtime.answer(delivery, { error }, (client) =>
-        deliveryReply(delivery, { error }, runtime.binding.sessionId, client),
-      )
-      if ("refused" in told) throw new Error(told.refused)
-    },
     tellUntold: () => void vars.tellUntold?.(),
     log,
   }
