@@ -236,7 +236,7 @@ const taskPullBindingMatchesImport = `(b.repo = lower(l.placement->>'repository'
 // Both recovery paths use the same binding decision for the candidate head. A
 // disputed binding cannot supply identifiers to a second current placement.
 const legacyTaskPullsNeedingRepositoryProof = `
-	from pull_request_heads h` + store.PullRequestRepositoryProofJoins + `
+	from pull_request_heads h
 	where (h.state = 'open' or (h.state = 'merged' and h.base_ref <> '' and h.merge_commit_sha <> ''))
 	  and h.read_via is null and h.checked_at is not null and h.event_at is not null
 	  and h.attribution_complete and h.pull_repository_id > 0 and h.pull_request_id > 0

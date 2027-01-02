@@ -186,7 +186,7 @@ func AttributedPullRequestMergeSourcesJoin(repository, number string) string {
 ) h`
 }
 
-const PullRequestDefaultBranchJoins = `left join merge_window_repositories r on r.repo = lower(h.repo)
+const PullRequestDefaultBranchJoins = `left join lateral merge_window_default_branch(h.repo) r on true
 	left join repository_default_branches b on b.repo = lower(h.repo)`
 
 const RepositoryDefaultBranch = `case when r.read_at is null or b.read_at >= r.read_at
@@ -217,44 +217,4 @@ const BoundPullObservationOrder = `p.event_at desc nulls last, p.checked_at desc
 // PullRequestRepositoryProof describes whether the observation at h belongs
 // to its own repository. A false value records a negative observation, and
 // null means there is no current repository observation.
-const PullRequestRepositoryProof = `case
-	when (h.number, h.pull_repository_id, h.pull_request_id, h.head_sha, h.event_at) in (
-		select deleted.number, deleted.pull_repository_id, deleted.pull_request_id, deleted.head_sha, deleted.event_at
-		from pull_request_heads deleted
-		where deleted.verified_head_repository = ''
-		  and deleted.pull_repository_id > 0 and deleted.pull_request_id > 0
-		  and deleted.verified_repository_pull_repository_id = deleted.pull_repository_id
-		  and deleted.verified_repository_pull_request_id = deleted.pull_request_id
-		  and deleted.verified_repository_head_sha = deleted.head_sha
-		  and deleted.verified_repository_event_at = deleted.event_at)
-		then false
-	when exists (
-		select from pull_request_window_facts negative
-		where negative.verified_cross_repository is true and negative.number = h.number
-		  and negative.verified_pull_repository_id = h.pull_repository_id and h.pull_repository_id > 0
-		  and negative.verified_pull_request_id = h.pull_request_id and h.pull_request_id > 0
-		  and negative.verified_repository_head_sha = h.head_sha
-		  and negative.verified_repository_event_at = h.event_at) then false
-	when h.verified_head_repository is not null
-	     and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
-	     and h.verified_repository_pull_repository_id > 0 and h.verified_repository_pull_request_id > 0
-	     and h.verified_repository_pull_repository_id = h.pull_repository_id
-	     and h.verified_repository_pull_request_id = h.pull_request_id
-		then lower(h.verified_head_repository) = lower(h.repo)
-	when h.checked_at is not null then coalesce(c.head_in_repo, not f.cross_repository)
-	end`
-
-const PullRequestRepositoryProofJoins = `
-	left join merge_bot_pull_request_claims c on c.repo = h.repo and c.number = h.number
-		and c.head_sha = h.head_sha and c.updated_at is not distinct from h.event_at
-		and c.verified_pull_repository_id > 0 and c.verified_pull_request_id > 0
-		and c.verified_pull_repository_id = h.pull_repository_id and c.verified_pull_request_id = h.pull_request_id
-	left join lateral (
-		select w.verified_cross_repository as cross_repository from pull_request_window_facts w
-		where lower(w.repo) = lower(h.repo) and w.number = h.number
-			and w.head_sha = h.head_sha and w.event_at is not distinct from h.event_at
-			and w.verified_repository_head_sha = h.head_sha
-			and w.verified_repository_event_at is not distinct from h.event_at
-			and w.verified_pull_repository_id = h.pull_repository_id and w.verified_pull_request_id = h.pull_request_id
-		order by (w.repo = h.repo) desc, w.repo collate "C" limit 1
-	) f on true`
+const PullRequestRepositoryProof = `pull_request_repository_proof(h)`

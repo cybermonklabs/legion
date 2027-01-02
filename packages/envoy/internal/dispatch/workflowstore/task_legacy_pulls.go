@@ -33,9 +33,8 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 		from subjects s cross join lateral (
 			select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
 			order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
-		) h`+store.PullRequestRepositoryProofJoins+`
-		left join merge_window_repositories r on r.repo = lower(h.repo)
-		left join repository_default_branches b on b.repo = lower(h.repo)
+		) h
+		`+store.PullRequestDefaultBranchJoins+`
 		`+store.PullRequestMergeTargetJoin+`
 		where h.issue_key = $1 and h.attribution_complete order by h.repo, h.number`, func(row pgx.Rows) error {
 		var p TaskPull

@@ -138,7 +138,7 @@ func TestTheSwitchRefusesWhileNoPolicyJudgesATableThatRequestsReach(t *testing.T
 }
 
 // TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen asks through the conditions of the release. A table whose rows belong
-// to a project or a person has a policy or is named, and so is each that an entry leaves open. Each table has an entry.
+// to a project or a person has a policy, is closed to requests or is named, and so is each that an entry leaves open. Each table has an entry.
 func TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -156,7 +156,7 @@ func TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen(t *testing.T) {
 		switch {
 		case table.ClosedLater != "" && !named:
 			t.Errorf("the entry of %s says that it stands open because %s, and the switch does not name it: close it with a policy and no rights, or take ClosedLater out", name, table.ClosedLater)
-		case owned && !named && !slices.Contains(policed, name):
+		case owned && !named && table.Closed == "" && !slices.Contains(policed, name):
 			t.Errorf("no policy judges the rows of %s, and the switch does not name it", name)
 		case table.Class == RowSecurityNone && named:
 			t.Errorf("the switch names %s, whose rows name nobody's item", name)

@@ -368,8 +368,10 @@ func (a *Attributor) QueueLinkedReads(b *store.WriteBatch, urls []string) {
 	if len(repos) == 0 {
 		return
 	}
-	b.Queue("owe the merge window the reads of the linked pull requests", linkedReadsOwed,
-		repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	store.QueueAsOwner(b, store.OwnerRefreshesLinkedPullRequests, func(b *store.WriteBatch) {
+		b.Queue("owe the merge window the reads of the linked pull requests", linkedReadsOwed,
+			repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	})
 }
 
 const linkedReadsOwed = `

@@ -227,7 +227,7 @@ const recordRepositoryBranchQuery = `
 	)
 	select coalesce((
 		select prior.first_answer or prior.effective is distinct from ` + store.RepositoryDefaultBranch + `
-		from prior cross join written b left join merge_window_repositories r using (repo)
+		from prior cross join written b left join lateral merge_window_default_branch(b.repo) r on true
 	), false)`
 
 func recordRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events.Broker, repo, branch string, readAt time.Time) error {

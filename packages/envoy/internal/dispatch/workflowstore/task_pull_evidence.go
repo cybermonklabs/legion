@@ -418,16 +418,15 @@ var taskPullEvidenceQuery = `
 			    or (s.pull_id is not null and p.pull_request_id is distinct from s.pull_id))
 			  and p.attribution_complete and (p.issue_key = $1 or p.issue_key is null)
 			order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1)
-	) h` + store.PullRequestRepositoryProofJoins + `
+	) h
 	cross join lateral (select
 		(s.repository_id is not null and h.pull_repository_id is distinct from s.repository_id) or
 		(s.pull_id is not null and h.pull_request_id is distinct from s.pull_id) as named_only
 	) observation
 	cross join lateral (select not observation.named_only and (` + store.PullRequestRepositoryProof + `) is true as own) proof
-	left join merge_window_repositories r on r.repo = lower(h.repo)
-	left join repository_default_branches b on b.repo = lower(h.repo)
+	` + store.PullRequestDefaultBranchJoins + `
 	` + store.PullRequestMergeTargetJoin + `
-	left join pull_request_window_facts w on w.repo = lower(h.repo) and w.number = h.number
+	left join lateral pull_request_window_state(lower(h.repo), h.number) w on true
 	left join workflow_task_readiness_base_tips tip on tip.repo = lower(h.repo) and tip.base_ref = h.base_ref
 	left join workflow_task_readiness_repositories watched on watched.repo = lower(h.repo)
 	where (s.bound or h.attribution_complete and (h.issue_key = $1 or not s.needs_issue and h.issue_key is null))
@@ -461,7 +460,7 @@ var taskPullOtherObservationsQuery = `
 	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
 	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end,
 	       case when h.state = 'merged' then h.merged_at end
-	from pull_request_heads h` + store.PullRequestRepositoryProofJoins + `
+	from pull_request_heads h
 	cross join lateral (
 		select (` + store.PullRequestRepositoryProof + `) is true and not exists (
 			select from held s where s.repository_id = h.pull_repository_id and s.pull_id = h.pull_request_id

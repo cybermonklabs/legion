@@ -181,7 +181,7 @@ const taskPullHeadFields = `
 var taskPullHeadIdentityFields = `,
 		       case when ` + commitReadMarked("h") + ` then 0 else coalesce(h.pull_repository_id, 0) end,
 		       case when ` + commitReadMarked("h") + ` then 0 else coalesce(h.pull_request_id, 0) end
-		from pull_request_heads h` + store.PullRequestRepositoryProofJoins
+		from pull_request_heads h`
 
 func scanTaskPullHead(row pgx.Row) (TaskPullHead, error) {
 	var current TaskPullHead
