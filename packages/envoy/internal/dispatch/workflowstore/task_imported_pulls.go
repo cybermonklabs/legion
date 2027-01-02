@@ -83,16 +83,19 @@ func ImportedPullsToRead(ctx context.Context, q store.Queryer, issue string) ([]
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (w *TaskWorkflow) convertedMergerOccupies(source *TaskAttempt) bool {
-	pull := w.RecordedResultPull(source)
+func (w *TaskWorkflow) convertedMergerOwes(source *TaskAttempt) bool {
+	pull := ResultPullRequest(source)
 	if pull == nil {
 		return false
 	}
 	for i := range w.Attempts {
 		merger := &w.Attempts[i]
 		launch := merger.LatestLaunch()
-		if launch == nil || merger.Definition.PullRequest != pull.Number || !strings.EqualFold(merger.Definition.Repository, pull.Repository) ||
-			launch.Placement != nil && !pull.MatchesIdentity(launch.Placement.RepositoryID, launch.Placement.PullID) || !w.ConvertedMerger(merger) {
+		if launch == nil || merger.Definition.PullRequest != pull.Number ||
+			!strings.EqualFold(merger.Definition.Repository, pull.Repository) || !w.ConvertedMerger(merger) {
+			continue
+		}
+		if p := launch.Placement; p != nil && !(report.ResultPullRequest{RepositoryID: p.RepositoryID, PullID: p.PullID}).MatchesIdentity(pull.RepositoryID, pull.PullID) {
 			continue
 		}
 		slot := w.Slot(merger.TaskKey)
