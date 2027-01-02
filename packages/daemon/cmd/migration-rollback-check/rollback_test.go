@@ -3292,7 +3292,7 @@ func TestTheReplayExtractsEachFileWithoutTheCallersAttributesFileOrAutocrlf(t *t
 // fetch's exit status. In two rows a git on PATH fails each blob prefetch of the checker, with
 // nothing on its stderr or with 70014 bytes there, and hands every other command to the real
 // git. The checker's stderr then holds the line for the origin and the last 64 KiB of the fake's
-// stderr, and cat-file fetches the blobs itself, so those two rows count no requests. In the
+// stderr, and cat-file fetches the blobs itself, so those two rows skip the count check. In the
 // other rows the checker's stderr holds nothing else, and they count each remote's requests by
 // the end of the git-upload-pack line in GIT_TRACE, the quoted path it serves, because the
 // directories above that path come from TMPDIR, which may hold any text.
