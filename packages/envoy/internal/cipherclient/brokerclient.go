@@ -37,6 +37,7 @@ const (
 	SignInAskEvery        = CredentialRenewBefore / 3
 	liveMargin            = 10 * time.Second
 	defaultRetryWait      = 15 * time.Second
+	registrationWait      = time.Second
 	maxRetryWait          = 5 * time.Minute
 	liveRetryLeast        = time.Second
 	unregisteredLogEvery  = 30 * time.Minute
@@ -457,7 +458,7 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 	if c.file != nil {
 		return errTokenFileTrade
 	}
-	wait := defaultRetryWait
+	wait, early := defaultRetryWait, registrationWait
 	var since, logged time.Time
 	var last *Token
 	for {
@@ -476,7 +477,7 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 				c.logf(ctx, "the secrets broker answered this pod's session once it was registered",
 					"session", c.session, "waited", c.now().Sub(since))
 			}
-			wait = defaultRetryWait
+			wait, early = defaultRetryWait, registrationWait
 			since, logged = time.Time{}, time.Time{}
 			last = token
 			if err := onToken(ctx, token); err != nil {
@@ -493,7 +494,12 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 		isRefusal := errors.As(err, &refused)
 		now := c.now()
 		left, _ := c.outageLeft(now)
-		step := retryStep(wait, left, held, now)
+		isEarly := isRefusal && refused.PodSessionUnregistered() && early < defaultRetryWait
+		next := wait
+		if isEarly {
+			next = early
+		}
+		step := retryStep(next, left, held, now)
 		switch {
 		case IsFinalRefusal(err):
 			return err
@@ -511,6 +517,10 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 		}
 		if !c.sleep(ctx, step) {
 			return nil
+		}
+		if isEarly {
+			early *= 2
+			continue
 		}
 		if wait *= 2; wait > maxRetryWait {
 			wait = maxRetryWait
