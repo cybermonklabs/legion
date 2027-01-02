@@ -425,6 +425,11 @@ With `=`, PostgreSQL can sort the list and join it with the key's index on the s
 A condition that a stored column is empty is written with `num_nulls` and counts a column of the list beside the stored one, as in `num_nulls(r.node_kind, p.block_id) = 1`.
 With `is null` PostgreSQL can take an index that begins with that column, and without statistics it expects one row in 200 to meet the condition, so it compares each row of a small table with each entry.
 Where a statement must keep both the list and the stored rows, it takes a full join, as `recordRuleWrites` does, because PostgreSQL never runs one by comparing each row with each entry.
+None of these forms helps where the table was analyzed after its first rows were written and before they were committed.
+Its statistics then say that it has pages and no row, so the plan kept for lists of every length expects one stored row and compares each row with each entry: 13,107 links took 22 s.
+So a `WriteBatch` queues such a statement with `QueueList`, and a batch of its own plans it with `QueueListPlan`: from 100 entries on, PostgreSQL makes a plan for that list, which knows its length.
+A statement that also writes a column of a foreign key ends its `where` with `EndListPlan`, because PostgreSQL would otherwise plan the check of the key again for each row.
+A read takes each entry's row in a `cross join lateral` with `limit 1` instead, as `respelledBlocks` does: every plan then looks each entry up by itself, by its key or, in a table of a few pages, in the whole table.
 
 An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
 After a restore into a server with another ICU version, or where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, fold the rows again; a difference between the two stays after it:
@@ -654,7 +659,7 @@ Both functions take the pool from their caller, and a route gives them the syste
 A page's events are read in one transaction, whose viewer is fixed (`WithViewer`), and so is each snapshot of a Legion view.
 Whom the `thread_logins` of a page may name, the events that the server reads, which events the reader may see and what the events name are read by other statements.
 Positions, counts and the check for a gap stay on the system pool, because a hidden row is no gap.
-A question whose answer turns round when a row is hidden stays with the owner too: on the system pool, or in the reader's transaction under an owner rule (`OwnerReadsAskOpenings`, `OwnerCountsAskMentions`, `OwnerReadsPostMarks`, `OwnerFiltersIssueKeys`, `OwnerCountsIssueRuns`).
+A question whose answer turns round when a row is hidden stays with the owner too: on the system pool, or in the reader's transaction under an owner rule (`OwnerReadsAskOpenings`, `OwnerCountsAskMentions`, `OwnerReadsPostMarks`, `OwnerFiltersIssueKeys`, `OwnerCountsIssueRuns`, `OwnerJudgesChecks`).
 An issue's priority is such a question, because it can come from a hidden issue above: on the request pool the board reads it once more as the owner (`resolvePriorities`), and leaves out whose it is.
 Where row security is on or a person is limited, the pool's statements run in the database role of requests, which the policies hold.
 In every other state they run as the tables' owner, since this build is of step 1 (`buildStep`).
