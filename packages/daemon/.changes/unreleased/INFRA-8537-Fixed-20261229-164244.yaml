@@ -13,7 +13,7 @@ body: |-
   the approvals for it, and this release takes over at its start what an earlier release wrote there. So a
   rollback needs no step of its own. An earlier release tells the approval that this release left it, and
   any that a start or a catch-up already names. The other one comes in a catch-up once the daemon is on
-  this release again.
+  this release again. So can one that the earlier release told, or an older one of the same document.
 time: 2026-12-29T16:42:44Z
 custom:
   Issue: INFRA-8537

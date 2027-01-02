@@ -1139,8 +1139,8 @@ func fixtureRows() []planRow {
 				return err
 			})),
 		one("internal/store Store.ReleaseDelivery 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
-			if _, err := tx.Exec(ctx, `insert into kept_approvals (issue, step, artifact, approved_version, latest_version, generation, held_by_claim, held_by_delivery)
-				values ($1, 'criteria', '', 1, 2, 1, $2, 'delivery-1')`, planIssue, string(planToken)); err != nil {
+			if _, err := tx.Exec(ctx, `insert into kept_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
+				values ($1, 'criteria', '', 1, 2, $2, 'delivery-1')`, planIssue, string(planToken)); err != nil {
 				return err
 			}
 			_, _, err := f.st.ReleaseDelivery(ctx, tx, planToken, "delivery-1", false)

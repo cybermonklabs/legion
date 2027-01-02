@@ -54,8 +54,8 @@ func TestARootTaskNarrowedOfEveryDecisionNamesNoRootRestingOnIt(t *testing.T) {
 					Approver: "user:alice", RegisteredAt: at}))
 			holder := mustClaimToken(t, heldTaskRoot, claim.RoleArchitect)
 			if tc.approval.Approved > 0 {
-				if _, err := pool.Exec(ctx, `insert into kept_approvals (issue, step, approved_version, latest_version, generation, held_by_claim, held_by_delivery)
-					values ($1, $2, $3, $4, 1, $5, 'outbox-71')`, heldTaskRoot, tc.approval.Step, tc.approval.Approved, tc.approval.Latest, holder); err != nil {
+				if _, err := pool.Exec(ctx, `insert into kept_approvals (issue, step, approved_version, latest_version, held_by_claim, held_by_delivery)
+					values ($1, $2, $3, $4, $5, 'outbox-71')`, heldTaskRoot, tc.approval.Step, tc.approval.Approved, tc.approval.Latest, holder); err != nil {
 					t.Fatalf("hold the approval that the task names: %v", err)
 				}
 			}

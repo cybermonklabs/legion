@@ -34,8 +34,8 @@ func approvalRows(t *testing.T, st *Store, table, root string) []string {
 }
 
 func keptApprovalOf(root, step string, approved, latest int) string {
-	return fmt.Sprintf(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version, generation)
-		values ('%s', '%s', 'artifact-%s', %d, %d, 5)`, root, step, step, approved, latest)
+	return fmt.Sprintf(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version)
+		values ('%s', '%s', 'artifact-%s', %d, %d)`, root, step, step, approved, latest)
 }
 
 func (s *Store) startsThisRelease(t *testing.T) []string {
@@ -232,13 +232,10 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 	decided := func(event string) string {
 		return `insert into processed_events (source, event_id) values ('kept-approval-decided', $root || ' ` + event + `')`
 	}
-	kept := func(step string, generation int) string {
-		return fmt.Sprintf(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version, generation) values ($root, '%s', 'artifact-spec', 1, 2, %d)`, step, generation)
+	kept := func(step string) string {
+		return fmt.Sprintf(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version) values ($root, '%s', 'artifact-%s', 1, 2)`, step, step)
 	}
-	gate := func(columns, values string) string {
-		return `insert into design_gates (issue, step, artifact_id, latest_version, ` + columns + `) values ($root, 'spec', 'artifact-spec', 3, ` + values + `)`
-	}
-	const toldByTheReleaseBefore, ofRunSix = `delete from readmitted_approvals where issue = $root`, `update pending_task_deliveries set generation = 6 where claim_token = $token`
+	const toldByTheReleaseBefore = `delete from readmitted_approvals where issue = $root`
 	const held, aTaskTakenBack = " held by outbox:77", "a task was taken back"
 	var want, free []string
 	var takenBack string
@@ -249,7 +246,7 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 	}{
 		{name: "the old table has the criteria's", seed: []string{old("criteria", 2)}, wants: []string{"criteria 2/3"}},
 		{name: "the old table has the retired step's", seed: []string{old("decisions", 2)}},
-		{name: "both tables have the spec's, and they differ", seed: []string{kept("spec", 5),
+		{name: "both tables have the spec's, and they differ", seed: []string{kept("spec"),
 			`update readmitted_approvals set latest_version = 3 where issue = $root`}, wants: []string{"spec 1/3"}},
 		{name: aTaskTakenBack, names: approval("criteria", 2), wants: []string{"criteria 2/3" + held}},
 		{name: "a task names neither a step nor a document", names: `{"approved":2,"latest":3}`, wants: []string{"spec 2/3" + held}},
@@ -258,25 +255,18 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 		{name: "a later admission decided", names: approval("spec", 2), seed: []string{decided("spec 6")}},
 		{name: "a later admission decided on the other step", names: approval("spec", 2), seed: []string{decided("criteria 6")}, wants: []string{"spec 2/3" + held}},
 		{name: "a task launch took the task over", names: approval("spec", 2), seed: []string{`update pending_task_deliveries set generation = 0 where claim_token = $token`}},
-		{name: "a task names a step that has a row", names: approval("spec", 1), seed: []string{old("spec", 2)}, wants: []string{"spec 2/3"}},
+		{name: "a task names a step for which a later admission kept another approval", names: approval("spec", 1), seed: []string{old("spec", 2), decided("spec 6")}, wants: []string{"spec 2/3"}},
 		{name: "a task names the other step", names: approval("spec", 2), seed: []string{old("criteria", 2)}, wants: []string{"criteria 2/3", "spec 2/3" + held}},
-		{name: "a later admission kept a newer approval that a task taken back names", names: approval("spec", 2), wants: []string{"spec 2/3" + held},
-			seed: []string{kept("spec", 5), toldByTheReleaseBefore, decided("spec 6"), ofRunSix}},
-		{name: "a later admission kept a newer approval, and the release before told it",
-			seed: []string{kept("spec", 5), toldByTheReleaseBefore, decided("spec 6"), gate("approved_version", "2")}},
-		{name: "a person approved a newer version, and no admission decided since", seed: []string{kept("spec", 5), gate("approved_version", "2")}},
-		{name: "a later admission dropped the approval", seed: []string{kept("spec", 5), toldByTheReleaseBefore, decided("spec 6")}},
-		{name: "a later admission dropped the approval, and the new gate shows none", seed: []string{kept("spec", 5), toldByTheReleaseBefore, decided("spec 6"), gate("approved_version", "null")}},
-		{name: "the gate shows no approval, and no admission decided since", seed: []string{kept("spec", 5), gate("approved_version", "null")}, wants: []string{"spec 1/2"}},
-		{name: "a later admission kept the same approval", seed: []string{kept("spec", 5), decided("spec 6")}, wants: []string{"spec 1/2"}},
-		{name: "a later admission decided on the other step alone and kept it", seed: []string{kept("spec", 5), toldByTheReleaseBefore, old("criteria", 2), decided("criteria 6")},
-			wants: []string{"criteria 2/3", "spec 1/2"}},
-		{name: "a later admission kept the other step's, and the gate still shows this one", wants: []string{"criteria 2/3", "spec 1/2"},
-			seed: []string{kept("spec", 5), toldByTheReleaseBefore, old("criteria", 2), decided("criteria 6"), decided("spec 6"), gate("approved_version", "1")}},
-		{name: "a later admission kept the other step's, and the gate on a basis still shows this one", wants: []string{"criteria 2/3", "spec 1/2"},
-			seed: []string{kept("spec", 5), toldByTheReleaseBefore, old("criteria", 2), decided("criteria 6"), decided("spec 6"), gate("approved_version, kept_person_version", "3, 1")}},
-		{name: "the gate shows that version of another document", seed: []string{kept("spec", 5), gate("approved_version", "1"), `update design_gates set artifact_id = 'another' where issue = $root`}},
-		{name: "the release before told the approval, and no admission decided since", seed: []string{kept("spec", 5), toldByTheReleaseBefore, decided("spec 5")}, wants: []string{"spec 1/2"}},
+		{name: "a task names a newer approval than the row", names: approval("spec", 2), wants: []string{"spec 2/3" + held},
+			seed: []string{kept("spec"), toldByTheReleaseBefore, decided("spec 5")}},
+		{name: "a task names the row's approval", names: `{"step":"spec","artifact":"artifact-spec","approved":1,"latest":2}`, wants: []string{"spec 1/2"},
+			seed: []string{kept("spec"), toldByTheReleaseBefore}},
+		{name: "a task names the approval of another document", names: `{"step":"spec","artifact":"another","approved":1,"latest":2}`, wants: []string{"spec 1/2" + held},
+			seed: []string{kept("spec"), toldByTheReleaseBefore}},
+		{name: "a task names a newer approval of the other step", names: approval("criteria", 2), wants: []string{"criteria 2/3" + held, "spec 1/2"},
+			seed: []string{kept("spec"), toldByTheReleaseBefore}},
+		{name: "a later admission decided on both steps, and the release before told one", wants: []string{"criteria 1/2", "spec 1/2"},
+			seed: []string{kept("criteria"), kept("spec"), toldByTheReleaseBefore, decided("criteria 6"), decided("spec 6")}},
 		{name: "a task names the retired step", names: approval("decisions", 2)},
 		{name: "a task names a decision alone", names: `{"decisions":[]}`},
 		{name: "a task of another role names it", names: approval("spec", 2), seed: []string{`update claims set role = 'implementer' where token = $token`}},
@@ -322,7 +312,7 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 	}
 
 	both := func() []string {
-		return rowsAsText(t, st, `select (to_jsonb(kept) - 'generation')::text from kept_approvals kept union all select to_jsonb(old)::text from readmitted_approvals old order by 1`)
+		return rowsAsText(t, st, `select row(kept.*)::text from kept_approvals kept union all select row(old.*)::text from readmitted_approvals old order by 1`)
 	}
 	before := both()
 	st.startsThisRelease(t)

@@ -3250,29 +3250,6 @@ func TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered(t *testing
 		kept(t, tx, KeptApproval{Step: DesignStepSpec, Approved: 3, Latest: 4})
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		generation := func(when string, want int) {
-			t.Helper()
-			var got int
-			must(t, tx.QueryRow(ctx, `select generation from kept_approvals where issue = 'LEGION-211'`).Scan(&got))
-			if got != want {
-				t.Fatalf("%s, the kept approval has the generation %d, want the root's, %d", when, got, want)
-			}
-		}
-		raise := func(generation int) {
-			t.Helper()
-			_, err := tx.Exec(ctx, `update issues set generation = $1 where key = 'LEGION-211'`, generation)
-			must(t, err)
-		}
-		approval := KeptApproval{Step: DesignStepSpec, Approved: 3, Latest: 4}
-		raise(7)
-		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-211", approval))
-		generation("once an admission that raised the generation kept it", 7)
-		must(t, records.DropReadmittedApproval(ctx, tx, "LEGION-211"))
-		raise(8)
-		must(t, records.OweApprovalAgain(ctx, tx, "LEGION-211", approval))
-		generation("once it is owed again", 8)
-	})
-	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-211", KeptApproval{Step: DesignStepSpec, Approved: 4, Latest: 5}))
 		forgotten, err := records.ForgetKeptDecisions(ctx, tx, "LEGION-211", KeptDecisions{KeptApproval: KeptApproval{Approved: 3, Latest: 4}}, 0)
 		must(t, err)

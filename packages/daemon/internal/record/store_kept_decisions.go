@@ -111,10 +111,10 @@ func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool)
 // KeepReadmittedApproval keeps the approval of its design step for root in the place of an earlier one of
 // that step, free of any claim or hold.
 func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
-	if _, err := tx.Exec(ctx, `insert into kept_approvals (issue, step, artifact, approved_version, latest_version, generation)
-		values ($1, $2, $3, $4, $5, (select generation from issues where key = $1))
+	if _, err := tx.Exec(ctx, `insert into kept_approvals (issue, step, artifact, approved_version, latest_version)
+		values ($1, $2, $3, $4, $5)
 		on conflict (issue, step) do update set artifact = excluded.artifact,
-		approved_version = excluded.approved_version, latest_version = excluded.latest_version, generation = excluded.generation,
+		approved_version = excluded.approved_version, latest_version = excluded.latest_version,
 		claimed_by = null, held_by_claim = null, held_by_delivery = null`,
 		root, string(approval.Step), approval.Artifact, approval.Approved, approval.Latest); err != nil {
 		return fmt.Errorf("keep the approval of %s's %s step at version %d below version %d: %w",
@@ -124,8 +124,8 @@ func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root s
 }
 
 func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
-	if _, err := tx.Exec(ctx, `insert into kept_approvals (issue, step, artifact, approved_version, latest_version, generation)
-		values ($1, $2, $3, $4, $5, (select generation from issues where key = $1))
+	if _, err := tx.Exec(ctx, `insert into kept_approvals (issue, step, artifact, approved_version, latest_version)
+		values ($1, $2, $3, $4, $5)
 		on conflict (issue, step) do nothing`,
 		root, string(approval.Step.OrSpec()), approval.Artifact, approval.Approved, approval.Latest); err != nil {
 		return fmt.Errorf("owe the approval of %s's %s step at version %d again: %w", root, approval.Step.OrSpec(), approval.Approved, err)

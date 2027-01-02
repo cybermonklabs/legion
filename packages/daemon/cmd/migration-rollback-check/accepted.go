@@ -53,13 +53,13 @@ var acceptedMigrations = []acceptedMigration{{
 }, {
 	version:    20270102021500,
 	path:       daemon + "/internal/store/migrations/20270102021500_kept_approvals.up.sql",
-	fileSHA256: "724c8454bcbf5022c3fa903c7be3f504edea7446d9d0aa2875a860b5403206a6",
+	fileSHA256: "e9e3eac6182094bb1a6008712ad2e2e6560ce0b34f83c2126295a7fedbc55d17",
 	previous: []string{"9e71d3661b588ca3ecb78eed556d68948f3106b9", "750766b914174612a2bb9614979a54d2dca9f76d", "7851704c5c791288552cd035d806041a24f0e6a2", "675c7b75e01d05903536ece0a3b0ff1798a47974",
 		"1d79fcb85b0988bfa0a3a69488c5960b57178dd3", "3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab", "05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc",
 		"0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238", "ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424",
 		"399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d"},
 	findings: []string{
-		"DO sha256:83e2172d639455f1215c60f19515bb2c0d3321f01969693421366db82b7055b5",
+		"DO sha256:7a7b59e0807cbe72c1363fe29ca91426799b2b1b46656840cb4e96edf478aa8c",
 		"FOREIGN KEY public.kept_approvals REFERENCES public.issues (key)",
 		"FOREIGN KEY public.kept_approvals REFERENCES public.outbox (id)",
 		"CREATE TRIGGER kept_approvals_tree_fence ON public.kept_approvals",

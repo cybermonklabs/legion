@@ -1331,11 +1331,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It takes a lock for the root first (`pg.KeyKeptApprovals`), since of two writers at one time the second would otherwise not see the first one's row, and would put the criteria's over the spec's.
   The trigger leaves out what a foreign key writes, because an earlier release also deletes rows of `outbox` and `issues`, and a row from before the rollback must not replace an approval that it kept since.
   At its start the daemon takes over what an earlier release wrote (`record.TakeOverKeptApprovals`): a row of the old table replaces the one of its root and step, and an approval that only the new table has stands.
-  An earlier release leaves the new table as it is, so a row there can be older than what that release decided, and would then keep a newer approval of its step from being owed.
-  Where the step's gate shows an approval, the start deletes each row that is another one.
-  Without one, it deletes a row whose step an admission decided on since: an admission raises the root's generation and marks the step with it, and the row has the generation that it was written at.
-  The gate comes first, because an earlier release has room for one approval of a root and forgets the other.
   An earlier release forgets the approval that a task names once the store takes the task back, so the first start after it ran also gives an unconfirmed task its approval back.
+  That one replaces another approval of its step: an earlier release leaves the new table as it is, so a row there can be older.
+  Every other row stays and is told again, because an earlier release has room for one approval of a root, and marks a step whose approval it forgets like one that it decided on.
   A mark of each boot says whether an earlier release ran last: without it, every start would owe again what the daemon has told since.
   Each start also queues a catch-up for a root that is owed an approval which no message names and which its gate lets the daemon tell now, because nothing else has to come for it.
 
