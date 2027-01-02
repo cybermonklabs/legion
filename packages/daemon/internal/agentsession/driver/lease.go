@@ -247,7 +247,7 @@ func (l *lease) store(ctx context.Context, change uint64) error {
 func (l *lease) markStored() bool {
 	l.r.mu.Lock()
 	defer l.r.mu.Unlock()
-	return l.stored
+	return l.stored && l.landed == l.changed
 }
 
 func earliest(a, b time.Time) time.Time {

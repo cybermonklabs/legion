@@ -539,7 +539,7 @@ func (l *PG) acquire(ctx context.Context, sid uuid.UUID, owner string, alone, re
 		var previousEpoch, driverSeq int64
 		var epoch *int64
 		err := tx.QueryRow(ctx, pg.Write(`with prior as materialized (
-				select id, lease_epoch, lease_build, quarantined, h.driver_head,
+				select id, lease_epoch, lease_build, `+effectiveQuarantine+` as quarantined, h.driver_head,
 					(lease_expires_at is null or lease_expires_at <= clock_timestamp()) and `+eligibleBuild("$4", "$5", "$6", reader)+` as free,
 					`+uncleanLease+` as unclean,
 					`+uncleanLease+` or (fault_head = h.driver_head

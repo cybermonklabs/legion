@@ -42,7 +42,20 @@ func (s *session) compactOnceIfFull() error {
 		}
 		return nil
 	}
-	if !s.compactionCanShrink() {
+	_, preview := core.Step(s.state, core.ContextFull{})
+	var head event.WindowHead
+	var compact core.Compact
+	var eligible bool
+	if len(preview) == 1 {
+		compact, eligible = preview[0].(core.Compact)
+	}
+	if eligible {
+		if err := s.lease.unmark(s.ctx()); err != nil {
+			return err
+		}
+		head = s.newWindowHead()
+	}
+	if eligible && !s.compactionCanShrink(compact, head) {
 		if !s.shrinkWarned {
 			s.shrinkWarned = true
 			s.d.cfg.Logger.Warn("driver: compaction cannot make room: no method of the order finds anything to compact",
@@ -52,6 +65,12 @@ func (s *session) compactOnceIfFull() error {
 	}
 	effects := s.apply(core.ContextFull{})
 	for _, eff := range effects {
+		if compact, ok := eff.(core.Compact); eligible && ok {
+			if err := s.compactWindow(compact, compactionOptions{}, head); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := s.do(eff); err != nil {
 			return err
 		}
@@ -59,18 +78,9 @@ func (s *session) compactOnceIfFull() error {
 	return nil
 }
 
-func (s *session) compactionCanShrink() bool {
-	_, effects := core.Step(s.state, core.ContextFull{})
-	e, ok := core.Compact{}, false
-	if len(effects) == 1 {
-		e, ok = effects[0].(core.Compact)
-	}
-	if !ok {
-		return true
-	}
+func (s *session) compactionCanShrink(e core.Compact, head event.WindowHead) bool {
 	at := s.compactionSize()
 	sizing := s.imageEstimate()
-	head := s.newWindowHead()
 	base, before := s.compactionSizes(&head, e.CoversTo, sizing)
 	shake := s.shakeOptions(sizing)
 	for _, method := range s.def.CompactionOrder(event.Method(e.Method)) {
@@ -178,16 +188,20 @@ func (s *session) compact(e core.Compact) error {
 }
 
 func (s *session) compactWithOptions(e core.Compact, options compactionOptions) error {
-	c := &compaction{e: e, options: options, order: s.def.CompactionOrder(event.Method(e.Method)), head: s.newWindowHead(),
+	if err := s.lease.unmark(s.ctx()); err != nil {
+		return err
+	}
+	return s.compactWindow(e, options, s.newWindowHead())
+}
+
+func (s *session) compactWindow(e core.Compact, options compactionOptions, head event.WindowHead) error {
+	c := &compaction{e: e, options: options, order: s.def.CompactionOrder(event.Method(e.Method)), head: head,
 		attempts: []event.Attempt{}}
 	if options.requestSeq == 0 {
 		admitted, err := s.admitAutomaticCompaction(c)
 		if err != nil || !admitted {
 			return err
 		}
-	}
-	if err := s.lease.unmark(s.ctx()); err != nil {
-		return err
 	}
 	at := s.compactionSize()
 	sizing := s.imageEstimate()

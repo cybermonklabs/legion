@@ -105,6 +105,18 @@ func TestQuarantineReconciliationEndsARetainedNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.log.mu.Lock()
+	r.log.expiryHold = r.sid
+	r.log.mu.Unlock()
+	if _, err := r.e.Reconcile(ctx, command.Reconcile{Session: r.sid, Epoch: h.Epoch}); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := unix.Poll(poll, 0); err != nil || ready != 0 {
+		t.Fatalf("expiry killed retained child: %d, %v", ready, err)
+	}
+	r.log.mu.Lock()
+	r.log.expiryHold = uuid.Nil
+	r.log.mu.Unlock()
 	for epoch := int64(1); epoch <= 3; epoch++ {
 		r.log.lease(t, r.sid, epoch)
 		if err := r.log.RecordSessionFault(ctx, r.sid, epoch, h.HeadSeq, h.HeadSeq, false, "test set-aside"); err != nil {
