@@ -80,27 +80,15 @@ function signOf(standing: MilestoneStanding, now: number): TaskState {
     : "not_started";
 }
 
-function timeOf(milestone: MilestoneRead, field: string): number | undefined {
-  const value: unknown = Reflect.get(milestone, field);
-  return typeof value === "string" ? instant(value) : undefined;
-}
-
-function actorOf(milestone: MilestoneRead, field: string): Actor | undefined {
-  const value: unknown = Reflect.get(milestone, field);
-  if (typeof value !== "object" || value === null) return undefined;
-  const id: unknown = Reflect.get(value, "id");
-  const kind: unknown = Reflect.get(value, "kind");
-  return typeof id === "string" && typeof kind === "string" ? (value as Actor) : undefined;
-}
-
 export function milestoneEstimate(milestone: MilestoneRead): MilestoneEstimate | undefined {
-  const at = timeOf(milestone, "expected_at");
+  const read: Partial<MilestoneRead> = milestone;
+  const at = instant(read.expected_at ?? null);
   if (at === undefined) return undefined;
   return {
     at,
-    firstAt: timeOf(milestone, "expected_first_at"),
-    setAt: timeOf(milestone, "expected_set_at"),
-    setBy: actorOf(milestone, "expected_set_by"),
+    firstAt: instant(read.expected_first_at ?? null),
+    setAt: instant(read.expected_set_at ?? null),
+    setBy: read.expected_set_by ?? undefined,
   };
 }
 

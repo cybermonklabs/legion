@@ -176,6 +176,9 @@ export const TIMELINE_WORDS = {
   more_tasks: (count: number) => `${count} more ${count === 1 ? "task" : "tasks"}`,
   need: (name: string) => inSentence(name),
   no_finish: (why: string) => `No finish date: ${why}.`,
+  milestones_unestimated: (count: number) =>
+    count === 1 ? "1 milestone has no estimate" : `${count} milestones have no estimate`,
+  finish_from_milestones: "The latest day that the owners of its open milestones expect.",
   not_shown: (tasks: number, children: number) =>
     `${[
       ...(tasks === 0 ? [] : [`${tasks} ${tasks === 1 ? "task" : "tasks"}`]),

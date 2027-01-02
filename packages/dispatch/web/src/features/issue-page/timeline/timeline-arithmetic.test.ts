@@ -1356,3 +1356,46 @@ test("the issue's finish is a finish, or why it has none: tasks or issues under 
   expect(finish(read(0, 0), held)).toEqual({ holders: 1, reason: "held" });
   expect(finish(read(0, 0), [])).toBeUndefined();
 });
+
+test("with milestones, the issue's finish is the latest expected time of those not done; where one not done has none, there is no finish and the reason counts them", () => {
+  const tasks = [timelineTask("a", { estimate_minutes: 60 })];
+  const planned = forecasts(tasks, NOW);
+  const read = { omitted_child_issues: 0, omitted_tasks: 0 };
+  expect(
+    issueFinish(read, tasks, planned, at(30), NOW, null, [
+      { done: false, expectedAt: at(20) },
+      { done: false, expectedAt: at(40) },
+      { done: true, expectedAt: undefined },
+    ])
+  ).toEqual({
+    at: at(40),
+    early: at(40),
+    last: at(40),
+    lateness: "late",
+    milestones: true,
+    sooner: false,
+    undated: 0,
+    unestimated: 0,
+  });
+  expect(
+    issueFinish(read, tasks, planned, undefined, NOW, null, [
+      { done: false, expectedAt: at(20) },
+      { done: false, expectedAt: undefined },
+      { done: false, expectedAt: undefined },
+    ])
+  ).toEqual({ count: 2, reason: "milestone" });
+  expect(
+    issueFinish(read, tasks, planned, undefined, NOW, null, [{ done: true, expectedAt: undefined }])
+  ).toMatchObject({ at: at(1) });
+  expect(
+    issueFinish(
+      { omitted_child_issues: 0, omitted_tasks: 3 },
+      tasks,
+      planned,
+      undefined,
+      NOW,
+      null,
+      [{ done: false, expectedAt: at(20) }]
+    )
+  ).toMatchObject({ at: at(20), milestones: true });
+});

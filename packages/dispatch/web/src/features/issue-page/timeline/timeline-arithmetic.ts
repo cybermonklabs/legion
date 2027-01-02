@@ -606,6 +606,8 @@ export interface Finish {
   readonly lateness: Lateness | undefined;
   /** A task it counts has hoursUnknown, so each end may come sooner and only a past due day is late. */
   readonly sooner: boolean;
+  /** The latest expected time the owners gave the milestones that are not done. */
+  readonly milestones?: true;
   readonly undated: number;
   readonly unestimated: number;
 }
@@ -613,7 +615,14 @@ export interface Finish {
 /** Why the issue has no finish date. */
 export type NoFinish =
   | { readonly reason: "left_out"; readonly tasks: number; readonly children: number }
-  | { readonly reason: "held"; readonly holders: number };
+  | { readonly reason: "held"; readonly holders: number }
+  | { readonly reason: "milestone"; readonly count: number };
+
+/** A milestone as the issue's finish reads it: done, and its owner's expected time. */
+export interface MilestoneEnd {
+  readonly done: boolean;
+  readonly expectedAt: number | undefined;
+}
 
 function lastEnd(
   tasks: readonly TimelineTask[],
@@ -667,8 +676,25 @@ export function issueFinish(
   planned: ReadonlyMap<string, Span>,
   due: number | undefined,
   now: number,
-  ratio?: TimelineEstimateRatio | null
+  ratio?: TimelineEstimateRatio | null,
+  milestones: readonly MilestoneEnd[] = []
 ): Finish | NoFinish | undefined {
+  const open = milestones.filter((one) => !one.done);
+  if (open.length > 0) {
+    const count = open.filter((one) => one.expectedAt === undefined).length;
+    if (count > 0) return { count, reason: "milestone" };
+    const at = Math.max(...open.flatMap((one) => one.expectedAt ?? []));
+    return {
+      at,
+      early: at,
+      last: at,
+      lateness: latenessOf(at, at, due),
+      milestones: true,
+      sooner: false,
+      undated: 0,
+      unestimated: 0,
+    };
+  }
   if (read.omitted_tasks > 0 || read.omitted_child_issues > 0) {
     return { children: read.omitted_child_issues, reason: "left_out", tasks: read.omitted_tasks };
   }

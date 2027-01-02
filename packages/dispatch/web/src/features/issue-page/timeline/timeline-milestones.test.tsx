@@ -402,3 +402,31 @@ test("a milestone says the owner's expected day: late in red after its due day, 
     view.unmount();
   }
 });
+
+test("the issue's finish is the latest expected day of its milestones that are not done, or says how many have no estimate", () => {
+  const tasks = [
+    timelineTask("a", { estimate_minutes: 10 * 60 }),
+    timelineTask("b", { estimate_minutes: 10 * 60 }),
+  ];
+  const at = (hours: number) => new Date(TIMELINE_NOW + hours * HOUR).toISOString();
+  const finishOf = (milestones: readonly MilestoneRead[]) => {
+    const view = renderWith(timelineRead(tasks), milestones);
+    try {
+      return view.container.querySelector("[data-timeline-finish]")?.textContent ?? null;
+    } finally {
+      view.unmount();
+    }
+  };
+  expect(
+    finishOf([
+      milestone({ expected_at: at(30), id: "m1", tasks: ["a"] }),
+      milestone({ id: "m2", order: 1, tasks: ["b"] }),
+    ])
+  ).toBe("No finish date: 1 milestone has no estimate.");
+  expect(
+    finishOf([
+      milestone({ expected_at: at(30), id: "m1", tasks: ["a"] }),
+      milestone({ expected_at: at(72), id: "m2", order: 1, tasks: ["b"] }),
+    ])
+  ).toBe(`Expected to finish about ${day(TIMELINE_NOW + 72 * HOUR)}.`);
+});

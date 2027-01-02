@@ -539,8 +539,22 @@ function TimelineChart({
   );
   const due = read.due_date === null ? undefined : dayEnd(read.due_date, clock);
   const ending = useMemo(
-    () => (closed === undefined ? issueFinish(read, all, planned, due, now, ratio) : undefined),
-    [all, closed, due, now, planned, ratio, read]
+    () =>
+      closed === undefined
+        ? issueFinish(
+            read,
+            all,
+            planned,
+            due,
+            now,
+            ratio,
+            milestoneRows.map((item) => ({
+              done: item.sign === "done",
+              expectedAt: item.estimate?.at,
+            }))
+          )
+        : undefined,
+    [all, closed, due, milestoneRows, now, planned, ratio, read]
   );
   const finish = ending === undefined || "reason" in ending ? undefined : ending;
   const noFinish = ending !== undefined && "reason" in ending ? ending : undefined;
@@ -596,29 +610,31 @@ function TimelineChart({
       ? undefined
       : TIMELINE_WORDS.finish_between(days(finish.early, finish.last));
   const dueDay = due === undefined ? "" : day(due - 1);
-  const finishDetail = [
-    ...(ratio === null
-      ? [
-          historyFailed
-            ? TIMELINE_WORDS.finish_history_failed
-            : historyUnread
-              ? TIMELINE_WORDS.finish_estimates_only
-              : TIMELINE_WORDS.finish_no_history,
-        ]
-      : [
-          TIMELINE_WORDS.finish_history(
-            ratio.project,
-            ratio.median,
-            TIMELINE_WORDS.finish_range(ratio.tasks, ratio.q25, ratio.q75)
-          ),
-          ...(between === undefined ? [] : [TIMELINE_WORDS.finish_range_dates]),
-        ]),
-    ran === 0 && !ranUnknown
-      ? TIMELINE_WORDS.finish_one_at_once
-      : TIMELINE_WORDS.finish_at_once(most, ranUnknown),
-    ...(holders === 0 ? [] : [TIMELINE_WORDS.finish_held_slots(holders)]),
-    ...(finish?.sooner ? [TIMELINE_WORDS.finish_sooner] : []),
-  ].join(" ");
+  const finishDetail = finish?.milestones
+    ? TIMELINE_WORDS.finish_from_milestones
+    : [
+        ...(ratio === null
+          ? [
+              historyFailed
+                ? TIMELINE_WORDS.finish_history_failed
+                : historyUnread
+                  ? TIMELINE_WORDS.finish_estimates_only
+                  : TIMELINE_WORDS.finish_no_history,
+            ]
+          : [
+              TIMELINE_WORDS.finish_history(
+                ratio.project,
+                ratio.median,
+                TIMELINE_WORDS.finish_range(ratio.tasks, ratio.q25, ratio.q75)
+              ),
+              ...(between === undefined ? [] : [TIMELINE_WORDS.finish_range_dates]),
+            ]),
+        ran === 0 && !ranUnknown
+          ? TIMELINE_WORDS.finish_one_at_once
+          : TIMELINE_WORDS.finish_at_once(most, ranUnknown),
+        ...(holders === 0 ? [] : [TIMELINE_WORDS.finish_held_slots(holders)]),
+        ...(finish?.sooner ? [TIMELINE_WORDS.finish_sooner] : []),
+      ].join(" ");
   const counts = taskCounts(all, now);
   const owned = counts.done + counts.underWay + counts.notStarted;
   const omittedChildren = read.omitted_child_issues;
@@ -1066,7 +1082,9 @@ function TimelineChart({
               {noFinish.reason === "held"
                 ? TIMELINE_WORDS.finish_held(noFinish.holders, most)
                 : TIMELINE_WORDS.no_finish(
-                    TIMELINE_WORDS.not_shown(noFinish.tasks, noFinish.children)
+                    noFinish.reason === "milestone"
+                      ? TIMELINE_WORDS.milestones_unestimated(noFinish.count)
+                      : TIMELINE_WORDS.not_shown(noFinish.tasks, noFinish.children)
                   )}
               {due !== undefined && now >= due ? (
                 <>
