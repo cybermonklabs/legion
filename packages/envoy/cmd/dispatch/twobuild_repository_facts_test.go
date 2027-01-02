@@ -44,15 +44,61 @@ const (
 	repositoryFactsLine   = "the one line of the file"
 )
 
-var repositoryFactsCommit = strings.Repeat("c", 40)
+var repositoryFactsCommit, repositoryFactsNextCommit = strings.Repeat("c", 40), strings.Repeat("d", 40)
 
 var repositoryFactsIDs = map[string]int64{"acme/facts-a": 3131, "acme/facts-b": 3132, "acme/facts-c": 3133, "acme/facts-d": 3134}
+
+type repositoryFactsAnswer struct {
+	id       int64
+	commit   string
+	readable bool
+}
+
+type repositoryFactsStep struct {
+	answer  repositoryFactsAnswer
+	earlier bool
+	commit  string
+	line    bool
+}
+
+var (
+	repositoryFactsFirst  = repositoryFactsAnswer{id: 4141, commit: repositoryFactsCommit, readable: true}
+	repositoryFactsSecond = repositoryFactsAnswer{id: 4242, commit: repositoryFactsNextCommit, readable: true}
+	repositoryFactsNone   = repositoryFactsAnswer{}
+
+	repositoryFactsChanges = map[string][]repositoryFactsStep{
+		"acme/changed-a": {
+			{repositoryFactsFirst, true, repositoryFactsCommit, true},
+			{repositoryFactsSecond, true, repositoryFactsNextCommit, true},
+			{repositoryFactsSecond, false, repositoryFactsCommit, false},
+		},
+		"acme/changed-b": {
+			{repositoryFactsFirst, true, repositoryFactsCommit, true},
+			{repositoryFactsSecond, true, repositoryFactsNextCommit, true},
+			{repositoryFactsNone, true, repositoryFactsNextCommit, false},
+			{repositoryFactsSecond, false, repositoryFactsCommit, false},
+		},
+		"acme/changed-c": {
+			{repositoryFactsFirst, true, repositoryFactsCommit, true},
+			{repositoryFactsSecond, true, repositoryFactsNextCommit, true},
+			{repositoryFactsNone, false, repositoryFactsNextCommit, false},
+			{repositoryFactsSecond, false, repositoryFactsCommit, false},
+		},
+		"acme/changed-d": {
+			{repositoryFactsFirst, true, repositoryFactsCommit, true},
+			{repositoryFactsSecond, false, repositoryFactsNextCommit, true},
+			{repositoryFactsNone, true, repositoryFactsNextCommit, false},
+			{repositoryFactsSecond, false, repositoryFactsCommit, false},
+		},
+	}
+)
 
 // TestBothBuildsShareTheFactsOfARepository runs an earlier build and this tree's on one database, as a
 // release and a return to the earlier build do. In each round GitHub changes its answer about a
 // repository, and every running build is asked for lines of a file there. The first build asks GitHub
 // and stores what follows from the answer. The second must answer by what the first stored, without a
-// question of its own, whichever of the two comes first.
+// question of its own, whichever of the two comes first. The older form's change of a repository clears
+// its files.
 func TestBothBuildsShareTheFactsOfARepository(t *testing.T) {
 	t.Parallel()
 	forEachEarlierBuild(t, func(t *testing.T, build previousBuild) {
@@ -92,6 +138,7 @@ func bothBuildsShareTheFactsOfARepository(t *testing.T, build previousBuild) {
 		testwait.Span(t, *repositoryFactsFor, "a wrong answer shows only in a round that meets it, so more rounds find more")
 	}
 	facts.during(t, "both builds", both(), together)
+	facts.change(t, previous, current)
 
 	facts.during(t, "this build while the earlier one stops", []*dispatchProcess{current}, func() { stop(t, previous) })
 	facts.during(t, "this build while the earlier one comes back", []*dispatchProcess{current}, func() { previous = b.startPrevious(t, env) })
@@ -122,14 +169,16 @@ type repositoryFacts struct {
 
 func openRepositoryFacts(t *testing.T, database *store.Store) *repositoryFacts {
 	t.Helper()
-	for at, repository := range slices.Sorted(maps.Keys(repositoryFactsIDs)) {
+	repositories := slices.AppendSeq(slices.Collect(maps.Keys(repositoryFactsIDs)), maps.Keys(repositoryFactsChanges))
+	slices.Sort(repositories)
+	for at, repository := range repositories {
 		if _, err := database.Pool.Exec(testwait.Context(t), `insert into projects (key, name, default_assignee, default_repo) values ($1, $1, 'alice', $2)`,
 			fmt.Sprintf("FACT%d", at), repository); err != nil {
 			t.Fatalf("make the project of %s: %v", repository, err)
 		}
 	}
 	return &repositoryFacts{database: database, next: map[string]int{},
-		github: &repositoryFactsGitHub{readable: map[string]bool{}, asked: map[string]int{}}}
+		github: &repositoryFactsGitHub{answers: map[string]repositoryFactsAnswer{}, asked: map[string]int{}}}
 }
 
 func (f *repositoryFacts) env(t *testing.T) map[string]string {
@@ -200,27 +249,21 @@ func (f *repositoryFacts) round(ctx context.Context, repository string, builds [
 	migrated, named := f.migrated, slices.Contains(f.named, repository)
 	f.mu.Unlock()
 	readable := round%2 == 0
-	before := f.github.answerFrom(repository, readable)
-	started := time.Now()
-	if err := pgx.BeginFunc(ctx, f.database.Pool, func(tx pgx.Tx) error {
-		_, err := dispatchgithub.EndAuthority(ctx, tx, dispatchgithub.AuthorityChange{Repositories: []string{repository}})
+	before := f.github.answerFrom(repository, repositoryFactsAnswer{repositoryFactsIDs[repository], repositoryFactsCommit, readable})
+	if err := f.endAuthority(ctx, repository); err != nil {
 		return err
-	}); err != nil {
-		return fmt.Errorf("end the authority over the repository: %w", err)
-	}
-	if took := time.Since(started); took > repositoryFactsWithin {
-		return fmt.Errorf("the end of the authority over the repository took %v, want at most %v", took, repositoryFactsWithin)
 	}
 	asked := 0
 	for at := range builds {
 		build := builds[(round/2+at)%len(builds)]
-		if err := f.ask(ctx, build, repository, readable); err != nil {
+		if err := f.ask(ctx, build, repository, repositoryFactsCommit, repositoryFactsIDs[repository], readable); err != nil {
 			return fmt.Errorf("round %d, answer %d of %d: %w", round, at+1, len(builds), err)
 		}
 		now := f.github.questions(repository) - before
 		again := now == 2 && readable && migrated && !named
-		if at == 0 && now != 1 && !again || at > 0 && now != asked {
-			return fmt.Errorf("round %d: GitHub was asked %d times for %d answers, and %d times before the last one: the first build asks once, and the next one answers by the decision that the first one stored",
+		if now != max(asked, 1) && !again {
+			return fmt.Errorf("round %d: GitHub was asked %d times for %d answers, and %d times before the last one: the first build asks once, and the next one answers by the decision that the first one stored. "+
+				"Only the first answer after a refusal that was stored without an id may cost a second question",
 				round, now, at+1, asked)
 		}
 		asked = now
@@ -233,12 +276,53 @@ func (f *repositoryFacts) round(ctx context.Context, repository string, builds [
 	return nil
 }
 
-func (f *repositoryFacts) ask(ctx context.Context, build *dispatchProcess, repository string, readable bool) error {
+func (f *repositoryFacts) endAuthority(ctx context.Context, repository string) error {
+	started := time.Now()
+	if err := pgx.BeginFunc(ctx, f.database.Pool, func(tx pgx.Tx) error {
+		_, err := dispatchgithub.EndAuthority(ctx, tx, dispatchgithub.AuthorityChange{Repositories: []string{repository}})
+		return err
+	}); err != nil {
+		return fmt.Errorf("end the authority over the repository: %w", err)
+	}
+	if took := time.Since(started); took > repositoryFactsWithin {
+		return fmt.Errorf("the end of the authority over the repository took %v, want at most %v", took, repositoryFactsWithin)
+	}
+	return nil
+}
+
+func (f *repositoryFacts) change(t *testing.T, previous, current *dispatchProcess) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	for repository, steps := range repositoryFactsChanges {
+		for at, step := range steps {
+			f.github.answerFrom(repository, step.answer)
+			if err := f.endAuthority(ctx, repository); err != nil {
+				t.Fatalf("%s, step %d: %v", repository, at+1, err)
+			}
+			build := current
+			if step.earlier {
+				build = previous
+			}
+			if err := f.ask(ctx, build, repository, step.commit, step.answer.id, step.line); err != nil {
+				t.Errorf("%s, step %d: %v", repository, at+1, err)
+			}
+		}
+		var kept int
+		if err := f.database.Pool.QueryRow(ctx, `select count(*) from github_snippet_files where repository = $1 and commit_sha = $2 and not undrawable`, repository, repositoryFactsCommit).Scan(&kept); err != nil {
+			t.Fatalf("%s: count the stored files: %v", repository, err)
+		}
+		if kept != 0 {
+			t.Errorf("%s: %d stored files after the change of the repository, want none", repository, kept)
+		}
+	}
+}
+
+func (f *repositoryFacts) ask(ctx context.Context, build *dispatchProcess, repository, commit string, id int64, readable bool) error {
 	name := "this build"
 	if build.earlierBuild {
 		name = "the earlier build"
 	}
-	path := "/api/v2/repositories/" + repository + "/snippet?blob=" + repositoryFactsCommit + "/" + repositoryFactsPath + "&from=1"
+	path := "/api/v2/repositories/" + repository + "/snippet?blob=" + commit + "/" + repositoryFactsPath + "&from=1"
 	started := time.Now()
 	answer, err := build.trySendWithin(ctx, http.MethodGet, path, "", asUser(dispatchTestLogin))
 	took := time.Since(started)
@@ -265,8 +349,8 @@ func (f *repositoryFacts) ask(ctx context.Context, build *dispatchProcess, repos
 	if got := body.Snippet != nil && slices.Equal(body.Snippet.Lines, []string{repositoryFactsLine}); got != readable {
 		return fmt.Errorf("%s gave the line %t, want %t, as GitHub lets Dispatch read the repository: %s", name, got, readable, answer)
 	}
-	if id, want := answer.header.Get(contracts.GitHubSnippetRepositoryIDHeader), strconv.FormatInt(repositoryFactsIDs[repository], 10); readable && id != want {
-		return fmt.Errorf("%s names repository %q, want %s", name, id, want)
+	if got, want := answer.header.Get(contracts.GitHubSnippetRepositoryIDHeader), strconv.FormatInt(id, 10); readable && got != want {
+		return fmt.Errorf("%s names repository %q, want %s", name, got, want)
 	}
 	return nil
 }
@@ -295,16 +379,16 @@ func (f *repositoryFacts) requireStored(t *testing.T, phase string) {
 }
 
 type repositoryFactsGitHub struct {
-	mu       sync.Mutex
-	readable map[string]bool
-	asked    map[string]int
-	unknown  []string
+	mu      sync.Mutex
+	answers map[string]repositoryFactsAnswer
+	asked   map[string]int
+	unknown []string
 }
 
-func (g *repositoryFactsGitHub) answerFrom(repository string, readable bool) (asked int) {
+func (g *repositoryFactsGitHub) answerFrom(repository string, answer repositoryFactsAnswer) (asked int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.readable[repository] = readable
+	g.answers[repository] = answer
 	return g.asked[repository]
 }
 
@@ -317,7 +401,7 @@ func (g *repositoryFactsGitHub) questions(repository string) int {
 func (g *repositoryFactsGitHub) reads(repository string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.readable[repository]
+	return g.answers[repository].readable
 }
 
 func (g *repositoryFactsGitHub) unknownRequests() []string {
@@ -366,14 +450,15 @@ func (g *repositoryFactsGitHub) repository(variables map[string]string) any {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.asked[repository]++
-	if !g.readable[repository] {
+	answer := g.answers[repository]
+	if !answer.readable {
 		return map[string]any{"data": map[string]any{"repository": nil}, "errors": []any{map[string]any{
 			"type": "NOT_FOUND", "path": []string{"repository"}, "message": "Could not resolve to a Repository with the name '" + repository + "'."}}}
 	}
-	found := map[string]any{"databaseId": repositoryFactsIDs[repository], "visibility": "PUBLIC"}
-	if variables["e0"] == repositoryFactsCommit && variables["p0"] == repositoryFactsPath {
+	found := map[string]any{"databaseId": answer.id, "visibility": "PUBLIC"}
+	if variables["e0"] == answer.commit && variables["p0"] == repositoryFactsPath {
 		text := repositoryFactsLine + "\n"
-		found["c0"] = map[string]any{"oid": repositoryFactsCommit, "file": map[string]any{
+		found["c0"] = map[string]any{"oid": answer.commit, "file": map[string]any{
 			"object": map[string]any{"byteSize": len(text), "isBinary": false, "isTruncated": false, "text": text}}}
 	}
 	return map[string]any{"data": map[string]any{"repository": found}}
