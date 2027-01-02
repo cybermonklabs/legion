@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+diag() { printf "DIAG runner %s %s\n" "$(date +%T.%N)" "$*" >&2; }
+diag "begins; nproc $(nproc)"
 
 if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${LEGION_ACTION_DEADLINE_MS:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
   stamp=$LEGION_ACTION_DEADLINE_MS
@@ -181,13 +183,16 @@ else
     esac
   done
   for relative in "${overlays[@]}"; do excludes+=("--exclude=./$relative"); done
+  diag "copy begins"
   if [ "${#excludes[@]}" = 0 ]; then
     cp -RL "$TEST_SRCDIR/_main/." "$ws/"
   else
     tar --dereference --no-wildcards "${excludes[@]}" -C "$TEST_SRCDIR/_main" -cf - . |
       tar -C "$ws" -xf -
   fi
+  diag "copied $(du -sh "$ws" | cut -f1)"
   chmod -R u+w "$ws"
+  diag "chmod done"
   for relative in "${overlays[@]}"; do
     cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
   done
@@ -211,6 +216,7 @@ if [ -n "$git_index" ]; then
     fi
 fi
 
+diag "overlays done"
 if [ "$install" != - ]; then
   if [ "$store_in_copy" = true ]; then
     LC_ALL=C TAR_OPTIONS= tar -xf "$TEST_SRCDIR/$install" -C "$ws"
@@ -239,6 +245,7 @@ if [ "$install" != - ]; then
   fi
 fi
 
+diag "install done"
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
 TMPDIR=$run_tmpdir
@@ -295,6 +302,7 @@ capped_command() {
   command=("${launch[@]}" test "${capped_args[@]}")
 }
 
+diag "runs the command"
 cd "$ws/$directory"
 command=("$@")
 [ "${command[0]}" = bun ] && command[0]=$bun
