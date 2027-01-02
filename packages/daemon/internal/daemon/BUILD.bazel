@@ -1,4 +1,5 @@
 load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
+load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_parts.bzl", "PART_TESTS", "TASK_LIFECYCLE_TESTS", "composed_workflow_test_parts", "daemon_test_parts")  # keep
@@ -8,6 +9,7 @@ load(":test_parts.bzl", "PART_TESTS", "TASK_LIFECYCLE_TESTS", "composed_workflow
 # gazelle:build_tags composed_v87_preplan_writer
 # gazelle:build_tags composed_v87_seal_writer
 # gazelle:build_tags e2e,legion_stagefault
+# gazelle:build_tags mounted_standing_waits
 # gazelle:build_tags notice_delivery_daemon_replay
 
 go_library(
@@ -172,7 +174,13 @@ exports_files(
     visibility = ["//packages/envoy/internal/contracts:__pkg__"],
 )
 
-_DAEMON_TEST_DATA = glob(["testdata/**"]) + [
+_DAEMON_TEST_DATA = glob(
+    ["testdata/**"],
+    exclude = [
+        "testdata/check_mounted_standing_waits.py",
+        "testdata/read_mounted_standing_waits.ts",
+    ],
+) + [
     "//packages/contracts:files_all",  # keep
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -459,6 +467,68 @@ go_tagged_test(
     tools = [
         "jj",
         "quint",
+    ],
+)
+
+# keep
+bun_build(
+    name = "mounted_standing_wait_reader",
+    srcs = [
+        "testdata/read_mounted_standing_waits.ts",
+        "//packages/cipher-client:tree",
+        "//packages/contracts:all_files",
+        "//packages/envoy-client:tree",
+        "//packages/pi-legion:tree",
+        "//packages/pi-shared:tree",
+    ],
+    command = [
+        "bash",
+        "-ec",
+        "cp packages/daemon/internal/daemon/testdata/read_mounted_standing_waits.ts packages/pi-legion/read_mounted_standing_waits.ts && " +
+        "bun build packages/pi-legion/read_mounted_standing_waits.ts --target=bun --outfile=bundle/read_waits.js",
+    ],
+    directory = ".",
+    out_dir = "bundle",
+)
+
+# keep
+go_test_part(
+    name = "mounted_standing_wait_reads_test",
+    size = "medium",
+    timeout = "long",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(["TestMountedStandingWaitReads648"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA + [
+        "mounted_standing_waits_test.go",
+        "testdata/check_mounted_standing_waits.py",
+        ":mounted_standing_wait_reader",
+    ],
+    deadline = 600,
+    env = dict(
+        _DAEMON_TEST_ENV,
+        WAIT648_CHECKER = "$(rlocationpath :testdata/check_mounted_standing_waits.py)",
+        WAIT648_READER = "$(rlocationpath :mounted_standing_wait_reader)",
+        WAIT648_SOURCE = "$(rlocationpath :mounted_standing_waits_test.go)",
+    ),
+    env_inherit = [
+        "RT_SECOND_ROOT",
+    ],
+    gotags = ["mounted_standing_waits"],
+    images = [],
+    race = "off",
+    services = ["postgres_dispatch"],
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+    tools = [
+        "bun",
+        "git",
+        "go",
     ],
 )
 
