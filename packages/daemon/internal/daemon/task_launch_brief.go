@@ -186,9 +186,17 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		identity.Issue = launch.Issue
 	}
 	encoded, _ := json.Marshal(identity)
+	if claim.Role(definition.Role) == claim.RoleRetro {
+		text.WriteString("\n\n" + nativeRetroReportInstruction)
+		if len(definition.Attests) == 0 {
+			text.WriteString(" Send no `verdict`, `report` or `failed_tasks`.")
+		}
+	}
 	fmt.Fprintf(&text, "\n\nTask report identity: %s", encoded)
 	return text.String(), nil
 }
+
+const nativeRetroReportInstruction = "Report the retro with the legion tool's `handoff_complete`. Give `summary`, `plan_rating` and `plan_reason`, and copy the JSON of the line `Task report identity:` unchanged into `task_report`."
 
 const nativeResultPullInstruction = "Include `pull_request` in the JSON `report` only for a pull request your own task delivers. Omit it for the pull request whose work you checked. Give its `repository`, `number`, `repository_id` from GitHub's `base.repo.id`, and `pull_id` from `id`."
 

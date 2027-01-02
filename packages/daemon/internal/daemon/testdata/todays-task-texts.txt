@@ -323,6 +323,8 @@ Prepared the exact input.
 CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
 [Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
 
+Report the retro with the legion tool's `handoff_complete`. Give `summary`, `plan_rating` and `plan_reason`, and copy the JSON of the line `Task report identity:` unchanged into `task_report`. Send no `verdict`, `report` or `failed_tasks`.
+
 Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"step","report_write_route":"reports"}
 === critic
 Work on task LEGION-209/plan-md#work@1 of LEGION-209 as critic.

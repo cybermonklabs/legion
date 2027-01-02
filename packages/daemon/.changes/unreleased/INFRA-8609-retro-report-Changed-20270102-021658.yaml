@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The task of a retro that a plan generates says how the agent reports it: `handoff_complete` with `summary`, `plan_rating`, `plan_reason` and the task's identity, and no verdict.
+  Until now only the skill `legion-retro` said this.
+time: 2027-01-02T02:16:58Z
+custom:
+  Issue: INFRA-8609

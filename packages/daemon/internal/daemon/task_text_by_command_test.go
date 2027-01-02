@@ -68,6 +68,47 @@ func TestTodaysTaskTextsKeepEveryByte(t *testing.T) {
 	}
 }
 
+func TestARetroHearsFromItsTaskHowToReport(t *testing.T) {
+	t.Parallel()
+	const none = "Send no `verdict`, `report` or `failed_tasks`."
+	for _, tc := range []struct {
+		name      string
+		attests   []string
+		byCommand bool
+		want      []string
+		never     []string
+	}{
+		{name: "with the tool", want: []string{"`handoff_complete`", "`plan_rating`", "`plan_reason`", "`task_report`", "Task report identity: {", none},
+			never: []string{"dispatch report"}},
+		{name: "with the tool, where it also checks a task", attests: []string{"build"}, want: []string{"`handoff_complete`", "`plan_rating`", "`plan_reason`"},
+			never: []string{none, "dispatch report"}},
+		{name: "by command", byCommand: true, want: []string{"### Report your result", "dispatch report", `"rating"`, `"rating_reason"`},
+			never: []string{"handoff_complete", "plan_rating", "task_report", "Task report identity:"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := taskTextOf("retro")
+			c.attempt.Inputs, c.attempt.Definition.Attests = nil, tc.attests
+			c.snapshot.Attempts[0] = c.attempt
+			text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed,
+				taskTextOptions{TaskByCommand: tc.byCommand, ServesAs: claim.RoleImplementer})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("the retro's text lacks %q:\n%s", want, text)
+				}
+			}
+			for _, never := range tc.never {
+				if strings.Contains(text, never) {
+					t.Errorf("the retro's text has %q, which its way to report does not take:\n%s", never, text)
+				}
+			}
+		})
+	}
+}
+
 func TestTheTextOfATaskByCommandEndsWithTheReportCommand(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"
