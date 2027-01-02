@@ -1,0 +1,175 @@
+File reviewer-14-orders-model.py: application/octet-stream, version 1, 11,265 bytes.
+Document token: sha256:951f456d282246aaaba7aa602c3f141c56dabd0278005db8319ca96d0e919e2c
+
+import sys, marshal, resource
+from collections import deque
+PRIV, PUB = 'priv', 'pub'
+CAP = int(sys.argv[2])
+# read: pc uns held sat rep gen res sup file checks asks mypub fromfail
+F = ['pc','uns','held','sat','rep','gen','res','sup','file','checks','mypub','asks']
+I = {k:i for i,k in enumerate(F)}
+NEW = ('ROUTE',None,False,0,0,False,None,False,None,0,False,0)
+MAXASK = 4
+def judge(vis):
+    if vis is None or not vis[1]: return 'ask'
+    return 'serve' if vis[0]==PUB else 'deny'
+def explore(algo, kinds, truth0, vis0, changes, events, fails, losts, cap=CAP):
+    alike = len({k for k in kinds})==3 and all(k[0]==k[1] for k in kinds)
+    def canon(t):
+        t = norm(t)
+        if not alike: return t
+        d = dict(t[2]); z = sorted(((r, d.get(kinds[i][1])) for i,r in enumerate(t[3])), key=repr)
+        return t[:2]+(tuple((kinds[i][1],x[1]) for i,x in enumerate(z) if x[1] is not None), tuple(x[0] for x in z))+t[4:]
+    start = canon((truth0, vis0, (), (NEW,)*3, None, changes, events, fails, losts))
+    h0 = hash(start); parent = {h0: None}; q = deque([(h0, marshal.dumps(start))]); found = {}; lab = {}
+    def path(h, last):
+        o = [last]
+        while parent[h]: h, l = parent[h]; o.append(l)
+        return o[::-1]
+    while q:
+        h, raw = q.popleft()
+        for label, t, bad in step(algo, kinds, marshal.loads(raw)):
+            label = lab.setdefault(label, label)
+            for b in bad:
+                if b not in found: found[b] = path(h, label)
+            if 'LIMIT' in bad: continue
+            t = canon(t); k = hash(t)
+            if k in parent: continue
+            parent[k] = (h, label); q.append((k, marshal.dumps(t)))
+            if len(parent) > cap: return found, len(parent), True
+    return found, len(parent), False
+def norm(s):
+    truth,vis,files,rs,known,c,e,f,l = s
+    nums = sorted({r[I['sat']] for r in rs}|{r[I['rep']] for r in rs}|({vis[2]} if vis else set())|{0})
+    m = {n:i for i,n in enumerate(nums)}
+    rs = tuple(r[:3]+(m[r[3]],m[r[4]])+r[5:] for r in rs)
+    if vis: vis = (vis[0],vis[1],m[vis[2]])
+    return (truth,vis,files,rs,known,c,e,f,l)
+def step(algo, kinds, s):
+    truth,vis,files,rs,known,c,e,f,l = s
+    out = []
+    def emit(label, **k):
+        d = dict(truth=truth,vis=vis,files=files,rs=rs,known=known,c=c,e=e,f=f,l=l); bad = k.pop('bad',[])
+        d.update(k); t = tuple(d[x] for x in ('truth','vis','files','rs','known','c','e','f','l'))
+        bad = list(bad)
+        v = t[1]
+        if v and v[1] and v[0]==PUB and any(x[1] for x in t[2]): bad.append('1 private lines open to everyone')
+        if all(r[0]=='END' for r in t[3]) and v and v[1] and t[4] and v[0]!=t[4]:
+            bad.append('2 "%s" forgotten, "%s" stays stored' % (t[4], v[0]))
+        out.append((label,t,bad))
+    if c: emit('repository turns '+(PUB if truth==PRIV else PRIV), truth=PUB if truth==PRIV else PRIV, c=c-1)
+    if e: emit('an event ends the evidence', vis=vis and (vis[0],False,vis[2]), rs=tuple(moved(algo,r) for r in rs), e=e-1)
+    for i,r in enumerate(rs):
+        pc=r[0]
+        if pc=='END': continue
+        name='ABC'[i]; branchkey, fkey = kinds[i]
+        rc = pc.startswith('RC'); key = 'vis' if rc else branchkey
+        def put(label, r2, rs2=None, **k):
+            base = list(rs2 or rs); base[i]=r2; emit(name+' '+label, rs=tuple(base), **k)
+        def nothing(r2, why, failed=False):
+            bad = ['3 a read that learned "pub" last answers nothing'] if r2[I['mypub']] and not failed else []
+            put(why+': answers nothing', up(r2,pc='END',held=False,mypub=False,file=None,uns=None,res=None), bad=bad)
+        if l and r[I['held']]:
+            put('loses its claim', up(r,held=False), l=l-1)
+        cached = dict(files).get(fkey, None)
+        canload = cached is not None and not (algo.startswith('head') and r[I['uns']]==PRIV)
+        uns = r[I['uns']]; J = judge(vis)
+        if pc=='ROUTE':
+            if J=='deny': nothing(r,'route check')
+            else: put('passes the route check', up(r,pc='LOAD1'))
+        elif pc=='LOAD1':
+            if canload: put('takes the cached file', up(r,pc='FINAL',file=cached,uns=None))
+            else: put('finds no cached file', up(r,pc='JUDGE1'))
+        elif pc=='JUDGE1':
+            if J=='deny' and not uns: nothing(r,'is denied before a claim')
+            else: put('may ask', up(r,pc='CLAIM'))
+        elif pc in('CLAIM','RC_CLAIM'):
+            taken = any(j!=i and o[I['held']] and (('vis' if o[0].startswith('RC') else kinds[j][0])==key) for j,o in enumerate(rs))
+            if taken: put('waits for a claim', up(r,pc='RC_J' if rc else 'LOAD1'))
+            else:
+                sat = 1+max([0]+[o[I['sat']] for o in rs]+[o[I['rep']] for o in rs]+([vis[2]] if vis else []))
+                put('claims'+(' (recheck)' if rc else ''), up(r,pc='RC_GEN' if rc else 'LOAD2',held=True,sat=sat,rep=vis[2] if vis else 0))
+        elif pc=='LOAD2':
+            if canload: put('takes the cached file', up(r,pc='FINAL',file=cached,held=False,uns=None))
+            else: put('finds no cached file', up(r,pc='GEN'))
+        elif pc=='GEN': put('reads the generation', up(r,pc='ASK',gen=True))
+        elif pc=='RC_GEN':
+            if J!='ask' and not uns: put('needs no recheck', up(r,pc='FINAL',held=False))
+            else: put('reads the generation', up(r,pc='RC_ASK',gen=True))
+        elif pc in('ASK','RC_ASK'):
+            if r[I['asks']]>=MAXASK: put('limit', r, bad=['LIMIT']); continue
+            if f: put('GitHub fails: answers nothing', up(r,pc='END',held=False,mypub=False,file=None,uns=None,res=None), f=f-1)
+            rs2 = tuple(up(o, sup=True if o[I['res']] and o[I['res']]!=truth else o[I['sup']],
+                mypub=o[I['mypub']] and truth==PUB, file=(False if truth==PUB and o[I['file']] is not None else o[I['file']])) for o in rs)
+            fl = tuple((k, t and truth!=PUB) for k,t in files)
+            put('learns '+truth, up(rs2[i],pc='RC_PUBLISH' if rc else 'PUBLISH',res=truth,sup=False,mypub=truth==PUB,asks=r[I['asks']]+1),
+                rs2, files=fl, known=known if known==truth else None)
+        elif pc in('PUBLISH','RC_PUBLISH'):
+            res=r[I['res']]; kn = known if r[I['sup']] else res
+            again = 'RC_J' if rc else 'LOAD1'
+            def refuse(why, end):
+                v2, rs2 = vis, rs
+                if end and vis: v2=(vis[0],False,vis[2]); rs2=tuple(up(o,gen=False) for o in rs)
+                put('is refused (%s)' % why, up(rs2[i],pc=again,held=False,res=None,sup=False,uns=res if algo.startswith('head') else None), rs2, vis=v2, known=kn)
+            if algo.startswith('impl'):
+                contra = bool(vis and vis[2]!=r[I['rep']] and vis[0]!=res); rs2=rs; v2=vis; mine=r[I['gen']]
+                if contra: v2=(vis[0],False,vis[2]); rs2=tuple(moved(algo,o) for o in rs); mine=False
+                new = 1+max([0]+[o[I['sat']] for o in rs]+[o[I['rep']] for o in rs]+([vis[2]] if vis else []))
+                if res==PRIV or algo.startswith('impl-all'): v2=(res, bool(v2 and v2[1]) or mine, new)
+                elif mine and not contra: v2=(PUB, True, new)
+                fl=files; fi=r[I['file']]
+                if not r[I['held']]:
+                    put('publishes '+res+' after its claim was lost', up(rs2[i],pc=again,res=None,sup=False), rs2, vis=v2, known=kn); continue
+                if not rc:
+                    taint = res==PRIV and not r[I['sup']]; d=dict(files); d[fkey]=taint or d.get(fkey,False); fl=tuple(sorted(d.items())); fi=taint
+                put('publishes '+res+(', which contradicts the stored answer' if contra else ''), up(rs2[i],pc='FINAL',held=False,res=None,sup=False,file=fi), rs2, vis=v2, files=fl, known=kn); continue
+            differs = bool(vis and vis[1] and vis[0]!=res)
+            if not r[I['held']]: refuse('claim lost', algo=='proposal+' and differs and res==PRIV); continue
+            v2=vis
+            if not r[I['gen']]:
+                if res==PRIV: refuse('old generation', algo=='proposal+' and differs); continue
+            else:
+                if vis and vis[1] and vis[2]!=r[I['rep']] and vis[0]!=res: refuse('contradiction', algo.startswith('proposal')); continue
+                vat = max(vis[2],r[I['sat']]) if vis and algo=='head' else r[I['sat']]
+                v2=(res,True,vat)
+            fl=files; fi=r[I['file']]
+            if not rc:
+                taint = res==PRIV and not r[I['sup']]; d=dict(files); d[fkey]=taint or d.get(fkey,False); fl=tuple(sorted(d.items())); fi=taint
+            put('stores '+res+('' if r[I['gen']] else ' (the file alone)'), up(r,pc='FINAL',held=False,res=None,sup=False,uns=None,file=fi), vis=v2, files=fl, known=kn)
+        elif pc=='RC_J':
+            if J!='ask' and not uns: put('needs no recheck', up(r,pc='FINAL'))
+            else: put('rechecks', up(r,pc='RC_CLAIM'))
+        elif pc=='FINAL':
+            if J=='serve': put('gives its lines', up(r,pc='END',mypub=False,file=None), bad=['1 private lines open to everyone'] if r[I['file']] else [])
+            elif J=='deny': nothing(r,'last check says private')
+            elif r[I['checks']]>=2: nothing(r,'third check without evidence')
+            else: put('has to recheck', up(r,pc='RC_J',checks=r[I['checks']]+1))
+    return out
+def moved(algo, r): return up(r, gen=False, checks=0) if algo in ('impl','impl-all') else up(r, gen=False)
+def up(r, **k):
+    r=list(r)
+    for a,b in k.items(): r[I[a]]=b
+    return tuple(r)
+K={'three files':(('a','a'),('b','b'),('c','c')),'one file by branch and by commit, one other':(('br','a'),('a','a'),('c','c'))}
+B={'one change':(1,0,0,0),'two changes':(2,0,0,0),'one change, one event':(1,1,0,0),'one change, one failure':(1,0,1,0),'one change, one lost claim':(1,0,0,1),
+   'two changes, one event':(2,1,0,0),'two changes, one failure':(2,0,1,0),'two changes, one lost claim':(2,0,0,1),'one change, two events':(1,2,0,0),'one change, one event, one failure':(1,1,1,0)}
+def job(a):
+    algo,bname,kname,T,has = a; c,e,f,l = B[bname]
+    try: g,n,cp = explore(algo,K[kname],T,(T,True,1) if has else None,c,e,f,l)
+    except MemoryError: return a,{},0,True
+    return a,g,n,cp
+if __name__=='__main__':
+    import multiprocessing as mp, collections
+    jobs=[(al,b,k,T,h) for b in B for al in sys.argv[1].split(',') for k in K for T in (PRIV,PUB) for h in (False,True) if b in list(B)[:5] or al.startswith('impl')]
+    left=collections.Counter(j[:3] for j in jobs); acc=collections.defaultdict(lambda:[{},0,False])
+    with mp.Pool(int(sys.argv[3]),maxtasksperchild=1) as p:
+        for a,g,n,cp in p.imap_unordered(job,jobs):
+            r=acc[a[:3]]; r[1]+=n; r[2]|=cp; left[a[:3]]-=1
+            for k,x in g.items():
+                x=['stored at the start: '+(a[3] if a[4] else 'nothing')+', truth '+a[3]]+x
+                if k not in r[0] or len(x)<len(r[0][k]): r[0][k]=x
+            if not left[a[:3]]:
+                bad=sorted(k for k in r[0] if k!='LIMIT')
+                print('MODEL | %-12s | %-28s | %-43s | %8d states%s%s | %s'%(a[:3]+(r[1],' CAPPED' if r[2] else '',' (ask limit met)' if 'LIMIT' in r[0] else '','; '.join(bad) or 'holds')),flush=True)
+                for k in bad: print('TRACE |',' | '.join(a[:3]),'|',k,':',' > '.join(r[0][k]),flush=True)
+    print('MODEL DONE',flush=True)

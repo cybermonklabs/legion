@@ -1,0 +1,66 @@
+File reviewer-14-rerun-scripts.txt: text/plain;charset=utf-8, version 1, 10,198 bytes.
+Document token: sha256:c3001f2d7fe7535024de9dca695c38ddebe356d019950fd0dd2383c176219a6c
+
+# reviewer-14, INFRA-10507 private-answer, #21032: scripts to run again at the next head.
+# Run from the clone: "$LEGION_REMOTE_TEST" --ref <head> [--second-ref <main>] --out <log> --sh "$(cat <script>)", one run at a time, with git pack.threads=1.
+# The Go probes stand in https://github.com/cybermonklabs/legion/pull/21032#issuecomment-8284667230 and #issuecomment-8290290106.
+
+##### FILE r2/mut.py
+import subprocess, re, sys
+S='internal/dispatch/github/snippets.go'; R='internal/dispatch/api/github/github_snippet.go'; C='internal/dispatch/api/core/github_snippet.go'
+P=['./internal/dispatch/github','./internal/dispatch/api/tests/github']
+def run(name, pkgs, extra):
+    for p in pkgs:
+        r=subprocess.run(['go','test','-tags','testhooks','-count=1','-timeout','20m','-v',*extra,p],capture_output=True,text=True); o=r.stdout+r.stderr
+        c=lambda w: len(re.findall(r'^ *--- '+w,o,re.M))
+        print(f'RT {name} | {p} | exit={r.returncode} pass={c("PASS")} fail={c("FAIL")} skip={c("SKIP")}',flush=True)
+        for l in sorted(set(re.findall(r'^ *--- (?:FAIL|SKIP): (\S+)',o,re.M))): print('RT    ',l,flush=True)
+        for l in re.findall(r'^.*(?:build failed|undefined|declared and not used|imported and not used).*$',o,re.M)[:4]: print('RT    !',l[:200],flush=True)
+run('head',P,[])
+M=[('stored time stands still',S,"v.validated_at + interval '1 microsecond'","v.validated_at"),
+ ('a contradiction ends no evidence',S,"	if contradicted {\n","	if contradicted && ctx == nil {\n"),
+ ('an overtaken public answer leaves no trace',S,"	stands := !contradicted && generation == result.Generation\n	_, err","	stands := !contradicted && generation == result.Generation\n	if !stands && learned.Visibility == Public {\n		return false, nil\n	}\n	_, err"),
+ ('a lost claim drops its answer',S,"		stands := generation == result.Generation\n","		if lost != nil {\n			return nil\n		}\n		stands := generation == result.Generation\n"),
+ ('the count of rechecks never restarts',R,"generation, checks = authority.Generation, 0","generation = authority.Generation"),
+ ('an answer without an id is taken',C,"if fetchErr == nil && publication.Decision == nil {","if fetchErr == nil && publication.Decision == nil && ctx == nil {")]
+only=['-run','PrivateSends|Overlapping|PublicAnswerStored|Reopened|PublicSends|EvidenceEnds|StaleWriters|BothFind']
+for name,f,a,b in M:
+    s=open(f).read(); assert s.count(a)==1,(name,s.count(a))
+    open(f,'w').write(s.replace(a,b)); run('without: '+name,P,only); open(f,'w').write(s)
+print('RT DONE',flush=True)
+
+##### FILE r2/mut.sh
+cd packages/envoy || exit 70; git rev-parse HEAD
+echo H4sICIgEOGsCA211dC5weQClVd9v4zYMfk7+CtYYTnaruO1hTzkYQ3fXGw5bd0Fz2B7SrFBsJhGqSIYkJy2S/u+j5DRps3bDNj8kNsUfHynyo1zUxnpwzaS2pkTnOFjk4B5cd1gwqT1aLdRpJV0tfDk/nUk/byanTsu6Ru/ymWEf4Po1TVHLJ+3273Zr1Np8fMumNBZfsegOihHLT99CxPirh8GhR+fdk9q4W+EUbKNTLRaUaH03o5Tx3luR9btAz9RYqEHqeNSKwmOLfY3yYD9ihIqz4J3+el7M3PZzbsxdeO+VptG+OI/HcoGmCZrvzxZBsGT8OIbl9ZiXovaNxVvSqBtffLMNck+n8S37AKawufMVHZ/EF7R2B6wslFhMKgGrPijUqcV8KnUllEot+wOOe70esJMVN5xOrrJsZ1hbqlc6ZdffYB2K8QgbWNfhF++lL9Y2t0iodGkqOquFc8W6TJPBxXCYZI8wFVJFweeLL78EgbuTdRQMf/4yIAHjU9W4eZvDLmoorwrlddR3WKUO/auQ0x/6wfEmOMv6kN4MTzK2S4IkLfyAnh7G1d9HexkiPyb3k0aqKqaB1abR1BdS01uFpRIWKxC6Am08NI6kMs7JgTTLj7/bYRr1vx8foDoiWKP++7Oz8QtwoXvYHEXF+ICPxln3qhilzHkTooZGAecpjKM/qRTjQ54s86VQshKE4FZ4OIHY6iQDdg4LWVrjsDS6YsmhbpLxLqRMAB1Tt1Wy9NJowOBfG8ClrFCXGKN05PSZGoFZ3+jkFfG7d1D6eygK0FJFpW0QDWaJ1os7pPFpJkqWVC+3QroEFEuMEcnNU7htmv0Cjg79z1CjFREqhbHoGuXzn3bCG925pbG1Nvm/bii3o60D0ieYlpog/006OZFK+odgN2hToUQ7nXYmqG2UI/qg/En4uIfzVG1lnAdqJLmAypragfRuW4s292eo/xFkSDIAjU6PdlXv7NC0MCKOf+W3RevnCJGqwBA1YjnH8o6uCukqg5UX1hOdXfNk75DDVqsA0RDhWarUM9cczpLn6m+o7dtm2yUrImkiOfoEWYF0EFuJ8Y88ofSnSJR+ae1T49F9tU0WneWfsKRba5ONFUr+i9VBbyfZuGu0eqDl06O5JeYeWLmk2RqGCdp8pRopUddSzzZtl1zETIZxmDfXaGoMpNKetTaX25G7DB9DLxT+TnVB6zY/Gj//TCxFWyoQV9xQUy74JDDYVbuLXBFcptOM2FlUKS0HImYMKzyPd5iKrCjOebve9rKWEltTzlYsy1chaEq7DGtFE5lSmIy8RXLa3kOfFkf0M+ChBmER/dVB1t1z3qevv16+pP0/AYsPxH1gCAAA | base64 -d | gunzip > /tmp/mut.py; python3 -I /tmp/mut.py
+
+##### FILE r2/dl.py
+import subprocess, os, re
+f='internal/dispatch/github/snippets.go'; s=open(f).read()
+chk='''		lost := c.held.Check(ctx, tx)
+		if lost != nil && !errors.Is(lost, duty.ErrHoldLost) {
+			return lost
+		}
+'''
+gen=s[s.index('		var generation int64\n',s.index(chk)):s.index('		stands := generation == result.Generation\n')]
+assert s.count(chk+gen)==1
+def go(name,env,args):
+    r=subprocess.run(['go','test','-count=1','-timeout','20m','-v',*args,'./internal/dispatch/github'],capture_output=True,text=True,env={**os.environ,**env}); o=r.stdout+r.stderr
+    print(f'RT {name} | exit={r.returncode} pass={len(re.findall(r"^ *--- PASS",o,re.M))} fail={len(re.findall(r"^ *--- FAIL",o,re.M))}',flush=True)
+    for l in re.findall(r'^.*(?:_probe_test.go|--- FAIL|build failed|undefined).*$',o,re.M)[:8]: print('RT   ',l[:300],flush=True)
+go('head, the order of the head',{},['-run','^TestZALostClaim'])
+open(f,'w').write(s.replace(chk+gen,gen+chk))
+go('the generation is locked first',{'GENERATION_FIRST':'1'},['-run','^TestZALostClaim'])
+go('the generation is locked first, whole package',{'GENERATION_FIRST':'1'},['-tags','testhooks'])
+print('RT DONE',flush=True)
+
+##### FILE r2/all2.sh
+cd packages/envoy || exit 70; git rev-parse HEAD
+echo H4sICCQIOGsCA3JlcGxhY2VkX3Byb2JlX3Rlc3QuZ28AzVbBjts2ED1bXzER4IVUMPLCCJLArQ+B0y2aBM1iE+TQoghoiZbYlUmDou0Yjv69MxQly16ndYsC3YtNkZyZN+/NkFzx9J7nAnJpi/U8CORypY2FKBiElTVS5VWIQysqi+MwwHGzM0n1clT9wbcFNyOhNno3ksoKo3g5ymS14jYtRpXVRjS/5CEM4iBYrFUKH/Hr1zuxKnkqssjCdz5A8jGGfTBA30tpGRix0pVE8x1MpuDxJGgnuI1CHjJ4dh0zCHm6FKOtzHJhCe5CG/iM1npLZoYrzO+339F8nVpyP1B8Kbw7/DJrBUCwjoAwSEsul81CszeGO8GzGU0zWK3npayKZr0332xlgGw8f8bgk6zkXJbS7hCo2AhlGwu3HMcdippw7UOtBPAF8gi2EKDxx2CW/y84R9nAu4xc4ChcGbnhViS5DkmB3ieDFwxum+/4jKUS29bKDxm8RAvalToDrJa1UUdOcbqumaPIbjWSwy3ojTAlXzGiSgHHP2myR8JWJVKtMsQiTWWpCh8kf4bHPlnO8EJi22Df4vOhAOOeAuN/LgFXPn+9cHWKXvq9iu0rKtgWshQgbeVJMEgsYK9Vj7OgdZm1pPhhw/eBk/SMjjTv4kQvj6nuq/H0PLd+vV/ayGVFZ5M/Ak4q/ZEQ50uzqboeJwcGz5B0Wtff4PjSkj7RYnyJGOO/U2Pcl6N2ydrkbq0ivEkSujPO8B83nGTc8jmvRHNP+fsueb8SKrIuTC6UMNxKrWiLcxM35DcOBhx5N4YWX61toQ1KEdlkpvFS/WIjJLUNkdxqXfbvRub0FmZfu0gDuXCenkxBydJ7x0Ru0L6McKXZVbtfnz1PfurwBe1iJYQD61BG1w3vrtjaDPCWL+BB0fmQyPpWqy4rt3RxRjOeFuKt2EX9SQoXn8vx61d4grFOc23D9xN2SU3hIEcU94lIu+zbxmlzTY+66pA4tlDWdtGm30ceTU4eHoRD/Gj2A1y3mCUWe47AntKAQPYw6/uOxVtf0n/FY9rWtwu4Pyg7gZxqpSX059cTBMGa+K9FitBpz1U73B+SmcCGAc1nIntlJ5AmHyw3lj4YHAWoGdzguV9N8MVFg/1+5h5zE2gfdbfI3cQxiDJTEgoXwy9hXf+L+rXJO50v8Br1ag0rupOGGQ3w4Ox13TCbwNCGzEcmmjEnJETfx53ozcnXSt4Ki1KCUFnXlzfa0AM2sgfq2aFrZwU9OPd9nh0bztVeZpgmNBVGRUQPVDxd8F4kd+nRoe1PYgfvPzsezrF7Sq6Dhy/oQpRZF5fUxMx/0XOdXR67Vd31ro+Pt1kmU5z8TH7frPHdHnGqKHzXfN+uwnQKH4TZCLi6ckA6rD8aow1qjuSYHT2Y6dlPgkfDTdwJ3M+FMq+DOvgT2pwrHO0MAAA= | base64 -d | gunzip > /tmp/replaced_probe_test.go
+probe() { cp /tmp/replaced_probe_test.go internal/dispatch/github/; echo "RT ##### replaced repository at $(git rev-parse --short=11 HEAD)"; go test -count=1 -v -run '^TestZReplaced$' ./internal/dispatch/github 2>&1 | grep -E '^ *--- |_probe_test.go|build failed|undefined' | cut -c1-220 | sed 's/^/RT /'; rm internal/dispatch/github/replaced_probe_test.go; }
+probe; (cd "$RT_SECOND_ROOT/packages/envoy" && probe)
+echo "RT ##### a recheck answer without an id, at the head"
+f=internal/dispatch/api/tests/github/github_snippet_private_answer_test.go; cp $f /tmp/keep.go
+sed -i 's|^\t\t{name: "from an answer without the repository.s id"|\t\t{name: "ZRECHECK without id", stored: true, ref: apitest.SnippetBranchHead, otherRef: apitest.SnippetBranchHead, otherPath: "public.go", then: (*snippetAuthorityGitHub).omitRepositoryID},\n&|' $f
+go test -tags testhooks -count=1 -v -run 'PrivateSendsNobody' ./internal/dispatch/api/tests/github 2>&1 | grep -E '^ *--- |_answer_test.go:[0-9]+: |build failed|undefined' | grep -v level= | cut -c1-260 | sed 's/^/RT /'; cp /tmp/keep.go $f
+echo H4sICNAGOGsCA2RlYWRsb2NrX3Byb2JlX3Rlc3QuZ28AjVTbbts4EH22vmIqtIUUqHIDbHcBt35w07QI0G2ytrEPXSxsmhrLbGhSIOkbUv/7DinJcpMt0Ic4IufwzO3MVIzfsxKhFG61WUSRWFfaOEiiXqxtTL8OrROqDJ9ijXFEHzU453rd/0bveb8q9/3tm8c2+43tVsz0UW31oS+UQ6OY7BfCVszxVd86bYgwjaLlRnGYkqevo8/auivJxHqkihtnJxvO0Vpt7jYLKexqqkt0KzSJg4smtHyawkPUM8gKC4MhKNzdbtFIVlVkHfvrxKVRTxKztwdgzr2PxGUQV0ZsmcO81DGhcI/cX9eogjm2YBYzmG8qOiAUG3eYrbQkXxYd4L4SBu2MOSDPepekcyJRuP8FV9ztPcjlV5pqs3cJ3bl9BmhM97iNIL/TWubvsRQqoYcEFcuAfEZ+hfQV6Ln8I6FlQtdkP0a9ApdowO3zsZZyQa1qnjJld2iw8G7W7B4TvmLKs2mTwSUBtswAqoIQ4ZLKQp6GEDqWj+ztTlELuA/W/4Vj0yC0EyWqCp0vfAa+swnlSQrJp/u0pgvB8hXyex9AgJwslLbbGAW+hPkKZZFfeWDrLAVKq1ciOWROaPWUgMwh/BJIcb//5o8NJdXhrw2aw5jaFOjmFiVyB2d0S6PXzTDMDFbaCkr5MOsQFnYkP4TOSHV5fglL8l1LZN6Kp4Ok+YQzlbwsqbS+Lz3rsApi/eff8+gfQlGys4A8mBqtbf4JHQ1SEn+6/nI9Hk1vbr/MPt6MJ9M49RKI4zrzmvgJb0eYQfBxbALxYc8y8M+C5piiZVCTBL5GZINhuEzSt481d6ou3ftjS1zqti8BNTvJutFJ3YH/0XgGflCzGsdDzA/jUyVvPgzgjww+IBeWLAN42X4+/E3/FkIKdxjAXT1oNZBkPHKDQJtPHDPOn49H34tuEt69ajI4+jEMddkx4feLD/r129NpGE5+F+YTiVSTy9dwUZ//FJJSQ65VkT4u30/Fx/VGueQiraVXlTOp+X2rMqVJndQUCnneiqgJ5NdbUQ/y8GykrlVxGqioe+ZxtDf8Gso/63KZxLRqwbYr2AMsCGchbLQBvNjGWf2qW0fDLp56Z1DiV3q9Fq7ZPUdAaTEAZrX50XKikKXftFS0d6/a/vwYUljlIQio2rXThOOfPlmO37+H+x935bWfDCLUCkEvwfO6na4lCUsmJFF2ub/YZudu69SNOTk8RsfoP6dPXxpNBwAA | base64 -d | gunzip > internal/dispatch/github/deadlock_probe_test.go
+echo H4sICNAGOGsCA2RsLnB5AIVTXU/bMBR9bn6FQdMcB9eFbZqmIGuqWGGVGEzQp3WlSpObxqobR7YDndr+990EOsoDI1KUmxuf+3HOiVpWxnri6lllTQrOcWLwthDkkqrSgy0T3cuUqxKfFr258kU967lSVRV4J+aGnhInTQVlmDNhIclCFqTFQlJKOx1tnCexJKkoQGfirIB0EaZ+xYlfsaDTUTlpjxxIUipN3r8nB2CtsU4MXdh84SSr/R8xsPa70dklZhhZI7Bjwde2bNH4ug2wXTCHUrqxE6rMYBVi+/vEEkyCTbwyJcF1Pn/6XVK+O4JzMhbvAZxPysw1E+/BpEQ6XK29uPiXxCpsEiTOQUOeSE1d+qbcEeKYlCdBBjmZm7BMlsChvOeJnTsWBwQvK5/ZFrYuwzFFGjn14Dw+um0xedKEXi3B1E32w/GySdxTHjWlOBW919ShE54mFdIDU8RWtZcjWwP3sHqKcB65jiLjBEbKmpJHEUZbdkqMtML5DHFHbYBqtDNXFruFOb0ZkXWz05ZsCKyUl2srHqVITYbZCimRa41usCBy5DXROrSHdyTqdrvkZ//29pAbjt9+MLYleaL066fP+8PLvdOU57p2RbsCa4fKjSUaVSX7aHonovBrPEWCZzBtOEWTbnb1NrNa6axtDNmmRt0RCBkT0Tu6azWOv0zip42bhQmhXI/jj8fHkxcjoLy0QMOjmQsgxiJZxOTtS5OmfL3lY9pFhVG5uxFO8qvfOPhMJ2pJJyx4/Gs4faBMPFjlIUQ/QKWTFHZe4ngftTZt2zW19w3t8AdIF4ALKduYZ00vBleDm/5oeH01PR/e3I5oTE/oG3O8XZmTh8JoQHnTRTKH/zfyydw92bkwZuGaFs9sfru+GryU8i9q1tKFgwQAAA== | base64 -d | gunzip > /tmp/dl.py; python3 -I /tmp/dl.py
