@@ -1,0 +1,11 @@
+Fault: Dispatch turns down a plan version that stops a task while its process runs
+Expect: plan version \d+, which stops task obsolete while it runs, was refused
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+index d0a119c..487218e 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_archives.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+@@ -279,3 +279,3 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed map
+ 		case launch != nil && launch.Session != "" && launch.Placement != nil:
+-			if reasons[id] == "" {
++			if reasons[id] == "" || launch.Session != "" {
+ 				return core.Errorf(apicode.PlanInput, "task %s needs a cancellation disposition to record its verified remote archive", id)

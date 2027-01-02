@@ -1,0 +1,11 @@
+Fault: The close asks for a merge even when an approved standing check delivers work that merges nothing
+Expect: the notes issue did not close as verified on its passing document check
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c599878..7e22cbc 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -213,3 +213,3 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 		}
+-	case len(checks) == 0:
++	default:
+ 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing,

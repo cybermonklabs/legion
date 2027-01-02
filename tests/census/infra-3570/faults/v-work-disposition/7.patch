@@ -1,5 +1,5 @@
 Fault: Dispatch records the ordinary task branch as the cancelled task's archive instead of the verified archival tag
-Expect: after the task branch was (deleted|rewritten), the recorded archive "[^"]+" does not reach the retained revision [0-9a-f]{40}
+Expect: (?:after the task branch was (deleted|rewritten), the recorded archive "[^"]+" does not reach the retained revision [0-9a-f]{40})|(?:after the task branch was (deleted|rewritten), the (recorded archive "[^"]+" does not reach the retained revision|stored tag "[^"]+" no longer contains commit) [0-9a-f]{40})
 diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
 index d0a119cbe312..9c579c5ca27a 100644
 --- a/packages/envoy/internal/dispatch/api/issues/task_archives.go

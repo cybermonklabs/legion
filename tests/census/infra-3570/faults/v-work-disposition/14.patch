@@ -1,5 +1,5 @@
 Fault: Close the verified obsolete pull automatically when the selected plan removes its task.
-Expect: changed the pull request instead of leaving it to its owner: .*1 pull writes
+Expect: changed the pull request instead of leaving it to its owner: .*1 pull writes|writes by someone other than its author before the author closed it: .*, 1 writes
 diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
 index 7eac8b7b7d5..c0ec61328d6 100644
 --- a/packages/envoy/internal/dispatch/api/issues/plans.go

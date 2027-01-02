@@ -1,5 +1,5 @@
 Fault: the daemon no longer asks Dispatch to re-judge the close when every remaining task is cancelled
-Expect: all tasks cancelled with an agreed pending check: .*want Dispatch to reconsider
+Expect: all tasks cancelled with an agreed pending check: .*want Dispatch to reconsider|with every task cancelled, the issue stayed open after its approved check passed
 diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
 index 7448bd61beb9..cbed443111d0 100644
 --- a/packages/daemon/internal/core/taskgraph/decide.go

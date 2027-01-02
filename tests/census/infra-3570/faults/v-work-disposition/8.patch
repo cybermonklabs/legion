@@ -1,5 +1,5 @@
 Fault: Count a recorded task cancellation as a passing result for an agreed pending check.
-Expect: the close answered 200 .*"outcome":"closed"
+Expect: the close answered 200 .*"outcome":"closed"|the issue closed although its approved check had no result yet|cancel-all POST .*"code":"ISSUE_CLOSED"
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
 index c7d044c19ae..e70afcdeeae 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go

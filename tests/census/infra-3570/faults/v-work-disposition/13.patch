@@ -1,5 +1,5 @@
 Fault: After validating a transfer, create a new selected task slot and leave the attempt behind on the original slot.
-Expect: transfer lost or copied the original slot and attempt
+Expect: transfer lost or copied the original slot and attempt|the move to cont made a new slot or attempt
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
 index 38cdf565c26..fa19265bb2a 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go

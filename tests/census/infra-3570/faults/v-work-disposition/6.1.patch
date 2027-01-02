@@ -1,0 +1,24 @@
+Fault: Dispatch asks GitHub for a repository write token of its own before it takes the tag a worker pushed
+Expect: [1-9][0-9]* requests for a repository write token came before the stored tag was taken|stops task obsolete while it runs, was refused: .*needs the manager's push credential
+diff --git a/packages/envoy/internal/dispatch/githubapp/contents_token.go b/packages/envoy/internal/dispatch/githubapp/contents_token.go
+index b96798a..6d12b57 100644
+--- a/packages/envoy/internal/dispatch/githubapp/contents_token.go
++++ b/packages/envoy/internal/dispatch/githubapp/contents_token.go
+@@ -48,2 +48,7 @@ func (c *Client) RepositoryContentsAccess(ctx context.Context, owner, repo strin
+ 
++// RepositoryContentsWriteToken mints a token with Contents write on one repository.
++func (c *Client) RepositoryContentsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
++	return c.repositoryScopedToken(ctx, owner, repo, "contents", "write", func(int64) error { return errors.New("the installation lacks Contents: write") })
++}
++
+ // RepositoryChecksToken mints the merge-window writer's token with Checks write on one
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+index d0a119c..4e65e5d 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_archives.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+@@ -118,2 +118,5 @@ func (s *Server) verifyTaskArchives(ctx context.Context, issue string, selected
+ 		client := s.Deps.GitHub
++		if _, _, err := client.RepositoryContentsWriteToken(ctx, owner, repo); err != nil {
++			return nil, core.Errorf(apicode.PlanInput, "task %s needs the manager's push credential for its archive", archive.Task)
++		}
+ 		token, repositoryID, err := client.RepositoryContentsAccess(ctx, owner, repo)

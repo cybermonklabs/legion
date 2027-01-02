@@ -1,0 +1,12 @@
+Fault: Dispatch treats a tag that is missing at the origin as naming the reported commit
+Expect: a tag missing at the origin did not get the unverifiable answer
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+index d0a119c..373444e 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_archives.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+@@ -125,2 +125,5 @@ func (s *Server) verifyTaskArchives(ctx context.Context, issue string, selected
+ 		body, status, _, err := client.Read(ctx, token, root+"/git/ref/tags/"+url.PathEscape(archive.Tag))
++		if err == nil && status == http.StatusNotFound {
++			body, status = []byte(`{"ref":"`+ref+`","object":{"type":"commit","sha":"`+archive.Commit+`"}}`), http.StatusOK
++		}
+ 		var named struct {

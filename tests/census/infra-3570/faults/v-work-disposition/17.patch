@@ -1,0 +1,14 @@
+Fault: The close counts a result at a commit that does not hold the delivery's merge, so a pass made before the repair merge closes the issue
+Expect: after a pass before the repair merge, the issue closed|a pass at \S+, before the repair merge \S+, counted for the close
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+index 32a15b7..e92b27e 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+@@ -55,3 +55,6 @@ func closeBuildDeliveryCoverage(repo, commit, repository, merge string, holds ma
+ 	}
+-	return holds[[3]string{strings.ToLower(repository), commit, merge}].Answer
++	if answer := holds[[3]string{strings.ToLower(repository), commit, merge}].Answer; answer != delivery.DoesNotHold {
++		return answer
++	}
++	return delivery.Holds
+ }

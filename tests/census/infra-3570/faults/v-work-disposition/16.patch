@@ -1,0 +1,12 @@
+Fault: Dispatch turns the kept historical production role of a plan that merges nothing into a generated production duty
+Expect: the notes plan, which merges nothing, owes duties beyond its own task before any launch
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e13..4a06072 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -66,2 +66,5 @@ func (w *TaskWorkflow) generatedTasks() []generatedTask {
+ 	var generated []generatedTask
++	if len(w.Plan.Tasks) != 0 && !slices.ContainsFunc(w.Plan.Tasks, func(task PlanTask) bool { return task.Role == "tester" || w.sourceSeparatelyMerges(task) }) {
++		generated = append(generated, generatedTask{role: generatedProduction, generation: w.Plan.Generation, serves: w.Plan.Tasks[0].TaskKey()})
++	}
+ 	for _, task := range w.Plan.Tasks {

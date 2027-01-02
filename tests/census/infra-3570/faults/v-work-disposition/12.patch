@@ -1,5 +1,5 @@
 Fault: Treat a settled all-cancelled selection as absent when scheduling default work.
-Expect: the empty selection started another task
+Expect: the empty selection started another task|the empty plan was (followed by new launches|replaced)
 diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
 index d7a27814f84..0516b091c21 100644
 --- a/packages/daemon/internal/daemon/task_reconcile.go

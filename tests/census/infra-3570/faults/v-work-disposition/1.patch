@@ -1,5 +1,5 @@
 Fault: the daemon ignores the plan that cancels a running task, so the cancellation is refused and nothing ends its turn
-Expect: the cancelled task's worker has state working, holds a delivery true
+Expect: the cancelled task's worker has state working, holds a delivery true|the process of the stopped task to exit
 diff --git a/packages/daemon/internal/daemon/task_launch_delivery.go b/packages/daemon/internal/daemon/task_launch_delivery.go
 index 82ceea35f92..79933853a40 100644
 --- a/packages/daemon/internal/daemon/task_launch_delivery.go

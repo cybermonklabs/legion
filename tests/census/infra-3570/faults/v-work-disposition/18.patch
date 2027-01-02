@@ -1,0 +1,15 @@
+Fault: A later pass at the commit of a failed after-merge result drops that failure from the open defects, though no repair task names it
+Expect: a pass at the merge that failed cleared defect \S+ with no repair
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+index 32a15b7..0147a6b 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+@@ -113,3 +113,7 @@ func OpenCheckDefects(
+ 		for _, result := range check.Results {
+-			if result.Verdict == "fail" && result.CommitStands != nil && result.CommitStands.Answer == model.CommitAtBasis {
++			passedThere := false
++			for _, other := range check.Results {
++				passedThere = passedThere || other.Verdict == "pass" && other.CommitSHA == result.CommitSHA
++			}
++			if result.Verdict == "fail" && result.CommitStands != nil && result.CommitStands.Answer == model.CommitAtBasis && !passedThere {
+ 				atBasis = append(atBasis, result.ID)
