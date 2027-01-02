@@ -2,6 +2,7 @@
   "about": "Generated from the dashboard's route table by packages/dispatch/web/src/features/refs/dashboard-pages-file.ts; do not edit.",
   "pages": [
     "/",
+    "/activity",
     "/agents",
     "/agents/broadcasts",
     "/agents/broadcasts/{id}",

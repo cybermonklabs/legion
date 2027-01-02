@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightFiltered, OnRequestPool: true,
 		Read: core.ReadNoHistory,
 		Description: "The activity of one project in a window, a row for each issue of the scope. project names the " +
-			"project, by the grouping: issue or experiment. This server holds three readers: by=issue with state=stuck, " +
+			"project, by the grouping: issue or experiment. This server holds three readers: by=issue with state=open, " +
 			"by=issue with view=hours, and by=experiment while the server's setting DISPATCH_ACTIVITY_EXPERIMENTS is on. " +
 			"Every other combination of by, state and view that Dispatch knows, and by=experiment while the setting is " +
 			"off, is 404 NOT_FOUND and reads nothing; a value that is no value of its member is 400 INVALID_INPUT naming " +
@@ -29,13 +29,20 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A project the caller does not read is 404 PROJECT_NOT_FOUND, also when the caller stops reading it during " +
 			"the read, with no row of it; a root that is no issue of the project, or one the caller may not see, is " +
 			"404 ISSUE_NOT_FOUND with the same words. " +
-			"state=stuck lists each open issue of the scope that no record moved for " +
-			fmt.Sprintf("%g hours", activity.StuckInactivity.Hours()) + " before the cut, the earlier of to and the request's clock, and each " +
-			"issue with such a stuck open pull request credited to it: each row's stuck names the issue's own line, " +
-			"null when the issue moved, and its stuck pull requests. A line says when the item last moved and by which " +
-			"record, what it waits on and who acts next; a time no record gives is null beside an unknown that says why. " +
-			"The answer's stuck says the cut, the rule of movement in words, the number of stuck lines of the whole " +
-			"list and the facts the records lack. Every figure of state=stuck comes from Dispatch's own records. " +
+			"state=open answers every open issue of the scope, each in the first group it fits, in this order: " +
+			"late (its due date passed), person (an open ask whose turn is a person's), blocked (a blocker that is " +
+			"not done, in a project the caller reads; a blocker in another project is no blocker of the row, and " +
+			"nothing in the answer names or counts it), moving (a record on the issue, on a pull request credited to " +
+			"it, or of an agent session that holds its claim or one of its roles within " +
+			fmt.Sprintf("%g hours", activity.MovingWithin.Hours()) + " of the cut, unless it is close), close (every " +
+			"child issue done, or in testing, review or retro), still (in progress or claimed) and not_started; then " +
+			"finished, each issue whose status changed to done in the window. The cut is the earlier of to and the " +
+			"request's clock. Each row's open gives its group, its state in a few words with their tone, when it last " +
+			"moved, its due date, its open questions for a person and its blockers. The answer's open gives the cut, " +
+			"the root, the issues below the root and how many are done, the counts of the scope and of each group, " +
+			"the not-started issues by status, the facts the records lack and a digest of the whole list and its " +
+			"counts before limit and offset, which leaves out the cut, so every page of one unchanged list has the " +
+			"same digest. Every figure of state=open comes from Dispatch's own records. " +
 			"view=hours answers the chart: the answer's hours names the whole UTC hours the window touches, from the " +
 			"hour that holds from to the hour that holds the cut, and each row's hours gives the agents at work at once " +
 			"in each of those hours (the work time, model and tool_work, of the issue's agent sessions in the hour " +
@@ -69,16 +76,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"comparison window is at most 168 hours. The agent figures come from the event store, and a figure it " +
 			"cannot give, for a private project, a store that refuses, a session the viewer may not see or a window " +
 			"before the store's complete rows, is null beside the reason. include=sessions is 404 NOT_FOUND. " +
-			"limit 1 to 200 (default 50) and offset page the rows; total counts every row of the scope, and is null " +
-			"beside total_unknown when a stuck item may be missing from the list.",
+			"limit 1 to 200 (default 50) and offset page the rows in the page's order; total counts every row of the " +
+			"scope, and is null beside total_unknown when an issue may be missing.",
 		Handler:  (&server{Server: s}).readActivity,
 		Query:    activityQuery{},
 		List:     routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit},
 		Resource: "activity", Kind: routing.KindReport,
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: activity.Page[activity.IssueRow]{},
-			NoETag: "Each answer reads its stuck lines, and its experiment numbers up to their cut, as of the request's own " +
-				"clock, so two reads a moment apart differ with nothing written between them.",
+			NoETag: "Each answer reads its rows as of the request's own clock, so two reads a moment apart differ " +
+				"with nothing written between them.",
 		},
 		Refusals: core.ListRefusals(core.ValueInvalidRefusal, core.ProjectMissingRefusal, documentkit.IssueMissingRefusal,
 			apicode.Refusal{Condition: apicode.ThingMissing, Code: apicode.NotFound}),

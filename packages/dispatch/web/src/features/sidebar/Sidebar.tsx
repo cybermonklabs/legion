@@ -12,7 +12,7 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import { heldPress } from "../../components/held-press";
-import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
+import { ACTIVITY_PATH, AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { unreadRepliesLabel } from "../agents/unread";
@@ -223,6 +223,14 @@ export function Sidebar({
           label="Priorities"
           onNavigate={onNavigate}
           to={PRIORITIES_PATH}
+        />
+        <NavRow
+          active={pathname === ACTIVITY_PATH || pathname.startsWith(`${ACTIVITY_PATH}/`)}
+          description="Where the work of a project stands in a window"
+          icon="clock"
+          label="Activity"
+          onNavigate={onNavigate}
+          to={ACTIVITY_PATH}
         />
       </div>
       <NavSection

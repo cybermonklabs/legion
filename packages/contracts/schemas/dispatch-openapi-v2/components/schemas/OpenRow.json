@@ -1,0 +1,74 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "blockers": {
+      "items": {
+        "$ref": "#/components/schemas/OpenBlocker"
+      },
+      "type": "array"
+    },
+    "closed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "due": {
+      "format": "date",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "group": {
+      "enum": [
+        "late",
+        "person",
+        "blocked",
+        "moving",
+        "close",
+        "still",
+        "not_started",
+        "finished"
+      ],
+      "type": "string"
+    },
+    "moved_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "questions": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "tone": {
+      "enum": [
+        "plain",
+        "work",
+        "still",
+        "bad"
+      ],
+      "type": "string"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "group",
+    "words",
+    "tone",
+    "moved_at",
+    "due",
+    "closed_at",
+    "questions",
+    "blockers"
+  ],
+  "type": "object"
+}

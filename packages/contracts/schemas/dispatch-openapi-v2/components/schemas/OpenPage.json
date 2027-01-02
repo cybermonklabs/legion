@@ -1,0 +1,50 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "as_of": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "below": {
+      "$ref": "#/components/schemas/OpenProgress"
+    },
+    "counts": {
+      "$ref": "#/components/schemas/OpenCounts"
+    },
+    "digest": {
+      "type": "string"
+    },
+    "not_started": {
+      "items": {
+        "$ref": "#/components/schemas/OpenStatusCount"
+      },
+      "type": "array"
+    },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "root": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/OpenRoot"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "as_of",
+    "root",
+    "below",
+    "counts",
+    "not_started",
+    "notes",
+    "digest"
+  ],
+  "type": "object"
+}

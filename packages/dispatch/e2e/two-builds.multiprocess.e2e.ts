@@ -574,7 +574,12 @@ async function asAdministrator(context: BrowserContext): Promise<void> {
   );
 }
 
-function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
+function visits(
+  seed: Seeded,
+  dist: Dist,
+  server: DispatchProcess,
+  checkIn?: Visit
+): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
@@ -583,6 +588,9 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
+  const activityPage = hasChunk(dist, "ActivityOpenPage");
+  const activityReader =
+    server === "a" || binaryB === undefined || hasChunk(given.dists.b, "ActivityOpenPage");
   const deliveryPage = hasChunk(dist, "DeliveryPage");
   const machinesPage = hasChunk(dist, "MachinesPage");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
@@ -906,6 +914,17 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       route: "/issues/:key/*",
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
       url: `${issue}/activity`,
+    },
+    {
+      route: "/activity",
+      shows: (page) => {
+        if (!activityPage) return [heading(page, "Page not found")];
+        const activity = page.getByRole("region", { name: "Activity" });
+        return activityReader
+          ? [heading(page, "Core"), activity.getByText(/^Data to /)]
+          : [activity.getByRole("alert").getByText("Choose a project.")];
+      },
+      url: activityPage && !activityReader ? "/activity" : "/activity?project=CORE",
     },
     {
       route: "/priorities",
@@ -1274,8 +1293,13 @@ async function expectInboxRum(
   ).toBe(true);
 }
 
-function walkOf(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
-  const planned = visits(seed, dist, checkIn);
+function walkOf(
+  seed: Seeded,
+  dist: Dist,
+  server: DispatchProcess,
+  checkIn?: Visit
+): readonly Visit[] {
+  const planned = visits(seed, dist, server, checkIn);
   expect(
     walkRoutes.filter((route) => !planned.some((visit) => visit.route === route.path)),
     "every route of e2e/two-builds-routes.ts has a visit"
@@ -1335,7 +1359,9 @@ async function walk(
     ["CheckInDivider", "CheckInFoot", "CheckInMoreSection"].some((name) => hasChunk(dist, name))
       ? await seedCheckInVisit(seed.issue)
       : undefined;
-  const planned = walkOf(seed, dist, checkIn).filter((visit) => partOf(visit) === part);
+  const planned = walkOf(seed, dist, pageProcess, checkIn).filter(
+    (visit) => partOf(visit) === part
+  );
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -1721,7 +1747,7 @@ async function roll(
     );
   }
   const seed = await seedEveryRoute(from.dist, answerAgent);
-  const planned = walkOf(seed, from.dist);
+  const planned = walkOf(seed, from.dist, survivor);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
