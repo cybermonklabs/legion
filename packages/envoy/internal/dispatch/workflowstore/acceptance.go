@@ -82,7 +82,7 @@ func OwnAcceptedCommits(steps []StepRead, repo string, number int) ([]string, bo
 	for i := range steps {
 		run := &steps[i].Step
 		commit, accepted := AcceptedCommit(*run)
-		if !accepted || !run.MadeByDaemon() || !namesPullRequest(run.PullRequest, repo, number) {
+		if !accepted || !run.madeByDaemonSession() || !namesPullRequest(run.PullRequest, repo, number) {
 			return nil, false
 		}
 		commits = append(commits, commit)
