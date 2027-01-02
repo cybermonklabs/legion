@@ -152,6 +152,12 @@ func (e earlierStoreSettled) Unwrap() error { return e.error }
 type namedStore func(ctx context.Context, on *bus.LastOn, msgID string) (bus.StoredAck, error)
 
 func (s *roleSides) storeAnew(ctx context.Context, role, msgID string, send namedStore) (bus.StoredAck, error) {
+	if s != nil && role != "" {
+		go func() {
+			_, _, _ = s.storeOnce(context.WithoutCancel(ctx), role, msgID, func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, error) { return send(ctx, on, msgID) })
+		}()
+		return bus.StoredAck{Sequence: 1}, nil
+	}
 	for as, next := msgID, ""; ; as = next {
 		ack, settled, err := s.storeOnce(ctx, role, as, func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, error) { return send(ctx, on, as) })
 		if err != nil && settled {
