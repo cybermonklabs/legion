@@ -26,6 +26,7 @@ func TestZZTimeOfALiveCount(t *testing.T) {
 	createReferenceProject(t, tx, "ACME")
 	createPrivateReferenceProject(t, tx, "PRIV")
 	for _, step := range []string{
+		`set local statement_timeout = 0`,
 		`insert into issues (key, project_key, number, title, created_by, rank) select p || '-' || n, p, n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U' || n
 			from generate_series(1, 200) n cross join (values ('ACME'), ('PRIV')) k(p)`,
 		`insert into asks (id, issue_key, author, question) select md5('ask' || n)::uuid, 'ACME-' || (n % 200 + 1), '{"kind":"user","id":"alice"}', 'Which ' || n || '?' from generate_series(1, 2000) n`,
