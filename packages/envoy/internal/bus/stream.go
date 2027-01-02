@@ -474,6 +474,9 @@ func IsLegionReportSubject(topic string) bool {
 // every GitHub notification (internal/dispatch/delivery).
 const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 
+// DispatchAuthorityDurable binds the GitHub notifications that grant or end access.
+const DispatchAuthorityDurable = "delivery-authority"
+
 // DispatchPullRequestDurable preserves the shared delivery durable's position when the
 // worker can record pull request events but cannot read GitHub.
 const DispatchPullRequestDurable = "delivery-pull-requests"

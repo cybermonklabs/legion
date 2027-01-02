@@ -22,7 +22,7 @@ type levelMarks struct {
 }
 
 func loginLevels() []levelMarks {
-	zero, one, two, three, four, five, six, seven, eight := 0, 1, 2, 3, 4, 5, 6, 7, 8
+	zero, one, two, three, four, five, six, seven, eight, nine := 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
 	return []levelMarks{
 		{name: "none", entry: "$SYS.REQ.USER.AUTH"},
 		{"0", "$SYS.REQ.USER.AUTH envoy-auth", "envoy-login-level-0", "0", &zero},
@@ -34,6 +34,7 @@ func loginLevels() []levelMarks {
 		{"6", "$SYS.REQ.USER.AUTH envoy-auth-6", "envoy-login-level-6", "6", &six},
 		{"7", "$SYS.REQ.USER.AUTH envoy-auth-7", "envoy-login-level-7", "7", &seven},
 		{"8", "$SYS.REQ.USER.AUTH envoy-auth-8", "envoy-login-level-8", "8", &eight},
+		{"9", "$SYS.REQ.USER.AUTH envoy-auth-9", "envoy-login-level-9", "9", &nine},
 	}
 }
 
@@ -191,7 +192,7 @@ func TestLoginLevelRender(t *testing.T) {
 
 func judgedLevels() []levelMarks {
 	levels := loginLevels()
-	return []levelMarks{levels[0], levels[7], levels[len(levels)-1]}
+	return []levelMarks{levels[0], levels[7], levels[9], levels[len(levels)-1]}
 }
 
 func TestLoginJudgeRender(t *testing.T) {

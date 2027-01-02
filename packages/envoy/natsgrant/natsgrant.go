@@ -520,7 +520,7 @@ func privateProjectsCalls(write bool) []string {
 }
 
 func DispatchDurables() []string {
-	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable, bus.DispatchPullRequestDurable}
+	return []string{bus.DispatchDeliveryDurable, bus.DispatchAuthorityDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable, bus.DispatchPullRequestDurable}
 }
 
 // TransferReads are the two reads of the records of session moves (native.TransfersBucket), each
@@ -556,11 +556,11 @@ func DispatchOutboxInbox(machineID string) string {
 // names. No session connects as this user either, so it holds none of the session's grant: it is
 // a direct publish to a session's frames, or a subscription to its control subject, that is
 // refused. The user's reach is the whole server even so: its _INBOX.> subscription receives every
-// reply any client gets, other listeners' durable push deliveries included; the create on
-// delivery-events, with a filter in its subject or none, lets it create that durable on any
-// filter, so it can read any retained notification; and a consumer it creates can deliver any
-// payload onto a session's frames, since
-// NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
+// reply any client gets, other listeners' durable push deliveries included; the creates on
+// delivery-events and delivery-authority, with a filter in the subject or none, let it create
+// those durables on any filter, so it can read any retained notification. A consumer it creates
+// can deliver any payload onto a session's frames, since NATS checks no push consumer's deliver
+// subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable it takes over (DispatchDurables), the CI intake's calls, the
 // merge bot's runner durable's calls, the KV calls for its webhook-redelivery bucket, every
 // session's agent stream control subject, the document-room subjects, the opening and the lines to
@@ -646,7 +646,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
 			jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable+".>",
 		)
-		if durable == bus.DispatchDeliveryDurable {
+		if durable == bus.DispatchDeliveryDurable || durable == bus.DispatchAuthorityDurable {
 			publish = append(publish, jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable)
 		}
 		publish = append(publish,

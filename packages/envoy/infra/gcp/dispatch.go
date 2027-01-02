@@ -118,6 +118,7 @@ type DispatchArgs struct {
 	EnvoyImage                         string            `pulumi:"envoyImage,optional"`
 	TailscaleImage                     string            `pulumi:"tailscaleImage,optional"`
 	CloudSqlProxyImage                 string            `pulumi:"cloudSqlProxyImage,optional"`
+	AuthorityOnShared                  bool              `pulumi:"authorityOnShared,optional"`
 	MergeWindowImage                   string            `pulumi:"mergeWindowImage,optional"`
 	MergeWindowRepos                   []string          `pulumi:"mergeWindowRepos,optional"`
 	MergeWindowQueueCaps               map[string]int    `pulumi:"mergeWindowQueueCaps,optional"`
@@ -1286,6 +1287,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName != ""},
 		{"envoyImage", args.EnvoyImage != ""},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage != ""},
+		{"authorityOnShared", args.AuthorityOnShared},
 		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},

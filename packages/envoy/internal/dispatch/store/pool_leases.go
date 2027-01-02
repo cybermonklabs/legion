@@ -17,7 +17,7 @@ import (
 )
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds
-// (duty.Hold: the delivery intake's, the Legion state intake's and the CI intake's) and the holds of
+// (duty.Hold: the delivery, GitHub authority, Legion state and CI intakes') and the holds of
 // the keyword fill, the search upkeep and the embedding queue are taken on, and the batches of the
 // keyword fill and of the search upkeep run on, in a process running all roles at the default size. The requirement is one connection per caller that can be using one at
 // the same moment, and it is a caller and not a lease or a hold that needs one. Every caller below is
@@ -26,7 +26,7 @@ import (
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-two names are leased. The sixteen timer loops also record each pass in duty_passes
+// Thirty-three names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - webhook-redelivery: the GitHub webhook redelivery sweep.
@@ -59,9 +59,9 @@ import (
 // The other leased names are:
 //   - ci-verify: every CI verify pass (cireconcile.VerifyLease), apart from a reconcile pass
 //     that can hold its own lease for minutes.
-//   - delivery-consumer-delivery-events and delivery-consumer-legion-state-events: one per
-//     durable for its intake's take-over (delivery.consumerLease), the delivery intake's and the
-//     Legion state intake's.
+//   - delivery-consumer-delivery-events, delivery-consumer-delivery-authority and
+//     delivery-consumer-legion-state-events: one per durable for its intake's take-over
+//     (delivery.consumerLease).
 //   - key-fill: the fill of the rows' keys (search.RunKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (search.RunMeaningVectorsFill).
 //   - search-items-fill: the BM25 counts fill (search.RunSearchCounts).
@@ -106,11 +106,11 @@ import (
 // each LISTEN of the process's hub that settles a mark whose notification no process received
 // among them, so one connection serves it.
 //
-// Each of the two take-over intakes holds its durable's hold, every statement of which runs alone
+// Each of the three take-over intakes holds its durable's hold, every statement of which runs alone
 // on a connection of this pool. Two can be in flight per intake at once: the hold's renewal
 // goroutine (duty.Hold's renew, every 5 s, each bounded by the renew interval), and the intake's own
 // goroutine (duty.HoldToken, duty.TryHold, SetToken, Release, one at a time), whose SetToken runs
-// inside the take-over beside its lease's connection. That is four more callers. The CI copy,
+// inside the take-over beside its lease's connection. That is six more callers. The CI copy,
 // receipt, and repair holds each have two callers: renewal and the intake goroutine, with no
 // take-over (delivery.ReserveCIIntakeLeases).
 // The pull request intake runs in place of the delivery intake when there is no GitHub
@@ -146,7 +146,7 @@ import (
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 141 connections
+// A process running all roles at the default sizes opens at most 144 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -162,7 +162,7 @@ import (
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 51
+const LeasePoolSize = 54
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -170,7 +170,7 @@ const LeasePoolSize = 51
 // the length of the pass and dies with it; a connection of the shared pool held that long would
 // be one fewer for every request, and a pass that then read through the shared pool - which is
 // what a pass does - would be a caller holding two of its connections (poolguard.ErrNestedAcquire). The
-// intakes - the delivery intake and the Legion state intake - the keyword fill, the search upkeep and
+// delivery, GitHub authority and Legion state intakes, the keyword fill, the search upkeep and
 // the embedding queue take and renew their holds here too (duty.Hold), so a renewal never waits behind
 // a request for a shared connection, and the keyword fill and the search upkeep write their batches
 // here beside their holds.
