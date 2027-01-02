@@ -155,6 +155,12 @@ func TestASessionRejoinsAThreadItLeftByFollowingOrByWritingInIt(t *testing.T) {
 			if !f.Reaches(t, reply, apitest.AnswersSession) {
 				t.Fatalf("the reply did not reach %s, which wrote in the thread after it left", apitest.AnswersSession)
 			}
+			f.FollowThread(t, version, http.MethodDelete, root, apitest.AnswersSession)
+			later := f.Comment(t, map[string]any{"body": "At noon?", "reply_to": root}, "alice")
+			f.PublishOutbox(t)
+			if f.Reaches(t, later, apitest.AnswersSession) {
+				t.Fatalf("the reply reached %s, which left the thread again after it wrote", apitest.AnswersSession)
+			}
 		})
 		t.Run("a thread never written in", func(t *testing.T) {
 			t.Parallel()
@@ -448,6 +454,7 @@ func TestAFollowOfTheFixtureIsStoredAsTheCommandStoresIt(t *testing.T) {
 				if fits {
 					f.FollowThread(t, "/api/v1", method, root, session)
 				} else {
+					apitest.SeedExec(t, f.Database, "a spec whose stored author is past the bound", `update artifacts set created_by = jsonb_build_object('kind', 'session', 'id', $2::text) where issue_key = $1 and is_primary`, f.Issue, session)
 					answer := apitest.DispatchRequest(t, f.Handler, method, "/api/v1/comments/"+root+"/followers/"+session, nil, "alice")
 					apitest.WantStatus(t, method+" of "+name, answer, http.StatusNoContent)
 				}

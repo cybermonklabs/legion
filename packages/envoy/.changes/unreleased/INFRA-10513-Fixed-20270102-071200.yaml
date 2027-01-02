@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A command that ends the follow of a comment's thread answers 204 and stores nothing where the thread
+  does not reach the session, also where the id of the session is longer than any id that can follow.
+  With an id of some 2,650 bytes or more it answered 500.
+time: 2027-01-02T07:12:00Z
+custom:
+    Issue: INFRA-10513
