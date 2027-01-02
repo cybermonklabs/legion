@@ -166,7 +166,7 @@ func TestTheIndexCheckAnswersEachControlAsItIsNamed(t *testing.T) {
 			t.Errorf("control %q: skipped is %t", at, skipped)
 		}
 		if answer == "CLOSED" {
-			if len(faults) != 1 || !faults[0].Closed || faults[0].Table != "search_items" {
+			if len(faults) != 1 || !faults[0].Closed || faults[0].Table != "meaning_vectors_owner_repairs" {
 				t.Errorf("control %q: the check answered %v, want the use of a table of the server alone", at, faults)
 			}
 			continue
@@ -1341,7 +1341,7 @@ func TestIsTestSenderClassifiesByFileAndTestPackage(t *testing.T) {
 
 func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "search_items")
+	requirePolicyOn(t, Open(t).Pool, "meaning_vectors_owner_repairs")
 	for _, child := range []struct {
 		name, mode, wantSummary, wantTestsAlone string
 		exits                                   int
@@ -1416,7 +1416,7 @@ func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testin
 					t.Errorf("the child reported faults %q for a tests-alone closed read, want none", named)
 				}
 			} else {
-				for _, want := range []string{"CLOSED:", "search_items", "store.SendRequestStatementForTest (testhooks.go:"} {
+				for _, want := range []string{"CLOSED:", "meaning_vectors_owner_repairs", "store.SendRequestStatementForTest (testhooks.go:"} {
 					if !strings.Contains(named, want) {
 						t.Errorf("the child named faults %q, want %q", named, want)
 					}

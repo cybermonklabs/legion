@@ -510,11 +510,6 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 		}
 	}
 	inspect := inspectEachSQL(t, definitions)
-	bodies := map[string]string{}
-	for _, r := range routines {
-		name, _, _ := strings.Cut(r.label, "(")
-		bodies[name] += r.prosrc
-	}
 	checkRoutine := func(kind string, r catalogRoutine) {
 		switch {
 		case r.language == "sql" || r.language == "plpgsql":
@@ -542,10 +537,6 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 			for _, unresolved := range report.unresolved {
 				if r.label == "dispatch_equal_request_roles()" && changesOnlyRequestRoles(r.defSQL) {
 					dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s %s: rights and policies of dispatch_open", kind, r.label))
-					continue
-				}
-				if runsJudgedSearchRead(unresolved, bodies) {
-					dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s %s: a select of keyword search from search_items", kind, r.label))
 					continue
 				}
 				t.Errorf("%s %s holds unresolved dynamic SQL: %s", kind, r.label, unresolved)

@@ -30,8 +30,7 @@ func ownerNamesAgentSQL(actor, agent string) string {
 	return `(` + unlessTheOwnerAsks + ownerAgentRuleSQL(actor, agent) + `)`
 }
 
-// unlessTheOwnerAsks lets the tables' owner find every entry. dispatch_search_items has no such exception, since the
-// server calls it as the owner for a caller who does not see everything (OwnerReadsSearchCandidates).
+// unlessTheOwnerAsks lets the tables' owner find every entry.
 const unlessTheOwnerAsks = `not (select public.dispatch_request_role()) or `
 
 // ownerAgentRuleSQL is the rule in a function that runs as the tables' owner. It judges agent too, since the function is

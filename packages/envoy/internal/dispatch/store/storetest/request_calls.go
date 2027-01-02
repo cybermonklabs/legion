@@ -457,23 +457,13 @@ const (
 		(1, 'user_state.updated', '{"kind":"user","id":"a","act":{"session":"cat-acted"}}', '{}', false)`
 	catalogueTiedSession  = `insert into public.session_owners (session_id, login) values ('cat-tied', 'a') on conflict do nothing`
 	catalogueUnseenAccess = `insert into public.project_access (project_key, principal_kind, principal, added_by) values ('CATUNSEEN', 'person', 'a', '{"kind":"user","id":"a"}') on conflict do nothing`
-
-	catalogueCount  = `public.dispatch_search_items('count', 'catalogueword', '', null, null, null, null, null, null, null, 100, null, null, null)`
-	catalogueSearch = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, null, null, null, null, 100, null, null, null)`
-
-	catalogueSearchByAuthor = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, 'cat-session', null, null, null, 100, null, null, null)`
 )
 
-var (
-	catalogueSearched = []string{
-		catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueArtifactDeletion, catalogueDocumentSearch,
-		catalogueFile, catalogueFileText, catalogueAsk,
-		catalogueComments, catalogueMessages, catalogueSearchItems, catalogueSearchItemTerms,
-	}
-	catalogueSearchedTables = []string{
-		"artifact_deletions", "artifacts", "asks", "comments", "document_search", "file_text", "issues", "messages", "projects", "search_items",
-	}
-)
+var catalogueSearched = []string{
+	catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueArtifactDeletion, catalogueDocumentSearch,
+	catalogueFile, catalogueFileText, catalogueAsk,
+	catalogueComments, catalogueMessages, catalogueSearchItems, catalogueSearchItemTerms,
+}
 
 func ownerCalls(statements ...string) []OwnerFunctionCall {
 	calls := make([]OwnerFunctionCall, len(statements))
@@ -722,34 +712,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select public.dispatch_role_held_hidden('cat-role', '{"private":true,"sees":["CAT"],"person":"a"}')`,
 		),
 	},
-	"dispatch_search_builtin_candidates": {
-		Rows: catalogueSearched,
-		Calls: ownerCalls(`select * from public.dispatch_search_builtin_candidates('catalogueword', null, ''::tsquery, null, null, null, null, null, null, null)`,
-			`select * from public.dispatch_search_builtin_candidates('catalogueword', null, ''::tsquery, null, null, null, 'cat-session', null, null, null)`),
-		Tables: catalogueSearchedTables,
-	},
-	"dispatch_search_condition_words": {
-		Rows:   catalogueSearched,
-		Calls:  ownerCalls(`select * from public.dispatch_search_condition_words('catalogueword'::tsquery, 100, interval '1 minute', null)`),
-		Tables: catalogueSearchedTables,
-		Unread: map[string]string{"agent_sessions": "only a filter by author reads it, and this function passes none; dispatch_search_items proves the same statement with one"},
-	},
 	"dispatch_role_for_build": {
 		Calls: ownerCalls(`select public.dispatch_role_for_build(2)`),
 	},
 	"dispatch_may_hide": {
 		Calls: ownerCalls(`select public.dispatch_may_hide()`),
-	},
-	"dispatch_search_items": {
-		Rows:   catalogueSearched,
-		Calls:  ownerCalls(`select * from `+catalogueSearch, `select * from `+catalogueCount, `select * from `+catalogueSearchByAuthor),
-		Tables: catalogueSearchedTables,
-	},
-	"dispatch_search_items_terms": {
-		Rows: catalogueSearched,
-		Calls: ownerCalls(`select * from public.dispatch_search_items_terms(
-			(select array_agg(found.item) from ` + catalogueSearch + ` found), 'catalogue stamp', null)`),
-		Tables: append([]string{"search_items_bm25_terms"}, catalogueSearchedTables...),
 	},
 	"dispatch_search_sees_every_project": {
 		Calls: ownerCalls(`select public.dispatch_search_sees_every_project()`),
