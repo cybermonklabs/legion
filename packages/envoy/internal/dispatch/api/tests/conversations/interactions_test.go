@@ -1209,7 +1209,7 @@ func TestARefusalThatCommitsLeavesItselfUnderItsKey(t *testing.T) {
 	}
 	step := func(key string) {
 		t.Helper()
-		created := send(http.MethodPost, "/api/v1/issues", map[string]any{"project": "TEST", "title": "A step " + key + " the accept"}, key)
+		created := send(http.MethodPost, "/api/v2/issues", map[string]any{"project": "TEST", "title": "A step " + key + " the accept"}, key)
 		apitest.WantStatus(t, "the step "+key+" the accept", created, http.StatusCreated)
 	}
 	accept := func() *httptest.ResponseRecorder {
@@ -1222,8 +1222,10 @@ func TestARefusalThatCommitsLeavesItselfUnderItsKey(t *testing.T) {
 		t.Fatalf("accept orphaned suggestion: %d %s, want 409 %s", first.Code, first.Body.String(), apicode.AnchorOrphaned.Name())
 	}
 	if stored := apitest.CountRows(t, database, `
-		select count(*) from request_keys k, comments c
-		where k.idempotency_key = 'orphaned' and k.status = 409 and c.id = $1 and k.xmin = c.xmin`, comment); stored != 1 {
+		select count(*) from request_invocation_steps s
+		join request_keys k on k.login = s.login and k.idempotency_key = s.physical_key
+		join comments c on c.id = $1
+		where s.step_key = 'orphaned' and k.status = 409 and k.xmin = c.xmin`, comment); stored != 1 {
 		t.Errorf("%d transactions wrote the lost anchor and the refusal together, want 1", stored)
 	}
 	if steps := apitest.DecodeBody[struct {
