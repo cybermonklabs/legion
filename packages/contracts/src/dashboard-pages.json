@@ -37,6 +37,7 @@
     "/people/{login}",
     "/priorities",
     "/priorities/{id}",
+    "/projects",
     "/projects/{key}",
     "/projects/{key}/access",
     "/projects/{key}/architecture",
