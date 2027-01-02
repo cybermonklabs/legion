@@ -42,10 +42,52 @@ func (node listedPersonNode) target() refs.Target {
 	return refs.Target{Kind: node.kind, ID: node.id}
 }
 
-const personNodesFrom = `coalesce($4::timestamptz, 'infinity')`
+const personNodesSince = `coalesce($4::timestamptz, 'infinity')`
 
 func personNodeKindListed(kind string) string {
 	return `(case ` + kind + ` when '` + graphstore.KindLensBlock + `' then '` + ops.KindFinding + `' else ` + kind + ` end)`
+}
+
+const personNodesKeptEnd = `
+	select counted.total, coalesce(kind, ''), coalesce(id, ''), relations, coalesce(created_at, 'epoch')
+	from (
+		select (select count(*) from others) - (select count(*) from projects join hidden on hidden.project_key = projects.project_key)
+		       + (select coalesce(sum(hours.entries), 0)::bigint from projects
+		          join person_node_hours hours on hours.login = $1 and hours.project_key = projects.project_key) as total
+	) counted
+	left join chosen on true
+	order by `
+
+const personNodesHidingEnd = `, related as materialized (
+		select from_id, array_agg(distinct relation order by relation) as relations
+		from ties
+		where case when from_kind = '` + graphstore.KindComment + `' then from_id in (select id from chosen where kind = '` + graphstore.KindComment + `') end
+		group by from_id
+	)
+	select counted.total, coalesce(kind, ''), coalesce(id, ''), coalesce(chosen.relations, related.relations), coalesce(created_at, 'epoch')
+	from (
+		select (select count(*) from others) + (select coalesce(sum(comments), 0)::bigint from places where listed) as total
+	) counted
+	left join chosen on true
+	left join related on chosen.kind = '` + graphstore.KindComment + `' and related.from_id = chosen.id
+	order by `
+
+var personNodesHidingPlaced = personNodesHidingSources(` and ` + refs.PlacedClause("n", "$6"))
+
+func personNodesChosenFrom(offset, order string) string {
+	return `, chosen as (
+		select * from (select ` + personNodeKindListed("kind") + ` as kind, id, relations, created_at from listed) listed
+		order by ` + order + `
+		limit $3 offset ` + offset + `
+	)`
+}
+
+func personNodesKeptFrom(order string) string {
+	return personNodesKeptSources + personNodesKeptListed + personNodesChosenFrom(personNodesKeptOffset, order) + personNodesKeptEnd + order
+}
+
+func personNodesHidingFrom(order string) string {
+	return personNodesHidingPlaced + personNodesHidingListed + personNodesChosenFrom("$4::bigint", order) + personNodesHidingEnd + order
 }
 
 func personNodesKeptBehind(behind, order string) string {
@@ -55,7 +97,7 @@ func personNodesKeptBehind(behind, order string) string {
 			select * from (
 				select '` + graphstore.KindComment + `'::text as kind, kept.id, ` + personNodeRelations + ` as relations, kept.at as created_at
 				from person_nodes kept
-				where kept.login = $1 and kept.project_key = projects.project_key and kept.at <= ` + personNodesFrom + `
+				where kept.login = $1 and kept.project_key = projects.project_key and kept.at <= ` + personNodesSince + `
 			) written
 			where id not in (select hidden.id from hidden) and ` + behind + `
 			order by ` + order + `
@@ -69,26 +111,18 @@ func personNodesKeptBehind(behind, order string) string {
 		) listed
 		order by ` + order + `
 		limit $3
-	)
-	select counted.total, coalesce(kind, ''), coalesce(id, ''), relations, coalesce(created_at, 'epoch')
-	from (
-		select (select count(*) from others) - (select count(*) from projects join hidden on hidden.project_key = projects.project_key)
-		       + (select coalesce(sum(hours.entries), 0)::bigint from projects
-		          join person_node_hours hours on hours.login = $1 and hours.project_key = projects.project_key) as total
-	) counted
-	left join chosen on true
-	order by ` + order
+	)` + personNodesKeptEnd + order
 }
 
 func personNodesHidingBehind(behind, order string) string {
-	return personNodesHidingSources(true) + `, chosen as (
+	return personNodesHidingPlaced + `, chosen as (
 		select * from (
 			(select * from (
 				select '` + graphstore.KindComment + `'::text as kind, id, null::text[] as relations, created_at
 				from written
 				where (coalesce(issue_key, ''), coalesce(artifact_id::text, '')) not in (
 					select coalesce(issue_key, ''), coalesce(artifact_id::text, '') from places where listed is not true)
-				  and created_at <= ` + personNodesFrom + `
+				  and created_at <= ` + personNodesSince + `
 			) comment where ` + behind + `
 			order by ` + order + `
 			limit $3)
@@ -97,19 +131,7 @@ func personNodesHidingBehind(behind, order string) string {
 		) listed
 		order by ` + order + `
 		limit $3
-	), related as materialized (
-		select from_id, array_agg(distinct relation order by relation) as relations
-		from ties
-		where case when from_kind = '` + graphstore.KindComment + `' then from_id in (select id from chosen where kind = '` + graphstore.KindComment + `') end
-		group by from_id
-	)
-	select counted.total, coalesce(kind, ''), coalesce(id, ''), coalesce(chosen.relations, related.relations), coalesce(created_at, 'epoch')
-	from (
-		select (select count(*) from others) + (select coalesce(sum(comments), 0)::bigint from places where listed) as total
-	) counted
-	left join chosen on true
-	left join related on chosen.kind = '` + graphstore.KindComment + `' and related.from_id = chosen.id
-	order by ` + order
+	)` + personNodesHidingEnd + order
 }
 
 // ListPersonNodes reads the nodes of a person that page asks for, or those behind the first offset ones where
@@ -125,16 +147,12 @@ func (s *Server) ListPersonNodes(ctx context.Context, credential model.Actor, lo
 	if !read.shown {
 		return PersonNodeList{}, nil
 	}
-	var nodes []listedPersonNode
 	var list PersonNodeList
-	if offset == nil {
-		nodes, list.Total, err = s.personNodesBehind(ctx, read, projects, page)
-	} else {
-		nodes, list.Total, err = s.personNodesFrom(ctx, read, projects, page.Fetch(), *offset)
-	}
+	nodes, total, err := s.personNodesOn(ctx, read, projects, page, offset)
 	if err != nil {
 		return PersonNodeList{}, fmt.Errorf("read the nodes of a person: %w", err)
 	}
+	list.Total = total
 	nodes, list.Next = keyset.Cut(page.Page, nodes, listedPersonNode.place)
 	list.Relations = make(map[refs.Target][]string, len(nodes))
 	for _, node := range nodes {
@@ -151,17 +169,30 @@ func (s *Server) ListPersonNodes(ctx context.Context, credential model.Actor, lo
 	return list, nil
 }
 
-func (s *Server) personNodesBehind(ctx context.Context, read personRead, projects []string, page resource.PlacePage) (nodes []listedPersonNode, total int, err error) {
-	query, arguments := personNodesKeptBehind, []any{read.login, read.seen, page.Fetch(), nil, projects, read.viewer}
+func (s *Server) personNodesOn(ctx context.Context, read personRead, projects []string, page resource.PlacePage, offset *int) (nodes []listedPersonNode, total int, err error) {
+	arguments := []any{read.login, read.seen, page.Fetch(), nil, projects, read.viewer}
 	if read.hides {
-		query, arguments = personNodesHidingBehind, append(arguments, read.sessions)
+		arguments = append(arguments, read.sessions)
 	}
 	behind, place := page.Behind(len(arguments) + 1)
-	if len(place) != 0 {
+	order, query := page.Order.Terms(), ""
+	switch {
+	case offset != nil && read.hides:
+		query = personNodesHidingFrom(order)
+	case offset != nil:
+		query = personNodesKeptFrom(order)
+	case read.hides:
+		query = personNodesHidingBehind(behind, order)
+	default:
+		query = personNodesKeptBehind(behind, order)
+	}
+	if offset != nil {
+		arguments[3] = *offset
+	} else if len(place) != 0 {
 		arguments[3] = place[0]
 	}
 	s.Hooks.BeforePersonPageRows()
-	rows, err := read.tx.Query(ctx, query(behind, page.Order.Terms()), append(arguments, place...)...)
+	rows, err := read.tx.Query(ctx, query, append(arguments, place...)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -176,19 +207,4 @@ func (s *Server) personNodesBehind(ctx context.Context, read personRead, project
 		}
 	}
 	return nodes, total, rows.Err()
-}
-
-func (s *Server) personNodesFrom(ctx context.Context, read personRead, projects []string, limit, offset int) ([]listedPersonNode, int, error) {
-	rows, total, err := s.personRowsFrom(ctx, read, true, projects, limit, offset)
-	if err != nil {
-		return nil, 0, err
-	}
-	nodes := make([]listedPersonNode, len(rows))
-	for index, row := range rows {
-		nodes[index] = listedPersonNode{kind: row.Kind, id: row.ID, relations: row.Relations, createdAt: row.CreatedAt}
-		if row.Kind == graphstore.KindLensBlock {
-			nodes[index].kind = ops.KindFinding
-		}
-	}
-	return nodes, total, nil
 }

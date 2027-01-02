@@ -634,18 +634,9 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 			targets = append(targets, refs.Target{Kind: graphstore.KindLens, ID: id})
 		}
 	}
-	for _, ids := range checks {
-		for _, check := range ids {
-			targets = append(targets, refs.Target{Kind: refs.BlockNodeKind, ID: check})
-		}
-	}
-	resolved := make(map[refs.Target]model.GraphNode, len(targets))
-	for batch := range slices.Chunk(targets, lensReadBatch) {
-		held, err := refs.Nodes(ctx, q, who, batch)
-		if err != nil {
-			return nodeLenses{}, err
-		}
-		maps.Copy(resolved, held)
+	resolved, err := resolvedNodes(ctx, q, who, append(targets, checkTargets(checks)...))
+	if err != nil {
+		return nodeLenses{}, err
 	}
 
 	whole := func(id string) lensRead {
@@ -667,12 +658,7 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 		}
 		lens.Risks = []riskRead{}
 		for _, risk := range risks[id] {
-			risk.PreventedBy = []string{}
-			for _, check := range checks[risk.Address] {
-				if held, found := resolved[refs.Target{Kind: refs.BlockNodeKind, ID: check}]; found && held.Ref != "" {
-					risk.PreventedBy = append(risk.PreventedBy, held.Ref)
-				}
-			}
+			risk.PreventedBy = preventedBy(checks[risk.Address], resolved)
 			lens.Risks = append(lens.Risks, risk)
 		}
 		return lens
@@ -693,6 +679,38 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 		}
 	}
 	return answer, nil
+}
+
+func checkTargets(checks map[string][]string) []refs.Target {
+	var targets []refs.Target
+	for _, ids := range checks {
+		for _, id := range ids {
+			targets = append(targets, refs.Target{Kind: refs.BlockNodeKind, ID: id})
+		}
+	}
+	return targets
+}
+
+func resolvedNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []refs.Target) (map[refs.Target]model.GraphNode, error) {
+	resolved := make(map[refs.Target]model.GraphNode, len(targets))
+	for batch := range slices.Chunk(targets, lensReadBatch) {
+		held, err := refs.Nodes(ctx, q, who, batch)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(resolved, held)
+	}
+	return resolved, nil
+}
+
+func preventedBy(checks []string, resolved map[refs.Target]model.GraphNode) []string {
+	addresses := []string{}
+	for _, check := range checks {
+		if node := resolved[refs.Target{Kind: refs.BlockNodeKind, ID: check}]; node.Ref != "" {
+			addresses = append(addresses, node.Ref)
+		}
+	}
+	return addresses
 }
 
 var pinnedKinds = refs.PinnedKinds()

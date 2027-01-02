@@ -166,21 +166,9 @@ func personNodesPageTexts(body string) string {
 	`
 }
 
-// personNodesByOffset is the order that an offset counts in, over the columns of row. Where addressed is set,
-// it is the order of ops.Paging, so that the page behind a place goes on from a page by offset.
-func personNodesByOffset(row string, addressed bool) string {
-	kind, id := row+`kind`, row+`id`
-	if addressed {
-		kind, id = personNodeKindListed(kind)+` collate "C"`, id+` collate "C"`
-	}
-	return `order by ` + row + `created_at desc, ` + kind + `, ` + id + ` desc`
-}
+const personNodesPageOrder = `order by page.created_at desc, page.kind, page.id desc`
 
-func personNodesHidingSources(addressed bool) string {
-	placed := ""
-	if addressed {
-		placed = ` and ` + refs.PlacedClause("n", "$6")
-	}
+func personNodesHidingSources(andOthers string) string {
 	return personNodeTies("$7") + `, unlike as (
 		` + refs.UnlikeComments("$2") + `
 	), written as (
@@ -207,7 +195,7 @@ func personNodesHidingSources(addressed bool) string {
 			join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
 			where n.state <> '` + graphstore.StateGone + `'
 			  and ` + refs.VisibleRow("n", "$2") + `
-			  and ` + access.StoreNodeClause("n", "$6") + placed + `
+			  and ` + access.StoreNodeClause("n", "$6") + andOthers + `
 			offset 0
 		) stored
 		where (stored.kind = '` + graphstore.KindInteraction + `' or (stored.issue_key is not null and ` + access.IssueProjectClause("stored.issue_key", "$6") + `))
@@ -221,20 +209,21 @@ func personNodesHidingSources(addressed bool) string {
 	)`
 }
 
-func personNodesHidingQuery(addressed bool) string {
-	return personNodesHidingSources(addressed) + `, chosen as (
-		select * from (
-			(select '` + graphstore.KindComment + `'::text as kind, id, null::text[] as relations, created_at, '` + graphstore.KindComment + `'::text as stored_kind,
-			        null::text as stored_state, null::text as stored_visibility, null::text as issue_key
-			from written
-			where (coalesce(issue_key, ''), coalesce(artifact_id::text, '')) not in (
-				select coalesce(issue_key, ''), coalesce(artifact_id::text, '') from places where listed is not true)
-			order by created_at desc, id desc
-			limit $3::bigint + least($4::bigint, 9223372036854775807 - $3::bigint))
-			union all
-			select kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key from others
-		) listed
-		` + personNodesByOffset("", addressed) + `
+var personNodesHidingListed = `, listed as (
+		(select '` + graphstore.KindComment + `'::text as kind, id, null::text[] as relations, created_at, '` + graphstore.KindComment + `'::text as stored_kind,
+		         null::text as stored_state, null::text as stored_visibility, null::text as issue_key
+		from written
+		where (coalesce(issue_key, ''), coalesce(artifact_id::text, '')) not in (
+			select coalesce(issue_key, ''), coalesce(artifact_id::text, '') from places where listed is not true)
+		order by created_at desc, id desc
+		limit ` + personNodesPageEnd + `)
+		union all
+		select kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key from others
+	)`
+
+var personNodesHidingQuery = personNodesHidingSources("") + personNodesHidingListed + `, chosen as (
+		select * from listed
+		order by created_at desc, kind, id desc
 		limit $3 offset $4
 	), related as materialized (
 		select from_id, array_agg(distinct relation order by relation) as relations
@@ -252,8 +241,7 @@ func personNodesHidingQuery(addressed bool) string {
 		left join related on chosen.kind = '` + graphstore.KindComment + `' and related.from_id = chosen.id
 		left join unlike on chosen.kind = '` + graphstore.KindComment + `' and unlike.id = chosen.id
 	) page
-	` + personNodesPageTexts(refs.StatusCommentBodySQL("c.body", "c.author", "$6")+` as body`) + personNodesByOffset("page.", addressed)
-}
+	` + personNodesPageTexts(refs.StatusCommentBodySQL("c.body", "c.author", "$6")+` as body`) + personNodesPageOrder
 
 type personRead struct {
 	tx           pgx.Tx
@@ -307,22 +295,16 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	if !read.shown {
 		return response, read.login == caller.ID, nil
 	}
-	response.Rows, response.Total, err = s.personRowsFrom(ctx, read, false, projects, limit, offset)
-	return response, true, err
-}
-
-func (s *Server) personRowsFrom(ctx context.Context, read personRead, addressed bool, projects []string, limit, offset int) ([]PersonNode, int, error) {
-	query, listed := personNodesKeptQuery(addressed), []any{read.login, read.seen, limit, offset, projects, read.viewer}
+	query, listed := personNodesKeptQuery, []any{read.login, read.seen, limit, offset, projects, read.viewer}
 	if read.hides {
-		query, listed = personNodesHidingQuery(addressed), append(listed, read.sessions)
+		query, listed = personNodesHidingQuery, append(listed, read.sessions)
 	}
 	s.Hooks.BeforePersonPageRows()
 	rows, err := read.tx.Query(ctx, query, listed...)
 	if err != nil {
-		return nil, 0, err
+		return PersonNodes{}, false, err
 	}
 	defer rows.Close()
-	listedRows, total := []PersonNode{}, 0
 	for rows.Next() {
 		var row PersonNode
 		var body string
@@ -330,9 +312,9 @@ func (s *Server) personRowsFrom(ctx context.Context, read personRead, addressed 
 		var editedAt, deletedAt *time.Time
 		var deletedBy []byte
 		var scope *string
-		if err := rows.Scan(&total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
+		if err := rows.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
 			&stored.State, &stored.Visibility, &editedAt, &deletedAt, &deletedBy, &scope); err != nil {
-			return nil, 0, err
+			return PersonNodes{}, false, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
 		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.Deps.Origins, personNodeTitleRunes)
@@ -342,7 +324,7 @@ func (s *Server) personRowsFrom(ctx context.Context, read personRead, addressed 
 			row.EditedAt = &edited
 		}
 		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-			return nil, 0, err
+			return PersonNodes{}, false, err
 		}
 		if row.DeletedBy != nil {
 			row.DeletedBy = new(core.VisibleActor(ctx, "", *row.DeletedBy))
@@ -350,9 +332,9 @@ func (s *Server) personRowsFrom(ctx context.Context, read personRead, addressed 
 		if row.Kind == graphstore.KindComment {
 			row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 		}
-		listedRows = append(listedRows, row)
+		response.Rows = append(response.Rows, row)
 	}
-	return listedRows, total, rows.Err()
+	return response, true, rows.Err()
 }
 
 func (s *Server) seenSessionsOfPerson(ctx context.Context, tx pgx.Tx, login string, viewer model.Viewer) ([]string, error) {

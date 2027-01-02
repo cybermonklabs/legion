@@ -32,7 +32,7 @@ type Node struct {
 	CreatedAt  *time.Time               `json:"created_at"`
 	IssueKey   *string                  `json:"issue_key" doc:"The key of the issue that the node stands under."`
 	Document   *Document                `json:"document" doc:"The document that holds the node."`
-	Href       string                   `json:"href" doc:"The page that the node opens at."`
+	Href       string                   `json:"href" doc:"The page that the node opens at. It is empty for a node that has no page, such as a person."`
 	EditedAt   *time.Time               `json:"edited_at,omitempty"`
 	DeletedAt  *time.Time               `json:"deleted_at,omitempty"`
 	DeletedBy  *model.Actor             `json:"deleted_by,omitempty"`

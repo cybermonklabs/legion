@@ -43,7 +43,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 		CrossProject: true,
 		List:         resource.Bounds,
 		Orders:       Paging.Orders(),
-		Refusals: slices.Concat(resource.ListRefusals, Paging.Refusals(), []apicode.Refusal{
+		Refusals: slices.Concat(Paging.Refusals(), []apicode.Refusal{
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.QueryProjectMalformed, Code: apicode.InvalidProject},
 			{Condition: apicode.NodeAbsent, Code: apicode.NodeNotFound},

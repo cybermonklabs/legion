@@ -76,7 +76,7 @@ func (fill nodeFill) lenses(ids []string) error {
 	for index, id := range ids {
 		targets[index] = refs.Target{Kind: graphstore.KindLens, ID: id}
 	}
-	resolved, err := fill.nodes(append(targets, checkTargets(checks)...))
+	resolved, err := resolvedNodes(fill.ctx, fill.q, fill.who, append(targets, checkTargets(checks)...))
 	if err != nil {
 		return err
 	}
@@ -120,7 +120,7 @@ func (fill nodeFill) risks(ids []string) error {
 	}); err != nil {
 		return err
 	}
-	resolved, err := fill.nodes(checkTargets(checks))
+	resolved, err := resolvedNodes(fill.ctx, fill.q, fill.who, checkTargets(checks))
 	if err != nil {
 		return err
 	}
@@ -135,12 +135,7 @@ func (fill nodeFill) risks(ids []string) error {
 
 func (fill nodeFill) risk(risk *ops.Risk, lens string, read riskRead, checks []string, resolved map[refs.Target]model.GraphNode) {
 	risk.Heading, risk.EarlyWarning, risk.Prevention = read.Heading, read.EarlyWarning, read.Prevention
-	risk.Lens, risk.PreventedBy = graphkit.LensAddress(lens), []string{}
-	for _, check := range checks {
-		if node := resolved[refs.Target{Kind: refs.BlockNodeKind, ID: check}]; node.Ref != "" {
-			risk.PreventedBy = append(risk.PreventedBy, node.Ref)
-		}
-	}
+	risk.Lens, risk.PreventedBy = graphkit.LensAddress(lens), preventedBy(checks, resolved)
 	fill.trees.Text(&risk.HeadingTree, risk.Heading)
 	fill.trees.Text(&risk.EarlyWarningTree, risk.EarlyWarning)
 	fill.trees.Text(&risk.PreventionTree, risk.Prevention)
@@ -182,26 +177,4 @@ func (fill nodeFill) constraints(ids []string) error {
 		return fmt.Errorf("read constraints: %w", err)
 	}
 	return nil
-}
-
-func (fill nodeFill) nodes(targets []refs.Target) (map[refs.Target]model.GraphNode, error) {
-	resolved := make(map[refs.Target]model.GraphNode, len(targets))
-	for batch := range slices.Chunk(targets, lensReadBatch) {
-		held, err := refs.Nodes(fill.ctx, fill.q, fill.who, batch)
-		if err != nil {
-			return nil, err
-		}
-		maps.Copy(resolved, held)
-	}
-	return resolved, nil
-}
-
-func checkTargets(checks map[string][]string) []refs.Target {
-	var targets []refs.Target
-	for _, ids := range checks {
-		for _, id := range ids {
-			targets = append(targets, refs.Target{Kind: refs.BlockNodeKind, ID: id})
-		}
-	}
-	return targets
 }

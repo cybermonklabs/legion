@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// Paging is the order of the list: the newest node first, and behind all others an address that names
-// nothing. The second column is 1 for such an address, since a node can have no time too. The last column is a
+// Paging is the order of the list: the newest node first, then the nodes that have no time, and behind all of
+// them an address that names nothing, for which the second column is 1. The last column is a
 // node's place among the addresses of ref, since two of them can name one node. Both are 0 in every other form
 // of the list.
 var Paging = resource.PagedBy(keyset.Order{
@@ -25,10 +25,11 @@ var Paging = resource.PagedBy(keyset.Order{
 })
 
 // PlaceOf is the place in Paging of the node id of kind, made at created, or nil where its record names no
-// time. nothing says that an address names no node, and at is the place among the addresses of ref.
+// time. nothing says that an address names no node, whose place holds no time then, and at is the place among
+// the addresses of ref.
 func PlaceOf(created *time.Time, nothing bool, kind, id string, at int64) keyset.Place {
 	var made keyset.Value
-	if created != nil {
+	if created != nil && !nothing {
 		made = keyset.IntegerValue(created.UnixMicro())
 	}
 	var behind int64

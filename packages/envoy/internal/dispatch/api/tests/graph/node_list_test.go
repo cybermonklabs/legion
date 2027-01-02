@@ -44,9 +44,10 @@ func requireTheNodeListHoldsEachTarget(t *testing.T, handler http.Handler, refer
 			t.Errorf("the list holds no node for %s", target.Ref)
 			continue
 		}
+		want := target
+		want.Kind, want.Name, want.NameTree, want.TextTree, want.DocumentName = "", "", nil, nil, ""
 		got := displaymodel.ReferenceTarget{
-			Ref: item.Ref, Kind: target.Kind, Name: target.Name, NameTree: target.NameTree, TextTree: target.TextTree, DocumentName: target.DocumentName,
-			Gone: item.State == graphstore.StateGone, Ambiguous: item.Ambiguous,
+			Ref: item.Ref, Gone: item.State == graphstore.StateGone, Ambiguous: item.Ambiguous,
 			EditedAt: item.EditedAt, DeletedAt: item.DeletedAt, DeletedBy: item.DeletedBy, Author: item.MadeBy,
 		}
 		if block := item.Block; block != nil {
@@ -62,8 +63,8 @@ func requireTheNodeListHoldsEachTarget(t *testing.T, handler http.Handler, refer
 		if target.Author == nil {
 			got.Author = nil
 		}
-		if !reflect.DeepEqual(got, target) {
-			t.Errorf("the list holds %s as %s, and the references' read as %s", target.Ref, apitest.AsJSON(t, got), apitest.AsJSON(t, target))
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("the list holds %s as %s, and the references' read as %s", target.Ref, apitest.AsJSON(t, got), apitest.AsJSON(t, want))
 		}
 		if line, _ := refs.Title(target.Name, text.Origins{}); strings.TrimSuffix(item.Title, "…") != strings.TrimSuffix(line, "…") {
 			t.Errorf("the list titles %s %q, and the references' read names it %q", target.Ref, item.Title, target.Name)
@@ -203,6 +204,10 @@ func TestThePageBehindAnOffsetGoesOnFromIt(t *testing.T) {
 			if !slices.Equal(got, want[from.offset:]) {
 				t.Errorf("%s, %s walks %v from limit=%d&offset=%d, want %v", when, reader, got, from.limit, from.offset, want[from.offset:])
 			}
+		}
+		behind := nodeListAnswer(t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, fmt.Sprintf("%s&limit=1&offset=%d", list, len(want)), nil, reader))
+		if len(behind.Items) != 0 || behind.Total != len(want) || behind.Next != nil {
+			t.Errorf("%s, %s reads %d nodes of %d behind the last one, want none of %d and no next page", when, reader, len(behind.Items), behind.Total, len(want))
 		}
 	}
 	require("while every project is public", "bob")

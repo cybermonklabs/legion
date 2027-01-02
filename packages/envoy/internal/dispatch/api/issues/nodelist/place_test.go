@@ -11,6 +11,8 @@ func TestANodeOpensAtItsOwnPageOrAtItsIssues(t *testing.T) {
 		"dispatch://CORE-1/spec":                              "/issues/CORE-1/spec",
 		"dispatch://CORE-1/spec#b-ship-it":                    "/issues/CORE-1/spec#b-ship-it",
 		"dispatch://CORE-1/artifact/notes-md":                 "/issues/CORE-1/artifacts/notes-md",
+		"dispatch://CORE-1/artifact/plan-md":                  "/issues/CORE-1/artifacts/plan-md",
+		"dispatch://CORE-1/artifact/verification-md":          "/issues/CORE-1/artifacts/verification-md",
 		"dispatch://CORE-1/artifact/notes-md#b-d%C3%A9cision": "/issues/CORE-1/artifacts/notes-md#b-d%C3%A9cision",
 		"dispatch://CORE/artifact/handbook-md":                "/projects/CORE/documents/handbook-md",
 		"dispatch://CORE/artifact/handbook-md#b-ship-it":      "/projects/CORE/documents/handbook-md#b-ship-it",
@@ -30,7 +32,14 @@ func TestANodeOpensAtItsOwnPageOrAtItsIssues(t *testing.T) {
 			t.Errorf("the node at %s opens at %q, want %q", address, got, want)
 		}
 	}
-	if got := hrefOf("dispatch://lens/"+id, nil); got != "" {
-		t.Errorf("a lens of no issue opens at %q, want no page", got)
+	for address, want := range map[string]string{
+		"dispatch://lens/" + id:                              "",
+		"dispatch://CORE/component/web":                      "/projects/CORE/architecture?component=web",
+		"dispatch://agent/ses-1/artifact/photo-png":          "/agents/ses-1/artifacts/photo-png",
+		"dispatch://agent/ses-1/artifact/notes-md#b-ship-it": "/agents/ses-1/artifacts/notes-md#b-ship-it",
+	} {
+		if got := hrefOf(address, nil); got != want {
+			t.Errorf("the node of no issue at %s opens at %q, want %q", address, got, want)
+		}
 	}
 }

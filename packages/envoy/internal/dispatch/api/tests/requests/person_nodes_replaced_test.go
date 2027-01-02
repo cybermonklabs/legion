@@ -640,9 +640,6 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 			{"page by page", fmt.Sprintf("&limit=%d", max(7, want.total/8))},
 		} {
 			got := walkedPersonNodes(t, func(target string) *httptest.ResponseRecorder { return send(rig.Handler, reader, target, false) }, address+form.query)
-			if strings.Contains(form.query, "offset=") {
-				got = got.inTheListsOrder()
-			}
 			if got.total != want.total || !slices.Equal(got.lines(t), want.lines(t)) {
 				t.Errorf("GET %s as %s, read %s, lists %d of %d; the replaced statement lists %d of %d; the first difference: %s",
 					address+form.query, reader, form.what, len(got.rows), got.total, len(want.rows), want.total, firstDifference(got.lines(t), want.lines(t)))

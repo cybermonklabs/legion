@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	ops "github.com/sjawhar/envoy/dispatchops/nodes"
@@ -113,18 +114,10 @@ func hrefOf(address string, issue *string) string {
 	}
 	switch kind {
 	case graphstore.KindArtifact:
-		switch {
-		case ref.Session != "":
-			return "/agents/" + url.PathEscape(ref.Session) + "/artifacts/" + url.PathEscape(ref.ID) + fragment
-		case ref.IssueKey == "":
-			return projectDocumentPage(ref.Project, ref.ID) + fragment
-		case ref.ID == "spec":
-			return issuePage(&ref.IssueKey) + "/spec" + fragment
-		}
-		return issuePage(&ref.IssueKey) + "/artifacts/" + url.PathEscape(ref.ID) + fragment
+		return documentPage(text.DocumentOwner{IssueKey: ref.IssueKey, Project: ref.Project, Session: ref.Session, Slug: ref.ID, Primary: ref.ID == "spec"}) + fragment
 	case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
 		if ref.Document != "" {
-			return projectDocumentPage(ref.Project, ref.Document) + "?" + kind + "=" + url.QueryEscape(ref.ID) + fragment
+			return documentPage(text.DocumentOwner{Project: ref.Project, Slug: ref.Document}) + "?" + kind + "=" + url.QueryEscape(ref.ID) + fragment
 		}
 		return issuePage(&ref.IssueKey) + "/" + kind + "s/" + url.PathEscape(ref.ID) + fragment
 	case "component":
@@ -142,6 +135,7 @@ func issuePage(key *string) string {
 	return "/issues/" + url.PathEscape(*key)
 }
 
-func projectDocumentPage(project, slug string) string {
-	return "/projects/" + url.PathEscape(project) + "/documents/" + url.PathEscape(slug)
+func documentPage(owner text.DocumentOwner) string {
+	pages := text.DocumentPages(owner)
+	return pages[slices.IndexFunc(pages, func(page string) bool { return page != issuePage(&owner.IssueKey) })]
 }
