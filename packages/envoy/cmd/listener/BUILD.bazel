@@ -2086,6 +2086,7 @@ go_test(
         "//packages/envoy/rolelease",
         "//packages/envoy/roundtrip",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
