@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { afterEach, expect, jest, onTestFinished, spyOn, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import {
   chmod,
@@ -25,6 +25,7 @@ import {
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
   MOD_NUMBER_HEADER,
+  MOD_POLL_ANSWER_MS,
   MOD_POLL_HOLD_MS,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
@@ -949,7 +950,7 @@ test("a turn's end answers the held poll at once and keeps the polls of the next
 })
 
 class TimersOfTheirOwn implements ModLinkTimers {
-  readonly running = new Set<unknown>()
+  readonly running = new Set<ReturnType<typeof setTimeout>>()
   setTimeout(look: () => void, ms: number): ReturnType<typeof setTimeout> {
     const timer = setTimeout(() => {
       this.running.delete(timer)
@@ -959,7 +960,7 @@ class TimersOfTheirOwn implements ModLinkTimers {
     return timer
   }
   clearTimeout(timer: ReturnType<typeof setTimeout> | undefined): void {
-    this.running.delete(timer)
+    if (timer !== undefined) this.running.delete(timer)
     clearTimeout(timer)
   }
   setInterval(look: () => void, ms: number): ReturnType<typeof setInterval> {
@@ -1384,24 +1385,31 @@ test("the test's held clock, once it follows real time, reads it in whole millis
       return () => undefined
     },
   })
-  passes(A_MINUTE_MS)
-  const heldAt = Date.now()
   let ended: string[] = []
   const ends = (what: string) => (): void => {
     ended.push(what)
   }
+  void clock.sleep(MOD_ANSWER_MS).then(ends("an answer limit made before the minute"))
+  passes(A_MINUTE_MS)
+  const heldAt = Date.now()
   void clock.sleep(A_SECOND_MS).then(ends("a held wait"))
   void clock.sleep(MOD_APART_READ_MS).then(ends("a short sleep made before the switch"))
   follows()
   const switched = Date.now() - heldAt
   void clock.sleep(A_SECOND_MS / 10).then(ends("a short sleep"))
   void clock.sleep(MOD_ANSWER_MS).then(ends("an answer limit"))
+  void clock.sleep(MOD_POLL_ANSWER_MS).then(ends("a poll answer limit"))
   timers.setTimeout(ends("a link look"), MOD_APART_READ_MS)
+  const heartbeat = timers.setInterval(ends("a link heartbeat"), MOD_POLL_HOLD_MS)
+  onTestFinished(() => timers.clearInterval(heartbeat))
   await turn()
   const held = waiting()
   const reads: number[] = []
   const steps = [ended]
-  for (const at of [99.75, 100.25, 249.75, 250.25, 999.75, 1000.25, 9999.75, 10000.25]) {
+  for (const at of [
+    99.75, 100.25, 249.75, 250.25, 999.75, 1000.25, 4999.75, 5000.25, 9999.75, 10000.25, 14999.75,
+    15000.25,
+  ]) {
     ended = []
     real = at
     reads.push(Date.now() - heldAt)
@@ -1411,8 +1419,8 @@ test("the test's held clock, once it follows real time, reads it in whole millis
   }
   expect({ switched, held, reads, steps }).toEqual({
     switched: 0,
-    held: 4,
-    reads: [99, 100, 249, 250, 999, 1000, 9999, 10000],
+    held: 6,
+    reads: [99, 100, 249, 250, 999, 1000, 4999, 5000, 9999, 10000, 14999, 15000],
     steps: [
       [],
       [],
@@ -1422,8 +1430,38 @@ test("the test's held clock, once it follows real time, reads it in whole millis
       [],
       ["a held wait"],
       [],
-      ["an answer limit"],
+      ["a link heartbeat"],
+      [],
+      ["a link heartbeat", "an answer limit", "an answer limit made before the minute"],
+      [],
+      ["a link heartbeat", "a poll answer limit"],
     ],
+  })
+})
+
+test("a cancelled sleep neither moves the held clock nor waits for the next tick", async () => {
+  const { clock, follows, waiting } = heldClock({ ticks: () => () => undefined })
+  const before = Date.now()
+  const cancelled: unknown[] = []
+  const records = (error: unknown): void => {
+    cancelled.push(error)
+  }
+  const reply = new AbortController()
+  void clock.sleep(MOD_ANSWER_MS, { signal: reply.signal }).catch(records)
+  reply.abort()
+  const session = new AbortController()
+  void clock.sleep(MOD_APART_READ_MS, { signal: session.signal }).catch(records)
+  session.abort()
+  await turn()
+  const elapsed = Date.now() - before
+  follows()
+  void clock.sleep(A_SECOND_MS, { signal: session.signal }).catch(records)
+  await turn()
+  const stopped = expect.objectContaining({ message: "the wait was aborted" })
+  expect({ elapsed, waiting: waiting(), cancelled }).toEqual({
+    elapsed: 0,
+    waiting: 0,
+    cancelled: [stopped, stopped, stopped],
   })
 })
 

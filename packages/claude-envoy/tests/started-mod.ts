@@ -123,7 +123,9 @@ export function startClock(): EngineInterface["clock"] {
 const HELD_WAIT_MS = 1_000
 const FOLLOWING_TICK_MS = 10
 
-interface HeldWait extends Wait {
+interface HeldWait {
+  due: number
+  readonly wake: () => void
   readonly stop: (error: Error) => void
 }
 
@@ -154,6 +156,7 @@ export function heldClock({
   let now = Date.now()
   let offset: number | undefined
   let waits: readonly HeldWait[] = []
+  const limits = new Map<HeldWait, number>()
   const looks = new Map<unknown, HeldLook>()
   const current = (): number => (offset === undefined ? now : Math.floor(monotonic() + offset))
   const moves = (ms: number): void => {
@@ -188,24 +191,41 @@ export function heldClock({
   }
   const clock: EngineInterface["clock"] = {
     sleep(ms, { signal } = {}) {
-      if (!limitsAnswers && offset === undefined && isAnswerLimit(ms)) return neverOver()
       const { promise, resolve, reject } = Promise.withResolvers<void>()
-      const due = current() + ms
-      const holds = (): void => {
-        const wait = { due, wake: resolve, stop: reject }
-        waits = [...waits, wait]
-        signal?.addEventListener("abort", () => {
-          waits = waits.filter((each) => each !== wait)
-          reject(new Error("the wait was aborted"))
-        })
+      const wait: HeldWait = {
+        due: current() + ms,
+        wake() {
+          signal?.removeEventListener("abort", abort)
+          resolve()
+        },
+        stop(error) {
+          signal?.removeEventListener("abort", abort)
+          reject(error)
+        },
       }
-      if (ms >= HELD_WAIT_MS || offset !== undefined) {
+      const abort = (): void => {
+        waits = waits.filter((each) => each !== wait)
+        limits.delete(wait)
+        reject(new Error("the wait was aborted"))
+      }
+      if (signal?.aborted) {
+        abort()
+        return promise
+      }
+      signal?.addEventListener("abort", abort, { once: true })
+      const holds = (): void => {
+        waits = [...waits, wait]
+      }
+      if (!limitsAnswers && offset === undefined && isAnswerLimit(ms)) {
+        limits.set(wait, monotonic() + ms)
+      } else if (ms >= HELD_WAIT_MS || offset !== undefined) {
         holds()
       } else {
         setImmediate(() => {
+          if (signal?.aborted) return
           if (offset !== undefined) return holds()
-          now = Math.max(now, due)
-          resolve()
+          now = Math.max(now, wait.due)
+          wait.wake()
         })
       }
       return promise
@@ -232,7 +252,11 @@ export function heldClock({
     passes,
     follows(): void {
       if (offset !== undefined) return
-      offset = now - Math.floor(monotonic())
+      const real = monotonic()
+      offset = now - Math.floor(real)
+      for (const [wait, endsAt] of limits) wait.due = now + Math.max(0, endsAt - real)
+      waits = [...waits, ...limits.keys()]
+      limits.clear()
       onTestFinished(ticks(() => passes(0)))
     },
     breaks(ms: number): void {
