@@ -449,7 +449,8 @@ async function paneSendHarness(
           await (typeof replyGate === "function" ? replyGate(repliedTo) : replyGate)
           return Response.json({})
         }
-        const commentReplied = /^\/api\/v2\/comments\/[^/]+\/(?:direct-)?replies$/.test(path)
+        const commentReplied =
+          /^\/api\/(?:v1\/comments\/[^/]+\/direct-replies|v2\/comments\/[^/]+\/replies)$/.test(path)
         if (request.method === "POST" && commentReplied) {
           commentReplies.push({ path, query: search, request: read })
           return Response.json({})
@@ -751,25 +752,32 @@ test("a Claude Code session takes a person's direct post at the comment take rou
   }
 })
 
-for (const [name, frame, route] of [
-  ["a direct post", {}, "direct-replies"],
-  ["a broadcast copy", { broadcastId: "66666666-6666-4666-8666-666666666666" }, "direct-replies"],
+for (const [name, frame, version, route] of [
+  ["a direct post", {}, "v1", "direct-replies"],
+  [
+    "a broadcast copy",
+    { broadcastId: "66666666-6666-4666-8666-666666666666" },
+    "v1",
+    "direct-replies",
+  ],
   [
     "an ownerless carried role post",
     {
       target: "role:reviewer",
       owner: { direct_session_id: null, issue_key: null, artifact_id: null },
     },
+    "v1",
     "direct-replies",
   ],
   [
     "an issue comment's mention",
     { owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null } },
+    "v2",
     "replies",
   ],
 ] as const) {
   // If this test fails because it is brittle, delete it.
-  test(`a session answers ${name} at /api/v2/comments/{id}/${route}`, async (optionsOn) => {
+  test(`a session answers ${name} at /api/${version}/comments/{id}/${route}`, async (optionsOn) => {
     const { commentReplies, nats, stop } = await paneSendHarness(optionsOn)
     try {
       relayed(
@@ -787,7 +795,7 @@ for (const [name, frame, route] of [
       await waitFor(async () => commentReplies.length === 1, "the answer")
 
       expect(commentReplies.map(({ path }) => path)).toEqual([
-        `/api/v2/comments/${DIRECT_POST}/${route}`,
+        `/api/${version}/comments/${DIRECT_POST}/${route}`,
       ])
       expect(commentReplies[0]?.request).toMatchObject({ attempt: 1, body: SIDE_ANSWER })
     } finally {

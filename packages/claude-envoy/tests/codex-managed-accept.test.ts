@@ -141,13 +141,12 @@ const AT = "2026-09-30T00:00:01Z"
 test.each([
   ["a message whose key another address holds", "KEY_REUSED", "message"],
   ["a message whose answer the server lost", "KEY_COMMITTED", "message"],
-  ["a direct post read with flat attempts", "KEY_REUSED", "comment"],
-  ["a direct post read with a state and attempts in their delivery", "KEY_COMMITTED", "item"],
+  ["a direct post whose key another address holds", "KEY_REUSED", "comment"],
+  ["a direct post whose answer the server lost", "KEY_COMMITTED", "comment"],
 ] as const)(
   "a take whose answer never came is one turn after two recoveries and a kill at Codex's queue: %s",
-  async (_, code, form) => {
+  async (_, code, resource) => {
     const run = open(THREAD, { managed: true })
-    run.dispatch.givesCommentItems = form === "item"
     const journal = run.rollout({ made: 1 })
     const queue = run.nativeQueue()
     let generation = 0
@@ -156,7 +155,7 @@ test.each([
       await run.start(journal, { env: { ...run.managedRole(journal, generation), ...queue } })
     }
     await startNext()
-    const asked = run.person(SEND, WORDS, { post: form !== "message" })
+    const asked = run.person(SEND, WORDS, { post: resource === "comment" })
     await run.killAt(asked, "accept", "with its answer lost")
     run.dispatch.losesTakes(code)
 

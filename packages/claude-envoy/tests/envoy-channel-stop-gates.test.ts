@@ -336,7 +336,7 @@ async function roleRestore(stopAtRemoval: boolean) {
   }
 }
 
-test("a role restore whose removal of the old record the stop overtakes writes no new record", async () => {
+test("a role restore keeps the role in the new record where a stop overtakes the removal of the old one", async () => {
   const run = await roleRestore(true)
   try {
     await run.clear()
@@ -344,7 +344,10 @@ test("a role restore whose removal of the old record the stop overtakes writes n
     await run.channel.shutdown()
     await settled()
 
-    expect(await readPersistedRole(run.newRecord)).toBeUndefined()
+    expect(await readPersistedRole(run.newRecord)).toMatchObject({
+      session_id: "ses_new",
+      role: "reviewer",
+    })
   } finally {
     run.restore()
     run.booting.abort()

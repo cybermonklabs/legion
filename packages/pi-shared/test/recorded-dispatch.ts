@@ -1,34 +1,7 @@
-const REPLIES = /^\/api\/v2\/(?:messages|comments)\/[^/]+\/(?:direct-)?replies$/;
+const REPLIES =
+  /^\/api\/(?:v1\/comments\/[^/]+\/direct-replies|v2\/(?:messages|comments)\/[^/]+\/replies)$/;
 
 type LostTake = "KEY_COMMITTED" | "KEY_REUSED";
-
-export interface FlatAttempt {
-  readonly attempt: number;
-  readonly session_id: string | null;
-  readonly comment_id?: string;
-  readonly target?: string;
-}
-
-export function asCommentItem<
-  Post extends { readonly id: string; readonly deliveries: readonly FlatAttempt[] },
->(post: Post) {
-  const targets = new Set(post.deliveries.map(({ target }) => target));
-  return {
-    ...post,
-    state: "open",
-    mentions: [],
-    deliveries: [...targets].map((target) => ({
-      id: `${post.id}:${target}`,
-      target,
-      attempts: post.deliveries
-        .filter((sent) => sent.target === target)
-        .map(({ comment_id: _, target: __, session_id: agent, ...attempt }) => ({
-          ...attempt,
-          agent,
-        })),
-    })),
-  };
-}
 
 interface StoredAttempt {
   readonly resource: "message" | "comment";
@@ -65,7 +38,6 @@ export class RecordedDispatch {
   repliesWaitFor: Promise<void> | undefined;
   oncePerMessage: boolean;
   refusesWithdrawn: boolean;
-  givesCommentItems = false;
   readonly #attempts: Map<string, StoredAttempt>;
   readonly #replyKeys: Set<string>;
   readonly #refusedKeys = new Map<string, NonNullable<RecordedDispatch["refusesReplies"]>>();
@@ -245,13 +217,8 @@ export class RecordedDispatch {
       reply_block: null,
     };
     if (latest.resource === "comment") {
-      const comment = this.givesCommentItems
-        ? asCommentItem(post)
-        : { ...post, mentions: [], resolved: false };
-      return Response.json(
-        { comment: { ...comment, artifact_id: null }, replies: [] },
-        { headers }
-      );
+      const comment = { ...post, artifact_id: null, mentions: [], resolved: false };
+      return Response.json({ comment, replies: [] }, { headers });
     }
     return Response.json(
       { message: { ...post, in_reply_to: null, target: latest.target }, replies: [] },

@@ -279,7 +279,7 @@ describe("sendDispatchAnswer", () => {
   });
 
   test("a direct answer that meets a Dispatch without its route, then one with it, arrives once under one key", async () => {
-    const route = `/api/v2/comments/${POST}/direct-replies`;
+    const route = `/api/v1/comments/${POST}/direct-replies`;
     const sent: (string | null)[] = [];
     const arrived: unknown[] = [];
     const { end, told } = await answerThrough(

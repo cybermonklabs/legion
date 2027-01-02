@@ -20,7 +20,6 @@ import {
   type RecordView,
 } from "@legion/envoy-client/host/records";
 import { commentFrame } from "../test/comment-frames";
-import { asCommentItem } from "../test/recorded-dispatch";
 import { TakeUnansweredError, type UserTurnRefusal } from "./accept-user-turn";
 import {
   acceptOrResume,
@@ -36,7 +35,6 @@ import {
   STOP_WITHDREW,
   type StopOutcome,
   StopUnreadError,
-  stopOutcome,
   tellUnmarkedWithdrawn,
   untoldStops,
   untoldWithdrawals,
@@ -160,40 +158,6 @@ test("an attempt was accepted where Dispatch shows when, on a message and on a d
   expect(await accepted(post({ accepted_at: AT }), asComment)).toEqual([1]);
   expect(await accepted(post({}), asComment)).toEqual([]);
 });
-
-test.each([false, true])(
-  "a direct post's attempt reads the same whichever form its comment has (attempts in their delivery: %p)",
-  async (isItem) => {
-    const post = { ...attempt, resource: "comment" } as const;
-    const own = { attempt: 1, session_id: SESSION, state: "sent", target: `session:${SESSION}` };
-    const shown = async (...sent: readonly (typeof own & ShownDelivery)[]) => {
-      const flat = { id: MESSAGE, body: "Ship it?", deliveries: sent };
-      const comment = isItem ? asCommentItem(flat) : { ...flat, mentions: [], resolved: false };
-      const client = new DispatchClient(
-        "https://dispatch.test",
-        bearerCredential("token"),
-        Object.assign(async () => Response.json({ comment, replies: [] }), {
-          preconnect: fetch.preconnect,
-        })
-      );
-      const read = await readAttempt(async () => client, SESSION, post);
-      return read && { ...read, stopped: stopOutcome(read, SESSION, post)?.kind };
-    };
-    expect(await shown({ ...own, accepted_at: AT })).toMatchObject({
-      body: "Ship it?",
-      accepted: [1],
-      isRetried: false,
-      stopped: undefined,
-    });
-    expect(await shown({ ...own, withdrawn_at: AT })).toMatchObject({ stopped: "withdrawn" });
-    expect(await shown({ ...own, state: "failed", accepted_at: AT })).toMatchObject({
-      stopped: "stop-not-known",
-    });
-    const toTheRole = { ...own, attempt: 2, session_id: "ses_other", target: "role:reviewer" };
-    expect(await shown(own, toTheRole)).toMatchObject({ accepted: [], isRetried: true });
-    expect(await shown({ ...own, session_id: "ses_other" })).toBeUndefined();
-  }
-);
 
 test("a read that Dispatch refuses or does not answer is an error, which says which of the two it was", async () => {
   for (const [refused, error] of [

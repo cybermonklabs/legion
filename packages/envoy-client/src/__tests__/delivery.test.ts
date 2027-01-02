@@ -2578,8 +2578,8 @@ describe("renderInbound dispatch events", () => {
 
         expect(replies).toEqual([
           {
-            key: "one-key:v2",
-            path: `/api/v2/comments/${targetedCommentDeliveryID}/${direct ? "direct-replies" : "replies"}?follow_up=true`,
+            key: direct ? "one-key" : "one-key:v2",
+            path: `/api/${direct ? "v1" : "v2"}/comments/${targetedCommentDeliveryID}/${direct ? "direct-replies" : "replies"}?follow_up=true`,
             body: {
               actor: { kind: "session", id: reader },
               attempt: 2,

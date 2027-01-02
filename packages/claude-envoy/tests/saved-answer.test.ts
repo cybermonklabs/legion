@@ -757,7 +757,6 @@ const COMMENTS = [
     owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null },
     route: "replies",
   },
-  { asked: "a direct post", owner: undefined, route: "direct-replies" },
 ] as const
 
 function askedIn(owner: (typeof COMMENTS)[number]["owner"]): Promise<Fixture> {
@@ -768,7 +767,7 @@ function askedIn(owner: (typeof COMMENTS)[number]["owner"]): Promise<Fixture> {
     postId: messageId,
     body,
     mode: "btw",
-    ...(owner === undefined ? {} : { owner }),
+    owner,
   })
   return fixture(body, "btw", raw)
 }

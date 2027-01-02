@@ -6,7 +6,7 @@ import { keyedLayer } from "./keyed-layer";
 export const DIRECT_POST = "5b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
 
 const POST = `/api/v1/comments/${DIRECT_POST}`;
-const REPLIES = `/api/v2/comments/${DIRECT_POST}/direct-replies`;
+const REPLIES = `${POST}/direct-replies`;
 const TAKE = `/api/v2/comments/${DIRECT_POST}/deliveries/1/state`;
 
 export const ROUTE_TRIES = NO_ROUTE_RETRY_DELAYS_MS.length + 1;
@@ -32,7 +32,7 @@ function replyAnswer(kind: ReplyAnswer, body: string | undefined): Response {
   switch (kind) {
     case "older build":
       return Response.json(
-        { code: "NO_ROUTE", error: `no route for POST ${REPLIES}` },
+        { code: "NOT_FOUND", error: `no route for POST ${REPLIES}` },
         { status: 404 }
       );
     case "unknown post":

@@ -5,16 +5,15 @@ import {
   DISPATCH_ASKS_HEADER,
   type GraphEdge,
   type GraphNode,
-  IDEMPOTENCY_KEY_HEADER,
   type IssueSummary,
   type ItemBlocks,
-  NO_ROUTE_RETRY_DELAYS_MS,
   type Sleep,
   sleep,
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
   WRITE_CONFLICT,
 } from "@legion/contracts";
+import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
@@ -954,7 +953,7 @@ describe("DispatchClient", () => {
       read(),
       read(),
       read(),
-      jsonResponse(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 0 })),
+      jsonResponse(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 0 })),
       read(),
       read(),
       jsonResponse({ last_seq: 4 }),
@@ -1006,7 +1005,7 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1",
       "/api/v1/artifacts/artifact-1/text",
       "/api/v1/artifacts/artifact-1/versions/2",
-      "/api/v1/artifacts/artifact-1/edits",
+      "/api/v2/artifacts/artifact-1/edits",
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1?exclude=artifacts",
@@ -2210,34 +2209,6 @@ test("a take with a first-handling proof sends its token at /api/v2, under its k
     });
   }
 });
-
-test.each(["NO_ROUTE", "NOT_FOUND"])(
-  "an answer to a direct post that no build serves ends after its tries with the older build's words, under %s",
-  async (code) => {
-    const path = "/api/v2/comments/comment-1/direct-replies";
-    const sent: string[] = [];
-    const keys = new Set<string | null>();
-    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      sent.push(`${init?.method} ${new URL(String(input)).pathname}`);
-      keys.add(new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER));
-      return jsonResponse({ code, error: `no route for POST ${path}` }, 404);
-    }) as typeof fetch;
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
-    );
-
-    const error = await client
-      .directReply("comment-1", { body: "On it.", attempt: 1, actor }, { followUp: true })
-      .catch((thrown: unknown) => thrown);
-
-    expect(error).toBeInstanceOf(DispatchNoRouteError);
-    expect(sent).toEqual(Array(NO_ROUTE_RETRY_DELAYS_MS.length + 1).fill(`POST ${path}`));
-    expect(keys.size).toBe(1);
-  }
-);
 
 // If this test fails because it is brittle, delete it.
 test("a take whose check before its first send throws sends nothing", async () => {
@@ -3927,6 +3898,15 @@ describe("milestone writes", () => {
     name: "First evaluation",
     order: Number.MAX_SAFE_INTEGER + 1,
     tasks: [] as string[],
+    issues: [],
+    issue_details: [],
+    ask_details: [],
+    omitted_issues: 0,
+    waits_for: { milestones: [], issues: [], asks: [], omitted_issues: 0, omitted_asks: 0 },
+    expected_at: null,
+    expected_first_at: null,
+    expected_set_at: null,
+    expected_set_by: null,
     missing_tasks: [],
     done_at: null,
     due_date: null,
@@ -3934,7 +3914,7 @@ describe("milestone writes", () => {
     due_date_set_at: null,
     updated_at: "2026-12-01T00:00:00Z",
     updated_by: actor,
-  };
+  } satisfies MilestoneRead;
 
   function listen(reply: (attempt: number, key: string) => Response | Promise<Response>) {
     const requests: {
@@ -4412,13 +4392,14 @@ describe("a read that gets no answer is asked once more", () => {
     expect(dispatch.asks).toHaveLength(2);
   });
 
-  test("but never where the POST reserves a session's move", async () => {
+  test.each([
+    ["POST", "/api/v2/session-moves"],
+    ["PUT", "/api/internal/session-moves/01a2bc51-bd73-7543-b1ba-33a9a14a88c2"],
+  ] as const)("but never where %s %s reserves a session's move", async (method, path) => {
     const deadlines = holdDeadlines(DISPATCH_TOOL_DEADLINE_MS);
     onTestFinished(deadlines.restore);
     const dispatch = await heldDispatch();
-    const move = dispatch.client
-      .sendRoute("POST", "/api/v2/session-moves", "{}")
-      .catch((error: unknown) => error);
+    const move = dispatch.client.sendRoute(method, path, "{}").catch((error: unknown) => error);
     await dispatch.asked(1);
     expect(dispatch.armed()).toEqual([]);
     deadlines.end();

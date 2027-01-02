@@ -781,7 +781,7 @@ test("a /new outside a pod shows the next session no message that waits for the 
     Object.fromEntries(run.dispatch.replies.map(({ path, body }) => [path, body]))
   const moved = {
     [`/api/v2/messages/${FIRST_SEND}/replies`]: { body: MOVED_ACCEPTED_SEND_REPLY },
-    [`/api/v2/comments/${THIRD_SEND}/direct-replies`]: { error: MOVED_BTW_REFUSAL },
+    [`/api/v1/comments/${THIRD_SEND}/direct-replies`]: { error: MOVED_BTW_REFUSAL },
   }
   expect(run.dispatch.replies).toHaveLength(2)
   expect(answered()).toMatchObject(moved)
@@ -792,7 +792,7 @@ test("a /new outside a pod shows the next session no message that waits for the 
   expect(run.dispatch.replies).toHaveLength(3)
   expect(answered()).toMatchObject({
     ...moved,
-    [`/api/v2/comments/${SECOND_SEND}/direct-replies`]: {
+    [`/api/v1/comments/${SECOND_SEND}/direct-replies`]: {
       body: expect.stringContaining(CODEX_COMMAND_REFUSAL),
     },
   })

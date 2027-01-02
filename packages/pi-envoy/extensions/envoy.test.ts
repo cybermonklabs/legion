@@ -113,7 +113,6 @@ import {
 } from "@legion/pi-shared/role-claim-bridge";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
-import { asCommentItem } from "@legion/pi-shared/test/recorded-dispatch";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -10638,53 +10637,45 @@ describe("envoy OMP extension", () => {
   }
 
   // If this test fails because it is brittle, delete it.
-  test.each([
-    { form: "flat attempts", isItem: false, sentTo: "ses_delivery" },
-    { form: "flat attempts", isItem: false, sentTo: "ses_replaced" },
-    { form: "attempts in their delivery", isItem: true, sentTo: "ses_delivery" },
-    { form: "attempts in their delivery", isItem: true, sentTo: "ses_replaced" },
-  ])(
-    "a controller process shows a person's edited request, sent to $sentTo and read with $form, with its new text and its edit time",
-    async ({ isItem, sentTo }) => {
-      const editedAt = "2026-09-30T01:00:00Z";
-      const comment = {
-        id: DIRECT_MESSAGE_ID,
-        body: "Raise ACME-7 to P0.",
-        author: { id: "alice", kind: "user" },
-        edited_at: editedAt,
-        deleted_at: null,
-        deliveries: [
-          {
-            attempt: 1,
-            delivery: "aside",
-            session_id: sentTo,
-            target: "session:ses_delivery",
-          },
-        ],
-      };
-      const label = `controller-edited-request-${isItem}-${sentTo}`;
-      const { agent, delivered, fixture } = await bootDirectSession(label, {
-        dispatch: (url) =>
-          url.pathname === `/api/v1/comments/${DIRECT_MESSAGE_ID}`
-            ? response({
-                comment: isItem ? asCommentItem(comment) : comment,
-                replies: [],
-                replaced_session: "ses_replaced",
-              })
-            : undefined,
-      });
-      envoyPluginInterface().roleClaim.controllerProcess = true;
+  test("a controller process shows a person's edited request with its new text and its edit time", async () => {
+    const editedAt = "2026-09-30T01:00:00Z";
+    const { agent, delivered, fixture } = await bootDirectSession("controller-edited-request", {
+      dispatch: (url) =>
+        url.pathname === `/api/v1/comments/${DIRECT_MESSAGE_ID}`
+          ? response({
+              comment: {
+                id: DIRECT_MESSAGE_ID,
+                body: "Raise ACME-7 to P0.",
+                author: { id: "alice", kind: "user" },
+                edited_at: editedAt,
+                deleted_at: null,
+                deliveries: [
+                  {
+                    attempt: 1,
+                    delivery: "aside",
+                    session_id: "ses_delivery",
+                    target: "session:ses_delivery",
+                  },
+                ],
+              },
+              replies: [],
+            })
+          : undefined,
+    });
+    envoyPluginInterface().roleClaim.controllerProcess = true;
 
-      agent.push(
-        commentEnvelope("aside", label, { body: "Raise ACME-7 to P1.", issueKey: "ACME-7" })
-      );
-      await delivered(1);
+    agent.push(
+      commentEnvelope("aside", "controller-edited-request", {
+        body: "Raise ACME-7 to P1.",
+        issueKey: "ACME-7",
+      })
+    );
+    await delivered(1);
 
-      expect(fixture.messages.map((message) => decode(message))).toMatchObject([
-        { envoy: { dispatch: { payload: { body: "Raise ACME-7 to P0.", edited_at: editedAt } } } },
-      ]);
-    }
-  );
+    expect(fixture.messages.map((message) => decode(message))).toMatchObject([
+      { envoy: { dispatch: { payload: { body: "Raise ACME-7 to P0.", edited_at: editedAt } } } },
+    ]);
+  });
 
   for (const controller of [true, false]) {
     test(

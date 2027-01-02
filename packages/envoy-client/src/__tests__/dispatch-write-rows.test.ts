@@ -187,7 +187,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "requestApproval",
-    route: "POST /api/v1/artifacts/{id}/approval-requests",
+    route: "POST /api/v2/artifacts/{id}/approval-requests",
     call: (client) => client.requestApproval("doc-1", { actor, summary: "Approve it" }),
   },
   {
@@ -338,7 +338,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "docEdit",
-    route: "POST /api/v1/artifacts/{id}/edits",
+    route: "POST /api/v2/artifacts/{id}/edits",
     call: (client) =>
       client.docEdit("doc-1", { ops: [{ op: "insert", markdown: "More.", after: "end" }], actor }),
   },
@@ -389,7 +389,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "directReply",
-    route: "POST /api/v2/comments/{id}/direct-replies",
+    route: "POST /api/v1/comments/{id}/direct-replies",
     call: (client) =>
       client.directReply("comment-1", { body: "A reply", attempt: 1, actor }, { followUp: true }),
     never: {

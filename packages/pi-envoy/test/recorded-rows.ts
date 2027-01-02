@@ -200,7 +200,7 @@ export async function bringTo(
 }
 
 const replyPath = (id: string, post: boolean): string =>
-  post ? `/api/v2/comments/${id}/direct-replies` : `/api/v2/messages/${id}/replies`;
+  post ? `/api/v1/comments/${id}/direct-replies` : `/api/v2/messages/${id}/replies`;
 
 export const toldNotKnown = (id = RECORDED_MESSAGE, post = false, attempt = 1) => ({
   path: replyPath(id, post),
