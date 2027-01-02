@@ -514,6 +514,10 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
       "result.recorded:request_id",
       "result.recorded:attempt_id",
       "result.recorded:ran",
+      "comment.created:check_in_report",
+      "comment.edited:check_in_report",
+      "comment.resolved:check_in_report",
+      "comment.deleted:check_in_report",
     ],
     started_at: "2026-10-27T12:00:00Z",
   });

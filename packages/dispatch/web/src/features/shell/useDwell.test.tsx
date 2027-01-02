@@ -1,4 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -27,6 +28,10 @@ function Watched({
       Watched
     </p>
   );
+}
+
+function Inside({ onDwell }: { onDwell: (element: Element) => unknown }): ReactNode {
+  return <p data-testid="inside" ref={useDwell({ enabled: true, onDwell, resetKey: "one" })} />;
 }
 
 test("an element three-quarters on screen for a second dwells, once", () => {
@@ -519,6 +524,42 @@ test("an element that is out of the page as its watch begins again dwells once i
   } finally {
     view.unmount();
     frame.remove();
+    screen.restore();
+  }
+});
+
+test("an element behind an open dialog dwells only after a whole second without the dialog, and one inside the dialog dwells at once", async () => {
+  jest.useFakeTimers();
+  const screen = installIntersectionObserver();
+  const dwelled: string[] = [];
+  const page = (open: boolean) => (
+    <>
+      <Watched onDwell={() => dwelled.push("page")} />
+      <Dialog open={open}>
+        <DialogPopup aria-label="Over the page">
+          <Inside onDwell={() => dwelled.push("dialog")} />
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  const view = render(page(true));
+  try {
+    const behind = view.getByTestId("watched");
+    await dwellOn(screen, view.getByTestId("inside"));
+    await dwellOn(screen, behind);
+    await jump(1_500);
+    expect(dwelled).toEqual(["dialog"]);
+    view.rerender(page(false));
+    await jump(600);
+    view.rerender(page(true));
+    await jump(100);
+    view.rerender(page(false));
+    await jump(900);
+    expect(dwelled, "a dialog opened and closed within the second").toEqual(["dialog"]);
+    await jump(100);
+    expect(dwelled, "a whole second ended after the dialog closed").toEqual(["dialog", "page"]);
+  } finally {
+    view.unmount();
     screen.restore();
   }
 });

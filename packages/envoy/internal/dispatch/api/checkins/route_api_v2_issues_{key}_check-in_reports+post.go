@@ -26,8 +26,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"reminder to the session, and before its first reminder for the next due time; a check-in has one report for each due " +
 			"time, and a second is 409 CHECK_IN_REPORTED, whose body names the report in comment_id. A paused check-in takes a " +
 			"report. 400 INVALID_INPUT, naming each part, for an empty overall line, a task under way with neither a line nor a " +
-			"blocked item, a doing with no item that says something while a task is under way, and a blocked item with no " +
-			"cause. finished, doing and from_you are lists of short texts: one item stands after its label in the text, and two " +
+			"blocked item, a doing with no item that says something while a task is under way, a blocked item with no " +
+			"cause, and a line or a blocked item that names a task not every reader of the issue sees. A report names and " +
+			"counts only the tasks that every reader of the issue sees by the steps route's rule. finished, doing and from_you are lists of short texts: one item stands after its label in the text, and two " +
 			"or more stand as a list under it. Answers 201 with the comment, " +
 			"whose check_in_report holds the check-in, the due time and the fields as its text reads back, and with " +
 			"advice.check_in_report, what the report could say better. 409 CHECK_IN_REMOVED for a removed check-in, or one moved to " +

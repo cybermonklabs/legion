@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type checkInReportRead struct {
@@ -296,6 +297,71 @@ func TestOnlyTheCheckInsSessionReportsOnAnOpenIssue(t *testing.T) {
 		http.StatusCreated, "")
 }
 
+// A run of a private project's agent on a public issue is hidden from a reader who does not see that
+// project, as the steps route hides it. The report neither asks for the task's line nor takes one.
+func TestAReportNamesNoTaskThatAReaderOfTheIssueMayNotSee(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "PRIV")
+	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+	const hidden = "private-task"
+	run := uuid.NewString()
+	apitest.PutStepOK(t, f.Handler, f.Issue, run, map[string]any{
+		"actor": apitest.DaemonSessionOf("ANS"), "task": hidden, "step": 2, "kind": "step", "role": "implementer", "type": "implementation",
+		"generation": 1, "agent": "legion-implementer", "started_at": checkInStart,
+	})
+	apitest.SeedExec(t, f.Database, "a private project's agent made the run", `
+		update workflow_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'private-agent', 'project', 'PRIV')
+		where kind = 'step' and id = $1`, run)
+	stepsHold := func(who string) bool {
+		t.Helper()
+		response := f.send(t, http.MethodGet, "/api/v2/issues/"+f.Issue+"/steps", nil, who)
+		requireStatus(t, who+" reads the issue's steps", response, http.StatusOK, "")
+		return strings.Contains(response.Body.String(), hidden)
+	}
+	if !stepsHold("alice") || stepsHold("mallory") {
+		t.Fatalf("the steps route shows the task %s to alice: %t, to mallory: %t; want alice alone", hidden, stepsHold("alice"), stepsHold("mallory"))
+	}
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	wide := personTokenListing(t, f, "alice", "ANS", "PRIV")
+	report := func(fields checkinreport.Report) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.bearer(t, wide, http.MethodPost, checkInReportsTarget(f.Issue),
+			map[string]any{"check_in_id": view.ID, "fields": fields, "actor": apitest.AnswersActor(apitest.AnswersSession)}, "")
+	}
+
+	refusal := "Not every reader of this issue may see task " + hidden + ". Leave its line out."
+	line := reportFields("On time.")
+	line.Doing = []string{"The private work."}
+	line.Tasks = []checkinreport.TaskLine{{Task: hidden, Line: "Half done."}}
+	blocked := reportFields("On time.")
+	blocked.Blocked = []checkinreport.Blocked{{What: hidden, Cause: "It waits for a review."}}
+	for name, fields := range map[string]checkinreport.Report{"a line": line, "a blocked item": blocked} {
+		response := report(fields)
+		requireStatus(t, "the session names the hidden task in "+name, response, http.StatusBadRequest, "INVALID_INPUT")
+		if !strings.Contains(response.Body.String(), refusal) {
+			t.Errorf("the refusal of %s is %s, want it to say %q", name, response.Body, refusal)
+		}
+	}
+	plain := report(reportFields("On time."))
+	requireStatus(t, "the session reports with no line of the hidden task", plain, http.StatusCreated, "")
+	written := apitest.DecodeBody[reportAnswer](t, plain)
+	cut := url.QueryEscape(apitest.DatabaseClock(t, f.Database).UTC().Format(time.RFC3339Nano))
+	for what, target := range map[string]string{
+		"the comment":               "/api/v2/comments/" + written.ID,
+		"the comment at a cut":      "/api/v1/comments/" + written.ID + "?as_of=" + cut,
+		"the events of the issue":   "/api/v1/issues/" + f.Issue + "/events",
+		"the report's comment list": "/api/v2/issues/" + f.Issue + "/comments",
+	} {
+		response := f.send(t, http.MethodGet, target, nil, "mallory")
+		requireStatus(t, "mallory reads "+what, response, http.StatusOK, "")
+		if strings.Contains(response.Body.String(), hidden) {
+			t.Errorf("mallory reads the hidden task %s in %s: %s", hidden, what, response.Body)
+		}
+	}
+}
+
 func TestAHiddenIssuesCheckInTakesNoReport(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
@@ -425,28 +491,49 @@ func TestAReportKeyAnswersOnlyWhileTheCheckInNamesItsSession(t *testing.T) {
 	}
 }
 
-func TestAReportsEventsCarryItsCheckInAndDueTimeAlone(t *testing.T) {
-	t.Parallel()
-	f := newCheckInFixture(t)
+type reportEvent struct {
+	Type    string                     `json:"type"`
+	Payload map[string]json.RawMessage `json:"payload"`
+}
+
+// reportEvents writes a report with fields, edits it, resolves it and deletes it, and gives the
+// issue's comment events of the report.
+func (f checkInFixture) reportEvents(t *testing.T, fields checkinreport.Report) []reportEvent {
+	t.Helper()
 	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
-	const marker = "Choose-the-storage-marker"
-	fields := reportFields("On time.")
-	fields.FromYou = []string{marker}
 	written := f.reported(t, "the report", view.ID, fields)
-	requireStatus(t, "the session deletes its report", f.send(t, http.MethodDelete, "/api/v2/comments/"+written.ID, nil, apitest.AnswersSession),
+	target := "/api/v2/comments/" + written.ID
+	edited := fields
+	edited.Overall = "Late by a day."
+	requireStatus(t, "the session edits its report", f.send(t, http.MethodPatch, target,
+		map[string]any{"body": checkinreport.Text(f.Issue, edited, nil)}, apitest.AnswersSession), http.StatusOK, "")
+	requireStatus(t, "bob resolves the report", f.send(t, http.MethodPut, target+"/state",
+		map[string]any{"state": "resolved"}, "bob"), http.StatusOK, "")
+	requireStatus(t, "the session deletes its report", f.send(t, http.MethodDelete, target, nil, apitest.AnswersSession),
 		http.StatusOK, "")
 	response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/issues/"+f.Issue+"/events", nil, "alice")
 	requireStatus(t, "alice reads the issue's events", response, http.StatusOK, "")
-	type listedEvent struct {
-		Type    string                     `json:"type"`
-		Payload map[string]json.RawMessage `json:"payload"`
-	}
-	seen := map[string]bool{}
-	for _, event := range apitest.DecodeBody[[]listedEvent](t, response) {
+	var events []reportEvent
+	for _, event := range apitest.DecodeBody[[]reportEvent](t, response) {
 		var id string
-		if json.Unmarshal(event.Payload["id"], &id) != nil || id != written.ID || !strings.HasPrefix(event.Type, "comment.") {
-			continue
+		if json.Unmarshal(event.Payload["id"], &id) == nil && id == written.ID && strings.HasPrefix(event.Type, "comment.") {
+			events = append(events, event)
 		}
+	}
+	return events
+}
+
+// reportEventTypes is each event type that reportEvents writes of the report.
+var reportEventTypes = []string{"comment.created", "comment.edited", "comment.resolved", "comment.deleted"}
+
+func TestAReportsEventsCarryItsCheckInAndDueTimeAlone(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	const marker = "Choose-the-storage-marker"
+	fields := reportFields("On time.")
+	fields.FromYou = []string{marker}
+	seen := map[string]bool{}
+	for _, event := range f.reportEvents(t, fields) {
 		seen[event.Type] = true
 		var mark map[string]json.RawMessage
 		if err := json.Unmarshal(event.Payload["check_in_report"], &mark); err != nil || len(mark) != 2 || mark["check_in_id"] == nil || mark["due_at"] == nil {
@@ -456,8 +543,32 @@ func TestAReportsEventsCarryItsCheckInAndDueTimeAlone(t *testing.T) {
 			t.Errorf("comment.deleted carries the deleted report's words: %s", event.Payload["check_in_report"])
 		}
 	}
-	if !seen["comment.created"] || !seen["comment.deleted"] {
-		t.Fatalf("the issue's events of the report are %v, want comment.created and comment.deleted", seen)
+	for _, want := range reportEventTypes {
+		if !seen[want] {
+			t.Fatalf("the issue's events of the report are %v, want %v", seen, reportEventTypes)
+		}
+	}
+}
+
+// A listener learns from server.started's emits_fields which build's events can carry a report.
+func TestServerStartedNamesEachEventThatCarriesAReport(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	carried := map[string]bool{}
+	for _, event := range f.reportEvents(t, reportFields("On time.")) {
+		if event.Payload["check_in_report"] != nil {
+			carried[event.Type] = true
+		}
+	}
+	for _, want := range reportEventTypes {
+		if !carried[want] {
+			t.Fatalf("the report's events that carry check_in_report are %v, want %v among them", carried, reportEventTypes)
+		}
+	}
+	for eventType := range carried {
+		if field := eventType + ":check_in_report"; !slices.Contains(model.RecordEventFields, field) {
+			t.Errorf("%s carries check_in_report, and server.started's emits_fields %q lacks %s", eventType, model.RecordEventFields, field)
+		}
 	}
 }
 
@@ -481,6 +592,10 @@ func TestAReportsAnswersReadItsFieldsFromTheBodyTheyCarry(t *testing.T) {
 		map[string]any{"body": checkinreport.Text(f.Issue, rewritten, nil)}, apitest.AnswersSession))
 	if got.Fields == nil || !reportsEqual(*got.Fields, rewritten) {
 		t.Fatalf("the edit's answer holds the fields %+v, want the new text's %+v", got.Fields, rewritten)
+	}
+	if got := answered("the session adds a part of its own after its report", f.send(t, http.MethodPatch, target,
+		map[string]any{"body": checkinreport.Text(f.Issue, rewritten, nil) + "\n\n**Note:** Separate work is blocked."}, apitest.AnswersSession)); got.Fields != nil {
+		t.Fatalf("the edit with a part of its own answers the fields %+v, want none", got.Fields)
 	}
 	if got := answered("the session edits its report into plain words", f.send(t, http.MethodPatch, target,
 		map[string]any{"body": "I take this back."}, apitest.AnswersSession)); got.Fields != nil {

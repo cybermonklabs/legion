@@ -85,13 +85,13 @@ func (s *Server) recordCheckInReport(w http.ResponseWriter, r *http.Request, rec
 	if err == nil {
 		err = reportRowRefusal(row, session.ID)
 	}
-	var tasks []reportTask
+	var tasks, hidden []reportTask
 	if err == nil {
-		tasks, err = s.reportTasks(r, issueKey)
+		tasks, hidden, err = s.reportTasks(r, issueKey)
 	}
-	fields := taskIDsOf(checkinreport.Clean(input.Fields), tasks)
+	fields := taskIDsOf(checkinreport.Clean(input.Fields), slices.Concat(tasks, hidden))
 	if err == nil {
-		err = reportFieldsRefusal(fields, tasks)
+		err = reportFieldsRefusal(fields, tasks, hidden)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -187,7 +187,56 @@ func reportMark(issueKey, id, session string, credential []byte) func(context.Co
 	}
 }
 
-func (s *Server) reportTasks(r *http.Request, issueKey string) ([]reportTask, error) {
+// reportTasks reads the issue's tasks as its timeline reads them, twice: as the caller sees them, and
+// as every reader of the issue sees them (issueAudience). A report names only the second; hidden is
+// each task of the first that the second lacks.
+func (s *Server) reportTasks(r *http.Request, issueKey string) (tasks, hidden []reportTask, err error) {
+	seen, err := s.tasksSeen(r, issueKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	audience, err := s.issueAudience(r.Context(), issueKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tasks, err = s.tasksSeen(r.WithContext(core.WithHeldViewer(r.Context(), audience)), issueKey); err != nil {
+		return nil, nil, err
+	}
+	for _, task := range seen {
+		if !slices.ContainsFunc(tasks, func(shown reportTask) bool { return shown.id == task.id }) {
+			hidden = append(hidden, task)
+		}
+	}
+	return tasks, hidden, nil
+}
+
+// issueAudience is the narrowest reader of the issue: one who sees the public projects where the
+// issue's project is public, and that project alone where it is private.
+func (s *Server) issueAudience(ctx context.Context, issueKey string) (model.Viewer, error) {
+	var audience model.Viewer
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		project, _, err := core.IssueProject(ctx, tx, issueKey)
+		if err != nil {
+			return err
+		}
+		public, err := access.RecordedViewer(ctx, tx, model.Actor{})
+		if err != nil {
+			return err
+		}
+		if slices.Contains(public.Sees, project) {
+			audience = public
+		} else {
+			audience = model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{project}}
+		}
+		return nil
+	})
+	if err != nil {
+		return model.Viewer{}, fmt.Errorf("read who reads %s: %w", issueKey, err)
+	}
+	return audience, nil
+}
+
+func (s *Server) tasksSeen(r *http.Request, issueKey string) ([]reportTask, error) {
 	states, err := issues.Of(s.Server).ReadTaskStates(r, issueKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the tasks of %s: %w", issueKey, err)
@@ -222,8 +271,15 @@ func taskIDsOf(fields checkinreport.Report, tasks []reportTask) checkinreport.Re
 	return checkinreport.Clean(fields)
 }
 
-func reportFieldsRefusal(fields checkinreport.Report, tasks []reportTask) error {
+func reportFieldsRefusal(fields checkinreport.Report, tasks, hidden []reportTask) error {
 	var missing []string
+	for _, task := range hidden {
+		named := func(said string) bool { return said == task.id }
+		if slices.ContainsFunc(fields.Tasks, func(line checkinreport.TaskLine) bool { return named(line.Task) }) ||
+			slices.ContainsFunc(fields.Blocked, func(item checkinreport.Blocked) bool { return named(item.What) }) {
+			missing = append(missing, fmt.Sprintf("Not every reader of this issue may see task %s. Leave its line out.", task.id))
+		}
+	}
 	if checkinreport.Empty(fields.Overall) {
 		missing = append(missing, "The overall line is empty. Say in fields.overall whether the work meets its deadline.")
 	}

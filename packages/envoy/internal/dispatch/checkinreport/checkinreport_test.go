@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -402,6 +403,33 @@ func TestParseRefusesATextThatTextDidNotWrite(t *testing.T) {
 	} {
 		if got, err := checkinreport.Parse(text); !errors.Is(err, checkinreport.ErrNotAReport) {
 			t.Errorf("Parse(%q) = %#v, %v; want ErrNotAReport", text, got, err)
+		}
+	}
+}
+
+// Words that Text did not write, before, between or after the parts of a report, make the text
+// no report, since Parse would lose them.
+func TestParseRefusesWordsBeforeBetweenOrAfterTheParts(t *testing.T) {
+	t.Parallel()
+	for _, report := range []checkinreport.Report{
+		{Overall: "On time."},
+		{
+			Overall: "On time.", Finished: []string{"The export."}, Doing: []string{"The mailer.", "Its tests."},
+			Blocked: []checkinreport.Blocked{{What: "export", Cause: "The provider."}}, FromYou: []string{"Choose a provider.", "Pay."},
+			Tasks: []checkinreport.TaskLine{{Task: "export", Line: "Waits."}},
+		},
+	} {
+		parts := strings.Split(checkinreport.Text("ACME-1", report, map[string]string{"export": "Export"}), "\n\n")
+		if got, err := checkinreport.Parse(strings.Join(parts, "\n\n")); err != nil || !reflect.DeepEqual(got, checkinreport.Clean(report)) {
+			t.Fatalf("the text that Text wrote reads back as %#v, %v; want %#v", got, err, checkinreport.Clean(report))
+		}
+		for at := range len(parts) + 1 {
+			for _, words := range []string{"Separate work is blocked.", "**Note:** Separate work is blocked.", "**Tasks:** The next task is now blocked."} {
+				text := strings.Join(slices.Concat(parts[:at], []string{words}, parts[at:]), "\n\n")
+				if got, err := checkinreport.Parse(text); !errors.Is(err, checkinreport.ErrNotAReport) {
+					t.Errorf("Parse(%q) = %#v, %v; want ErrNotAReport", text, got, err)
+				}
+			}
 		}
 	}
 }

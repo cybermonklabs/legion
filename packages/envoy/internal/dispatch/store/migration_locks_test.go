@@ -77,6 +77,36 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261231213003_artifacts_person_nodes": {
 			"artifacts": {"ShareRowExclusiveLock"},
 		},
+		"20270101054100_graph_supertags_work_records": {
+			"graph_nodes": {"RowExclusiveLock"}, "graph_tuples": {"RowExclusiveLock"},
+		},
+		"20270101054200_graph_nodes_plan_attributes": {
+			"graph_nodes": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101054300_graph_tuples_priority_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101054400_graph_tuples_advances": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101054500_graph_tuples_moved_links": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101054600_graph_work_record_trigger_functions": {},
+		"20270101054700_graph_tuples_work_record_triggers": {
+			"graph_tuples": {"ShareRowExclusiveLock"},
+		},
+		"20270101054800_graph_nodes_work_record_triggers": {
+			"graph_nodes": {"ShareRowExclusiveLock"},
+		},
+		"20270101054900_graph_tuples_numbers":       {},
+		"20270101055000_graph_store_copy_functions": {},
+		"20270101055100_graph_store_copy": {
+			"priority_nodes":  {"ShareRowExclusiveLock"},
+			"priority_tuples": {"ShareRowExclusiveLock"},
+			"workflow_nodes":  {"ShareRowExclusiveLock"},
+			"workflow_tuples": {"ShareRowExclusiveLock"},
+		},
 		"20270101082500_drop_search_queue_notifications": {
 			"search_items_queue": {"AccessExclusiveLock"},
 		},
@@ -89,13 +119,18 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270101153000_graph_tuples_left_out_rows": {
 			"graph_tuples": {"AccessExclusiveLock"},
 		},
-		"20270102032358_comments_check_in_report": {
+		"20270101230811_older_search_work_refused": {},
+		"20270101230812_events_delivery_columns_gone": {
+			"events": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+		},
+		"20270101230813_drop_event_delivery_rollout": {},
+		"20270102042547_comments_check_in_report": {
 			"comments": {"AccessExclusiveLock"},
 		},
-		"20270102032359_comments_check_in_report_check_in": {
+		"20270102042548_comments_check_in_report_check_in": {
 			"comments": {"ShareRowExclusiveLock"},
 		},
-		"20270102032400_comments_check_in_report_due": {
+		"20270102042549_comments_check_in_report_due": {
 			"comments": {"ShareUpdateExclusiveLock"},
 		},
 	}

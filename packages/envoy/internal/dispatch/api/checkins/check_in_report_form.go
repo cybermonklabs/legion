@@ -29,7 +29,7 @@ type checkInReportFormView struct {
 	IssueOpen bool                    `json:"issue_open" description:"Whether the issue is open. A closed issue's check-in takes no report."`
 	DueAt     time.Time               `json:"due_at" description:"The due time that a report sent now counts for: that of the newest reminder to the session, and before its first reminder the next due time."`
 	ReportID  *string                 `json:"report_id" description:"The comment that is the check-in's report for due_at, or null while there is none. PATCH /api/v2/comments/{id} changes that report."`
-	Tasks     []checkInReportFormTask `json:"tasks" description:"The tasks under way, in the order of the issue's tasks: the report gives each a line, or names it in blocked."`
+	Tasks     []checkInReportFormTask `json:"tasks" description:"The tasks under way that every reader of the issue sees, in the order of the issue's tasks: the report gives each a line, or names it in blocked."`
 }
 
 type checkInReportFormTask struct {
@@ -98,7 +98,7 @@ func (s *Server) readCheckInReportForm(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the report of check-in %s: %w", row.ID, err))
 		return
 	}
-	tasks, err := s.reportTasks(r, issueKey)
+	tasks, _, err := s.reportTasks(r, issueKey)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
