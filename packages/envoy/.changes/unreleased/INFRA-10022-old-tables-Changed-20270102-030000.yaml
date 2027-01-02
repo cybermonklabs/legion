@@ -1,0 +1,57 @@
+kind: Changed
+body: |-
+  Seven tables that no supported build uses are gone: `merge_bot_judgements`, `merge_bot_outcome_claims`, `merge_bot_staging_claims`, `merge_bot_staging_prefixes`, `merge_bot_tree_claims`, `merge_window_queues` and `pull_request_texts`. Since legion-envoy-v76.1.0 Dispatch reads what five of them hold in `merge_bot_marks`, `merge_bot_queue_reads` and `merge_bot_stagings`. Nothing reads a row of `merge_bot_tree_claims`, and no release wrote `pull_request_texts`.
+
+  The migrations drop the tables without a look at their rows, and no down file brings them back. So run two queries while the release before this one serves. They only read, and a login needs no right but `select`.
+
+  The first compares five old tables with their new places. `missing` has to be 0 in each line. More rows in a new place are no difference.
+
+  ```sql
+  select 'merge_bot_judgements' as old_table, count(*) as held, count(*) filter (where not exists (
+      select from public.merge_bot_marks mark
+      where mark.repo = old_row.repo and mark.kind = 'judgement' and mark.judgement = old_row.judgement)) as missing
+  from public.merge_bot_judgements old_row
+  union all
+  select 'merge_bot_outcome_claims', count(*), count(*) filter (where not exists (
+      select from public.merge_bot_marks mark
+      where mark.repo = old_row.repo and mark.kind = 'outcome' and mark.claimed_at = old_row.claimed_at))
+  from public.merge_bot_outcome_claims old_row
+  union all
+  select 'merge_bot_staging_claims', count(*), count(*) filter (where not exists (
+      select from public.merge_bot_marks mark
+      where mark.repo = old_row.repo and mark.kind = 'staging'
+        and (mark.claimed_at, mark.half_cursor_at, mark.half_cursor_id, mark.half_cursor_ordinal)
+          is not distinct from (old_row.claimed_at, old_row.half_cursor_at, old_row.half_cursor_id, old_row.half_cursor_ordinal)))
+  from public.merge_bot_staging_claims old_row
+  union all
+  select 'merge_window_queues', count(*), count(*) filter (where not exists (
+      select from (
+        select queue.read_at, queue.entries from public.merge_bot_queue_reads queue
+        where queue.repo = old_row.repo and queue.entries is not null order by queue.read_at desc limit 1
+      ) newest
+      where newest.read_at = old_row.read_at and newest.entries = old_row.entries))
+  from public.merge_window_queues old_row
+  union all
+  select 'merge_bot_staging_prefixes', count(*), count(*) filter (where not exists (
+      select from public.merge_bot_stagings batch
+      where batch.repo = old_row.repo and batch.id = old_row.staging and batch.sha is not null
+        and old_row.is_whole = (old_row.prefix_length = jsonb_array_length(batch.members))
+        and old_row.prefix_key = (
+          select jsonb_agg(jsonb_build_array((part.member ->> 'number')::int, part.member ->> 'head') order by part.place)
+          from jsonb_array_elements(batch.members) with ordinality as part (member, place)
+          where part.place <= old_row.prefix_length)::text))
+  from public.merge_bot_staging_prefixes old_row;
+  ```
+
+  The second has to answer 0:
+
+  ```sql
+  select count(*) as held from public.pull_request_texts;
+  ```
+
+  Where an answer is another one, keep the release that runs and compare the rows before you upgrade.
+
+  Four tables that stay are locked for a moment each: `merge_bot_marks`, `merge_bot_queue_reads`, `merge_bot_stagings` and `pull_request_heads`. Each migration waits for its table for 500 ms at most, and the runner tries again where another transaction holds it.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-10022

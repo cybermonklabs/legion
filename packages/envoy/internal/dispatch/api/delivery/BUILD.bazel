@@ -83,10 +83,10 @@ go_library(
     deps = [
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cirecord",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api/apicode",
