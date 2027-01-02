@@ -1,0 +1,45 @@
+{
+  "id": "20270102020000-dispatch-issue-write-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch_labels.go",
+    "packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch_links.go",
+    "packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go",
+    "packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go",
+    "packages/envoy/internal/dispatch/api/issues/issuekit/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go",
+    "packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch_labels.go",
+    "packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch_links.go",
+    "packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go",
+    "packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go",
+    "packages/envoy/internal/dispatch/api/issues/issuekit/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "ab11fbe2fc568882ff6cec7229630ac9fbf973eb"
+}
