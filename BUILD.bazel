@@ -765,11 +765,35 @@ tool_harness_test(
         ".github/actions/setup-bazel/day-old-release.sh",
         ".github/scripts/release-pairs.sh",
         "//bazel/sh:test-lib.sh",
+        "//packages/envoy/scripts:dispatch-build-test.sh",
     ],
     tags = ["block-network"],
     tools = [
         "git",
         "jq",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_pairs_workflow_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "release_pairs_workflow_test",
+    ],
+    data = [
+        ".github/scripts/release-pairs.sh",
+        ".github/scripts/release_pairs_workflow_test.py",
+        ".github/scripts/release_workflows_test.py",
+        ".github/workflows/dispatch-release-pairs.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "jq",
+        "pyyaml",
     ],
 )
 

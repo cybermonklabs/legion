@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from release_workflows_test import eval_expr
+from release_workflows_test import eval_expr, expression_text, parsed_expression, workflow_on
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_BYTES = 64_000
@@ -279,6 +279,124 @@ class WorkflowFilesTest(unittest.TestCase):
         path = ".github/workflows/a.yaml"
         self.assertEqual([], self.findings_of(path, "##" + "é" * 31_999))
         self.assertEqual([(f"{path}:2", "64001 bytes")], self.findings_of(path, "#\n#" + "é" * 31_999))
+
+
+ADMITTED_EVENTS = frozenset({"pull_request", "push", "workflow_dispatch"})
+UNKNOWN = object()
+
+
+def event_value(node, event):
+    """The value of a parsed `if:` expression when the run's github.event_name is `event`, with every
+    other value, and each status function, unknown (UNKNOWN), so a result other than UNKNOWN holds
+    whatever the run's other values are."""
+    op = node[0]
+    if op == "literal":
+        return node[1]
+    if op == "property":
+        if node[1] == ("context", "github") and node[2] == "event_name":
+            return event
+        return UNKNOWN
+    if op in ("context", "call"):
+        return UNKNOWN
+    if op == "not":
+        value = event_value(node[1], event)
+        return UNKNOWN if value is UNKNOWN else not value
+    if op in ("&&", "||"):
+        left, right = event_value(node[1], event), event_value(node[2], event)
+        decided = [value for value in (left, right) if value is not UNKNOWN and bool(value) == (op == "||")]
+        if decided:
+            return decided[0]
+        if UNKNOWN in (left, right):
+            return UNKNOWN
+        return right
+    left, right = event_value(node[1], event), event_value(node[2], event)
+    if UNKNOWN in (left, right):
+        return UNKNOWN
+    same = left.lower() == right.lower() if isinstance(left, str) and isinstance(right, str) else left == right
+    return same if op == "==" else not same
+
+
+def may_run(job, event):
+    """Whether the job's own `if:` can hold on an event: it holds, or it reads a value, or uses an
+    expression, that this check cannot know."""
+    if "if" not in job:
+        return True
+    try:
+        value = event_value(parsed_expression(expression_text(job["if"])), event)
+    except ValueError:
+        return True
+    return value is UNKNOWN or bool(value)
+
+
+def unadmitted_build_service_jobs(root):
+    """Each (workflow, job, event) where a job that names the build-service environment can run on an
+    event that the build service's identity provider does not admit. Its attribute condition, in
+    theorem-labs/agent-infra bootstrap/internal/formalmodels/legionci.go (LegionCICondition), admits
+    a GitHub-hosted job of this owner on a pull_request, push or workflow_dispatch event alone, and
+    build-service.sh cannot sign in from any other: such a job fails at its sign-in. A job of a
+    workflow another workflow calls runs on its caller's event, so each caller's events count, where
+    the calling job can run on them."""
+    documents = {path.name: yaml.safe_load(path.read_text()) for path in workflows(root)}
+
+    def events(name, seen=()):
+        for event in workflow_on(documents[name]) or ():
+            if event != "workflow_call":
+                yield event, (name,)
+                continue
+            for caller, document in documents.items():
+                if caller in seen:
+                    continue
+                for job in (document.get("jobs") or {}).values():
+                    if job.get("uses") == f"./.github/workflows/{name}":
+                        for outer, chain in events(caller, seen + (name,)):
+                            if may_run(job, outer):
+                                yield outer, chain + (name,)
+
+    found = []
+    for name, document in documents.items():
+        for job_id, job in (document.get("jobs") or {}).items():
+            environment = job.get("environment")
+            if (environment.get("name") if isinstance(environment, dict) else environment) != "build-service":
+                continue
+            for event, chain in events(name):
+                if event not in ADMITTED_EVENTS and may_run(job, event):
+                    found.append((" > ".join(chain), job_id, event))
+    return sorted(set(found))
+
+
+class BuildServiceEventsTest(unittest.TestCase):
+    maxDiff = None
+
+    def found_in(self, files):
+        with tempfile.TemporaryDirectory() as root:
+            for path, text in files.items():
+                file = Path(root, ".github/workflows", path)
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(text, encoding="utf-8")
+            return unadmitted_build_service_jobs(Path(root))
+
+    def test_each_build_service_job_runs_only_on_an_admitted_event(self):
+        self.assertTrue(any("build-service" in path.read_text() for path in workflows(ROOT)))
+        self.assertEqual([], unadmitted_build_service_jobs(ROOT))
+
+    def test_a_build_service_job_on_another_event_is_refused(self):
+        job = "jobs:\n  pair:\n    environment:\n      name: build-service\n{}    runs-on: ubuntu-24.04\n"
+        on = "on:\n  repository_dispatch:\n  schedule:\n    - cron: '7 * * * *'\n  workflow_dispatch:\n"
+        self.assertEqual([("a.yaml", "pair", "repository_dispatch"), ("a.yaml", "pair", "schedule")],
+                         self.found_in({"a.yaml": on + job.format("")}))
+        self.assertEqual([("a.yaml", "pair", "schedule")],
+                         self.found_in({"a.yaml": on + job.format("    if: github.event_name != 'repository_dispatch'\n")}))
+        self.assertEqual([("a.yaml", "pair", "repository_dispatch"), ("a.yaml", "pair", "schedule")],
+                         self.found_in({"a.yaml": on + job.format("    if: always() && needs.window.result == 'success'\n")}))
+        self.assertEqual([], self.found_in({"a.yaml": on + job.format("    if: github.event_name == 'workflow_dispatch'\n")}))
+        self.assertEqual([], self.found_in({"a.yaml": on + job.format("    if: always() && github.event_name == 'workflow_dispatch'\n")}))
+        self.assertEqual([], self.found_in({"a.yaml": "on:\n  pull_request:\n  push:\n" + job.format("")}))
+
+    def test_a_called_build_service_job_takes_its_callers_events(self):
+        called = "on:\n  workflow_call:\n  push:\njobs:\n  ci:\n    environment: build-service\n    runs-on: ubuntu-24.04\n"
+        caller = "on:\n  schedule:\n    - cron: '7 * * * *'\n  pull_request:\njobs:\n  call:\n{}    uses: ./.github/workflows/ci.yaml\n"
+        self.assertEqual([("caller.yaml > ci.yaml", "ci", "schedule")], self.found_in({"ci.yaml": called, "caller.yaml": caller.format("")}))
+        self.assertEqual([], self.found_in({"ci.yaml": called, "caller.yaml": caller.format("    if: github.event_name == 'pull_request'\n")}))
 
 
 # A step that runs a step script (workflow-lint.sh) is read as the script it runs.
