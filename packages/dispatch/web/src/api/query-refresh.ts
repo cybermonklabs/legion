@@ -325,12 +325,17 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
         query.setState({ data: undefined, dataUpdatedAt: 0 });
       }
       // A first load that failed has no body to judge: the query shows its error and retries on
-      // its own terms. A refetch that failed leaves the data it would have replaced on screen,
+      // its own terms. A 404 is judged, since the event can announce the very record the read was
+      // too early for. A refetch that failed leaves the data it would have replaced on screen,
       // which is judged instead.
       const check = state.deferred.get(hash);
       state.deferred.delete(hash);
       const data = query.state.data;
-      if (data !== undefined && check?.when.some((when) => when(data, query)) === true) {
+      if (
+        check !== undefined &&
+        (data !== undefined || answeredNotFound(query)) &&
+        check.when.some((when) => when(data, query))
+      ) {
         owe(state, query, check.requestedAt);
         // Another listener may take the stale mark for this failure's own and clear it, as the
         // "Referenced by" list does, so the debt stands until `drive` marks the query again.
@@ -427,19 +432,31 @@ export function ownQuery(
   };
 }
 
+/** Leaves a query no observer holds to fetch when it mounts. An observer can pass a 404 by at its
+ *  mount (`retryOnMount`), and the library keeps no stale mark for a failed read, so the 404 goes. */
+function staleUntilMounted(query: Query): void {
+  if (
+    query.state.data === undefined &&
+    query.getObserversCount() === 0 &&
+    answeredNotFound(query)
+  ) {
+    query.setState(query.resetState);
+  } else {
+    query.invalidate();
+  }
+}
+
 /** Marks a query stale and, while something renders it or a fetch of it is out, records that it
  *  owes a fetch begun after `requestedAt`. A fetch out settles by clearing the stale mark, so the
  *  debt is what keeps the query stale when nothing renders it once that fetch lands (`drive`). A
  *  static query and a search held after its timeout (`heldAfterSearchTimeout`) owe nothing. */
 function owe(state: SchedulerState, query: Query, requestedAt: number): void {
-  query.invalidate();
-  if (
-    query.isStatic() ||
-    heldAfterSearchTimeout(query) ||
-    (!query.isActive() && query.state.fetchStatus === "idle")
-  ) {
+  if (!query.isActive() && query.state.fetchStatus === "idle") {
+    staleUntilMounted(query);
     return;
   }
+  query.invalidate();
+  if (query.isStatic() || heldAfterSearchTimeout(query)) return;
   const hash = query.queryHash;
   state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
 }
@@ -470,7 +487,7 @@ function canRefresh(state: SchedulerState, query: Query): boolean {
     // request answered that it ran past the server's bound (`heldAfterSearchTimeout`), which
     // fetches when the reader asks for it again.
     forgive(state, hash);
-    query.invalidate();
+    staleUntilMounted(query);
     return false;
   }
   return true;

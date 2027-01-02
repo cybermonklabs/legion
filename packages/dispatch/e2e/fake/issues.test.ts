@@ -226,15 +226,16 @@ test("a known issue without a thread has empty comment lists and an empty activi
     ...scenario.world,
     threads: scenario.world.threads.filter((thread) => thread.issue.key !== key),
   });
-  const path = `/api/v1/issues/${key}/comments`;
+  const path = `/api/v2/issues/${key}/comments`;
   const threads = `/api/v2/issues/${key}/comment-threads`;
 
   expect((await readIssue(running, key)).key).toBe(key);
-  expect(await call(running, "GET", path)).toEqual({ body: [], status: 200 });
-  expect(await call(running, "GET", `${path}?artifact=${artifact}`)).toEqual({
-    body: [],
-    status: 200,
-  });
+  for (const query of ["limit=5000&offset=0", `artifact=${artifact}&limit=5000&offset=0`]) {
+    expect(await call(running, "GET", `${path}?${query}`)).toEqual({
+      body: { items: [], limit: 5000, offset: 0, total: 0 },
+      status: 200,
+    });
+  }
   expect(await call(running, "GET", `${threads}?artifact=${artifact}&limit=100`)).toEqual({
     body: { items: [], limit: 100, offset: 0, total: 0 },
     status: 200,
@@ -242,7 +243,7 @@ test("a known issue without a thread has empty comment lists and an empty activi
   expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
 
   const unknown = [
-    "/api/v1/issues/CORE-999999/comments",
+    "/api/v2/issues/CORE-999999/comments",
     "/api/v2/issues/CORE-999999/comment-threads",
   ];
   for (const path of unknown) {
@@ -1062,7 +1063,7 @@ test("the Threads tab's reads answer an issue with no events or handoffs, and re
     `${events}?ids=1`,
     "/api/v2/comments/019a2c01",
     "/api/v1/issues/CORE-404/events?limit=1&order=desc",
-    "/api/v1/issues/CORE-404/comments",
+    "/api/v2/issues/CORE-404/comments",
   ]) {
     expect((await get(path)).status).toBe(501);
   }

@@ -348,7 +348,7 @@ function accessFilter(
     ),
     requestMatch([logRoute(ROUTES.askAnswer)], "POST", "user", 200),
     requestMatch(
-      [ROUTES.issueComments, ROUTES.live, ROUTES.sendV2].map(logRoute),
+      [ROUTES.issueComment, ROUTES.live, ROUTES.sendV2].map(logRoute),
       "POST",
       "user",
       201

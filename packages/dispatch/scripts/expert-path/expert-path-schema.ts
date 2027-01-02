@@ -33,7 +33,7 @@ export const STEP_IDS = Object.keys(STEPS) as Step[];
 
 export const ASK_ANSWER_PARTS = { [ROUTES.askAnswer]: `Server POST ${ROUTES.askAnswer}` } as const;
 const ISSUE_COMMENT_PARTS = {
-  [ROUTES.issueComments]: `Server POST ${ROUTES.issueComments}`,
+  [ROUTES.issueComment]: `Server POST ${ROUTES.issueComment}`,
 } as const;
 export const PRESS_SERVER_PARTS = {
   "inbox-open": {

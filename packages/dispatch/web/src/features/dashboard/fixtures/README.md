@@ -96,7 +96,7 @@ DOC=<the spec's id: the seed's decisionsDocumentId>
 curl -sS -b "$COOKIE" -H "Origin: $BASE" -H 'Content-Type: application/json' \
   --data "{\"anchor\":{\"artifact\":\"$DOC\",\"quote\":\"Chosen so the count and the list agree.\"},\"body\":\"Count the threads apart.\"}" \
   "$BASE/api/v1/issues/ACME-1/comments"
-get "/api/v1/issues/ACME-1/comments?artifact=$DOC" > changes.json
+get "/api/v2/issues/ACME-1/comments?artifact=$DOC&limit=5000" | jq .items > changes.json
 ```
 
 Each file is the answer as the server wrote it, formatted by `bunx biome format --write`.

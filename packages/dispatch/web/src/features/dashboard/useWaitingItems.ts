@@ -181,7 +181,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
 const decisionChangesQuery = (key: string, artifact: string) =>
   queryOptions({
     queryKey: ["comments", key, { artifact }],
-    queryFn: () => api.listComments(key, artifact),
+    queryFn: ({ signal }) => api.listComments(key, artifact, signal),
   });
 
 function everyDocumentsChanges(

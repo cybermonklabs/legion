@@ -499,7 +499,7 @@ test("the conversation is the outline and the history is in the panel", async ({
 
     const commentsRead = page.waitForResponse(
       async (response) =>
-        new URL(response.url()).pathname === `/api/v1/issues/${seeded.key}/comments` &&
+        new URL(response.url()).pathname === `/api/v2/issues/${seeded.key}/comments` &&
         (await response.text()).includes(PERSON_IN_DAEMON_THREAD)
     );
     const person = await createComment(
