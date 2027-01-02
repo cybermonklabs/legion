@@ -676,6 +676,11 @@ func TestPartsOfAConversationGiveTheWholeOne(t *testing.T) {
 		}
 		partsOfSizesGiveTheWhole(t, l, partSize{2, 700}, partSize{7, 1 << 20})
 	})
+	t.Run("loaded, when each line has its time", func(t *testing.T) {
+		l := startLauncher(t)
+		l.loadTimed(saved(longConversation(6))...)
+		partsOfSizesGiveTheWhole(t, l, partSize{2, 700}, partSize{7, 1 << 20})
+	})
 }
 
 type partSize struct{ rows, bytes int }
