@@ -39,6 +39,7 @@ type tableShape struct {
 	Derive          *tableDerive      `json:"derive,omitempty"`
 	RateMultiple    float64           `json:"rate_multiple,omitempty"`
 	RunLife         campaignDuration  `json:"run_life,omitempty"`
+	SearchWarmBytes int64             `json:"search_pages_warm_bytes,omitempty"`
 	tableDiskLimits
 }
 
@@ -129,7 +130,7 @@ const (
 )
 
 var tableProductionEnv = []string{tableGraphBuildCPUsEnv, tableGraphBuildMemoryEnv,
-	tableGraphBuildWorkersEnv, tablePrewarmScopeEnv, tablePrewarmSessionsEnv, tableVersionPassEnv}
+	tableGraphBuildWorkersEnv, tablePrewarmScopeEnv, tablePrewarmSessionsEnv, tableVersionPassEnv, tableSearchPagesWarmEnv}
 
 func tierVCPUs(tier string) (int, bool) {
 	m := tableTierN.FindStringSubmatch(tier)
@@ -326,6 +327,8 @@ func readTableShape(raw json.RawMessage) (tableShape, error) {
 		return s, fmt.Errorf("%s's rate_multiple %g is below 0", who, s.RateMultiple)
 	case s.RunLife < 0:
 		return s, fmt.Errorf("%s's run_life %s is below 0", who, time.Duration(s.RunLife))
+	case s.SearchWarmBytes < 0:
+		return s, fmt.Errorf("%s's search_pages_warm_bytes %d is below 0", who, s.SearchWarmBytes)
 	case s.DataCacheGB < 0:
 		return s, fmt.Errorf("%s's data_cache_gb %d is below 0", who, s.DataCacheGB)
 	case s.DataCacheGB > 0 && s.Edition != tableEditionEnterprisePlus:
@@ -518,7 +521,7 @@ func (t shapeTable) ladderShape(c shapeCase, tier string) (tableShape, error) {
 	if !ok {
 		return tableShape{}, fmt.Errorf("the shape table's ladder_disk_limits names no disk limits of the ladder tier %s", tier)
 	}
-	s.Name, s.Tier, s.tableDiskLimits = ladderName(c, vcpus), tier, limits
+	s.Name, s.Tier, s.tableDiskLimits, s.SearchWarmBytes = ladderName(c, vcpus), tier, limits, 0
 	s.DispatchEnv = maps.Clone(s.DispatchEnv)
 	s.Restarts = slices.Clone(s.Restarts)
 	return s, nil
