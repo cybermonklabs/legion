@@ -163,6 +163,8 @@ git -C "$src" -c advice.detachedHead=false checkout -q "$ASK_LOAD_COMMIT" || fai
 lt=$src/packages/envoy/loadtest
 [ -x "$lt/stack.sh" ] || fail "$ASK_LOAD_COMMIT holds no loadtest/stack.sh"
 [ -f "$lt/job/$pieces_name" ] || fail "$ASK_LOAD_COMMIT holds no loadtest/job/$pieces_name"
+goroot=$(GOTOOLCHAIN=auto go -C "$src/packages/envoy" env GOROOT) || fail "no Go release that the go.mod of $ASK_LOAD_COMMIT takes"
+export PATH=$goroot/bin:$PATH
 seed_tree=$(git -C "$src" rev-parse "$ASK_LOAD_COMMIT:packages/envoy/cmd/dispatch-seed") || fail "$ASK_LOAD_COMMIT holds no cmd/dispatch-seed"
 
 export LOADTEST_ROOT=$work/root LOADTEST_SRC=$src LOADTEST_PG_BINDIR=${LOADTEST_PG_BINDIR:-/usr/lib/postgresql/18/bin} LOADTEST_SERVER_CPUS=0-15

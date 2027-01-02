@@ -30,6 +30,7 @@ set -euo pipefail
 root=$LOADTEST_ROOT
 case $1 in
   setup)
+    [[ $PATH == /example-go-of-the-module/bin:* ]] || { printf 'the builds would take the Go of the image\n'; exit 1; }
     mkdir -p -- "$root/bin" "$root/home" "$root/logs" "$root/pg/log" "$root/runs" "$root/tmp"
     cat >"$root/bin/loadgen" <<'FRONT'
 #!/usr/bin/env bash
@@ -157,6 +158,7 @@ gcloud() {
   cp -R -- "${sources[@]}" "$destination"
 }
 curl() { cat >/dev/null; printf '[]\n'; }
+go() { [ "${GOTOOLCHAIN:-} $*" = "auto -C $LISTS_WORK/src/packages/envoy env GOROOT" ] && printf '/example-go-of-the-module\n'; }
 tar() {
   [ "${TEST_COLLECTION_FAILURE:-}" != archive ] || [[ $* != *stack-logs.tgz* ]] || return 9
   command tar "$@"
@@ -176,7 +178,7 @@ function /usr/lib/postgresql/18/bin/psql {
 }
 function /usr/lib/postgresql/18/bin/pg_test_fsync { printf 'fdatasync 1\n'; }
 export TEST_TOOL_FUNCTIONS=$work/tools.sh TEST_RUNNER=${TEST_RUNNER:-$here/lists-run.sh} TEST_FIXTURE=$work/fixture
-declare -f git gcloud curl jq tar /usr/lib/postgresql/18/bin/psql /usr/lib/postgresql/18/bin/pg_test_fsync >"$TEST_TOOL_FUNCTIONS"
+declare -f git gcloud curl go jq tar /usr/lib/postgresql/18/bin/psql /usr/lib/postgresql/18/bin/pg_test_fsync >"$TEST_TOOL_FUNCTIONS"
 
 case_run() (
   local name=$1 verdict=$2 failure=$3 gate=$4 want=$5 corpus=${6:-} command_failure=${7:-} status=0

@@ -212,6 +212,9 @@ if [ ! -x "$lt/stack.sh" ] || [ ! -f "$lt/routes-INFRA-7293.txt" ]; then
   fail "the harness at $LISTS_HARNESS_COMMIT holds no loadtest/stack.sh or routes-INFRA-7293.txt"
 fi
 
+goroot=$(GOTOOLCHAIN=auto go -C "$src/packages/envoy" env GOROOT) || fail "no Go release that the go.mod of $LISTS_HARNESS_COMMIT takes"
+export PATH=$goroot/bin:$PATH
+
 export LOADTEST_ROOT=$work/root LOADTEST_SRC=$src LOADTEST_DISPATCH_COMMIT
 export LOADTEST_PG_BINDIR=/usr/lib/postgresql/18/bin LOADTEST_GOMAXPROCS=$LISTS_CPUS
 unset LOADTEST_SERVER_CPUS LOADTEST_GENERATOR_CPUS LOADTEST_DISPATCH_ENV LOADTEST_ENVOY_RTT

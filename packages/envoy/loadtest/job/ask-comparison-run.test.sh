@@ -62,6 +62,7 @@ value() {
 }
 case $1 in
   setup)
+    [[ $PATH == /example-go-of-the-module/bin:* ]] || { printf 'the builds would take the Go of the image\n'; exit 1; }
     mkdir -p -- "$root/bin" "$root/home" "$root/tmp" "$root/logs" "$root/pg/log" "$data"
     [ -f "$data/PG_VERSION" ] || printf '18\n' >"$data/PG_VERSION"
     jq -n --arg bin "$LOADTEST_PG_BINDIR" '{ports: {postgres: 15432, dispatch: 15437}, dispatch_token: "synthetic-token", pg_bindir: $bin, postgres_version: "postgres (PostgreSQL) 18.1"}' >"$root/stack.json"
@@ -224,7 +225,8 @@ gcloud() {
   esac
 }
 taskset() { :; }
-export -f gcloud taskset
+go() { [ "${GOTOOLCHAIN:-} $*" = "auto -C $ASK_WORK/src/packages/envoy env GOROOT" ] && printf '/example-go-of-the-module\n'; }
+export -f gcloud taskset go
 
 name='' status=0 saved=''
 new_case() {
