@@ -88,8 +88,8 @@ type OwedBlock struct {
 //
 // Where the store holds the block's node that writeStatedBlock admits, and who may see it, the
 // node is built as loadBlockNodes builds a block's, at the owed version: made as the index records
-// it when it indexes that version (blockFirst.maker): by the authors and at the time of the
-// first version whose text of the block the index recorded (blockFirstVersion), or, where it
+// it when it indexes that version (BlockFirst.Maker): by the authors and at the time of the
+// first version whose text of the block the index recorded (BlockFirstVersion), or, where it
 // recorded none, of the owed version, which then first holds the block; last changed by the owed
 // version, with that version's time and authors; belonging to the document at that version; and at
 // the state and the visibility the store holds for the node. A block whose text the owed version
@@ -117,22 +117,22 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 	var version int
 	var versionAt time.Time
 	var authors []byte
-	var first blockFirst
+	var first BlockFirst
 	var stored StoredNode
 	targets := append(document.targets(), &seen, &retired, &version, &versionAt, &authors, &known)
-	targets = append(append(targets, first.targets()...), &stated, &stored.State, &stored.Visibility)
-	// The block's first recorded text is read by blockFirstVersion's own join, as loadBlockNodes
+	targets = append(append(targets, first.Targets()...), &stated, &stored.State, &stored.Visibility)
+	// The block's first recorded text is read by BlockFirstVersion's own join, as loadBlockNodes
 	// reads it, and the node through writeStatedBlock's rule and the block's predicate; the query is
 	// built here, at the read, since VisibleKind reads the registry this package's init builds.
 	err = q.QueryRow(ctx, `
 		select `+documentColumns("a")+`,
 		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+readable+`, `+DocumentRetired("a.id")+`,
 		       owed.number, owed.created_at, owed.authors, `+madeThereSQL("a.id", "owed.number")+`,
-		       `+blockFirstColumns("first")+`,
+		       `+BlockFirstColumns("first")+`,
 		       coalesce(stated.held, false), `+StoredColumnsOf("stated")+`
 		from artifacts a
 		`+owedVersionJoin("owed", "a")+`
-		`+blockFirstVersion("first", "a.id", "$4")+`
+		`+BlockFirstVersion("first", "a.id", "$4")+`
 		left join lateral (
 			select true as held, `+StoredRowOf("n")+`
 			from graph_nodes n
@@ -158,10 +158,10 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 		return block, true, nil
 	}
 	if first.version == nil {
-		first = blockFirst{version: &version, known: &known, authors: authors, createdAt: &versionAt}
+		first = BlockFirst{version: &version, known: &known, authors: authors, createdAt: &versionAt}
 	}
 	node := &block.Node
-	if node.MadeBy, node.MadeAt, err = first.maker(); err != nil {
+	if node.MadeBy, node.MadeAt, err = first.Maker(); err != nil {
 		return OwedBlock{}, true, fmt.Errorf("decode the maker of block %s: %w", nodeID, err)
 	}
 	if node.ChangedBy, err = storedActors(authors); err != nil {
@@ -212,7 +212,7 @@ func owedVersionJoin(alias, document string) string {
 // here although its row holds no version, as rebuild-refs leaves every document (RebuildAll) and
 // docs' oweDocumentIndex one it owes a re-index: document_blocks holds that version's rows, which
 // answer its blocks as they did before the mark. The Decisions reads keep the test of the row
-// alone (decisionread's read of the decisions and api's decisionEntriesRead), which reads such a
+// alone (decisionread's read of the decisions and api's decisionEntriesSQL), which reads such a
 // document as owed as well.
 //
 // Each part compares a scalar subquery with null, because PostgreSQL can answer a not exists

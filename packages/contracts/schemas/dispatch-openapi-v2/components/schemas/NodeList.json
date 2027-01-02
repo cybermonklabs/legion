@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "index_owed": {
+      "$ref": "#/components/schemas/IndexOwed",
+      "description": "With kind=decision alone: the documents whose newest text is not read into the list yet, so that it can lack a decision of theirs."
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/Node"
+      },
+      "type": "array"
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "next": {
+      "description": "The address of the next page, to be sent as it stands. It is null on the last page and with limit=0.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "total": {
+      "description": "How many things the filters keep, of those that the caller may see.",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "next"
+  ],
+  "type": "object"
+}

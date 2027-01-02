@@ -305,6 +305,9 @@ agent	GET /api/v2/messages/{id}	replies[].author.id
 agent	GET /api/v2/messages/{id}	target
 agent	GET /api/v2/messages/{id}/corrections	deleted_by.id
 agent	GET /api/v2/messages/{id}/corrections	items[].edited_by.id
+agent	GET /api/v2/nodes	items[].author.id
+agent	GET /api/v2/nodes	items[].decision.resolution.actor.id
+agent	GET /api/v2/nodes	items[].deleted_by.id
 agent	GET /api/v2/priorities	work_under_no_priority.issues[].claim.actor.id
 agent	GET /api/v2/projects/{key}/issues	items[].claim.actor.id
 agent	GET /api/v2/reference-reads	items[].body.answer.act.session

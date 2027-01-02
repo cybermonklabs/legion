@@ -230,6 +230,30 @@ func miscTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/nodes", Name: "by its address", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{"ref": {"dispatch://" + tour.Issue(t).Key + "/spec"}, "include": {"made_by"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/nodes", Name: "the decisions of an issue", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{"issue": {tour.Issue(t).Key}, "kind": {"decision"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/nodes", Name: "the lenses on a node", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				spec := "dispatch://" + issue.Key + "/spec"
+				if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses",
+					map[string]any{"on": spec, "kind": "botec"}, "alice"); created.Code != http.StatusCreated {
+					t.Fatalf("seed a lens for the tour: %d %s", created.Code, created.Body.String())
+				}
+				return TourRequest{Query: url.Values{"on": {spec}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/search-coverage", Status: http.StatusOK,
 			Setup: asAlice(nil),
 		},

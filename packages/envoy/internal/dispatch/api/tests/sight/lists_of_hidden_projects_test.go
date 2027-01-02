@@ -200,6 +200,10 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		return []string{"A remark on " + of + ".", "A remark on " + of + "'s document.", of + "'s rule", "An unplaced rule on " + of, "A verdict on " + of, "A finding on " + of,
 			"A chained verdict on " + of, "A risk heading on " + of, "What is " + of + " for?"}
 	}
+	const unplaced = "An unplaced rule on "
+	addressed := func(of string) []string {
+		return slices.DeleteFunc(written(of), func(text string) bool { return text == unplaced+of })
+	}
 	rows := []struct {
 		target       string
 		seen, hidden []string
@@ -209,7 +213,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		{"/api/v1/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v2/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
-		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
+		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, addressed(apitest.SightSeen), append(written(apitest.SightHidden), unplaced+apitest.SightSeen, "At work in HIDDEN")},
 		{"/api/v1/people/" + apitest.SightControl + "/nodes", []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN.", reachesAPrivateAgent}},
 		{"/api/v2/nodes?person=" + apitest.SightControl, []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN.", reachesAPrivateAgent}},
 		{"/api/v2/nodes?project=" + apitest.SightSeen + "&person=" + apitest.BrokerTestPerson, []string{"A remark on SEEN."}, nil},

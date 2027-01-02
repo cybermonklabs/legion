@@ -35,7 +35,9 @@ func referenceTargets(t *testing.T, handler http.Handler, references []string) (
 	if etag == "" {
 		t.Fatalf("the read carries no ETag: %s", response.Body.String())
 	}
-	return apitest.DecodeBody[displaymodel.ReferenceTargets](t, response).Targets, etag
+	targets := apitest.DecodeBody[displaymodel.ReferenceTargets](t, response).Targets
+	requireTheNodeListHoldsEachTarget(t, handler, references, targets)
+	return targets, etag
 }
 
 func TestReferenceTargetsNamesPinnedDocumentVersions(t *testing.T) {
@@ -366,6 +368,7 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 		if len(members) != len(set) {
 			t.Fatalf("the set (trees %t) answered %#v, want one member per reference", trees, members)
 		}
+		requireTheNodeListHoldsEachTarget(t, handler, set, members)
 		return members, response.Body.String()
 	}
 	changedBlocks := func(what, etag string) ([]displaymodel.ReferenceTarget, string) {
